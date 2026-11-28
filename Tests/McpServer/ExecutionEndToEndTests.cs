@@ -44,12 +44,10 @@ public sealed class ExecutionEndToEndTests
 
         string dataRoot = PathDiscovery.ResolveDataPathWithoutCreating(null, "Data");
         string dailyFolder = Path.Combine(dataRoot, "Daily");
-        string? symbol = Directory.Exists(dailyFolder)
-            ? Directory.EnumerateFiles(dailyFolder, "*.parquet").OrderBy(f => f, StringComparer.Ordinal).Select(Path.GetFileNameWithoutExtension).FirstOrDefault()
-            : null;
+        string? symbol = await FirstListedStoredSymbolAsync(dailyFolder);
         if (symbol is null)
         {
-            throw SkipException.ForSkip("The application's Data/Daily folder holds no daily file to train on.");
+            throw SkipException.ForSkip("No ticker of the application's ticker list has a daily file in its Data/Daily folder to train on.");
         }
 
         IReadOnlyList<string> before = Snapshot(dataRoot);
@@ -97,6 +95,39 @@ public sealed class ExecutionEndToEndTests
         // AT-4.5: the Data folder is byte-for-byte as it was (names, sizes, write times), and the model went with the server.
         Assert.Equal(before, Snapshot(dataRoot));
         Assert.False(Directory.Exists(EphemeralSandbox.Root) && Directory.EnumerateDirectories(EphemeralSandbox.Root, jobId, SearchOption.AllDirectories).Any());
+    }
+
+    /// <summary>
+    /// The first ticker of the list the tools resolve symbols against (sa_list_tickers, ordinal order) that has a stored daily file. The Daily folder can hold files of symbols the list does not
+    /// carry, and sa_start_training answers SYMBOL_NOT_FOUND for those, so the first file of the folder is not a symbol the tools accept. Read before the data snapshot is taken, by a server that is
+    /// not the one under test.
+    /// </summary>
+    private static async Task<string?> FirstListedStoredSymbolAsync(string dailyFolder)
+    {
+        if (!Directory.Exists(dailyFolder))
+        {
+            return null;
+        }
+
+        using McpServerRuntime runtime = McpServerComposition.Create(new ConfigurationBuilder().Build(), new LogSink(new StringWriter()));
+        await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+
+        int offset = 0;
+        while (true)
+        {
+            using JsonDocument page = (await McpTestSupport.CallAsync(runtime.Dispatcher, "sa_list_tickers", $$"""{"offset":{{offset}}}"""))!;
+            Assert.False(McpTestSupport.IsError(page), McpTestSupport.Structured(page).ToString());
+            JsonElement result = McpTestSupport.Structured(page);
+            string[] symbols = result.GetProperty("tickers").EnumerateArray().Select(t => t.GetProperty("symbol").GetString()!).ToArray();
+
+            string? stored = symbols.FirstOrDefault(s => File.Exists(Path.Combine(dailyFolder, s + ".parquet")));
+            if (stored is not null || !result.GetProperty("hasMore").GetBoolean() || symbols.Length == 0)
+            {
+                return stored;
+            }
+
+            offset += symbols.Length;
+        }
     }
 
     private static async Task<JsonElement> WaitForSucceededAsync(McpMessageDispatcher dispatcher, string jobId)

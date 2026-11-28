@@ -61,8 +61,9 @@ public partial class ChartViewModel
                 Symbol = snapshot.Symbol; SelectedTimeFrame = TimeframeType.Daily;
                 ReloadDrawingsFromRepository(Symbol, SelectedTimeFrame);
                 _drawingsOwnerSymbol = Symbol; _drawingsOwnerTimeFrame = SelectedTimeFrame; _hasLeftSyntheticOwner = false; UpdateDrawingCoordinator();
+                IndicatorResults = null; // before the candles: the change notification of Candles must not see the indicator results of the previous series
                 Candles = snapshot.Account.MarketWindow.Select(b => new CoreCandleData(b.Timestamp, b.Open, b.High, b.Low, b.Close, b.Volume)).ToArray(); DataRevision++;
-                _extendedCalculationCandles = null; IndicatorResults = null;
+                _extendedCalculationCandles = null;
                 CurrentPrice = Candles[^1].Close; VisibleStartIndex = 0;
                 RlPresentation = ViewModels.RlPresentation.From(snapshot, localization);
                 CalculateIndicatorsAsync(); RequestRender(RenderReason.DataChanged);

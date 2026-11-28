@@ -97,6 +97,7 @@ public class ChartDataCoordinator
     private int _lastTlbLineCount = -1;
     private decimal _lastTlbMinMove = -1m;
     private int _lastSourceCandleCount = -1;
+    private IReadOnlyList<CoreCandleData>? _lastTlbSourceCandles; // identity of the candles the Three Line Break blocks were built from (the count alone cannot tell a replaced series from the same one)
     private string? _lastSymbol = null;
     private string? _lastTimeFrame = null;
     private IReadOnlyDictionary<string, IIndicatorResult>? _lastAlignedResults = null;
@@ -171,6 +172,8 @@ public class ChartDataCoordinator
     private bool _needsViewAdaptation; // Flag: only adapt view on data/chart-type changes
     private string? _lastDataSymbol; // Track symbol to detect genuine data source changes
     private string? _lastDataTimeFrame; // Track timeframe to detect genuine data source changes
+    private IReadOnlyList<CoreCandleData>? _lastDataCandles; // The candle list the symbol / time frame record above belongs to (the symbol changes before the candles do)
+    private int _lastIndexBlockCount; // Blocks of the previous frame of an index chart; 0 while there is none
 
     /// <summary>
     /// Represents a persistent view state (zoom/pan) for a specific chart family.
@@ -316,6 +319,20 @@ public class ChartDataCoordinator
             if (isInitialLoad)
             {
                 _needsViewAdaptation = true;
+            }
+
+            // The view of an index chart is anchored again when the candles were replaced by those of another symbol or time frame. The control routes a Candles change to
+            // OnCandlesUpdated and never to OnViewModelPropertyChanged, so the coordinator finds out here. The other charts only keep the record up to date.
+            if (IsAnchoredIndexChart(viewModel.ChartType))
+            {
+                if (DetectReplacedSource(viewModel))
+                {
+                    _needsViewAdaptation = true;
+                }
+            }
+            else
+            {
+                RecordDataSource(viewModel);
             }
 
             // WebAI Fix: Capture structural zoom memory as a "Count of Items" instead of raw Units.
@@ -588,6 +605,7 @@ public class ChartDataCoordinator
             if (viewModel.ChartType == ChartType.PointAndFigure)
             {
                 double total = _convertedCandleCount > 0 ? _convertedCandleCount : viewModel.Candles.Count;
+                // Deliberately not Viewport.FutureEndUnit ((total - 1) + offset): a Point and Figure column k is drawn around its slot centre, [k - 0.5, k + 0.5), so its bound is one unit further right.
                 double maxUnits = total + effectiveOffsetCount;
                 double overshoot = Viewport.VisibleEndUnit - maxUnits;
                 if (overshoot > 0)
@@ -976,18 +994,15 @@ public class ChartDataCoordinator
 
             // Only reset view adaptation when symbol or timeframe ACTUALLY changes.
             // Background data refreshes (same symbol/timeframe) should preserve user zoom/pan state.
-            string currentSymbol = viewModel.Symbol ?? "";
-            string currentTimeFrame = viewModel.SelectedTimeFrame.ToString();
-            if (currentSymbol != _lastDataSymbol || currentTimeFrame != _lastDataTimeFrame)
+            if (DetectReplacedSource(viewModel))
             {
                 _needsViewAdaptation = true; // Genuine data source change -> reset view
-                _lastDataSymbol = currentSymbol;
-                _lastDataTimeFrame = currentTimeFrame;
 
-            }
-            else
-            {
-
+                // An anchored index chart records the source when the anchoring is done (AdjustSpecialChartView), not here: with no block to anchor to the request stays open.
+                if (!IsAnchoredIndexChart(viewModel.ChartType))
+                {
+                    RecordDataSource(viewModel);
+                }
             }
 
             CalculateReverseWatch(viewModel);
@@ -1301,12 +1316,135 @@ public class ChartDataCoordinator
     }
 
     /// <summary>
+    /// Places the viewport of an index chart (Renko, Point and Figure, Three Line Break) where a manual scroll to the right ends: the right edge is the future end of the viewport,
+    /// (blockCount - 1) + future offset, and the width of the previous view is kept. The width is never narrower than the one that keeps the newest block [blockCount - 1, blockCount)
+    /// inside the view (future offset + 1) and never wider than the whole scrollable range. A previous width that is not a positive finite number (first load) falls back to
+    /// <see cref="StockAnalyzer.Core.ChartConstants.DefaultVisibleCandleCount"/>.
+    /// </summary>
+    private void AnchorIndexViewToLatest(int blockCount)
+    {
+        if (blockCount <= 0)
+        {
+            _startIndex = 0;
+            _visibleCandleCount = 1;
+            return;
+        }
+
+        // The bounds of the viewport were set for this data at the top of AdjustSpecialChartView.
+        double rightEnd = Viewport.FutureEndUnit;
+        double minWidth = Math.Min(rightEnd, Math.Max(Viewport.MinVisibleDurationUnits, _currentFutureOffset + 1));
+        double previousWidth = Viewport.VisibleEndUnit - Viewport.VisibleStartUnit;
+        double width = double.IsFinite(previousWidth) && previousWidth > 0 ? previousWidth : StockAnalyzer.Core.ChartConstants.DefaultVisibleCandleCount;
+        width = Math.Clamp(width, minWidth, rightEnd);
+
+        // ForceVisibleRange fixes the scale of the new width; PanToLatest then moves the right edge to the future end.
+        Viewport.ForceVisibleRange(0, width);
+        Viewport.PanToLatest();
+
+        SetSliceFromView(rightEnd - width, width, blockCount);
+    }
+
+    /// <summary>
+    /// Sets the integer slice of the snapshot (_startIndex, _visibleCandleCount) for a view that starts at <paramref name="viewStart"/> and is <paramref name="visibleWidth"/> wide:
+    /// the first block is the one that holds the left edge, the count reaches one block past the right edge and never goes beyond the last block. One block at least; no block gives (0, 1).
+    /// </summary>
+    private void SetSliceFromView(double viewStart, double visibleWidth, int blockCount)
+    {
+        if (blockCount <= 0)
+        {
+            _startIndex = 0;
+            _visibleCandleCount = 1;
+            return;
+        }
+
+        _startIndex = Math.Clamp((int)Math.Floor(viewStart), 0, blockCount - 1);
+        _visibleCandleCount = Math.Max(1, Math.Min((int)Math.Ceiling(visibleWidth + (viewStart - _startIndex)) + 1, blockCount - _startIndex));
+    }
+
+    // A distance to the right bound smaller than this is the rounding noise of the pixel conversion: the view is at the bound, not beyond it (a correction would make it jitter every frame).
+    private const double IndexViewBoundTolerance = 1e-9;
+
+    /// <summary>The index charts whose view is anchored to the right bound (Kagi manages its own view).</summary>
+    private static bool IsAnchoredIndexChart(ChartType chartType) => chartType is ChartType.Renko or ChartType.PointAndFigure or ChartType.ThreeLineBreak;
+
+    /// <summary>
+    /// True when the candles were replaced by those of another symbol or time frame: the candle list is a new one AND the symbol or time frame differs from the record. Both are needed:
+    /// the symbol changes before the candles do, so a changed symbol with the old candles is not yet a replacement. A refresh of the same symbol never is.
+    /// Pure; the record is written by <see cref="RecordDataSource"/>.
+    /// </summary>
+    private bool DetectReplacedSource(ChartViewModel viewModel)
+    {
+        string currentSymbol = viewModel.Symbol ?? "";
+        string currentTimeFrame = viewModel.SelectedTimeFrame.ToString();
+        return !ReferenceEquals(viewModel.Candles, _lastDataCandles)
+            && (currentSymbol != _lastDataSymbol || currentTimeFrame != _lastDataTimeFrame);
+    }
+
+    private void RecordDataSource(ChartViewModel viewModel)
+    {
+        _lastDataSymbol = viewModel.Symbol ?? "";
+        _lastDataTimeFrame = viewModel.SelectedTimeFrame.ToString();
+        _lastDataCandles = viewModel.Candles;
+    }
+
+    /// <summary>
+    /// Keeps the newest blocks in view after a refresh of the same symbol added blocks, but only when the view stood at the right bound before the refresh: both edges move by the number of
+    /// ADDED blocks. A change of the future offset alone moves nothing (owner decision D-8). The state of the previous frame has to be read before the bounds are moved to the new data.
+    /// </summary>
+    private void FollowNewestBlocks(double previousRightEnd, double previousViewStart, double previousViewEnd, int previousBlockCount, int blockCount)
+    {
+        if (previousBlockCount < 1 || blockCount <= previousBlockCount || Viewport.ScreenBounds.Width <= 0)
+        {
+            return;
+        }
+
+        if (!double.IsFinite(previousRightEnd) || !double.IsFinite(previousViewStart) || !double.IsFinite(previousViewEnd)
+            || Math.Abs(previousViewEnd - previousRightEnd) > IndexViewBoundTolerance)
+        {
+            return;
+        }
+
+        double shift = blockCount - previousBlockCount;
+        Viewport.ForceVisibleRange(previousViewStart + shift, previousViewEnd + shift);
+    }
+
+    /// <summary>
+    /// Keeps the right edge of an index chart (Renko, Three Line Break) inside the range a manual scroll is clamped to, (blockCount - 1) + future offset, when the bound moved
+    /// to the left under a view that was at the old right end (fewer blocks after a data or parameter change, a smaller future offset). The width is kept; when it is wider than
+    /// the whole range the view starts at the first block. Does nothing while the view is inside the bound, while the layout is not known or while there is no block.
+    /// </summary>
+    private void PullIndexViewBackInsideBounds(int blockCount)
+    {
+        if (blockCount < 1 || Viewport.ScreenBounds.Width <= 0)
+        {
+            return;
+        }
+
+        double rightEnd = Viewport.FutureEndUnit;
+        double start = Viewport.VisibleStartUnit;
+        double end = Viewport.VisibleEndUnit;
+        double width = end - start;
+        if (rightEnd <= 0 || !double.IsFinite(start) || !double.IsFinite(end) || !(width > 0) || end - rightEnd <= IndexViewBoundTolerance)
+        {
+            return;
+        }
+
+        Viewport.ForceVisibleRange(Math.Max(0d, rightEnd - width), rightEnd);
+    }
+
+    /// <summary>
     /// Adjusts _startIndex and _visibleCandleCount for special (non-time-based) charts.
     /// On data reload or chart-type switch (_needsViewAdaptation), adapts to the Viewport time range.
     /// Otherwise, simply clamps bounds to preserve user zoom/pan state.
     /// </summary>
     private void AdjustSpecialChartView(ChartViewModel viewModel, IReadOnlyList<CoreCandleData> transformedCandles, bool isTransition)
     {
+        // The state of the previous frame, read BEFORE the bounds move to the new data: where the right bound was, where the view stood and how many blocks there were.
+        double previousRightEnd = Viewport.FutureEndUnit;
+        double previousViewStart = Viewport.VisibleStartUnit;
+        double previousViewEnd = Viewport.VisibleEndUnit;
+        int previousBlockCount = _lastIndexBlockCount;
+
         // Update true data bounds in Viewport based on converted count
         Viewport.SetDataBounds(0, Math.Max(1, transformedCandles.Count) - 1);
         // WebAI Fix: Set future offset for index charts so Pan/Zoom right-clamp works correctly.
@@ -1346,28 +1484,29 @@ public class ChartDataCoordinator
             }
             else
             {
-                // Very first load: Use naturally initialized Viewport bounds (Index Mode - default 100 items)
-                _startIndex = Math.Max(0, (int)Math.Floor(Viewport.VisibleStartUnit));
-                _visibleCandleCount = (int)Math.Ceiling(Viewport.VisibleEndUnit - Viewport.VisibleStartUnit) + 1;
-
-                if (_startIndex + _visibleCandleCount > transformedCandles.Count)
-                {
-                    _startIndex = Math.Max(0, transformedCandles.Count - Math.Max(1, _visibleCandleCount));
-                    if (_startIndex + _visibleCandleCount > transformedCandles.Count)
-                    {
-                        _visibleCandleCount = transformedCandles.Count - _startIndex;
-                    }
-                }
-
-                // Sync the actual viewport to our clamped values
-                Viewport.ForceVisibleRange(_startIndex, _startIndex + _visibleCandleCount - 1);
+                // First load, symbol / time frame switch or parameter change of an index chart: anchor to the same right bound that manual scrolling clamps to.
+                AnchorIndexViewToLatest(transformedCandles.Count);
             }
 
-            _needsViewAdaptation = false;
+            // With no block there is nothing to anchor to: the request stays open (and the source is not recorded) until a frame with blocks completes it.
+            if (transformedCandles.Count > 0)
+            {
+                _needsViewAdaptation = false;
+                RecordDataSource(viewModel);
+            }
         }
         else
         {
             // Normal operation: clamp to bounds (preserve user zoom/pan)
+            // Both corrections run before the slice below is fixed, so that the snapshot of this frame and the viewport agree.
+            FollowNewestBlocks(previousRightEnd, previousViewStart, previousViewEnd, previousBlockCount, transformedCandles.Count);
+
+            // Point and Figure keeps its own overshoot rule (see UpdateSnapshot).
+            if (viewModel.ChartType is ChartType.Renko or ChartType.ThreeLineBreak)
+            {
+                PullIndexViewBackInsideBounds(transformedCandles.Count);
+            }
+
             if (transformedCandles.Count == 0)
             {
                 _visibleCandleCount = 1;
@@ -1386,7 +1525,7 @@ public class ChartDataCoordinator
 
                 double visibleDuration = Viewport.VisibleEndUnit - Viewport.VisibleStartUnit;
                 if (visibleDuration > effectiveTotalCount) visibleDuration = effectiveTotalCount;
-                if (visibleDuration < 2) visibleDuration = 2;
+                if (visibleDuration < Viewport.MinVisibleDurationUnits) visibleDuration = Viewport.MinVisibleDurationUnits;
 
                 double maxStart = effectiveTotalCount - visibleDuration;
                 if (maxStart < 0) maxStart = 0;
@@ -1395,30 +1534,16 @@ public class ChartDataCoordinator
                 if (currentStart > maxStart) currentStart = maxStart;
                 if (currentStart < 0) currentStart = 0;
 
-                // Update internal indices for SNAPSHOT creation (integer based)
-                _startIndex = (int)Math.Floor(currentStart);
-                _visibleCandleCount = (int)Math.Ceiling(visibleDuration + (currentStart - _startIndex)) + 1;
-
-                // Ensure we don't pick more than available
-                if (_startIndex + _visibleCandleCount > transformedCandles.Count)
-                {
-                    // Snapshot indices don't include future offset (renderer handles that via Transform)
-                    // but they can go up to Count.
-                    if (_startIndex >= transformedCandles.Count)
-                    {
-                        _startIndex = Math.Max(0, transformedCandles.Count - 1);
-                        _visibleCandleCount = 1;
-                    }
-                    else if (_startIndex + _visibleCandleCount > transformedCandles.Count)
-                    {
-                        _visibleCandleCount = transformedCandles.Count - _startIndex;
-                    }
-                }
+                // Update internal indices for SNAPSHOT creation (integer based). Snapshot indices don't include the future offset
+                // (the renderer handles that via Transform) but they can go up to Count.
+                SetSliceFromView(currentStart, visibleDuration, transformedCandles.Count);
             }
         }
 
         // REMOVED: Viewport.ForceVisibleRange(_startIndex, _startIndex + _visibleCandleCount - 1);
         // This was the cause of scrolling jitter as it snapped fractional panning back to integers.
+
+        _lastIndexBlockCount = transformedCandles.Count;
     }
 
     private ChartDataSnapshot CreateRenkoSnapshot(
@@ -2010,6 +2135,7 @@ public class ChartDataCoordinator
                              viewModel.Symbol != _lastSymbol ||
                              viewModel.SelectedTimeFrame.ToString() != _lastTimeFrame ||
                              viewModel.Candles.Count != _lastSourceCandleCount ||
+                             !ReferenceEquals(viewModel.Candles, _lastTlbSourceCandles) ||
                              viewModel.ThreeLineBreakLineCount != _lastTlbLineCount ||
                              viewModel.ThreeLineBreakMinMove != _lastTlbMinMove;
 
@@ -2020,6 +2146,7 @@ public class ChartDataCoordinator
             _lastSymbol = viewModel.Symbol;
             _lastTimeFrame = viewModel.SelectedTimeFrame.ToString();
             _lastSourceCandleCount = viewModel.Candles.Count;
+            _lastTlbSourceCandles = viewModel.Candles;
             _lastTlbLineCount = viewModel.ThreeLineBreakLineCount;
             _lastTlbMinMove = viewModel.ThreeLineBreakMinMove;
 
@@ -2461,6 +2588,9 @@ public class ChartDataCoordinator
 
         _lastSymbol = null;
         _lastSourceCandleCount = -1;
+        _lastTlbSourceCandles = null;
+        _lastDataCandles = null;
+        _lastIndexBlockCount = 0;
 
         _lastRenkoSymbol = null;
         _lastRenkoTimeFrame = null;

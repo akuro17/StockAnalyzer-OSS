@@ -2711,6 +2711,9 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                 if (vm._isDisposed || loadToken.IsCancellationRequested || vm.Symbol != symbol
                     || vm.SelectedTimeFrame != timeframe) return;
 
+                // Clear stale indicators immediately to prevent ghosting, and BEFORE the candles are published: the change notification of Candles rebuilds the snapshot, and the
+                // future offset of the chart is derived from the length of the indicator series against the candle count, which is meaningless for the results of the previous symbol.
+                vm.IndicatorResults = null;
                 vm.Candles = candles;
                 vm.DataRevision++;
                 vm.MonitoringObservationTask = vm.StartRefreshMonitoring(symbol, timeframe, candles, loadToken);
@@ -2720,7 +2723,6 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                     predictionRevision, predictionRequestId, loadToken), loadToken);
                 vm._extendedCalculationCandles = extendedCandles;
                 vm._extendedLookbackBarCount = extraLookback;
-                vm.IndicatorResults = null; // Clear stale indicators immediately to prevent ghosting
 
                 // Drawing tools with expensive-ish per-candle derived state (regression
                 // fit, spline point extraction, volume histogram) defer computing it out

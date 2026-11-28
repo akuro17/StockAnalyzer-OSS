@@ -258,6 +258,19 @@ public partial class ViewportManager : ObservableObject
     }
 
     /// <summary>
+    /// The right bound of the scrollable range: the data end plus the future offset. Panning and zooming clamp the right edge of the view to it.
+    /// Read it AFTER <see cref="SetDataBounds(double, double)"/> and <see cref="SetFutureOffsetUnits"/> (or their time-based overloads) have been called for the current data;
+    /// before that call it is the bound of the previous call. Before any call it is 0 (finite, never below the data end).
+    /// </summary>
+    public double FutureEndUnit => _futureEndUnit;
+
+    /// <summary>
+    /// The narrowest visible width the viewport allows, in logical units (twice the data interval set by <see cref="SetDataIntervalUnits"/>). Always finite and positive;
+    /// before <see cref="SetDataIntervalUnits"/> is called it is the default for time-based charts.
+    /// </summary>
+    public double MinVisibleDurationUnits => _minVisibleDurationUnits;
+
+    /// <summary>
     /// Sets the data interval (Time-based).
     /// </summary>
     public void SetDataInterval(TimeSpan interval) => SetDataIntervalUnits(interval.Ticks);

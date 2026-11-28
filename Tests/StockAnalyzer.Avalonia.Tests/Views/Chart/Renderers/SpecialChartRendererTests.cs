@@ -104,6 +104,116 @@ public class SpecialChartRendererTests
         return (first, drawn);
     }
 
+    // --- Three Line Break: reversal line and axis label (one definition, newest block, one visibility condition) ---------------------------------
+
+    private const int TlbBlockCount = 8;
+    private const int TlbLineCount = 3;
+    private const decimal TlbNewestLevel = 105m;   // up blocks with lows 100..107: the lowest low of the last three blocks (5..7) is 105
+    private const decimal TlbBottom = 99m;
+    private const decimal TlbTop = 110m;
+
+    private static List<CoreCandle> TlbUpBlocks(int count)
+    {
+        var start = new DateTime(2026, 1, 1);
+        var list = new List<CoreCandle>(count);
+        for (int i = 0; i < count; i++)
+        {
+            decimal open = 100m + i;
+            decimal close = 101m + i;
+            list.Add(new CoreCandle(start.AddDays(i), open, close, open, close, 0));
+        }
+
+        return list;
+    }
+
+    private static (ChartDataSnapshot Snapshot, GenericCoordinateTransform Transform, Mock<IThreeLineBreakRenderConfig> Config) TlbArrange(int startIndex, int count, bool showLine, bool showPrice)
+    {
+        var blocks = TlbUpBlocks(TlbBlockCount);
+        var snapshot = new ChartDataSnapshot(coreCandles: blocks, startIndex: startIndex, count: count, allCandles: blocks, chartType: ChartType.ThreeLineBreak,
+            overrideMinPrice: TlbBottom, overrideMaxPrice: TlbTop);
+        var transform = CreateTransform(snapshot, TlbBlockCount);
+        var config = BaseConfig<IThreeLineBreakRenderConfig>(ChartType.ThreeLineBreak, transform);
+        config.SetupGet(c => c.ThreeLineBreakBullishColor).Returns(Bullish);
+        config.SetupGet(c => c.ThreeLineBreakBearishColor).Returns(Bearish);
+        config.SetupGet(c => c.ThreeLineBreakLineCount).Returns(TlbLineCount);
+        config.SetupGet(c => c.ShowReversalLine).Returns(showLine);
+        config.SetupGet(c => c.ShowReversalPrice).Returns(showPrice);
+        config.SetupGet(c => c.ReversalLineColor).Returns(IndicatorColor.FromRgb(0, 0, 255));
+        return (snapshot, transform, config);
+    }
+
+    private static string TlbDigest(int startIndex, int count, bool showLine)
+    {
+        var (snapshot, _, config) = TlbArrange(startIndex, count, showLine, showPrice: false);
+        using var renderer = new ThreeLineBreakRenderer();
+        return RenderDigest(canvas => renderer.Render(canvas, new Rect(0, 0, Width, Height), snapshot, config.Object), out _);
+    }
+
+    [Fact]
+    public void ThreeLineBreak_AxisLabel_IsTheLevelTheNextCloseHasToBreak_OfTheNewestBlock()
+    {
+        var (snapshot, _, config) = TlbArrange(startIndex: 3, count: 5, showLine: true, showPrice: true);
+        using var renderer = new ThreeLineBreakRenderer();
+
+        var projections = renderer.GetAxisProjections(snapshot, config.Object).ToList();
+
+        var label = Assert.Single(projections);
+        Assert.Equal(TlbNewestLevel, label.Value);
+    }
+
+    [Fact]
+    public void ThreeLineBreak_AxisLabel_IsLeftOutWhileTheNewestBlockIsOutsideTheView()
+    {
+        var (snapshot, _, config) = TlbArrange(startIndex: 0, count: 5, showLine: true, showPrice: true);
+        using var renderer = new ThreeLineBreakRenderer();
+
+        Assert.Empty(renderer.GetAxisProjections(snapshot, config.Object));
+    }
+
+    [Fact]
+    public void ThreeLineBreak_AxisLabel_IsLeftOutWhenItIsSwitchedOff()
+    {
+        var (snapshot, _, config) = TlbArrange(startIndex: 3, count: 5, showLine: true, showPrice: false);
+        using var renderer = new ThreeLineBreakRenderer();
+
+        Assert.Empty(renderer.GetAxisProjections(snapshot, config.Object));
+    }
+
+    [Fact]
+    public void ThreeLineBreak_Line_IsDrawnOnlyWhileTheNewestBlockIsInView_LikeTheLabel()
+    {
+        Assert.NotEqual(TlbDigest(startIndex: 3, count: 5, showLine: true), TlbDigest(startIndex: 3, count: 5, showLine: false));
+        Assert.Equal(TlbDigest(startIndex: 0, count: 5, showLine: true), TlbDigest(startIndex: 0, count: 5, showLine: false));
+    }
+
+    [Fact]
+    public void ThreeLineBreak_Line_ReachesTheLeftEdgeAtTheLevelOfTheNewestBlock_WhenItsOriginBlockIsLeftOfTheView()
+    {
+        // Only the newest block (7) is in view; the block that holds the level (5) is not. The level is that of the newest block (105), not of the visible slice (107).
+        var (snapshot, transform, config) = TlbArrange(startIndex: 7, count: 1, showLine: true, showPrice: false);
+        transform.SetIndexRange(7, 8);   // the view shows block 7 only, so block 5 lies left of the chart area
+        using var renderer = new ThreeLineBreakRenderer();
+        using var bitmap = new SKBitmap(Width, Height, SKColorType.Rgba8888, SKAlphaType.Premul);
+        using (var canvas = new SKCanvas(bitmap))
+        {
+            canvas.Clear(SKColors.White);
+            renderer.Render(canvas, new Rect(0, 0, Width, Height), snapshot, config.Object);
+        }
+
+        int y = (int)Math.Round(transform.ChartToScreen(new ChartPoint(DateTime.MinValue, TlbNewestLevel)).Y);
+        bool drawn = false;
+        for (int dy = -2; dy <= 2 && !drawn; dy++)
+        {
+            for (int x = 1; x <= 3 && !drawn; x++)
+            {
+                SKColor pixel = bitmap.GetPixel(x, y + dy);
+                drawn = pixel.Red != 255 || pixel.Green != 255 || pixel.Blue != 255;
+            }
+        }
+
+        Assert.True(drawn, "The line has to reach the left edge of the chart area.");
+    }
+
     [Fact]
     public void Renko_RendersBricksAndIsRepeatable()
     {

@@ -21,6 +21,7 @@ using StockAnalyzer.Core.Models.ReinforcementLearning;
 using StockAnalyzer.Core.Models.Training;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.ReinforcementLearning;
+using StockAnalyzer.Core.Tests.Services;
 using Xunit;
 
 namespace StockAnalyzer.Tests.Execution;
@@ -148,9 +149,14 @@ public sealed class ComprehensiveOnnxGenerationAndPlaybackTests : IDisposable
         File.WriteAllText(onnxModelPath + RlFiles.ScalerSuffix, System.Text.Json.JsonSerializer.Serialize(scaler, RlFiles.Json));
         File.WriteAllText(onnxModelPath + RlFiles.ScalerSuffix, System.Text.Json.JsonSerializer.Serialize(scaler, RlFiles.Json));
 
-        // 2. Setup QValueService and RlDialogDataService
-        var qService = new QValueService(new EmptyRegistry());
-        var dataService = new RlDialogDataService(new EmptyRegistry(), qService);
+        // 2. Setup QValueService and RlDialogDataService on a throw-away Data tree: the replay refuses linked source folders (a junction or symbolic link anywhere from the
+        //    file up to the Data folder), and the Data folder of a machine can be one, so this test must not depend on where the application's own Data folder lives.
+        DateOnly firstDay = new(2020, 1, 1);
+        string dataRoot = Path.Combine(_sandboxTestRoot, "rl_data_" + Guid.NewGuid().ToString("N"));
+        RlSourceFixture.WriteVaryingSymbol(dataRoot, "AAPL", firstDay, count: 2_500);
+        var folders = new RlLocalSourceFolders(Path.Combine(dataRoot, "Daily"), Path.Combine(dataRoot, "Metadata"));
+        var qService = new QValueService(new EmptyRegistry(), sourceFolders: folders);
+        var dataService = new RlDialogDataService(new EmptyRegistry(), qService, sourceFolders: folders);
 
         DateOnly asOfDate = new(2023, 6, 1);
 

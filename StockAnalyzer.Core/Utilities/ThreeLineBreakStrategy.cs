@@ -53,32 +53,19 @@ public class StandardThreeLineBreakStrategy : IThreeLineBreakStrategy
     public bool ShouldReverse(decimal currentClose, IList<ThreeLineBreakBlock> blocks, bool currentTrendIsUp, int lineCount, decimal tolerance, out decimal threshold)
     {
         int count = blocks.Count;
-        int lookBack = System.Math.Min(count, lineCount);
 
         threshold = 0;
         if (count == 0) return false;
 
-        if (currentTrendIsUp)
+        // The window and the extreme are the one definition shared with the Data tab and the chart (ThreeLineBreakLevels); the strict comparison below is the rule of this class.
+        if (!ThreeLineBreakLevels.TryGetThreshold(blocks, count - 1, currentTrendIsUp, lineCount, out threshold))
         {
-            decimal minLow = decimal.MaxValue;
-            for (int i = 0; i < lookBack; i++)
-            {
-                var block = blocks[count - 1 - i];
-                if (block.Low < minLow) minLow = block.Low;
-            }
-            threshold = minLow;
-            return currentClose < (threshold - tolerance);
+            // A line count below 1 looks at no block: the extreme of an empty window, as before the definition was shared.
+            threshold = currentTrendIsUp ? decimal.MaxValue : decimal.MinValue;
         }
-        else
-        {
-            decimal maxHigh = decimal.MinValue;
-            for (int i = 0; i < lookBack; i++)
-            {
-                var block = blocks[count - 1 - i];
-                if (block.High > maxHigh) maxHigh = block.High;
-            }
-            threshold = maxHigh;
-            return currentClose > (threshold + tolerance);
-        }
+
+        return currentTrendIsUp
+            ? currentClose < (threshold - tolerance)
+            : currentClose > (threshold + tolerance);
     }
 }

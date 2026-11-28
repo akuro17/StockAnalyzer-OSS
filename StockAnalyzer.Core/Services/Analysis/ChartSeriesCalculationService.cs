@@ -467,26 +467,11 @@ public sealed class ChartSeriesCalculationService : IChartSeriesCalculationServi
                 else break;
             }
 
-            int lookbackStart = Math.Max(0, i - lineCount + 1);
-            decimal revPrice;
-            if (isUp)
-            {
-                decimal revLow = decimal.MaxValue;
-                for (int b = lookbackStart; b <= i; b++)
-                {
-                    if (blockBuffer[b].Low < revLow) revLow = blockBuffer[b].Low;
-                }
-                revPrice = request.MinimumMove > 0m ? Math.Min(revLow, blk.ClosePrice - request.MinimumMove) : revLow;
-            }
-            else
-            {
-                decimal revHigh = decimal.MinValue;
-                for (int b = lookbackStart; b <= i; b++)
-                {
-                    if (blockBuffer[b].High > revHigh) revHigh = blockBuffer[b].High;
-                }
-                revPrice = request.MinimumMove > 0m ? Math.Max(revHigh, blk.ClosePrice + request.MinimumMove) : revHigh;
-            }
+            // The window and the extreme are the one definition shared with the Data tab, the chart and the converter (ThreeLineBreakLevels); the minimum move of this tool widens it.
+            ThreeLineBreakLevels.TryGetThreshold(blockBuffer, i, isUp, lineCount, out decimal windowLevel);
+            decimal revPrice = isUp
+                ? (request.MinimumMove > 0m ? Math.Min(windowLevel, blk.ClosePrice - request.MinimumMove) : windowLevel)
+                : (request.MinimumMove > 0m ? Math.Max(windowLevel, blk.ClosePrice + request.MinimumMove) : windowLevel);
 
             decimal nextExt = isUp ? blk.High + request.MinimumMove : blk.Low - request.MinimumMove;
             var trendSpan = TrendDates.Describe(tlbSeries, null, i, ChartType.ThreeLineBreak);

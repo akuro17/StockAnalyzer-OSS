@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using StockAnalyzer.Core.Models;
 
 namespace StockAnalyzer.Core.Utilities;
@@ -142,6 +143,130 @@ public static class RenkoLevels
             updatePrice = brickLow - size;
         }
 
+        return true;
+    }
+}
+
+/// <summary>
+/// The single definition of the "Reversal" price of a Three Line Break block: the price the next close has to break (strictly, by more than the tolerance) for the trend to reverse.
+/// It is the rule of the converter (<c>StandardThreeLineBreakStrategy.ShouldReverse</c>, which calls this class for its threshold), the overlay engine, the Data tab and the chart (the dashed line and the axis label).
+/// <list type="bullet">
+/// <item>The window of block k (0-based) is the blocks <c>max(0, k - lineCount + 1) .. k</c>, block k itself included: <c>min(k + 1, lineCount)</c> blocks.</item>
+/// <item>An up block (Close at or above Open) reverses below the lowest Low of the window, a down block above the highest High of the window.</item>
+/// <item>The origin block is the block of the window that holds that level; with equal levels it is the one with the largest index (the nearest to k).</item>
+/// </list>
+/// All values are prices (decimal). Nothing here allocates or throws: false means the value is not defined (lineCount below 1, index outside the blocks); the price is then 0 and the origin -1.
+/// </summary>
+public static class ThreeLineBreakLevels
+{
+    /// <summary>The prices of a series of blocks by index; implemented by small structs so that the generic search is specialised and allocates nothing.</summary>
+    private interface IBlockSource
+    {
+        int Count { get; }
+
+        decimal LowAt(int index);
+
+        decimal HighAt(int index);
+
+        bool IsUpAt(int index);
+    }
+
+    private readonly struct ImmutableBlocks(ImmutableArray<ThreeLineBreakBlock> blocks) : IBlockSource
+    {
+        public int Count => blocks.IsDefault ? 0 : blocks.Length;
+
+        public decimal LowAt(int index) => blocks[index].Low;
+
+        public decimal HighAt(int index) => blocks[index].High;
+
+        public bool IsUpAt(int index) => blocks[index].IsUp;
+    }
+
+    private readonly struct ListBlocks(IList<ThreeLineBreakBlock> blocks) : IBlockSource
+    {
+        public int Count => blocks.Count;
+
+        public decimal LowAt(int index) => blocks[index].Low;
+
+        public decimal HighAt(int index) => blocks[index].High;
+
+        public bool IsUpAt(int index) => blocks[index].IsUp;
+    }
+
+    /// <summary>The blocks as the chart holds them: Open and Close are the block prices, High and Low their extremes (see <c>ThreeLineBreakConverter.ConvertToCoreCandleData</c>).</summary>
+    private readonly struct CandleBlocks(IReadOnlyList<CoreCandleData> blocks) : IBlockSource
+    {
+        public int Count => blocks.Count;
+
+        public decimal LowAt(int index) => blocks[index].Low;
+
+        public decimal HighAt(int index) => blocks[index].High;
+
+        public bool IsUpAt(int index) => blocks[index].Close >= blocks[index].Open;
+    }
+
+    /// <summary>The Reversal price of block <paramref name="index"/> of the converted blocks and the index of the block that holds it.</summary>
+    public static bool TryDescribe(ImmutableArray<ThreeLineBreakBlock> blocks, int index, int lineCount, out decimal reversalPrice, out int originIndex)
+        => TryDescribeBlock(new ImmutableBlocks(blocks), index, lineCount, out reversalPrice, out originIndex);
+
+    /// <summary>The same for the blocks as the chart holds them (CoreCandleData with Open and Close as the block prices).</summary>
+    public static bool TryDescribe(IReadOnlyList<CoreCandleData> blocks, int index, int lineCount, out decimal reversalPrice, out int originIndex)
+        => TryDescribeBlock(new CandleBlocks(blocks), index, lineCount, out reversalPrice, out originIndex);
+
+    /// <summary>
+    /// The level of the window that ends at <paramref name="endIndex"/> for the given direction, for a caller that knows the direction of the trend (the strategy of the converter: the direction of the last
+    /// block). The threshold of <c>ShouldReverse</c> is exactly this value with <paramref name="endIndex"/> = the index of the last block.
+    /// </summary>
+    public static bool TryGetThreshold(IList<ThreeLineBreakBlock> blocks, int endIndex, bool isUp, int lineCount, out decimal threshold)
+        => TryGetLevel(new ListBlocks(blocks), endIndex, isUp, lineCount, out threshold, out _);
+
+    private static bool TryDescribeBlock<TSource>(in TSource source, int index, int lineCount, out decimal reversalPrice, out int originIndex)
+        where TSource : struct, IBlockSource
+    {
+        if (index < 0 || index >= source.Count)
+        {
+            reversalPrice = 0m;
+            originIndex = -1;
+            return false;
+        }
+
+        return TryGetLevel(in source, index, source.IsUpAt(index), lineCount, out reversalPrice, out originIndex);
+    }
+
+    private static bool TryGetLevel<TSource>(in TSource source, int endIndex, bool isUp, int lineCount, out decimal level, out int originIndex)
+        where TSource : struct, IBlockSource
+    {
+        level = 0m;
+        originIndex = -1;
+        if (lineCount < 1 || endIndex < 0 || endIndex >= source.Count) return false;
+
+        int first = Math.Max(0, endIndex - lineCount + 1);
+        decimal best = isUp ? decimal.MaxValue : decimal.MinValue;
+        int origin = -1;
+        for (int i = first; i <= endIndex; i++)
+        {
+            if (isUp)
+            {
+                decimal low = source.LowAt(i);
+                if (low <= best)
+                {
+                    best = low;
+                    origin = i;
+                }
+            }
+            else
+            {
+                decimal high = source.HighAt(i);
+                if (high >= best)
+                {
+                    best = high;
+                    origin = i;
+                }
+            }
+        }
+
+        level = best;
+        originIndex = origin;
         return true;
     }
 }

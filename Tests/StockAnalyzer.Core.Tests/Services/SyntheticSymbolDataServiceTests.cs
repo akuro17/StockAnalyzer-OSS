@@ -701,16 +701,23 @@ public class SyntheticSymbolDataServiceTests
         var aligner = new ComparisonDataAligner(parquetService);
         var service = new SyntheticSymbolDataService(parquetService, aligner);
 
+        // The stored bars grow with every update of the Data folder, so the number of bars of the pair is not a constant: it is the number of dates both legs have, from the legs as stored.
+        var leg2681 = await parquetService.LoadCandlesAsync("2681-T", TimeFrame.D1, 840);
+        var leg5016 = await parquetService.LoadCandlesAsync("5016-T", TimeFrame.D1, 840);
+        var datesOf2681 = leg2681.Select(c => c.Timestamp.Date).ToHashSet();
+        int commonDates = leg5016.Count(c => datesOf2681.Contains(c.Timestamp.Date));
+        Assert.True(commonDates > 0, "The two stored legs share no date.");
+
         // 1. Shorter leg as left leg: 5016-T / 2681-T
         var candles5016Over2681 = await service.LoadCandlesAsync("5016-T / 2681-T", TimeFrame.D1, 840);
-        Assert.Equal(390, candles5016Over2681.Count);
+        Assert.Equal(commonDates, candles5016Over2681.Count);
 
         // 2. Longer leg as left leg: 2681-T / 5016-T (previously returned 0 candles)
         var candles2681Over5016 = await service.LoadCandlesAsync("2681-T / 5016-T", TimeFrame.D1, 840);
-        Assert.Equal(390, candles2681Over5016.Count);
+        Assert.Equal(commonDates, candles2681Over5016.Count);
 
         // Verify timestamps match and prices are reciprocal
-        for (int i = 0; i < 390; i++)
+        for (int i = 0; i < commonDates; i++)
         {
             Assert.Equal(candles5016Over2681[i].Timestamp, candles2681Over5016[i].Timestamp);
             decimal product = candles5016Over2681[i].Close * candles2681Over5016[i].Close;

@@ -29,6 +29,67 @@ public class ThreeLineBreakConverterTests
         return result;
     }
 
+    private const int FidelitySeriesLength = 400;
+    private const int FidelitySeed = 20261129;
+    private const decimal FidelityBasePrice = 1000m;
+    private const int FidelityStepRange = 41;
+    private const int FidelityStepCentre = 20;
+
+    private static List<CoreCandleData> GenerateRandomWalk()
+    {
+        var random = new Random(FidelitySeed);
+        decimal close = FidelityBasePrice;
+        var closes = new decimal[FidelitySeriesLength];
+        for (int i = 0; i < closes.Length; i++)
+        {
+            close += random.Next(FidelityStepRange) - FidelityStepCentre;
+            closes[i] = close;
+        }
+
+        return GenerateCandles(closes);
+    }
+
+    [Fact]
+    public void Convert_RandomWalk_EveryBlockPriceIsASourceClose()
+    {
+        var candles = GenerateRandomWalk();
+        var closes = candles.Select(c => c.Close).ToHashSet();
+
+        var blocks = ThreeLineBreakConverter.Convert(candles);
+
+        Assert.NotEmpty(blocks);
+        Assert.All(blocks, b =>
+        {
+            Assert.Contains(b.OpenPrice, closes);
+            Assert.Contains(b.ClosePrice, closes);
+        });
+    }
+
+    [Fact]
+    public void Convert_RandomWalk_BlocksAreChainedAndEndOnTheirSourceClose()
+    {
+        var candles = GenerateRandomWalk();
+        var closeByTime = candles.ToDictionary(c => c.Timestamp, c => c.Close);
+
+        var blocks = ThreeLineBreakConverter.Convert(candles);
+
+        Assert.Equal(candles[0].Close, blocks[0].OpenPrice);
+        for (int i = 0; i < blocks.Length; i++)
+        {
+            if (i > 0) Assert.Equal(blocks[i - 1].ClosePrice, blocks[i].OpenPrice);
+            Assert.Equal(closeByTime[blocks[i].EndDate], blocks[i].ClosePrice);
+            Assert.Equal(blocks[i].ClosePrice > blocks[i].OpenPrice, blocks[i].IsUp);
+        }
+    }
+
+    [Fact]
+    public void Convert_NoCandles_SingleCandleAndFlatCloses_ProduceNoBlocks()
+    {
+        Assert.Empty(ThreeLineBreakConverter.Convert(new List<CoreCandleData>()));
+        Assert.Empty(ThreeLineBreakConverter.Convert(GenerateCandles(10)));
+        Assert.Empty(ThreeLineBreakConverter.Convert(GenerateCandles(10, 10, 10, 10)));
+    }
+
     [Fact]
     public void Convert_LineCount3_ReversesCorrectly()
     {

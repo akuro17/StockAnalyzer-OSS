@@ -199,12 +199,12 @@ public class ThreeLineBreakOverlayEngineTests
     }
 
     /// <summary>
-    /// CHARACTERIZATION of finding F-5 (not a fix): the Data tab row "Reversal" of the Three Line Break chart type (DataWindowViewModel, the loop over
-    /// <c>blocks[target - lineCount .. target - 1]</c>) leaves the hovered block out, while the converter's reversal rule (<see cref="StandardThreeLineBreakStrategy.ShouldReverse"/>) includes the last block.
-    /// The overlay follows the rule the converter applies (owner decision D-4 = A); the Data tab row is untouched. If the Data tab is ever corrected, this test must be revisited together with it.
+    /// Finding F-5 is resolved (owner decision U-10 = B, 2026-11-29): the Data tab row "Reversal" of the Three Line Break chart type used the blocks <c>[target - lineCount .. target - 1]</c> and left the hovered block out,
+    /// one block off the converter's rule (<see cref="StandardThreeLineBreakStrategy.ShouldReverse"/>, hovered block included). Every consumer now uses the one definition (<see cref="ThreeLineBreakLevels"/>): the Data tab,
+    /// the chart line and label, the converter and this overlay all report the same level. The old window is kept below only to show that it would give a different number.
     /// </summary>
     [Fact]
-    public void Characterization_F5_DataTabLeavesTheHoveredBlockOut_TheConverterRuleIncludesIt()
+    public void F5_TheDataTabLevel_TheConverterRuleAndTheOverlay_Agree()
     {
         const int lineCount = 3;
         var candles = FromCloses(10m, 11m, 12m, 13m, 14m); // four up blocks with lows 10, 11, 12, 13
@@ -212,15 +212,20 @@ public class ThreeLineBreakOverlayEngineTests
         Assert.Equal(4, blocks.Length);
         int target = 3;
 
-        // The Data tab formula, copied from DataWindowViewModel (targetBlockIndex >= lineCount, up trend): lowest low of blocks [target - lineCount, target - 1].
-        decimal dataTab = decimal.MaxValue;
-        for (int b = target - lineCount; b < target; b++) dataTab = Math.Min(dataTab, blocks[b].Low);
+        // The window the Data tab used before the decision: lowest low of blocks [target - lineCount, target - 1].
+        decimal formerDataTab = decimal.MaxValue;
+        for (int b = target - lineCount; b < target; b++) formerDataTab = Math.Min(formerDataTab, blocks[b].Low);
 
         // The rule the converter applies for the next reversal, through the strategy class itself.
         new StandardThreeLineBreakStrategy().ShouldReverse(blocks[target].ClosePrice, blocks.ToList(), blocks[target].IsUp, lineCount, Tolerance, out decimal converterRule);
 
-        Assert.Equal(10m, dataTab);
+        // What the Data tab and the chart show now.
+        Assert.True(ThreeLineBreakLevels.TryDescribe(blocks, target, lineCount, out decimal dataTab, out int origin));
+
+        Assert.Equal(10m, formerDataTab);
         Assert.Equal(11m, converterRule);
+        Assert.Equal(converterRule, dataTab);
+        Assert.Equal(1, origin);
 
         // The overlay reports the converter's rule.
         var series = Run(candles, lineCount);

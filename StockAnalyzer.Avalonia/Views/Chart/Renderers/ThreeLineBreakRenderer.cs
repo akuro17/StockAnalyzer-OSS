@@ -6,6 +6,7 @@ using StockAnalyzer.Avalonia.Views.Chart;
 using StockAnalyzer.Core.Models;
 using System.Linq;
 using StockAnalyzer.Core.Theme; // Added for AppTheme
+using StockAnalyzer.Core.Utilities;
 using StockAnalyzer.Avalonia.Utilities;
 using StockAnalyzer.Avalonia.Drawing;
 
@@ -104,70 +105,21 @@ public sealed class ThreeLineBreakRenderer : IChartRenderer, IDisposable, IAxisP
             // Draw Border
             canvas.DrawRect(rect, _borderPaint);
         }
-        // Reversal Trigger Line Visualization
-        if (candleCount > 0)
+        // Reversal Trigger Line Visualization: the level the next close has to break, of the NEWEST block, while that block is in view (the same condition as the axis label).
+        if (config.ShowReversalLine && TryGetNewestBlockLevel(snapshot, lineCount, out decimal reversalPrice, out int originAbsoluteIndex))
         {
-            var lastBlock = candles[candleCount - 1];
-            bool isLastUp = lastBlock.Close >= lastBlock.Open;
+            // Draw horizontal dashed line for Reversal Price
+            float yReversal = (float)t.ChartToScreen(new ChartPoint(DateTime.MinValue, reversalPrice)).Y + (float)chartArea.Top;
 
-            decimal reversalPrice = 0;
-            int reversalOriginIndex = candleCount - 1; // Default to last candle
+            // Start line from the exact block that holds the level, from the centre of that block; from the left edge when that block is left of the view
+            float originX = (float)t.ChartToScreen(new ChartPoint(new DateTime(originAbsoluteIndex), 0)).X + (float)chartArea.Left;
+            float startX = Math.Max((float)chartArea.Left, originX + columnWidth / 2f);
+            float endX = (float)chartArea.Right;
 
-            if (candleCount >= lineCount + 1)
+            if (startX < endX)
             {
-                int startIdx = candleCount - 1 - lineCount;
-                if (isLastUp)
-                {
-                    decimal lowestLow = decimal.MaxValue;
-                    for (int j = startIdx; j < candleCount - 1; j++)
-                    {
-                        decimal blockLow = Math.Min(candles[j].Open, candles[j].Close);
-                        if (blockLow <= lowestLow)
-                        {
-                            lowestLow = blockLow;
-                            reversalOriginIndex = j;
-                        }
-                    }
-                    reversalPrice = lowestLow;
-                }
-                else
-                {
-                    decimal highestHigh = decimal.MinValue;
-                    for (int j = startIdx; j < candleCount - 1; j++)
-                    {
-                        decimal blockHigh = Math.Max(candles[j].Open, candles[j].Close);
-                        if (blockHigh >= highestHigh)
-                        {
-                            highestHigh = blockHigh;
-                            reversalOriginIndex = j;
-                        }
-                    }
-                    reversalPrice = highestHigh;
-                }
-            }
-            else
-            {
-                reversalPrice = isLastUp ? Math.Min(lastBlock.Open, lastBlock.Close) : Math.Max(lastBlock.Open, lastBlock.Close);
-            }
-
-            if (config.ShowReversalLine)
-            {
-                // Draw horizontal dashed line for Reversal Price
-                float yReversal = (float)t.ChartToScreen(new ChartPoint(DateTime.MinValue, reversalPrice)).Y + (float)chartArea.Top;
-
-                // Start line from the exact block that provides the reversal point
-                int originAbsoluteIndex = snapshot.StartIndex + reversalOriginIndex;
-                float originX = (float)t.ChartToScreen(new ChartPoint(new DateTime(originAbsoluteIndex), 0)).X + (float)chartArea.Left;
-
-                // Start from the center of that block
-                float startX = originX + columnWidth / 2f;
-                float endX = (float)chartArea.Right;
-
-                if (startX < endX)
-                {
-                    _reversalLinePaint.Color = config.ReversalLineColor.ToSkColor();
-                    canvas.DrawLine(startX, yReversal, endX, yReversal, _reversalLinePaint);
-                }
+                _reversalLinePaint.Color = config.ReversalLineColor.ToSkColor();
+                canvas.DrawLine(startX, yReversal, endX, yReversal, _reversalLinePaint);
             }
         }
 
@@ -177,57 +129,35 @@ public sealed class ThreeLineBreakRenderer : IChartRenderer, IDisposable, IAxisP
 
     /* parseColor method removed - using ColorHelper */
 
+    /// <summary>
+    /// The level the next close has to break, of the NEWEST block (the last of <see cref="ChartDataSnapshot.AllCandles"/>), and the absolute index of the block that holds it. False while the newest block
+    /// is not inside the snapshot range (<c>StartIndex &lt;= newest &lt;= EndIndex</c>) or when the level is not defined. The one condition of both the dashed line and the axis label, so they appear and
+    /// disappear together. The definition itself is <see cref="ThreeLineBreakLevels"/>.
+    /// </summary>
+    private static bool TryGetNewestBlockLevel(ChartDataSnapshot snapshot, int lineCount, out decimal level, out int originAbsoluteIndex)
+    {
+        level = 0m;
+        originAbsoluteIndex = -1;
+        var blocks = snapshot.AllCandles;
+        if (blocks == null || blocks.Count == 0) return false;
+
+        int newest = blocks.Count - 1;
+        if (newest < snapshot.StartIndex || newest > snapshot.EndIndex) return false;
+
+        return ThreeLineBreakLevels.TryDescribe(blocks, newest, lineCount, out level, out originAbsoluteIndex);
+    }
+
     public System.Collections.Generic.IEnumerable<AxisLabelRequest> GetAxisProjections(ChartDataSnapshot snapshot, IChartRenderConfig baseConfig)
     {
-        if (baseConfig is not IThreeLineBreakRenderConfig config || snapshot.Candles == null || snapshot.Candles.Count == 0) yield break;
+        if (baseConfig is not IThreeLineBreakRenderConfig config || !config.ShowReversalPrice) yield break;
+        if (!TryGetNewestBlockLevel(snapshot, config.ThreeLineBreakLineCount, out decimal reversalPrice, out _)) yield break;
 
-        int lineCount = config.ThreeLineBreakLineCount;
-        var candles = snapshot.Candles;
-        int candleCount = candles.Count;
-        var lastBlock = candles[candleCount - 1];
-        bool isLastUp = lastBlock.Close >= lastBlock.Open;
-
-        decimal reversalPrice = 0;
-
-        if (candleCount >= lineCount + 1)
-        {
-            int startIdx = candleCount - 1 - lineCount;
-            if (isLastUp)
-            {
-                decimal lowestLow = decimal.MaxValue;
-                for (int j = startIdx; j < candleCount - 1; j++)
-                {
-                    decimal blockLow = Math.Min(candles[j].Open, candles[j].Close);
-                    if (blockLow <= lowestLow) lowestLow = blockLow;
-
-                }
-                reversalPrice = lowestLow;
-            }
-            else
-            {
-                decimal highestHigh = decimal.MinValue;
-                for (int j = startIdx; j < candleCount - 1; j++)
-                {
-                    decimal blockHigh = Math.Max(candles[j].Open, candles[j].Close);
-                    if (blockHigh >= highestHigh) highestHigh = blockHigh;
-                }
-                reversalPrice = highestHigh;
-            }
-        }
-        else
-        {
-            reversalPrice = isLastUp ? Math.Min(lastBlock.Open, lastBlock.Close) : Math.Max(lastBlock.Open, lastBlock.Close);
-        }
-
-        if (config.ShowReversalPrice)
-        {
-            yield return new AxisLabelRequest(
-                Value: reversalPrice,
-                Color: config.ReversalLineColor.ToSkColor(),
-                Label: reversalPrice.ToString("0.00"),
-                Style: AxisLabelStyle.Default
-            );
-        }
+        yield return new AxisLabelRequest(
+            Value: reversalPrice,
+            Color: config.ReversalLineColor.ToSkColor(),
+            Label: reversalPrice.ToString("0.00"),
+            Style: AxisLabelStyle.Default
+        );
     }
 
     public void Dispose()

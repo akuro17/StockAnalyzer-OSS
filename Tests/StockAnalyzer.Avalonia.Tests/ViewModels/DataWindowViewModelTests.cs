@@ -722,6 +722,46 @@ public class DataWindowViewModelTests : IDisposable
         Assert.Matches(@"^\d+\.\d{3}$", _sut.ThreeLineBreakReversalText);
     }
 
+    /// <summary>Closes that make a block per candle: a steady staircase (up: 10, 11, 12, 13, 14 gives four up blocks with lows 10, 11, 12, 13; down mirrored).</summary>
+    private static List<CoreCandleData> Staircase(bool up)
+    {
+        decimal[] closes = up ? new[] { 10m, 11m, 12m, 13m, 14m } : new[] { 20m, 19m, 18m, 17m, 16m };
+        return closes.Select((c, i) => new CoreCandleData(new DateTime(2026, 1, 1).AddDays(i), c, c, c, c, 1000)).ToList();
+    }
+
+    [Theory]
+    [InlineData(true, 0, "10.000")]    // the first block: its own low
+    [InlineData(true, 1, "10.000")]    // window blocks 0..1 (fewer than lineCount, the hovered block included)
+    [InlineData(true, 2, "10.000")]    // window blocks 0..2
+    [InlineData(true, 3, "11.000")]    // window blocks 1..3: the level the next close has to break (the rule of the converter)
+    [InlineData(false, 0, "20.000")]
+    [InlineData(false, 1, "20.000")]
+    [InlineData(false, 2, "20.000")]
+    [InlineData(false, 3, "19.000")]
+    public void Receive_OnAThreeLineBreakBlock_ShowsTheLevelTheNextCloseHasToBreak_TheHoveredBlockIncluded(bool up, int block, string expected)
+    {
+        _chartViewModel.ChartType = ChartType.ThreeLineBreak;
+        _chartViewModel.Candles = Staircase(up);
+        Assert.Equal(3, _chartViewModel.ThreeLineBreakLineCount);
+
+        _sut.Receive(Hover(relativeIndex: block, new DateTime(2026, 1, 1).AddDays(block + 1)));
+
+        Assert.Equal(expected, _sut.ThreeLineBreakReversalText);
+    }
+
+    [Theory]
+    [InlineData(true, "11.000")]
+    [InlineData(false, "19.000")]
+    public void Refresh_WithoutAHover_ShowsTheLevelOfTheNewestThreeLineBreakBlock(bool up, string expected)
+    {
+        _chartViewModel.ChartType = ChartType.ThreeLineBreak;
+        _chartViewModel.Candles = Staircase(up);
+
+        _messenger.Send(new IndicatorResultsUpdatedMessage());
+
+        Assert.Equal(expected, _sut.ThreeLineBreakReversalText);
+    }
+
     [Fact]
     public void Receive_OnReverseWatch_ShowsTheAveragePriceWithThreeDecimals()
     {

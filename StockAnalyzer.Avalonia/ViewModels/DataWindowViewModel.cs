@@ -1785,33 +1785,10 @@ public partial class DataWindowViewModel : ViewModelBase,
                     }
                     ThreeLineBreakCountText = DisplayFormat.Count(count);
 
-                    decimal reversalPrice = 0;
-                    if (targetBlockIndex >= lineCount)
-                    {
-                        int lookback = lineCount;
-                        if (currentIsUp)
-                        {
-                            decimal revLow = decimal.MaxValue;
-                            int startIdx = targetBlockIndex - lookback;
-                            for (int b = startIdx; b < targetBlockIndex; b++)
-                                if (blocks[b].Low < revLow) revLow = blocks[b].Low;
-                            reversalPrice = revLow;
-                        }
-                        else
-                        {
-                            decimal revHigh = decimal.MinValue;
-                            int startIdx = targetBlockIndex - lookback;
-                            for (int b = startIdx; b < targetBlockIndex; b++)
-                                if (blocks[b].High > revHigh) revHigh = blocks[b].High;
-                            reversalPrice = revHigh;
-                        }
-                    }
-                    else
-                    {
-                        reversalPrice = currentIsUp ? targetBlock.Low : targetBlock.High;
-                    }
-
-                    ThreeLineBreakReversalText = DisplayFormat.Price(reversalPrice);
+                    // The level the next close has to break: the window of the hovered block, itself included (the one definition of the converter, the overlay and the chart).
+                    ThreeLineBreakReversalText = StockAnalyzer.Core.Utilities.ThreeLineBreakLevels.TryDescribe(blocks, targetBlockIndex, lineCount, out decimal reversalPrice, out _)
+                        ? DisplayFormat.Price(reversalPrice)
+                        : string.Empty;
                 }
             }
             IsHighVisible = false;
