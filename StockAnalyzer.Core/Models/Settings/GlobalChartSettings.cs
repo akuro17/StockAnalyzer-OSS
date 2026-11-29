@@ -63,9 +63,10 @@ public sealed record GlobalChartSettings
     public bool ShowTickerInsteadOfValue { get; init; } = false;
 
     // --- Layout & Visuals ---
-    public float TopMargin { get; init; } = 0f;
-    public float BottomMargin { get; init; } = 30f;
-    public float RightMargin { get; init; } = 65f;
+    public float TopMargin { get; init; } = ChartConstants.MarginTop;
+    public float BottomMargin { get; init; } = ChartConstants.MarginBottom;
+    public float RightMargin { get; init; } = ChartConstants.MarginRight;
+    public float LeftMargin { get; init; } = ChartConstants.MarginLeft;
     public bool IsSubWindowVisible { get; init; } = true;
 
     /// <summary>
@@ -335,6 +336,12 @@ public sealed record GlobalChartSettings
             return true;
         }
 
+        static float SanitizeMargin(float value, float fallback)
+        {
+            if (!float.IsFinite(value)) return fallback;
+            return Math.Clamp(value, ChartConstants.MinChartMargin, ChartConstants.MaxChartMargin);
+        }
+
         double snapDistance = SmartGuideSnapDistance;
         if (double.IsNaN(snapDistance) || double.IsInfinity(snapDistance) ||
             snapDistance < ChartSettingsConstants.MinSmartGuideSnapDistance ||
@@ -428,9 +435,10 @@ public sealed record GlobalChartSettings
                 : Math.Clamp(ScatterHeatmapFontSize, ChartSettingsConstants.MinScatterHeatmapFontSize, ChartSettingsConstants.MaxScatterHeatmapFontSize),
             ScatterHeatmapTextColor = IsValidHexColor(ScatterHeatmapTextColor) ? ScatterHeatmapTextColor : ChartSettingsConstants.DefaultScatterHeatmapTextColor,
             ScatterHeatmapTextAlignment = Enum.IsDefined(ScatterHeatmapTextAlignment) ? ScatterHeatmapTextAlignment : ChartSettingsConstants.DefaultScatterHeatmapTextAlignment,
-            TopMargin = Math.Clamp(TopMargin, 0f, 200f),
-            BottomMargin = Math.Clamp(BottomMargin, 0f, 200f),
-            RightMargin = Math.Clamp(RightMargin, 0f, 200f)
+            TopMargin = SanitizeMargin(TopMargin, ChartConstants.MarginTop),
+            BottomMargin = SanitizeMargin(BottomMargin, ChartConstants.MarginBottom),
+            RightMargin = SanitizeMargin(RightMargin, ChartConstants.MarginRight),
+            LeftMargin = SanitizeMargin(LeftMargin, ChartConstants.MarginLeft)
         };
 
         if (isOldRainbow)

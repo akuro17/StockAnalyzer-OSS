@@ -86,6 +86,8 @@ public sealed class ScreenerTemplateEvaluator : IScreenerTemplateEvaluator
             }
         }
 
+        sharedContext = await ScoreCrossSectionalColumnsOnceAsync(symbols, entries, sharedContext, asOfDate, ct).ConfigureAwait(false);
+
         HashSet<string>? combined = null;
         var symbolList = symbols.ToList();
 
@@ -173,6 +175,8 @@ public sealed class ScreenerTemplateEvaluator : IScreenerTemplateEvaluator
             }
         }
 
+        sharedContext = await ScoreCrossSectionalColumnsOnceAsync(symbols, entries, sharedContext, asOfDate, ct).ConfigureAwait(false);
+
         // The same fold as EvaluateAsync (the preceding entry's LogicalOperator: Or unions, anything else intersects); only the scan of one entry differs.
         HashSet<string>? combined = null;
         var scans = new List<ScreenerSideFramesResult>(entries.Count);
@@ -203,6 +207,37 @@ public sealed class ScreenerTemplateEvaluator : IScreenerTemplateEvaluator
         }
 
         return Merge(combined ?? new HashSet<string>(), scans);
+    }
+
+    /// <summary>
+    /// Scores the relative columns (percentile, quartile, sector Z) the enabled <paramref name="entries"/> read ONCE for the whole template, so that the scan of each entry finds them in
+    /// the shared context instead of scoring them again (as RS Rating and the universe breadth are computed once). Today's snapshot: with an as-of date nothing is scored.
+    /// </summary>
+    private async Task<IScreenerEvaluationContext?> ScoreCrossSectionalColumnsOnceAsync(
+        IReadOnlyList<string> symbols,
+        IReadOnlyList<ScreenerIndicatorEntry> entries,
+        IScreenerEvaluationContext? sharedContext,
+        DateOnly? asOfDate,
+        CancellationToken ct)
+    {
+        if (asOfDate is not null)
+        {
+            return sharedContext;
+        }
+
+        // RS Rating is used but this evaluator has no provider to compute it: the service computes it itself, but only for a scan that is given no context. A context made
+        // here would suppress that, so the scans keep scoring the relative columns themselves (the answer is the same, the metadata is read once more per entry).
+        if (sharedContext == null && ScreenerRsRatingInspector.UsesRsRating(entries))
+        {
+            return sharedContext;
+        }
+
+        List<string> metrics = ScreenerCrossSectionalInspector.ReferencedMetrics(entries)
+            .Where(metric => !(sharedContext?.HasCrossSectionalMetric(metric) ?? false))
+            .ToList();
+        return metrics.Count == 0
+            ? sharedContext
+            : await _screenerService.ScoreCrossSectionalColumnsAsync(symbols, metrics, sharedContext, ct).ConfigureAwait(false);
     }
 
     /// <summary>

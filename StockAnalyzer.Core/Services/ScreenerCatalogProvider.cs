@@ -26,10 +26,13 @@ public class ScreenerCatalogProvider : IScreenerCatalogProvider
 
     /// <inheritdoc />
     public IReadOnlyList<ScreenerCatalogItem> GetCatalogItemsForScreener(IIndicatorFactory? indicatorFactory = null)
-        => BuildCatalogItems(indicatorFactory, ScreenerIndicatorEligibility.IsTypeBlocked);
+        => BuildCatalogItems(indicatorFactory, ScreenerIndicatorEligibility.IsTypeBlocked, includeCrossSectionalColumns: true);
 
-    /// <summary>The one catalog builder; the two public members differ only in which indicator types they leave out.</summary>
-    private IReadOnlyList<ScreenerCatalogItem> BuildCatalogItems(IIndicatorFactory? indicatorFactory, Func<IndicatorType, bool> isTypeBlocked)
+    /// <summary>
+    /// The one catalog builder; the two public members differ only in which indicator types they leave out and in the cross-sectional columns
+    /// (<see cref="ScreenerCrossSectionalColumns"/>), which only the Screener offers: they need the scan's universe, which a backtest or a scatter metric does not have.
+    /// </summary>
+    private IReadOnlyList<ScreenerCatalogItem> BuildCatalogItems(IIndicatorFactory? indicatorFactory, Func<IndicatorType, bool> isTypeBlocked, bool includeCrossSectionalColumns = false)
     {
         var items = new List<ScreenerCatalogItem>();
 
@@ -110,7 +113,7 @@ public class ScreenerCatalogProvider : IScreenerCatalogProvider
         items.AddRange(sortedIndicators);
 
         // 2. Custom Columns catalog
-        AddColumnCatalogItems(items);
+        AddColumnCatalogItems(items, includeCrossSectionalColumns);
 
         // 3. Screening Criteria catalog
         AddCriteriaCatalogItems(items);
@@ -160,9 +163,35 @@ public class ScreenerCatalogProvider : IScreenerCatalogProvider
         IIndicatorFactory? indicatorFactory = null) =>
         IndicatorOutputSeriesResolver.Normalize(type, outputName, priceSource, indicatorFactory);
 
-    private static void AddColumnCatalogItems(List<ScreenerCatalogItem> items)
+    /// <summary>The catalog group of a registry category (one rule for the registry columns and for the cross-sectional columns derived from them).</summary>
+    private static string GroupOfCategory(string? category) => category switch
+    {
+        "Basic" => ScreenerGroupNames.Basic,
+        "PriceVolume" => ScreenerGroupNames.PriceVolume,
+        "Ratio" => ScreenerGroupNames.Profitability,
+        "Financial" => ScreenerGroupNames.FinancialHealth,
+        "Valuation" => ScreenerGroupNames.Valuation,
+        _ => ScreenerGroupNames.Basic
+    };
+
+    private static void AddColumnCatalogItems(List<ScreenerCatalogItem> items, bool includeCrossSectionalColumns)
     {
         var tempCols = new List<ScreenerCatalogItem>();
+
+        if (includeCrossSectionalColumns)
+        {
+            foreach (CrossSectionalColumnDefinition derived in ScreenerCrossSectionalColumns.All)
+            {
+                tempCols.Add(new ScreenerCatalogItem
+                {
+                    CategoryType = ScreenerItemCategoryType.Column,
+                    GroupName = GroupOfCategory(derived.Category),
+                    ColumnMemberName = derived.MemberName,
+                    ShortName = derived.Name,
+                    DisplayName = derived.Description
+                });
+            }
+        }
 
         foreach (var col in WatchlistColumnRegistry.AllColumns)
         {
@@ -171,15 +200,7 @@ public class ScreenerCatalogProvider : IScreenerCatalogProvider
             if (col.MemberName == "Symbol") continue;
 
             string shortName = col.DisplayName ?? col.MemberName;
-            string group = col.Category switch
-            {
-                "Basic" => ScreenerGroupNames.Basic,
-                "PriceVolume" => ScreenerGroupNames.PriceVolume,
-                "Ratio" => ScreenerGroupNames.Profitability,
-                "Financial" => ScreenerGroupNames.FinancialHealth,
-                "Valuation" => ScreenerGroupNames.Valuation,
-                _ => ScreenerGroupNames.Basic
-            };
+            string group = GroupOfCategory(col.Category);
             string desc = col.Description ?? col.MemberName;
 
             tempCols.Add(new ScreenerCatalogItem

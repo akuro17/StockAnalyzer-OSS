@@ -3,6 +3,7 @@ using SkiaSharp;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Analysis;
 using StockAnalyzer.Core.Models.Parameters;
+using StockAnalyzer.Core.Models.Rendering;
 using StockAnalyzer.Core.Theme;
 using StockAnalyzer.Avalonia.Models;
 using StockAnalyzer.Avalonia.Drawing;
@@ -59,7 +60,9 @@ public readonly record struct CandlestickRenderConfig(
     bool CrosshairLabelVisible,
     int MultiWavePatternMaxLines,
     IndicatorColor? MultiWaveBullishColor,
-    IndicatorColor? MultiWaveBearishColor
+    IndicatorColor? MultiWaveBearishColor,
+    AxisScaleSpec? LeftYAxisScale = null,
+    AxisScaleSpec? TopXAxisScale = null
 ) : ICandlestickRenderConfig
 {
     public static CandlestickRenderConfig Create(
@@ -118,7 +121,9 @@ public readonly record struct ReverseWatchRenderConfig(
     IndicatorColor Phase1Color, IndicatorColor Phase2Color, IndicatorColor Phase3Color, IndicatorColor Phase4Color,
     IndicatorColor Phase5Color, IndicatorColor Phase6Color, IndicatorColor Phase7Color, IndicatorColor Phase8Color,
     int MultiWavePatternMaxLines,
-    IndicatorColor? MultiWaveBullishColor, IndicatorColor? MultiWaveBearishColor
+    IndicatorColor? MultiWaveBullishColor, IndicatorColor? MultiWaveBearishColor,
+    AxisScaleSpec? LeftYAxisScale = null,
+    AxisScaleSpec? TopXAxisScale = null
 ) : IReverseWatchRenderConfig
 {
     public IndicatorColor GetPhaseColor(ReverseWatchPhase phase) => phase switch
@@ -172,7 +177,9 @@ public readonly record struct RenkoRenderConfig(
     IndicatorColor NeutralColor,
     IndicatorColor RenkoBullishColor, IndicatorColor RenkoBearishColor, double RenkoBrickSize, int RenkoReversalBricks,
     int MultiWavePatternMaxLines,
-    IndicatorColor? MultiWaveBullishColor, IndicatorColor? MultiWaveBearishColor
+    IndicatorColor? MultiWaveBullishColor, IndicatorColor? MultiWaveBearishColor,
+    AxisScaleSpec? LeftYAxisScale = null,
+    AxisScaleSpec? TopXAxisScale = null
 ) : IRenkoRenderConfig
 {
     public static RenkoRenderConfig Create(IChartRenderSettings settings, decimal currentPrice, int visibleStartIndex, int visibleCandleCount, StockAnalyzer.Core.Models.Point mousePosition, ICoordinateTransform? transform, double renderScaling)
@@ -212,7 +219,9 @@ public readonly record struct PnfRenderConfig(
     bool PnfShowDoubleBreakout, bool PnfShowTripleBreakout, bool PnfShowTrendlineBreakout, bool PnfShowTriangleBreakout, bool PnfShowCatapultBreakout,
     IndicatorColor PnfBreakoutBullishColor, IndicatorColor PnfBreakoutBearishColor,
     int MultiWavePatternMaxLines,
-    IndicatorColor? MultiWaveBullishColor, IndicatorColor? MultiWaveBearishColor
+    IndicatorColor? MultiWaveBullishColor, IndicatorColor? MultiWaveBearishColor,
+    AxisScaleSpec? LeftYAxisScale = null,
+    AxisScaleSpec? TopXAxisScale = null
 ) : IPnfRenderConfig
 {
     public static PnfRenderConfig Create(IChartRenderSettings settings, decimal currentPrice, int visibleStartIndex, int visibleCandleCount, StockAnalyzer.Core.Models.Point mousePosition, ICoordinateTransform? transform, double renderScaling)
@@ -253,7 +262,9 @@ public readonly record struct KagiRenderConfig(
     IndicatorColor KagiBullishColor, IndicatorColor KagiBearishColor, double KagiReversalAmount, bool IsKagiPercentageMode,
     double KagiReversalPercent, float KagiLineThickness, int KagiInitialColumn,
     int MultiWavePatternMaxLines,
-    IndicatorColor? MultiWaveBullishColor, IndicatorColor? MultiWaveBearishColor
+    IndicatorColor? MultiWaveBullishColor, IndicatorColor? MultiWaveBearishColor,
+    AxisScaleSpec? LeftYAxisScale = null,
+    AxisScaleSpec? TopXAxisScale = null
 ) : IKagiRenderConfig
 {
     public static KagiRenderConfig Create(IChartRenderSettings settings, decimal currentPrice, int visibleStartIndex, int visibleCandleCount, StockAnalyzer.Core.Models.Point mousePosition, ICoordinateTransform? transform, double renderScaling)
@@ -293,7 +304,9 @@ public readonly record struct ThreeLineBreakRenderConfig(
     IndicatorColor ThreeLineBreakBullishColor, IndicatorColor ThreeLineBreakBearishColor, int ThreeLineBreakLineCount,
     bool ShowReversalLine, bool ShowReversalPrice, IndicatorColor ReversalLineColor,
     int MultiWavePatternMaxLines,
-    IndicatorColor? MultiWaveBullishColor, IndicatorColor? MultiWaveBearishColor
+    IndicatorColor? MultiWaveBullishColor, IndicatorColor? MultiWaveBearishColor,
+    AxisScaleSpec? LeftYAxisScale = null,
+    AxisScaleSpec? TopXAxisScale = null
 ) : IThreeLineBreakRenderConfig
 {
     public static ThreeLineBreakRenderConfig Create(IChartRenderSettings settings, decimal currentPrice, int visibleStartIndex, int visibleCandleCount, StockAnalyzer.Core.Models.Point mousePosition, ICoordinateTransform? transform, double renderScaling)
@@ -331,7 +344,9 @@ public readonly record struct OhlcBarRenderConfig(
     IndicatorColor NeutralColor,
     IndicatorColor OhlcBullishColor, IndicatorColor OhlcBearishColor,
     int MultiWavePatternMaxLines,
-    IndicatorColor? MultiWaveBullishColor, IndicatorColor? MultiWaveBearishColor
+    IndicatorColor? MultiWaveBullishColor, IndicatorColor? MultiWaveBearishColor,
+    AxisScaleSpec? LeftYAxisScale = null,
+    AxisScaleSpec? TopXAxisScale = null
 ) : IOhlcBarRenderConfig
 {
     public static OhlcBarRenderConfig Create(IChartRenderSettings settings, decimal currentPrice, int visibleStartIndex, int visibleCandleCount, StockAnalyzer.Core.Models.Point mousePosition, ICoordinateTransform? transform, double renderScaling)
@@ -367,7 +382,9 @@ public readonly record struct LineChartRenderConfig(
     IndicatorColor NeutralColor,
     IndicatorColor LineChartColor, bool ShowLineMarkers,
     int MultiWavePatternMaxLines,
-    IndicatorColor? MultiWaveBullishColor, IndicatorColor? MultiWaveBearishColor
+    IndicatorColor? MultiWaveBullishColor, IndicatorColor? MultiWaveBearishColor,
+    AxisScaleSpec? LeftYAxisScale = null,
+    AxisScaleSpec? TopXAxisScale = null
 ) : ILineChartRenderConfig
 {
     public static LineChartRenderConfig Create(IChartRenderSettings settings, decimal currentPrice, int visibleStartIndex, int visibleCandleCount, StockAnalyzer.Core.Models.Point mousePosition, ICoordinateTransform? transform, double renderScaling)
@@ -403,7 +420,9 @@ public readonly record struct AreaChartRenderConfig(
     IndicatorColor NeutralColor,
     IndicatorColor AreaChartColor, bool ShowAreaMarkers,
     int MultiWavePatternMaxLines,
-    IndicatorColor? MultiWaveBullishColor, IndicatorColor? MultiWaveBearishColor
+    IndicatorColor? MultiWaveBullishColor, IndicatorColor? MultiWaveBearishColor,
+    AxisScaleSpec? LeftYAxisScale = null,
+    AxisScaleSpec? TopXAxisScale = null
 ) : IAreaChartRenderConfig
 {
     public static AreaChartRenderConfig Create(IChartRenderSettings settings, decimal currentPrice, int visibleStartIndex, int visibleCandleCount, StockAnalyzer.Core.Models.Point mousePosition, ICoordinateTransform? transform, double renderScaling)
@@ -440,7 +459,9 @@ public readonly record struct DotChartRenderConfig(
     IndicatorColor DotUpColor, IndicatorColor DotDownColor, IndicatorColor DotNaturalColor,
     double DotBaseRadius, DotShapeType DotShape, PriceType DotPriceType,
     int MultiWavePatternMaxLines,
-    IndicatorColor? MultiWaveBullishColor, IndicatorColor? MultiWaveBearishColor
+    IndicatorColor? MultiWaveBullishColor, IndicatorColor? MultiWaveBearishColor,
+    AxisScaleSpec? LeftYAxisScale = null,
+    AxisScaleSpec? TopXAxisScale = null
 ) : IDotChartRenderConfig
 {
     public static DotChartRenderConfig Create(IChartRenderSettings settings, decimal currentPrice, int visibleStartIndex, int visibleCandleCount, StockAnalyzer.Core.Models.Point mousePosition, ICoordinateTransform? transform, double renderScaling)
@@ -477,7 +498,9 @@ public readonly record struct HeikinAshiRenderConfig(
     IndicatorColor NeutralColor,
     IndicatorColor HeikinBullishColor, IndicatorColor HeikinBearishColor,
     int MultiWavePatternMaxLines,
-    IndicatorColor? MultiWaveBullishColor, IndicatorColor? MultiWaveBearishColor
+    IndicatorColor? MultiWaveBullishColor, IndicatorColor? MultiWaveBearishColor,
+    AxisScaleSpec? LeftYAxisScale = null,
+    AxisScaleSpec? TopXAxisScale = null
 ) : IHeikinAshiRenderConfig
 {
     public static HeikinAshiRenderConfig Create(IChartRenderSettings settings, decimal currentPrice, int visibleStartIndex, int visibleCandleCount, StockAnalyzer.Core.Models.Point mousePosition, ICoordinateTransform? transform, double renderScaling)
@@ -518,7 +541,9 @@ public readonly record struct ComparisonRenderConfig(
     SeriesColorIndex SeriesColorIndex,
     bool ShowTickerInsteadOfValue,
     int MultiWavePatternMaxLines,
-    IndicatorColor? MultiWaveBullishColor, IndicatorColor? MultiWaveBearishColor
+    IndicatorColor? MultiWaveBullishColor, IndicatorColor? MultiWaveBearishColor,
+    AxisScaleSpec? LeftYAxisScale = null,
+    AxisScaleSpec? TopXAxisScale = null
 ) : IComparisonRenderConfig
 {
     public static ComparisonRenderConfig Create(

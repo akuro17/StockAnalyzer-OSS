@@ -6,6 +6,7 @@ using SkiaSharp;
 using StockAnalyzer.Avalonia.Views.Chart;
 using StockAnalyzer.Avalonia.Drawing;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.Rendering;
 using StockAnalyzer.Avalonia.Common;
 
 namespace StockAnalyzer.Avalonia.Views.Chart.Renderers;
@@ -139,6 +140,21 @@ public sealed class AxisRenderer : IDisposable
         DrawPriceAxis(canvas, layout, snapshot, config, occlusions);
         DrawBorderLines(canvas, layout);
         DrawDateAxis(canvas, layout, snapshot, config);
+        DrawLeftValueAxis(canvas, layout, config, null);
+        DrawTopValueAxis(canvas, layout, config, null);
+    }
+
+    public void Render(SKCanvas canvas, ChartLayoutContext layout, ChartDataSnapshot snapshot, IChartRenderConfig config, AxisLabelRenderer? labelRenderer)
+    {
+        if (snapshot.Candles.Count == 0) return;
+
+        UpdateTheme(config);
+
+        DrawPriceAxis(canvas, layout, snapshot, config, labelRenderer?.GetResolvedLabels(AxisEdge.Right));
+        DrawBorderLines(canvas, layout);
+        DrawDateAxis(canvas, layout, snapshot, config, labelRenderer?.GetResolvedLabels(AxisEdge.Bottom));
+        DrawLeftValueAxis(canvas, layout, config, labelRenderer?.GetResolvedLabels(AxisEdge.Left));
+        DrawTopValueAxis(canvas, layout, config, labelRenderer?.GetResolvedLabels(AxisEdge.Top));
     }
 
     /// <summary>
@@ -319,12 +335,7 @@ public sealed class AxisRenderer : IDisposable
 
     private int GetDecimalPlaces(decimal step)
     {
-        if (step <= 0) return 2;
-        // The scale of a decimal (number of digits after the decimal point)
-        Span<int> bits = stackalloc int[4];
-        decimal.GetBits(step, bits);
-        int scale = (bits[3] >> 16) & 0x7F;
-        return Math.Clamp(scale, 0, 6);
+        return AxisScaleMath.GetDecimalPlaces(step);
     }
 
     private int FindClosestIndex(IReadOnlyList<CoreCandleData> candles, DateTime targetTime)
@@ -346,7 +357,7 @@ public sealed class AxisRenderer : IDisposable
         return Math.Max(0, Math.Min(candles.Count - 1, high));
     }
 
-    private void DrawDateAxis(SKCanvas canvas, ChartLayoutContext layout, ChartDataSnapshot snapshot, IChartRenderConfig config)
+    private void DrawDateAxis(SKCanvas canvas, ChartLayoutContext layout, ChartDataSnapshot snapshot, IChartRenderConfig config, IReadOnlyList<AxisLabelRenderer.ResolvedLabel>? bottomOcclusions = null)
     {
         var chartArea = layout.ChartArea;
 
@@ -594,9 +605,112 @@ public sealed class AxisRenderer : IDisposable
             if (drawX < (float)chartArea.Left) drawX = (float)chartArea.Left;
             if (drawX + textWidth > (float)chartArea.Right) drawX = (float)chartArea.Right - textWidth;
 
+            if (IsHorizontalOccluded(drawX, textWidth, bottomOcclusions)) continue;
+
             canvas.DrawText(label, drawX, axisBottomY + 15, paint);
             lastDrawnRightEdge = drawX + textWidth;
         }
+    }
+
+    private void DrawLeftValueAxis(
+        SKCanvas canvas,
+        ChartLayoutContext layout,
+        IChartRenderConfig config,
+        IReadOnlyList<AxisLabelRenderer.ResolvedLabel>? leftOcclusions)
+    {
+        if (config.LeftYAxisScale is not { IsVisible: true } spec) return;
+        var chartArea = layout.ChartArea;
+        if (chartArea.Width <= 0 || chartArea.Height <= 0 || spec.MaxValue <= spec.MinValue) return;
+
+        float leftX = MathF.Floor((float)chartArea.Left) + 0.5f;
+        canvas.DrawLine(leftX, (float)chartArea.Top, leftX, (float)chartArea.Bottom, _axisLinePaint);
+
+        decimal range = spec.MaxValue - spec.MinValue;
+        decimal roughStep = range / ChartTheme.HorizontalGridLineTarget;
+        decimal step = AxisScaleMath.CalculateNiceStep(roughStep);
+        if (step <= 0m) return;
+
+        decimal firstLine = Math.Ceiling(spec.MinValue / step) * step;
+        const float edgeMargin = 8f;
+        int safetyCounter = 0;
+
+        for (decimal val = firstLine; val <= spec.MaxValue && safetyCounter++ < StockAnalyzer.Avalonia.Common.ChartConstants.MaxRenderIterationLimit; val += step)
+        {
+            float screenY = AxisScaleMath.ValueToScreenY(val, chartArea, spec);
+            if (!float.IsFinite(screenY)) continue;
+
+            float y = MathF.Floor(screenY) + 0.5f;
+            if (IsOccluded(y, leftOcclusions)) continue;
+            if (y < (float)chartArea.Top + edgeMargin || y > (float)chartArea.Bottom - edgeMargin) continue;
+
+            string label = AxisScaleMath.FormatSpecValue(val, spec, step);
+            float textWidth = _textPaint.MeasureText(label);
+            // Never mutate shared _textPaint.TextAlign; compute left-aligned origin for right-aligned placement.
+            float drawX = MathF.Max(0f, leftX - 5f - textWidth);
+            float textY = y + _textPaint.TextSize / 2f - 2f;
+
+            canvas.DrawText(label, drawX, textY, _textPaint);
+        }
+    }
+
+    private void DrawTopValueAxis(
+        SKCanvas canvas,
+        ChartLayoutContext layout,
+        IChartRenderConfig config,
+        IReadOnlyList<AxisLabelRenderer.ResolvedLabel>? topOcclusions)
+    {
+        if (config.TopXAxisScale is not { IsVisible: true } spec) return;
+        var chartArea = layout.ChartArea;
+        if (chartArea.Width <= 0 || chartArea.Height <= 0 || spec.MaxValue <= spec.MinValue) return;
+
+        float topY = MathF.Floor((float)chartArea.Top) + 0.5f;
+        canvas.DrawLine((float)chartArea.Left, topY, (float)chartArea.Right, topY, _axisLinePaint);
+
+        decimal range = spec.MaxValue - spec.MinValue;
+        decimal roughCount = Math.Max(2m, (decimal)(chartArea.Width / 100.0));
+        decimal step = AxisScaleMath.CalculateNiceStep(range / roughCount);
+        if (step <= 0m) return;
+
+        decimal firstTick = Math.Ceiling(spec.MinValue / step) * step;
+        bool isInverted = spec.ScaleType == PriceScaleType.Inverted;
+        const float minTickSpacing = 15f;
+        float lastDrawnEdge = isInverted ? float.PositiveInfinity : float.NegativeInfinity;
+        float textY = MathF.Max(_textPaint.TextSize, topY - 6f);
+        int safetyCounter = 0;
+
+        for (decimal val = firstTick; val <= spec.MaxValue && safetyCounter++ < StockAnalyzer.Avalonia.Common.ChartConstants.MaxRenderIterationLimit; val += step)
+        {
+            float screenX = AxisScaleMath.ValueToScreenX(val, chartArea, spec);
+            if (!float.IsFinite(screenX)) continue;
+
+            string label = AxisScaleMath.FormatSpecValue(val, spec, step);
+            float textWidth = _textPaint.MeasureText(label);
+            float drawX = Math.Clamp(screenX - textWidth / 2f, (float)chartArea.Left, Math.Max((float)chartArea.Left, (float)chartArea.Right - textWidth));
+
+            if (isInverted ? drawX + textWidth + minTickSpacing > lastDrawnEdge : drawX < lastDrawnEdge + minTickSpacing) continue;
+            if (IsHorizontalOccluded(drawX, textWidth, topOcclusions)) continue;
+
+            canvas.DrawText(label, drawX, textY, _textPaint);
+            lastDrawnEdge = isInverted ? drawX : drawX + textWidth;
+        }
+    }
+
+    private static bool IsHorizontalOccluded(float x, float width, IReadOnlyList<AxisLabelRenderer.ResolvedLabel>? occlusions)
+    {
+        if (occlusions == null || occlusions.Count == 0) return false;
+
+        const float buffer = ChartTheme.AxisLabelOcclusionBuffer;
+        float right = x + width;
+        for (int i = 0; i < occlusions.Count; i++)
+        {
+            var occ = occlusions[i];
+            float occWidth = occ.TextWidth + ChartTheme.AxisLabelPadding * 2f;
+            if (right >= occ.Y - buffer && x <= occ.Y + occWidth + buffer)
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private decimal CalculateHybridStep(decimal range, float sizePx)
@@ -641,20 +755,7 @@ public sealed class AxisRenderer : IDisposable
     /// </summary>
     private decimal CalculateNiceStep(decimal roughStep)
     {
-        if (roughStep == 0) return 1;
-
-        double mag = Math.Floor(Math.Log10((double)roughStep));
-        decimal powerOf10 = (decimal)Math.Pow(10, mag);
-
-        decimal normalized = roughStep / powerOf10;
-
-        decimal niceStep;
-        if (normalized < 1.5m) niceStep = 1m;
-        else if (normalized < 3m) niceStep = 2m;
-        else if (normalized < 7m) niceStep = 5m;
-        else niceStep = 10m;
-
-        return niceStep * powerOf10;
+        return AxisScaleMath.CalculateNiceStep(roughStep);
     }
 
     public void Dispose()

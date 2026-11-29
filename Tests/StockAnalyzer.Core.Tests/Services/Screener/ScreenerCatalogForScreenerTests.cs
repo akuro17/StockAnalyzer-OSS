@@ -67,7 +67,7 @@ public sealed class ScreenerCatalogForScreenerTests
     }
 
     [Fact]
-    public void GetCatalogItemsForScreener_IsTheOldCatalogPlusTheScreenerOnlyTypes_InGroupMath_AndNothingElseChanges()
+    public void GetCatalogItemsForScreener_IsTheOldCatalogPlusTheScreenerOnlyTypesAndTheRelativeColumns_AndNothingElseChanges()
     {
         IReadOnlyList<ScreenerCatalogItem> old = Provider.GetCatalogItems(Factory);
         IReadOnlyList<ScreenerCatalogItem> forScreener = Provider.GetCatalogItemsForScreener(Factory);
@@ -78,9 +78,14 @@ public sealed class ScreenerCatalogForScreenerTests
         Assert.All(extra, item => Assert.Equal("Math", item.GroupName));
         Assert.All(extra, item => Assert.Equal(item.IndicatorType.ToString(), item.ShortName));
 
+        // The Screener also offers the relative (cross-sectional) columns, which the Backtest and the Scatter registration do not (they have no scanned universe).
+        ScreenerCatalogItem[] relative = forScreener.Where(i => i.CategoryType == ScreenerItemCategoryType.Column && ScreenerCrossSectionalColumns.TryFind(i.ShortName, out _)).ToArray();
+        Assert.Equal(ScreenerCrossSectionalColumns.All.Count, relative.Length);
+        Assert.DoesNotContain(old, i => ScreenerCrossSectionalColumns.TryFind(i.ShortName, out _));
+
         // Without the added items the two lists are the same, item for item and in the same order.
-        Assert.Equal(old.Select(Key), forScreener.Except(extra).Select(Key));
-        Assert.Equal(old.Count + added.Length, forScreener.Count);
+        Assert.Equal(old.Select(Key), forScreener.Except(extra).Except(relative).Select(Key));
+        Assert.Equal(old.Count + added.Length + relative.Length, forScreener.Count);
     }
 
     [Fact]

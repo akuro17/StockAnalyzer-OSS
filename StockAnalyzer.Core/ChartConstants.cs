@@ -21,6 +21,18 @@ public static class ChartConstants
     /// <summary>Bottom margin for chart area.</summary>
     public const float MarginBottom = 30f;
 
+    /// <summary>Minimum allowed user-configured chart margin (pixels).</summary>
+    public const float MinChartMargin = 0f;
+
+    /// <summary>Maximum allowed user-configured chart margin (pixels).</summary>
+    public const float MaxChartMargin = 200f;
+
+    /// <summary>Intrinsic horizontal padding inside the chart area (pixels).</summary>
+    public const double AxisPaddingX = 8.0;
+
+    /// <summary>Intrinsic vertical padding inside the chart area (pixels).</summary>
+    public const double AxisPaddingY = 5.0;
+
     #endregion
 
     // RSI Defaults

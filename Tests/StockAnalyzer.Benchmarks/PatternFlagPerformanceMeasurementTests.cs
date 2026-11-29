@@ -256,7 +256,7 @@ namespace StockAnalyzer.Benchmarks
                 .Where(r => r.Category == CoreIndicatorCategory.CandlestickPatterns)
                 .ToArray();
 
-            Assert.Equal(14, nonCandles.Length);
+            Assert.Equal(20, nonCandles.Length);
             Assert.Equal(43, candlesAll.Length);
 
             var nonCandleResults = new List<(IndicatorType Type, double Ms, double KiB)>(nonCandles.Length);

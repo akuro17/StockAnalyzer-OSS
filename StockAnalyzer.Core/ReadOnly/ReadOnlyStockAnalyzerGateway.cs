@@ -370,6 +370,29 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
     }
 
     /// <inheritdoc />
+    public async Task<IScreenerEvaluationContext?> EvaluateCrossSectionalContextAsync(
+        IReadOnlyList<string> symbols,
+        IReadOnlyCollection<string> metrics,
+        IScreenerEvaluationContext? baseContext,
+        CancellationToken cancellationToken = default)
+    {
+        if (metrics.Count == 0 || symbols.Count == 0 || baseContext?.AsOfDate is not null)
+        {
+            return baseContext;
+        }
+
+        var canonical = symbols.Select(RequireCanonical).ToList();
+        return await ScreenerCrossSectionalInspector
+            .ComputeContextAsync(
+                canonical,
+                metrics,
+                async symbol => await GetStoredTickerMetadataAsync(symbol, cancellationToken).ConfigureAwait(false) ?? default,
+                baseContext,
+                cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
     public Task<IScreenerEvaluationContext?> EvaluateUniverseBreadthContextAsync(
         IReadOnlyList<UniverseBreadthKey> keys,
         IScreenerEvaluationContext? baseContext,

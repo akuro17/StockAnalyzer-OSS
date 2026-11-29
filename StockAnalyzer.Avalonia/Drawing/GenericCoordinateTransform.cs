@@ -76,8 +76,8 @@ public class GenericCoordinateTransform : ICoordinateTransform
     private double _offsetY;
 
     // Intrinsic Padding to prevent borderline clipping
-    private double _currentPaddingX = 8.0; // Dynamic, to protect the right-half of thick candle bodies and labels
-    private double _currentPaddingY = 5.0; // Dynamic, to protect vertical clipping
+    private double _currentPaddingX = StockAnalyzer.Core.ChartConstants.AxisPaddingX; // Dynamic, to protect the right-half of thick candle bodies and labels
+    private double _currentPaddingY = StockAnalyzer.Core.ChartConstants.AxisPaddingY; // Dynamic, to protect vertical clipping
 
     public double GetMinIndex() => _minIndex;
     public double GetScaleX() => _scaleX;
@@ -293,8 +293,8 @@ public class GenericCoordinateTransform : ICoordinateTransform
     private void RecalculateCoefficients()
     {
         // Set dynamic padding based on Mode
-        _currentPaddingX = (_mode == ChartAxisMode.Volume) ? 0.0 : 8.0;
-        _currentPaddingY = (_mode == ChartAxisMode.Volume) ? 0.0 : 5.0;
+        _currentPaddingX = (_mode == ChartAxisMode.Volume) ? 0.0 : StockAnalyzer.Core.ChartConstants.AxisPaddingX;
+        _currentPaddingY = (_mode == ChartAxisMode.Volume) ? 0.0 : StockAnalyzer.Core.ChartConstants.AxisPaddingY;
 
         double availableHeight = ViewportHeight - (_currentPaddingY * 2);
         if (availableHeight <= 0) availableHeight = 1;

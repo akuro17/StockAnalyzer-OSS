@@ -289,6 +289,10 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
     {
         DateOnly? effectiveAsOfDate = asOfDate ?? provided?.AsOfDate;
         IScreenerEvaluationContext? context = provided;
+
+        // A null context means "nothing was computed for this scan": only then is the RS Rating context built here. A caller that hands over a context therefore owns every
+        // snapshot it did not leave out, so a caller that can score the relative columns but cannot compute RS Rating itself must pass no context at all (see
+        // ScreenerTemplateEvaluator.ScoreCrossSectionalColumnsOnceAsync and ScreenerViewModel); otherwise RS Rating would read as missing.
         if (context == null)
         {
             if (effectiveAsOfDate is { } asOf)
@@ -313,6 +317,20 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
             }
         }
 
+        // Cross-sectional (relative) columns: scored once over the scanned symbols and chained onto whatever context exists (a provided or RS Rating one).
+        // They are today's snapshot, so a scan with an as-of date never computes them (the as-of context answers null).
+        if (effectiveAsOfDate is null)
+        {
+            // A metric the caller scored before the scan (to show the values) is not scored again.
+            List<string> crossSectionalMetrics = ScreenerCrossSectionalInspector.ReferencedMetrics(condition)
+                .Where(metric => !(context?.HasCrossSectionalMetric(metric) ?? false))
+                .ToList();
+            if (crossSectionalMetrics.Count > 0)
+            {
+                context = await ScoreCrossSectionalColumnsAsync(symbols, crossSectionalMetrics, context, ct).ConfigureAwait(false);
+            }
+        }
+
         if (_marketBreadthProvider != null)
         {
             var breadthKeys = ScreenerUniverseBreadthInspector.Inspect(condition, defaultTimeFrame, sideFramesMode, effectiveAsOfDate);
@@ -334,6 +352,39 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
         CancellationToken ct)
         => await ScreenerSecondaryCandles.LoadForSpellingsAsync(
             _dataService, spellings, timeFrame, ScreenerHistoryRequirements.GetRequiredCandleCount(condition), ct).ConfigureAwait(false);
+
+    /// <inheritdoc />
+    public async Task<IScreenerEvaluationContext?> ScoreCrossSectionalColumnsAsync(
+        IReadOnlyList<string> symbols,
+        IReadOnlyCollection<string> metrics,
+        IScreenerEvaluationContext? baseContext,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(symbols);
+        ArgumentNullException.ThrowIfNull(metrics);
+
+        // Today's snapshot: a context of an as-of date never gets scores (the as-of context answers null for them).
+        if (metrics.Count == 0 || baseContext?.AsOfDate is not null)
+        {
+            return baseContext;
+        }
+
+        try
+        {
+            return await ScreenerCrossSectionalInspector
+                .ComputeContextAsync(symbols, metrics, LoadMetadataAsync, baseContext, ct)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "[ScreenerService] Failed to precompute the cross-sectional columns; they read as missing.");
+            return baseContext;
+        }
+    }
 
     /// <summary>The stored metadata of <paramref name="symbol"/> from the first market-data provider; best effort: no provider or a failing read gives the empty metadata.</summary>
     private async Task<TickerMetadata> LoadMetadataAsync(string symbol)

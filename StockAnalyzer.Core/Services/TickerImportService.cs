@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using StockAnalyzer.Core.Interfaces;
+using StockAnalyzer.Core.Models;
 
 namespace StockAnalyzer.Core.Services;
 
@@ -21,6 +22,9 @@ public class TickerImportService : ITickerImportService
 
     private static readonly char[] Delimiters = [',', '\t', ' '];
 
+    /// <summary>Read buffer (in characters) of the line reader used by both import paths.</summary>
+    private const int ReaderBufferSize = 4096;
+
     public TickerImportService(ILogger<TickerImportService>? logger = null)
     {
         _logger = logger ?? NullLogger<TickerImportService>.Instance;
@@ -31,7 +35,7 @@ public class TickerImportService : ITickerImportService
         if (stream == null) throw new ArgumentNullException(nameof(stream));
 
         var uniqueTickers = new HashSet<string>(StringComparer.Ordinal);
-        using var reader = new StreamReader(stream, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 4096, leaveOpen: true);
+        using var reader = new StreamReader(stream, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: ReaderBufferSize, leaveOpen: true);
 
         while (!reader.EndOfStream)
         {
@@ -44,6 +48,121 @@ public class TickerImportService : ITickerImportService
         }
 
         return uniqueTickers.ToList().AsReadOnly();
+    }
+
+    public async Task<IReadOnlyList<string>> ImportTickersAsync(Stream stream, TickerImportOptions options, CancellationToken ct = default)
+    {
+        if (stream == null) throw new ArgumentNullException(nameof(stream));
+        if (options == null) throw new ArgumentNullException(nameof(options));
+        options.Validate();
+        ct.ThrowIfCancellationRequested();
+
+        // The ceiling is applied first and for every option set (also the default one); the bounded read keeps working on non-seekable streams
+        // and stops between chunks when the token is cancelled.
+        byte[] bytes = await Task.Run(() => BoundedFileReader.ReadAllBytes(stream, TickerImportLimits.MaxImportBytes, ct), ct).ConfigureAwait(false);
+
+        var uniqueTickers = new HashSet<string>(StringComparer.Ordinal);
+        using var reader = new StreamReader(new MemoryStream(bytes), System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: ReaderBufferSize);
+        var field = new System.Text.StringBuilder();
+        bool headerPending = options.SkipHeaderRow;
+
+        while (await reader.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(line)) continue;
+
+            if (headerPending)
+            {
+                headerPending = false;
+                continue;
+            }
+
+            if (options.SymbolColumnIndex is { } columnIndex && options.Delimiter is { } delimiter)
+            {
+                ParseColumnLine(line, delimiter, columnIndex, field, uniqueTickers);
+            }
+            else
+            {
+                ParseLine(line.AsSpan(), uniqueTickers);
+            }
+        }
+
+        return uniqueTickers.ToList().AsReadOnly();
+    }
+
+    private void ParseColumnLine(string line, char delimiter, int columnIndex, System.Text.StringBuilder field, HashSet<string> result)
+    {
+        switch (TryExtractField(line, delimiter, columnIndex, field))
+        {
+            case FieldResult.Found:
+                ProcessToken(field.ToString().AsSpan().Trim(), result);
+                break;
+            case FieldResult.TooFewFields:
+                _logger.LogDebug("Row skipped: fewer than {Required} columns", columnIndex + 1);
+                break;
+            default:
+                _logger.LogWarning("Row skipped: malformed quoted field");
+                break;
+        }
+    }
+
+    private enum FieldResult
+    {
+        Found,
+        TooFewFields,
+        Malformed,
+    }
+
+    /// <summary>
+    /// Reads the 0-based column <paramref name="columnIndex"/> of one RFC4180 row (quote character <c>"</c>, a doubled quote is a literal quote, no quoted line breaks) into
+    /// <paramref name="field"/>. A quote inside an unquoted field is kept literally (the ticker format rules then reject it); text between a closing quote and the next delimiter is malformed.
+    /// </summary>
+    private static FieldResult TryExtractField(string line, char delimiter, int columnIndex, System.Text.StringBuilder field)
+    {
+        const char Quote = '"';
+        field.Clear();
+        int position = 0;
+        for (int column = 0; ; column++)
+        {
+            bool capture = column == columnIndex;
+            if (position < line.Length && line[position] == Quote)
+            {
+                position++;
+                bool closed = false;
+                while (position < line.Length)
+                {
+                    char c = line[position];
+                    if (c == Quote)
+                    {
+                        if (position + 1 < line.Length && line[position + 1] == Quote)
+                        {
+                            if (capture) field.Append(Quote);
+                            position += 2;
+                            continue;
+                        }
+
+                        closed = true;
+                        position++;
+                        break;
+                    }
+
+                    if (capture) field.Append(c);
+                    position++;
+                }
+
+                if (!closed || (position < line.Length && line[position] != delimiter)) return FieldResult.Malformed;
+            }
+            else
+            {
+                int start = position;
+                while (position < line.Length && line[position] != delimiter) position++;
+                if (capture) field.Append(line, start, position - start);
+            }
+
+            if (capture) return FieldResult.Found;
+            if (position >= line.Length) return FieldResult.TooFewFields;
+            position++; // skip the delimiter
+        }
     }
 
     private void ParseLine(ReadOnlySpan<char> span, HashSet<string> result)

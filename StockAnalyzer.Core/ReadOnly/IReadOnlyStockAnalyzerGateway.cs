@@ -121,6 +121,18 @@ public interface IReadOnlyStockAnalyzerGateway
         => Task.FromResult<IScreenerEvaluationContext?>(asOfDate.HasValue ? ScreenerEvaluationContext.Empty : null);
 
     /// <summary>
+    /// Scores the relative Screener columns (percentile, quartile, sector Z; <see cref="ScreenerCrossSectionalColumns"/>) of <paramref name="metrics"/> over <paramref name="symbols"/>
+    /// once before scanning and chains them onto <paramref name="baseContext"/>, so that the values of the matches can be shown. Returns <paramref name="baseContext"/>
+    /// unchanged for no metric, no symbol or a context of an as-of date; a gateway that does not override it leaves the scan to score them itself (the values then read null).
+    /// </summary>
+    Task<IScreenerEvaluationContext?> EvaluateCrossSectionalContextAsync(
+        IReadOnlyList<string> symbols,
+        IReadOnlyCollection<string> metrics,
+        IScreenerEvaluationContext? baseContext,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult(baseContext);
+
+    /// <summary>
     /// Pre-fetches unique universe-breadth requests once before scanning/sorting and merges them into <paramref name="baseContext"/>.
     /// </summary>
     Task<IScreenerEvaluationContext?> EvaluateUniverseBreadthContextAsync(

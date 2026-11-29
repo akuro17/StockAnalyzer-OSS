@@ -142,8 +142,9 @@ public class ReverseWatchRenderer : IChartRenderer
         // Find nearest point for hover indicator and header info
         // mousePosition is in CONTROL-LOCAL coordinates (includes margins).
         // sp from transform.ChartToScreen() is in CHART-AREA-LOCAL coordinates (0..Width, 0..Height).
-        // To compare: sp.X + ChartTheme.MarginLeft == mouseX, sp.Y + chartArea.Y == mouseY
-        var (nearestPoint, nearestScreenPoint) = GetNearestPointWithScreen(transform, config, data, mousePosition, (float)StockAnalyzer.Avalonia.Views.Chart.ChartTheme.MarginLeft, (float)chartArea.Y);
+        // To compare: sp.X + ViewportX == mouseX, sp.Y + chartArea.Y == mouseY
+        float chartLeft = (float)transform.ViewportX;
+        var (nearestPoint, nearestScreenPoint) = GetNearestPointWithScreen(transform, config, data, mousePosition, chartLeft, (float)chartArea.Y);
 
         // Draw Header Info (Stock Code and Period) removed as per user request (moved to DataWindow)
         if (transform != null)
@@ -187,8 +188,8 @@ public class ReverseWatchRenderer : IChartRenderer
             var point = data.Points[i];
             var sp = transform.NumericToScreen((double)point.VolumeAverage, (double)point.PriceAverage);
             // Convert chart-area-local to control-local to match mousePosition
-            // sp.X is relative to chartArea.Left, so we use MarginLeft (which matches control translation).
-            float px = (float)sp.X + StockAnalyzer.Avalonia.Views.Chart.ChartTheme.MarginLeft;
+            // sp.X is relative to chartArea.Left, so we use chartAreaX (which matches control translation).
+            float px = (float)sp.X + chartAreaX;
             float py = (float)sp.Y + chartAreaY;
 
             double dx = mouseX - px;

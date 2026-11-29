@@ -289,6 +289,17 @@ public class ScreenerValueExtractor : IScreenerValueExtractor
     private static string? RegistryMember(string? name)
         => !string.IsNullOrWhiteSpace(name) && _columnMembersByName.Value.TryGetValue(name, out string? member) ? member : null;
 
+    /// <summary>
+    /// The number a plain Column condition of the registry member <paramref name="columnMemberName"/> reads from <paramref name="metadata"/> (null when the metadata has none);
+    /// the one read the cross-sectional columns take their metric from, so a derived column ranks exactly the value its metric column shows.
+    /// </summary>
+    public decimal? ExtractMetadataColumnValue(TickerMetadata metadata, string columnMemberName)
+        => GetMetadataValue(metadata, RegistryMember(columnMemberName) ?? columnMemberName);
+
+    /// <summary>The value of a cross-sectional (relative) column from the scan's evaluation context; null at an Offset above 0, without a context, or without a score (see <see cref="ScreenerCrossSectionalColumns"/>).</summary>
+    private static decimal? CrossSectionalValue(CrossSectionalColumnDefinition definition, ScreenerIndicatorSideConfig config, string? symbol, IScreenerEvaluationContext? evaluationContext)
+        => config.Offset == 0 ? definition.Select(evaluationContext?.GetCrossSectionalScore(symbol, definition.MetricMember)) : null;
+
     private static readonly CoreCandleData[] ProbeBar = { new(DateTime.MinValue, 0m, 0m, 0m, 0m, 0L) };
 
     /// <summary>True when the Column names a value read from the bar series (Open, Close, Change, ...) rather than from the fundamentals.</summary>
@@ -331,6 +342,11 @@ public class ScreenerValueExtractor : IScreenerValueExtractor
             if (ScreenerRsRatingInspector.IsRsRatingColumn(config))
             {
                 return config.Offset == 0 ? evaluationContext?.GetRsRating(symbol) : null;
+            }
+
+            if (ScreenerCrossSectionalColumns.TryResolve(config, out CrossSectionalColumnDefinition crossSectional))
+            {
+                return CrossSectionalValue(crossSectional, config, symbol, evaluationContext);
             }
 
             // A value read from the bar series is missing when its bar does not exist; fundamentals ignore the Offset.
@@ -439,6 +455,11 @@ public class ScreenerValueExtractor : IScreenerValueExtractor
             if (ScreenerRsRatingInspector.IsRsRatingColumn(config))
             {
                 return config.Offset == 0 ? evaluationContext?.GetRsRating(symbol) : null;
+            }
+
+            if (ScreenerCrossSectionalColumns.TryResolve(config, out CrossSectionalColumnDefinition crossSectional))
+            {
+                return CrossSectionalValue(crossSectional, config, symbol, evaluationContext);
             }
 
             if (hasBar && TryGetColumnOhlcValue(config, candles[targetIdx], targetIdx, candles, out decimal ohlcVal))

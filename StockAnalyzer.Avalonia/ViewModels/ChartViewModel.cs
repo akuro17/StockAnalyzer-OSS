@@ -1623,6 +1623,14 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         RecalculateFutureOffset();
     }
 
+    [ObservableProperty]
+    private float _chartMarginLeft = StockAnalyzer.Core.ChartConstants.MarginLeft;
+
+    partial void OnChartMarginLeftChanged(float value)
+    {
+        UpdateChartData();
+    }
+
     // Chart Type Specific Color Settings
 
     // --- Chart Color Customization (Relocated from Theme Settings) ---
@@ -2322,6 +2330,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         ChartMarginTop = s.TopMargin;
         ChartMarginBottom = s.BottomMargin;
         ChartMarginRight = s.RightMargin;
+        ChartMarginLeft = s.LeftMargin;
         IsSubWindowVisible = s.IsSubWindowVisible;
         EnableExtendedLookbackForIndicators = s.EnableExtendedLookbackForIndicators;
 

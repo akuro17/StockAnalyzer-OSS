@@ -80,6 +80,12 @@ public class PatternFlagSeriesSchemaTests
             [IndicatorType.HarmonicBat] = ("BullishBat", "BearishBat"),
             [IndicatorType.ElliottWaveImpulse] = ("BullishImpulse", "BearishImpulse"),
             [IndicatorType.ElliottWaveCorrective] = ("BullishCorrective", "BearishCorrective"),
+            [IndicatorType.SmcMarketStructureShift] = ("BullishMss", "BearishMss"),
+            [IndicatorType.SmcLiquiditySweep] = ("BullishSweep", "BearishSweep"),
+            [IndicatorType.SmcOrderBlock] = ("DemandOb", "SupplyOb"),
+            [IndicatorType.SmcBreakerBlock] = ("BullishBreaker", "BearishBreaker"),
+            [IndicatorType.SmcFairValueGap] = ("BullishFvg", "BearishFvg"),
+            [IndicatorType.SmcInversionFvg] = ("BullishIfvg", "BearishIfvg"),
         };
 
         Assert.Equal(expected.Count, PatternFlagIndicatorCatalog.Rows.Count(r => r.HasDirection));

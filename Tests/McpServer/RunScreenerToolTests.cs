@@ -335,7 +335,12 @@ public sealed class RunScreenerToolTests : IDisposable
         Assert.Contains("Business Summary", unavailable);
         Assert.Contains("Notes", unavailable);
         Assert.Empty(offered.Intersect(unavailable, StringComparer.OrdinalIgnoreCase));
-        Assert.Equal(provider.GetCatalogItems(Factory).Count(i => i.CategoryType == ScreenerItemCategoryType.Column), offered.Length + unavailable.Length);
+        // The screener catalog is the one of the Screener (the plain catalog plus the relative columns only the Screener offers).
+        Assert.Equal(provider.GetCatalogItemsForScreener(Factory).Count(i => i.CategoryType == ScreenerItemCategoryType.Column), offered.Length + unavailable.Length);
+        Assert.Equal(
+            provider.GetCatalogItems(Factory).Count(i => i.CategoryType == ScreenerItemCategoryType.Column) + ScreenerCrossSectionalColumns.All.Count,
+            offered.Length + unavailable.Length);
+        Assert.All(ScreenerCrossSectionalColumns.All, definition => Assert.Contains(definition.Name, offered));
         Assert.True(offered.Length > 60);
     }
 
@@ -689,5 +694,117 @@ public sealed class RunScreenerToolTests : IDisposable
         Assert.False(structured.TryGetProperty("warnings", out _));
         string[] notes = structured.GetProperty("notes").EnumerateArray().Select(n => n.GetString()!).ToArray();
         Assert.Contains(notes, n => n.StartsWith("SURVIVORSHIP_BIAS_UNIVERSE:", StringComparison.Ordinal));
+    }
+
+    // ---- relative (cross-sectional) columns: percentile, quartile and sector Z of a metadata metric among the scanned symbols --------------
+
+    private async Task SeedRelativeMetadataAsync()
+    {
+        await _fixture.SeedMetadataAsync("7203-T", TickerMetadata.Unknown with { ShortName = "Toyota", Sector = "Auto", TrailingPE = 10m });
+        await _fixture.SeedMetadataAsync("MSFT", TickerMetadata.Unknown with { ShortName = "Microsoft", Sector = "Tech", TrailingPE = 25m });
+        await _fixture.SeedMetadataAsync("AAPL", TickerMetadata.Unknown with { ShortName = "Apple", Sector = "Tech", TrailingPE = 40m });
+        await _fixture.SeedMetadataAsync("ZZZ", TickerMetadata.Unknown with { ShortName = "Zed", Sector = "Tech", TrailingPE = 60m });
+    }
+
+    private static string RelativeLeaf(string column, string comparison, decimal value, string leftExtra = "")
+    {
+        string left = "{\"column\":\"" + column + "\"" + leftExtra + "}";
+        return "{\"left\":" + left + ",\"comparison\":\"" + comparison + "\",\"right\":" + value.ToString(System.Globalization.CultureInfo.InvariantCulture) + "}";
+    }
+
+    [Fact]
+    public async Task RelativeColumns_FilterByPercentileQuartileAndSectorZ_AmongTheScannedSymbols()
+    {
+        await SeedRelativeMetadataAsync();
+        var dispatcher = await StartAsync();
+
+        // P/E 10, 25, 40, 60 -> percentiles 0, 33.3, 66.7, 100 and quartiles 1, 2, 3, 4; the Tech sector (25, 40, 60) has median 40 and MAD 15.
+        using var percentile = await RunAsync(dispatcher, RelativeLeaf("Trailing P/E Percentile", "GreaterThan", 50));
+        using var quartile = await RunAsync(dispatcher, RelativeLeaf("Trailing P/E Quartile", "Equal", 3));
+        using var sectorZ = await RunAsync(dispatcher, RelativeLeaf("Trailing P/E Sector Z", "GreaterThan", 0.5m), ""","includeMatchedValues":true""");
+
+        Assert.Equal(new[] { "AAPL", "ZZZ" }, Matched(percentile).OrderBy(s => s, StringComparer.Ordinal));
+        Assert.Equal(new[] { "AAPL" }, Matched(quartile));
+        Assert.Equal(new[] { "ZZZ" }, Matched(sectorZ));   // (60 - 40) / (1.4826 * 15) = 0.899; 7203-T is alone in its sector: no Z
+
+        // The values of the matches come from the same scores the scan used.
+        JsonElement result = McpTestSupport.Structured(sectorZ);
+        Assert.InRange(result.GetProperty("matchedValues").GetProperty("ZZZ").GetProperty("L0").GetProperty("left").GetDecimal(), 0.89m, 0.91m);
+        Assert.False(result.TryGetProperty("warnings", out _));
+
+        using var shown = await RunAsync(dispatcher, RelativeLeaf("Trailing P/E Percentile", "GreaterThan", 50), ""","includeMatchedValues":true""");
+        JsonElement values = McpTestSupport.Structured(shown).GetProperty("matchedValues");
+        Assert.InRange(values.GetProperty("AAPL").GetProperty("L0").GetProperty("left").GetDecimal(), 66.66m, 66.67m);
+        Assert.Equal(100m, values.GetProperty("ZZZ").GetProperty("L0").GetProperty("left").GetDecimal());
+    }
+
+    [Fact]
+    public async Task RelativeColumns_AreListedAsEvaluableColumns_AndNotAsUnavailable()
+    {
+        await SeedRelativeMetadataAsync();
+        var dispatcher = await StartAsync();
+
+        using var capabilities = (await McpTestSupport.CallAsync(dispatcher, "sa_get_capabilities", """{"includeScreenerCatalog":true,"indicatorTypeFilter":["SMA"]}"""))!;
+
+        JsonElement screener = McpTestSupport.Structured(capabilities).GetProperty("screener");
+        string[] columns = screener.GetProperty("columns").EnumerateArray().Select(c => c.GetProperty("name").GetString()!).ToArray();
+        string[] unavailable = screener.TryGetProperty("unavailableColumns", out JsonElement list) ? list.EnumerateArray().Select(c => c.GetString()!).ToArray() : Array.Empty<string>();
+        Assert.All(ScreenerCrossSectionalColumns.All, definition =>
+        {
+            Assert.Contains(definition.Name, columns);
+            Assert.DoesNotContain(definition.Name, unavailable);
+        });
+        Assert.Contains(screener.GetProperty("columns").EnumerateArray(), c => c.GetProperty("name").GetString() == "Trailing P/E Percentile" && !c.TryGetProperty("isText", out _));
+    }
+
+    [Fact]
+    public async Task RelativeColumns_AreRefusedAsSortKeys_WithAHintToTheMetricColumn()
+    {
+        await SeedRelativeMetadataAsync();
+        var dispatcher = await StartAsync();
+
+        using var refused = await McpTestSupport.CallAsync(dispatcher, "sa_run_screener", "{\"conditionTree\":" + HighClose + ",\"sortBy\":{\"column\":\"Trailing P/E Percentile\"}}");
+        using var allowed = await McpTestSupport.CallAsync(dispatcher, "sa_run_screener", "{\"conditionTree\":" + HighClose + ",\"sortBy\":{\"column\":\"Trailing P/E\"},\"sortDirection\":\"Descending\"}");
+
+        Assert.True(McpTestSupport.IsError(refused!));
+        Assert.Equal(ToolErrorCodes.InvalidArgument, Code(refused!));
+        Assert.Equal("sortBy.column", Param(refused!));
+        string hint = McpTestSupport.Structured(refused!).GetProperty("hint").GetString()!;
+        Assert.Contains("conditionTree", hint, StringComparison.Ordinal);
+        Assert.Contains("\"Trailing P/E\"", hint, StringComparison.Ordinal);
+        Assert.False(McpTestSupport.IsError(allowed!), "the metric column itself still sorts");
+    }
+
+    [Fact]
+    public async Task RelativeColumns_AreRefusedWithAnAsOfDate_AnOffsetAndATimeFrame()
+    {
+        await SeedRelativeMetadataAsync();
+        var dispatcher = await StartAsync();
+
+        using var asOf = await RunAsync(dispatcher, RelativeLeaf("Trailing P/E Percentile", "GreaterThan", 50), ""","asOfDate":"2025-01-15" """);
+        using var offset = await RunAsync(dispatcher, RelativeLeaf("Trailing P/E Percentile", "GreaterThan", 50, ""","offset":1"""));
+        using var frame = await RunAsync(dispatcher, RelativeLeaf("Trailing P/E Percentile", "GreaterThan", 50, ""","timeFrame":"D1" """));
+
+        Assert.True(McpTestSupport.IsError(asOf));
+        Assert.Equal(ToolErrorCodes.InvalidArgument, Code(asOf));
+        Assert.Equal("conditionTree.left.column", Param(asOf));
+        Assert.True(McpTestSupport.IsError(offset));
+        Assert.Equal(ToolErrorCodes.InvalidArgument, Code(offset));
+        Assert.Equal("conditionTree.left.offset", Param(offset));
+        Assert.True(McpTestSupport.IsError(frame));
+        Assert.Equal(ToolErrorCodes.InvalidArgument, Code(frame));
+        Assert.Equal("conditionTree.left.timeFrame", Param(frame));
+    }
+
+    [Fact]
+    public async Task RelativeColumns_CombineWithOtherSides_InOneConditionTree()
+    {
+        await SeedRelativeMetadataAsync();
+        var dispatcher = await StartAsync();
+
+        using var response = await RunAsync(dispatcher, Group("And", HighClose, RelativeLeaf("Trailing P/E Percentile", "GreaterThan", 20)));
+
+        // Close above 150 holds for 7203-T and MSFT only (see the fixture), and the percentile above 20 for MSFT, AAPL, ZZZ.
+        Assert.Equal(new[] { "MSFT" }, Matched(response));
     }
 }

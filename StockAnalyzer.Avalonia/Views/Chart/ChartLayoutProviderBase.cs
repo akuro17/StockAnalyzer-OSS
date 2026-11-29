@@ -27,14 +27,15 @@ public abstract class ChartLayoutProviderBase : IChartLayoutProvider
         bool isMainWindowVisible = true,
         float? customMarginTop = null,
         float? customMarginBottom = null,
-        float? customMarginRight = null)
+        float? customMarginRight = null,
+        float? customMarginLeft = null)
     {
         // FIX: Calculate actual physical margins based on custom values if provided.
         // Previously, standardMarginTop was forced here to 'prevent jitter', but this caused 
         // coordinate mismatches with the coordinate transform which uses the custom margins.
         var actualMarginTop = GetMarginTop(customMarginTop);
         var actualMarginBottom = GetMarginBottom(customMarginBottom);
-        var marginLeft = ChartTheme.MarginLeft;
+        var marginLeft = customMarginLeft ?? ChartTheme.MarginLeft;
         var marginRight = customMarginRight ?? ChartTheme.MarginRight;
 
         var layoutBaseHeight = Math.Max(0, bounds.Height - actualMarginTop - actualMarginBottom);

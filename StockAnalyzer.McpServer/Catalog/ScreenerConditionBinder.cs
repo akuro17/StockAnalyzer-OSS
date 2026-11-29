@@ -122,6 +122,16 @@ internal sealed class ScreenerConditionBinder
             throw new ToolException(ToolErrorCodes.InvalidArgument, "A text column has no order to rank symbols by.", $"{path}.column", "Sort by an indicator, a price or a numeric column.");
         }
 
+        // The percentile, quartile and sector Z columns are computed inside the scan for the filter; the sort reads each symbol on its own and would find no value.
+        if (ScreenerCrossSectionalColumns.TryResolve(config, out CrossSectionalColumnDefinition derived))
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                $"Column '{derived.Name}' is a relative column for filtering and cannot rank symbols.",
+                $"{path}.column",
+                $"Use '{derived.Name}' in conditionTree to filter, and sort by the numeric column it is derived from: sortBy {{\"column\": \"{derived.MetricName}\"}}.");
+        }
+
         var entry = new ScreenerIndicatorEntry
         {
             LeftHand = config,
@@ -511,6 +521,15 @@ internal sealed class ScreenerConditionBinder
                             $"Column '{item.ShortName}' is a current daily snapshot metric and does not support offset > 0.",
                             $"{path}.offset",
                             "Omit offset or set offset to 0 when referencing RS Rating.");
+                    }
+
+                    if (offset > 0 && ScreenerCrossSectionalColumns.TryResolve(columnSide, out CrossSectionalColumnDefinition relative))
+                    {
+                        throw new ToolException(
+                            ToolErrorCodes.InvalidArgument,
+                            $"Column '{item.ShortName}' is a relative snapshot of today over the scanned symbols and does not support offset > 0.",
+                            $"{path}.offset",
+                            $"Omit offset or set offset to 0 when referencing '{relative.Name}'.");
                     }
 
                     return (columnSide, ScreenerCatalog.IsTextColumn(item.ShortName));

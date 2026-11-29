@@ -56,7 +56,7 @@ public class ChartBaseControl : Control, ICustomHitTest
     private SKColor _rlForeground;
     #region Effective Layout Margins
 
-    protected float EffectiveMarginLeft => ChartTheme.MarginLeft;
+    protected float EffectiveMarginLeft => (float)ChartMarginLeft;
     protected float EffectiveMarginRight => (float)ChartMarginRight;
     protected float EffectiveMarginTop => (float)ChartMarginTop;
     protected float EffectiveMarginBottom => (float)ChartMarginBottom;
@@ -90,7 +90,7 @@ public class ChartBaseControl : Control, ICustomHitTest
     }
 
     public static readonly StyledProperty<float> ChartMarginTopProperty =
-        AvaloniaProperty.Register<ChartBaseControl, float>(nameof(ChartMarginTop), 20f);
+        AvaloniaProperty.Register<ChartBaseControl, float>(nameof(ChartMarginTop), StockAnalyzer.Core.ChartConstants.MarginTop);
 
     public float ChartMarginTop
     {
@@ -99,7 +99,7 @@ public class ChartBaseControl : Control, ICustomHitTest
     }
 
     public static readonly StyledProperty<float> ChartMarginBottomProperty =
-        AvaloniaProperty.Register<ChartBaseControl, float>(nameof(ChartMarginBottom), 10f);
+        AvaloniaProperty.Register<ChartBaseControl, float>(nameof(ChartMarginBottom), StockAnalyzer.Core.ChartConstants.MarginBottom);
 
     public float ChartMarginBottom
     {
@@ -108,12 +108,21 @@ public class ChartBaseControl : Control, ICustomHitTest
     }
 
     public static readonly StyledProperty<float> ChartMarginRightProperty =
-        AvaloniaProperty.Register<ChartBaseControl, float>(nameof(ChartMarginRight), 50f);
+        AvaloniaProperty.Register<ChartBaseControl, float>(nameof(ChartMarginRight), StockAnalyzer.Core.ChartConstants.MarginRight);
 
     public float ChartMarginRight
     {
         get => GetValue(ChartMarginRightProperty);
         set => SetValue(ChartMarginRightProperty, value);
+    }
+
+    public static readonly StyledProperty<float> ChartMarginLeftProperty =
+        AvaloniaProperty.Register<ChartBaseControl, float>(nameof(ChartMarginLeft), StockAnalyzer.Core.ChartConstants.MarginLeft);
+
+    public float ChartMarginLeft
+    {
+        get => GetValue(ChartMarginLeftProperty);
+        set => SetValue(ChartMarginLeftProperty, value);
     }
 
     public static readonly StyledProperty<bool> IsSubWindowVisibleProperty =
@@ -509,6 +518,7 @@ public class ChartBaseControl : Control, ICustomHitTest
             ChartMarginTop = newVm.ChartMarginTop;
             ChartMarginBottom = newVm.ChartMarginBottom;
             ChartMarginRight = newVm.ChartMarginRight;
+            ChartMarginLeft = newVm.ChartMarginLeft;
             IsSubWindowVisible = newVm.EffectiveIsSubWindowVisible;
 
             UpdateSnapshot(suppressMessages: true);
@@ -585,17 +595,22 @@ public class ChartBaseControl : Control, ICustomHitTest
         }
         else if (e.PropertyName == nameof(ChartViewModel.ChartMarginTop))
         {
-            ChartMarginTop = ViewModel?.ChartMarginTop ?? 20f;
+            ChartMarginTop = ViewModel?.ChartMarginTop ?? StockAnalyzer.Core.ChartConstants.MarginTop;
             SafeInvalidateVisual();
         }
         else if (e.PropertyName == nameof(ChartViewModel.ChartMarginBottom))
         {
-            ChartMarginBottom = ViewModel?.ChartMarginBottom ?? 10f;
+            ChartMarginBottom = ViewModel?.ChartMarginBottom ?? StockAnalyzer.Core.ChartConstants.MarginBottom;
             SafeInvalidateVisual();
         }
         else if (e.PropertyName == nameof(ChartViewModel.ChartMarginRight))
         {
-            ChartMarginRight = ViewModel?.ChartMarginRight ?? 50f;
+            ChartMarginRight = ViewModel?.ChartMarginRight ?? StockAnalyzer.Core.ChartConstants.MarginRight;
+            SafeInvalidateVisual();
+        }
+        else if (e.PropertyName == nameof(ChartViewModel.ChartMarginLeft))
+        {
+            ChartMarginLeft = ViewModel?.ChartMarginLeft ?? StockAnalyzer.Core.ChartConstants.MarginLeft;
             SafeInvalidateVisual();
         }
         else if (e.PropertyName == nameof(ChartViewModel.Candles))
@@ -788,7 +803,7 @@ public class ChartBaseControl : Control, ICustomHitTest
             // This ensures the RENDERING layout matches the COORDINATOR layout and the TRANSFORM.
             var layout = profile.LayoutProvider.CreateLayout(new Rect(Bounds.Size), ViewModel.Indicators, config.IsSubWindowVisible,
                 ViewModel.IsMainWindowVisible,
-                EffectiveMarginTop, EffectiveMarginBottom, EffectiveMarginRight);
+                EffectiveMarginTop, EffectiveMarginBottom, EffectiveMarginRight, EffectiveMarginLeft);
             _currentLayout = layout;
 
             // Get Renderer from Registry
@@ -900,10 +915,6 @@ public class ChartBaseControl : Control, ICustomHitTest
 
     private float GetRenderMarginTop()
     {
-        if (ViewModel != null && ViewModel.ChartType.IsCompactType())
-        {
-            return 0f;
-        }
         return EffectiveMarginTop;
     }
 
@@ -1051,6 +1062,7 @@ public class ChartBaseControl : Control, ICustomHitTest
         if (change.Property == ChartMarginTopProperty ||
             change.Property == ChartMarginBottomProperty ||
             change.Property == ChartMarginRightProperty ||
+            change.Property == ChartMarginLeftProperty ||
             change.Property == IsSubWindowVisibleProperty)
         {
             UpdateSnapshot(suppressMessages: true);

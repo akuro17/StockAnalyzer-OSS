@@ -48,15 +48,31 @@ def verify_parquet(file_path):
         print(f"Error during verification: {e}")
         return False
 
+def daily_parquet_path(ticker):
+    """Path of the daily Parquet file of a well-formed *ticker*."""
+    return os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "Data", "Daily", f"{ticker}.parquet"))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("ticker", help="Ticker symbol to verify")
+    parser.add_argument(
+        "--json-diagnostics",
+        action="store_true",
+        help="Print one read-only JSON diagnostics object (schema_version 1) instead of the text report; exit code 1 on an error object.",
+    )
     args = parser.parse_args()
+
+    if args.json_diagnostics:
+        import sys
+        import data_quality_audit
+        well_formed = is_well_formed_ticker(args.ticker)
+        sys.exit(data_quality_audit.run_json_diagnostics(well_formed, daily_parquet_path(args.ticker) if well_formed else ""))
 
     if not is_well_formed_ticker(args.ticker):
         print(f"Error: Invalid ticker symbol: {args.ticker!r}")
         import sys
         sys.exit(1)
     
-    data_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "Data", "Daily", f"{args.ticker}.parquet"))
+    data_path = daily_parquet_path(args.ticker)
     verify_parquet(data_path)

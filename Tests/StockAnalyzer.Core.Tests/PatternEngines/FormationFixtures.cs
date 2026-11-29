@@ -155,7 +155,49 @@ internal static class FormationFixtures
         return p;
     }
 
-    /// <summary>The relaxed settings of a formation, flag, harmonic, wave, or candle type, or null for every other type (its defaults already find patterns on a walk).</summary>
+    /// <summary>Settings that let random walks converge quickly within 400 bars across both 500- and 2,000-bar histories for the SMC suite (DEC-4).</summary>
+    public static CoreSmcMssParameter RelaxedSmcMss() => new()
+    {
+        ZigZagThresholdPercent = 2.0m,
+        DisplacementAtrMultiplier = 0.8m,
+        DisplacementMinBodyRatio = 0.35m,
+    };
+
+    public static CoreSmcLiquiditySweepParameter RelaxedSmcSweep() => new()
+    {
+        ZigZagThresholdPercent = 2.0m,
+        MaxPoolAgeBars = 120,
+    };
+
+    public static CoreSmcOrderBlockParameter RelaxedSmcOrderBlock() => new()
+    {
+        ZigZagThresholdPercent = 2.0m,
+        MinObBodyAtrRatio = 0.0m,
+        MaxZoneAgeBars = 120,
+    };
+
+    public static CoreSmcBreakerBlockParameter RelaxedSmcBreakerBlock() => new()
+    {
+        ZigZagThresholdPercent = 2.0m,
+        MinObBodyAtrRatio = 0.0m,
+        MaxZoneAgeBars = 120,
+    };
+
+    public static CoreSmcFvgParameter RelaxedSmcFvg() => new()
+    {
+        FvgMinAtrMultiplier = 0.05m,
+        FvgMinPercent = 0.0m,
+        MaxZoneAgeBars = 120,
+    };
+
+    public static CoreSmcInversionFvgParameter RelaxedSmcInversionFvg() => new()
+    {
+        FvgMinAtrMultiplier = 0.05m,
+        FvgMinPercent = 0.0m,
+        MaxZoneAgeBars = 120,
+    };
+
+    /// <summary>The relaxed settings of a formation, flag, harmonic, wave, SMC, or candle type, or null for every other type (its defaults already find patterns on a walk).</summary>
     public static CoreIndicatorParameterBase? RelaxedParameters(IndicatorType type) => type switch
     {
         IndicatorType.PatternHeadAndShoulders => RelaxedHeadAndShoulders(),
@@ -164,6 +206,12 @@ internal static class FormationFixtures
         IndicatorType.HarmonicGartley or IndicatorType.HarmonicButterfly or IndicatorType.HarmonicBat => RelaxedHarmonic(),
         IndicatorType.ElliottWaveImpulse => RelaxedElliottImpulse(),
         IndicatorType.ElliottWaveCorrective => RelaxedElliottCorrective(),
+        IndicatorType.SmcMarketStructureShift => RelaxedSmcMss(),
+        IndicatorType.SmcLiquiditySweep => RelaxedSmcSweep(),
+        IndicatorType.SmcOrderBlock => RelaxedSmcOrderBlock(),
+        IndicatorType.SmcBreakerBlock => RelaxedSmcBreakerBlock(),
+        IndicatorType.SmcFairValueGap => RelaxedSmcFvg(),
+        IndicatorType.SmcInversionFvg => RelaxedSmcInversionFvg(),
         _ when CandlestickPatternEngine.Supports(type) => RelaxedCandle(type),
         _ => null,
     };

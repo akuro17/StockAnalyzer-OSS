@@ -35,8 +35,8 @@ public sealed class CompactChartLayoutProvider : ChartLayoutProviderBase
         _supportsIndicators = supportsIndicators;
     }
 
-    protected override float GetMarginTop(float? customMarginTop) => 0f;
-    protected override float GetMarginBottom(float? customMarginBottom) => 0f;
+    protected override float GetMarginTop(float? customMarginTop) => customMarginTop ?? 0f;
+    protected override float GetMarginBottom(float? customMarginBottom) => customMarginBottom ?? ChartTheme.MarginBottom;
     protected override bool SupportsVolume => false; // Compactタイプは基本的にボリュームなし
     protected override bool SupportsIndicators => _supportsIndicators;
 }

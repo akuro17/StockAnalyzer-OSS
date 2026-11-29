@@ -28,7 +28,7 @@ public class PatternFlagScreenerIntegrationTests
     private static readonly (CoreIndicatorCategory Category, string GroupName, int ExpectedCount)[] ExpectedGroups =
     {
         (CoreIndicatorCategory.PatternRecognition, ScreenerGroupNames.PatternRecognition, 3),
-        (CoreIndicatorCategory.MarketStructure, ScreenerGroupNames.MarketStructure, 4),
+        (CoreIndicatorCategory.MarketStructure, ScreenerGroupNames.MarketStructure, 10),
         (CoreIndicatorCategory.Harmonic, ScreenerGroupNames.Harmonic, 3),
         (CoreIndicatorCategory.TradingRules, ScreenerGroupNames.TradingRules, 2),
         (CoreIndicatorCategory.WaveTheory, ScreenerGroupNames.WaveTheory, 2),
@@ -118,8 +118,18 @@ public class PatternFlagScreenerIntegrationTests
             Assert.Equal(item.ShortName, roundTrip);
         }
 
+        var nonLegacyFlagTypes = new HashSet<IndicatorType>
+        {
+            IndicatorType.MarketStructureLlLh,
+            IndicatorType.SmcMarketStructureShift,
+            IndicatorType.SmcLiquiditySweep,
+            IndicatorType.SmcOrderBlock,
+            IndicatorType.SmcBreakerBlock,
+            IndicatorType.SmcFairValueGap,
+            IndicatorType.SmcInversionFvg,
+        };
         Assert.Equal(
-            PatternFlagIndicatorCatalog.Rows.Select(r => r.Type).Where(t => t != IndicatorType.MarketStructureLlLh).ToHashSet(),
+            PatternFlagIndicatorCatalog.Rows.Select(r => r.Type).Where(t => !nonLegacyFlagTypes.Contains(t)).ToHashSet(),
             resolvedTypes);
         Assert.False(LegacyCriteriaNameMap.TryResolve(null, out _));
         Assert.False(LegacyCriteriaNameMap.TryResolve("NotARealCriteria", out _));

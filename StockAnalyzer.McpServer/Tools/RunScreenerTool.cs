@@ -328,6 +328,16 @@ internal sealed class RunScreenerTool : IMcpTool
                 ? await _gateway.EvaluateScreenerContextAsync(universe, asOf, cancellationToken).ConfigureAwait(false)
                 : null;
 
+        // Relative columns (percentile, quartile, sector Z) are scored here, once, so the same scores serve the scan and the values of the matches (the scan does not score them again).
+        if (asOf is null && universe.Count > 0)
+        {
+            IReadOnlyList<string> relativeMetrics = ScreenerCrossSectionalInspector.ReferencedMetrics(leaves.Select(static leaf => leaf.Entry));
+            if (relativeMetrics.Count > 0)
+            {
+                evaluationContext = await _gateway.EvaluateCrossSectionalContextAsync(universe, relativeMetrics, evaluationContext, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
         if (universe.Count > 0)
         {
             var breadthKeys = CollectUniverseBreadthKeys(leaves, sortSide, timeFrame, sideFrames, asOf);

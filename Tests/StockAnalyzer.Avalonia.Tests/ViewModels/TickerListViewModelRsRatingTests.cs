@@ -686,6 +686,114 @@ public sealed class TickerListViewModelRsRatingTests
         Assert.Equal(99m, resultItem.GetRawValue(rightHandCol.MemberName));
     }
 
+    /// <summary>Returns every scanned symbol and keeps the context the Screener tab handed over.</summary>
+    private sealed class CapturingScreenerService : IScreenerService
+    {
+        public IScreenerEvaluationContext? CapturedContext { get; private set; }
+
+        public Task<List<string>> ScreenAsync(ScreeningCriteria criteria, IProgress<int> progress, CancellationToken ct)
+            => Task.FromResult(new List<string>());
+
+        public Task<List<string>> ScreenAsync(List<string> symbols, IScreeningCondition condition, TimeFrame timeFrame, IProgress<int> progress, CancellationToken ct)
+            => Task.FromResult(symbols.ToList());
+
+        public Task<List<string>> ScreenAsync(
+            List<string> symbols,
+            IScreeningCondition condition,
+            TimeFrame timeFrame,
+            IScreenerSecondaryCandles? secondary,
+            IScreenerEvaluationContext? evaluationContext,
+            IProgress<int> progress,
+            CancellationToken ct)
+        {
+            CapturedContext = evaluationContext;
+            return Task.FromResult(symbols.ToList());
+        }
+    }
+
+    [Fact]
+    public async Task ScreenerViewModel_RelativeColumn_IsScoredBeforeTheScan_AndFillsTheResultCell()
+    {
+        var metadata = new Dictionary<string, TickerMetadata>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["AAPL"] = TickerMetadata.Unknown with { Sector = "Tech", TrailingPE = 10m },
+            ["MSFT"] = TickerMetadata.Unknown with { Sector = "Tech", TrailingPE = 20m },
+        };
+        var mockMarket = new Mock<IMarketDataProvider>();
+        mockMarket.Setup(m => m.GetAvailableTickersAsync()).ReturnsAsync(new List<string> { "AAPL", "MSFT" });
+        mockMarket.Setup(m => m.GetMetadataAsync(It.IsAny<string>())).Returns((string symbol) => new ValueTask<TickerMetadata>(metadata[symbol]));
+        mockMarket.Setup(m => m.GetTickersDataAsync(It.IsAny<string>(), TimeFrame.D1))
+            .ReturnsAsync(new List<CandleData>
+            {
+                new(new DateTime(2024, 1, 1), 100m, 101m, 99m, 100m, 1000L),
+                new(new DateTime(2024, 1, 2), 105m, 106m, 104m, 105m, 1000L)
+            });
+        var screener = new CapturingScreenerService();
+
+        using var vm = new ScreenerViewModel(screenerService: screener, marketDataProvider: mockMarket.Object);
+        vm.TargetSymbols.ReplaceRange(new[] { "AAPL", "MSFT" });
+        vm.IndicatorRegistrationViewModel.RegisteredEntries.Clear();
+        vm.IndicatorRegistrationViewModel.RegisteredEntries.Add(new ScreenerIndicatorEntry
+        {
+            LeftHand = new ScreenerIndicatorSideConfig { CategoryType = ScreenerItemCategoryType.Column, OutputName = "Trailing P/E Percentile" },
+            Operator = ComparisonOperator.GreaterThan,
+            TargetMode = RightHandTargetMode.NumericValue,
+            RightNumericValue = 50m,
+            IsEnabled = true
+        });
+
+        await vm.ScanCommand.ExecuteAsync(null);
+
+        Assert.NotNull(screener.CapturedContext);
+        Assert.True(screener.CapturedContext!.HasCrossSectionalMetric("TrailingPE"));
+        Assert.Equal(2, vm.ResultItems.Count);
+        var column = vm.ActiveColumns.Single(c => c.MemberName.StartsWith("Indicator_", StringComparison.Ordinal));
+        Assert.Equal(0m, vm.ResultItems.Single(i => i.Symbol == "AAPL").GetRawValue(column.MemberName));
+        Assert.Equal(100m, vm.ResultItems.Single(i => i.Symbol == "MSFT").GetRawValue(column.MemberName));
+    }
+
+    [Fact]
+    public async Task ScreenerViewModel_RsRatingWithoutAProvider_DoesNotHandOverARelativeOnlyContext()
+    {
+        // The Screener tab has no RS Rating provider here; the service computes RS Rating itself, but only for a scan that is given no context. A relative-only context made by
+        // the tab would hide RS Rating from the scan, so the tab hands over none (the scan then scores the relative columns itself).
+        var metadata = new Dictionary<string, TickerMetadata>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["AAPL"] = TickerMetadata.Unknown with { Sector = "Tech", TrailingPE = 10m },
+            ["MSFT"] = TickerMetadata.Unknown with { Sector = "Tech", TrailingPE = 20m },
+        };
+        var mockMarket = new Mock<IMarketDataProvider>();
+        mockMarket.Setup(m => m.GetAvailableTickersAsync()).ReturnsAsync(new List<string> { "AAPL", "MSFT" });
+        mockMarket.Setup(m => m.GetMetadataAsync(It.IsAny<string>())).Returns((string symbol) => new ValueTask<TickerMetadata>(metadata[symbol]));
+        mockMarket.Setup(m => m.GetTickersDataAsync(It.IsAny<string>(), TimeFrame.D1))
+            .ReturnsAsync(new List<CandleData> { new(new DateTime(2024, 1, 2), 105m, 106m, 104m, 105m, 1000L) });
+        var screener = new CapturingScreenerService();
+
+        using var vm = new ScreenerViewModel(screenerService: screener, marketDataProvider: mockMarket.Object);
+        vm.TargetSymbols.ReplaceRange(new[] { "AAPL", "MSFT" });
+        vm.IndicatorRegistrationViewModel.RegisteredEntries.Clear();
+        vm.IndicatorRegistrationViewModel.RegisteredEntries.Add(new ScreenerIndicatorEntry
+        {
+            LeftHand = new ScreenerIndicatorSideConfig { CategoryType = ScreenerItemCategoryType.Column, OutputName = ScreenerRsRatingInspector.ColumnDisplayName },
+            Operator = ComparisonOperator.GreaterThan,
+            TargetMode = RightHandTargetMode.NumericValue,
+            RightNumericValue = 10m,
+            IsEnabled = true
+        });
+        vm.IndicatorRegistrationViewModel.RegisteredEntries.Add(new ScreenerIndicatorEntry
+        {
+            LeftHand = new ScreenerIndicatorSideConfig { CategoryType = ScreenerItemCategoryType.Column, OutputName = "Trailing P/E Percentile" },
+            Operator = ComparisonOperator.GreaterThan,
+            TargetMode = RightHandTargetMode.NumericValue,
+            RightNumericValue = 50m,
+            IsEnabled = true
+        });
+
+        await vm.ScanCommand.ExecuteAsync(null);
+
+        Assert.Null(screener.CapturedContext);
+    }
+
     [Fact]
     public async Task SwitchingWatchlist_ClearsStaleRsRatingBeforeNewBatchSettles()
     {

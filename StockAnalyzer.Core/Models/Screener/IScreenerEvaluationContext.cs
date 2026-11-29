@@ -35,6 +35,18 @@ public interface IScreenerEvaluationContext
     /// exclude post-cutoff bars.
     /// </summary>
     DateOnly? AsOfDate => null;
+
+    /// <summary>
+    /// The cross-sectional score of <paramref name="symbol"/> for the metadata column <paramref name="metricMember"/> (a canonical registry member name such as <c>TrailingPE</c>),
+    /// computed once over the scanned symbols at scan start; <c>null</c> when it was not computed, the symbol has no value for the metric, or the context is for an as-of date.
+    /// </summary>
+    CrossSectionalScore? GetCrossSectionalScore(string? symbol, string metricMember) => null;
+
+    /// <summary>
+    /// True when the scores of <paramref name="metricMember"/> were already computed for this scan (a caller that needs the values itself, such as the Screener tab or the MCP
+    /// tool, computes them before the scan and the scan then does not compute them a second time). False for a context of an as-of date.
+    /// </summary>
+    bool HasCrossSectionalMetric(string metricMember) => false;
 }
 
 /// <summary>
@@ -54,6 +66,8 @@ public sealed class ScreenerEvaluationContext : IScreenerEvaluationContext
     private readonly TimeFrame? _scanTimeFrame;
     private readonly DateOnly? _asOfDate;
     private readonly bool _blockRsRating;
+    private readonly bool _blockCrossSectional;
+    private readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, CrossSectionalScore>>? _crossSectional;
 
     public ScreenerEvaluationContext(IReadOnlyDictionary<string, int>? rsRatings)
         : this(rsRatings, universeBreadths: null, scanTimeFrame: null, asOfDate: null, blockRsRating: false, inner: null)
@@ -74,14 +88,17 @@ public sealed class ScreenerEvaluationContext : IScreenerEvaluationContext
         TimeFrame? scanTimeFrame,
         DateOnly? asOfDate,
         bool blockRsRating,
-        IScreenerEvaluationContext? inner)
+        IScreenerEvaluationContext? inner,
+        IReadOnlyDictionary<string, IReadOnlyDictionary<string, CrossSectionalScore>>? crossSectional = null)
     {
         _rsRatings = rsRatings ?? new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         _universeBreadths = universeBreadths;
         _scanTimeFrame = scanTimeFrame;
         _asOfDate = asOfDate;
         _blockRsRating = blockRsRating;
+        _blockCrossSectional = blockRsRating; // the same rule: today's snapshot is never combined with a past date
         _inner = inner;
+        _crossSectional = crossSectional;
     }
 
     /// <inheritdoc />
@@ -109,6 +126,50 @@ public sealed class ScreenerEvaluationContext : IScreenerEvaluationContext
         }
 
         return _rsRatings.TryGetValue(symbol, out int rating) ? rating : null;
+    }
+
+    /// <inheritdoc />
+    public CrossSectionalScore? GetCrossSectionalScore(string? symbol, string metricMember)
+    {
+        // Today's snapshot is never combined with a past date, whichever context of the chain carries the as-of date.
+        if (_blockCrossSectional || AsOfDate.HasValue || string.IsNullOrWhiteSpace(symbol))
+        {
+            return null;
+        }
+
+        if (_crossSectional != null
+            && _crossSectional.TryGetValue(metricMember, out IReadOnlyDictionary<string, CrossSectionalScore>? scores)
+            && scores.TryGetValue(symbol, out CrossSectionalScore score))
+        {
+            return score;
+        }
+
+        return _inner?.GetCrossSectionalScore(symbol, metricMember);
+    }
+
+    /// <inheritdoc />
+    public bool HasCrossSectionalMetric(string metricMember)
+        => !_blockCrossSectional
+           && !AsOfDate.HasValue
+           && ((_crossSectional?.ContainsKey(metricMember) ?? false) || (_inner?.HasCrossSectionalMetric(metricMember) ?? false));
+
+    /// <summary>
+    /// Creates a context that adds the cross-sectional <paramref name="scores"/> (metric member, then symbol, ignoring case) to <paramref name="inner"/> (if any),
+    /// which keeps answering everything else (RS Rating, universe breadth, scan time frame, as-of date).
+    /// </summary>
+    public static IScreenerEvaluationContext WithCrossSectional(
+        IScreenerEvaluationContext? inner,
+        IReadOnlyDictionary<string, IReadOnlyDictionary<string, CrossSectionalScore>> scores)
+    {
+        ArgumentNullException.ThrowIfNull(scores);
+        return new ScreenerEvaluationContext(
+            rsRatings: null,
+            universeBreadths: null,
+            scanTimeFrame: null,
+            asOfDate: null,
+            blockRsRating: false,
+            inner,
+            scores);
     }
 
     /// <inheritdoc />

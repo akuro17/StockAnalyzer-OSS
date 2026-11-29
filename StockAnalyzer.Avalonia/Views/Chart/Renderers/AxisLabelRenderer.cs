@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using Avalonia;
 using SkiaSharp;
 using StockAnalyzer.Avalonia.Drawing;
+using StockAnalyzer.Core.Models.Rendering;
 using StockAnalyzer.Core.Theme;
 
 namespace StockAnalyzer.Avalonia.Views.Chart.Renderers;
@@ -25,9 +26,15 @@ public sealed class AxisLabelRenderer : IDisposable
     /// <summary>Largest label count whose two Y buffers of <see cref="ResolveOverlaps"/> are placed on the stack (4 bytes each per label); larger counts rent from <see cref="ArrayPool{T}"/>.</summary>
     private const int MaxStackLabelCount = 64;
 
-    // Reusable list and set to avoid per-frame allocation
+    // Reusable lists and sets to avoid per-frame allocation (one per edge)
     private readonly List<ResolvedLabel> _resolvedLabels = new();
+    private readonly List<ResolvedLabel> _leftLabels = new();
+    private readonly List<ResolvedLabel> _bottomLabels = new();
+    private readonly List<ResolvedLabel> _topLabels = new();
     private readonly HashSet<int> _seenYCoordinates = new();
+    private readonly HashSet<int> _seenLeftYCoordinates = new();
+    private readonly HashSet<int> _seenBottomXCoordinates = new();
+    private readonly HashSet<int> _seenTopXCoordinates = new();
 
     public AxisLabelRenderer()
     {
@@ -69,13 +76,13 @@ public sealed class AxisLabelRenderer : IDisposable
         IReadOnlyList<AxisLabelRequest> labels)
     {
         ResolveLabels(layout, snapshot, config, labels);
-        if (_resolvedLabels.Count == 0) return;
+        if (_resolvedLabels.Count == 0 && _leftLabels.Count == 0 && _bottomLabels.Count == 0 && _topLabels.Count == 0) return;
 
-        Draw(canvas, (float)layout.ChartArea.Right);
+        Draw(canvas, layout);
     }
 
     /// <summary>
-    /// Phase 1 & 2 & 3: Resolve screen positions and handle overlaps.
+    /// Phase 1 & 2 & 3: Resolve screen positions and handle overlaps across all 4 axis edges.
     /// </summary>
     public void ResolveLabels(
         ChartLayoutContext layout,
@@ -85,22 +92,84 @@ public sealed class AxisLabelRenderer : IDisposable
         IReadOnlyDictionary<int, (decimal Min, decimal Max)>? panelRanges = null)
     {
         _resolvedLabels.Clear();
+        _leftLabels.Clear();
+        _bottomLabels.Clear();
+        _topLabels.Clear();
         _seenYCoordinates.Clear();
+        _seenLeftYCoordinates.Clear();
+        _seenBottomXCoordinates.Clear();
+        _seenTopXCoordinates.Clear();
         if (labels.Count == 0) return;
 
         var transform = config.Transform;
-        if (transform == null) return;
 
         for (int i = 0; i < labels.Count; i++)
         {
             var req = labels[i];
 
+            if (req.Edge == AxisEdge.Bottom || req.Edge == AxisEdge.Top)
+            {
+                float x;
+                if (req.Edge == AxisEdge.Top && config.TopXAxisScale is { IsVisible: true } topSpec)
+                {
+                    x = AxisScaleMath.ValueToScreenX(req.Value, layout.ChartArea, topSpec);
+                }
+                else
+                {
+                    if (transform == null) continue;
+                    if (config.ChartType == Core.Models.ChartType.ReverseWatch)
+                    {
+                        x = (float)transform.NumericToScreen((double)req.Value, 0).X + (float)layout.ChartArea.Left;
+                    }
+                    else if (Core.Models.ChartTypeExtensions.IsIndexBased(config.ChartType))
+                    {
+                        x = (float)transform.ChartToScreen(GenericCoordinateTransform.SafeIndexPoint((double)req.Value, 0m)).X + (float)layout.ChartArea.Left;
+                    }
+                    else
+                    {
+                        long ticks = (long)Math.Clamp(req.Value, DateTime.MinValue.Ticks, DateTime.MaxValue.Ticks);
+                        x = (float)transform.ChartToScreen(new ChartPoint(new DateTime(ticks), 0)).X + (float)layout.ChartArea.Left;
+                    }
+                }
+
+                if (!float.IsFinite(x)) continue;
+
+                var seenX = req.Edge == AxisEdge.Top ? _seenTopXCoordinates : _seenBottomXCoordinates;
+                int rx = (int)Math.Round(x);
+                if (seenX.Contains(rx)) continue;
+                seenX.Add(rx);
+                seenX.Add(rx - 1);
+                seenX.Add(rx + 1);
+
+                float horizTextWidth = _textPaint.MeasureText(req.Label);
+                if (x < (float)layout.ChartArea.Left - horizTextWidth || x > (float)layout.ChartArea.Right + horizTextWidth)
+                    continue;
+
+                float boxWidth = horizTextWidth + ChartTheme.AxisLabelPadding * 2f;
+                float boxLeftX = MathF.Floor(x - boxWidth / 2f);
+                var targetHorizList = req.Edge == AxisEdge.Top ? _topLabels : _bottomLabels;
+                targetHorizList.Add(new ResolvedLabel(
+                    boxLeftX,
+                    x,
+                    req.Label,
+                    req.Color,
+                    req.Style,
+                    horizTextWidth));
+                continue;
+            }
+
             float y;
             if (req.PanelIndex < 0)
             {
-                // Main Chart
-                if (snapshot.PriceRange <= 0) continue;
-                y = (float)transform.ChartToScreen(new ChartPoint(DateTime.MinValue, req.Value)).Y + (float)layout.ChartArea.Top;
+                if (req.Edge == AxisEdge.Left && config.LeftYAxisScale is { IsVisible: true } leftSpec)
+                {
+                    y = AxisScaleMath.ValueToScreenY(req.Value, layout.ChartArea, leftSpec);
+                }
+                else
+                {
+                    if (transform == null || snapshot.PriceRange <= 0) continue;
+                    y = (float)transform.ChartToScreen(new ChartPoint(DateTime.MinValue, req.Value)).Y + (float)layout.ChartArea.Top;
+                }
             }
             else
             {
@@ -119,13 +188,14 @@ public sealed class AxisLabelRenderer : IDisposable
             // FINITENESS GUARD: Skip if screen projection is invalid (prevents Sort() crash)
             if (!float.IsFinite(y)) continue;
 
-            // Step 3: Deduplicate identical visual positions (occlusion handling)
+            // Step 3: Deduplicate identical visual positions (occlusion handling) per edge
+            var seenY = req.Edge == AxisEdge.Left ? _seenLeftYCoordinates : _seenYCoordinates;
             int ry = (int)Math.Round(y);
-            if (_seenYCoordinates.Contains(ry)) continue;
-            _seenYCoordinates.Add(ry);
+            if (seenY.Contains(ry)) continue;
+            seenY.Add(ry);
             // Neighbor suppression to prevent tight clustering
-            _seenYCoordinates.Add(ry - 1);
-            _seenYCoordinates.Add(ry + 1);
+            seenY.Add(ry - 1);
+            seenY.Add(ry + 1);
 
             // Bounds check for clipping
             if (req.PanelIndex < 0)
@@ -145,7 +215,8 @@ public sealed class AxisLabelRenderer : IDisposable
             float boxTopY = MathF.Floor(priceY - ChartTheme.AxisLabelHeight / 2f);
 
             float textWidth = _textPaint.MeasureText(req.Label);
-            _resolvedLabels.Add(new ResolvedLabel(
+            var targetList = req.Edge == AxisEdge.Left ? _leftLabels : _resolvedLabels;
+            targetList.Add(new ResolvedLabel(
                 boxTopY, // Resolved Box Top
                 priceY,  // TRUE Price Anchor (for Arrow Tip)
                 req.Label,
@@ -155,10 +226,6 @@ public sealed class AxisLabelRenderer : IDisposable
             ));
         }
 
-        if (_resolvedLabels.Count == 0) return;
-
-        _resolvedLabels.Sort();
-
         float topLimit = (float)layout.ChartArea.Top;
         float lastBottom = (layout.PanelAreas.Count > 0)
             ? (float)layout.PanelAreas[layout.PanelAreas.Count - 1].Bottom
@@ -167,11 +234,34 @@ public sealed class AxisLabelRenderer : IDisposable
         // Tight clamping to ensure the entire label box (Height) stays within chart area boundaries
         float minTop = topLimit + 1f;
         float maxBottom = lastBottom - ChartTheme.AxisLabelHeight - 1f;
-        ResolveOverlaps(_resolvedLabels, minTop, maxBottom);
+
+        if (_resolvedLabels.Count > 0)
+        {
+            _resolvedLabels.Sort();
+            ResolveOverlaps(_resolvedLabels, minTop, maxBottom);
+        }
+
+        if (_leftLabels.Count > 0)
+        {
+            _leftLabels.Sort();
+            ResolveOverlaps(_leftLabels, minTop, maxBottom);
+        }
+
+        if (_bottomLabels.Count > 0)
+        {
+            _bottomLabels.Sort();
+            ResolveHorizontalOverlaps(_bottomLabels, (float)layout.ChartArea.Left, (float)layout.ChartArea.Right);
+        }
+
+        if (_topLabels.Count > 0)
+        {
+            _topLabels.Sort();
+            ResolveHorizontalOverlaps(_topLabels, (float)layout.ChartArea.Left, (float)layout.ChartArea.Right);
+        }
     }
 
     /// <summary>
-    /// Phase 4: Draw current resolved labels.
+    /// Phase 4: Draw current resolved Right-Y axis labels.
     /// </summary>
     public void Draw(SKCanvas canvas, float axisX)
     {
@@ -182,8 +272,50 @@ public sealed class AxisLabelRenderer : IDisposable
     }
 
     /// <summary>
-    /// Gets the Y-ranges currently occupied by resolved labels.
-    /// Used for background occlusion (Step 3).
+    /// Phase 4: Draw all resolved labels across Right-Y, Left-Y, Bottom-X, and Top-X edges.
+    /// </summary>
+    public void Draw(SKCanvas canvas, ChartLayoutContext layout)
+    {
+        Draw(canvas, (float)layout.ChartArea.Right);
+
+        float leftX = (float)layout.ChartArea.Left;
+        for (int i = 0; i < _leftLabels.Count; i++)
+        {
+            DrawAxisLabelForEdge(canvas, leftX, _leftLabels[i], AxisEdge.Left, layout);
+        }
+
+        float bottomY = (float)layout.ChartArea.Bottom;
+        if (layout.VolumeArea.Height > 0) bottomY = MathF.Max(bottomY, (float)layout.VolumeArea.Bottom);
+        for (int i = 0; i < layout.PanelAreas.Count; i++)
+        {
+            bottomY = MathF.Max(bottomY, (float)layout.PanelAreas[i].Bottom);
+        }
+        for (int i = 0; i < _bottomLabels.Count; i++)
+        {
+            DrawAxisLabelForEdge(canvas, bottomY, _bottomLabels[i], AxisEdge.Bottom, layout);
+        }
+
+        float topY = (float)layout.ChartArea.Top;
+        for (int i = 0; i < _topLabels.Count; i++)
+        {
+            DrawAxisLabelForEdge(canvas, topY, _topLabels[i], AxisEdge.Top, layout);
+        }
+    }
+
+    /// <summary>
+    /// Gets the ranges currently occupied by resolved labels on the specified edge.
+    /// Used for background tick occlusion (Step 3).
+    /// </summary>
+    public IReadOnlyList<ResolvedLabel> GetResolvedLabels(AxisEdge edge = AxisEdge.Right) => edge switch
+    {
+        AxisEdge.Left => _leftLabels,
+        AxisEdge.Bottom => _bottomLabels,
+        AxisEdge.Top => _topLabels,
+        _ => _resolvedLabels
+    };
+
+    /// <summary>
+    /// Gets the Y-ranges currently occupied by resolved Right-Y labels.
     /// </summary>
     public IReadOnlyList<ResolvedLabel> GetResolvedLabels() => _resolvedLabels;
 
@@ -265,11 +397,109 @@ public sealed class AxisLabelRenderer : IDisposable
         }
     }
 
+    /// <summary>
+    /// Resolves overlapping horizontal axis labels (Top/Bottom X-axis) using a bidirectional averaging sweep.
+    /// </summary>
+    internal static void ResolveHorizontalOverlaps(List<ResolvedLabel> labels, float leftLimit, float rightLimit)
+    {
+        if (labels.Count <= 1) return;
+
+        int labelCount = labels.Count;
+        if (labelCount <= MaxStackLabelCount)
+        {
+            Span<float> stackBuffer = stackalloc float[labelCount * 2];
+            ResolveHorizontalOverlapsCore(labels, leftLimit, rightLimit, stackBuffer[..labelCount], stackBuffer[labelCount..]);
+            return;
+        }
+
+        float[] rented = ArrayPool<float>.Shared.Rent(labelCount * 2);
+        try
+        {
+            ResolveHorizontalOverlapsCore(labels, leftLimit, rightLimit, rented.AsSpan(0, labelCount), rented.AsSpan(labelCount, labelCount));
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(rented);
+        }
+    }
+
+    private static void ResolveHorizontalOverlapsCore(
+        List<ResolvedLabel> labels,
+        float leftLimit,
+        float rightLimit,
+        Span<float> leftSweepX,
+        Span<float> rightSweepX)
+    {
+        const float spacing = 2f;
+        static float BoxWidth(ResolvedLabel label) => label.TextWidth + ChartTheme.AxisLabelPadding * 2f;
+
+        int last = labels.Count - 1;
+
+        // 1. Left-to-Right Sweep
+        leftSweepX[0] = Math.Max(leftLimit, labels[0].Y);
+        for (int i = 1; i < labels.Count; i++)
+        {
+            float prevSpan = BoxWidth(labels[i - 1]) + spacing;
+            leftSweepX[i] = Math.Max(leftSweepX[i - 1] + prevSpan, labels[i].Y);
+        }
+
+        // 2. Right-to-Left Sweep
+        rightSweepX[last] = Math.Min(rightLimit - BoxWidth(labels[last]), labels[last].Y);
+        for (int i = last - 1; i >= 0; i--)
+        {
+            float currSpan = BoxWidth(labels[i]) + spacing;
+            rightSweepX[i] = Math.Min(rightSweepX[i + 1] - currSpan, labels[i].Y);
+        }
+
+        // 3. Average
+        for (int i = 0; i < labels.Count; i++)
+        {
+            float avgX = (leftSweepX[i] + rightSweepX[i]) / 2f;
+            labels[i] = labels[i] with { Y = avgX };
+        }
+
+        static void EnforceMinimumSpacing(List<ResolvedLabel> items)
+        {
+            for (int i = 1; i < items.Count; i++)
+            {
+                float minX = items[i - 1].Y + BoxWidth(items[i - 1]) + spacing;
+                if (items[i].Y < minX)
+                {
+                    items[i] = items[i] with { Y = minX };
+                }
+            }
+        }
+
+        // 4. Final forward separation pass
+        EnforceMinimumSpacing(labels);
+
+        // 5. Final boundary clamp (enforce leftLimit first, then rightLimit, preserving minimum spacing)
+        if (labels[0].Y < leftLimit)
+        {
+            labels[0] = labels[0] with { Y = leftLimit };
+            EnforceMinimumSpacing(labels);
+        }
+
+        float lastRight = labels[last].Y + BoxWidth(labels[last]);
+        if (lastRight > rightLimit)
+        {
+            float shift = lastRight - rightLimit;
+            for (int i = 0; i < labels.Count; i++)
+            {
+                labels[i] = labels[i] with { Y = Math.Max(leftLimit, labels[i].Y - shift) };
+            }
+            EnforceMinimumSpacing(labels);
+        }
+    }
+
     private void DrawAxisLabel(SKCanvas canvas, float axisX, ResolvedLabel label)
     {
+        DrawAxisLabelForEdge(canvas, axisX, label, AxisEdge.Right, layout: null);
+    }
+
+    private void DrawAxisLabelForEdge(SKCanvas canvas, float axisCoord, ResolvedLabel label, AxisEdge edge, ChartLayoutContext? layout)
+    {
         float labelWidth = label.TextWidth + ChartTheme.AxisLabelPadding * 2;
-        float labelX = axisX + ChartTheme.AxisLabelArrowWidth;
-        float labelY = label.Y;
 
         // Determine colors based on style
         SKColor bgColor;
@@ -291,26 +521,76 @@ public sealed class AxisLabelRenderer : IDisposable
                 break;
         }
 
-        // Draw arrow pointer (triangle pointing left toward the chart)
-        // TIP is fixed to OriginalY (Price Center), BASE spans the box from Y to Y+Height
-        // RATIO-102: 精密なアライメントを実現するため、矢印の先端（Price位置）とラベルの背景ボックスをピクセル単位でスナップさせる。
-        float arrowTipX = MathF.Floor(axisX) + 0.5f;
-        float arrowCenterY = MathF.Floor(label.OriginalY) + 0.5f; // FIXED TO PRICE
+        float labelX;
+        float labelY;
+        float arrowTipX;
+        float arrowTipY;
+
         _arrowPaint.Color = bgColor;
-
-        float snappedLabelX = MathF.Floor(labelX) + 0.5f;
-        float snappedLabelTopY = MathF.Floor(label.Y) + 0.5f;
-        float snappedLabelBottomY = snappedLabelTopY + ChartTheme.AxisLabelHeight;
-
         _arrowPath.Reset();
-        _arrowPath.MoveTo(arrowTipX, arrowCenterY);
-        _arrowPath.LineTo(snappedLabelX, snappedLabelTopY);
-        _arrowPath.LineTo(snappedLabelX, snappedLabelBottomY);
-        _arrowPath.Close();
+
+        switch (edge)
+        {
+            case AxisEdge.Left:
+                labelX = MathF.Max(0f, axisCoord - ChartTheme.AxisLabelArrowWidth - labelWidth);
+                labelY = label.Y;
+                arrowTipX = MathF.Floor(axisCoord) + 0.5f;
+                arrowTipY = MathF.Floor(label.OriginalY) + 0.5f;
+                float leftBoxRight = MathF.Floor(labelX + labelWidth) + 0.5f;
+                float leftTopY = MathF.Floor(labelY) + 0.5f;
+                _arrowPath.MoveTo(arrowTipX, arrowTipY);
+                _arrowPath.LineTo(leftBoxRight, leftTopY);
+                _arrowPath.LineTo(leftBoxRight, leftTopY + ChartTheme.AxisLabelHeight);
+                _arrowPath.Close();
+                break;
+
+            case AxisEdge.Bottom:
+                labelX = label.Y; // .Y stores resolved X for horizontal edges
+                labelY = axisCoord + ChartTheme.AxisLabelArrowWidth;
+                if (layout is { TotalBounds.Height: > 0 } ctxBottom &&
+                    labelY + ChartTheme.AxisLabelHeight > (float)ctxBottom.TotalBounds.Bottom)
+                {
+                    labelY = MathF.Max((float)ctxBottom.ChartArea.Top, (float)ctxBottom.TotalBounds.Bottom - ChartTheme.AxisLabelHeight - 1f);
+                }
+                arrowTipX = MathF.Floor(label.OriginalY) + 0.5f; // .OriginalY stores anchor X
+                arrowTipY = MathF.Floor(axisCoord) + 0.5f;
+                float bottomBoxTop = MathF.Floor(labelY) + 0.5f;
+                float bottomBoxLeft = MathF.Floor(labelX) + 0.5f;
+                _arrowPath.MoveTo(arrowTipX, arrowTipY);
+                _arrowPath.LineTo(bottomBoxLeft, bottomBoxTop);
+                _arrowPath.LineTo(bottomBoxLeft + labelWidth, bottomBoxTop);
+                _arrowPath.Close();
+                break;
+
+            case AxisEdge.Top:
+                labelX = label.Y; // .Y stores resolved X for horizontal edges
+                labelY = MathF.Max(0f, axisCoord - ChartTheme.AxisLabelArrowWidth - ChartTheme.AxisLabelHeight);
+                arrowTipX = MathF.Floor(label.OriginalY) + 0.5f; // .OriginalY stores anchor X
+                arrowTipY = MathF.Floor(axisCoord) + 0.5f;
+                float topBoxBottom = MathF.Floor(labelY + ChartTheme.AxisLabelHeight) + 0.5f;
+                float topBoxLeft = MathF.Floor(labelX) + 0.5f;
+                _arrowPath.MoveTo(arrowTipX, arrowTipY);
+                _arrowPath.LineTo(topBoxLeft, topBoxBottom);
+                _arrowPath.LineTo(topBoxLeft + labelWidth, topBoxBottom);
+                _arrowPath.Close();
+                break;
+
+            default: // AxisEdge.Right
+                labelX = axisCoord + ChartTheme.AxisLabelArrowWidth;
+                labelY = label.Y;
+                arrowTipX = MathF.Floor(axisCoord) + 0.5f;
+                arrowTipY = MathF.Floor(label.OriginalY) + 0.5f;
+                float snappedLabelX = MathF.Floor(labelX) + 0.5f;
+                float snappedLabelTopY = MathF.Floor(labelY) + 0.5f;
+                _arrowPath.MoveTo(arrowTipX, arrowTipY);
+                _arrowPath.LineTo(snappedLabelX, snappedLabelTopY);
+                _arrowPath.LineTo(snappedLabelX, snappedLabelTopY + ChartTheme.AxisLabelHeight);
+                _arrowPath.Close();
+                break;
+        }
+
         canvas.DrawPath(_arrowPath, _arrowPaint);
 
-        // Draw rounded rectangle background
-        // RATIO-102: Use consistent snapping for the background box to match the arrow tip
         var rect = new SKRect(
             MathF.Floor(labelX) + 0.5f,
             MathF.Floor(labelY) + 0.5f,
@@ -320,14 +600,12 @@ public sealed class AxisLabelRenderer : IDisposable
         _backgroundPaint.Color = bgColor;
         canvas.DrawRoundRect(rect, ChartTheme.AxisLabelCornerRadius, ChartTheme.AxisLabelCornerRadius, _backgroundPaint);
 
-        // Draw border for TargetPrice style
         if (label.Style == AxisLabelStyle.TargetPrice)
         {
             _borderPaint.Color = label.Color;
             canvas.DrawRoundRect(rect, ChartTheme.AxisLabelCornerRadius, ChartTheme.AxisLabelCornerRadius, _borderPaint);
         }
 
-        // Draw text
         _textPaint.Color = textColor;
         float textX = labelX + ChartTheme.AxisLabelPadding;
         float textY = labelY + ChartTheme.AxisLabelHeight - ChartTheme.AxisLabelPadding;

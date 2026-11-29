@@ -22,7 +22,7 @@ public static class ChartLayoutService
     public static ChartLayoutContext CreateLayout(Rect bounds, ChartType chartType, IEnumerable<CoreIndicatorSettings>? indicators = null,
         bool showIndicators = true,
         bool isMainWindowVisible = true,
-        float? customMarginTop = null, float? customMarginBottom = null, float? customMarginRight = null)
+        float? customMarginTop = null, float? customMarginBottom = null, float? customMarginRight = null, float? customMarginLeft = null)
     {
         // Phase 4: Layout calculations are now delegated to a provider implementation.
         // In Phase 5, this will be retrieved directly from IChartTypeProfile.
@@ -30,6 +30,6 @@ public static class ChartLayoutService
             ? new CompactChartLayoutProvider(ChartHelpers.SupportsIndicators(chartType))
             : new StandardChartLayoutProvider(chartType.SupportsVolume(), ChartHelpers.SupportsIndicators(chartType));
 
-        return provider.CreateLayout(bounds, indicators, showIndicators, isMainWindowVisible, customMarginTop, customMarginBottom, customMarginRight);
+        return provider.CreateLayout(bounds, indicators, showIndicators, isMainWindowVisible, customMarginTop, customMarginBottom, customMarginRight, customMarginLeft);
     }
 }

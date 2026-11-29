@@ -2,6 +2,7 @@ using Avalonia;
 using SkiaSharp;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Analysis;
+using StockAnalyzer.Core.Models.Rendering;
 using StockAnalyzer.Core.Theme;
 using StockAnalyzer.Avalonia.Models;
 
@@ -47,6 +48,8 @@ public interface IChartRenderConfig
     bool InvertOscillator { get; }
     double DefaultDrawingThickness { get; }
     bool CrosshairLabelVisible { get; }
+    AxisScaleSpec? LeftYAxisScale => null;
+    AxisScaleSpec? TopXAxisScale => null;
 }
 
 // ─────────────────────────────────────────────

@@ -1493,7 +1493,8 @@ public partial class DialogService : IDialogService
                     chartViewModel.IsMainWindowVisible,
                     chartViewModel.ChartMarginTop,
                     chartViewModel.ChartMarginBottom,
-                    chartViewModel.ChartMarginRight);
+                    chartViewModel.ChartMarginRight,
+                    chartViewModel.ChartMarginLeft);
 
                 var snapshot = chartViewModel.CurrentSnapshot;
                 if (snapshot == null || snapshot.Candles.Count == 0)

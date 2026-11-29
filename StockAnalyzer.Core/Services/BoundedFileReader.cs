@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading;
 
 namespace StockAnalyzer.Core.Services;
 
@@ -18,8 +19,11 @@ internal static class BoundedFileReader
         return ReadAllBytes(stream, maxBytes);
     }
 
-    /// <summary>All bytes of <paramref name="stream"/> from its current position; reads at most <c>maxBytes + 1</c> bytes before it gives up.</summary>
-    public static byte[] ReadAllBytes(Stream stream, long maxBytes)
+    /// <summary>
+    /// All bytes of <paramref name="stream"/> from its current position; reads at most <c>maxBytes + 1</c> bytes before it gives up.
+    /// <paramref name="cancellationToken"/> is observed before every chunk (<see cref="OperationCanceledException"/>); the default token never cancels.
+    /// </summary>
+    public static byte[] ReadAllBytes(Stream stream, long maxBytes, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(stream);
         if (maxBytes < 0) throw new ArgumentOutOfRangeException(nameof(maxBytes), maxBytes, "The byte ceiling cannot be negative.");
@@ -29,8 +33,11 @@ internal static class BoundedFileReader
         long total = 0;
         int read;
         // "remaining + 1" would overflow for a ceiling of long.MaxValue, so the one extra probe byte is added only below a full chunk.
-        while ((read = stream.Read(chunk, 0, NextReadSize(maxBytes - total))) > 0)
+        while (true)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            read = stream.Read(chunk, 0, NextReadSize(maxBytes - total));
+            if (read <= 0) break;
             total += read;
             if (total > maxBytes)
                 throw new InvalidDataException($"The file holds more than the permitted {maxBytes} bytes.");

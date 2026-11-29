@@ -20,5 +20,6 @@ public interface IChartLayoutProvider
         bool isMainWindowVisible = true,
         float? customMarginTop = null,
         float? customMarginBottom = null,
-        float? customMarginRight = null);
+        float? customMarginRight = null,
+        float? customMarginLeft = null);
 }

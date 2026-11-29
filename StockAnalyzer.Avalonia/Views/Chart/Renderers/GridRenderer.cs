@@ -271,22 +271,7 @@ public sealed class GridRenderer : IDisposable
 
     private decimal CalculateNiceStep(decimal roughStep)
     {
-        if (roughStep == 0) return 1;
-
-        // Find magnitude
-        double mag = Math.Floor(Math.Log10((double)roughStep));
-        decimal powerOf10 = (decimal)Math.Pow(10, mag);
-
-        // Normalized step (0.1 to 1.0)
-        decimal normalized = roughStep / powerOf10;
-
-        decimal niceStep;
-        if (normalized < 1.5m) niceStep = 1m;
-        else if (normalized < 3m) niceStep = 2m; // 2 or 2.5
-        else if (normalized < 7m) niceStep = 5m;
-        else niceStep = 10m;
-
-        return niceStep * powerOf10;
+        return AxisScaleMath.CalculateNiceStep(roughStep);
     }
 
     private string FormatValue(decimal value, decimal step)
@@ -382,11 +367,11 @@ public sealed class GridRenderer : IDisposable
     private void DrawGridLine(SKCanvas canvas, Rect panelArea, decimal value, decimal minVal, decimal priceRange, SKPaint textPaint)
     {
         float chartHeight = (float)panelArea.Height;
-        const double PaddingY = 5.0; // Synchronized with GenericCoordinateTransform.PaddingY
-        double availableHeight = chartHeight - (PaddingY * 2);
+        double paddingY = StockAnalyzer.Core.ChartConstants.AxisPaddingY;
+        double availableHeight = chartHeight - (paddingY * 2);
         if (availableHeight <= 0) availableHeight = 1;
         double scaleY = availableHeight / (double)priceRange;
-        double offsetY = chartHeight - PaddingY;
+        double offsetY = chartHeight - paddingY;
 
         float y = MathF.Floor((float)(offsetY - (double)(value - minVal) * scaleY + panelArea.Top)) + 0.5f;
 

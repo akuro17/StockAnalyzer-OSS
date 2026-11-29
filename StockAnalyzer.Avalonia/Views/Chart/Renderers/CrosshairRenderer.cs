@@ -1,8 +1,10 @@
 using System;
+using System.Globalization;
 using Avalonia;
 using SkiaSharp;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Analysis; // Added for ReverseWatchCurveData
+using StockAnalyzer.Core.Models.Rendering;
 using StockAnalyzer.Core.Theme;
 using StockAnalyzer.Avalonia.Drawing;
 using StockAnalyzer.Avalonia.Common;
@@ -23,6 +25,7 @@ public sealed class CrosshairRenderer : IDisposable
     // Use centralized constants
     private const float LabelPadding = ChartTheme.CrosshairLabelPadding;
     private const float LabelHeight = ChartTheme.CrosshairLabelHeight;
+    private const float LabelEdgeGap = 2f;
 
     private readonly SKPaint _labelBorderPaint;
 
@@ -43,6 +46,18 @@ public sealed class CrosshairRenderer : IDisposable
     private decimal _lastCompValue;
     private ComparisonMode _lastCompMode;
     private string _lastCompValueText = string.Empty;
+
+    private long _lastDateTicks = long.MinValue;
+    private ChartType _lastDateChartType = (ChartType)(-1);
+    private string _lastDateText = string.Empty;
+
+    private decimal _lastLeftValue;
+    private AxisScaleSpec _lastLeftSpec;
+    private string _lastLeftValueText = string.Empty;
+
+    private decimal _lastTopValue;
+    private AxisScaleSpec _lastTopSpec;
+    private string _lastTopValueText = string.Empty;
 
     public CrosshairRenderer()
     {
@@ -105,18 +120,21 @@ public sealed class CrosshairRenderer : IDisposable
         global::Avalonia.Point mousePosition,
         ChartDataSnapshot snapshot,
         global::Avalonia.Rect controlBounds,
-        IChartRenderConfig config)
+        IChartRenderConfig config,
+        float? axisBottomY = null)
     {
         if (snapshot.Candles.Count == 0) return;
-
-        UpdateTheme(config);
+        if (chartArea.Width <= 0 || chartArea.Height <= 0) return;
 
         float mouseX = (float)mousePosition.X;
         float mouseY = (float)mousePosition.Y;
+        if (mouseX < (float)chartArea.Left || mouseX > (float)chartArea.Right) return;
+
+        UpdateTheme(config);
 
         // Draw vertical line (full height of chart + volume area)
         float lineTop = (float)chartArea.Y;
-        float lineBottom = (float)(volumeArea.Y + volumeArea.Height);
+        float lineBottom = volumeArea.Height > 0 ? (float)(volumeArea.Y + volumeArea.Height) : (float)chartArea.Bottom;
         canvas.DrawLine(MathF.Floor(mouseX) + 0.5f, lineTop, MathF.Floor(mouseX) + 0.5f, lineBottom, _linePaint);
 
         // Draw horizontal line (only in chart area for price reference)
@@ -126,7 +144,7 @@ public sealed class CrosshairRenderer : IDisposable
             canvas.DrawLine((float)chartArea.X, snappedY, (float)(chartArea.X + chartArea.Width), snappedY, _linePaint);
 
             // Draw price label on the right side (Outside chart area on the Y-axis)
-            decimal price = YToPrice(mouseY, chartArea, snapshot);
+            decimal price = ResolveMainChartPrice(mouseY, chartArea, snapshot, config.Transform);
             var scale = config.Transform?.PriceScale ?? PriceScaleType.Linear;
             if (price != _lastPrice || scale != _lastPriceScale || string.IsNullOrEmpty(_lastPriceText))
             {
@@ -138,26 +156,28 @@ public sealed class CrosshairRenderer : IDisposable
                     if (referencePrice != 0)
                     {
                         decimal percentChange = (price - referencePrice) / referencePrice * 100m;
-                        _lastPriceText = percentChange.ToString("+0.00;-0.00;0.00", System.Globalization.CultureInfo.InvariantCulture) + "%";
+                        _lastPriceText = percentChange.ToString("+0.00;-0.00;0.00", CultureInfo.InvariantCulture) + "%";
                     }
                     else
                     {
-                        _lastPriceText = price.ToString("F2");
+                        _lastPriceText = price.ToString("F2", CultureInfo.InvariantCulture);
                     }
                 }
                 else
                 {
-                    _lastPriceText = price.ToString("F2");
+                    _lastPriceText = price.ToString("F2", CultureInfo.InvariantCulture);
                 }
             }
-            float textWidth = MeasureTextWidth(_lastPriceText);
-            float labelWidth = textWidth + LabelPadding * 2;
 
-            float labelX = (float)chartArea.Right + 2f;
-            DrawLabel(canvas, _lastPriceText, labelX, mouseY - LabelHeight / 2, true, config);
+            float labelX = (float)chartArea.Right + LabelEdgeGap;
+            float labelY = ClampVerticalLabelY(mouseY - LabelHeight / 2f, (float)chartArea.Top, (float)chartArea.Bottom);
+            DrawLabel(canvas, _lastPriceText, labelX, labelY, true, config);
+
+            DrawLeftAxisCrosshairBadge(canvas, chartArea, mouseY, config);
         }
 
-        // Date label at bottom has been removed as per user request.
+        DrawBottomDateLabel(canvas, chartArea, volumeArea, mouseX, snapshot, controlBounds, config, axisBottomY);
+        DrawTopAxisCrosshairBadge(canvas, chartArea, mouseX, config);
     }
 
     /// <summary>
@@ -168,11 +188,11 @@ public sealed class CrosshairRenderer : IDisposable
         global::Avalonia.Rect chartArea,
         global::Avalonia.Point mousePosition,
         ReverseWatchCurveData data,
-        IChartRenderConfig config)
+        IChartRenderConfig config,
+        global::Avalonia.Rect? controlBounds = null)
     {
         if (data == null) return;
-
-        UpdateTheme(config);
+        if (chartArea.Width <= 0 || chartArea.Height <= 0) return;
 
         var bounds = data.Bounds;
         var volumeRange = bounds.MaxVolume - bounds.MinVolume;
@@ -181,22 +201,19 @@ public sealed class CrosshairRenderer : IDisposable
 
         float mouseX = (float)mousePosition.X;
         float mouseY = (float)mousePosition.Y;
+        if (mouseX < (float)chartArea.Left || mouseX > (float)chartArea.Right) return;
 
-        // Ensure mouse is within chart area for drawing lines/labels
+        UpdateTheme(config);
 
         // Draw Crosshair Lines
-        // Vertical Line
         canvas.DrawLine(MathF.Floor(mouseX) + 0.5f, (float)chartArea.Top, MathF.Floor(mouseX) + 0.5f, (float)chartArea.Bottom, _linePaint);
-        // Horizontal Line
-        float snappedYXY = MathF.Floor(mouseY) + 0.5f;
-        canvas.DrawLine((float)chartArea.Left, snappedYXY, (float)chartArea.Right, snappedYXY, _linePaint);
-
-        // Labels Setup
-        // Using existing paints and constants
+        if (mouseY >= chartArea.Top && mouseY <= chartArea.Bottom)
+        {
+            float snappedYXY = MathF.Floor(mouseY) + 0.5f;
+            canvas.DrawLine((float)chartArea.Left, snappedYXY, (float)chartArea.Right, snappedYXY, _linePaint);
+        }
 
         // X-Axis Label (Volume)
-        // Position: Bottom of chart area (or x-axis usage area)
-        // Logic from ChartBaseControl:
         float drawX = (float)chartArea.X + 10f; // Margin match
         float drawWidth = (float)chartArea.Width - 20f; // Margin match
         if (drawWidth > 0)
@@ -206,41 +223,188 @@ public sealed class CrosshairRenderer : IDisposable
             if (volume != _lastVol || string.IsNullOrEmpty(_lastVolText))
             {
                 _lastVol = volume;
-                _lastVolText = volume.ToString("N0");
+                _lastVolText = DisplayFormat.Volume(volume);
             }
 
-            // Draw label at bottom
-            float labelY = (float)chartArea.Bottom + 2;
-            // Center label on mouseX
             float textWidth = MeasureTextWidth(_lastVolText);
             float labelWidth = textWidth + LabelPadding * 2;
-            float labelX = mouseX - labelWidth / 2;
+            float labelX = ClampHorizontalLabelX(mouseX, labelWidth, (float)chartArea.Left, (float)chartArea.Right);
+            float labelY = ClampBottomLabelY((float)chartArea.Bottom + LabelEdgeGap, (float)chartArea.Top, controlBounds);
 
             DrawLabel(canvas, _lastVolText, labelX, labelY, false, config);
         }
 
         // Y-Axis Label (Price)
-        // Position: Right side? Standard Y-axis
         float drawY = (float)chartArea.Y + 10f; // Margin match
         float drawHeight = (float)chartArea.Height - 20f; // Margin match
-        if (drawHeight > 0)
+        if (drawHeight > 0 && mouseY >= chartArea.Top && mouseY <= chartArea.Bottom)
         {
             float ratioY = 1.0f - ((mouseY - drawY) / drawHeight);
             decimal price = bounds.MinPrice + (decimal)ratioY * priceRange;
             if (price != _lastRwPrice || string.IsNullOrEmpty(_lastRwPriceText))
             {
                 _lastRwPrice = price;
-                _lastRwPriceText = price.ToString("N0");
+                _lastRwPriceText = price.ToString("N0", CultureInfo.InvariantCulture);
             }
 
-            // Draw label on the right margin (Y-Axis area)
-            float textWidth = MeasureTextWidth(_lastRwPriceText);
-            float labelWidth = textWidth + LabelPadding * 2;
-            float labelX = (float)chartArea.Right + 2f; // Draw just outside the right bound
-            float labelY = mouseY - LabelHeight / 2;
+            float labelX = (float)chartArea.Right + LabelEdgeGap;
+            float labelY = ClampVerticalLabelY(mouseY - LabelHeight / 2f, (float)chartArea.Top, (float)chartArea.Bottom);
 
             DrawLabel(canvas, _lastRwPriceText, labelX, labelY, true, config);
         }
+    }
+
+    private void DrawBottomDateLabel(
+        SKCanvas canvas,
+        global::Avalonia.Rect chartArea,
+        global::Avalonia.Rect volumeArea,
+        float mouseX,
+        ChartDataSnapshot snapshot,
+        global::Avalonia.Rect? controlBounds,
+        IChartRenderConfig config,
+        float? axisBottomY)
+    {
+        if (config.Transform is not ICoordinateTransform transform) return;
+        if (snapshot.Candles.Count == 0) return;
+
+        double localX = Math.Clamp(mouseX - chartArea.Left, 0.0, chartArea.Width);
+        DateTime? resolvedDate = CrosshairDateResolver.ResolveDateAt(snapshot, config.ChartType, transform, localX);
+        if (!resolvedDate.HasValue) return;
+
+        DateTime date = resolvedDate.Value;
+        if (date.Ticks != _lastDateTicks || config.ChartType != _lastDateChartType || string.IsNullOrEmpty(_lastDateText))
+        {
+            _lastDateTicks = date.Ticks;
+            _lastDateChartType = config.ChartType;
+            _lastDateText = DisplayFormat.Timestamp(date);
+        }
+
+        float resolvedAxisBottom = axisBottomY ?? MathF.Max((float)chartArea.Bottom, volumeArea.Height > 0 ? (float)volumeArea.Bottom : 0f);
+        DrawAxisCrosshairBadge(canvas, _lastDateText, AxisEdge.Bottom, mouseX, chartArea, config, resolvedAxisBottom, controlBounds);
+    }
+
+    private void DrawLeftAxisCrosshairBadge(
+        SKCanvas canvas,
+        global::Avalonia.Rect chartArea,
+        float mouseY,
+        IChartRenderConfig config)
+    {
+        if (config.LeftYAxisScale is not { IsVisible: true } leftSpec) return;
+
+        decimal? val = AxisScaleMath.TryScreenYToValue(mouseY, chartArea, leftSpec);
+        if (!val.HasValue) return;
+
+        if (val.Value != _lastLeftValue || !leftSpec.Equals(_lastLeftSpec) || string.IsNullOrEmpty(_lastLeftValueText))
+        {
+            _lastLeftValue = val.Value;
+            _lastLeftSpec = leftSpec;
+            _lastLeftValueText = AxisScaleMath.FormatSpecValue(val.Value, leftSpec);
+        }
+
+        DrawAxisCrosshairBadge(canvas, _lastLeftValueText, AxisEdge.Left, mouseY, chartArea, config);
+    }
+
+    private void DrawTopAxisCrosshairBadge(
+        SKCanvas canvas,
+        global::Avalonia.Rect chartArea,
+        float mouseX,
+        IChartRenderConfig config)
+    {
+        if (config.TopXAxisScale is not { IsVisible: true } topSpec) return;
+
+        decimal? val = AxisScaleMath.TryScreenXToValue(mouseX, chartArea, topSpec);
+        if (!val.HasValue) return;
+
+        if (val.Value != _lastTopValue || !topSpec.Equals(_lastTopSpec) || string.IsNullOrEmpty(_lastTopValueText))
+        {
+            _lastTopValue = val.Value;
+            _lastTopSpec = topSpec;
+            _lastTopValueText = AxisScaleMath.FormatSpecValue(val.Value, topSpec);
+        }
+
+        DrawAxisCrosshairBadge(canvas, _lastTopValueText, AxisEdge.Top, mouseX, chartArea, config);
+    }
+
+    private void DrawAxisCrosshairBadge(
+        SKCanvas canvas,
+        string text,
+        AxisEdge edge,
+        float anchorCoord,
+        global::Avalonia.Rect chartArea,
+        IChartRenderConfig config,
+        float? axisBottomY = null,
+        global::Avalonia.Rect? controlBounds = null)
+    {
+        if (!config.CrosshairLabelVisible) return;
+
+        float textWidth = MeasureTextWidth(text);
+        float labelWidth = textWidth + LabelPadding * 2f;
+
+        float x;
+        float y;
+        switch (edge)
+        {
+            case AxisEdge.Left:
+                x = MathF.Max(0f, (float)chartArea.Left - LabelEdgeGap - labelWidth);
+                y = ClampVerticalLabelY(anchorCoord - LabelHeight / 2f, (float)chartArea.Top, (float)chartArea.Bottom);
+                break;
+            case AxisEdge.Top:
+                x = ClampHorizontalLabelX(anchorCoord, labelWidth, (float)chartArea.Left, (float)chartArea.Right);
+                y = MathF.Max(0f, (float)chartArea.Top - LabelEdgeGap - LabelHeight);
+                break;
+            case AxisEdge.Bottom:
+                x = ClampHorizontalLabelX(anchorCoord, labelWidth, (float)chartArea.Left, (float)chartArea.Right);
+                float bottomBase = axisBottomY ?? (float)chartArea.Bottom;
+                y = ClampBottomLabelY(bottomBase + LabelEdgeGap, (float)chartArea.Top, controlBounds);
+                break;
+            default:
+                x = (float)chartArea.Right + LabelEdgeGap;
+                y = ClampVerticalLabelY(anchorCoord - LabelHeight / 2f, (float)chartArea.Top, (float)chartArea.Bottom);
+                break;
+        }
+
+        DrawLabel(canvas, text, x, y, edge is AxisEdge.Left or AxisEdge.Right, config);
+    }
+
+    private static float ClampHorizontalLabelX(float anchorX, float labelWidth, float left, float right)
+    {
+        float maxX = Math.Max(left, right - labelWidth);
+        return Math.Clamp(anchorX - labelWidth / 2f, left, maxX);
+    }
+
+    private static float ClampVerticalLabelY(float rawY, float top, float bottom)
+    {
+        float maxY = MathF.Max(top, bottom - LabelHeight);
+        return Math.Clamp(rawY, top, maxY);
+    }
+
+    private static float ClampBottomLabelY(float rawY, float minTop, global::Avalonia.Rect? controlBounds)
+    {
+        if (controlBounds is { Height: > 0 } bounds && rawY + LabelHeight > (float)bounds.Bottom)
+        {
+            return MathF.Max(minTop, (float)bounds.Bottom - LabelHeight - 1f);
+        }
+        return rawY;
+    }
+
+    private static decimal ResolveMainChartPrice(
+        float mouseY,
+        global::Avalonia.Rect chartArea,
+        ChartDataSnapshot snapshot,
+        ICoordinateTransform? transform)
+    {
+        if (transform != null)
+        {
+            try
+            {
+                return transform.ScreenToChart(new global::Avalonia.Point(0, mouseY - chartArea.Top)).Price;
+            }
+            catch (OverflowException)
+            {
+                // Fall back to snapshot range when extreme log bounds overflow decimal
+            }
+        }
+        return YToPrice(mouseY, chartArea, snapshot);
     }
 
     private void DrawLabel(SKCanvas canvas, string text, float x, float y, bool isPriceLabel, IChartRenderConfig config)
@@ -279,15 +443,19 @@ public sealed class CrosshairRenderer : IDisposable
         global::Avalonia.Rect chartArea,
         global::Avalonia.Point mousePosition,
         ChartDataSnapshot snapshot,
-        IComparisonRenderConfig config)
+        IComparisonRenderConfig config,
+        global::Avalonia.Rect? controlBounds = null,
+        float? axisBottomY = null)
     {
         if (snapshot.Candles.Count == 0 || config.ComparisonData == null) return;
-        UpdateTheme(config);
+        if (chartArea.Width <= 0 || chartArea.Height <= 0) return;
 
         float mouseX = (float)mousePosition.X;
         float mouseY = (float)mousePosition.Y;
+        if (mouseX < (float)chartArea.Left || mouseX > (float)chartArea.Right) return;
 
         if (config.Transform is not ICoordinateTransform transform) return;
+        UpdateTheme(config);
 
         // 1. Draw Vertical Crosshair Line
         canvas.DrawLine(MathF.Floor(mouseX) + 0.5f, (float)chartArea.Top, MathF.Floor(mouseX) + 0.5f, (float)chartArea.Bottom, _linePaint);
@@ -299,16 +467,29 @@ public sealed class CrosshairRenderer : IDisposable
             canvas.DrawLine((float)chartArea.X, snappedYComp, (float)(chartArea.X + chartArea.Width), snappedYComp, _linePaint);
 
             // Price in comparison chart is mode-aware
-            decimal price = YToPrice(mouseY, chartArea, snapshot);
+            decimal price = ResolveMainChartPrice(mouseY, chartArea, snapshot, transform);
             if (price != _lastCompValue || config.ComparisonMode != _lastCompMode || string.IsNullOrEmpty(_lastCompValueText))
             {
                 _lastCompValue = price;
                 _lastCompMode = config.ComparisonMode;
                 _lastCompValueText = DisplayFormat.ComparisonValue(config.ComparisonMode, price);
             }
-            float labelX = (float)chartArea.Right + 2f;
-            DrawLabel(canvas, _lastCompValueText, labelX, mouseY - LabelHeight / 2, true, config);
+            float labelX = (float)chartArea.Right + LabelEdgeGap;
+            float labelY = ClampVerticalLabelY(mouseY - LabelHeight / 2f, (float)chartArea.Top, (float)chartArea.Bottom);
+            DrawLabel(canvas, _lastCompValueText, labelX, labelY, true, config);
+            DrawLeftAxisCrosshairBadge(canvas, chartArea, mouseY, config);
         }
+
+        DrawBottomDateLabel(
+            canvas,
+            chartArea,
+            default,
+            mouseX,
+            snapshot,
+            controlBounds,
+            config,
+            axisBottomY);
+        DrawTopAxisCrosshairBadge(canvas, chartArea, mouseX, config);
 
         // 3. Identify Data Index at mouseX (accounting for halfCandleWidth offset used by line renderer)
         int candleCount = snapshot.Candles.Count;
@@ -366,6 +547,7 @@ public sealed class CrosshairRenderer : IDisposable
 
     /// <summary>
     /// Renders crosshair for a sub-window panel with custom value range.
+    /// Never uses main-chart <see cref="IChartRenderConfig.Transform"/> for Y-axis mapping.
     /// </summary>
     public void RenderPanel(
         SKCanvas canvas,
@@ -374,11 +556,16 @@ public sealed class CrosshairRenderer : IDisposable
         decimal minVal,
         decimal priceRange,
         string indicatorName,
-        IChartRenderConfig config)
+        IChartRenderConfig config,
+        ICoordinateTransform? panelTransform = null)
     {
-        UpdateTheme(config);
+        if (panelArea.Width <= 0 || panelArea.Height <= 0) return;
+
         float mouseX = (float)mousePosition.X;
         float mouseY = (float)mousePosition.Y;
+        if (mouseX < (float)panelArea.Left || mouseX > (float)panelArea.Right) return;
+
+        UpdateTheme(config);
 
         // Always draw vertical line through panels (time sync)
         canvas.DrawLine(MathF.Floor(mouseX) + 0.5f, (float)panelArea.Top, MathF.Floor(mouseX) + 0.5f, (float)panelArea.Bottom, _linePaint);
@@ -389,24 +576,34 @@ public sealed class CrosshairRenderer : IDisposable
             float snappedYPanel = MathF.Floor(mouseY) + 0.5f;
             canvas.DrawLine((float)panelArea.Left, snappedYPanel, (float)panelArea.Right, snappedYPanel, _linePaint);
 
-            // Calculate value at mouse Y position
-            if (priceRange > 0)
+            // Calculate value at mouse Y position using panel-local transform or padded linear range
+            if (priceRange > 0 || panelTransform != null)
             {
-                float relativeY = mouseY - (float)panelArea.Top;
-                decimal normalizedY = 1m - (decimal)relativeY / (decimal)panelArea.Height;
-                decimal value = minVal + normalizedY * priceRange;
+                decimal value;
+                if (panelTransform != null)
+                {
+                    value = panelTransform.ScreenToChart(new global::Avalonia.Point(0, mouseY - panelArea.Top)).Price;
+                }
+                else
+                {
+                    double paddingY = StockAnalyzer.Core.ChartConstants.AxisPaddingY;
+                    double availableHeight = Math.Max(1.0, panelArea.Height - paddingY * 2.0);
+                    double offsetY = panelArea.Height - paddingY;
+                    double relativeY = mouseY - panelArea.Top;
+                    decimal normalizedY = (decimal)((offsetY - relativeY) / availableHeight);
+                    value = minVal + normalizedY * priceRange;
+                }
+
                 if (value != _lastPanelValue || string.IsNullOrEmpty(_lastPanelValueText))
                 {
                     _lastPanelValue = value;
-                    _lastPanelValueText = value.ToString("F2");
+                    _lastPanelValueText = value.ToString("F2", CultureInfo.InvariantCulture);
                 }
 
-                float textWidth = MeasureTextWidth(_lastPanelValueText);
-                float labelWidth = textWidth + LabelPadding * 2;
-
                 // Draw label outside the right side of panel
-                float labelX = (float)panelArea.Right + 2f;
-                DrawLabel(canvas, _lastPanelValueText, labelX, mouseY - LabelHeight / 2, true, config);
+                float labelX = (float)panelArea.Right + LabelEdgeGap;
+                float labelY = ClampVerticalLabelY(mouseY - LabelHeight / 2f, (float)panelArea.Top, (float)panelArea.Bottom);
+                DrawLabel(canvas, _lastPanelValueText, labelX, labelY, true, config);
             }
         }
     }

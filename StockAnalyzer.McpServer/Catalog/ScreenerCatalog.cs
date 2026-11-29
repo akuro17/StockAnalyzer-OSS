@@ -1,4 +1,5 @@
 using System.Reflection;
+using StockAnalyzer.Core.Analysis;
 using StockAnalyzer.Core.Interfaces;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Indicators;
@@ -130,12 +131,22 @@ internal sealed class ScreenerCatalog
         private const string ProbeSymbol = "PROBE";
         private const int ProbeRsRatingValue = 77;
 
+        // Distinct figures so that each derived column proves it reads its own figure of the score.
+        private static readonly CrossSectionalScore ProbeCrossSectionalScore = new(RankDescending: 7, Percentile: 83m, Quartile: 4, SectorMedian: 5m, SectorRobustZ: 2.5m);
+
         public static HashSet<string> EvaluableColumns(IReadOnlyList<ScreenerCatalogItem> columns)
         {
             (TickerMetadata metadata, Dictionary<string, decimal> expected) = ProbeMetadata();
             IReadOnlyList<CandleData> bars = ProbeBars;
             var probeEvaluationContext = new ScreenerEvaluationContext(
                 new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { [ProbeSymbol] = ProbeRsRatingValue });
+
+            IScreenerEvaluationContext probeCrossSectionalContext = ScreenerEvaluationContext.WithCrossSectional(
+                null,
+                ScreenerCrossSectionalColumns.MetricMembers.ToDictionary(
+                    metric => metric,
+                    metric => (IReadOnlyDictionary<string, CrossSectionalScore>)new Dictionary<string, CrossSectionalScore>(StringComparer.OrdinalIgnoreCase) { [ProbeSymbol] = ProbeCrossSectionalScore },
+                    StringComparer.Ordinal));
 
             var evaluable = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (ScreenerCatalogItem column in columns)
@@ -159,6 +170,17 @@ internal sealed class ScreenerCatalog
                     && ScreenerValueExtractor.Default.ExtractValueNullable(side, bars, metadata, null, ProbeSymbol, probeEvaluationContext) == ProbeRsRatingValue)
                 {
                     evaluable.Add(column.ShortName);
+                    continue;
+                }
+
+                // A cross-sectional column is read from the scan's evaluation context: it is evaluable when it returns its own figure of a probe score.
+                if (ScreenerCrossSectionalColumns.TryResolve(side, out CrossSectionalColumnDefinition derived))
+                {
+                    if (ScreenerValueExtractor.Default.ExtractValueNullable(side, bars, metadata, null, ProbeSymbol, probeCrossSectionalContext) == derived.Select(ProbeCrossSectionalScore))
+                    {
+                        evaluable.Add(column.ShortName);
+                    }
+
                     continue;
                 }
 

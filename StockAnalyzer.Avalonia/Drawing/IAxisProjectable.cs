@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using SkiaSharp;
 using StockAnalyzer.Avalonia.Views.Chart;
 using StockAnalyzer.Avalonia.Views.Chart.Renderers;
+using StockAnalyzer.Core.Models.Rendering;
 
 namespace StockAnalyzer.Avalonia.Drawing;
 
@@ -33,7 +34,8 @@ public readonly record struct AxisLabelRequest(
     SKColor Color,
     string Label,
     AxisLabelStyle Style = AxisLabelStyle.Default,
-    int PanelIndex = -1
+    int PanelIndex = -1,
+    AxisEdge Edge = AxisEdge.Right
 );
 
 /// <summary>

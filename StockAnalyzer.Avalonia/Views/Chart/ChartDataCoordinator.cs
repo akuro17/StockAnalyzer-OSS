@@ -399,7 +399,7 @@ public class ChartDataCoordinator
             var layout = profile.LayoutProvider.CreateLayout(bounds, viewModel.Indicators,
                 viewModel.EffectiveIsSubWindowVisible,
                 viewModel.IsMainWindowVisible,
-                viewModel.ChartMarginTop, viewModel.ChartMarginBottom, viewModel.ChartMarginRight);
+                viewModel.ChartMarginTop, viewModel.ChartMarginBottom, viewModel.ChartMarginRight, viewModel.ChartMarginLeft);
 
             // WebAI Fix: Sync ScreenBounds IMMEDIATELY so any subsequent PixelsPerUnit or 
             // ForceVisibleRange calls use the correct physical width for the NEW layout.
@@ -660,10 +660,9 @@ public class ChartDataCoordinator
         }
     }
 
-    private int FindClosestIndex(IEnumerable<CoreCandleData> candles, DateTime targetTime)
+    private int FindClosestIndex(IReadOnlyList<CoreCandleData> candles, DateTime targetTime)
     {
-        var list = candles as IList<CoreCandleData> ?? candles.ToList();
-        return FindClosestIndex(list, targetTime);
+        return CrosshairDateResolver.FindClosestIndex(candles, targetTime);
     }
 
     /// <summary>
@@ -760,122 +759,19 @@ public class ChartDataCoordinator
         // Strict boundary check: If relativeX is outside the Chart Area (Viewport), return -1
         if (relativeX < 0 || relativeX > Transform.ViewportWidth) return -1;
 
-        // Use Transform to map Screen X -> Logical X
-        // Transform is configured for the Chart Area dimensions (during UpdateCoordinateTransform)
-        // relativeX should be 0..ChartWidth
-
-        // Determine mode from Transform
-        bool isIndexMode = false;
-        if (Transform is GenericCoordinateTransform gct)
-        {
-            if (gct.Mode == ChartAxisMode.Index) isIndexMode = true;
-        }
-        else
-        {
-            // Fallback for legacy transforms
-            isIndexMode = IsIndexBasedOutput(_currentChartType);
-        }
-
-        if (isIndexMode)
-        {
-            // Index Mode: the logical column index is read from the numeric axis. The chart point cannot carry it: an index chart has a time map, so its
-            // Time is the interpolated real date of the pointer, and the ticks of a date are not a column index.
-            double pointerColumn = Transform is GenericCoordinateTransform numericAxis
-                ? numericAxis.ScreenToNumeric(new global::Avalonia.Point(relativeX, 0)).x
-                : (double)Transform.ScreenToChart(new global::Avalonia.Point(relativeX, 0)).Time.Ticks;
-            int absoluteIdx;
-            if (_currentChartType == ChartType.Renko || _currentChartType == ChartType.ThreeLineBreak)
-            {
-                // Drawn from the left edge of the slot: the column k covers [k, k + 1).
-                absoluteIdx = (int)Math.Floor(pointerColumn);
-            }
-            else
-            {
-                // Point and Figure and Kagi are drawn around the centre of the slot: the column k covers [k - 0.5, k + 0.5).
-                absoluteIdx = (int)Math.Floor(pointerColumn + ChartConstants.IndexSlotHalfWidth);
-            }
-
-            int localIdx = 0;
-            var kagiColumnMap = _currentSnapshot.KagiColumnMap;
-            if (_currentChartType == ChartType.Kagi && kagiColumnMap != null && kagiColumnMap.Count == _currentSnapshot.Candles.Count)
-            {
-                // Kagi: the column of every segment is the one the renderer draws it in (CreateKagiSnapshot builds the map from KagiColumns, and every Kagi
-                // snapshot carries it). The last segment at or before the target column is returned.
-                int low = 0;
-                int high = kagiColumnMap.Count - 1;
-                int bestMatch = 0;
-                while (low <= high)
-                {
-                    int mid = low + (high - low) / 2;
-                    if (kagiColumnMap[mid] <= absoluteIdx)
-                    {
-                        bestMatch = mid;
-                        low = mid + 1;
-                    }
-                    else
-                    {
-                        high = mid - 1;
-                    }
-                }
-                localIdx = bestMatch;
-            }
-            else if (_currentChartType != ChartType.Kagi)
-            {
-                // Renko, P&F, TLB: 1-to-1 mapping between snapshot index and column offset
-                localIdx = absoluteIdx - _currentSnapshot.StartIndex;
-            }
-
-            // Clamp to valid local range
-            if (localIdx < 0) localIdx = 0;
-            if (localIdx >= _currentSnapshot.Candles.Count) localIdx = _currentSnapshot.Candles.Count - 1;
-
-            return localIdx;
-        }
-
-        // Time Mode
-        var point = Transform.ScreenToChart(new global::Avalonia.Point(relativeX, 0));
-        return FindClosestIndex(_currentSnapshot.Candles, point.Time);
+        return CrosshairDateResolver.ResolveCandleIndex(
+            _currentSnapshot.Candles,
+            _currentSnapshot.StartIndex,
+            _currentSnapshot.KagiColumnMap,
+            _currentChartType,
+            Transform,
+            relativeX);
     }
 
-    // Helper for binary search - Modified to use Round logic (absolute closest) 
-    // This perfectly centers the selection zone around the visual candlestick, 
-    // switching halfway in the empty gap between candlesticks.
-    private int FindClosestIndex(IList<CoreCandleData> candles, DateTime targetTime)
+    private int FindClosestIndex(IEnumerable<CoreCandleData> candles, DateTime targetTime)
     {
-        if (candles == null || candles.Count == 0) return -1;
-
-        // Binary search
-        int min = 0;
-        int max = candles.Count - 1;
-
-        if (targetTime < candles[min].Timestamp) return min;
-        if (targetTime > candles[max].Timestamp) return max;
-
-        while (min <= max)
-        {
-            int mid = (min + max) / 2;
-            DateTime midTime = candles[mid].Timestamp;
-
-            if (midTime == targetTime) return mid;
-            if (midTime < targetTime) min = mid + 1;
-            else max = mid - 1;
-        }
-
-        // min is now the first index strictly greater than targetTime.
-        // min - 1 is the largest index less than targetTime.
-        if (min >= candles.Count) return candles.Count - 1;
-        if (min <= 0) return 0;
-
-        DateTime t1 = candles[min - 1].Timestamp;
-        DateTime t2 = candles[min].Timestamp;
-
-        // Compare absolute time distances to perform mathematical Rounding
-        if ((targetTime - t1) <= (t2 - targetTime))
-        {
-            return min - 1;
-        }
-
-        return min;
+        var list = candles as IReadOnlyList<CoreCandleData> ?? candles.ToList();
+        return CrosshairDateResolver.FindClosestIndex(list, targetTime);
     }
 
 
@@ -1091,6 +987,7 @@ public class ChartDataCoordinator
         if (propertyName == nameof(ChartViewModel.ChartMarginTop) ||
             propertyName == nameof(ChartViewModel.ChartMarginBottom) ||
             propertyName == nameof(ChartViewModel.ChartMarginRight) ||
+            propertyName == nameof(ChartViewModel.ChartMarginLeft) ||
             propertyName == nameof(ChartViewModel.ComparisonData) ||
             propertyName == nameof(ChartViewModel.ComparisonMode) ||
             propertyName == nameof(ChartViewModel.ComparisonZScorePeriod) ||

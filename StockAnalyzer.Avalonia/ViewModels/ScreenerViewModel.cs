@@ -883,6 +883,41 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
                 }
             }
 
+            // Relative columns (percentile, quartile, sector Z) are scored here, once, so the same scores serve the scan and the value cells of the result grid.
+            // Without a market-data provider the scan scores them itself (the condition still works, the cells stay empty). The same holds when RS Rating is used but no context
+            // for it exists (no provider here): the service builds the RS Rating context only for a scan that is given none, so a context made here would hide RS Rating from it.
+            IReadOnlyList<string> relativeMetrics = ScreenerCrossSectionalInspector.ReferencedMetrics(condition);
+            if (relativeMetrics.Count > 0 && _marketDataProvider != null && !(usesRsRating && evaluationContext == null))
+            {
+                try
+                {
+                    evaluationContext = await ScreenerCrossSectionalInspector.ComputeContextAsync(
+                        targetSymbols,
+                        relativeMetrics,
+                        async symbol =>
+                        {
+                            try
+                            {
+                                return await _marketDataProvider.GetMetadataAsync(symbol);
+                            }
+                            catch (Exception ex) when (ex is not OperationCanceledException)
+                            {
+                                return default;
+                            }
+                        },
+                        evaluationContext,
+                        scanCts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to precompute the relative columns for Screener scan");
+                }
+            }
+
             if (_marketBreadthProvider != null)
             {
                 bool sideFramesMode = ScreenerSideFrames.UsesNonDailyBars(condition);
@@ -1121,7 +1156,7 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
                                             decimal cVal = _valueExtractor.ExtractValue(displayConfig, valueBars);
                                             item.DynamicIndicatorValues[memberKey] = cVal > 0m ? "Match" : "-";
                                         }
-                                        else if (category == ScreenerItemCategoryType.Column && !readsFrameBars)
+                                        else if (category == ScreenerItemCategoryType.Column && !readsFrameBars && !ScreenerCrossSectionalColumns.TryResolve(displayConfig, out _))
                                         {
                                             if (ScreenerRsRatingInspector.IsRsRatingColumn(displayConfig) && displayConfig.Offset > 0)
                                             {

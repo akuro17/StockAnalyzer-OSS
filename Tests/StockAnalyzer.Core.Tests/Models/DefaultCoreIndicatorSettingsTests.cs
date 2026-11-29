@@ -53,7 +53,8 @@ public class DefaultCoreIndicatorSettingsTests
         // + 6 TrimmedMA + WinsorizedMA + HuberMA + BiweightMA + GeometricMA + HarmonicMA (disabled by default, DSL expansion run I-3).
         // + 2 PolynomialRegression + NonlinearRegression (disabled by default, DSL expansion run I-4).
         // + 5 OneSampleTTest + TwoSampleTTest + KsTwoSampleTest + MannWhitneyUTest + KlDivergence (disabled by default, DSL expansion run I-5).
-        Assert.Equal(208, defaults.Count);
+        // + 6 SmcMarketStructureShift + SmcLiquiditySweep + SmcOrderBlock + SmcBreakerBlock + SmcFairValueGap + SmcInversionFvg (disabled by default, SMC suite v3.2).
+        Assert.Equal(214, defaults.Count);
     }
 
     [Fact]

@@ -158,7 +158,7 @@ public sealed class ChartRenderPipeline : IDisposable
         // 2. Prepare and Render Grid & Axis (Behind data, now with occlusion)
         PrepareAxisLabels(layout, snapshot, objectManager, renderConfig, mainRenderer);
         _gridRenderer.Render(canvas, chartArea, snapshot, renderConfig);
-        _axisRenderer.Render(canvas, layout, snapshot, renderConfig, _axisLabelRenderer.GetResolvedLabels());
+        _axisRenderer.Render(canvas, layout, snapshot, renderConfig, _axisLabelRenderer);
 
         // 3. Render Main Chart (Clipped)
         canvas.Save();
@@ -254,8 +254,8 @@ public sealed class ChartRenderPipeline : IDisposable
             }
         }
 
-        // 8. Render Axis Labels (Y-Axis)
-        DrawAxisLabels(canvas, chartArea);
+        // 8. Render Axis Labels (All 4 Edges)
+        DrawAxisLabels(canvas, layout);
 
         // 9. Render Crosshair & Overlays
         _rlRenderer.DrawOverlay(canvas, chartArea, rlPresentation, coordinateTransform, theme);
@@ -334,7 +334,7 @@ public sealed class ChartRenderPipeline : IDisposable
                 {
                     var point = data.Points[i];
                     var sp = rwConfig.Transform.NumericToScreen((double)point.VolumeAverage, (double)point.PriceAverage);
-                    float px = (float)sp.X + StockAnalyzer.Avalonia.Views.Chart.ChartTheme.MarginLeft;
+                    float px = (float)sp.X + (float)chartArea.Left;
                     float py = (float)sp.Y + (float)chartArea.Y;
 
                     double dx = mouseX - px;
@@ -496,9 +496,9 @@ public sealed class ChartRenderPipeline : IDisposable
     /// <summary>
     /// Renders the previously resolved axis labels.
     /// </summary>
-    private void DrawAxisLabels(SKCanvas canvas, global::Avalonia.Rect chartArea)
+    private void DrawAxisLabels(SKCanvas canvas, ChartLayoutContext layout)
     {
-        _axisLabelRenderer.Draw(canvas, (float)chartArea.Right);
+        _axisLabelRenderer.Draw(canvas, layout);
     }
 
     private void RenderIndicators(SKCanvas canvas, ChartLayoutContext layout, ChartDataSnapshot snapshot, IChartRenderConfig renderConfig)
@@ -861,18 +861,28 @@ public sealed class ChartRenderPipeline : IDisposable
         {
             if (rwConfig.ReverseWatchData != null)
             {
-                _crosshairRenderer.RenderReverseWatch(canvas, chartArea, mousePosition, rwConfig.ReverseWatchData, renderConfig);
+                _crosshairRenderer.RenderReverseWatch(canvas, chartArea, mousePosition, rwConfig.ReverseWatchData, renderConfig, controlBounds);
             }
         }
         else
         {
+            float axisBottomY = (float)chartArea.Bottom;
+            if (volumeArea.Height > 0)
+            {
+                axisBottomY = MathF.Max(axisBottomY, (float)volumeArea.Bottom);
+            }
+            for (int i = 0; i < layout.PanelAreas.Count; i++)
+            {
+                axisBottomY = MathF.Max(axisBottomY, (float)layout.PanelAreas[i].Bottom);
+            }
+
             if (chartType == ChartType.RelativePerformance && renderConfig is IComparisonRenderConfig compConfig)
             {
-                _crosshairRenderer.RenderComparison(canvas, chartArea, mousePosition, snapshot, compConfig);
+                _crosshairRenderer.RenderComparison(canvas, chartArea, mousePosition, snapshot, compConfig, controlBounds, axisBottomY);
             }
             else
             {
-                _crosshairRenderer.Render(canvas, chartArea, volumeArea, mousePosition, snapshot, controlBounds, renderConfig);
+                _crosshairRenderer.Render(canvas, chartArea, volumeArea, mousePosition, snapshot, controlBounds, renderConfig, axisBottomY);
             }
 
             if (snapshot.IndicatorSettings != null && layout.PanelAreas.Count > 0 && ChartHelpers.SupportsIndicators(chartType))
@@ -918,7 +928,8 @@ public sealed class ChartRenderPipeline : IDisposable
 
                         decimal cRange = cMax - cMin; if (cRange == 0) cRange = 1m;
 
-                        st.Pipe._crosshairRenderer.RenderPanel(st.Canvas, area, st.Mouse, cMin, cRange, label, st.Config);
+                        var panelTransform = st.Pipe._subWindowTransformCoordinator.GetTransform(panelIndex);
+                        st.Pipe._crosshairRenderer.RenderPanel(st.Canvas, area, st.Mouse, cMin, cRange, label, st.Config, panelTransform);
 
                         // DTW Oscillator: render highlight bands on main chart when hovering over DTW panel
                         if (primary.TypeEnum == IndicatorType.StructuralDtw

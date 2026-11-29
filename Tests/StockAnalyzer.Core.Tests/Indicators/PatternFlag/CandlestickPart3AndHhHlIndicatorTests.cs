@@ -35,7 +35,7 @@ public class CandlestickPart3AndHhHlIndicatorTests
     [Fact]
     public void CI3_All56FlagIndicators_AreFullSeries_AndAll43CandlesSupported()
     {
-        Assert.Equal(57, PatternFlagIndicatorCatalog.Rows.Count);
+        Assert.Equal(63, PatternFlagIndicatorCatalog.Rows.Count);
         Assert.All(PatternFlagIndicatorCatalog.Rows, r => Assert.Equal(PatternFlagEvaluationModel.FullSeries, r.Model));
 
         Assert.Equal(43, CandlePatternFlagTable.Entries.Count);

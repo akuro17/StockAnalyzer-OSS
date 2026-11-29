@@ -65,6 +65,19 @@ public interface IScreenerService
     }
 
     /// <summary>
+    /// Scores the relative Screener columns (<see cref="Models.Screener.ScreenerCrossSectionalColumns"/>) of <paramref name="metrics"/> over <paramref name="symbols"/> once and chains
+    /// them onto <paramref name="baseContext"/>, so that a caller that runs several scans over the same symbols (one per entry of a template) does not score them for every scan
+    /// (the scan skips a metric the context already holds). Returns <paramref name="baseContext"/> unchanged for no metric, no symbol or a context of an as-of date; a service that
+    /// does not read metadata leaves the scoring to its own scans.
+    /// </summary>
+    Task<Models.Screener.IScreenerEvaluationContext?> ScoreCrossSectionalColumnsAsync(
+        IReadOnlyList<string> symbols,
+        IReadOnlyCollection<string> metrics,
+        Models.Screener.IScreenerEvaluationContext? baseContext,
+        CancellationToken ct)
+        => Task.FromResult(baseContext);
+
+    /// <summary>
     /// Reads the bars of the comparison symbols a condition names (<see cref="Models.Screener.ScreenerComparisonRequirement.Spellings"/>), once, for the scan of the overload above.
     /// The bars come from the same data service and have the same length as the bars of the screened symbols (the history <paramref name="condition"/> needs; 0 = all);
     /// every spelling of one instrument (<c>7203.T</c> / <c>7203-T</c>) is registered, so each lookup is an exact hit, and an instrument without bars is absent

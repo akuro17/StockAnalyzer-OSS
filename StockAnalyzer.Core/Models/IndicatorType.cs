@@ -468,7 +468,15 @@ public enum IndicatorType
     [Description("Two-Sample t-Test (Welch)")] TwoSampleTTest,
     [Description("Two-Sample KS Test")] KsTwoSampleTest,
     [Description("Mann-Whitney U Test")] MannWhitneyUTest,
-    [Description("KL Divergence")] KlDivergence
+    [Description("KL Divergence")] KlDivergence,
+
+    // Smart Money Concepts (SMC) suite (spec v3.2; append-only; preserves all existing ordinals).
+    [Description("SMC Market Structure Shift (MSS)")] SmcMarketStructureShift,
+    [Description("SMC Liquidity Sweep")] SmcLiquiditySweep,
+    [Description("SMC Order Block")] SmcOrderBlock,
+    [Description("SMC Breaker Block")] SmcBreakerBlock,
+    [Description("SMC Fair Value Gap (FVG)")] SmcFairValueGap,
+    [Description("SMC Inversion FVG (IFVG)")] SmcInversionFvg
 }
 
 public static class IndicatorTypeExtensions

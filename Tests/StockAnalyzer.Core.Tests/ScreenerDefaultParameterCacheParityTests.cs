@@ -148,7 +148,13 @@ public class ScreenerDefaultParameterCacheParityTests
     //   Old -> new hash: 71164AAB93992241F8B4E0ABA6BF432B8D3B681E0853FC7B46D077FAEE2388BC -> 171A6A6382BAD0C81FA89991651304AA53AE07AFBE03D25DB0ECDE54E436B61E.
     //   No other line (including AmihudIlliquidity or any other Axis B MP-1..MP-8 change) changed: BuildReportAtTwentySecondPin puts the 5 ChoppinessIndex lines back to their prior values
     //   and hashes identically to the twenty-second pin (OnlyTheLinesOfChoppinessIndexMovedSinceTheTwentySecondPin).
-    private const string PinnedFingerprint = "171A6A6382BAD0C81FA89991651304AA53AE07AFBE03D25DB0ECDE54E436B61E";
+    // TWENTY-FOURTH re-pin, 2026-11-29 (SMC suite v3.2, Master Prompt 3; purely additive under the standing rule of lessons_webai_expansion_20261114_0001):
+    //   Added types: SmcMarketStructureShift, SmcLiquiditySweep, SmcOrderBlock, SmcBreakerBlock, SmcFairValueGap, SmcInversionFvg (30 lines, 5 variants each; 1485 -> 1515 lines).
+    //   Old -> new hash: 171A6A6382BAD0C81FA89991651304AA53AE07AFBE03D25DB0ECDE54E436B61E -> C9925688E2C8B1CEC1F6615266B184143E866DEE5AAD740A1A035EFAE55AB5CF.
+    //   No existing line changed: BuildReportAtTwentyThirdPin removes SmcFlagTypes and hashes identically to FingerprintBeforeSmc (171A6A63...B61E).
+    private const string PinnedFingerprint = "C9925688E2C8B1CEC1F6615266B184143E866DEE5AAD740A1A035EFAE55AB5CF";
+    /// <summary>The twenty-third pin before the 6 SMC flag indicators were appended.</summary>
+    private const string FingerprintBeforeSmc = "171A6A6382BAD0C81FA89991651304AA53AE07AFBE03D25DB0ECDE54E436B61E";
     /// <summary>The twenty-second pin before CoreChoppinessIndexIndicator single-narrowing changed the 5 ChoppinessIndex lines at the 16th+ digit.</summary>
     private const string FingerprintBeforeChoppinessNarrowing = "71164AAB93992241F8B4E0ABA6BF432B8D3B681E0853FC7B46D077FAEE2388BC";
     /// <summary>The twenty-first pin before the DSL expansion types were appended.</summary>
@@ -192,6 +198,11 @@ public class ScreenerDefaultParameterCacheParityTests
         "GranvilleBuySignal", "GranvilleSellSignal", "ElliottWaveImpulse", "ElliottWaveCorrective"
     };
 
+    private static readonly string[] SmcFlagTypes =
+    {
+        "SmcMarketStructureShift", "SmcLiquiditySweep", "SmcOrderBlock", "SmcBreakerBlock", "SmcFairValueGap", "SmcInversionFvg"
+    };
+
     private static readonly string[] SplitStatisticalMomentTypes = { "Skewness", "Kurtosis" };
 
     /// <summary>
@@ -220,10 +231,20 @@ public class ScreenerDefaultParameterCacheParityTests
         ["none-again"] = "25.564562602167646183356657577",
     };
 
-    /// <summary>The current report with the 5 ChoppinessIndex lines put back to their 28-digit decimal division values from before the twenty-third re-pin.</summary>
+    private static string BuildReportAtTwentyThirdPin()
+    {
+        var smc = SmcFlagTypes.ToHashSet();
+        var lines = BuildReport().Split('\n', StringSplitOptions.RemoveEmptyEntries).Where(line => !smc.Contains(line.Split('|')[0]));
+        return string.Join("\n", lines) + "\n";
+    }
+
+    /// <summary>The current report with the 6 SMC flag types dropped and the 5 ChoppinessIndex lines put back to their 28-digit decimal division values from before the twenty-third re-pin.</summary>
     private static string BuildReportAtTwentySecondPin()
     {
-        var lines = BuildReport().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line =>
+        var smc = SmcFlagTypes.ToHashSet();
+        var lines = BuildReport().Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => !smc.Contains(line.Split('|')[0]))
+            .Select(line =>
         {
             string[] parts = line.Split('|');
             return parts[0] == "ChoppinessIndex" && TwentySecondPinChoppinessOldValues.TryGetValue(parts[1], out string? oldValue)
@@ -923,7 +944,7 @@ public class ScreenerDefaultParameterCacheParityTests
     {
         Assert.Equal(
             StockAnalyzer.Core.Models.Indicators.PatternFlags.PatternFlagIndicatorCatalog.Rows.Select(r => r.Type.ToString()).OrderBy(n => n, StringComparer.Ordinal),
-            ChartPatternFlagTypes.OrderBy(n => n, StringComparer.Ordinal));
+            ChartPatternFlagTypes.Concat(SmcFlagTypes).OrderBy(n => n, StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -936,7 +957,7 @@ public class ScreenerDefaultParameterCacheParityTests
         var candles = Candles(300);
         var extractor = new ScreenerValueExtractor();
 
-        foreach (string name in ChartPatternFlagTypes)
+        foreach (string name in ChartPatternFlagTypes.Concat(SmcFlagTypes))
         {
             IndicatorType type = Enum.Parse<IndicatorType>(name);
             decimal? standalone = StockAnalyzer.Core.Models.Indicators.IndicatorFactory.CreateStatic(type, DefaultCoreIndicatorSettings.GetDefault().Single(s => s.TypeEnum == type).ParameterObject)!.Calculate(candles).MainValues[^1];
@@ -986,7 +1007,7 @@ public class ScreenerDefaultParameterCacheParityTests
     [Fact]
     public void OnlyTheLinesOfChoppinessIndexMovedSinceTheTwentySecondPin()
     {
-        string[] current = BuildReport().Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        string[] current = BuildReportAtTwentyThirdPin().Split('\n', StringSplitOptions.RemoveEmptyEntries);
         string[] before = BuildReportAtTwentySecondPin().Split('\n', StringSplitOptions.RemoveEmptyEntries);
         Assert.Equal(before.Length, current.Length);
 
@@ -1002,6 +1023,18 @@ public class ScreenerDefaultParameterCacheParityTests
 
         Assert.Equal(VariantsPerType, moved.Count);
         Assert.Equal(FingerprintBeforeChoppinessNarrowing, Fingerprint(string.Join("\n", before) + "\n"));
+    }
+
+    [Fact]
+    public void OnlyTheLinesOfTheSmcFlagTypesAreNewSinceTheTwentyThirdPin()
+    {
+        string[] current = BuildReport().Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var added = current.Where(line => SmcFlagTypes.Contains(line.Split('|')[0])).ToArray();
+        var rest = current.Where(line => !SmcFlagTypes.Contains(line.Split('|')[0])).ToArray();
+
+        Assert.Equal(SmcFlagTypes.Length * VariantsPerType, added.Length);
+        Assert.Equal(current.Length - added.Length, rest.Length);
+        Assert.Equal(FingerprintBeforeSmc, Fingerprint(string.Join("\n", rest) + "\n"));
     }
 
     /// <summary>The line of every DSL expansion type equals a standalone calculation (a Period outside the range of the parameter object keeps the defaults, like the screener does).</summary>

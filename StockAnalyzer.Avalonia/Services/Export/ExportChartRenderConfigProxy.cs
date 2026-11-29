@@ -3,6 +3,7 @@ using StockAnalyzer.Avalonia.Models;
 using StockAnalyzer.Avalonia.Views.Chart.Renderers;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Analysis;
+using StockAnalyzer.Core.Models.Rendering;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Theme;
 
@@ -60,6 +61,8 @@ public sealed class ExportChartRenderConfigProxy :
     public bool InvertOscillator => _inner.InvertOscillator;
     public double DefaultDrawingThickness => _inner.DefaultDrawingThickness;
     public bool CrosshairLabelVisible => _inner.CrosshairLabelVisible;
+    public AxisScaleSpec? LeftYAxisScale => _inner.LeftYAxisScale;
+    public AxisScaleSpec? TopXAxisScale => _inner.TopXAxisScale;
 
     // HeikinAshi
     public IndicatorColor HeikinBullishColor => _inner is IHeikinAshiRenderConfig c ? c.HeikinBullishColor : _inner.BullishColor;
