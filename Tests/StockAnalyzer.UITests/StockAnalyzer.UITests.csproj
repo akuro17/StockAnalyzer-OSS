@@ -24,6 +24,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\TestTraits.cs" Link="TestTraits.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\StockAnalyzer.Avalonia\StockAnalyzer.Avalonia.csproj" />
   </ItemGroup>
 

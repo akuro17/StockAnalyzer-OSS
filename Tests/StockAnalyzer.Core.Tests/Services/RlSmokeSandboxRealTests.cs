@@ -23,6 +23,7 @@ namespace StockAnalyzer.Core.Tests.Services;
 /// the run's own data root. Opt-in (starts a Python process); it needs <c>StockAnalyzer.Python/.venv</c> with the pinned RL packages.
 /// </summary>
 [Collection("ChildProcess")]
+[Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
 public sealed class RlSmokeSandboxRealTests : IDisposable
 {
     private const int StoredBars = 1_500;

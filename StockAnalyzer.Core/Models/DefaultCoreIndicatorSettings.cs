@@ -216,8 +216,8 @@ public static class DefaultCoreIndicatorSettings
                 MaxValue = IndicatorDefaultConstants.StochMaxValue,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "K", DisplayName = "%K", Color = IndicatorDefaultConstants.StochKColor, TargetSeries = new List<string> { "Main", "Slow %K" } },
-                    new SeriesColorConfig { Name = "D", DisplayName = "%D", Color = IndicatorDefaultConstants.StochDColor, TargetSeries = new List<string> { "PercentD", "Slow %D" } }
+                    new SeriesColorConfig { Name = "K", DisplayName = "%K", Color = IndicatorDefaultConstants.StochKColor, TargetSeries = new List<string> { "Main", CoreStochasticIndicator.SlowKSeriesName } },
+                    new SeriesColorConfig { Name = "D", DisplayName = "%D", Color = IndicatorDefaultConstants.StochDColor, TargetSeries = new List<string> { "PercentD", CoreStochasticIndicator.SlowDSeriesName } }
                 }
             },
             new CoreIndicatorSettings

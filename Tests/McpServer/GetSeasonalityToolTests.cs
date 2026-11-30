@@ -237,4 +237,25 @@ public sealed class GetSeasonalityToolTests : IDisposable
         string errYearsLimit = ErrorCode(await CallAsync(dispatcher, ",\"years\":51"));
         Assert.Equal("LIMIT_EXCEEDED", errYearsLimit);
     }
+
+    [Fact]
+    public async Task GetSeasonality_IncludeCellsFalse_OmitsCellsAndPreservesAveragesAndDefaultByteIdentity()
+    {
+        var dispatcher = await StartAsync();
+        JsonElement omitted = Result(await CallAsync(dispatcher, ",\"years\":3,\"startMonth\":1"));
+        JsonElement explicitTrue = Result(await CallAsync(dispatcher, ",\"years\":3,\"startMonth\":1,\"includeCells\":true"));
+        Assert.Equal(omitted.GetRawText(), explicitTrue.GetRawText());
+
+        JsonElement compact = Result(await CallAsync(dispatcher, ",\"years\":3,\"startMonth\":1,\"includeCells\":false"));
+        Assert.Equal(omitted.GetProperty("years").GetRawText(), compact.GetProperty("years").GetRawText());
+        JsonElement[] fullRows = omitted.GetProperty("rows").EnumerateArray().ToArray();
+        JsonElement[] compactRows = compact.GetProperty("rows").EnumerateArray().ToArray();
+        Assert.Equal(fullRows.Length, compactRows.Length);
+        for (int i = 0; i < compactRows.Length; i++)
+        {
+            Assert.Equal(fullRows[i].GetProperty("label").GetString(), compactRows[i].GetProperty("label").GetString());
+            Assert.False(compactRows[i].TryGetProperty("cells", out _));
+            Assert.Equal(fullRows[i].GetProperty("average").GetRawText(), compactRows[i].GetProperty("average").GetRawText());
+        }
+    }
 }

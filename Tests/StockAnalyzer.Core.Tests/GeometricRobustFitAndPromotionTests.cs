@@ -5,12 +5,14 @@ using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.GeometricPattern;
 using StockAnalyzer.Core.Models.MarketStructure;
 using StockAnalyzer.Core.Tests.Backtest.Verification;
+using StockAnalyzer.TestSupport;
 using Xunit;
 using Xunit.Abstractions;
 
 namespace StockAnalyzer.Core.Tests;
 
 [Collection("LongRunningMeasurement")]
+[Trait(TestTraits.CategoryKey, TestTraits.Slow)]
 public class GeometricRobustFitAndPromotionTests
 {
     private readonly ITestOutputHelper _output;

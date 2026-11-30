@@ -847,7 +847,10 @@ public static class ExpressionCalculator
         // DSL v10: Piecewise-Linear Reconstruction & Volume Profile Value Area
         new("arr_interp_at", 2, 3, "arr_interp_at(indices, src[, fill])"),
         new("vp_value_area", 3, 4, "vp_value_area(prices, volumes, nBins[, ratio])"),
-    };
+    }
+    // DSL v11: indicator-bridge functions (ind_*), appended after the frozen v1..v10 entries; the rows are data in DslIndicatorBindingCatalog.
+    .Concat(DslIndicatorBindingCatalog.FunctionInfos)
+    .ToArray();
 
     /// <summary>Input item for sequential batch evaluation in <see cref="EvaluateBatch"/>.</summary>
     public sealed record CalculatorBatchItem(string Name, string Expression);

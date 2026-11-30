@@ -13,6 +13,7 @@ using Xunit;
 namespace StockAnalyzer.Core.Tests.Services;
 
 /// <summary>Opt-in real local Data/Daily qualification; never substitutes a synthetic source or shorter full run.</summary>
+[Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
 public sealed class RlQualificationTests
 {
     public const string EnabledVariable = "SA_RL_REAL_QUALIFICATION";

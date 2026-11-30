@@ -17,6 +17,7 @@ namespace StockAnalyzer.Core.Tests.Services;
 /// Parquet files, the panel folder next to the run evidence, and (opt-in, same switch as the training smoke) one real run through the service.
 /// </summary>
 [Collection("PathDiscovery UIA environment")]
+[Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
 public sealed class RlPortfolioServiceTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "sa_rl_portfolio_service_" + Guid.NewGuid().ToString("N"));

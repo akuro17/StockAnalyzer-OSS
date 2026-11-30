@@ -13,6 +13,7 @@ using StockAnalyzer.Core.Services;
 namespace StockAnalyzer.Core.Tests.Services
 {
     [Collection("PythonIpc")]
+    [Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
     public class ArrowIntegrationTests : IAsyncLifetime
     {
         private readonly ITestOutputHelper _output;

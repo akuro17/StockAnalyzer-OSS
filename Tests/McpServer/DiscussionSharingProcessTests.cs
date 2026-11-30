@@ -14,6 +14,7 @@ namespace StockAnalyzer.Tests.McpServer;
 /// not, and when the hub process ends the board is gone and an old token is a HUB_RESET. The data folder of each child is chosen with the UI-automation data root
 /// the path resolver honours, so a test never meets the board of a server the developer is running.
 /// </summary>
+[Trait(TestTraits.CategoryKey, TestTraits.Slow)]
 public sealed class DiscussionSharingProcessTests : IDisposable
 {
     private static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(60);

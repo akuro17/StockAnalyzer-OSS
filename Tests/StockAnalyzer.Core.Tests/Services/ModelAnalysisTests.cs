@@ -15,6 +15,7 @@ using Xunit;
 namespace StockAnalyzer.Core.Tests.Services;
 
 [Collection("ChildProcess")]
+[Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
 public sealed class ModelAnalysisTests : IDisposable
 {
     private readonly string _directory = Path.Combine(Path.GetTempPath(), "sa_t09_" + Guid.NewGuid().ToString("N"));

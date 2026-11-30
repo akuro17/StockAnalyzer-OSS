@@ -181,8 +181,11 @@ public sealed class AxisLabelRenderer : IDisposable
                 decimal rangeVal = range.Max - range.Min;
                 if (rangeVal <= 0) rangeVal = 1m;
 
-                decimal normalizedY = 1m - (req.Value - range.Min) / rangeVal;
-                y = (float)(area.Height * (double)normalizedY + area.Top);
+                var panelScaleType = AxisScaleMath.ResolveSubPanelScaleType(
+                    transform?.PriceScale ?? snapshot.PriceScale,
+                    config.InvertOscillator);
+                var panelSpec = new AxisScaleSpec(range.Min, range.Min + rangeVal, panelScaleType);
+                y = AxisScaleMath.ValueToScreenY(req.Value, area, panelSpec);
             }
 
             // FINITENESS GUARD: Skip if screen projection is invalid (prevents Sort() crash)

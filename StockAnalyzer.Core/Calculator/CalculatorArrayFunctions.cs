@@ -378,7 +378,8 @@ internal static partial class CalculatorArrayFunctions
         "vp_bins" or
         "cusum_filter" or
         "arr_interp_at" or
-        "vp_value_area";
+        "vp_value_area" ||
+        DslIndicatorBindingCatalog.IsIndicatorFunction(name);
 
     public static DslEvalOutcome EvaluateArrayLoweredVariadic(
         string name,

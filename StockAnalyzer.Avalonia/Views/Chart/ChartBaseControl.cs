@@ -255,6 +255,193 @@ public class ChartBaseControl : Control, ICustomHitTest
 
     // Layout from the most recent render pass, used to route pointer events to sub-window panels.
     private Renderers.ChartLayoutContext? _currentLayout;
+    private bool _lastLeftAxisVisible;
+    private bool _lastTopAxisVisible;
+
+    // Interactive Y/X-Axis Drag Scaling & 2D Pan State
+    private AxisHitResult _hoveredAxis = AxisHitResult.None;
+    private AxisHitZone _axisDragZone = AxisHitZone.None;
+    private int _axisDragPanelIndex = ChartLayoutExtensions.MainChartPanelIndex;
+    private StockAnalyzer.Core.Models.Drawing.PanelKey? _axisDragPanelKey;
+    private PriceScaleType _axisDragPanelScaleType = PriceScaleType.Linear;
+    private global::Avalonia.Point _axisDragStartPos;
+    private bool _axisDragStartedBeyondDeadzone;
+    private bool _axisDragInitialIsManual;
+    private decimal _axisDragInitialMinPrice;
+    private decimal _axisDragInitialMaxPrice;
+    private double _axisDragInitialPixelsPerUnit;
+    private double _axisDragInitialStartUnit;
+    private double _axisDragInitialEndUnit;
+    private IPointer? _capturedAxisPointer;
+    private global::Avalonia.Point _panStartPos;
+    private decimal _panInitialMinPrice;
+    private decimal _panInitialMaxPrice;
+    private StockAnalyzer.Core.Models.Drawing.PanelKey? _panPanelKey;
+    private Rect _panPanelArea;
+    private PriceScaleType _panPanelScaleType = PriceScaleType.Linear;
+    private bool _suppressVmSnapshotSync;
+
+    private Cursor? _cursorSizeNS;
+    private Cursor? _cursorSizeWE;
+    private Cursor? _cursorHand;
+
+    private Cursor CursorSizeNS => _cursorSizeNS ??= new Cursor(StandardCursorType.SizeNorthSouth);
+    private Cursor CursorSizeWE => _cursorSizeWE ??= new Cursor(StandardCursorType.SizeWestEast);
+    private Cursor CursorHand => _cursorHand ??= new Cursor(StandardCursorType.Hand);
+
+    private bool IsAxisScalingEligible()
+        => ViewModel != null && ViewModel.CanUseManualYScale && _currentSnapshot.Candles.Count > 0;
+
+    private bool IsActiveDrawingOrDragInProgress()
+        => _freehandAdapter.IsActive
+           || _interactionController.IsDrawingNewShape
+           || _interactionController.DraggedObject != null
+           || _interactionController.IsDrawingRuler
+           || _interactionController.IsRubberBandSelecting;
+
+    private AxisHitResult ResolveAxisHit(global::Avalonia.Point position)
+    {
+        if (!IsAxisScalingEligible() || _currentLayout is not { } layout)
+        {
+            return AxisHitResult.None;
+        }
+
+        var hit = AxisHitTest.HitTest(position, layout, _lastLeftAxisVisible, _lastTopAxisVisible);
+        if (hit.Zone == AxisHitZone.None)
+        {
+            return AxisHitResult.None;
+        }
+
+        if (hit.PanelIndex >= 0
+            && !DrawingPanelResolver.TryResolvePanelKey(
+                hit.PanelIndex,
+                ViewModel?.Indicators,
+                ViewModel?.EffectiveIsSubWindowVisible ?? false).HasValue)
+        {
+            return AxisHitResult.None;
+        }
+
+        return hit;
+    }
+
+    private Cursor CursorForAxisZone(AxisHitZone zone) => zone switch
+    {
+        AxisHitZone.RightYAxis or AxisHitZone.LeftYAxis => CursorSizeNS,
+        AxisHitZone.BottomXAxis or AxisHitZone.TopXAxis => CursorSizeWE,
+        _ => Cursor.Default
+    };
+
+    private void ApplyManualYRangeFromControl(StockAnalyzer.Core.Models.Drawing.PanelKey? panelKey, decimal minPrice, decimal maxPrice)
+    {
+        _suppressVmSnapshotSync = true;
+        try
+        {
+            if (panelKey is { Kind: not StockAnalyzer.Core.Models.Drawing.PanelKind.Main } subKey)
+            {
+                ViewModel?.SetManualPanelYRange(subKey, minPrice, maxPrice);
+            }
+            else
+            {
+                ViewModel?.SetManualYRange(minPrice, maxPrice);
+            }
+        }
+        finally
+        {
+            _suppressVmSnapshotSync = false;
+        }
+    }
+
+    private void RestoreManualYScaleFromControl(
+        StockAnalyzer.Core.Models.Drawing.PanelKey? panelKey,
+        bool wasManual,
+        decimal? minPrice,
+        decimal? maxPrice)
+    {
+        _suppressVmSnapshotSync = true;
+        try
+        {
+            if (panelKey is { Kind: not StockAnalyzer.Core.Models.Drawing.PanelKind.Main } subKey)
+            {
+                ViewModel?.RestorePanelYScale(subKey, wasManual, minPrice, maxPrice);
+            }
+            else
+            {
+                ViewModel?.RestoreManualYScale(wasManual, minPrice, maxPrice);
+            }
+        }
+        finally
+        {
+            _suppressVmSnapshotSync = false;
+        }
+    }
+
+    private void ResetPanelOrMainYScaleFromControl(StockAnalyzer.Core.Models.Drawing.PanelKey? panelKey)
+    {
+        _suppressVmSnapshotSync = true;
+        try
+        {
+            if (panelKey is { Kind: not StockAnalyzer.Core.Models.Drawing.PanelKind.Main } subKey)
+            {
+                ViewModel?.ResetPanelYScale(subKey);
+            }
+            else
+            {
+                ViewModel?.ResetMainYScale();
+            }
+        }
+        finally
+        {
+            _suppressVmSnapshotSync = false;
+        }
+    }
+
+    private void ResetAllYScalesFromControl()
+    {
+        _suppressVmSnapshotSync = true;
+        try
+        {
+            ViewModel?.ResetMainYScale();
+            ViewModel?.ResetAllPanelYScales();
+        }
+        finally
+        {
+            _suppressVmSnapshotSync = false;
+        }
+    }
+
+    private void ClearAxisDragState(bool releasePointer = true)
+    {
+        _axisDragZone = AxisHitZone.None;
+        _axisDragPanelIndex = ChartLayoutExtensions.MainChartPanelIndex;
+        _axisDragPanelKey = null;
+        _axisDragPanelScaleType = PriceScaleType.Linear;
+        _axisDragStartedBeyondDeadzone = false;
+        if (releasePointer && _capturedAxisPointer != null)
+        {
+            _capturedAxisPointer.Capture(null);
+        }
+        _capturedAxisPointer = null;
+    }
+
+    internal static bool IsEventSourceInsideTextBox(object? source)
+        => source is TextBox
+           || (source is Visual visual && visual.FindAncestorOfType<TextBox>(includeSelf: true) != null);
+
+    private void OnContextRequestedHandler(object? sender, ContextRequestedEventArgs e)
+    {
+        if (ViewModel == null) return;
+
+        if (e.TryGetPosition(this, out var pos))
+        {
+            var hit = ResolveAxisHit(pos);
+            bool isYAxis = hit.Zone is AxisHitZone.RightYAxis or AxisHitZone.LeftYAxis;
+            ViewModel.SetContextMenuAxisTarget(isYAxis, hit.PanelIndex);
+        }
+        else
+        {
+            ViewModel.SetContextMenuAxisTarget(false);
+        }
+    }
 
     #endregion
 
@@ -352,6 +539,7 @@ public class ChartBaseControl : Control, ICustomHitTest
         _interactionController.PixelColorSampler = SamplePixelColor;
 
         DoubleTapped += OnDoubleTappedHandler;
+        ContextRequested += OnContextRequestedHandler;
     }
 
     /// <summary>
@@ -457,6 +645,7 @@ public class ChartBaseControl : Control, ICustomHitTest
             _subscribedViewModel.Indicators.CollectionChanged -= OnIndicatorsCollectionChanged;
             _subscribedViewModel.PropertyChanged -= OnViewModelPropertyChanged;
             _subscribedViewModel.ObjectManager.Synced -= OnObjectManagerChanged;
+            _subscribedViewModel.ResetViewRequested -= OnResetViewRequested;
 
             // Critical Fix: Clear large buffers when VM is detached to prevent memory bloat
             // Especially important since ChartBaseControl may be cached by Avalonia's ViewSwitcher.
@@ -475,7 +664,16 @@ public class ChartBaseControl : Control, ICustomHitTest
             _subscribedViewModel.Indicators.CollectionChanged += OnIndicatorsCollectionChanged;
             _subscribedViewModel.PropertyChanged += OnViewModelPropertyChanged;
             _subscribedViewModel.ObjectManager.Synced += OnObjectManagerChanged;
+            _subscribedViewModel.ResetViewRequested += OnResetViewRequested;
         }
+    }
+
+    private void OnResetViewRequested()
+    {
+        if (ViewModel == null) return;
+        _dataCoordinator.ResetXAxisToDefault(ViewModel);
+        UpdateSnapshot();
+        InvalidateImmediate();
     }
 
     private void OnObjectManagerChanged()
@@ -619,6 +817,13 @@ public class ChartBaseControl : Control, ICustomHitTest
         }
         else
         {
+            if (_suppressVmSnapshotSync &&
+                (e.PropertyName == nameof(ChartViewModel.IsManualYScale) ||
+                 e.PropertyName == nameof(ChartViewModel.ManualScaleRevision)))
+            {
+                return;
+            }
+
             // Delegate logic to DataCoordinator
             var updateAction = _dataCoordinator.OnViewModelPropertyChanged(e.PropertyName, ViewModel);
 
@@ -805,6 +1010,8 @@ public class ChartBaseControl : Control, ICustomHitTest
                 ViewModel.IsMainWindowVisible,
                 EffectiveMarginTop, EffectiveMarginBottom, EffectiveMarginRight, EffectiveMarginLeft);
             _currentLayout = layout;
+            _lastLeftAxisVisible = config.LeftYAxisScale is { IsVisible: true };
+            _lastTopAxisVisible = config.TopXAxisScale is { IsVisible: true };
 
             // Get Renderer from Registry
             var mainRenderer = _rendererRegistry.GetRenderer(ViewModel.ChartType);
@@ -844,7 +1051,8 @@ public class ChartBaseControl : Control, ICustomHitTest
                         _dataCoordinator.Transform.ChartToScreen(_lastSnapChartPoint.Value).Y
                     ) : null,
                 _currentDrawingObject, // Pass Current Drawing Object (evaluated via property: Freehand/Highlighter or Controller)
-                _layeredScene, ViewModel.RlPresentation, (float)RlFontSize, _rlForeground
+                _layeredScene, ViewModel.RlPresentation, (float)RlFontSize, _rlForeground,
+                _hoveredAxis
                 ));
         }
         finally
@@ -1099,6 +1307,112 @@ public class ChartBaseControl : Control, ICustomHitTest
             return;
         }
 
+        if (_axisDragZone != AxisHitZone.None && ViewModel != null)
+        {
+            _isCrosshairVisible = false;
+            HoveredCandle = null;
+
+            if (_axisDragZone is AxisHitZone.RightYAxis or AxisHitZone.LeftYAxis)
+            {
+                double dy = position.Y - _axisDragStartPos.Y;
+                if (Math.Abs(dy) >= Common.ChartConstants.AxisDragDeadzonePx)
+                {
+                    _axisDragStartedBeyondDeadzone = true;
+                }
+
+                if (_axisDragStartedBeyondDeadzone)
+                {
+                    if (Math.Abs(dy) < Common.ChartConstants.AxisDragDeadzonePx)
+                    {
+                        RestoreManualYScaleFromControl(
+                            _axisDragPanelKey,
+                            _axisDragInitialIsManual,
+                            _axisDragInitialMinPrice,
+                            _axisDragInitialMaxPrice);
+                    }
+                    else if (Common.AxisRangeMath.ComputeScaledYRange(
+                        _axisDragInitialMinPrice,
+                        _axisDragInitialMaxPrice,
+                        dy,
+                        Common.ChartConstants.AxisDragDeadzonePx,
+                        Common.ChartConstants.YAxisDragSensitivity,
+                        _axisDragPanelScaleType) is { } scaledY)
+                    {
+                        ApplyManualYRangeFromControl(_axisDragPanelKey, scaledY.Min, scaledY.Max);
+                    }
+
+                    UpdateSnapshot();
+                    InvalidateImmediate();
+                }
+            }
+            else if (_axisDragZone is AxisHitZone.BottomXAxis or AxisHitZone.TopXAxis)
+            {
+                double dx = position.X - _axisDragStartPos.X;
+                if (Math.Abs(dx) >= Common.ChartConstants.AxisDragDeadzonePx)
+                {
+                    _axisDragStartedBeyondDeadzone = true;
+                }
+
+                if (_axisDragStartedBeyondDeadzone)
+                {
+                    if (Math.Abs(dx) < Common.ChartConstants.AxisDragDeadzonePx)
+                    {
+                        _dataCoordinator.Viewport.ForceVisibleRange(_axisDragInitialStartUnit, _axisDragInitialEndUnit);
+                    }
+                    else
+                    {
+                        _dataCoordinator.ApplyXAxisDragZoom(
+                            _axisDragInitialPixelsPerUnit,
+                            _axisDragInitialEndUnit,
+                            dx,
+                            ViewModel.ChartType);
+                    }
+
+                    UpdateSnapshot();
+                    InvalidateImmediate();
+                }
+            }
+
+            e.Handled = true;
+            return;
+        }
+
+        if (!_interactionController.IsDragging && !IsActiveDrawingOrDragInProgress())
+        {
+            var hoverAxis = ResolveAxisHit(position);
+            if (hoverAxis.Zone != AxisHitZone.None)
+            {
+                bool hoverChanged = hoverAxis != _hoveredAxis;
+                _hoveredAxis = hoverAxis;
+                Cursor = CursorForAxisZone(hoverAxis.Zone);
+                if (hoverAxis.Zone is AxisHitZone.BottomXAxis or AxisHitZone.TopXAxis)
+                {
+                    // Preserve horizontal column/candle tracking across top and bottom X-axis strips
+                    // while keeping the axis strip cursor and hover highlight active.
+                    UpdateCrosshairAtPointer(position);
+                    _isCrosshairVisible = false;
+                }
+                else
+                {
+                    HoveredCandle = null;
+                    _isCrosshairVisible = false;
+                    _interactionController.ClearCrosshairPosition(ViewModel?.Symbol ?? string.Empty);
+                }
+                if (hoverChanged)
+                {
+                    InvalidateImmediate();
+                }
+                return;
+            }
+
+            if (_hoveredAxis.Zone != AxisHitZone.None)
+            {
+                _hoveredAxis = AxisHitResult.None;
+                Cursor = Cursor.Default;
+                InvalidateImmediate();
+            }
+        }
+
         // Clamp chartX to [0, chartWidth] to prevent interaction in margins
         if (chartX < 0 || chartX > chartWidth)
         {
@@ -1156,7 +1470,47 @@ public class ChartBaseControl : Control, ICustomHitTest
             int totalCandles = ViewModel?.Candles?.Count ?? 0;
 
             var futureOffset = ViewModel?.RequiredFutureOffset ?? 0;
-            if (_dataCoordinator.ApplyPan(deltaX, chartWidth, totalCandles, ViewModel?.ChartType ?? ChartType.Candlestick, futureOffset))
+            bool xPanned = _dataCoordinator.ApplyPan(deltaX, chartWidth, totalCandles, ViewModel?.ChartType ?? ChartType.Candlestick, futureOffset);
+            bool yPanned = false;
+
+            if (ViewModel != null
+                && ViewModel.CanUseManualYScale
+                && _panPanelKey is { } panKey
+                && _currentLayout is { } panLayout)
+            {
+                double totalDeltaY = position.Y - _panStartPos.Y;
+                if (panKey.Kind == StockAnalyzer.Core.Models.Drawing.PanelKind.Main)
+                {
+                    if (ViewModel.IsManualYScale
+                        && panLayout.ChartArea.Height > 0
+                        && Common.AxisRangeMath.ComputePannedYRange(
+                            _panInitialMinPrice,
+                            _panInitialMaxPrice,
+                            totalDeltaY,
+                            panLayout.ChartArea.Height,
+                            StockAnalyzer.Core.ChartConstants.AxisPaddingY,
+                            ViewModel.PriceScale) is { } pannedMainY)
+                    {
+                        ApplyManualYRangeFromControl(panKey, pannedMainY.Min, pannedMainY.Max);
+                        yPanned = true;
+                    }
+                }
+                else if (ViewModel.TryGetManualPanelRange(panKey, out _)
+                         && _panPanelArea.Height > 0
+                         && Common.AxisRangeMath.ComputePannedYRange(
+                             _panInitialMinPrice,
+                             _panInitialMaxPrice,
+                             totalDeltaY,
+                             _panPanelArea.Height,
+                             StockAnalyzer.Core.ChartConstants.AxisPaddingY,
+                             _panPanelScaleType) is { } pannedSubY)
+                {
+                    ApplyManualYRangeFromControl(panKey, pannedSubY.Min, pannedSubY.Max);
+                    yPanned = true;
+                }
+            }
+
+            if (xPanned || yPanned)
             {
                 _interactionController.LastDragPoint = position; // Commit the move
                 UpdateSnapshot();
@@ -1260,6 +1614,72 @@ public class ChartBaseControl : Control, ICustomHitTest
 
         if (point.Properties.IsLeftButtonPressed)
         {
+            if (!IsActiveDrawingOrDragInProgress() && ViewModel != null)
+            {
+                var axisHit = ResolveAxisHit(position);
+                if (axisHit.Zone != AxisHitZone.None)
+                {
+                    _axisDragZone = axisHit.Zone;
+                    _axisDragPanelIndex = axisHit.PanelIndex;
+                    _axisDragStartPos = position;
+                    _axisDragStartedBeyondDeadzone = false;
+                    _hoveredAxis = axisHit;
+
+                    if (axisHit.Zone is AxisHitZone.RightYAxis or AxisHitZone.LeftYAxis)
+                    {
+                        if (axisHit.PanelIndex >= 0)
+                        {
+                            var panelKey = DrawingPanelResolver.TryResolvePanelKey(
+                                axisHit.PanelIndex,
+                                ViewModel.Indicators,
+                                ViewModel.EffectiveIsSubWindowVisible);
+                            if (!panelKey.HasValue
+                                || !Renderers.PanelValueRangeCalculator.TryResolveCurrentPanelRange(
+                                    _currentSnapshot,
+                                    panelKey.Value,
+                                    ViewModel.EffectiveIsSubWindowVisible,
+                                    out decimal panelMin,
+                                    out decimal panelMax))
+                            {
+                                ClearAxisDragState(releasePointer: false);
+                                return;
+                            }
+
+                            _axisDragPanelKey = panelKey.Value;
+                            _axisDragInitialIsManual = ViewModel.TryGetManualPanelRange(panelKey.Value, out _);
+                            _axisDragInitialMinPrice = panelMin;
+                            _axisDragInitialMaxPrice = panelMax;
+                            _axisDragPanelScaleType = Renderers.AxisScaleMath.ResolveSubPanelScaleType(
+                                _currentSnapshot.PriceScale,
+                                ViewModel.InvertOscillator);
+                        }
+                        else
+                        {
+                            _axisDragPanelKey = StockAnalyzer.Core.Models.Drawing.PanelKey.Main;
+                            _axisDragInitialIsManual = ViewModel.IsManualYScale;
+                            _axisDragInitialMinPrice = _currentSnapshot.MinPrice;
+                            _axisDragInitialMaxPrice = _currentSnapshot.MaxPrice;
+                            _axisDragPanelScaleType = ViewModel.PriceScale;
+                        }
+                    }
+                    else
+                    {
+                        _axisDragPanelKey = null;
+                        _axisDragInitialPixelsPerUnit = _dataCoordinator.Viewport.PixelsPerUnit;
+                        _axisDragInitialStartUnit = _dataCoordinator.Viewport.VisibleStartUnit;
+                        _axisDragInitialEndUnit = _dataCoordinator.Viewport.VisibleEndUnit;
+                    }
+
+                    _capturedAxisPointer = e.Pointer;
+                    _isCrosshairVisible = false;
+                    HoveredCandle = null;
+                    Cursor = CursorForAxisZone(axisHit.Zone);
+                    e.Pointer.Capture(this);
+                    e.Handled = true;
+                    return;
+                }
+            }
+
             // Route the press to the panel under the pointer (main chart when panel < 0).
             var target = ResolvePointerTarget(position, renderMarginTop, _currentDrawingObject ?? _draggedObject);
 
@@ -1385,6 +1805,36 @@ public class ChartBaseControl : Control, ICustomHitTest
             // Fallback: Pan
             _interactionController.IsDragging = true;
             _interactionController.LastDragPoint = position;
+            _panStartPos = position;
+            _panPanelKey = null;
+            if (ViewModel != null && ViewModel.CanUseManualYScale)
+            {
+                if (target.PanelIndex >= 0
+                    && _currentLayout is { } layoutAtPress
+                    && target.PanelIndex < layoutAtPress.PanelAreas.Count
+                    && DrawingPanelResolver.TryResolvePanelKey(
+                        target.PanelIndex,
+                        ViewModel.Indicators,
+                        ViewModel.EffectiveIsSubWindowVisible) is { } subPanelKey
+                    && ViewModel.TryGetManualPanelRange(subPanelKey, out var subPanelRange))
+                {
+                    _panPanelKey = subPanelKey;
+                    _panPanelArea = layoutAtPress.PanelAreas[target.PanelIndex];
+                    _panInitialMinPrice = subPanelRange.Min;
+                    _panInitialMaxPrice = subPanelRange.Max;
+                    _panPanelScaleType = Renderers.AxisScaleMath.ResolveSubPanelScaleType(
+                        _currentSnapshot.PriceScale,
+                        ViewModel.InvertOscillator);
+                    Cursor = CursorHand;
+                }
+                else if (target.PanelIndex == ChartLayoutExtensions.MainChartPanelIndex && ViewModel.IsManualYScale)
+                {
+                    _panPanelKey = StockAnalyzer.Core.Models.Drawing.PanelKey.Main;
+                    _panInitialMinPrice = _currentSnapshot.MinPrice;
+                    _panInitialMaxPrice = _currentSnapshot.MaxPrice;
+                    Cursor = CursorHand;
+                }
+            }
             _vpCoordinator.IsPointerCaptured = true;
             _tapCoordinator.IsPointerCaptured = true;
             e.Pointer.Capture(this);
@@ -1467,6 +1917,40 @@ public class ChartBaseControl : Control, ICustomHitTest
     private void OnDoubleTappedHandler(object? sender, TappedEventArgs e)
     {
         var pos = e.GetPosition(this);
+
+        if (!e.KeyModifiers.HasFlag(KeyModifiers.Shift)
+            && !e.KeyModifiers.HasFlag(KeyModifiers.Control)
+            && !IsActiveDrawingOrDragInProgress()
+            && ViewModel != null)
+        {
+            var axisHit = ResolveAxisHit(pos);
+            if (axisHit.Zone is AxisHitZone.RightYAxis or AxisHitZone.LeftYAxis)
+            {
+                StockAnalyzer.Core.Models.Drawing.PanelKey? resetKey = axisHit.PanelIndex >= 0
+                    ? DrawingPanelResolver.TryResolvePanelKey(
+                        axisHit.PanelIndex,
+                        ViewModel.Indicators,
+                        ViewModel.EffectiveIsSubWindowVisible)
+                    : StockAnalyzer.Core.Models.Drawing.PanelKey.Main;
+                ClearAxisDragState();
+                ResetPanelOrMainYScaleFromControl(resetKey);
+                UpdateSnapshot();
+                InvalidateImmediate();
+                e.Handled = true;
+                return;
+            }
+
+            if (axisHit.Zone is AxisHitZone.BottomXAxis or AxisHitZone.TopXAxis)
+            {
+                ClearAxisDragState();
+                _dataCoordinator.ResetXAxisToDefault(ViewModel);
+                UpdateSnapshot();
+                InvalidateImmediate();
+                e.Handled = true;
+                return;
+            }
+        }
+
         float renderMarginTop = GetRenderMarginTop();
         var dblTarget = ResolvePointerTarget(pos, renderMarginTop, _currentDrawingObject ?? _draggedObject);
 
@@ -1512,6 +1996,44 @@ public class ChartBaseControl : Control, ICustomHitTest
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
+
+        if (e.Key == Key.Escape && _axisDragZone != AxisHitZone.None)
+        {
+            if (_axisDragZone is AxisHitZone.RightYAxis or AxisHitZone.LeftYAxis)
+            {
+                RestoreManualYScaleFromControl(
+                    _axisDragPanelKey,
+                    _axisDragInitialIsManual,
+                    _axisDragInitialMinPrice,
+                    _axisDragInitialMaxPrice);
+            }
+            else if (_axisDragZone is AxisHitZone.BottomXAxis or AxisHitZone.TopXAxis)
+            {
+                _dataCoordinator.Viewport.ForceVisibleRange(_axisDragInitialStartUnit, _axisDragInitialEndUnit);
+            }
+
+            ClearAxisDragState();
+            Cursor = Cursor.Default;
+            UpdateSnapshot();
+            InvalidateImmediate();
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key == Key.R
+            && e.KeyModifiers.HasFlag(KeyModifiers.Alt)
+            && !e.KeyModifiers.HasFlag(KeyModifiers.Control)
+            && !IsEventSourceInsideTextBox(e.Source)
+            && ViewModel != null
+            && ViewModel.CanUseManualYScale)
+        {
+            ResetAllYScalesFromControl();
+            _dataCoordinator.ResetXAxisToDefault(ViewModel);
+            UpdateSnapshot();
+            InvalidateImmediate();
+            e.Handled = true;
+            return;
+        }
 
         if (_freehandAdapter.IsActive && (e.Key == Key.LeftCtrl || e.Key == Key.RightCtrl || e.Key == Key.Escape))
         {
@@ -1579,6 +2101,18 @@ public class ChartBaseControl : Control, ICustomHitTest
         _vpCoordinator.NotifyPointerReleased(_currentSnapshot);
         _tapCoordinator.IsPointerCaptured = false;
         _tapCoordinator.NotifyPointerReleased(_currentSnapshot);
+
+        if (_axisDragZone != AxisHitZone.None)
+        {
+            ClearAxisDragState(releasePointer: true);
+            var releasePos = e.GetPosition(this);
+            var hoverAfterRelease = ResolveAxisHit(releasePos);
+            _hoveredAxis = hoverAfterRelease;
+            Cursor = CursorForAxisZone(hoverAfterRelease.Zone);
+            InvalidateImmediate();
+            e.Handled = true;
+            return;
+        }
 
         if (_freehandAdapter.IsActive)
         {
@@ -1652,6 +2186,7 @@ public class ChartBaseControl : Control, ICustomHitTest
             _interactionController.IsDragging = false;
             _draggedObject = null;
             _draggedHandleIndex = -1; // Reset
+            _panPanelKey = null;
             Cursor = Cursor.Default;
         }
     }
@@ -1663,6 +2198,18 @@ public class ChartBaseControl : Control, ICustomHitTest
         _vpCoordinator.NotifyPointerReleased(_currentSnapshot);
         _tapCoordinator.IsPointerCaptured = false;
         _tapCoordinator.NotifyPointerReleased(_currentSnapshot);
+
+        if (_axisDragZone != AxisHitZone.None)
+        {
+            ClearAxisDragState(releasePointer: false);
+            Cursor = Cursor.Default;
+        }
+        else if (_interactionController.IsDragging)
+        {
+            _interactionController.IsDragging = false;
+            _panPanelKey = null;
+            Cursor = Cursor.Default;
+        }
 
         // Only the pointer that owns the stroke can cancel it; another contact losing its capture is not the owner's capture loss.
         if (_freehandAdapter.IsActive && e.Pointer.Id == _freehandAdapter.Controller.OwnedPointerId)
@@ -1743,6 +2290,12 @@ public class ChartBaseControl : Control, ICustomHitTest
         // Publish cursor-exit event (null candle) via InteractionController
         var symbol = ViewModel?.Symbol ?? string.Empty;
         _interactionController.ClearCrosshairPosition(symbol);
+
+        if (_axisDragZone == AxisHitZone.None && _hoveredAxis.Zone != AxisHitZone.None)
+        {
+            _hoveredAxis = AxisHitResult.None;
+            Cursor = Cursor.Default;
+        }
 
         InvalidateImmediate();
     }

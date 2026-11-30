@@ -1,8 +1,10 @@
 using System;
+using System.Globalization;
 using Avalonia;
 using SkiaSharp;
 using StockAnalyzer.Avalonia.Drawing;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.Rendering;
 using StockAnalyzer.Core.Theme;
 
 namespace StockAnalyzer.Avalonia.Views.Chart.Renderers;
@@ -322,67 +324,71 @@ public sealed class GridRenderer : IDisposable
         if (priceRange <= 0) return;
 
         decimal maxVal = minVal + priceRange;
+        var panelScaleType = AxisScaleMath.ResolveSubPanelScaleType(
+            config.Transform?.PriceScale ?? PriceScaleType.Linear,
+            config.InvertOscillator);
+        var panelSpec = new AxisScaleSpec(minVal, maxVal, panelScaleType);
 
         _textPaint.Color = config.ThemeManager.CurrentTheme.AxisText.ToSkColor();
 
         if (isFixedRange)
         {
             // Draw strictly at Min and Max
-            DrawGridLine(canvas, panelArea, minVal, minVal, priceRange, _textPaint);
-            DrawGridLine(canvas, panelArea, maxVal, minVal, priceRange, _textPaint);
+            DrawGridLine(canvas, panelArea, minVal, priceRange, panelSpec, _textPaint);
+            DrawGridLine(canvas, panelArea, maxVal, priceRange, panelSpec, _textPaint);
 
             // Detect Granville Law range specifically (-4 to 4) and draw -2, 0, 2 instead of a single middle line
             if (minVal == -4m && priceRange == 8m)
             {
-                DrawGridLine(canvas, panelArea, -2m, minVal, priceRange, _textPaint);
-                DrawGridLine(canvas, panelArea, 0m, minVal, priceRange, _textPaint);
-                DrawGridLine(canvas, panelArea, 2m, minVal, priceRange, _textPaint);
+                DrawGridLine(canvas, panelArea, -2m, priceRange, panelSpec, _textPaint);
+                DrawGridLine(canvas, panelArea, 0m, priceRange, panelSpec, _textPaint);
+                DrawGridLine(canvas, panelArea, 2m, priceRange, panelSpec, _textPaint);
             }
             // If fixed range spans across zero (e.g. Correlation [-1, 1]), draw the 0 baseline
             else if (minVal < 0m && maxVal > 0m)
             {
-                DrawGridLine(canvas, panelArea, 0m, minVal, priceRange, _textPaint);
+                DrawGridLine(canvas, panelArea, 0m, priceRange, panelSpec, _textPaint);
             }
             // Add a middle line if range is large enough (e.g. 0-100 -> 50) and not Granville Law
             else if (priceRange >= ChartTheme.FixedRangeMiddleLineThreshold)
             {
                 decimal mid = minVal + priceRange / 2m;
-                DrawGridLine(canvas, panelArea, mid, minVal, priceRange, _textPaint);
+                DrawGridLine(canvas, panelArea, mid, priceRange, panelSpec, _textPaint);
             }
         }
         else
         {
             decimal roughStep = priceRange / ChartTheme.PanelHorizontalGridLineTarget; // Fewer lines for smaller panels
             decimal step = CalculateNiceStep(roughStep);
+            if (step <= 0m) return;
 
             decimal firstLine = Math.Ceiling(minVal / step) * step;
+            int safetyCounter = 0;
 
-            for (decimal val = firstLine; val <= maxVal; val += step)
+            for (decimal val = firstLine;
+                 val <= maxVal && safetyCounter++ < StockAnalyzer.Avalonia.Common.ChartConstants.MaxRenderIterationLimit;
+                 val += step)
             {
-                DrawGridLine(canvas, panelArea, val, minVal, priceRange, _textPaint);
+                DrawGridLine(canvas, panelArea, val, priceRange, panelSpec, _textPaint);
             }
         }
     }
 
-    private void DrawGridLine(SKCanvas canvas, Rect panelArea, decimal value, decimal minVal, decimal priceRange, SKPaint textPaint)
+    internal static string FormatSubPanelTickLabel(decimal value, decimal priceRange)
+        => value.ToString(
+            priceRange >= ChartTheme.FixedRangeMiddleLineThreshold ? "F0" : "F2",
+            CultureInfo.InvariantCulture);
+
+    private void DrawGridLine(SKCanvas canvas, Rect panelArea, decimal value, decimal priceRange, AxisScaleSpec panelSpec, SKPaint textPaint)
     {
-        float chartHeight = (float)panelArea.Height;
-        double paddingY = StockAnalyzer.Core.ChartConstants.AxisPaddingY;
-        double availableHeight = chartHeight - (paddingY * 2);
-        if (availableHeight <= 0) availableHeight = 1;
-        double scaleY = availableHeight / (double)priceRange;
-        double offsetY = chartHeight - paddingY;
+        float rawY = AxisScaleMath.ValueToScreenY(value, panelArea, panelSpec);
+        if (!float.IsFinite(rawY)) return;
 
-        float y = MathF.Floor((float)(offsetY - (double)(value - minVal) * scaleY + panelArea.Top)) + 0.5f;
-
-        // Clamp Y to avoid drawing outside? PriceToY handles it relative to Rect.
-        // If value is slightly outside due to precision, it might be clipped.
+        float y = MathF.Floor(rawY) + 0.5f;
 
         canvas.DrawLine((float)panelArea.Left, y, (float)panelArea.Right, y, _gridPaint);
 
-        // Draw Label
-        // Format based on range magnitude?
-        string label = value.ToString(priceRange >= ChartTheme.FixedRangeMiddleLineThreshold ? "F0" : "F2");
+        string label = FormatSubPanelTickLabel(value, priceRange);
         canvas.DrawText(label, (float)panelArea.Right + ChartTheme.GridLabelOffsetX, y + ChartTheme.GridLabelOffsetY, textPaint);
     }
 

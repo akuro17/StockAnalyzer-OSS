@@ -185,9 +185,10 @@ public sealed class McpOutputSchemaTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, true)]
-    public async Task ProofD_GetCapabilitiesOutput_ConformsToDeclaredSchema(bool includeDetails, bool includeScreenerCatalog)
+    [InlineData(false, false, true)]
+    [InlineData(true, true, true)]
+    [InlineData(false, true, false)]
+    public async Task ProofD_GetCapabilitiesOutput_ConformsToDeclaredSchema(bool includeDetails, bool includeScreenerCatalog, bool includeIndicators)
     {
         // Proof obligation (d): sa_get_capabilities real output conforms to outputSchema
         var catalogProvider = new ScreenerCatalogProvider();
@@ -200,6 +201,7 @@ public sealed class McpOutputSchemaTests
         {
             includeDetails = includeDetails,
             includeScreenerCatalog = includeScreenerCatalog,
+            includeIndicators = includeIndicators,
         });
 
         string output = await tool.InvokeAsync(JsonDocument.Parse(args).RootElement, CancellationToken.None);

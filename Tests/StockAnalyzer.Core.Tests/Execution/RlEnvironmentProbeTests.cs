@@ -21,6 +21,7 @@ namespace StockAnalyzer.Core.Tests.Execution;
 /// a scripted process runner; the real process runner is tested with the application's own <c>.venv</c> interpreter (opt-in, skipped when there is none).
 /// </summary>
 [Collection("ChildProcess")]
+[Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
 public sealed class RlEnvironmentProbeTests : IDisposable
 {
     /// <summary>The scripted runner never starts it; the probe only asks whether the file exists, so the name carries no platform.</summary>

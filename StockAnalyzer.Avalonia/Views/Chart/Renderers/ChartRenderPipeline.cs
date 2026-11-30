@@ -139,7 +139,8 @@ public sealed class ChartRenderPipeline : IDisposable
         global::Avalonia.Point? snapPoint,
         IChartObject? currentDrawingObject,
         LayeredDrawingScene? layeredScene = null,
-        ViewModels.RlPresentation? rlPresentation = null, float rlFontSize = 0, SKColor rlForeground = default)
+        ViewModels.RlPresentation? rlPresentation = null, float rlFontSize = 0, SKColor rlForeground = default,
+        AxisHitResult hoveredAxis = default)
     {
         // 0. Update Semantic Paint Cache with current theme
         var theme = renderConfig.ThemeManager?.CurrentTheme ?? ThemeColors.Light;
@@ -158,7 +159,7 @@ public sealed class ChartRenderPipeline : IDisposable
         // 2. Prepare and Render Grid & Axis (Behind data, now with occlusion)
         PrepareAxisLabels(layout, snapshot, objectManager, renderConfig, mainRenderer);
         _gridRenderer.Render(canvas, chartArea, snapshot, renderConfig);
-        _axisRenderer.Render(canvas, layout, snapshot, renderConfig, _axisLabelRenderer);
+        _axisRenderer.Render(canvas, layout, snapshot, renderConfig, _axisLabelRenderer, hoveredAxis);
 
         // 3. Render Main Chart (Clipped)
         canvas.Save();
@@ -219,7 +220,7 @@ public sealed class ChartRenderPipeline : IDisposable
         // (via SubWindowCoordinateTransform) while Y maps to the panel's own indicator scale.
         if (layout.PanelAreas != null && layout.PanelAreas.Count > 0)
         {
-            _subWindowTransformCoordinator.UpdateTransforms(layout, snapshot, coordinateTransform, renderConfig.IsSubWindowVisible);
+            _subWindowTransformCoordinator.UpdateTransforms(layout, snapshot, coordinateTransform, renderConfig.IsSubWindowVisible, renderConfig.InvertOscillator);
 
             if (layeredScene != null)
             {
@@ -300,9 +301,13 @@ public sealed class ChartRenderPipeline : IDisposable
                         (ChartDataSnapshot Snapshot, Dictionary<int, (decimal Min, decimal Max)> Ranges,
                          Dictionary<string, int> PanelById) st) =>
                 {
-                    st.Ranges[panelIndex] = group != null
-                        ? PanelValueRangeCalculator.CalculateGroup(st.Snapshot, group)
-                        : PanelValueRangeCalculator.Calculate(st.Snapshot, primary);
+                    var panelKey = DrawingPanelResolver.CreateKeyFromSetting(primary);
+                    st.Ranges[panelIndex] = PanelValueRangeCalculator.ResolveEffectiveRange(
+                        st.Snapshot,
+                        panelKey,
+                        primary,
+                        group,
+                        out _);
                     if (group != null)
                     {
                         for (int i = 0; i < group.Count; i++) st.PanelById[group[i].Id] = panelIndex;
@@ -550,10 +555,18 @@ public sealed class ChartRenderPipeline : IDisposable
                 }
             }
 
-            // Pre-compute merged ranges for each group
+            // Pre-compute merged ranges (honoring manual panel overrides) for each group
             foreach (var kvp in _overlayGroups)
             {
-                _groupRanges[kvp.Key] = PanelValueRangeCalculator.CalculateGroup(snapshot, kvp.Value);
+                if (kvp.Value.Count > 0)
+                {
+                    _groupRanges[kvp.Key] = PanelValueRangeCalculator.ResolveEffectiveRange(
+                        snapshot,
+                        StockAnalyzer.Core.Models.Drawing.PanelKey.OverlayGroup(kvp.Key),
+                        kvp.Value[0],
+                        kvp.Value,
+                        out _);
+                }
             }
         }
 
@@ -788,6 +801,9 @@ public sealed class ChartRenderPipeline : IDisposable
     {
         Rect targetRect;
 
+        decimal? effectiveMinOverride = overrideMinValue;
+        decimal? effectiveMaxOverride = overrideMaxValue;
+
         if (isSubWindowContext)
         {
             int targetPanelIdx = panelIndex;
@@ -797,12 +813,20 @@ public sealed class ChartRenderPipeline : IDisposable
                 var pa = layout.PanelAreas[targetPanelIdx];
                 targetRect = new global::Avalonia.Rect(0, pa.Y, pa.Width, pa.Height);
 
+                var panelKey = DrawingPanelResolver.CreateKeyFromSetting(setting);
+                var (resolvedMin, resolvedMax) = PanelValueRangeCalculator.ResolveEffectiveRange(
+                    snapshot,
+                    panelKey,
+                    setting,
+                    null,
+                    out bool isManual);
+                decimal minVal = overrideMinValue ?? resolvedMin;
+                decimal maxVal = overrideMaxValue ?? resolvedMax;
+                effectiveMinOverride = minVal;
+                effectiveMaxOverride = maxVal;
+
                 if (drawPanelBackground)
                 {
-                    var (minVal, maxVal) = overrideMinValue.HasValue && overrideMaxValue.HasValue
-                        ? (overrideMinValue.Value, overrideMaxValue.Value)
-                        : PanelValueRangeCalculator.Calculate(snapshot, setting);
-
                     if (panelRanges != null)
                     {
                         panelRanges[targetPanelIdx] = (minVal, maxVal);
@@ -811,8 +835,9 @@ public sealed class ChartRenderPipeline : IDisposable
                     decimal priceRange = maxVal - minVal;
                     if (priceRange == 0) priceRange = 1m;
 
-                    bool isFixedRange = (setting.MinValue.HasValue && setting.MaxValue.HasValue)
-                        || (overrideMinValue.HasValue && overrideMaxValue.HasValue);
+                    bool hasGroupOverride = overrideMinValue.HasValue && overrideMaxValue.HasValue;
+                    bool isFixedRange = !isManual
+                        && ((setting.MinValue.HasValue && setting.MaxValue.HasValue) || hasGroupOverride);
                     _gridRenderer.RenderPanel(canvas, targetRect, minVal, priceRange, snapshot.Candles.Count, renderConfig, isFixedRange);
 
                     canvas.DrawLine((float)targetRect.Left, (float)targetRect.Top, (float)targetRect.Right, (float)targetRect.Top, _panelBorderPaint);
@@ -842,7 +867,7 @@ public sealed class ChartRenderPipeline : IDisposable
             canvas.ClipRect(SKRect.Create((float)targetRect.X, (float)targetRect.Y, (float)targetRect.Width - 0.5f, (float)targetRect.Height), SKClipOperation.Intersect, true);
         }
         _indicatorRenderer.RenderIndicator(canvas, targetRect, snapshot, setting, renderConfig, isSubWindowContext,
-            overrideMinValue, overrideMaxValue);
+            effectiveMinOverride, effectiveMaxOverride);
         canvas.Restore();
     }
 
@@ -905,12 +930,17 @@ public sealed class ChartRenderPipeline : IDisposable
                         if (panelIndex >= st.Layout.PanelAreas.Count) return;
                         var area = st.Layout.PanelAreas[panelIndex];
 
-                        decimal cMin, cMax;
+                        var panelKey = DrawingPanelResolver.CreateKeyFromSetting(primary);
+                        var (cMin, cMax) = PanelValueRangeCalculator.ResolveEffectiveRange(
+                            st.Snapshot,
+                            panelKey,
+                            primary,
+                            group,
+                            out _);
+
                         string label;
                         if (group != null)
                         {
-                            (cMin, cMax) = PanelValueRangeCalculator.CalculateGroup(st.Snapshot, group);
-
                             var lb = st.Pipe._labelBuilder;
                             lb.Clear();
                             for (int i = 0; i < group.Count; i++)
@@ -922,7 +952,6 @@ public sealed class ChartRenderPipeline : IDisposable
                         }
                         else
                         {
-                            (cMin, cMax) = PanelValueRangeCalculator.Calculate(st.Snapshot, primary);
                             label = primary.DisplayName ?? primary.Id;
                         }
 

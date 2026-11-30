@@ -116,6 +116,20 @@ public class BacktestConfigurationTreePersistenceTests : IDisposable
     }
 
     [Fact]
+    public void LegacyDefaultSideJson_MatchesFrozenGoldenCapturedBeforeAlignmentChange()
+    {
+        const string expectedJsonB64 =
+            "ew0KICAiU2NoZW1hVmVyc2lvbiI6IDIsDQogICJFeGVjdXRpb25Nb2RlbCI6IDAsDQogICJTeW1ib2wiOiAiQUFQTCIsDQogICJGcmFtZSI6IDYsDQogICJFdmFsdWF0aW9uU3RhcnRVdGMiOiAiMjAyMC0wMS0wMVQwMDowMDowMFoiLA0KICAiRXZhbHVhdGlvbkVuZFV0YyI6ICIyMDIxLTAxLTAxVDAwOjAwOjAwWiIsDQogICJJbml0aWFsQ2FwaXRhbCI6IDEwMDAwMDAsDQogICJDb21taXNzaW9uRmxhdCI6IDAsDQogICJDb21taXNzaW9uUGVyVW5pdCI6IDAsDQogICJTbGlwcGFnZVJhdGlvIjogMCwNCiAgIlNpemluZ01vZGVsIjogMCwNCiAgIlNpemluZ1BhcmFtZXRlciI6IDEsDQogICJJbml0aWFsTWFyZ2luUmF0aW8iOiAwLjMwLA0KICAiTWFpbnRlbmFuY2VNYXJnaW5SYXRpbyI6IDAuMjAsDQogICJMaXF1aWRhdGlvblBlbmFsdHlSYXRpbyI6IDAuMDA1LA0KICAiQm9vdHN0cmFwU2VlZCI6IDQyLA0KICAiQm9vdHN0cmFwSXRlcmF0aW9ucyI6IDIwMDAsDQogICJTZWxlY3RlZEluZGljYXRvcnMiOiBbXSwNCiAgIkNvbmRpdGlvbkVudHJpZXMiOiBbXSwNCiAgIlJpc2tNYW5hZ2VtZW50IjogbnVsbCwNCiAgIkNvbmRpdGlvblRyZWUiOiB7DQogICAgIkVudHJ5TG9uZyI6IHsNCiAgICAgICJLaW5kIjogMSwNCiAgICAgICJPcGVyYXRvciI6IDEsDQogICAgICAiQ2hpbGRyZW4iOiBbDQogICAgICAgIHsNCiAgICAgICAgICAiS2luZCI6IDEsDQogICAgICAgICAgIk9wZXJhdG9yIjogMCwNCiAgICAgICAgICAiQ2hpbGRyZW4iOiBbDQogICAgICAgICAgICB7DQogICAgICAgICAgICAgICJLaW5kIjogMCwNCiAgICAgICAgICAgICAgIk9wZXJhdG9yIjogMCwNCiAgICAgICAgICAgICAgIkNoaWxkcmVuIjogW10sDQogICAgICAgICAgICAgICJDb21wYXJpc29uIjogew0KICAgICAgICAgICAgICAgICJMZWZ0Ijogew0KICAgICAgICAgICAgICAgICAgIkluZGljYXRvclR5cGUiOiAwLA0KICAgICAgICAgICAgICAgICAgIlBhcmFtZXRlcnMiOiBudWxsLA0KICAgICAgICAgICAgICAgICAgIk91dHB1dE5hbWUiOiAiTWFpbiIsDQogICAgICAgICAgICAgICAgICAiT2Zmc2V0IjogMCwNCiAgICAgICAgICAgICAgICAgICJGcmFtZSI6IG51bGwsDQogICAgICAgICAgICAgICAgICAiUHJpY2VTb3VyY2UiOiBudWxsDQogICAgICAgICAgICAgICAgfSwNCiAgICAgICAgICAgICAgICAiT3BlcmF0b3IiOiAwLA0KICAgICAgICAgICAgICAgICJUYXJnZXRNb2RlIjogMCwNCiAgICAgICAgICAgICAgICAiUmlnaHROdW1lcmljVmFsdWUiOiAxLA0KICAgICAgICAgICAgICAgICJSaWdodCI6IG51bGwsDQogICAgICAgICAgICAgICAgIkxvZ2ljYWxPcGVyYXRvciI6IDAsDQogICAgICAgICAgICAgICAgIlJvbGUiOiAyLA0KICAgICAgICAgICAgICAgICJQb3NpdGlvbiI6IDANCiAgICAgICAgICAgICAgfSwNCiAgICAgICAgICAgICAgIk5hbWUiOiBudWxsDQogICAgICAgICAgICB9LA0KICAgICAgICAgICAgew0KICAgICAgICAgICAgICAiS2luZCI6IDAsDQogICAgICAgICAgICAgICJPcGVyYXRvciI6IDAsDQogICAgICAgICAgICAgICJDaGlsZHJlbiI6IFtdLA0KICAgICAgICAgICAgICAiQ29tcGFyaXNvbiI6IHsNCiAgICAgICAgICAgICAgICAiTGVmdCI6IHsNCiAgICAgICAgICAgICAgICAgICJJbmRpY2F0b3JUeXBlIjogMCwNCiAgICAgICAgICAgICAgICAgICJQYXJhbWV0ZXJzIjogbnVsbCwNCiAgICAgICAgICAgICAgICAgICJPdXRwdXROYW1lIjogIk1haW4iLA0KICAgICAgICAgICAgICAgICAgIk9mZnNldCI6IDAsDQogICAgICAgICAgICAgICAgICAiRnJhbWUiOiBudWxsLA0KICAgICAgICAgICAgICAgICAgIlByaWNlU291cmNlIjogbnVsbA0KICAgICAgICAgICAgICAgIH0sDQogICAgICAgICAgICAgICAgIk9wZXJhdG9yIjogMCwNCiAgICAgICAgICAgICAgICAiVGFyZ2V0TW9kZSI6IDAsDQogICAgICAgICAgICAgICAgIlJpZ2h0TnVtZXJpY1ZhbHVlIjogMiwNCiAgICAgICAgICAgICAgICAiUmlnaHQiOiBudWxsLA0KICAgICAgICAgICAgICAgICJMb2dpY2FsT3BlcmF0b3IiOiAwLA0KICAgICAgICAgICAgICAgICJSb2xlIjogMiwNCiAgICAgICAgICAgICAgICAiUG9zaXRpb24iOiAwDQogICAgICAgICAgICAgIH0sDQogICAgICAgICAgICAgICJOYW1lIjogbnVsbA0KICAgICAgICAgICAgfQ0KICAgICAgICAgIF0sDQogICAgICAgICAgIkNvbXBhcmlzb24iOiBudWxsLA0KICAgICAgICAgICJOYW1lIjogbnVsbA0KICAgICAgICB9LA0KICAgICAgICB7DQogICAgICAgICAgIktpbmQiOiAxLA0KICAgICAgICAgICJPcGVyYXRvciI6IDAsDQogICAgICAgICAgIkNoaWxkcmVuIjogWw0KICAgICAgICAgICAgew0KICAgICAgICAgICAgICAiS2luZCI6IDAsDQogICAgICAgICAgICAgICJPcGVyYXRvciI6IDAsDQogICAgICAgICAgICAgICJDaGlsZHJlbiI6IFtdLA0KICAgICAgICAgICAgICAiQ29tcGFyaXNvbiI6IHsNCiAgICAgICAgICAgICAgICAiTGVmdCI6IHsNCiAgICAgICAgICAgICAgICAgICJJbmRpY2F0b3JUeXBlIjogMCwNCiAgICAgICAgICAgICAgICAgICJQYXJhbWV0ZXJzIjogbnVsbCwNCiAgICAgICAgICAgICAgICAgICJPdXRwdXROYW1lIjogIk1haW4iLA0KICAgICAgICAgICAgICAgICAgIk9mZnNldCI6IDAsDQogICAgICAgICAgICAgICAgICAiRnJhbWUiOiBudWxsLA0KICAgICAgICAgICAgICAgICAgIlByaWNlU291cmNlIjogbnVsbA0KICAgICAgICAgICAgICAgIH0sDQogICAgICAgICAgICAgICAgIk9wZXJhdG9yIjogMCwNCiAgICAgICAgICAgICAgICAiVGFyZ2V0TW9kZSI6IDAsDQogICAgICAgICAgICAgICAgIlJpZ2h0TnVtZXJpY1ZhbHVlIjogMywNCiAgICAgICAgICAgICAgICAiUmlnaHQiOiBudWxsLA0KICAgICAgICAgICAgICAgICJMb2dpY2FsT3BlcmF0b3IiOiAwLA0KICAgICAgICAgICAgICAgICJSb2xlIjogMiwNCiAgICAgICAgICAgICAgICAiUG9zaXRpb24iOiAwDQogICAgICAgICAgICAgIH0sDQogICAgICAgICAgICAgICJOYW1lIjogbnVsbA0KICAgICAgICAgICAgfSwNCiAgICAgICAgICAgIHsNCiAgICAgICAgICAgICAgIktpbmQiOiAxLA0KICAgICAgICAgICAgICAiT3BlcmF0b3IiOiAxLA0KICAgICAgICAgICAgICAiQ2hpbGRyZW4iOiBbDQogICAgICAgICAgICAgICAgew0KICAgICAgICAgICAgICAgICAgIktpbmQiOiAwLA0KICAgICAgICAgICAgICAgICAgIk9wZXJhdG9yIjogMCwNCiAgICAgICAgICAgICAgICAgICJDaGlsZHJlbiI6IFtdLA0KICAgICAgICAgICAgICAgICAgIkNvbXBhcmlzb24iOiB7DQogICAgICAgICAgICAgICAgICAgICJMZWZ0Ijogew0KICAgICAgICAgICAgICAgICAgICAgICJJbmRpY2F0b3JUeXBlIjogMCwNCiAgICAgICAgICAgICAgICAgICAgICAiUGFyYW1ldGVycyI6IG51bGwsDQogICAgICAgICAgICAgICAgICAgICAgIk91dHB1dE5hbWUiOiAiTWFpbiIsDQogICAgICAgICAgICAgICAgICAgICAgIk9mZnNldCI6IDAsDQogICAgICAgICAgICAgICAgICAgICAgIkZyYW1lIjogbnVsbCwNCiAgICAgICAgICAgICAgICAgICAgICAiUHJpY2VTb3VyY2UiOiBudWxsDQogICAgICAgICAgICAgICAgICAgIH0sDQogICAgICAgICAgICAgICAgICAgICJPcGVyYXRvciI6IDAsDQogICAgICAgICAgICAgICAgICAgICJUYXJnZXRNb2RlIjogMCwNCiAgICAgICAgICAgICAgICAgICAgIlJpZ2h0TnVtZXJpY1ZhbHVlIjogNCwNCiAgICAgICAgICAgICAgICAgICAgIlJpZ2h0IjogbnVsbCwNCiAgICAgICAgICAgICAgICAgICAgIkxvZ2ljYWxPcGVyYXRvciI6IDAsDQogICAgICAgICAgICAgICAgICAgICJSb2xlIjogMiwNCiAgICAgICAgICAgICAgICAgICAgIlBvc2l0aW9uIjogMA0KICAgICAgICAgICAgICAgICAgfSwNCiAgICAgICAgICAgICAgICAgICJOYW1lIjogbnVsbA0KICAgICAgICAgICAgICAgIH0sDQogICAgICAgICAgICAgICAgew0KICAgICAgICAgICAgICAgICAgIktpbmQiOiAwLA0KICAgICAgICAgICAgICAgICAgIk9wZXJhdG9yIjogMCwNCiAgICAgICAgICAgICAgICAgICJDaGlsZHJlbiI6IFtdLA0KICAgICAgICAgICAgICAgICAgIkNvbXBhcmlzb24iOiB7DQogICAgICAgICAgICAgICAgICAgICJMZWZ0Ijogew0KICAgICAgICAgICAgICAgICAgICAgICJJbmRpY2F0b3JUeXBlIjogMCwNCiAgICAgICAgICAgICAgICAgICAgICAiUGFyYW1ldGVycyI6IG51bGwsDQogICAgICAgICAgICAgICAgICAgICAgIk91dHB1dE5hbWUiOiAiTWFpbiIsDQogICAgICAgICAgICAgICAgICAgICAgIk9mZnNldCI6IDAsDQogICAgICAgICAgICAgICAgICAgICAgIkZyYW1lIjogbnVsbCwNCiAgICAgICAgICAgICAgICAgICAgICAiUHJpY2VTb3VyY2UiOiBudWxsDQogICAgICAgICAgICAgICAgICAgIH0sDQogICAgICAgICAgICAgICAgICAgICJPcGVyYXRvciI6IDAsDQogICAgICAgICAgICAgICAgICAgICJUYXJnZXRNb2RlIjogMCwNCiAgICAgICAgICAgICAgICAgICAgIlJpZ2h0TnVtZXJpY1ZhbHVlIjogNSwNCiAgICAgICAgICAgICAgICAgICAgIlJpZ2h0IjogbnVsbCwNCiAgICAgICAgICAgICAgICAgICAgIkxvZ2ljYWxPcGVyYXRvciI6IDAsDQogICAgICAgICAgICAgICAgICAgICJSb2xlIjogMiwNCiAgICAgICAgICAgICAgICAgICAgIlBvc2l0aW9uIjogMA0KICAgICAgICAgICAgICAgICAgfSwNCiAgICAgICAgICAgICAgICAgICJOYW1lIjogbnVsbA0KICAgICAgICAgICAgICAgIH0NCiAgICAgICAgICAgICAgXSwNCiAgICAgICAgICAgICAgIkNvbXBhcmlzb24iOiBudWxsLA0KICAgICAgICAgICAgICAiTmFtZSI6IG51bGwNCiAgICAgICAgICAgIH0NCiAgICAgICAgICBdLA0KICAgICAgICAgICJDb21wYXJpc29uIjogbnVsbCwNCiAgICAgICAgICAiTmFtZSI6IG51bGwNCiAgICAgICAgfQ0KICAgICAgXSwNCiAgICAgICJDb21wYXJpc29uIjogbnVsbCwNCiAgICAgICJOYW1lIjogbnVsbA0KICAgIH0sDQogICAgIkVudHJ5U2hvcnQiOiB7DQogICAgICAiS2luZCI6IDEsDQogICAgICAiT3BlcmF0b3IiOiAwLA0KICAgICAgIkNoaWxkcmVuIjogW10sDQogICAgICAiQ29tcGFyaXNvbiI6IG51bGwsDQogICAgICAiTmFtZSI6IG51bGwNCiAgICB9LA0KICAgICJFeGl0TG9uZyI6IHsNCiAgICAgICJLaW5kIjogMSwNCiAgICAgICJPcGVyYXRvciI6IDAsDQogICAgICAiQ2hpbGRyZW4iOiBbXSwNCiAgICAgICJDb21wYXJpc29uIjogbnVsbCwNCiAgICAgICJOYW1lIjogbnVsbA0KICAgIH0sDQogICAgIkV4aXRTaG9ydCI6IHsNCiAgICAgICJLaW5kIjogMSwNCiAgICAgICJPcGVyYXRvciI6IDAsDQogICAgICAiQ2hpbGRyZW4iOiBbDQogICAgICAgIHsNCiAgICAgICAgICAiS2luZCI6IDAsDQogICAgICAgICAgIk9wZXJhdG9yIjogMCwNCiAgICAgICAgICAiQ2hpbGRyZW4iOiBbXSwNCiAgICAgICAgICAiQ29tcGFyaXNvbiI6IHsNCiAgICAgICAgICAgICJMZWZ0Ijogew0KICAgICAgICAgICAgICAiSW5kaWNhdG9yVHlwZSI6IDAsDQogICAgICAgICAgICAgICJQYXJhbWV0ZXJzIjogbnVsbCwNCiAgICAgICAgICAgICAgIk91dHB1dE5hbWUiOiAiTWFpbiIsDQogICAgICAgICAgICAgICJPZmZzZXQiOiAwLA0KICAgICAgICAgICAgICAiRnJhbWUiOiBudWxsLA0KICAgICAgICAgICAgICAiUHJpY2VTb3VyY2UiOiBudWxsDQogICAgICAgICAgICB9LA0KICAgICAgICAgICAgIk9wZXJhdG9yIjogMCwNCiAgICAgICAgICAgICJUYXJnZXRNb2RlIjogMCwNCiAgICAgICAgICAgICJSaWdodE51bWVyaWNWYWx1ZSI6IDYsDQogICAgICAgICAgICAiUmlnaHQiOiBudWxsLA0KICAgICAgICAgICAgIkxvZ2ljYWxPcGVyYXRvciI6IDAsDQogICAgICAgICAgICAiUm9sZSI6IDIsDQogICAgICAgICAgICAiUG9zaXRpb24iOiAwDQogICAgICAgICAgfSwNCiAgICAgICAgICAiTmFtZSI6IG51bGwNCiAgICAgICAgfQ0KICAgICAgXSwNCiAgICAgICJDb21wYXJpc29uIjogbnVsbCwNCiAgICAgICJOYW1lIjogbnVsbA0KICAgIH0sDQogICAgIlJldmVyc2VMb25nIjogew0KICAgICAgIktpbmQiOiAxLA0KICAgICAgIk9wZXJhdG9yIjogMCwNCiAgICAgICJDaGlsZHJlbiI6IFtdLA0KICAgICAgIkNvbXBhcmlzb24iOiBudWxsLA0KICAgICAgIk5hbWUiOiBudWxsDQogICAgfSwNCiAgICAiUmV2ZXJzZVNob3J0Ijogew0KICAgICAgIktpbmQiOiAxLA0KICAgICAgIk9wZXJhdG9yIjogMCwNCiAgICAgICJDaGlsZHJlbiI6IFtdLA0KICAgICAgIkNvbXBhcmlzb24iOiBudWxsLA0KICAgICAgIk5hbWUiOiBudWxsDQogICAgfQ0KICB9DQp9";
+
+        string expectedJson = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(expectedJsonB64)).Replace("\r\n", "\n");
+        BacktestConfigurationDto original = V2(SampleTree());
+        string actualJson = JsonSerializer.Serialize(original, MakeOptions()).Replace("\r\n", "\n");
+
+        Assert.Equal(expectedJson, actualJson);
+        Assert.DoesNotContain("OffsetUnit", actualJson, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void DomainTree_ToDtoToTree_IsAnIdentityOnStructure()
     {
         BacktestConditionTree tree = BacktestConditionTreeDtoMapper.ToTree(SampleTree());
@@ -158,6 +172,122 @@ public class BacktestConfigurationTreePersistenceTests : IDisposable
         Assert.Equal(7, ((CoreSmaParameter)back.Left.Parameters!).Period);
         Assert.NotSame(dto.Left.Parameters, entry.Left.Parameters);
         Assert.NotSame(entry.Left.Parameters, back.Left.Parameters);
+    }
+
+    [Fact]
+    public async Task OffsetUnit_RoundTripsDtoDomainDto_Snapshot_AndPersistsOnlyWhenNonDefault()
+    {
+        var nonDefaultDto = new BacktestConditionEntryDto
+        {
+            Left = new BacktestConditionSideDto
+            {
+                IndicatorType = IndicatorType.SMA,
+                Parameters = new CoreSmaParameter { Period = 5 },
+                Offset = 2,
+                Frame = TimeFrame.W1,
+                OffsetUnit = BacktestOffsetUnit.SideFrameBar,
+            },
+            Operator = ComparisonOperator.GreaterThan,
+            TargetMode = RightHandTargetMode.Indicator,
+            Right = new BacktestConditionSideDto
+            {
+                IndicatorType = IndicatorType.EMA,
+                Parameters = new CoreEmaParameter { Period = 10 },
+                Offset = 1,
+                Frame = TimeFrame.MN1,
+                OffsetUnit = BacktestOffsetUnit.SideFrameBar,
+            },
+        };
+
+        // F4: DTO -> domain -> DTO preserves OffsetUnit on both Left and Right.
+        BacktestConditionEntry domain = BacktestConditionTreeDtoMapper.ToEntry(nonDefaultDto);
+        Assert.Equal(BacktestOffsetUnit.SideFrameBar, domain.Left.OffsetUnit);
+        Assert.Equal(BacktestOffsetUnit.SideFrameBar, domain.Right!.OffsetUnit);
+
+        BacktestConditionEntryDto roundTripped = BacktestConditionTreeDtoMapper.ToEntryDto(domain);
+        Assert.Equal(BacktestOffsetUnit.SideFrameBar, roundTripped.Left.OffsetUnit);
+        Assert.Equal(BacktestOffsetUnit.SideFrameBar, roundTripped.Right!.OffsetUnit);
+
+        // SnapshotTree & BacktestConfigurationSnapshot preserve OffsetUnit.
+        BacktestConditionTree tree = ConditionTreeTestKit.Tree(
+            entryLong: ConditionTreeTestKit.And(new BacktestConditionLeaf(domain)));
+        BacktestConditionTree snapshottedTree = BacktestConditionValidator.SnapshotTree(tree, maxOffset: 500, maxDepth: 8, maxNodes: 64);
+        var snapshottedLeaf = (BacktestConditionLeaf)snapshottedTree.EntryLong.Children[0];
+        Assert.Equal(BacktestOffsetUnit.SideFrameBar, snapshottedLeaf.Comparison.Left.OffsetUnit);
+        Assert.Equal(BacktestOffsetUnit.SideFrameBar, snapshottedLeaf.Comparison.Right!.OffsetUnit);
+
+        BacktestConfigurationDto configDto = V2(BacktestConditionTreeDtoMapper.ToDto(snapshottedTree));
+        BacktestConfigurationDto configSnapshot = BacktestConfigurationSnapshot.Create(configDto);
+        BacktestConditionEntryDto snappedDto = configSnapshot.ConditionTree!.EntryLong.Children[0].Comparison!;
+        Assert.Equal(BacktestOffsetUnit.SideFrameBar, snappedDto.Left.OffsetUnit);
+        Assert.Equal(BacktestOffsetUnit.SideFrameBar, snappedDto.Right!.OffsetUnit);
+
+        // Non-default JSON emits OffsetUnit and round-trips through file.
+        await AtomicJsonFile.SaveAsync(_tempFilePath, configSnapshot, MakeOptions());
+        string json = await File.ReadAllTextAsync(_tempFilePath);
+        Assert.Contains("\"OffsetUnit\": 1", json);
+        BacktestConfigurationDto? reloaded = await AtomicJsonFile.LoadAsync<BacktestConfigurationDto?>(_tempFilePath, MakeOptions());
+        Assert.NotNull(reloaded);
+        Assert.Equal(BacktestConfigurationLoadStatus.Loaded, Validate(reloaded!).Status);
+        BacktestConditionTree reloadedTree = BacktestConditionTreeDtoMapper.ResolveTree(reloaded!, 500, 8, 64);
+        var reloadedLeaf = (BacktestConditionLeaf)reloadedTree.EntryLong.Children[0];
+        Assert.Equal(BacktestOffsetUnit.SideFrameBar, reloadedLeaf.Comparison.Left.OffsetUnit);
+        Assert.Equal(BacktestOffsetUnit.SideFrameBar, reloadedLeaf.Comparison.Right!.OffsetUnit);
+
+        // Legacy JSON without OffsetUnit deserializes to BaseBar.
+        string strippedLegacyJson = System.Text.RegularExpressions.Regex.Replace(
+            json,
+            @",\r?\n\s*""OffsetUnit"":\s*1",
+            string.Empty);
+        Assert.DoesNotContain("OffsetUnit", strippedLegacyJson);
+        BacktestConfigurationDto? legacyLoaded = JsonSerializer.Deserialize<BacktestConfigurationDto>(strippedLegacyJson, MakeOptions());
+        Assert.NotNull(legacyLoaded);
+        BacktestConditionEntryDto legacyEntry = legacyLoaded!.ConditionTree!.EntryLong.Children[0].Comparison!;
+        Assert.Equal(BacktestOffsetUnit.BaseBar, legacyEntry.Left.OffsetUnit);
+        Assert.Equal(BacktestOffsetUnit.BaseBar, legacyEntry.Right!.OffsetUnit);
+    }
+
+    [Fact]
+    public void OffsetUnit_Validation_RejectsNullFrameForSideFrameBar_AndUndefinedEnum()
+    {
+        // T-D: SideFrameBar with Frame == null rejected by ValidateSide (via Snapshot and SnapshotTree).
+        var missingFrameEntry = new BacktestConditionEntry
+        {
+            Left = new BacktestConditionSide
+            {
+                IndicatorType = IndicatorType.SMA,
+                Frame = null,
+                OffsetUnit = BacktestOffsetUnit.SideFrameBar,
+            },
+            Operator = ComparisonOperator.GreaterThan,
+            TargetMode = RightHandTargetMode.NumericValue,
+            RightNumericValue = 1m,
+        };
+
+        var exList = Assert.Throws<ArgumentException>(() => BacktestConditionValidator.Snapshot(new[] { missingFrameEntry }, 500));
+        Assert.Contains("OffsetUnit SideFrameBar requires a Frame", exList.Message);
+
+        BacktestConditionTree badTree = ConditionTreeTestKit.Tree(
+            entryLong: ConditionTreeTestKit.And(new BacktestConditionLeaf(missingFrameEntry)));
+        var exTree = Assert.Throws<ArgumentException>(() => BacktestConditionValidator.SnapshotTree(badTree, 500, 8, 64));
+        Assert.Contains("OffsetUnit SideFrameBar requires a Frame", exTree.Message);
+
+        // R-V2: Undefined OffsetUnit rejected.
+        var undefinedUnitEntry = new BacktestConditionEntry
+        {
+            Left = new BacktestConditionSide
+            {
+                IndicatorType = IndicatorType.SMA,
+                Frame = TimeFrame.W1,
+                OffsetUnit = (BacktestOffsetUnit)99,
+            },
+            Operator = ComparisonOperator.GreaterThan,
+            TargetMode = RightHandTargetMode.NumericValue,
+            RightNumericValue = 1m,
+        };
+
+        var exUndefined = Assert.Throws<ArgumentException>(() => BacktestConditionValidator.Snapshot(new[] { undefinedUnitEntry }, 500));
+        Assert.Contains("OffsetUnit is undefined", exUndefined.Message);
     }
 
     [Fact]

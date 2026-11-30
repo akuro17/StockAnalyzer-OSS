@@ -11,6 +11,7 @@ namespace StockAnalyzer.Core.Tests.Services
     /// <c>sys.argv[0]</c> values put their folder on <c>sys.path</c>. Needs the embedded Python; without it the tests are reported as skipped.
     /// </summary>
     [Collection("ChildProcess")]
+    [Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
     public class PythonScriptPathContentTests : IDisposable
     {
         private const string Harness =

@@ -24,6 +24,7 @@ internal sealed class GetSeasonalityTool : IMcpTool
     private const string LookbackArgument = "lookbackBars";
     private const string StartMonthArgument = "startMonth";
     private const string YearsArgument = "years";
+    private const string IncludeCellsArgument = "includeCells";
 
     private const int DefaultStartMonth = 1;
     private const int DefaultYears = SeasonalityChartConstants.SeasonalityBasePaletteSize;
@@ -46,17 +47,16 @@ internal sealed class GetSeasonalityTool : IMcpTool
     public string Name => "sa_get_seasonality";
 
     public string Description =>
-        "Extracts the historical calendar seasonality matrix and monthly fractional return statistics for a symbol. " +
-        "Output contains raw monthly return ratios and averages; no advice or win-rate is synthesized. " +
+        "Historical calendar seasonality matrix and monthly return ratios/averages (no advice). " +
         (_compactDefaults
-            ? $"{SeriesOutputOptions.DecimalPlacesArgument} (0 to {SeriesOutputOptions.MaxDecimalPlaces}, optional) rounds returnRatio and average (away from zero at the midpoint; output only); default {SeriesOutputOptions.DefaultCompactDecimalPlaces} decimal places."
-            : $"{SeriesOutputOptions.DecimalPlacesArgument} (0 to {SeriesOutputOptions.MaxDecimalPlaces}, optional) rounds returnRatio and average (away from zero at the midpoint; output only); without it the ratios are as calculated.");
+            ? $"{SeriesOutputOptions.DecimalPlacesArgument} (0..{SeriesOutputOptions.MaxDecimalPlaces}) rounds returnRatio and average; default {SeriesOutputOptions.DefaultCompactDecimalPlaces}."
+            : $"{SeriesOutputOptions.DecimalPlacesArgument} (0..{SeriesOutputOptions.MaxDecimalPlaces}) rounds returnRatio and average; default unrounded.");
 
     public bool IsHeavy => false;
 
     public IReadOnlyDictionary<string, string>? MisnamedArgumentHints => DateArgumentHints.ForEndDate;
 
-    public string? CompactUsageHint => "Pass decimalPlaces: 4 or fewer years.";
+    public string? CompactUsageHint => "Pass includeCells: false, decimalPlaces: 4, or fewer years.";
 
     public string? ExampleArgumentsJson =>
         "{\"symbol\":\"7203-T\",\"timeFrame\":\"D1\",\"years\":10,\"startMonth\":1}";
@@ -70,6 +70,7 @@ internal sealed class GetSeasonalityTool : IMcpTool
         .Integer(YearsArgument, $"Number of overlaid calendar years to analyze (1..{_limits.MaxSeasonalityYears}). Default {DefaultYears}.", defaultValue: DefaultYears, minimum: 1, maximum: _limits.MaxSeasonalityYears)
         .Boolean(SymbolResolver.AllowUnregisteredArgument, "Accept a symbol that is not in the ticker list but has stored bars. Default false.")
         .Integer(SeriesOutputOptions.DecimalPlacesArgument, SeriesOutputOptions.DecimalPlacesDescription("returnRatio and average", _compactDefaults), defaultValue: _compactDefaults ? SeriesOutputOptions.DefaultCompactDecimalPlaces : null, minimum: 0, maximum: SeriesOutputOptions.MaxDecimalPlaces)
+        .Boolean(IncludeCellsArgument, "Include per-year cells per row (false keeps averages only). Default true.")
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)
@@ -94,6 +95,7 @@ internal sealed class GetSeasonalityTool : IMcpTool
 
         int years = ToolArgs.PositiveWithin(arguments, YearsArgument, Math.Min(DefaultYears, _limits.MaxSeasonalityYears), _limits.MaxSeasonalityYears);
         int? decimalPlaces = SeriesOutputOptions.ReadDecimalPlaces(arguments, _compactDefaults ? SeriesOutputOptions.DefaultCompactDecimalPlaces : null);
+        bool includeCells = ToolArgs.Boolean(arguments, IncludeCellsArgument) ?? true;
 
         DateTime? referenceDate = await _loader.ReferenceDateAsync(symbol, endDate, cancellationToken).ConfigureAwait(false);
 
@@ -169,30 +171,33 @@ internal sealed class GetSeasonalityTool : IMcpTool
                 writer.WriteStartObject();
                 writer.WriteString("label", label);
 
-                writer.WriteStartArray("cells");
-                for (int y = 0; y < table.Years.Count; y++)
+                if (includeCells)
                 {
-                    writer.WriteStartObject();
-                    writer.WriteNumber("year", table.Years[y]);
-                    SeasonalityMonthlyReturnCell cell = table.Cell(r, y);
-                    decimal? ret = cell.Return;
-                    if (ret.HasValue)
+                    writer.WriteStartArray("cells");
+                    for (int y = 0; y < table.Years.Count; y++)
                     {
-                        writer.WriteNumber("returnRatio", SeriesOutputOptions.RoundIfRequested(ret.Value, decimalPlaces));
-                    }
-                    else
-                    {
-                        writer.WriteNull("returnRatio");
-                    }
+                        writer.WriteStartObject();
+                        writer.WriteNumber("year", table.Years[y]);
+                        SeasonalityMonthlyReturnCell cell = table.Cell(r, y);
+                        decimal? ret = cell.Return;
+                        if (ret.HasValue)
+                        {
+                            writer.WriteNumber("returnRatio", SeriesOutputOptions.RoundIfRequested(ret.Value, decimalPlaces));
+                        }
+                        else
+                        {
+                            writer.WriteNull("returnRatio");
+                        }
 
-                    if (cell.IsPartial && ret.HasValue)
-                    {
-                        writer.WriteBoolean("partial", true);
-                    }
+                        if (cell.IsPartial && ret.HasValue)
+                        {
+                            writer.WriteBoolean("partial", true);
+                        }
 
-                    writer.WriteEndObject();
+                        writer.WriteEndObject();
+                    }
+                    writer.WriteEndArray();
                 }
-                writer.WriteEndArray();
 
                 decimal? avg = table.RowAverages[r];
                 if (avg.HasValue)

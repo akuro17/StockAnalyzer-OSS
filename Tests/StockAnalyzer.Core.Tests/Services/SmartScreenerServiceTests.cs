@@ -63,6 +63,7 @@ namespace StockAnalyzer.Core.Tests.Services
     }
 
     [Collection("PythonIpc")]
+    [Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
     public class SmartScreenerServiceTests
     {
         [Fact]

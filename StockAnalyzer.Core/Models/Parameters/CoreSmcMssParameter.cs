@@ -72,7 +72,7 @@ public class CoreSmcMssParameter : CoreIndicatorParameterBase
     }
 
     [DisplayName("Require FVG for Displacement")]
-    [Description("When on, requires a same-direction Fair Value Gap formed on bar t or bar t - 1 to confirm institutional displacement.")]
+    [Description("When on, requires a same-direction Fair Value Gap formed on bar t or bar t - 1 to confirm institutional displacement. The gap test uses the default thresholds of the FVG indicator and this indicator's ATR Period; it does not follow the settings of any separate FVG indicator.")]
     [Category("Trigger")]
     public bool RequireFvgForDisplacement
     {

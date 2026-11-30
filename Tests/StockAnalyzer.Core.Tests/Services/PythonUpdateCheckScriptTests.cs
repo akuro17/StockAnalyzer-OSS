@@ -11,6 +11,7 @@ namespace StockAnalyzer.Core.Tests.Services
     /// by fixed values, so the range rule is checked offline. Without the embedded interpreter the tests are reported as skipped.
     /// </summary>
     [Collection("ChildProcess")]
+    [Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
     public class PythonUpdateCheckScriptTests
     {
         private const string UpdateAvailable = "UPDATE_AVAILABLE";

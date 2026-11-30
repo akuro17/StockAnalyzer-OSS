@@ -29,6 +29,7 @@ internal sealed class EmbeddedPythonFactAttribute : FactAttribute
 /// the model is gone when the server stops.
 /// </summary>
 [Collection("ChildProcess")]
+[Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
 public sealed class ExecutionEndToEndTests
 {
     private static readonly TimeSpan Patience = TimeSpan.FromMinutes(6);

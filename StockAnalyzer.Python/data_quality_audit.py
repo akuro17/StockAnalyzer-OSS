@@ -5,13 +5,24 @@ of the pipeline already uses (``update_daily.count_invalid_bars`` and ``training
 
 Report (``schema_version`` 1), all keys always present on success:
 
-* ``columns[<name>]``: ``null_count`` and, for float columns only, ``nan_count`` (otherwise ``null``).
-* ``duplicate_date_count`` = rows - distinct dates; ``is_strictly_monotonic_increasing`` is false when any date is null.
-* ``invalid_bar_count``: bars violating the OHLCV invariants; ``null`` when an OHLCV column is missing.
-* ``non_positive_close_pairs``: consecutive close pairs skipped because a close is non-finite or not positive.
+* ``columns[<name>]``: ``null_count``; ``nan_count`` for float columns only (otherwise ``null``); ``dtype`` (``str`` of the stored Polars dtype); ``type_ok``
+  (``true`` / ``false`` against ``update_daily.EXPECTED_DAILY_DTYPES`` for date/open/high/low/close/volume, ``null`` for any other column).
+* ``schema_ok``: ``true`` only when EVERY expected column exists with exactly its expected dtype. A missing column is NOT listed in ``columns``; it makes
+  ``schema_ok`` false.
+* ``duplicate_date_count`` = rows - distinct dates (any date dtype); ``is_strictly_monotonic_increasing`` is false when any date is null.
+* ``invalid_bar_count``: bars violating the OHLCV invariants; ``null`` when an OHLCV column is missing or is not numeric.
+* ``non_positive_close_pairs``: consecutive close pairs skipped because a close is non-finite or not positive; an integer, or ``null`` when ``close`` is missing
+  or is not numeric.
 * ``suspected_corp_action``: ``count`` is the FULL number of bars with ``|close / prev_close - 1| > threshold`` in file row order; ``rows`` is the excerpt of
-  the first ``MAX_LOGGED_INVALID_BARS`` of them.
-* ``calendar_gap``: ``modal_step_days`` / ``max_gap_days`` over positive date steps; ``flagged`` uses the ``dataset.py`` rule.
+  the first ``MAX_LOGGED_INVALID_BARS`` of them (``date`` is ``null`` when the date column is not a Date/Datetime). With a missing or non-numeric ``close`` it is
+  ``{"threshold": ..., "count": 0, "rows": []}``.
+* ``calendar_gap``: ``modal_step_days`` / ``max_gap_days`` over positive date steps; ``flagged`` uses the ``dataset.py`` rule. With a missing or non-Date/Datetime
+  ``date`` column it is ``{"modal_step_days": null, "max_gap_days": null, "flagged": false}``, and ``date_min`` / ``date_max`` /
+  ``is_strictly_monotonic_increasing`` are ``null``.
+
+Compatibility: keys may be ADDED without raising ``schema_version``; a consumer ignores keys it does not know. An unexpected dtype never raises: the values that
+cannot be computed from it are ``null`` (see above) and ``type_ok`` / ``schema_ok`` are false. Only the dtype checks below decide this (``_NUMERIC_DTYPES``,
+``_TEMPORAL_DTYPES``); an error inside a computation on a numeric or temporal column is a bug and is not caught. The exit code stays 0 when ``schema_ok`` is false.
 """
 
 from __future__ import annotations
@@ -23,7 +34,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from update_daily import MAX_LOGGED_INVALID_BARS, count_invalid_bars
+from update_daily import EXPECTED_DAILY_DTYPES, MAX_LOGGED_INVALID_BARS, count_invalid_bars
 
 SCHEMA_VERSION = 1
 ERROR_FILE_NOT_FOUND = "file_not_found"
@@ -31,8 +42,10 @@ ERROR_INVALID_TICKER = "invalid_ticker"
 ERROR_READ_FAILED = "read_failed"
 EXIT_OK = 0
 EXIT_ERROR = 1
-OHLCV_COLUMNS = ("open", "high", "low", "close", "volume")
 _FLOAT_DTYPES = (pl.Float32, pl.Float64)
+# Explicit dtype classes decide which sections can be computed (no version-dependent Polars helper, no catch-all).
+_NUMERIC_DTYPES = _FLOAT_DTYPES + (pl.Int8, pl.Int16, pl.Int32, pl.Int64, pl.UInt8, pl.UInt16, pl.UInt32, pl.UInt64)
+_TEMPORAL_DTYPES = (pl.Date, pl.Datetime)
 _TRAINING_DIR = Path(__file__).resolve().parent / "training"
 
 
@@ -52,6 +65,7 @@ def _import_dataset():
 
 
 _dataset = _import_dataset()
+OHLCV_COLUMNS = _dataset.OHLCV_COLUMNS  # one definition (training/dataset.py); the name stays for existing readers
 
 
 def _error(code: str) -> dict:
@@ -67,8 +81,15 @@ def _column_stats(frame: pl.DataFrame) -> dict:
     for name in frame.columns:
         series = frame[name]
         nan_count = int(series.is_nan().sum() or 0) if series.dtype in _FLOAT_DTYPES else None
-        stats[name] = {"null_count": int(series.null_count()), "nan_count": nan_count}
+        expected = EXPECTED_DAILY_DTYPES.get(name)
+        type_ok = None if expected is None else bool(series.dtype == expected)
+        stats[name] = {"null_count": int(series.null_count()), "nan_count": nan_count, "dtype": str(series.dtype), "type_ok": type_ok}
     return stats
+
+
+def _schema_ok(frame: pl.DataFrame) -> bool:
+    """True only when every expected daily column exists with exactly its expected dtype."""
+    return all(name in frame.columns and frame.schema[name] == expected for name, expected in EXPECTED_DAILY_DTYPES.items())
 
 
 def _date_section(frame: pl.DataFrame) -> tuple[dict, np.ndarray | None]:
@@ -76,6 +97,9 @@ def _date_section(frame: pl.DataFrame) -> tuple[dict, np.ndarray | None]:
     if "date" not in frame.columns:
         return {"date_min": None, "date_max": None, "duplicate_date_count": None, "is_strictly_monotonic_increasing": None}, None
     dates = frame["date"]
+    if dates.dtype not in _TEMPORAL_DTYPES:
+        # A date column of another dtype cannot be ordered or measured; the distinct count does not depend on the dtype.
+        return {"date_min": None, "date_max": None, "duplicate_date_count": int(frame.height - dates.n_unique()), "is_strictly_monotonic_increasing": None}, None
     non_null = dates.drop_nulls()
     if dates.null_count() > 0:
         monotonic = False
@@ -94,6 +118,8 @@ def _date_section(frame: pl.DataFrame) -> tuple[dict, np.ndarray | None]:
 def _corp_action_section(frame: pl.DataFrame) -> tuple[dict, int | None]:
     threshold = float(_dataset.SUSPECTED_CORP_ACTION_RETURN)
     empty = {"threshold": threshold, "count": 0, "rows": []}
+    if "close" in frame.columns and frame["close"].dtype not in _NUMERIC_DTYPES:
+        return empty, None
     if "close" not in frame.columns or frame.height < 2:
         return empty, (0 if "close" in frame.columns else None)
     close = frame["close"].cast(pl.Float64).to_numpy()  # stored as Float32; nulls become NaN
@@ -103,7 +129,7 @@ def _corp_action_section(frame: pl.DataFrame) -> tuple[dict, int | None]:
     returns = np.zeros_like(curr)
     returns[valid] = curr[valid] / prev[valid] - 1.0
     flagged = np.flatnonzero(valid & (np.abs(returns) > threshold))
-    dates = frame["date"] if "date" in frame.columns else None
+    dates = frame["date"] if "date" in frame.columns and frame["date"].dtype in _TEMPORAL_DTYPES else None
     rows = []
     for position in flagged[:MAX_LOGGED_INVALID_BARS]:
         bar = int(position) + 1
@@ -135,7 +161,7 @@ def audit_frame(frame: pl.DataFrame, name: str) -> dict:
     """Diagnostics of an already loaded frame (never modifies it)."""
     date_section, dates = _date_section(frame)
     corp_action, skipped = _corp_action_section(frame)
-    has_ohlcv = all(column in frame.columns for column in OHLCV_COLUMNS)
+    has_ohlcv = all(column in frame.columns and frame[column].dtype in _NUMERIC_DTYPES for column in OHLCV_COLUMNS)
     return {
         "schema_version": SCHEMA_VERSION,
         "path": name,
@@ -143,6 +169,7 @@ def audit_frame(frame: pl.DataFrame, name: str) -> dict:
         "date_min": date_section["date_min"],
         "date_max": date_section["date_max"],
         "columns": _column_stats(frame),
+        "schema_ok": _schema_ok(frame),
         "duplicate_date_count": date_section["duplicate_date_count"],
         "is_strictly_monotonic_increasing": date_section["is_strictly_monotonic_increasing"],
         "invalid_bar_count": int(count_invalid_bars(frame)) if has_ohlcv else None,

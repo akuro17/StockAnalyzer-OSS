@@ -7,6 +7,7 @@ using Python.Runtime;
 namespace StockAnalyzer.Core.Tests.Services
 {
     [Collection("PythonIpc")]
+    [Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
     public class PythonServiceTest : IAsyncLifetime
     {
         private PythonService _pythonService;

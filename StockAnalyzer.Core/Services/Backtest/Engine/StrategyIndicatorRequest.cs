@@ -27,6 +27,9 @@ namespace StockAnalyzer.Core.Services.Backtest.Engine;
 /// mirroring <c>AnalysisPipelineService.SyncPriceSource</c>'s existing mechanism — without this, every
 /// Backtest condition built on a "Price" catalog row (Open/High/Low/...) silently evaluated against
 /// Close regardless of which row was actually selected.
+/// <paramref name="ForeignPeriodOffset"/> is a trailing optional safe-extension for higher-timeframe
+/// period offsets; 0 with <see cref="HigherTimeframeClosureRule.StrictNextPeriodStart"/> preserves
+/// legacy behavior.
 /// </summary>
 public readonly record struct StrategyIndicatorRequest(
     string Key,
@@ -35,4 +38,6 @@ public readonly record struct StrategyIndicatorRequest(
     TimeFrame? Frame = null,
     string OutputName = IndicatorResult.MainSeriesName,
     PriceType? PriceSource = null,
-    bool StrictOutputName = false);
+    bool StrictOutputName = false,
+    int ForeignPeriodOffset = 0,
+    HigherTimeframeClosureRule ClosureRule = HigherTimeframeClosureRule.StrictNextPeriodStart);

@@ -39,7 +39,7 @@ Let $B_t = |C_t - O_t|$, $R_t = H_t - L_t$, and $e = t - 1$. All conditions MUST
    - Bullish (`direction == +1`): $C_t > O_t$.
    - Bearish (`direction == -1`): $C_t < O_t$.
 6. **Optional FVG Accompaniment (`p.RequireFvgForDisplacement`, default `false`)**:
-   - If `true`: `(direction > 0 ? (bullFvgAtT || bullFvgAtTMinus1) : (bearFvgAtT || bearFvgAtTMinus1))` using the Step 4b pure 3-bar FVG predicate (with default `FvgMinPercent = 0.1m`, `FvgMinAtrMultiplier = 0.20m`, `AtrPeriod = p.AtrPeriod`).
+   - If `true`: `(direction > 0 ? (bullFvgAtT || bullFvgAtTMinus1) : (bearFvgAtT || bearFvgAtTMinus1))` using the Step 4b pure 3-bar FVG predicate (with default `FvgMinPercent = 0.1m`, `FvgMinAtrMultiplier = 0.20m`, `AtrPeriod = p.AtrPeriod`). The two defaults are `PatternSpecConstants.SmcFvgDefaultMinPercent` and `PatternSpecConstants.SmcFvgDefaultAtrMultiplier` for every `SmcMarketStructureShift` instance; the predicate does not read the parameters of any `SmcFairValueGap` indicator instance (the engine receives only `CoreSmcMssParameter`).
 7. **Optional Volume Confirmation (`p.RequireVolumeConfirmation`, default `false`)**:
    - `PatternMath.VolumeConfirmed(ctx, ctx[t].Volume, t - 1, p.RequireVolumeConfirmation, p.VolumeMultiplier)` (default `1.25m`; bypassed when `AvgVol == 0m`).
 

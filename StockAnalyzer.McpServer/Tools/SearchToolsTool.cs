@@ -75,19 +75,21 @@ internal sealed class SearchToolsTool : IMcpTool
     public string? ExampleArgumentsJson =>
         "{\"query\":\"backtest\",\"includeSchema\":true,\"limit\":3}";
 
-    public string InputSchemaJson => ToolSchema.Object()
-        .String("query", $"Space-separated keywords matched against tool name, profile, argument names, and description (max {MaxQueryTokens} words, {MaxQueryChars} chars). Omit to browse active tools.")
-        .String("profile", $"Filter to one toolset or mode profile. Default {McpToolsetCatalog.AllProfile}.", allowedValues: SearchableProfiles)
-        .StringArray("toolNames", $"Exact tool names to inspect (1..{MaxRequestedTools}). Turns includeSchema on unless includeSchema is false.", minItems: 1)
-        .String("matchMode", $"{MatchAll}: every query word must match. {MatchAny}: at least one word must match. Default {MatchAny}.", allowedValues: MatchModes)
-        .Boolean("includeSchema", $"Include full inputSchema (and outputSchema in dual mode) per match; caps limit at {MaxSchemaResults} for query/profile searches ({MaxRequestedTools} when toolNames is given). Default: true when toolNames is given, otherwise false.")
-        .Boolean("includeExamples", "Include exampleArguments when available. Default false.")
-        .Integer("offset", "0-based match offset. Default 0.", defaultValue: 0, minimum: 0)
-        .Integer("limit", $"Max results returned (default and max {DefaultSchemaResults} when includeSchema is true, or {MaxRequestedTools} when toolNames is given; default {DefaultSummaryResults}, max {MaxSummaryResults} when includeSchema is false).", minimum: 1, maximum: MaxSummaryResults)
+    public string InputSchemaJson => McpEnvelopeOptions.AddToSchema(
+        ToolSchema.Object()
+            .String("query", $"Space-separated keywords matched against tool name, profile, argument names, and description (max {MaxQueryTokens} words, {MaxQueryChars} chars). Omit to browse active tools.")
+            .String("profile", $"Filter to one toolset or mode profile. Default {McpToolsetCatalog.AllProfile}.", allowedValues: SearchableProfiles)
+            .StringArray("toolNames", $"Exact tool names to inspect (1..{MaxRequestedTools}). Turns includeSchema on unless includeSchema is false.", minItems: 1)
+            .String("matchMode", $"{MatchAll}: every query word must match. {MatchAny}: at least one word must match. Default {MatchAny}.", allowedValues: MatchModes)
+            .Boolean("includeSchema", $"Include full inputSchema (and outputSchema in dual mode) per match; caps limit at {MaxSchemaResults} for query/profile searches ({MaxRequestedTools} when toolNames is given). Default: true when toolNames is given, otherwise false.")
+            .Boolean("includeExamples", "Include exampleArguments when available. Default false.")
+            .Integer("offset", "0-based match offset. Default 0.", defaultValue: 0, minimum: 0)
+            .Integer("limit", $"Max results returned (default and max {DefaultSchemaResults} when includeSchema is true, or {MaxRequestedTools} when toolNames is given; default {DefaultSummaryResults}, max {MaxSummaryResults} when includeSchema is false).", minimum: 1, maximum: MaxSummaryResults))
         .Build();
 
     public Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)
     {
+        McpResponseFormat effectiveFormat = McpEnvelopeOptions.ResolveResponseFormat(arguments, _responseFormat);
         string[] queryTokens = ParseQueryTokens(ToolArgs.String(arguments, "query"));
         bool requireAll = string.Equals(ToolArgs.String(arguments, "matchMode"), MatchAll, StringComparison.Ordinal);
         string profile = ToolArgs.String(arguments, "profile") ?? McpToolsetCatalog.AllProfile;
@@ -137,6 +139,7 @@ internal sealed class SearchToolsTool : IMcpTool
             page,
             includeSchema,
             includeExamples,
+            effectiveFormat,
             unmatchedToolNames,
             availableProfiles);
 
@@ -444,6 +447,7 @@ internal sealed class SearchToolsTool : IMcpTool
         IReadOnlyList<ScoredMatch> page,
         bool includeSchema,
         bool includeExamples,
+        McpResponseFormat effectiveFormat,
         IReadOnlyList<string> unmatchedToolNames,
         IReadOnlyList<string>? availableProfiles)
     {
@@ -482,7 +486,7 @@ internal sealed class SearchToolsTool : IMcpTool
             writer.WriteStartArray("tools");
             foreach (ScoredMatch entry in page)
             {
-                WriteToolEntry(writer, entry.Registered, entry.Profile, includeSchema, includeExamples);
+                WriteToolEntry(writer, entry.Registered, entry.Profile, includeSchema, includeExamples, effectiveFormat);
             }
 
             writer.WriteEndArray();
@@ -490,12 +494,13 @@ internal sealed class SearchToolsTool : IMcpTool
         });
     }
 
-    private void WriteToolEntry(
+    private static void WriteToolEntry(
         Utf8JsonWriter writer,
         RegisteredTool registered,
         string profile,
         bool includeSchema,
-        bool includeExamples)
+        bool includeExamples,
+        McpResponseFormat effectiveFormat)
     {
         IMcpTool tool = registered.Tool;
         IReadOnlyList<string> argumentNames = ExtractPropertyNames(registered.Schema);
@@ -530,7 +535,7 @@ internal sealed class SearchToolsTool : IMcpTool
         {
             writer.WritePropertyName("inputSchema");
             registered.Schema.WriteTo(writer);
-            if (_responseFormat == McpResponseFormat.Dual && registered.OutputSchema is { } outputSchema)
+            if (effectiveFormat == McpResponseFormat.Dual && registered.OutputSchema is { } outputSchema)
             {
                 writer.WritePropertyName("outputSchema");
                 outputSchema.WriteTo(writer);

@@ -15,6 +15,7 @@ namespace StockAnalyzer.Core.Tests.Models.Training;
 
 /// <summary>T24: the attention sidecar contract, checked against the values the Python exporter writes (<c>Tests/AttentionParity.json</c>).</summary>
 [Collection("ChildProcess")]
+[Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
 public sealed class AttentionContractTests
 {
     internal static JsonDocument Parity()

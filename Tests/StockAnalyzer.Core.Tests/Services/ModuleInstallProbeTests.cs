@@ -8,6 +8,7 @@ using Xunit;
 namespace StockAnalyzer.Core.Tests.Services
 {
     [Collection("ChildProcess")]
+    [Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
     public class ModuleInstallProbeTests
     {
         private static readonly TimeSpan ShortLimit = TimeSpan.FromMilliseconds(200);

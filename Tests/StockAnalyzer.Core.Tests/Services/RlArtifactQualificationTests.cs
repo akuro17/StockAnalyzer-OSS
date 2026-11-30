@@ -11,6 +11,7 @@ using Xunit;
 namespace StockAnalyzer.Core.Tests.Services;
 
 [Collection("ChildProcess")]
+[Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
 public sealed class RlArtifactQualificationTests
 {
     public sealed class ArtifactQualificationAttribute : FactAttribute

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json.Serialization;
 using StockAnalyzer.Core.Models.Backtest.Engine;
 using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Screener;
@@ -51,6 +52,11 @@ public sealed class BacktestConditionSideDto
     /// reasoning as this type's other fields). See
     /// docs/sa_improvement_plan_BacktestPriceSourceConditionFix.md.</summary>
     public PriceType? PriceSource { get; init; }
+
+    /// <summary>Mirrors <see cref="Engine.BacktestConditionSide.OffsetUnit"/>; omitted from serialized JSON when
+    /// at its default (<see cref="Engine.BacktestOffsetUnit.BaseBar"/>) so legacy JSON bytes do not change.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public BacktestOffsetUnit OffsetUnit { get; init; }
 }
 
 /// <summary>

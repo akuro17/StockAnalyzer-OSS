@@ -40,6 +40,7 @@ internal sealed class ChartDrawOperation : ICustomDrawOperation
     private readonly ViewModels.RlPresentation? _rlPresentation;
     private readonly float _rlFontSize;
     private readonly SKColor _rlForeground;
+    private readonly AxisHitResult _hoveredAxis;
 
     public ChartDrawOperation(
         global::Avalonia.Rect bounds,
@@ -59,7 +60,8 @@ internal sealed class ChartDrawOperation : ICustomDrawOperation
         global::Avalonia.Point? snapPoint = null,
         Drawing.IChartObject? currentDrawingObject = null,
         Drawing.LayeredDrawingScene? layeredScene = null,
-        ViewModels.RlPresentation? rlPresentation = null, float rlFontSize = 0, SKColor rlForeground = default)
+        ViewModels.RlPresentation? rlPresentation = null, float rlFontSize = 0, SKColor rlForeground = default,
+        AxisHitResult hoveredAxis = default)
     {
         _bounds = bounds;
         _snapshot = snapshot;
@@ -80,6 +82,7 @@ internal sealed class ChartDrawOperation : ICustomDrawOperation
         _currentDrawingObject = currentDrawingObject;
         _layeredScene = layeredScene;
         _rlPresentation = rlPresentation; _rlFontSize = rlFontSize; _rlForeground = rlForeground;
+        _hoveredAxis = hoveredAxis;
     }
 
     public global::Avalonia.Rect Bounds => _bounds;
@@ -142,7 +145,7 @@ internal sealed class ChartDrawOperation : ICustomDrawOperation
             _controlBounds,
             _snapPoint,
             _currentDrawingObject,
-            _layeredScene, _rlPresentation, _rlFontSize, _rlForeground);
+            _layeredScene, _rlPresentation, _rlFontSize, _rlForeground, _hoveredAxis);
 
         canvas.Restore();
     }

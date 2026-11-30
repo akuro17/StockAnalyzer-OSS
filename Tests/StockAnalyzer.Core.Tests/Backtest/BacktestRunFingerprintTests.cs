@@ -632,4 +632,265 @@ public class BacktestRunFingerprintTests
         Assert.True(frozen.Seal(own).IsAvailable);
         Assert.Throws<ArgumentException>(() => frozen.Seal(foreign));
     }
+
+    [Fact]
+    public void LegacyPreimageAndFingerprint_MatchFrozenGoldenCapturedBeforeAlignmentChange()
+    {
+        const string expectedListHex = "0A16E41ADFEFB5004D6F1A66AB2DFCE01B3E5C10797138FA11147CB847869913";
+        const string expectedListB64 =
+            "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";
+
+        const string expectedTreeHex = "E1703BFA4EFA2D922B521EE67D3B8028828565AC3A1C1337F40B4BFDBDA3AAD5";
+        const string expectedTreeB64 =
+            "ASoAAABTdG9ja0FuYWx5emVyLkNvcmUuQmFja3Rlc3QuUnVuRmluZ2VycHJpbnQCAAAABAAAAAEEAAAAVEVTVAYAAAABAAAAAACfXu1L3ggAwFbc/1LeCAAAAAAAAAAACgAAAAAAn17tS94IZAAAAAAAAAAAAAAAAAAAAGUAAAAAAAAAAAAAAAAAAABjAAAAAAAAAAAAAAAAAAAAZAAAAAAAAAAAAAAAAAAAAOgDAAAAAAAAAMAIibZM3ghkAAAAAAAAAAAAAAAAAAAAZQAAAAAAAAAAAAAAAAAAAGMAAAAAAAAAAAAAAAAAAABkAAAAAAAAAAAAAAAAAAAA6AMAAAAAAAAAgHKzf03eCGQAAAAAAAAAAAAAAAAAAABlAAAAAAAAAAAAAAAAAAAAYwAAAAAAAAAAAAAAAAAAAGQAAAAAAAAAAAAAAAAAAADoAwAAAAAAAABA3N1ITt4IZAAAAAAAAAAAAAAAAAAAAG8AAAAAAAAAAAAAAAAAAABjAAAAAAAAAAAAAAAAAAAAbgAAAAAAAAAAAAAAAAAAAOgDAAAAAAAAAABGCBJP3ghuAAAAAAAAAAAAAAAAAAAAcQAAAAAAAAAAAAAAAAAAAG0AAAAAAAAAAAAAAAAAAABwAAAAAAAAAAAAAAAAAAAA6AMAAAAAAAAAwK8y20/eCHAAAAAAAAAAAAAAAAAAAABxAAAAAAAAAAAAAAAAAAAAWQAAAAAAAAAAAAAAAAAAAFoAAAAAAAAAAAAAAAAAAADoAwAAAAAAAACAGV2kUN4IWgAAAAAAAAAAAAAAAAAAAFsAAAAAAAAAAAAAAAAAAABXAAAAAAAAAAAAAAAAAAAAWAAAAAAAAAAAAAAAAAAAAOgDAAAAAAAAAECDh21R3ghYAAAAAAAAAAAAAAAAAAAAZQAAAAAAAAAAAAAAAAAAAFcAAAAAAAAAAAAAAAAAAABkAAAAAAAAAAAAAAAAAAAA6AMAAAAAAAAAAO2xNlLeCGQAAAAAAAAAAAAAAAAAAABvAAAAAAAAAAAAAAAAAAAAYwAAAAAAAAAAAAAAAAAAAG4AAAAAAAAAAAAAAAAAAADoAwAAAAAAAADAVtz/Ut4IbgAAAAAAAAAAAAAAAAAAAG8AAAAAAAAAAAAAAAAAAABeAAAAAAAAAAAAAAAAAAAAXwAAAAAAAAAAAAAAAAAAAOgDAAAAAAAAAQEAAAAHAAAAAQAAAAAAn17tS94IZAAAAAAAAAAAAAAAAAAAAGUAAAAAAAAAAAAAAAAAAABjAAAAAAAAAAAAAAAAAAAAZAAAAAAAAAAAAAAAAAAAAOgDAAAAAAAA6AMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPwAAAAAAAAAAwAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAFAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAABDgAAAENvbmRpdGlvbkJhc2VkAwAAAAYAAAABAAAAAAIAAAAAAQMAAABTTUEBJwAAAHsiJHR5cGUiOiJDb3JlU21hUGFyYW1ldGVyIiwiUGVyaW9kIjozfQEEAAAATWFpbgEAAAABBwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEFAAAAUHJpY2UAAQQAAABNYWluAAAAAAABBQAAAENsb3NlAAAAAAAAAABkAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAEAAAAAAQAAAAABBQAAAFByaWNlAAEEAAAATWFpbgAAAAAAAQUAAABDbG9zZQIAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAEBAwAAAFNNQQEnAAAAeyIkdHlwZSI6IkNvcmVTbWFQYXJhbWV0ZXIiLCJQZXJpb2QiOjN9AQQAAABNYWluAAAAAAAAAQAAAAAAAAAAAQAAAAAAAAAAAQAAAAAAAAAAAAEOAAAAQ29uZGl0aW9uQmFzZWQAAAAAAAAAAAAAAAAAAAAAAAoAAAAAAAAAAACfXu1L3gjoAwAAAAAAAAAAAAAAAAAA6AMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAADACIm2TN4I6AMAAAAAAAAAAAAAAAAAAOgDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAAAAAgHKzf03eCOgDAAAAAAAAAAAAAAAAAADoAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAAAAAEDc3UhO3gjoAwAAAAAAAAAAAAAAAAAA6AMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAARggST94I6AMAAAAAAAAAAAAAAAAAAOgDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAUAAAAAwK8y20/eCOgDAAAAAAAAAAAAAAAAAADoAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGAAAAAIAZXaRQ3gjoAwAAAAAAAAAAAAAAAAAA6AMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABwAAAABAg4dtUd4I6AMAAAAAAAAAAAAAAAAAAOgDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAAAAO2xNlLeCOgDAAAAAAAAAAAAAAAAAADoAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJAAAAAMBW3P9S3gjoAwAAAAAAAAAAAAAAAAAA6AMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+
+        const string expectedNoOpHex = "F3248CD2F447B30F2D4B44E8C9003708485FB77271234B102BF03664F5084F6B";
+        const string expectedNoOpB64 =
+            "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";
+
+        Run listRun = Execute(Bars());
+
+        BacktestConditionTree tree = ConditionTreeTestKit.Tree(
+            entryLong: ConditionTreeTestKit.And(
+                ConditionTreeTestKit.Leaf(new BacktestConditionSide { IndicatorType = IndicatorType.SMA, Parameters = new CoreSmaParameter { Period = 3 }, Offset = 1, Frame = TimeFrame.W1 }),
+                ConditionTreeTestKit.CloseLeaf(ComparisonOperator.GreaterThan, 100m)),
+            exitLong: ConditionTreeTestKit.And(
+                new BacktestConditionLeaf(new BacktestConditionEntry
+                {
+                    Left = ConditionTreeTestKit.Close(),
+                    Operator = ComparisonOperator.LessThan,
+                    TargetMode = RightHandTargetMode.Indicator,
+                    Right = ConditionTreeTestKit.Sma(3),
+                })));
+        var inputWithWeekly = new BacktestInput(
+            Bars(),
+            "TEST",
+            TimeFrame.D1,
+            BacktestInput.CurrentDataVersion,
+            SyntheticBars.Start,
+            SyntheticBars.Start.AddDays(9),
+            0,
+            0,
+            new Dictionary<TimeFrame, ImmutableArray<CandleData>>
+            {
+                [TimeFrame.W1] = ImmutableArray.Create(SyntheticBars.Bar(0, 100m, 101m, 99m, 100m)),
+            });
+        Run treeRun = Execute(inputWithWeekly, Config(), ConditionBasedBacktestStrategy.FromTree(tree));
+
+        Run noOpRun = Execute(
+            inputWithWeekly,
+            Config(),
+            new NoOpBacktestStrategy(new[]
+            {
+                new StrategyIndicatorRequest("k1", IndicatorType.SMA, new CoreSmaParameter { Period = 3 }),
+                new StrategyIndicatorRequest("k2", IndicatorType.Price, null, TimeFrame.W1, IndicatorResult.MainSeriesName, PriceType.High, StrictOutputName: true),
+            }));
+
+        Assert.Equal(expectedListHex, listRun.Fingerprint.ToHexString());
+        Assert.Equal(Convert.FromBase64String(expectedListB64), listRun.Preimage);
+        Assert.Equal(expectedTreeHex, treeRun.Fingerprint.ToHexString());
+        Assert.Equal(Convert.FromBase64String(expectedTreeB64), treeRun.Preimage);
+        Assert.Equal(expectedNoOpHex, noOpRun.Fingerprint.ToHexString());
+        Assert.Equal(Convert.FromBase64String(expectedNoOpB64), noOpRun.Preimage);
+    }
+
+    [Fact]
+    public void OffsetUnit_TreeAndList_DifferInPreimageAndDigest_AndSwitchWholeManifest_F2_F3()
+    {
+        var inputWithWeekly = new BacktestInput(
+            Bars(),
+            "TEST",
+            TimeFrame.D1,
+            BacktestInput.CurrentDataVersion,
+            SyntheticBars.Start,
+            SyntheticBars.Start.AddDays(9),
+            0,
+            0,
+            new Dictionary<TimeFrame, ImmutableArray<CandleData>>
+            {
+                [TimeFrame.W1] = ImmutableArray.Create(SyntheticBars.Bar(0, 100m, 101m, 99m, 100m)),
+            });
+
+        ConditionBasedBacktestStrategy TreeStrategy(BacktestOffsetUnit unit)
+        {
+            var tree = ConditionTreeTestKit.Tree(
+                entryLong: ConditionTreeTestKit.And(
+                    ConditionTreeTestKit.Leaf(new BacktestConditionSide
+                    {
+                        IndicatorType = IndicatorType.SMA,
+                        Parameters = new CoreSmaParameter { Period = 3 },
+                        Offset = 1,
+                        Frame = TimeFrame.W1,
+                        OffsetUnit = unit,
+                    }),
+                    ConditionTreeTestKit.CloseLeaf(ComparisonOperator.GreaterThan, 100m)));
+            return ConditionBasedBacktestStrategy.FromTree(tree);
+        }
+
+        Run baseTree = Execute(inputWithWeekly, Config(), TreeStrategy(BacktestOffsetUnit.BaseBar));
+        Run sideTree = Execute(inputWithWeekly, Config(), TreeStrategy(BacktestOffsetUnit.SideFrameBar));
+        AssertDiffers(baseTree, sideTree, "tree OffsetUnit");
+        // Tree has 2 leaves (1 side each = 2 sides total) -> +8 bytes when whole manifest switches to version 5.
+        Assert.Equal(baseTree.Preimage.Length + (2 * sizeof(int)), sideTree.Preimage.Length);
+
+        ConditionBasedBacktestStrategy ListStrategy(BacktestOffsetUnit unit) => new(new[]
+        {
+            new BacktestConditionEntry
+            {
+                Left = new BacktestConditionSide
+                {
+                    IndicatorType = IndicatorType.SMA,
+                    Parameters = new CoreSmaParameter { Period = 3 },
+                    Offset = 1,
+                    Frame = TimeFrame.W1,
+                    OffsetUnit = unit,
+                },
+                Operator = ComparisonOperator.GreaterThan,
+                TargetMode = RightHandTargetMode.NumericValue,
+                RightNumericValue = 100m,
+                Role = BacktestConditionRole.EntryOnly,
+            },
+        });
+
+        Run baseList = Execute(inputWithWeekly, Config(), ListStrategy(BacktestOffsetUnit.BaseBar));
+        Run sideList = Execute(inputWithWeekly, Config(), ListStrategy(BacktestOffsetUnit.SideFrameBar));
+        AssertDiffers(baseList, sideList, "list OffsetUnit");
+        // List has 1 side total -> +4 bytes when whole manifest switches to version 4.
+        Assert.Equal(baseList.Preimage.Length + sizeof(int), sideList.Preimage.Length);
+    }
+
+    [Fact]
+    public void OffsetUnit_LastLeafOfLastRoot_SwitchesWholeTreeManifest_F6()
+    {
+        var inputWithWeekly = new BacktestInput(
+            Bars(),
+            "TEST",
+            TimeFrame.D1,
+            BacktestInput.CurrentDataVersion,
+            SyntheticBars.Start,
+            SyntheticBars.Start.AddDays(9),
+            0,
+            0,
+            new Dictionary<TimeFrame, ImmutableArray<CandleData>>
+            {
+                [TimeFrame.W1] = ImmutableArray.Create(SyntheticBars.Bar(0, 100m, 101m, 99m, 100m)),
+            });
+
+        ConditionBasedBacktestStrategy Build(BacktestOffsetUnit lastLeafUnit)
+        {
+            var tree = ConditionTreeTestKit.Tree(
+                entryLong: ConditionTreeTestKit.And(
+                    ConditionTreeTestKit.CloseLeaf(ComparisonOperator.GreaterThan, 100m)),
+                reverseShort: ConditionTreeTestKit.And(
+                    ConditionTreeTestKit.Or(
+                        ConditionTreeTestKit.CloseLeaf(ComparisonOperator.LessThan, 90m),
+                        ConditionTreeTestKit.Leaf(new BacktestConditionSide
+                        {
+                            IndicatorType = IndicatorType.SMA,
+                            Parameters = new CoreSmaParameter { Period = 3 },
+                            Offset = 1,
+                            Frame = TimeFrame.W1,
+                            OffsetUnit = lastLeafUnit,
+                        }))));
+            return ConditionBasedBacktestStrategy.FromTree(tree);
+        }
+
+        Run allBase = Execute(inputWithWeekly, Config(), Build(BacktestOffsetUnit.BaseBar));
+        Run lastLeafSide = Execute(inputWithWeekly, Config(), Build(BacktestOffsetUnit.SideFrameBar));
+
+        AssertDiffers(allBase, lastLeafSide, "last leaf of ReverseShort");
+        // 3 sides across EntryLong + ReverseShort -> all 3 sides emit OffsetUnit (+12 bytes) with no partial mixing.
+        Assert.Equal(allBase.Preimage.Length + (3 * sizeof(int)), lastLeafSide.Preimage.Length);
+    }
+
+    [Fact]
+    public void OffsetUnit_NonNullRightSideUnderNumericValueMode_StillSwitchesManifest_F7()
+    {
+        var inputWithWeekly = new BacktestInput(
+            Bars(),
+            "TEST",
+            TimeFrame.D1,
+            BacktestInput.CurrentDataVersion,
+            SyntheticBars.Start,
+            SyntheticBars.Start.AddDays(9),
+            0,
+            0,
+            new Dictionary<TimeFrame, ImmutableArray<CandleData>>
+            {
+                [TimeFrame.W1] = ImmutableArray.Create(SyntheticBars.Bar(0, 100m, 101m, 99m, 100m)),
+            });
+
+        BacktestConditionEntry EntryWithRight(BacktestOffsetUnit rightUnit) => new()
+        {
+            Left = ConditionTreeTestKit.Close(),
+            Operator = ComparisonOperator.GreaterThan,
+            TargetMode = RightHandTargetMode.NumericValue,
+            RightNumericValue = 100m,
+            Right = new BacktestConditionSide
+            {
+                IndicatorType = IndicatorType.SMA,
+                Parameters = new CoreSmaParameter { Period = 3 },
+                Frame = TimeFrame.W1,
+                OffsetUnit = rightUnit,
+            },
+        };
+
+        Run baseTree = Execute(
+            inputWithWeekly,
+            Config(),
+            ConditionBasedBacktestStrategy.FromTree(ConditionTreeTestKit.Tree(
+                entryLong: ConditionTreeTestKit.And(new BacktestConditionLeaf(EntryWithRight(BacktestOffsetUnit.BaseBar))))));
+        Run sideTree = Execute(
+            inputWithWeekly,
+            Config(),
+            ConditionBasedBacktestStrategy.FromTree(ConditionTreeTestKit.Tree(
+                entryLong: ConditionTreeTestKit.And(new BacktestConditionLeaf(EntryWithRight(BacktestOffsetUnit.SideFrameBar))))));
+
+        AssertDiffers(baseTree, sideTree, "Right side under NumericValue mode (tree)");
+        Assert.Equal(baseTree.Preimage.Length + (2 * sizeof(int)), sideTree.Preimage.Length);
+
+        Run baseList = Execute(inputWithWeekly, Config(), new ConditionBasedBacktestStrategy(new[] { EntryWithRight(BacktestOffsetUnit.BaseBar) }));
+        Run sideList = Execute(inputWithWeekly, Config(), new ConditionBasedBacktestStrategy(new[] { EntryWithRight(BacktestOffsetUnit.SideFrameBar) }));
+
+        AssertDiffers(baseList, sideList, "Right side under NumericValue mode (list)");
+        Assert.Equal(baseList.Preimage.Length + (2 * sizeof(int)), sideList.Preimage.Length);
+    }
+
+    [Fact]
+    public void NoOpStrategy_SingleNonDefaultAlignmentRequest_SwitchesWholeManifest_F8()
+    {
+        var inputWithWeekly = new BacktestInput(
+            Bars(),
+            "TEST",
+            TimeFrame.D1,
+            BacktestInput.CurrentDataVersion,
+            SyntheticBars.Start,
+            SyntheticBars.Start.AddDays(9),
+            0,
+            0,
+            new Dictionary<TimeFrame, ImmutableArray<CandleData>>
+            {
+                [TimeFrame.W1] = ImmutableArray.Create(SyntheticBars.Bar(0, 100m, 101m, 99m, 100m)),
+            });
+
+        var reqDefault = new StrategyIndicatorRequest("k1", IndicatorType.SMA, new CoreSmaParameter { Period = 3 });
+        var reqOffset = new StrategyIndicatorRequest(
+            "k2", IndicatorType.Price, null, TimeFrame.W1, IndicatorResult.MainSeriesName, PriceType.High,
+            StrictOutputName: true, ForeignPeriodOffset: 1, ClosureRule: HigherTimeframeClosureRule.StrictNextPeriodStart);
+        var reqCalendar = reqOffset with { ForeignPeriodOffset = 0, ClosureRule = HigherTimeframeClosureRule.CalendarPeriodEnd };
+
+        Run baseline = Execute(
+            inputWithWeekly,
+            Config(),
+            new NoOpBacktestStrategy(new[] { reqDefault, reqOffset with { ForeignPeriodOffset = 0 } }));
+        Run withOffset = Execute(inputWithWeekly, Config(), new NoOpBacktestStrategy(new[] { reqDefault, reqOffset }));
+        Run withCalendar = Execute(inputWithWeekly, Config(), new NoOpBacktestStrategy(new[] { reqDefault, reqCalendar }));
+
+        AssertDiffers(baseline, withOffset, "NoOp ForeignPeriodOffset");
+        AssertDiffers(baseline, withCalendar, "NoOp ClosureRule");
+        AssertDiffers(withOffset, withCalendar, "NoOp ForeignPeriodOffset vs ClosureRule");
+        // 2 requests * (Int32 + Enum) = +16 bytes when NoOp manifest switches to version 3.
+        Assert.Equal(baseline.Preimage.Length + (2 * 2 * sizeof(int)), withOffset.Preimage.Length);
+        Assert.Equal(baseline.Preimage.Length + (2 * 2 * sizeof(int)), withCalendar.Preimage.Length);
+    }
 }

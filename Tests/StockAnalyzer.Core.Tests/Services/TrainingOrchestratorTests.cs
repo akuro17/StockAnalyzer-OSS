@@ -31,6 +31,7 @@ namespace StockAnalyzer.Core.Tests.Services
     /// this because the process is started by production code, not by a starter this file calls.
     /// </remarks>
     [Collection("ChildProcess")]
+    [Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
     public class TrainingOrchestratorTests : IDisposable
     {
         // None of these tests configure PredictionFeatureMode.ComposedFeatures with an Indicator

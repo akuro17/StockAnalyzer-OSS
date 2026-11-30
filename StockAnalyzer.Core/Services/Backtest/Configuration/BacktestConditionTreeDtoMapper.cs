@@ -233,5 +233,6 @@ public static class BacktestConditionTreeDtoMapper
         Offset = side.Offset,
         Frame = side.Frame,
         PriceSource = side.PriceSource,
+        OffsetUnit = side.OffsetUnit,
     };
 }

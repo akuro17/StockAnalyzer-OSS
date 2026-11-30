@@ -32,14 +32,6 @@
     </Window.Resources>
 
     <Window.Styles>
-        <!-- Price Scale Button Style (Ghost Button design for UX) -->
-        <Style Selector="Button.price-scale-btn">
-            <Setter Property="Width" Value="32"/>
-            <Setter Property="Height" Value="32"/>
-            <Setter Property="Padding" Value="0"/>
-            <Setter Property="CornerRadius" Value="4"/>
-        </Style>
-
         <!-- Header menu text follows Settings > Theme > "Main Text" (ShellText -> Brush.Text.Primary),
              not FluentTheme's per-OS-variant MenuItemForeground. -->
         <Style Selector="Menu > MenuItem">
@@ -456,9 +448,26 @@
             <!-- ChartCanvas automation id lives on the ChartControl below (a bare Border produces
                  no automation peer, so the id would be unreachable to UI automation there). -->
             <Border Grid.Row="2" Grid.Column="3" Name="ChartCanvasBorder"
-                    Focusable="True">
+                    Focusable="True"
+                    ContextRequested="ChartCanvasBorder_ContextRequested">
                 <Border.ContextMenu>
                     <ContextMenu>
+                        <MenuItem Header="{l:Localize PriceScale_ContextAutoFit}"
+                                  Command="{Binding ChartViewModel.ToggleContextMenuPaneAutoFitCommand}"
+                                  IsVisible="{Binding ChartViewModel.IsContextMenuOnYAxis}"
+                                  AutomationProperties.AutomationId="Chart_ContextAutoFitMenuItem">
+                            <MenuItem.Icon>
+                                <TextBlock Text="✓"
+                                           VerticalAlignment="Center"
+                                           HorizontalAlignment="Center"
+                                           IsVisible="{Binding ChartViewModel.IsContextMenuTargetAutoFit}"/>
+                            </MenuItem.Icon>
+                        </MenuItem>
+                        <MenuItem Header="{l:Localize PriceScale_ContextResetChartView}"
+                                  Command="{Binding ChartViewModel.ResetChartViewCommand}"
+                                  IsVisible="{Binding ChartViewModel.IsContextMenuOnYAxis}"
+                                  AutomationProperties.AutomationId="Chart_ContextResetChartViewMenuItem"/>
+                        <Separator IsVisible="{Binding ChartViewModel.IsContextMenuOnYAxis}"/>
                         <MenuItem Header="{l:Localize Chart_SyncSymbol}" Command="{Binding ChartViewModel.SyncCurrentSymbolCommand}"/>
                         <Separator/>
                         <MenuItem Header="{l:Localize Menu_ChartType}">
@@ -547,22 +556,27 @@
                                                        VerticalAlignment="Bottom"
                                                        Margin="10,0,0,40"/>
 
-                    <!-- Price Scale Overlay -->
-                    <Button Classes="price-scale-btn"
-                            HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                            Margin="0,0,13,2"
-                            HorizontalAlignment="Right"
-                            VerticalAlignment="Bottom"
-                            ToolTip.Tip="{l:Localize PriceScale_Options}">
-                        <Button.Resources>
-                            <SolidColorBrush x:Key="ButtonBackground" Color="Transparent"/>
-                            <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="{DynamicResource Color.Background.Hover}"/>
-                            <StaticResource x:Key="ButtonBackgroundPressed" ResourceKey="SystemControlHighlightListAccentLowBrush"/>
-                            <SolidColorBrush x:Key="ButtonBorderBrush" Color="Transparent"/>
-                            <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="Transparent"/>
-                            <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="Transparent"/>
-                        </Button.Resources>
-                        <PathIcon Data="M19.14,12.94c0.04-0.3,0.06-0.61,0.06-0.94c0-0.32-0.02-0.64-0.07-0.94l2.03-1.58c0.18-0.14,0.23-0.41,0.12-0.61 l-1.92-3.32c-0.12-0.22-0.37-0.29-0.59-0.22l-2.39,0.96c-0.5-0.38-1.03-0.7-1.62-0.94L14.4,2.81c-0.04-0.24-0.24-0.41-0.48-0.41 h-3.84c-0.24,0-0.43,0.17-0.47,0.41l-0.36,2.54c-0.59,0.24-1.13,0.57-1.62,0.94L5.24,5.33c-0.22-0.08-0.47,0-0.59,0.22L2.74,8.87 C2.62,9.08,2.66,9.34,2.86,9.48l2.03,1.58C4.84,11.36,4.81,11.69,4.81,12c0,0.31,0.02,0.64,0.07,0.94l-2.03,1.58 c-0.18,0.14-0.23,0.41-0.12,0.61l1.92,3.32c0.12,0.22,0.37,0.29,0.59,0.22l2.39-0.96c0.5,0.38,1.03,0.7,1.62,0.94l0.36,2.54 c0.05,0.24,0.24,0.41,0.48,0.41h3.84c0.24,0,0.44-0.17,0.47-0.41l0.36-2.54c0.59-0.24,1.13-0.56,1.62-0.94l2.39,0.96 c0.22,0.08,0.47,0,0.59-0.22l1.92-3.32c0.12-0.22,0.07-0.47-0.12-0.61L19.14,12.94z M12,15.6c-1.98,0-3.6-1.62-3.6-3.6 s1.62-3.6,3.6-3.6s3.6,1.62,3.6,3.6S13.98,15.6,12,15.6z"
+                    <!-- Price Scale Overlay (Auto Fit + Scale Options) -->
+                    <StackPanel Orientation="Horizontal"
+                                Spacing="{x:Static rlui:ChartConstants.BottomRightOverlaySpacing}"
+                                Margin="0,0,4,2"
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Bottom"
+                                ZIndex="1000">
+                        <ToggleButton Width="{x:Static rlui:ChartConstants.BottomRightOverlayButtonSize}"
+                                      Height="{x:Static rlui:ChartConstants.BottomRightOverlayButtonSize}"
+                                      Padding="0"
+                                      Margin="0"
+                                      CornerRadius="4"
+                                      Theme="{DynamicResource ChartAutoFitToggleButtonStyle}"
+                                      IsChecked="{Binding ChartViewModel.IsAutoYScale, Mode=TwoWay}"
+                                      IsEnabled="{Binding ChartViewModel.CanUseManualYScale}"
+                                      ToolTip.Tip="{l:Localize PriceScale_AutoFitTooltip}"
+                                      AutomationProperties.AutomationId="Chart_AutoFitToggleButton"/>
+                        <Button Classes="price-scale-btn"
+                                Theme="{DynamicResource ChartPriceScaleButtonStyle}"
+                                ToolTip.Tip="{l:Localize PriceScale_Options}">
+                        <PathIcon Data="{x:Static rlui:SharedIconGeometries.PriceScaleGear}"
                                   Width="14" Height="14"
                                   Foreground="{DynamicResource Brush.Foreground.Secondary}"/>
                         <Button.Flyout>
@@ -615,7 +629,8 @@
                                 </MenuItem>
                             </MenuFlyout>
                         </Button.Flyout>
-                    </Button>
+                        </Button>
+                    </StackPanel>
 
 
                     <!-- Zero-State (Empty Screen) Overlay -->

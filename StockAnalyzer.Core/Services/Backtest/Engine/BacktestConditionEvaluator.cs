@@ -103,6 +103,7 @@ public static class BacktestConditionEvaluator
         {
             throw new KeyNotFoundException("BacktestConditionSide was not mapped to an indicator key.");
         }
-        return indicators.ValueAt(key, barIndex - side.Offset);
+        int shift = side.OffsetUnit == BacktestOffsetUnit.SideFrameBar ? 0 : side.Offset;
+        return indicators.ValueAt(key, barIndex - shift);
     }
 }

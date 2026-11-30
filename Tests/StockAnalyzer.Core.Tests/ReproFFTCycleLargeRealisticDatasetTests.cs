@@ -2,6 +2,7 @@ using Xunit;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Tests.TestHelpers;
+using StockAnalyzer.TestSupport;
 using System.Collections.Generic;
 using System.Text.Json;
 using System.Threading.Tasks;
@@ -13,6 +14,7 @@ namespace StockAnalyzer.Core.Tests
     // 65536-byte read (~1300+ candles). The FFT Cycle indicator no longer uses Python, so the transfer is
     // exercised directly: the whole Arrow payload must reach server.py and be acknowledged with its row count.
     [Collection("PythonIpc")]
+    [Trait(TestTraits.CategoryKey, TestTraits.Slow)]
     public class ReproFFTCycleLargeRealisticDatasetTests
     {
         private sealed class LargeTransferSettings : PythonIpcTestSettingsBase

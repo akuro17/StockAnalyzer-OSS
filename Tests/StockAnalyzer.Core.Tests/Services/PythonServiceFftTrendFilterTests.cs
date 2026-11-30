@@ -14,6 +14,7 @@ namespace StockAnalyzer.Core.Tests.Services
     /// IPythonService, independent of CoreFFTTrendFilterIndicator (added in a later task).
     /// </summary>
     [Collection("PythonIpc")]
+    [Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
     public class PythonServiceFftTrendFilterTests
     {
         private const int WindowSize = 64;

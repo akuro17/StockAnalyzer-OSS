@@ -35,4 +35,10 @@ public sealed class BacktestConditionSide
     /// PriceType row was selected.
     /// </summary>
     public PriceType? PriceSource { get; init; }
+
+    /// <summary>
+    /// Unit of <see cref="Offset"/> and higher-timeframe closure rule for this side.
+    /// Defaults to <see cref="BacktestOffsetUnit.BaseBar"/> for backward compatibility.
+    /// </summary>
+    public BacktestOffsetUnit OffsetUnit { get; init; } = BacktestOffsetUnit.BaseBar;
 }

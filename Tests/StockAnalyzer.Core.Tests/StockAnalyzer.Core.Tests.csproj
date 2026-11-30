@@ -18,6 +18,7 @@
   <ItemGroup>
     <Compile Include="..\TestDataIsolationBootstrap.cs" Link="TestDataIsolationBootstrap.cs" />
     <Compile Include="..\TestRepositoryRoot.cs" Link="TestRepositoryRoot.cs" />
+    <Compile Include="..\TestTraits.cs" Link="TestTraits.cs" />
     <Compile Include="..\CharacterizationSupport.cs" Link="CharacterizationSupport.cs" />
     <Compile Include="..\WorkspaceSourceTestDoubles.cs" Link="WorkspaceSourceTestDoubles.cs" />
     <Compile Include="..\ReadOnlyDataTreeFixture.cs" Link="ReadOnlyDataTreeFixture.cs" />
@@ -43,5 +44,6 @@
     <None Include="Assets\feature_parity_vectors.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Assets\BacktestGolden\*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Assets\MetricsGolden\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Assets\IndicatorGolden\*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

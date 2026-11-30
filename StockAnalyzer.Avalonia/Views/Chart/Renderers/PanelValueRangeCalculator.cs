@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using StockAnalyzer.Avalonia.Drawing;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Analysis;
+using StockAnalyzer.Core.Models.Drawing;
 using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Rendering;
 
@@ -140,5 +142,99 @@ public static class PanelValueRangeCalculator
         }
 
         return hasValue ? (groupMin, groupMax) : (DefaultMin, DefaultMax);
+    }
+
+    /// <summary>
+    /// Single Source of Truth (SSoT) resolving the effective (Min, Max) Y-range for a sub-window panel:
+    /// returns the manual range snapshot if valid and present for <paramref name="panelKey"/>,
+    /// otherwise falls back to automatic group or single-indicator range calculation.
+    /// </summary>
+    public static (decimal Min, decimal Max) ResolveEffectiveRange(
+        ChartDataSnapshot snapshot,
+        PanelKey panelKey,
+        CoreIndicatorSettings primarySetting,
+        IReadOnlyList<CoreIndicatorSettings>? panelGroup,
+        out bool isManual)
+    {
+        if (panelKey.Kind != PanelKind.Main
+            && snapshot.ManualPanelRanges != null
+            && snapshot.ManualPanelRanges.TryGetValue(panelKey, out var manualRange)
+            && manualRange.Max > manualRange.Min)
+        {
+            isManual = true;
+            return manualRange;
+        }
+
+        isManual = false;
+        return panelGroup != null
+            ? CalculateGroup(snapshot, panelGroup)
+            : Calculate(snapshot, primarySetting);
+    }
+
+    /// <summary>
+    /// Resolves the current effective (Min, Max) range for <paramref name="panelKey"/> from
+    /// <paramref name="snapshot"/>, returning <c>false</c> if the panel is not currently allocated.
+    /// </summary>
+    public static bool TryResolveCurrentPanelRange(
+        ChartDataSnapshot snapshot,
+        PanelKey panelKey,
+        bool isSubWindowVisible,
+        out decimal min,
+        out decimal max)
+    {
+        min = 0m;
+        max = 0m;
+
+        if (panelKey.Kind == PanelKind.Main)
+        {
+            min = snapshot.MinPrice;
+            max = snapshot.MaxPrice;
+            return max > min;
+        }
+
+        if (snapshot.IndicatorSettings == null || !isSubWindowVisible)
+        {
+            return false;
+        }
+
+        var state = new PanelRangeLookupState { Snapshot = snapshot, TargetKey = panelKey };
+        var seenGroups = new HashSet<string>();
+        var groupScratch = new List<CoreIndicatorSettings>();
+
+        PanelLayoutEnumerator.ForEachPanel(
+            snapshot.IndicatorSettings,
+            isSubWindowVisible,
+            seenGroups,
+            groupScratch,
+            state,
+            static (int panelIndex, CoreIndicatorSettings primary, IReadOnlyList<CoreIndicatorSettings>? group, PanelRangeLookupState st) =>
+            {
+                if (st.Found) return;
+                var currentKey = DrawingPanelResolver.CreateKeyFromSetting(primary);
+                if (!currentKey.Equals(st.TargetKey)) return;
+
+                var (rMin, rMax) = ResolveEffectiveRange(
+                    st.Snapshot!,
+                    currentKey,
+                    primary,
+                    group,
+                    out _);
+                st.Min = rMin;
+                st.Max = rMax;
+                st.Found = rMax > rMin;
+            });
+
+        min = state.Min;
+        max = state.Max;
+        return state.Found;
+    }
+
+    private sealed class PanelRangeLookupState
+    {
+        public ChartDataSnapshot? Snapshot;
+        public PanelKey TargetKey;
+        public decimal Min;
+        public decimal Max;
+        public bool Found;
     }
 }

@@ -179,6 +179,9 @@ class AuditFrameTests(unittest.TestCase):
         data = frame(rows)
         self.assertEqual(audit.audit_frame(data, "x")["invalid_bar_count"], update_daily.count_invalid_bars(data))
 
+    def test_ohlcv_columns_is_the_dataset_definition(self):
+        self.assertIs(audit.OHLCV_COLUMNS, dataset.OHLCV_COLUMNS)
+
     def test_missing_ohlcv_columns_give_null_invalid_count(self):
         data = frame(daily_rows([10.0, 10.0])).drop("volume")
         report = audit.audit_frame(data, "x")
@@ -196,6 +199,203 @@ class AuditFrameTests(unittest.TestCase):
         text = audit.render(audit.audit_frame(frame(daily_rows([100.0, 200.0, 100.0])), "x"))
         self.assertEqual(json.loads(text)["schema_version"], 1)
         self.assertNotIn("\n", text)
+
+
+NEUTRAL_GAP = {"modal_step_days": None, "max_gap_days": None, "flagged": False}
+
+
+def jump_frame():
+    """Four valid bars with one +46% close step (one suspected corporate action) so the sections that stay computable have non-trivial values."""
+    return frame(daily_rows([100.0, 146.0, 146.0, 146.0]))
+
+
+def corp_empty():
+    return {"threshold": dataset.SUSPECTED_CORP_ACTION_RETURN, "count": 0, "rows": []}
+
+
+class SchemaTypeTests(unittest.TestCase):
+    """dtype / type_ok / schema_ok and the explicit dtype guards (plan WebaiSmcPyAuditReview1130 Run 2)."""
+
+    def test_expected_dtypes_give_all_ok(self):
+        data = jump_frame().with_columns(pl.lit(0.0).cast(pl.Float64).alias("adj_close"))
+        report = audit.audit_frame(data, "x")
+        self.assertTrue(report["schema_ok"])
+        for name in update_daily.EXPECTED_DAILY_DTYPES:
+            self.assertTrue(report["columns"][name]["type_ok"], name)
+        self.assertEqual(report["columns"]["close"]["dtype"], "Float32")
+        self.assertEqual(report["columns"]["date"]["dtype"], "Date")
+        self.assertEqual(report["columns"]["volume"]["dtype"], "Int64")
+        self.assertEqual(report["columns"]["adj_close"]["dtype"], "Float64")
+        self.assertIsNone(report["columns"]["adj_close"]["type_ok"])  # no expected type: not checked
+        self.assertEqual(list(report["columns"]["close"]), ["null_count", "nan_count", "dtype", "type_ok"])
+        self.assertEqual(list(report).index("schema_ok"), list(report).index("columns") + 1)
+
+    def test_float64_close_is_flagged_and_the_rest_is_still_computed(self):
+        data = jump_frame().with_columns(pl.col("close").cast(pl.Float64))
+        report = audit.audit_frame(data, "x")
+        self.assertFalse(report["columns"]["close"]["type_ok"])
+        self.assertTrue(all(report["columns"][n]["type_ok"] for n in update_daily.EXPECTED_DAILY_DTYPES if n != "close"))
+        self.assertFalse(report["schema_ok"])
+        self.assertEqual(report["invalid_bar_count"], 0)
+        self.assertEqual(report["suspected_corp_action"]["count"], 1)
+
+    def test_a_schema_mismatch_keeps_exit_code_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "T.parquet"
+            jump_frame().with_columns(pl.col("close").cast(pl.Float64)).write_parquet(path)
+            out = io.StringIO()
+            self.assertEqual(audit.run_json_diagnostics(True, path, out), 0)
+            parsed = json.loads(out.getvalue())
+        self.assertFalse(parsed["schema_ok"])
+        self.assertFalse(parsed["columns"]["close"]["type_ok"])
+
+    def test_int32_volume_is_flagged(self):
+        report = audit.audit_frame(jump_frame().with_columns(pl.col("volume").cast(pl.Int32)), "x")
+        self.assertFalse(report["columns"]["volume"]["type_ok"])
+        self.assertFalse(report["schema_ok"])
+        self.assertEqual(report["invalid_bar_count"], 0)
+
+    def test_datetime_date_is_flagged_but_measured(self):
+        report = audit.audit_frame(jump_frame().with_columns(pl.col("date").cast(pl.Datetime("us"))), "x")
+        self.assertFalse(report["columns"]["date"]["type_ok"])
+        self.assertFalse(report["schema_ok"])
+        self.assertTrue(report["is_strictly_monotonic_increasing"])
+        self.assertTrue(report["date_min"].startswith(day(0).isoformat()))
+
+    def test_missing_expected_column_is_absent_from_columns_and_fails_the_schema(self):
+        report = audit.audit_frame(jump_frame().drop("volume"), "x")
+        self.assertNotIn("volume", report["columns"])
+        self.assertFalse(report["schema_ok"])
+        self.assertIsNone(report["invalid_bar_count"])
+
+    def test_empty_frame_with_the_expected_dtypes_is_schema_ok(self):
+        self.assertTrue(audit.audit_frame(frame([]), "x")["schema_ok"])
+
+    def test_string_close_nulls_only_what_depends_on_it(self):
+        report = audit.audit_frame(jump_frame().with_columns(pl.col("close").cast(pl.String)), "x")
+        self.assertFalse(report["columns"]["close"]["type_ok"])
+        self.assertFalse(report["schema_ok"])
+        self.assertIsNone(report["invalid_bar_count"])
+        self.assertIsNone(report["non_positive_close_pairs"])
+        self.assertEqual(report["suspected_corp_action"], corp_empty())
+        self.assertEqual(report["date_min"], day(0).isoformat())
+        self.assertTrue(report["is_strictly_monotonic_increasing"])
+
+    def test_string_open_high_low_volume_null_only_the_invalid_bar_count(self):
+        for name in ("open", "high", "low", "volume"):
+            with self.subTest(column=name):
+                report = audit.audit_frame(jump_frame().with_columns(pl.col(name).cast(pl.String)), "x")
+                self.assertFalse(report["columns"][name]["type_ok"])
+                self.assertFalse(report["schema_ok"])
+                self.assertIsNone(report["invalid_bar_count"])
+                self.assertEqual(report["non_positive_close_pairs"], 0)
+                self.assertEqual(report["suspected_corp_action"]["count"], 1)
+                self.assertEqual(report["suspected_corp_action"]["rows"][0]["date"], day(1).isoformat())
+
+    def test_non_date_date_column_is_neutral_but_counts_duplicates(self):
+        for dtype in (pl.String, pl.Int64):
+            with self.subTest(dtype=str(dtype)):
+                report = audit.audit_frame(jump_frame().with_columns(pl.col("date").cast(dtype)), "x")
+                self.assertFalse(report["columns"]["date"]["type_ok"])
+                self.assertFalse(report["schema_ok"])
+                self.assertIsNone(report["date_min"])
+                self.assertIsNone(report["date_max"])
+                self.assertEqual(report["duplicate_date_count"], 0)
+                self.assertIsNone(report["is_strictly_monotonic_increasing"])
+                self.assertEqual(report["calendar_gap"], NEUTRAL_GAP)
+                self.assertEqual(report["invalid_bar_count"], 0)
+                self.assertEqual(report["suspected_corp_action"]["count"], 1)
+                self.assertIsNone(report["suspected_corp_action"]["rows"][0]["date"])
+                json.loads(audit.render(report))
+
+    def test_non_date_date_column_counts_duplicates(self):
+        data = jump_frame().with_columns(pl.col("date").cast(pl.String))
+        data = data.with_columns(pl.when(pl.int_range(pl.len()) == 3).then(pl.col("date").first()).otherwise(pl.col("date")).alias("date"))
+        self.assertEqual(audit.audit_frame(data, "x")["duplicate_date_count"], 1)
+
+    def test_numeric_but_unexpected_dtypes_are_not_guarded(self):
+        """Float64 close, Int32 volume, Datetime date must compute exactly what the expected dtypes give (the guards never hide a numeric result)."""
+        base = audit.audit_frame(jump_frame(), "x")
+        other = audit.audit_frame(
+            jump_frame().with_columns(pl.col("close").cast(pl.Float64), pl.col("volume").cast(pl.Int32), pl.col("date").cast(pl.Datetime("us"))), "x")
+        for key in ("invalid_bar_count", "non_positive_close_pairs", "duplicate_date_count", "is_strictly_monotonic_increasing", "calendar_gap"):
+            self.assertEqual(other[key], base[key], key)
+        self.assertEqual(other["suspected_corp_action"]["count"], base["suspected_corp_action"]["count"])
+        self.assertEqual(other["suspected_corp_action"]["rows"][0]["return"], base["suspected_corp_action"]["rows"][0]["return"])
+        self.assertTrue(other["suspected_corp_action"]["rows"][0]["date"].startswith(day(1).isoformat()))
+        self.assertEqual([n for n, c in other["columns"].items() if c["type_ok"] is False], ["date", "close", "volume"])
+
+    def test_string_close_with_one_row_is_null_not_zero(self):
+        """The dtype check runs before the row-count check: a single row with a non-numeric close is 'not computable' (null), never 0."""
+        report = audit.audit_frame(frame([bar(0, 10.0)]).with_columns(pl.col("close").cast(pl.String)), "x")
+        self.assertIsNone(report["non_positive_close_pairs"])
+        self.assertEqual(report["suspected_corp_action"], corp_empty())
+        self.assertEqual(audit.audit_frame(frame([bar(0, 10.0)]), "x")["non_positive_close_pairs"], 0)
+
+    def test_unsigned_integer_volume_is_computed_not_guarded(self):
+        report = audit.audit_frame(jump_frame().with_columns(pl.col("volume").cast(pl.UInt32)), "x")
+        self.assertEqual(report["invalid_bar_count"], 0)
+        self.assertFalse(report["columns"]["volume"]["type_ok"])
+
+    def test_boolean_volume_is_guarded(self):
+        report = audit.audit_frame(jump_frame().with_columns(pl.col("volume").cast(pl.Boolean)), "x")
+        self.assertIsNone(report["invalid_bar_count"])
+        self.assertFalse(report["columns"]["volume"]["type_ok"])
+        self.assertEqual(report["suspected_corp_action"]["count"], 1)
+
+    def test_time_zone_aware_datetime_date_is_measured(self):
+        data = jump_frame().with_columns(pl.col("date").cast(pl.Datetime("us")).dt.replace_time_zone("UTC"))
+        report = audit.audit_frame(data, "x")
+        self.assertFalse(report["columns"]["date"]["type_ok"])
+        self.assertTrue(report["is_strictly_monotonic_increasing"])
+        self.assertEqual(report["calendar_gap"]["modal_step_days"], 1)
+        json.loads(audit.render(report))
+
+    def test_expected_dtype_table_is_immutable(self):
+        with self.assertRaises(TypeError):
+            update_daily.EXPECTED_DAILY_DTYPES["close"] = pl.Float64
+
+    def test_writer_output_has_the_expected_dtypes(self):
+        """Parity 1: the dtypes `normalize_downloaded_frame` writes are the ones EXPECTED_DAILY_DTYPES names."""
+        import pandas as pd
+
+        provider = pd.DataFrame({
+            "date": pd.to_datetime([D0, day(1)]),
+            "open": [10.0, 11.0], "high": [11.0, 12.0], "low": [9.0, 10.0], "close": [10.5, 11.5], "volume": [100.0, 200.0],
+        })
+        written = update_daily.normalize_downloaded_frame(provider)
+        self.assertEqual({name: written.schema[name] for name in update_daily.EXPECTED_DAILY_DTYPES}, update_daily.EXPECTED_DAILY_DTYPES)
+
+    def test_expected_dtype_keys_match_the_training_ohlcv_columns(self):
+        """Parity 2: the OHLCV keys of the dtype table are exactly the training OHLCV columns (same names, same order), without importing training code into update_daily."""
+        self.assertEqual(tuple(name for name in update_daily.EXPECTED_DAILY_DTYPES if name != "date"), dataset.OHLCV_COLUMNS)
+        self.assertEqual(list(update_daily.EXPECTED_DAILY_DTYPES)[0], "date")
+
+    def test_text_report_type_lines_are_unchanged(self):
+        """The text report prints one line per expected column, in table order, with the wording it always had."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "T.parquet"
+            jump_frame().with_columns(pl.col("close").cast(pl.Float64)).write_parquet(path)
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer):
+                self.assertTrue(verify_data.verify_parquet(str(path)))
+        type_lines = [line for line in buffer.getvalue().splitlines() if line.startswith(("OK: ", "Warning: "))]
+        self.assertEqual(type_lines, [
+            "OK: date is Date",
+            "OK: open is Float32",
+            "OK: high is Float32",
+            "OK: low is Float32",
+            "Warning: Column 'close' type mismatch. Expected Float32, got Float64",
+            "OK: volume is Int64",
+        ])
+        self.assertNotIn("schema_ok", buffer.getvalue())
+
+    def test_report_with_the_new_keys_is_strict_single_line_json(self):
+        text = audit.render(audit.audit_frame(jump_frame().with_columns(pl.col("close").cast(pl.String)), "x"))
+        self.assertNotIn("\n", text)
+        parsed = json.loads(text)
+        self.assertEqual(parsed["schema_version"], 1)
+        self.assertIs(parsed["schema_ok"], False)
 
 
 class AuditFileTests(unittest.TestCase):

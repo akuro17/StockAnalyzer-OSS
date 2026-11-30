@@ -15,6 +15,7 @@ namespace StockAnalyzer.Core.Tests.Services;
 /// pipeline is run here with stub sub-scripts, so only its decisions are tested (opt-in: starts Python).
 /// </summary>
 [Collection("ChildProcess")]
+[Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
 public sealed class TimeframeGenerationPipelineTests
 {
     private const string GeneratorRanMarker = "generator-ran.txt";

@@ -197,88 +197,20 @@ public sealed class IndicatorRenderer : IChartRenderer, IDisposable
             {
                 if (!result.IsSuccessful) return;
 
-                // If not overlay AND rendering in subwindow, calculate local range from visual data
+                // If not overlay AND rendering in subwindow, use effective range SSoT
                 if (!setting.IsOverlay && isSubWindowContext)
                 {
-                    // Use override range if provided (for grouped panel overlay)
+                    // Prefer caller-supplied effective range (from PanelValueRangeCalculator.ResolveEffectiveRange);
+                    // otherwise delegate to PanelValueRangeCalculator directly (no duplicate inline range math).
                     if (overrideMinValue.HasValue && overrideMaxValue.HasValue)
                     {
                         minVal = overrideMinValue.Value;
                         maxVal = overrideMaxValue.Value;
                     }
-                    // Check for generic fixed range properties
-                    else if (setting.MinValue.HasValue && setting.MaxValue.HasValue)
-                    {
-                        minVal = setting.MinValue.Value;
-                        maxVal = setting.MaxValue.Value;
-                    }
                     else
                     {
-                        // Auto-scale logic (existing)
-                        minVal = decimal.MaxValue;
-                        maxVal = decimal.MinValue;
-                        bool hasValue = false;
-
-                        // Iterate all candles in the snapshot (already sliced to visible viewport) 
-                        // for accurate auto-scaling in separate panel
-                        int candleCount = snapshot.Candles!.Count;
-
-                        if (result is IPrimitiveAwareIndicatorResult { PrimitiveDescriptors.Count: > 0 } awareRange)
-                        {
-                            SeriesPrimitiveValueRangeHelper.AccumulateRange(
-                                result,
-                                awareRange.PrimitiveDescriptors,
-                                setting,
-                                candleCount,
-                                transform?.PriceScale ?? snapshot.PriceScale,
-                                ref minVal,
-                                ref maxVal,
-                                ref hasValue,
-                                offset: setting.Offset);
-                        }
-                        else
-                        {
-                            var seriesNames = result.SeriesNamesList;
-                            for (int sIdx = 0; sIdx < seriesNames.Count; sIdx++)
-                            {
-                                var seriesName = seriesNames[sIdx];
-                                if (SeriesRenderStyleCatalog.ShouldExcludeFromYRange(setting, seriesName))
-                                    continue;
-
-                                var seriesValues = result.GetSeries(seriesName);
-                                if (seriesValues == null) continue;
-
-                                for (int i = 0; i < candleCount; i++)
-                                {
-                                    // Indicators results are calculated from Data, then sliced/padded to match view.
-                                    // The slice matches snapshot.Candles one-to-one.
-                                    int valIdx = i - setting.Offset;
-                                    if (valIdx < 0 || valIdx >= seriesValues.Count) continue;
-
-                                    var v = seriesValues[valIdx];
-                                    if (v.HasValue)
-                                    {
-                                        if (v.Value < minVal) minVal = v.Value;
-                                        if (v.Value > maxVal) maxVal = v.Value;
-                                        hasValue = true;
-                                    }
-                                }
-                            }
-                        }
-
-                        if (!hasValue)
-                        {
-                            minVal = 0;
-                            maxVal = 1; // Default
-                        }
-                        else
-                        {
-                            // Add padding (5%)
-                            decimal buffer = (maxVal - minVal) * 0.05m;
-                            if (buffer == 0) buffer = 1m;
-                            minVal -= buffer;
-                            maxVal += buffer;
-                        }
+                        var panelKey = StockAnalyzer.Avalonia.Drawing.DrawingPanelResolver.CreateKeyFromSetting(setting);
+                        (minVal, maxVal) = PanelValueRangeCalculator.ResolveEffectiveRange(snapshot, panelKey, setting, null, out _);
                     }
 
                     // CRITICAL: Update the transform with the local price range for ALL sub-window contexts
@@ -808,37 +740,15 @@ public sealed class IndicatorRenderer : IChartRenderer, IDisposable
 
                 if (!setting.IsOverlay)
                 {
-                    if (setting.MinValue.HasValue && setting.MaxValue.HasValue)
+                    if (overrideMinValue.HasValue && overrideMaxValue.HasValue)
                     {
-                        minVal = setting.MinValue.Value;
-                        maxVal = setting.MaxValue.Value;
+                        minVal = overrideMinValue.Value;
+                        maxVal = overrideMaxValue.Value;
                     }
                     else
                     {
-                        minVal = decimal.MaxValue;
-                        maxVal = decimal.MinValue;
-                        bool hasValue = false;
-                        foreach (var v in values)
-                        {
-                            if (v.HasValue)
-                            {
-                                if (v.Value < minVal) minVal = v.Value;
-                                if (v.Value > maxVal) maxVal = v.Value;
-                                hasValue = true;
-                            }
-                        }
-                        if (!hasValue)
-                        {
-                            minVal = 0;
-                            maxVal = 1;
-                        }
-                        else
-                        {
-                            decimal buffer = (maxVal - minVal) * 0.05m;
-                            if (buffer == 0) buffer = 1m;
-                            minVal -= buffer;
-                            maxVal += buffer;
-                        }
+                        var panelKey = StockAnalyzer.Avalonia.Drawing.DrawingPanelResolver.CreateKeyFromSetting(setting);
+                        (minVal, maxVal) = PanelValueRangeCalculator.ResolveEffectiveRange(snapshot, panelKey, setting, null, out _);
                     }
                 }
                 decimal priceRange = maxVal - minVal;

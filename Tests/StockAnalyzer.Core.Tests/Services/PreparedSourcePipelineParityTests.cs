@@ -23,6 +23,7 @@ namespace StockAnalyzer.Core.Tests.Services;
 /// Python pre-fit tensors and C# inference windows. No indicator series is fabricated in Python.
 /// </summary>
 [Collection("ChildProcess")]
+[Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
 public sealed class PreparedSourcePipelineParityTests
 {
     private const int Window = 6;

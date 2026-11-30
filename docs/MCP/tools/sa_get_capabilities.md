@@ -15,6 +15,7 @@ Describes what this server can calculate: every indicator type with its display 
 | `includeDetails` | `boolean` | No | - | Add parameters, output series and flags to each indicator. Default: true when indicatorTypeFilter is given, otherwise false. |
 | `includeScreenerCatalog` | `boolean` | No | - | Add the screener catalogue (columns, criteria, price sources, operators). Default false. |
 | `registeredOnly` | `boolean` | No | - | Only return indicators that are registered for calculation (isRegistered true). Default false. |
+| `includeIndicators` | `boolean` | No | - | Include indicators and unitUndefined arrays (false emits empty arrays with indicatorCount 0; cannot be combined with category, indicatorTypeFilter, includeDetails: true, or registeredOnly: true). Default true. |
 
 ## Output Schema (`outputSchema`)
 

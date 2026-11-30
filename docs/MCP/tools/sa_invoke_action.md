@@ -4,7 +4,7 @@
 
 ## Contract & Constraints
 
-Invokes a state-changing or execution StockAnalyzer tool (`isReadOnly: false`) discovered via `sa_search_tools`. The server validates the outer `{toolName, arguments}` envelope first, rejects empty names or recursive proxy calls targeting `sa_invoke_tool`, `sa_invoke_action`, or `sa_search_tools`, resolves `toolName` strictly against the callable registry (`--enable-execution`, `--enable-discussion`, and `--toolset` gates remain enforced), and rejects read-only targets (`isReadOnly: true`, directing callers to `sa_invoke_tool`). Valid calls execute in a single turn using the target tool's exact concurrency lock, heavy timeout (`HeavyToolTimeoutSeconds`), PNG image response handling (`IMcpImageTool`), `CompactUsageHint`, `OutputSchema`, and `CommandLogObserver` identity. Omitting `arguments` defaults to `{}`; passing `arguments: null` fails with `INVALID_ARGUMENT`. Once `toolName` resolves to a valid non-read-only target, subsequent validation and execution outcomes are recorded under the target tool's name; failures before target resolution are recorded under `sa_invoke_action`.
+Invokes a state-changing or execution StockAnalyzer tool (`isReadOnly: false`) discovered via `sa_search_tools`. The server validates the outer `{toolName, arguments, responseFormat, maxResponseTokens}` envelope first, rejects empty names or recursive proxy calls targeting `sa_invoke_tool`, `sa_invoke_action`, or `sa_search_tools`, resolves `toolName` strictly against the callable registry (`--enable-execution`, `--enable-discussion`, and `--toolset` gates remain enforced), and rejects read-only targets (`isReadOnly: true`, directing callers to `sa_invoke_tool`). Valid calls execute in a single turn using the target tool's exact concurrency lock, heavy timeout (`HeavyToolTimeoutSeconds`), PNG image response handling (`IMcpImageTool`), `CompactUsageHint`, `OutputSchema`, and `CommandLogObserver` identity. Optional per-call `responseFormat` (`"dual"` | `"text-only"`) overrides the startup `--response-format` for the call's envelope (omitting `structuredContent` when `"text-only"`, including on image token estimation and on errors after outer schema validation), and optional `maxResponseTokens` (`1024..serverMaxResponseTokens`) enforces a stricter per-call token ceiling without ever raising the server limit. Omitting `arguments` defaults to `{}`; passing `arguments: null` fails with `INVALID_ARGUMENT`. Once `toolName` resolves to a valid non-read-only target, subsequent validation and execution outcomes are recorded under the target tool's name; failures before target resolution are recorded under `sa_invoke_action`.
 
 ## Arguments (`inputSchema`)
 
@@ -12,6 +12,8 @@ Invokes a state-changing or execution StockAnalyzer tool (`isReadOnly: false`) d
 |---|---|---|---|---|
 | `toolName` | `string` | Yes | non-empty active non-read-only tool name (`isReadOnly: false`, excluding meta-tools) | Exact state-changing or execution tool name discovered via `sa_search_tools`. |
 | `arguments` | `object` | No | JSON object (default `{}`) | Arguments conforming to the target tool's `inputSchema`. |
+| `responseFormat` | `string` | No | enum: `dual, text-only` | Per-call envelope format override (`text-only` omits `structuredContent`; default: server setting). |
+| `maxResponseTokens` | `integer` | No | `1024..2097152` (must be `<=` server `MaxResponseTokens`) | Stricter per-call response token cap (default: server `MaxResponseTokens`). |
 
 ## Example Call
 
@@ -26,5 +28,6 @@ Invokes a state-changing or execution StockAnalyzer tool (`isReadOnly: false`) d
 
 ## Common Errors
 
-- `INVALID_ARGUMENT`: Empty, disabled, unknown, read-only (`isReadOnly: true`), or meta-tool `toolName`, non-object `arguments`, or inner schema validation failure (`arguments.<param>` with hint pointing to `sa_search_tools`).
+- `INVALID_ARGUMENT`: Empty, disabled, unknown, read-only (`isReadOnly: true`), or meta-tool `toolName`, non-object `arguments`, invalid `responseFormat`, `maxResponseTokens < 1024`, or inner schema validation failure (`arguments.<param>` with hint pointing to `sa_search_tools`).
+- `LIMIT_EXCEEDED`: `maxResponseTokens` exceeds the server's configured `MaxResponseTokens`, or the response exceeds `MaxResponseBytes` / effective `maxResponseTokens`.
 - Target tool domain errors (`LIMIT_EXCEEDED`, `EXECUTION_TIMEOUT`, `SERVER_BUSY`, `JOB_NOT_FOUND`, `DISCUSSION_NOT_FOUND`, etc.): returned verbatim from the target tool (with `param` prefixed by `arguments.` when non-null).

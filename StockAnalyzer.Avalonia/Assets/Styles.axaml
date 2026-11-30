@@ -1,6 +1,7 @@
 <ResourceDictionary xmlns="https://github.com/avaloniaui"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-                    xmlns:vm="using:StockAnalyzer.Avalonia.ViewModels">
+                    xmlns:vm="using:StockAnalyzer.Avalonia.ViewModels"
+                    xmlns:common="using:StockAnalyzer.Avalonia.Common">
 
     <!-- 1. Semantic Color Palette -->
     <Color x:Key="Color_ActionPrimary">#007ACC</Color>
@@ -170,6 +171,91 @@
         </Style>
         <Style Selector="^:checked:pressed /template/ Border#border">
             <Setter Property="Background" Value="{DynamicResource Brush.Button.Pressed}"/>
+        </Style>
+    </ControlTheme>
+
+    <!-- Chart Ghost Toggle Button Style (Matches chart background and icon foreground in both ON and OFF states) -->
+    <ControlTheme x:Key="ChartGhostToggleButtonStyle" TargetType="ToggleButton" BasedOn="{StaticResource BaseButtonStyle}">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="Padding" Value="0"/>
+        <Setter Property="Margin" Value="0"/>
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Foreground.Secondary}"/>
+        <Style Selector="^:pointerover /template/ Border#border">
+            <Setter Property="Background" Value="{DynamicResource Brush.Background.Hover}"/>
+        </Style>
+        <Style Selector="^:checked /template/ Border#border">
+            <Setter Property="Background" Value="Transparent"/>
+        </Style>
+        <Style Selector="^:checked:pointerover /template/ Border#border">
+            <Setter Property="Background" Value="{DynamicResource Brush.Background.Hover}"/>
+        </Style>
+        <Style Selector="^:checked">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Foreground.Secondary}"/>
+        </Style>
+    </ControlTheme>
+
+    <!-- Auto Fit bottom-right overlay ToggleButton (swaps ON=AspectRatio / OFF=FitScreen with constant chart bg & icon fg) -->
+    <ControlTheme x:Key="ChartAutoFitToggleButtonStyle" TargetType="ToggleButton" BasedOn="{StaticResource ChartGhostToggleButtonStyle}">
+        <Setter Property="Template">
+            <ControlTemplate>
+                <Border x:Name="border"
+                        Background="{TemplateBinding Background}"
+                        BorderThickness="{TemplateBinding BorderThickness}"
+                        BorderBrush="{TemplateBinding BorderBrush}"
+                        CornerRadius="{TemplateBinding CornerRadius}"
+                        Padding="{TemplateBinding Padding}">
+                    <Border.RenderTransform>
+                        <ScaleTransform />
+                    </Border.RenderTransform>
+                    <Border.Transitions>
+                        <Transitions>
+                            <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.1"/>
+                            <DoubleTransition Property="Opacity" Duration="0:0:0.1"/>
+                        </Transitions>
+                    </Border.Transitions>
+                    <Panel Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <PathIcon x:Name="PART_IconOn"
+                                  Data="{x:Static common:SharedIconGeometries.AspectRatio}"
+                                  Width="14" Height="14"
+                                  Foreground="{TemplateBinding Foreground}"
+                                  IsVisible="False"/>
+                        <PathIcon x:Name="PART_IconOff"
+                                  Data="{x:Static common:SharedIconGeometries.FitScreen}"
+                                  Width="14" Height="14"
+                                  Foreground="{TemplateBinding Foreground}"
+                                  IsVisible="True"/>
+                    </Panel>
+                </Border>
+            </ControlTemplate>
+        </Setter>
+        <Style Selector="^:checked /template/ PathIcon#PART_IconOn">
+            <Setter Property="IsVisible" Value="True"/>
+        </Style>
+        <Style Selector="^:checked /template/ PathIcon#PART_IconOff">
+            <Setter Property="IsVisible" Value="False"/>
+        </Style>
+    </ControlTheme>
+
+    <!-- Bottom-right Price Scale Options overlay Button (transparent idle background matching chart, hover/pressed highlights) -->
+    <ControlTheme x:Key="ChartPriceScaleButtonStyle" TargetType="Button" BasedOn="{StaticResource BaseButtonStyle}">
+        <Setter Property="Width" Value="{x:Static common:ChartConstants.BottomRightOverlayButtonSize}"/>
+        <Setter Property="Height" Value="{x:Static common:ChartConstants.BottomRightOverlayButtonSize}"/>
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="Padding" Value="0"/>
+        <Setter Property="Margin" Value="0"/>
+        <Setter Property="CornerRadius" Value="4"/>
+        <Setter Property="HorizontalContentAlignment" Value="Center"/>
+        <Setter Property="VerticalContentAlignment" Value="Center"/>
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Foreground.Secondary}"/>
+        <Style Selector="^:pointerover /template/ Border#border">
+            <Setter Property="Background" Value="{DynamicResource Brush.Background.Hover}"/>
+        </Style>
+        <Style Selector="^:pressed /template/ Border#border">
+            <Setter Property="Background" Value="{DynamicResource SystemControlHighlightListAccentLowBrush}"/>
         </Style>
     </ControlTheme>
 

@@ -21,6 +21,7 @@ namespace StockAnalyzer.Core.Tests.Services;
 /// The scenarios were first recorded against the two private copies (T15/T16 and portfolio) and must stay identical for the shared pump.
 /// </summary>
 [Collection("ChildProcess")]
+[Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
 public sealed class RlWorkerProcessTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "sa_rl_worker_" + Guid.NewGuid().ToString("N"));

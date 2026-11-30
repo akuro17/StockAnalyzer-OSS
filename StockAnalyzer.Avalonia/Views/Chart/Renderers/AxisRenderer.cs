@@ -19,6 +19,7 @@ public sealed class AxisRenderer : IDisposable
     private readonly SKPaint _textPaint;
     private readonly SKPaint _axisLinePaint;
     private readonly SKPaint _highlightTextPaint;
+    private readonly SKPaint _hoverHighlightPaint;
 
     private readonly System.Collections.Generic.Dictionary<(decimal price, int decimals, bool isPercent), string> _priceLabelCache = new();
     private readonly System.Collections.Generic.Dictionary<decimal, string> _volumeLabelCache = new();
@@ -121,6 +122,12 @@ public sealed class AxisRenderer : IDisposable
             StrokeWidth = 1,
             IsAntialias = false
         };
+
+        _hoverHighlightPaint = new SKPaint
+        {
+            Style = SKPaintStyle.Fill,
+            IsAntialias = false
+        };
     }
 
     private void UpdateTheme(IChartRenderConfig config)
@@ -145,16 +152,31 @@ public sealed class AxisRenderer : IDisposable
     }
 
     public void Render(SKCanvas canvas, ChartLayoutContext layout, ChartDataSnapshot snapshot, IChartRenderConfig config, AxisLabelRenderer? labelRenderer)
+        => Render(canvas, layout, snapshot, config, labelRenderer, AxisHitResult.None);
+
+    public void Render(SKCanvas canvas, ChartLayoutContext layout, ChartDataSnapshot snapshot, IChartRenderConfig config, AxisLabelRenderer? labelRenderer, AxisHitResult hoveredAxis)
     {
         if (snapshot.Candles.Count == 0) return;
 
         UpdateTheme(config);
+        DrawAxisHoverHighlight(canvas, layout, config, hoveredAxis);
 
         DrawPriceAxis(canvas, layout, snapshot, config, labelRenderer?.GetResolvedLabels(AxisEdge.Right));
         DrawBorderLines(canvas, layout);
         DrawDateAxis(canvas, layout, snapshot, config, labelRenderer?.GetResolvedLabels(AxisEdge.Bottom));
         DrawLeftValueAxis(canvas, layout, config, labelRenderer?.GetResolvedLabels(AxisEdge.Left));
         DrawTopValueAxis(canvas, layout, config, labelRenderer?.GetResolvedLabels(AxisEdge.Top));
+    }
+
+    private void DrawAxisHoverHighlight(SKCanvas canvas, ChartLayoutContext layout, IChartRenderConfig config, AxisHitResult hoveredAxis)
+    {
+        if (hoveredAxis.Zone == AxisHitZone.None) return;
+        if (AxisHitTest.TryGetHighlightRect(hoveredAxis, layout) is not { } rect) return;
+
+        _hoverHighlightPaint.Color = config.ThemeManager.CurrentTheme.AxisText
+            .ToSkColor()
+            .WithAlpha(StockAnalyzer.Avalonia.Common.ChartConstants.AxisHoverHighlightAlpha);
+        canvas.DrawRect(new SKRect((float)rect.Left, (float)rect.Top, (float)rect.Right, (float)rect.Bottom), _hoverHighlightPaint);
     }
 
     /// <summary>
@@ -763,5 +785,6 @@ public sealed class AxisRenderer : IDisposable
         _textPaint.Dispose();
         _highlightTextPaint.Dispose();
         _axisLinePaint.Dispose();
+        _hoverHighlightPaint.Dispose();
     }
 }

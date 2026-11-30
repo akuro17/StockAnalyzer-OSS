@@ -28,6 +28,7 @@ namespace StockAnalyzer.Core.Tests.Execution;
 /// machine, the folders, the retention and the clean-up are tested exactly; one real run (embedded Python) closes the file.
 /// </summary>
 [Collection("ChildProcess")]
+[Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
 public sealed class SandboxedExecutionGatewayTests : IDisposable
 {
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);

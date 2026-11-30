@@ -1,4 +1,5 @@
 using System.Text.Json;
+using StockAnalyzer.McpServer.Execution;
 
 namespace StockAnalyzer.McpServer.Tools;
 
@@ -35,11 +36,12 @@ internal sealed class InvokeToolProxyTool : IMcpTool
         ? "{\"toolName\":\"sa_get_capabilities\",\"arguments\":{\"category\":\"Oscillator\"}}"
         : "{\"toolName\":\"sa_discussion_create\",\"arguments\":{\"title\":\"Market check\"}}";
 
-    public string InputSchemaJson => ToolSchema.Object()
-        .String("toolName", _readOnlyOnly
-            ? "Exact read-only tool name discovered via sa_search_tools (isReadOnly: true, for example sa_run_backtest)."
-            : "Exact state-changing or execution tool name discovered via sa_search_tools (isReadOnly: false, for example sa_start_training or sa_discussion_create).", required: true)
-        .FreeObject("arguments", "JSON object of arguments conforming to the target tool's inputSchema (default {}).")
+    public string InputSchemaJson => McpEnvelopeOptions.AddToSchema(
+        ToolSchema.Object()
+            .String("toolName", _readOnlyOnly
+                ? "Read-only tool name from sa_search_tools (e.g. sa_run_backtest)."
+                : "Action/execution tool name from sa_search_tools (e.g. sa_start_training).", required: true)
+            .FreeObject("arguments", "Target tool arguments JSON object (default {})."))
         .Build();
 
     public Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

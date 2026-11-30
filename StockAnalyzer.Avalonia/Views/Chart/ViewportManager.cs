@@ -375,11 +375,40 @@ public partial class ViewportManager : ObservableObject
         if (newPixelsPerUnit > maxScale) newPixelsPerUnit = maxScale;
         if (newPixelsPerUnit < minScale) newPixelsPerUnit = minScale;
 
-        // Apply calculated scale to global state
-        _pixelsPerUnit = newPixelsPerUnit;
+        // Calculate new start to keep pivotUnit fixed at pivotOffsetPixels
+        double newStart = pivotUnit - (pivotOffsetPixels / newPixelsPerUnit);
 
-        double newPivotUnitFromStart = pivotOffsetPixels / newPixelsPerUnit;
-        double newStart = pivotUnit - newPivotUnitFromStart;
+        // Apply calculated scale to global state
+        ClampAndApplyHorizontalScale(newPixelsPerUnit, newStart);
+    }
+
+    /// <summary>
+    /// Applies a horizontal zoom factor relative to a frozen initial scale and right edge,
+    /// ensuring reversible, drift-free X-axis drag scaling.
+    /// </summary>
+    public void ApplyAnchoredZoom(double initialPixelsPerUnit, double initialVisibleEndUnit, double zoomFactor)
+    {
+        if (_screenBounds.Width <= 0 || initialPixelsPerUnit <= 0
+            || !double.IsFinite(initialPixelsPerUnit)
+            || !double.IsFinite(initialVisibleEndUnit)
+            || !double.IsFinite(zoomFactor)
+            || zoomFactor <= 0)
+        {
+            return;
+        }
+
+        double maxScale = _screenBounds.Width / _minVisibleDurationUnits;
+        double minScale = _screenBounds.Width / _maxVisibleDurationUnits;
+        double newPixelsPerUnit = Math.Clamp(initialPixelsPerUnit * zoomFactor, minScale, maxScale);
+        double visibleUnits = _screenBounds.Width / newPixelsPerUnit;
+        double newStart = IsRightPinned ? (_futureEndUnit - visibleUnits) : (initialVisibleEndUnit - visibleUnits);
+
+        ClampAndApplyHorizontalScale(newPixelsPerUnit, newStart);
+    }
+
+    private void ClampAndApplyHorizontalScale(double newPixelsPerUnit, double newStart)
+    {
+        _pixelsPerUnit = newPixelsPerUnit;
         double visibleUnits = _screenBounds.Width / newPixelsPerUnit;
 
         if (IsRightPinned)

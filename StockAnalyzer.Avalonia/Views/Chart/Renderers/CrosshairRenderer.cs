@@ -586,12 +586,12 @@ public sealed class CrosshairRenderer : IDisposable
                 }
                 else
                 {
-                    double paddingY = StockAnalyzer.Core.ChartConstants.AxisPaddingY;
-                    double availableHeight = Math.Max(1.0, panelArea.Height - paddingY * 2.0);
-                    double offsetY = panelArea.Height - paddingY;
-                    double relativeY = mouseY - panelArea.Top;
-                    decimal normalizedY = (decimal)((offsetY - relativeY) / availableHeight);
-                    value = minVal + normalizedY * priceRange;
+                    decimal safeRange = priceRange > 0m ? priceRange : 1m;
+                    var panelScaleType = AxisScaleMath.ResolveSubPanelScaleType(
+                        config.Transform?.PriceScale ?? PriceScaleType.Linear,
+                        config.InvertOscillator);
+                    var panelSpec = new StockAnalyzer.Core.Models.Rendering.AxisScaleSpec(minVal, minVal + safeRange, panelScaleType);
+                    value = AxisScaleMath.TryScreenYToValue(mouseY, panelArea, panelSpec) ?? minVal;
                 }
 
                 if (value != _lastPanelValue || string.IsNullOrEmpty(_lastPanelValueText))

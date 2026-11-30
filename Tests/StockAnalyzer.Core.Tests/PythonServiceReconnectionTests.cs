@@ -1,5 +1,6 @@
 using Xunit;
 using StockAnalyzer.Core.Services;
+using StockAnalyzer.TestSupport;
 using System.Threading.Tasks;
 
 namespace StockAnalyzer.Core.Tests
@@ -15,6 +16,7 @@ namespace StockAnalyzer.Core.Tests
     /// a bare "Object reference not set to an instance of an object.".
     /// </summary>
     [Collection("PythonIpc")]
+    [Trait(TestTraits.CategoryKey, TestTraits.Slow)]
     public class PythonServiceReconnectionTests
     {
         private sealed class ReconnectSettings : TestHelpers.PythonIpcTestSettingsBase

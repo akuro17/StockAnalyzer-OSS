@@ -15,7 +15,7 @@ public class CoreSmcBreakerBlockParameter : CoreSmcOrderBlockParameterBase
     private SmcBreakerSignalMode _breakerSignalMode = PatternFlagParameterLimits.SmcBreakerSignalModeDefault;
 
     [DisplayName("Sweep Precedence Window (bars)")]
-    [Description("Lookback window before a structural break during which a same-direction liquidity sweep qualifies an Order Block for Breaker promotion. Unit: bars.")]
+    [Description("Lookback window before a structural break during which a same-direction liquidity sweep qualifies an Order Block for Breaker promotion. The internal sweep and displacement checks use the default Liquidity Sweep and MSS thresholds and this indicator's ATR Period, not the settings of separate indicators. Unit: bars.")]
     [Category("Duration")]
     [CoreParameterRange(PatternFlagParameterLimits.SmcSweepPrecedenceWindowMin, PatternFlagParameterLimits.SmcSweepPrecedenceWindowMax)]
     public int SweepPrecedenceWindowBars

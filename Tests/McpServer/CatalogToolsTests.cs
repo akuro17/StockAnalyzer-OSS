@@ -219,6 +219,37 @@ public sealed class CatalogToolsTests
         Assert.False(rsi.TryGetProperty("screenerEligibility", out _));
     }
 
+    [Fact]
+    public async Task IncludeIndicatorsFalse_EmitsEmptyIndicatorArraysAndRejectsConflictingFilters()
+    {
+        using var omitted = await CallCapabilitiesAsync("{}");
+        using var explicitTrue = await CallCapabilitiesAsync("""{"includeIndicators":true}""");
+        Assert.Equal(McpTestSupport.Structured(omitted).GetRawText(), McpTestSupport.Structured(explicitTrue).GetRawText());
+
+        using var suppressed = await CallCapabilitiesAsync("""{"includeIndicators":false,"includeScreenerCatalog":true}""");
+        JsonElement result = McpTestSupport.Structured(suppressed);
+        Assert.Equal(0, result.GetProperty("indicatorCount").GetInt32());
+        Assert.Empty(result.GetProperty("indicators").EnumerateArray());
+        Assert.Empty(result.GetProperty("unitUndefined").EnumerateArray());
+        Assert.True(result.TryGetProperty("screener", out _));
+        Assert.True(result.TryGetProperty("backtestOptimization", out _));
+        Assert.True(result.TryGetProperty("execution", out _));
+
+        foreach ((string args, string expectedParam) in new[]
+        {
+            ("""{"includeIndicators":false,"category":"Oscillator"}""", "category"),
+            ("""{"includeIndicators":false,"indicatorTypeFilter":["RSI"]}""", "indicatorTypeFilter"),
+            ("""{"includeIndicators":false,"includeDetails":true}""", "includeDetails"),
+            ("""{"includeIndicators":false,"registeredOnly":true}""", "registeredOnly"),
+        })
+        {
+            using var err = await CallCapabilitiesAsync(args);
+            Assert.True(McpTestSupport.IsError(err));
+            Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(err));
+            Assert.Equal(expectedParam, McpTestSupport.Structured(err).GetProperty("param").GetString());
+        }
+    }
+
     [Theory]
     [InlineData("MarketBreadth")]
     [InlineData("McClellanOscillator")]

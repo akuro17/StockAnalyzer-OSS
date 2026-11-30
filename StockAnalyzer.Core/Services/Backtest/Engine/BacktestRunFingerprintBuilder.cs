@@ -39,6 +39,15 @@ public sealed class BacktestRunFingerprintBuilder
     /// <summary>Strategy-manifest layout of a condition-tree strategy (six roots in canonical order, then the risk block).</summary>
     private const int ConditionTreeManifestVersion = 3;
 
+    /// <summary>Manifest layout for a list-based condition strategy when at least one side uses non-default alignment (<see cref="BacktestOffsetUnit"/>).</summary>
+    private const int ConditionListAlignmentManifestVersion = 4;
+
+    /// <summary>Manifest layout for a condition-tree strategy when at least one side uses non-default alignment (<see cref="BacktestOffsetUnit"/>).</summary>
+    private const int ConditionTreeAlignmentManifestVersion = 5;
+
+    /// <summary>Manifest layout for <see cref="NoOpBacktestStrategy"/> when at least one request uses non-default period offset or closure rule.</summary>
+    private const int NoOpAlignmentManifestVersion = 3;
+
     private const string DomainTag = "StockAnalyzer.Core.Backtest.RunFingerprint";
     private const string YFinanceApproximateDomainTag = "StockAnalyzer.Core.Backtest.YFinanceApproximate.RunFingerprint";
     private const string ConditionBasedStrategyType = "ConditionBased";
@@ -236,24 +245,26 @@ public sealed class BacktestRunFingerprintBuilder
         switch (strategy)
         {
             case ConditionBasedBacktestStrategy { Tree: { } tree } treeBased:
-                // A tree-built strategy has its own manifest layout (version 3); the list-built layout below is unchanged byte for byte.
+                // A tree-built strategy has its own manifest layout (version 3, or 5 when any side carries non-default alignment); the legacy layout is unchanged byte for byte.
+                bool treeHasAlignment = HasNonDefaultAlignment(tree);
                 writer.String(ConditionBasedStrategyType);
-                writer.Int32(ConditionTreeManifestVersion);
+                writer.Int32(treeHasAlignment ? ConditionTreeAlignmentManifestVersion : ConditionTreeManifestVersion);
                 writer.Count(BacktestConditionTree.CanonicalRoots.Length);
                 foreach ((BacktestConditionSection section, TradeSide side) in BacktestConditionTree.CanonicalRoots)
                 {
-                    WriteConditionNode(writer, tree.Root(section, side));
+                    WriteConditionNode(writer, tree.Root(section, side), treeHasAlignment);
                 }
                 WriteRiskManagement(writer, treeBased.RiskManagement);
                 return true;
 
             case ConditionBasedBacktestStrategy conditionBased:
+                bool listHasAlignment = HasNonDefaultAlignment(conditionBased.Entries);
                 writer.String(ConditionBasedStrategyType);
-                writer.Int32(StrategyManifestVersion);
+                writer.Int32(listHasAlignment ? ConditionListAlignmentManifestVersion : StrategyManifestVersion);
                 writer.Count(conditionBased.Entries.Count);
                 foreach (BacktestConditionEntry entry in conditionBased.Entries)
                 {
-                    WriteConditionEntry(writer, entry);
+                    WriteConditionEntry(writer, entry, listHasAlignment);
                 }
                 WriteRiskManagement(writer, conditionBased.RiskManagement);
                 return true;
@@ -261,8 +272,9 @@ public sealed class BacktestRunFingerprintBuilder
             case NoOpBacktestStrategy noOp:
                 // The requested indicators are the whole of its configuration; read as data, never through the strategy call the engine makes once per run.
                 IReadOnlyList<StrategyIndicatorRequest> requests = noOp.RequiredIndicators;
+                bool noOpHasAlignment = HasNonDefaultAlignment(requests);
                 writer.String(NoOpStrategyType);
-                writer.Int32(StrategyManifestVersion);
+                writer.Int32(noOpHasAlignment ? NoOpAlignmentManifestVersion : StrategyManifestVersion);
                 writer.Count(requests.Count);
                 foreach (StrategyIndicatorRequest request in requests)
                 {
@@ -273,6 +285,11 @@ public sealed class BacktestRunFingerprintBuilder
                     writer.String(request.OutputName);
                     writer.String(request.PriceSource?.ToString());
                     writer.Bool(request.StrictOutputName);
+                    if (noOpHasAlignment)
+                    {
+                        writer.Int32(request.ForeignPeriodOffset);
+                        writer.Enum(request.ClosureRule);
+                    }
                 }
                 return true;
 
@@ -335,8 +352,70 @@ public sealed class BacktestRunFingerprintBuilder
         }
     }
 
+    /// <summary>Scans every root, group, leaf, and non-null Left/Right side that the tree manifest encodes (matches <see cref="WriteConditionNode"/>).</summary>
+    private static bool HasNonDefaultAlignment(BacktestConditionTree tree)
+    {
+        foreach ((BacktestConditionSection section, TradeSide side) in BacktestConditionTree.CanonicalRoots)
+        {
+            if (HasNonDefaultAlignment(tree.Root(section, side)))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool HasNonDefaultAlignment(IBacktestConditionNode node)
+    {
+        System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
+        if (node is BacktestConditionGroup group)
+        {
+            for (int i = 0; i < group.Children.Length; i++)
+            {
+                if (HasNonDefaultAlignment(group.Children[i]))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        return HasNonDefaultAlignment(((BacktestConditionLeaf)node).Comparison);
+    }
+
+    private static bool HasNonDefaultAlignment(IReadOnlyList<BacktestConditionEntry> entries)
+    {
+        for (int i = 0; i < entries.Count; i++)
+        {
+            if (HasNonDefaultAlignment(entries[i]))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool HasNonDefaultAlignment(BacktestConditionEntry entry)
+        => HasNonDefaultAlignment(entry.Left) || (entry.Right is not null && HasNonDefaultAlignment(entry.Right));
+
+    private static bool HasNonDefaultAlignment(BacktestConditionSide side)
+        => side.OffsetUnit != BacktestOffsetUnit.BaseBar;
+
+    private static bool HasNonDefaultAlignment(IReadOnlyList<StrategyIndicatorRequest> requests)
+    {
+        for (int i = 0; i < requests.Count; i++)
+        {
+            StrategyIndicatorRequest request = requests[i];
+            if (request.ForeignPeriodOffset != 0 || request.ClosureRule != HigherTimeframeClosureRule.StrictNextPeriodStart)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /// <summary>Pre-order node encoding: a group flag, then a group's operator, child count and children, or a leaf's comparison. A leaf never writes Role/Position/LogicalOperator (its location and parent define them).</summary>
-    private static void WriteConditionNode(CanonicalWriter writer, IBacktestConditionNode node)
+    private static void WriteConditionNode(CanonicalWriter writer, IBacktestConditionNode node, bool includeAlignment)
     {
         System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
         if (node is BacktestConditionGroup group)
@@ -346,35 +425,35 @@ public sealed class BacktestRunFingerprintBuilder
             writer.Count(group.Children.Length);
             for (int i = 0; i < group.Children.Length; i++)
             {
-                WriteConditionNode(writer, group.Children[i]);
+                WriteConditionNode(writer, group.Children[i], includeAlignment);
             }
             return;
         }
 
         BacktestConditionEntry comparison = ((BacktestConditionLeaf)node).Comparison;
         writer.Bool(false);
-        WriteConditionSide(writer, comparison.Left);
+        WriteConditionSide(writer, comparison.Left, includeAlignment);
         writer.Enum(comparison.Operator);
         writer.Enum(comparison.TargetMode);
         writer.Decimal(comparison.RightNumericValue);
         writer.Bool(comparison.Right is not null);
-        if (comparison.Right is not null) WriteConditionSide(writer, comparison.Right);
+        if (comparison.Right is not null) WriteConditionSide(writer, comparison.Right, includeAlignment);
     }
 
-    private static void WriteConditionEntry(CanonicalWriter writer, BacktestConditionEntry entry)
+    private static void WriteConditionEntry(CanonicalWriter writer, BacktestConditionEntry entry, bool includeAlignment)
     {
-        WriteConditionSide(writer, entry.Left);
+        WriteConditionSide(writer, entry.Left, includeAlignment);
         writer.Enum(entry.Operator);
         writer.Enum(entry.TargetMode);
         writer.Decimal(entry.RightNumericValue);
         writer.Bool(entry.Right is not null);
-        if (entry.Right is not null) WriteConditionSide(writer, entry.Right);
+        if (entry.Right is not null) WriteConditionSide(writer, entry.Right, includeAlignment);
         writer.Enum(entry.LogicalOperator);
         writer.Enum(entry.Role);
         writer.Enum(entry.Position);
     }
 
-    private static void WriteConditionSide(CanonicalWriter writer, BacktestConditionSide side)
+    private static void WriteConditionSide(CanonicalWriter writer, BacktestConditionSide side, bool includeAlignment)
     {
         writer.String(side.IndicatorType.ToString());
         WriteParameters(writer, side.Parameters);
@@ -382,6 +461,10 @@ public sealed class BacktestRunFingerprintBuilder
         writer.Int32(side.Offset);
         writer.NullableEnum(side.Frame);
         writer.String(side.PriceSource?.ToString());
+        if (includeAlignment)
+        {
+            writer.Enum(side.OffsetUnit);
+        }
     }
 
     /// <summary>Concrete parameter values with an explicit type discriminator ("$type"), properties in ordinal order so the bytes do not depend on declaration order.</summary>

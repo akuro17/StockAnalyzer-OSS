@@ -60,6 +60,7 @@ public static class BacktestConditionValidator
             Offset = dto.Offset,
             Frame = dto.Frame,
             PriceSource = dto.PriceSource,
+            OffsetUnit = dto.OffsetUnit,
         };
     }
 
@@ -378,6 +379,14 @@ public static class BacktestConditionValidator
         {
             throw new ArgumentException($"ConditionEntries[{index}].{sideName}.PriceSource is undefined.", nameof(side));
         }
+        if (!Enum.IsDefined(typeof(BacktestOffsetUnit), side.OffsetUnit))
+        {
+            throw new ArgumentException($"ConditionEntries[{index}].{sideName}.OffsetUnit is undefined.", nameof(side));
+        }
+        if (side.OffsetUnit == BacktestOffsetUnit.SideFrameBar && side.Frame is null)
+        {
+            throw new ArgumentException($"ConditionEntries[{index}].{sideName}: OffsetUnit SideFrameBar requires a Frame.", nameof(side));
+        }
         if (!active) return;
 
         if (!BacktestConditionOffsetRule.IsValid(side.Offset))
@@ -419,6 +428,7 @@ public static class BacktestConditionValidator
         Offset = side.Offset,
         Frame = side.Frame,
         PriceSource = side.PriceSource,
+        OffsetUnit = side.OffsetUnit,
     };
 
     private static bool IsSupportedOperator(ComparisonOperator value) => value is

@@ -17,6 +17,7 @@ using Xunit;
 namespace StockAnalyzer.Core.Tests.Services;
 
 [Collection("ChildProcess")]
+[Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
 public sealed class RlFinancialQualificationTests
 {
     public const string EnabledVariable = "SA_RL_R03_QUALIFICATION";

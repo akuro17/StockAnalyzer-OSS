@@ -2,7 +2,7 @@ import os
 import polars as pl
 import argparse
 from symbol_validator import is_well_formed_ticker
-from update_daily import count_invalid_bars
+from update_daily import EXPECTED_DAILY_DTYPES, count_invalid_bars
 
 def verify_parquet(file_path):
     print(f"Verifying: {file_path}")
@@ -17,16 +17,7 @@ def verify_parquet(file_path):
         print(f"Schema: {schema}")
         
         # Check specific types
-        expected_types = {
-            "date": pl.Date,
-            "open": pl.Float32,
-            "high": pl.Float32,
-            "low": pl.Float32,
-            "close": pl.Float32,
-            "volume": pl.Int64
-        }
-        
-        for col, expected in expected_types.items():
+        for col, expected in EXPECTED_DAILY_DTYPES.items():
             actual = schema.get(col)
             if actual != expected:
                 print(f"Warning: Column '{col}' type mismatch. Expected {expected}, got {actual}")

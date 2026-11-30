@@ -110,6 +110,8 @@ internal sealed class ToolExecutor
         bool registeredForCancel = _inFlight.TryAdd(requestKey, callCancellation);
         RegisteredTool effectiveTool = registered;
         JsonElement effectiveArgs = arguments;
+        McpResponseFormat effectiveFormat = _responseFormat;
+        int effectiveMaxTokens = _limits.MaxResponseTokens;
         try
         {
             string? outerHint = ShouldUseProgressiveHint(registered.Tool) ? ToolArgumentValidator.ProgressiveUnknownArgumentHint : null;
@@ -122,12 +124,25 @@ internal sealed class ToolExecutor
                 return Fail(outcome, error);
             }
 
+            if (registered.Tool is InvokeToolProxyTool or SearchToolsTool)
+            {
+                try
+                {
+                    effectiveFormat = McpEnvelopeOptions.ResolveResponseFormat(arguments, _responseFormat);
+                    effectiveMaxTokens = McpEnvelopeOptions.ResolveMaxResponseTokens(arguments, _limits.MaxResponseTokens);
+                }
+                catch (ToolException error)
+                {
+                    return Fail(outcome, error, effectiveFormat, effectiveMaxTokens);
+                }
+            }
+
             bool isProxiedCall = registered.Tool is InvokeToolProxyTool;
             if (registered.Tool is InvokeToolProxyTool proxy)
             {
                 if (!TryResolveProxyTarget(proxy, arguments, out RegisteredTool? target, out JsonElement innerArgs, out ToolException? unwrapError))
                 {
-                    return Fail(outcome, unwrapError!);
+                    return Fail(outcome, unwrapError!, effectiveFormat, effectiveMaxTokens);
                 }
 
                 // Target identity is committed before inner validation so observer attribution reflects the resolved target tool.
@@ -140,7 +155,7 @@ internal sealed class ToolExecutor
                 }
                 catch (ToolException error)
                 {
-                    return Fail(outcome, PrefixProxyParameter(error, fallbackToArgumentsRoot: true));
+                    return Fail(outcome, PrefixProxyParameter(error, fallbackToArgumentsRoot: true), effectiveFormat, effectiveMaxTokens);
                 }
             }
 
@@ -160,13 +175,13 @@ internal sealed class ToolExecutor
 
                 if (result == TurnResult.Busy)
                 {
-                    return Fail(outcome, new ToolException(ToolErrorCodes.ServerBusy, "Another tool call is still running.", hint: "Retry in a moment."));
+                    return Fail(outcome, new ToolException(ToolErrorCodes.ServerBusy, "Another tool call is still running.", hint: "Retry in a moment."), effectiveFormat, effectiveMaxTokens);
                 }
 
                 hold = acquired;
             }
 
-            return await RunAsync(effectiveTool, effectiveArgs, callCancellation, hold, outcome, isProxiedCall, effectiveIsHeavy).ConfigureAwait(false);
+            return await RunAsync(effectiveTool, effectiveArgs, callCancellation, hold, outcome, isProxiedCall, effectiveIsHeavy, effectiveFormat, effectiveMaxTokens).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (callCancellation.IsCancellationRequested)
         {
@@ -175,7 +190,7 @@ internal sealed class ToolExecutor
         catch (Exception error)
         {
             _log.Error($"Tool '{effectiveTool.Tool.Name}' failed before execution: {error}");
-            return Fail(outcome, new ToolException(ToolErrorCodes.InternalError, ToolErrorCodes.UnexpectedErrorMessage));
+            return Fail(outcome, new ToolException(ToolErrorCodes.InternalError, ToolErrorCodes.UnexpectedErrorMessage), effectiveFormat, effectiveMaxTokens);
         }
         finally
         {
@@ -359,7 +374,16 @@ internal sealed class ToolExecutor
         }
     }
 
-    private async Task<string?> RunAsync(RegisteredTool registered, JsonElement arguments, CancellationTokenSource callCancellation, TurnHold hold, CallOutcome outcome, bool isProxiedCall, bool effectiveIsHeavy)
+    private async Task<string?> RunAsync(
+        RegisteredTool registered,
+        JsonElement arguments,
+        CancellationTokenSource callCancellation,
+        TurnHold hold,
+        CallOutcome outcome,
+        bool isProxiedCall,
+        bool effectiveIsHeavy,
+        McpResponseFormat effectiveFormat,
+        int effectiveMaxTokens)
     {
         int timeoutSeconds = effectiveIsHeavy ? _limits.HeavyToolTimeoutSeconds : _limits.ToolTimeoutSeconds;
         var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
@@ -385,7 +409,7 @@ internal sealed class ToolExecutor
         try
         {
             ToolOutput output = await work.WaitAsync(executionToken).ConfigureAwait(false);
-            return SuccessResult(registered.Tool, output, outcome);
+            return SuccessResult(registered.Tool, output, outcome, effectiveFormat, effectiveMaxTokens);
         }
         catch (OperationCanceledException)
         {
@@ -397,11 +421,11 @@ internal sealed class ToolExecutor
             return Fail(outcome, new ToolException(
                 ToolErrorCodes.ExecutionTimeout,
                 $"The tool did not finish within {timeoutSeconds} seconds.",
-                hint: "Request less data or a narrower window."));
+                hint: "Request less data or a narrower window."), effectiveFormat, effectiveMaxTokens);
         }
         catch (ToolException error)
         {
-            return Fail(outcome, isProxiedCall ? PrefixProxyParameter(error, fallbackToArgumentsRoot: false) : error);
+            return Fail(outcome, isProxiedCall ? PrefixProxyParameter(error, fallbackToArgumentsRoot: false) : error, effectiveFormat, effectiveMaxTokens);
         }
         catch (DataUnavailableException error)
         {
@@ -411,20 +435,20 @@ internal sealed class ToolExecutor
             return Fail(outcome, new ToolException(
                 ToolErrorCodes.DataUnavailable,
                 message,
-                hint: "Retry in a moment."));
+                hint: "Retry in a moment."), effectiveFormat, effectiveMaxTokens);
         }
         catch (Exception error)
         {
             _log.Error($"Tool '{registered.Tool.Name}' failed: {error}");
-            return Fail(outcome, new ToolException(ToolErrorCodes.InternalError, ToolErrorCodes.UnexpectedErrorMessage));
+            return Fail(outcome, new ToolException(ToolErrorCodes.InternalError, ToolErrorCodes.UnexpectedErrorMessage), effectiveFormat, effectiveMaxTokens);
         }
     }
 
     /// <summary>Records the error code as the outcome of the call and builds the error result.</summary>
-    private string Fail(CallOutcome outcome, ToolException error)
+    private string Fail(CallOutcome outcome, ToolException error, McpResponseFormat? responseFormatOverride = null, int? maxResponseTokensOverride = null)
     {
         outcome.Value = error.Code;
-        return ErrorResult(error);
+        return ErrorResult(error, responseFormatOverride ?? _responseFormat, maxResponseTokensOverride ?? _limits.MaxResponseTokens);
     }
 
     /// <summary>Tells the observer about the finished call. Runs in a finally, so it never throws: an observer failure is logged once (the type only, never a message) and ignored.</summary>
@@ -470,39 +494,38 @@ internal sealed class ToolExecutor
         return new ToolOutput(await tool.InvokeAsync(arguments, cancellationToken).ConfigureAwait(false), null);
     }
 
-    private string SuccessResult(IMcpTool tool, ToolOutput output, CallOutcome outcome)
+    private string SuccessResult(IMcpTool tool, ToolOutput output, CallOutcome outcome, McpResponseFormat responseFormat, int maxResponseTokens)
     {
         string hint = output.Png is null ? "Request fewer items or a narrower window." : "Request a smaller image (width, height) or fewer bars (barCount).";
-        if (output.Png is not null && EstimatedImageResultBytes(output.StructuredJson, output.Png.Length, _responseFormat) > _limits.MaxResponseBytes)
+        if (output.Png is not null && EstimatedImageResultBytes(output.StructuredJson, output.Png.Length, responseFormat) > _limits.MaxResponseBytes)
         {
             // Refused before the large text is built: the Base64 form alone is about 4/3 of the PNG.
-            return Fail(outcome, new ToolException(ToolErrorCodes.LimitExceeded, $"The result is larger than {_limits.MaxResponseBytes} bytes.", hint: hint));
+            return Fail(outcome, new ToolException(ToolErrorCodes.LimitExceeded, $"The result is larger than {_limits.MaxResponseBytes} bytes.", hint: hint), responseFormat, maxResponseTokens);
         }
 
         if (output.Png is not null)
         {
-            long multiplier = _responseFormat == McpResponseFormat.TextOnly ? 1L : 2L;
-            long imageTextTokens = EstimateTokens(multiplier * Encoding.UTF8.GetByteCount(output.StructuredJson));
+            long imageTextTokens = EstimateTokens(EnvelopeJsonCopies(responseFormat) * Encoding.UTF8.GetByteCount(output.StructuredJson));
             long totalImageTokens = imageTextTokens + EstimateImageVisionTokens(output.Png);
-            if (totalImageTokens > _limits.MaxResponseTokens)
+            if (totalImageTokens > maxResponseTokens)
             {
-                return Fail(outcome, TokenLimitExceeded(totalImageTokens, tool));
+                return Fail(outcome, TokenLimitExceeded(totalImageTokens, tool, maxResponseTokens), responseFormat, maxResponseTokens);
             }
         }
 
-        string result = CallResult(output.StructuredJson, isError: false, output.Png);
+        string result = CallResult(output.StructuredJson, isError: false, output.Png, responseFormat);
         int resultBytes = Encoding.UTF8.GetByteCount(result);
         if (resultBytes > _limits.MaxResponseBytes)
         {
-            return Fail(outcome, new ToolException(ToolErrorCodes.LimitExceeded, $"The result is larger than {_limits.MaxResponseBytes} bytes.", hint: hint));
+            return Fail(outcome, new ToolException(ToolErrorCodes.LimitExceeded, $"The result is larger than {_limits.MaxResponseBytes} bytes.", hint: hint), responseFormat, maxResponseTokens);
         }
 
         if (output.Png is null)
         {
             long estimatedTokens = EstimateTokens(resultBytes);
-            if (estimatedTokens > _limits.MaxResponseTokens)
+            if (estimatedTokens > maxResponseTokens)
             {
-                return Fail(outcome, TokenLimitExceeded(estimatedTokens, tool));
+                return Fail(outcome, TokenLimitExceeded(estimatedTokens, tool, maxResponseTokens), responseFormat, maxResponseTokens);
             }
         }
 
@@ -510,9 +533,9 @@ internal sealed class ToolExecutor
         return result;
     }
 
-    private ToolException TokenLimitExceeded(long estimatedTokens, IMcpTool tool) => new(
+    private static ToolException TokenLimitExceeded(long estimatedTokens, IMcpTool tool, int maxResponseTokens) => new(
         ToolErrorCodes.LimitExceeded,
-        $"The result is estimated at {estimatedTokens} tokens, exceeding the limit of {_limits.MaxResponseTokens} tokens.",
+        $"The result is estimated at {estimatedTokens} tokens, exceeding the limit of {maxResponseTokens} tokens.",
         hint: tool.CompactUsageHint ?? "Request fewer items, fewer fields, or a narrower window.");
 
     /// <summary>
@@ -543,30 +566,30 @@ internal sealed class ToolExecutor
         return Math.Max(1L, ((long)png.Length + 29L) / 30L);
     }
 
+    private static long EnvelopeJsonCopies(McpResponseFormat responseFormat)
+        => responseFormat == McpResponseFormat.TextOnly ? 1L : 2L;
+
     /// <summary>
     /// A lower bound of the result's size in bytes: the JSON once (text-only) or twice (text block and structuredContent) plus the Base64 form of the PNG (4 characters per 3 bytes).
     /// A result over the limit by this measure is over it by the real measure too, so the real text need not be built.
     /// </summary>
     private static long EstimatedImageResultBytes(string structuredJson, int pngLength, McpResponseFormat responseFormat)
-    {
-        long multiplier = responseFormat == McpResponseFormat.TextOnly ? 1L : 2L;
-        return (multiplier * Encoding.UTF8.GetByteCount(structuredJson)) + ((pngLength + 2L) / 3L * 4L);
-    }
+        => (EnvelopeJsonCopies(responseFormat) * Encoding.UTF8.GetByteCount(structuredJson)) + ((pngLength + 2L) / 3L * 4L);
 
     private static long EstimateTokens(long utf8Bytes)
         => (utf8Bytes + (BytesPerEstimatedToken - 1L)) / BytesPerEstimatedToken;
 
-    private bool FitsResponseLimits(long utf8Bytes)
-        => utf8Bytes <= _limits.MaxResponseBytes && EstimateTokens(utf8Bytes) <= _limits.MaxResponseTokens;
+    private bool FitsResponseLimits(long utf8Bytes, int maxResponseTokens)
+        => utf8Bytes <= _limits.MaxResponseBytes && EstimateTokens(utf8Bytes) <= maxResponseTokens;
 
-    private string ErrorResult(ToolException error)
+    private string ErrorResult(ToolException error, McpResponseFormat responseFormat, int maxResponseTokens)
     {
         string code = error.Code;
         string message = _sanitizer.Sanitize(error.Message);
         string? param = error.Parameter is null ? null : _sanitizer.Sanitize(error.Parameter);
         string? hint = error.Hint is null ? null : _sanitizer.Sanitize(error.Hint);
 
-        if (FitsEnvelope(code, message, param, hint, out string fastEnvelope))
+        if (FitsEnvelope(code, message, param, hint, responseFormat, maxResponseTokens, out string fastEnvelope))
         {
             return fastEnvelope;
         }
@@ -574,13 +597,13 @@ internal sealed class ToolExecutor
         if (hint is not null)
         {
             if (hint.Length >= MinTruncatedFieldChars
-                && TryFitByShrinkingField(hint, MinTruncatedFieldChars, h => BuildErrorEnvelope(code, message, param, h), out string fitted))
+                && TryFitByShrinkingField(hint, MinTruncatedFieldChars, maxResponseTokens, h => BuildErrorEnvelope(code, message, param, h, responseFormat), out string fitted))
             {
                 return fitted;
             }
 
             hint = null;
-            if (FitsEnvelope(code, message, param, null, out string withoutHint))
+            if (FitsEnvelope(code, message, param, null, responseFormat, maxResponseTokens, out string withoutHint))
             {
                 return withoutHint;
             }
@@ -589,35 +612,36 @@ internal sealed class ToolExecutor
         if (param is not null)
         {
             if (param.Length >= MinTruncatedFieldChars
-                && TryFitByShrinkingField(param, MinTruncatedFieldChars, p => BuildErrorEnvelope(code, message, p, null), out string fitted))
+                && TryFitByShrinkingField(param, MinTruncatedFieldChars, maxResponseTokens, p => BuildErrorEnvelope(code, message, p, null, responseFormat), out string fitted))
             {
                 return fitted;
             }
 
             param = null;
-            if (FitsEnvelope(code, message, null, null, out string withoutParam))
+            if (FitsEnvelope(code, message, null, null, responseFormat, maxResponseTokens, out string withoutParam))
             {
                 return withoutParam;
             }
         }
 
-        if (TryFitByShrinkingField(message, 0, m => BuildErrorEnvelope(code, m, null, null), out string finalEnvelope))
+        if (TryFitByShrinkingField(message, 0, maxResponseTokens, m => BuildErrorEnvelope(code, m, null, null, responseFormat), out string finalEnvelope))
         {
             return finalEnvelope;
         }
 
-        return BuildErrorEnvelope(code, string.Empty, null, null);
+        return BuildErrorEnvelope(code, string.Empty, null, null, responseFormat);
     }
 
-    private bool FitsEnvelope(string code, string message, string? param, string? hint, out string envelope)
+    private bool FitsEnvelope(string code, string message, string? param, string? hint, McpResponseFormat responseFormat, int maxResponseTokens, out string envelope)
     {
-        envelope = BuildErrorEnvelope(code, message, param, hint);
-        return FitsResponseLimits(Encoding.UTF8.GetByteCount(envelope));
+        envelope = BuildErrorEnvelope(code, message, param, hint, responseFormat);
+        return FitsResponseLimits(Encoding.UTF8.GetByteCount(envelope), maxResponseTokens);
     }
 
     private bool TryFitByShrinkingField(
         string text,
         int minChars,
+        int maxResponseTokens,
         Func<string, string> buildEnvelope,
         out string fittedEnvelope)
     {
@@ -640,7 +664,7 @@ internal sealed class ToolExecutor
 
         string minCandidate = TruncateSurrogateSafe(text, effectiveMin);
         fittedEnvelope = buildEnvelope(minCandidate);
-        if (!FitsResponseLimits(Encoding.UTF8.GetByteCount(fittedEnvelope)))
+        if (!FitsResponseLimits(Encoding.UTF8.GetByteCount(fittedEnvelope), maxResponseTokens))
         {
             return false;
         }
@@ -652,7 +676,7 @@ internal sealed class ToolExecutor
             int mid = lo + ((hi - lo + 1) / 2);
             string textCandidate = TruncateSurrogateSafe(text, mid);
             string envelopeCandidate = buildEnvelope(textCandidate);
-            if (FitsResponseLimits(Encoding.UTF8.GetByteCount(envelopeCandidate)))
+            if (FitsResponseLimits(Encoding.UTF8.GetByteCount(envelopeCandidate), maxResponseTokens))
             {
                 lo = mid;
                 fittedEnvelope = envelopeCandidate;
@@ -698,7 +722,7 @@ internal sealed class ToolExecutor
         return text[..keep] + TruncatedSuffix;
     }
 
-    private string BuildErrorEnvelope(string code, string message, string? param, string? hint)
+    private string BuildErrorEnvelope(string code, string message, string? param, string? hint, McpResponseFormat responseFormat)
     {
         using var stream = new MemoryStream();
         using (var writer = new Utf8JsonWriter(stream))
@@ -719,15 +743,16 @@ internal sealed class ToolExecutor
             writer.WriteEndObject();
         }
 
-        return CallResult(Encoding.UTF8.GetString(stream.ToArray()), isError: true);
+        return CallResult(Encoding.UTF8.GetString(stream.ToArray()), isError: true, png: null, responseFormat: responseFormat);
     }
 
     /// <summary>
     /// The MCP call result: the structured JSON as a text block and, in <see cref="McpResponseFormat.Dual"/> mode, as <c>structuredContent</c>.
     /// A tool with an image adds one image block AFTER the text block, so <c>content[0]</c> stays the JSON text for every tool.
     /// </summary>
-    private string CallResult(string structuredJson, bool isError, byte[]? png = null)
+    private string CallResult(string structuredJson, bool isError, byte[]? png = null, McpResponseFormat? responseFormat = null)
     {
+        McpResponseFormat effectiveFormat = responseFormat ?? _responseFormat;
         using var stream = new MemoryStream();
         using (var writer = new Utf8JsonWriter(stream))
         {
@@ -747,7 +772,7 @@ internal sealed class ToolExecutor
             }
 
             writer.WriteEndArray();
-            if (_responseFormat != McpResponseFormat.TextOnly)
+            if (effectiveFormat != McpResponseFormat.TextOnly)
             {
                 writer.WritePropertyName("structuredContent");
                 writer.WriteRawValue(structuredJson);

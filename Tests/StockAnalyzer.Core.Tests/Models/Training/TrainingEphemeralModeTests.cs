@@ -24,6 +24,7 @@ namespace StockAnalyzer.Core.Tests.Models.Training;
 /// below the sandbox root. The Python facts use the application's embedded interpreter and are skipped, with the reason, when it (or a framework) is missing.
 /// </summary>
 [Collection("ChildProcess")]
+[Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
 public sealed class TrainingEphemeralModeTests
 {
     private const string TrainingScript = "run_training.py";

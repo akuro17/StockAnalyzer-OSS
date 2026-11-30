@@ -12,6 +12,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\TestTraits.cs" Link="TestTraits.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\StockAnalyzer.Core\StockAnalyzer.Core.csproj" />
   </ItemGroup>
 

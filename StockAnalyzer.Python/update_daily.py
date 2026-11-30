@@ -3,6 +3,7 @@ import logging
 import math
 import datetime
 import polars as pl
+from types import MappingProxyType
 from data_provider import (
     StockDataProvider, CORPORATE_ACTION_COLUMNS, DAILY_COLUMNS, PRICE_COLUMNS, STOCK_SPLITS_COLUMN, WHOLE_HISTORY_START_TS,
 )
@@ -43,6 +44,19 @@ def conform_corporate_action_columns(frame):
         pl.col(c).cast(pl.Float64) if c in frame.columns else pl.lit(None).cast(pl.Float64).alias(c)
         for c in CORPORATE_ACTION_COLUMNS
     ])
+
+
+# Stored dtype of each OHLCV column of a daily Parquet file: the contract `normalize_downloaded_frame` writes below and that `verify_data.py` (text) and
+# `data_quality_audit.py` (JSON) check a stored file against. Immutable (MappingProxyType), so no reader can change it; the corporate-action columns are not part of this check.
+# Tests/test_data_quality_audit.py proves it equals the writer's output and that its non-date keys equal `training/dataset.py` OHLCV_COLUMNS.
+EXPECTED_DAILY_DTYPES = MappingProxyType({
+    "date": pl.Date,
+    "open": pl.Float32,
+    "high": pl.Float32,
+    "low": pl.Float32,
+    "close": pl.Float32,
+    "volume": pl.Int64,
+})
 
 
 def normalize_downloaded_frame(df_pd):

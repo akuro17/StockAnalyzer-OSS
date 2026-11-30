@@ -22,6 +22,8 @@ internal sealed class GetChartDrawingsTool : IMcpTool
     private const string ContextArgument = "context";
     private const string EndDateArgument = "endDate";
     private const string LookbackArgument = "lookbackBars";
+    private const string IncludeParametersArgument = "includeParameters";
+    private const string IncludeCalculatedValuesArgument = "includeCalculatedValues";
     private const string DefaultContext = DrawingContextNames.Standard;
     private const string TimeFormat = "yyyy-MM-dd'T'HH:mm:ss";
 
@@ -45,10 +47,12 @@ internal sealed class GetChartDrawingsTool : IMcpTool
     public string Name => "sa_get_chart_drawings";
 
     public string Description =>
-        "Returns saved chart layers, drawing objects, control points, and Data-tab calculatedValues (for supported time-based tools, with optional as-of lookAheadSuspect detection) for one symbol/timeFrame/context. Read-only. " +
+        "Saved chart layers, objects, points, and Data-tab calculatedValues (with optional as-of lookAheadSuspect). Read-only. " +
         ToolJson.DocLink(Name);
 
     public bool IsHeavy => false;
+
+    public string? CompactUsageHint => "Pass includeParameters: false or includeCalculatedValues: false.";
 
     public IReadOnlyDictionary<string, string>? MisnamedArgumentHints => DateArgumentHints.ForEndDate;
 
@@ -56,11 +60,13 @@ internal sealed class GetChartDrawingsTool : IMcpTool
 
     public string InputSchemaJson => ToolSchema.Object()
         .String(SymbolArgument, "Ticker symbol; '.' and '-' are interchangeable (7203.T and 7203-T are the same).", required: true)
-        .String(TimeFrameArgument, "Time frame of the chart the drawings were made on (drawings are stored per daily, weekly and monthly chart).", required: true, allowedValues: StoredTimeFrames.Select(frame => frame.ToString()))
-        .String(ContextArgument, $"Drawing context of the file: {DefaultContext} (candle, bar and Heikin-Ashi charts; default), Linear, Kagi, Renko, PointAndFigure, ThreeLineBreak or ReverseWatch. Case-sensitive.")
+        .String(TimeFrameArgument, "Chart time frame (stored per D1, W1, MN1 chart).", required: true, allowedValues: StoredTimeFrames.Select(frame => frame.ToString()))
+        .String(ContextArgument, $"Drawing context: {DefaultContext} (default), Linear, Kagi, Renko, PointAndFigure, ThreeLineBreak, ReverseWatch. Case-sensitive.")
         .String(EndDateArgument, $"Evaluate the values at the last stored bar on or before this date ({ToolJson.DateFormat}); later bars are never read. Default: the last stored bar.")
-        .Integer(LookbackArgument, $"Stored bars loaded up to endDate for the values of bar-based tools (regression trend, anchored VWAP, classic pivot points). Default and maximum {_limits.MaxCandlesPerRequest}.", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
+        .Integer(LookbackArgument, $"Bars loaded up to endDate for bar-based tools (regression, VWAP, classic pivots). Default/max {_limits.MaxCandlesPerRequest}.", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
         .Boolean(SymbolResolver.AllowUnregisteredArgument, "Accept a symbol that is not in the ticker list but has stored bars. Default false.")
+        .Boolean(IncludeParametersArgument, "Include saved style/parameter map per object. Default true.")
+        .Boolean(IncludeCalculatedValuesArgument, "Include calculatedValues/valuesSupported (false skips bar loading). Default true.")
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)
@@ -73,6 +79,17 @@ internal sealed class GetChartDrawingsTool : IMcpTool
 
         string context = ToolArgs.String(arguments, ContextArgument) ?? DefaultContext;
         DateOnly? endDate = ToolArgs.Date(arguments, EndDateArgument);
+        bool includeParameters = ToolArgs.Boolean(arguments, IncludeParametersArgument) ?? true;
+        bool includeCalculatedValues = ToolArgs.Boolean(arguments, IncludeCalculatedValuesArgument) ?? true;
+        if (!includeCalculatedValues && ToolArgs.HasNonNullProperty(arguments, LookbackArgument, out _))
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                $"'{LookbackArgument}' loads bars for '{IncludeCalculatedValuesArgument}' and cannot be combined with '{IncludeCalculatedValuesArgument}' false.",
+                LookbackArgument,
+                $"Set {IncludeCalculatedValuesArgument} to true, or omit {LookbackArgument}.");
+        }
+
         int lookback = ToolArgs.PositiveWithin(arguments, LookbackArgument, _limits.MaxCandlesPerRequest, _limits.MaxCandlesPerRequest);
         bool allowUnregistered = ToolArgs.Boolean(arguments, SymbolResolver.AllowUnregisteredArgument) ?? false;
         ResolvedSymbol resolved = await _symbols.ResolveAsync(ToolArgs.String(arguments, SymbolArgument)!, SymbolArgument, allowUnregistered, cancellationToken).ConfigureAwait(false);
@@ -116,9 +133,9 @@ internal sealed class GetChartDrawingsTool : IMcpTool
             }
         }
 
-        // The bars are read only when an object of this context can be calculated (a file without such an object needs no data).
+        // The bars are read only when calculated values are requested and an object of this context can be calculated.
         IReadOnlyList<DrawingObjectRecord> storedObjects = contextState?.Objects ?? Array.Empty<DrawingObjectRecord>();
-        bool needsBars = storedObjects.Any(record => IsCalculable(record, out _));
+        bool needsBars = includeCalculatedValues && storedObjects.Any(record => IsCalculable(record, out _));
         List<CandleData> bars = new();
         if (needsBars)
         {
@@ -174,7 +191,7 @@ internal sealed class GetChartDrawingsTool : IMcpTool
         {
             IReadOnlyList<DrawingCalculatedValue> values = Array.Empty<DrawingCalculatedValue>();
             bool supported = false;
-            if (IsCalculable(record, out DrawingValueDescriptor? descriptor) && evaluationTime is { } time && (!descriptor!.RequiresCandles || coreBars is not null))
+            if (includeCalculatedValues && IsCalculable(record, out DrawingValueDescriptor? descriptor) && evaluationTime is { } time && (!descriptor!.RequiresCandles || coreBars is not null))
             {
                 supported = true;
                 values = Calculate(descriptor!, record, time, currentPrice, coreBars, warnings, ref supported);
@@ -248,32 +265,43 @@ internal sealed class GetChartDrawingsTool : IMcpTool
                 }
 
                 writer.WriteEndArray();
-                writer.WriteStartObject("parameters");
-                foreach (var (key, value) in record.StyleAndParameters.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+                if (includeParameters)
                 {
-                    writer.WritePropertyName(key);
-                    WriteParameter(writer, value);
+                    writer.WriteStartObject("parameters");
+                    foreach (var (key, value) in record.StyleAndParameters.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+                    {
+                        writer.WritePropertyName(key);
+                        WriteParameter(writer, value);
+                    }
+
+                    writer.WriteEndObject();
                 }
 
-                writer.WriteEndObject();
-                writer.WriteBoolean("valuesSupported", supported);
+                if (includeCalculatedValues)
+                {
+                    writer.WriteBoolean("valuesSupported", supported);
+                }
+
                 if (endDate is not null)
                 {
                     writer.WriteBoolean("lookAheadSuspect", suspectIds.Contains(record.ObjectId));
                 }
 
-                writer.WriteStartArray("calculatedValues");
-                foreach (DrawingCalculatedValue value in values)
+                if (includeCalculatedValues)
                 {
-                    writer.WriteStartObject();
-                    writer.WriteString("key", value.Key);
-                    writer.WriteString("label", value.Label);
-                    ToolJson.WriteNullableNumber(writer, "value", value.NumericValue);
-                    writer.WriteString("text", value.FormattedText);
-                    writer.WriteEndObject();
-                }
+                    writer.WriteStartArray("calculatedValues");
+                    foreach (DrawingCalculatedValue value in values)
+                    {
+                        writer.WriteStartObject();
+                        writer.WriteString("key", value.Key);
+                        writer.WriteString("label", value.Label);
+                        ToolJson.WriteNullableNumber(writer, "value", value.NumericValue);
+                        writer.WriteString("text", value.FormattedText);
+                        writer.WriteEndObject();
+                    }
 
-                writer.WriteEndArray();
+                    writer.WriteEndArray();
+                }
                 writer.WriteEndObject();
             }
 

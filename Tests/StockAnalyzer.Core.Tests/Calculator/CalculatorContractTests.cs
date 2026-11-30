@@ -462,10 +462,10 @@ public sealed class CalculatorContractTests
             ("dft_mag", 1, 1, "dft_mag(series)", false),
         };
 
-        // V1-V5 prefix of 437 entries remains frozen in order; DSL v6 appended 287 entries (total 724); DSL v7 appended 16 (total 740); DSL v8 appended 20 (total 760); DSL v9 appended 23 (total 783); DSL v10 appended 2 (total 785).
+        // V1-V5 prefix of 437 entries remains frozen in order; DSL v6 appended 287 entries (total 724); DSL v7 appended 16 (total 740); DSL v8 appended 20 (total 760); DSL v9 appended 23 (total 783); DSL v10 appended 2 (total 785); DSL v11 appended 9 indicator-bridge functions ind_sma/ind_ema/ind_rsi/ind_macd/ind_bb/ind_atr/ind_adx/ind_stoch/ind_obv (total 794).
         Assert.Equal(437, expected.Length);
-        Assert.Equal(785, ExpressionCalculator.Functions.Count);
-        Assert.Equal(785, ExpressionCalculator.Functions.Select(f => f.Name).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(794, ExpressionCalculator.Functions.Count);
+        Assert.Equal(794, ExpressionCalculator.Functions.Select(f => f.Name).Distinct(StringComparer.Ordinal).Count());
         foreach (CalculatorFunctionInfo fn in ExpressionCalculator.Functions.Skip(532))
         {
             Assert.False(string.IsNullOrWhiteSpace(fn.Signature));

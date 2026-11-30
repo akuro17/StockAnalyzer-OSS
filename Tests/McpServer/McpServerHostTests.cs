@@ -12,6 +12,7 @@ using StockAnalyzer.TestSupport;
 namespace StockAnalyzer.Tests.McpServer;
 
 /// <summary>Framing, concurrency and stdout purity of the transport, in process and as a real child process over redirected stdio.</summary>
+[Trait(TestTraits.CategoryKey, TestTraits.Slow)]
 public sealed class McpServerHostTests
 {
     private const string Initialized = """{"jsonrpc":"2.0","method":"notifications/initialized"}""";

@@ -26,6 +26,7 @@ using Xunit;
 
 namespace StockAnalyzer.Tests.Execution;
 
+[Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
 public sealed class ComprehensiveOnnxGenerationAndPlaybackTests : IDisposable
 {
     private readonly string _sandboxTestRoot = Path.Combine(EphemeralSandbox.Root, "comprehensive_test_" + Guid.NewGuid().ToString("N"));

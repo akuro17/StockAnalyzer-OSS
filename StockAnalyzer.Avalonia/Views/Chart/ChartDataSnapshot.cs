@@ -5,6 +5,7 @@ using System.Collections.Immutable;
 using System.Linq;
 using StockAnalyzer.Avalonia.Models;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.Drawing;
 using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Indicators.Chart;
 using StockAnalyzer.Core.Models.Rendering;
@@ -179,6 +180,12 @@ public sealed class ChartDataSnapshot
     /// </summary>
     public IReadOnlyDictionary<string, decimal?[]>? ComparisonSeries { get; }
 
+    /// <summary>
+    /// Immutable per-panel manual Y-axis ranges captured on the UI thread prior to render.
+    /// When present for an indicator/group <see cref="PanelKey"/>, overrides auto-range scaling.
+    /// </summary>
+    public ImmutableDictionary<PanelKey, (decimal Min, decimal Max)>? ManualPanelRanges { get; }
+
 
     /// <summary>
     /// Creates a new snapshot.
@@ -216,13 +223,14 @@ public sealed class ChartDataSnapshot
         int visibleCandleCount = 100,
         IReadOnlyList<int>? kagiColumnMap = null,
         PriceScaleType priceScale = PriceScaleType.Linear, ModelAnalysisSnapshot? modelAnalysis = null,
-        StockAnalyzer.Core.Models.Training.AttentionSnapshot? attention = null)
+        StockAnalyzer.Core.Models.Training.AttentionSnapshot? attention = null,
+        ImmutableDictionary<PanelKey, (decimal Min, decimal Max)>? manualPanelRanges = null)
         : this(candles.Select(c => new CoreCandleData(c.Date, c.Open, c.High, c.Low, c.Close, c.Volume)),
                symbol, timeframe, indicatorResults, indicatorSettings, startIndex, count,
                paddingTopPx, paddingBottomPx, chartHeightPx, minBrickSize, maxBrickSize, pnfAnalysis,
                multiWaveSignals, allPnfCandles, chartType, threeLineBreakCount, priceRangeCalculator,
                renderingMetadata, comparisonSeries, overrideMinPrice, overrideMaxPrice,
-               visibleCandleCount, kagiColumnMap, priceScale, modelAnalysis, attention)
+               visibleCandleCount, kagiColumnMap, priceScale, modelAnalysis, attention, null, manualPanelRanges)
     {
     }
 
@@ -253,11 +261,13 @@ public sealed class ChartDataSnapshot
         IReadOnlyList<int>? kagiColumnMap = null,
         PriceScaleType priceScale = PriceScaleType.Linear, ModelAnalysisSnapshot? modelAnalysis = null,
         StockAnalyzer.Core.Models.Training.AttentionSnapshot? attention = null,
-        IReadOnlyList<ElementDates>? elementDates = null)
+        IReadOnlyList<ElementDates>? elementDates = null,
+        ImmutableDictionary<PanelKey, (decimal Min, decimal Max)>? manualPanelRanges = null)
     {
         PriceScale = priceScale;
         ModelAnalysis = modelAnalysis;
         Attention = attention;
+        ManualPanelRanges = manualPanelRanges;
         VisibleCandleCount = visibleCandleCount;
         KagiColumnMap = kagiColumnMap;
         ElementDates = elementDates != null ? elementDates.ToImmutableArray() : null;
@@ -592,11 +602,13 @@ public sealed class ChartDataSnapshot
         decimal? overrideMaxPrice = null,
         PriceScaleType priceScale = PriceScaleType.Linear, ModelAnalysisSnapshot? modelAnalysis = null,
         StockAnalyzer.Core.Models.Training.AttentionSnapshot? attention = null,
-        IReadOnlyList<ElementDates>? elementDates = null)
+        IReadOnlyList<ElementDates>? elementDates = null,
+        ImmutableDictionary<PanelKey, (decimal Min, decimal Max)>? manualPanelRanges = null)
     {
         PriceScale = priceScale;
         ModelAnalysis = modelAnalysis;
         Attention = attention;
+        ManualPanelRanges = manualPanelRanges;
         ElementDates = elementDates != null ? elementDates.ToImmutableArray() : null;
         var priceCalc = priceRangeCalculator ?? StandardPriceRangeCalculator.Instance;
         ChartType = chartType;
@@ -874,6 +886,16 @@ public sealed class ChartDataSnapshot
 
         return copied.AsReadOnly();
     }
+
+    /// <summary>
+    /// Resolves the current effective (Min, Max) range for <paramref name="panelKey"/> from this snapshot.
+    /// </summary>
+    public bool TryResolvePanelRange(
+        PanelKey panelKey,
+        bool isSubWindowVisible,
+        out decimal min,
+        out decimal max)
+        => Renderers.PanelValueRangeCalculator.TryResolveCurrentPanelRange(this, panelKey, isSubWindowVisible, out min, out max);
 
     /// <summary>
     /// Creates an empty snapshot.

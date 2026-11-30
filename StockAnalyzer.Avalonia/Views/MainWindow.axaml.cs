@@ -54,4 +54,12 @@ public partial class MainWindow : Window
             SymbolAutoCompleteInputHelper.ApplySelectedSymbol(selectedSymbol, currentSymbol, symbol => vm.SelectedTicker = symbol);
         }
     }
+
+    private void ChartCanvasBorder_ContextRequested(object? sender, ContextRequestedEventArgs e)
+    {
+        if (!ReferenceEquals(e.Source, ChartControl) && DataContext is MainWindowViewModel vm)
+        {
+            vm.ChartViewModel.SetContextMenuAxisTarget(false);
+        }
+    }
 }

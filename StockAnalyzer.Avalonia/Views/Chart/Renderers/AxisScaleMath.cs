@@ -17,6 +17,15 @@ namespace StockAnalyzer.Avalonia.Views.Chart.Renderers;
 internal static class AxisScaleMath
 {
     /// <summary>
+    /// Resolves the effective Y scale mode for indicator sub-panels from the main chart's scale
+    /// and the <c>InvertOscillator</c> user setting.
+    /// </summary>
+    public static PriceScaleType ResolveSubPanelScaleType(PriceScaleType mainPriceScale, bool invertOscillator)
+        => (mainPriceScale == PriceScaleType.Inverted && invertOscillator)
+            ? PriceScaleType.Inverted
+            : PriceScaleType.Linear;
+
+    /// <summary>
     /// Maps a data value onto a screen Y coordinate within <paramref name="area"/> according to <paramref name="spec"/>.
     /// Returns <see cref="float.NaN"/> when the area height is non-positive, the range is degenerate, or a
     /// logarithmic value is non-positive (never throws on boundary inputs).

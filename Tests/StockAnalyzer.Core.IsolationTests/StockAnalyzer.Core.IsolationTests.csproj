@@ -24,6 +24,7 @@
 
   <ItemGroup>
     <Compile Include="..\CharacterizationSupport.cs" Link="CharacterizationSupport.cs" />
+    <Compile Include="..\TestTraits.cs" Link="TestTraits.cs" />
   </ItemGroup>
 
 </Project>

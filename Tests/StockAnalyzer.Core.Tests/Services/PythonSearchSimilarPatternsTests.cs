@@ -12,6 +12,7 @@ namespace StockAnalyzer.Core.Tests.Services
 {
     /// <summary>Drives the real server.py: the structural filter must use the volatility sent by .NET and must not need the arch package.</summary>
     [Collection("PythonIpc")]
+    [Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
     public class PythonSearchSimilarPatternsTests
     {
         private sealed class SearchSettings : PythonIpcTestSettingsBase

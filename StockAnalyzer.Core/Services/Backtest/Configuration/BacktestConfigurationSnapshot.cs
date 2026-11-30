@@ -107,5 +107,6 @@ public static class BacktestConfigurationSnapshot
                 Offset = source.Offset,
                 Frame = source.Frame,
                 PriceSource = source.PriceSource,
+                OffsetUnit = source.OffsetUnit,
             };
 }

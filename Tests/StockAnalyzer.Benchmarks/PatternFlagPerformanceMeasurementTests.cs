@@ -21,8 +21,8 @@ namespace StockAnalyzer.Benchmarks
     {
         private const int MeasuredRuns = 7;
         private const int WorstCaseRuns = 20;
-        private const int SeriesLength = 2_000;
-        private const int LargeSeriesLength = 10_000;
+        internal const int SeriesLength = 2_000;
+        internal const int LargeSeriesLength = 10_000;
         private const int Seed = 42;
         private const double StepRange = 10.0;
         private const decimal StartPrice = 1000m;
@@ -40,7 +40,7 @@ namespace StockAnalyzer.Benchmarks
             _output = output;
         }
 
-        private static CoreCandleData[] CreateCandles(int count)
+        internal static CoreCandleData[] CreateCandles(int count)
         {
             var list = new CoreCandleData[count];
             var date = new DateTime(2000, 1, 3);
@@ -56,7 +56,7 @@ namespace StockAnalyzer.Benchmarks
             return list;
         }
 
-        private static (double MedianMs, long MedianBytes) Measure(Action action)
+        internal static (double MedianMs, long MedianBytes) Measure(Action action)
         {
             action(); // JIT warm-up
             var times = new List<double>();

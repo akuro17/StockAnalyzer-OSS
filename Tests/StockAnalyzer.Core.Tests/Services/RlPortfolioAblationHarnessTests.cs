@@ -28,6 +28,7 @@ namespace StockAnalyzer.Core.Tests.Services;
 /// The class starts the real portfolio worker, so it runs alone like every test that starts a child process.
 /// </summary>
 [Collection("ChildProcess")]
+[Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
 public sealed class RlPortfolioAblationHarnessTests
 {
     public const string EnabledVariable = "SA_RL_ABLATION";

@@ -699,6 +699,54 @@ public class ChartDataCoordinator
     }
 
     /// <summary>
+    /// Applies horizontal X-axis drag scaling relative to a frozen initial scale and right edge.
+    /// Rightward drag (<c>deltaX &gt; 0</c>) expands bar width (zoom in); leftward drag compresses.
+    /// </summary>
+    public bool ApplyXAxisDragZoom(
+        double initialPixelsPerUnit,
+        double initialVisibleEndUnit,
+        double deltaX,
+        ChartType chartType)
+    {
+        if (chartType is ChartType.ReverseWatch or ChartType.Invisible) return false;
+        if (Viewport.ScreenBounds.Width <= 0 || initialPixelsPerUnit <= 0 || !double.IsFinite(deltaX)) return false;
+
+        double deadzone = ChartConstants.AxisDragDeadzonePx;
+        if (Math.Abs(deltaX) < deadzone) return false;
+
+        double effectiveDeltaX = deltaX - Math.CopySign(deadzone, deltaX);
+        double exponent = Math.Clamp(effectiveDeltaX * ChartConstants.XAxisDragSensitivity, -30.0, 30.0);
+        double zoomFactor = Math.Exp(exponent);
+        if (!double.IsFinite(zoomFactor) || zoomFactor <= 0.0) return false;
+
+        Viewport.ApplyAnchoredZoom(initialPixelsPerUnit, initialVisibleEndUnit, zoomFactor);
+        return true;
+    }
+
+    /// <summary>
+    /// Resets the X-axis bar width and right margin to the standard default visible bar count
+    /// (<see cref="StockAnalyzer.Core.ChartConstants.DefaultVisibleCandleCount"/> plus future offset) anchored to the latest data.
+    /// </summary>
+    public void ResetXAxisToDefault(ChartViewModel? viewModel)
+    {
+        if (viewModel?.Candles == null || viewModel.Candles.Count == 0) return;
+        if (viewModel.ChartType is ChartType.ReverseWatch or ChartType.Invisible) return;
+        if (Viewport.ScreenBounds.Width <= 0) return;
+
+        int totalCount = viewModel.ChartType.IsIndexBased()
+            ? (_convertedCandleCount > 0 ? _convertedCandleCount : viewModel.Candles.Count)
+            : viewModel.Candles.Count;
+        int defaultBars = Math.Max(1, Math.Min(totalCount, StockAnalyzer.Core.ChartConstants.DefaultVisibleCandleCount));
+        double totalSlots = defaultBars + Math.Max(0, _currentFutureOffset);
+
+        double visibleUnits = viewModel.ChartType.IsTimeBased()
+            ? (double)GetTimeInterval(viewModel.SelectedTimeFrame).Ticks * totalSlots
+            : totalSlots;
+
+        Viewport.ResetView(visibleUnits);
+    }
+
+    /// <summary>
     /// Adjusts view to follow the most recent candle if user was already at the end.
     /// </summary>
     /// <param name="totalCandles">The new total candle count.</param>
@@ -988,6 +1036,9 @@ public class ChartDataCoordinator
             propertyName == nameof(ChartViewModel.ChartMarginBottom) ||
             propertyName == nameof(ChartViewModel.ChartMarginRight) ||
             propertyName == nameof(ChartViewModel.ChartMarginLeft) ||
+            propertyName == nameof(ChartViewModel.PriceScale) ||
+            propertyName == nameof(ChartViewModel.IsManualYScale) ||
+            propertyName == nameof(ChartViewModel.ManualScaleRevision) ||
             propertyName == nameof(ChartViewModel.ComparisonData) ||
             propertyName == nameof(ChartViewModel.ComparisonMode) ||
             propertyName == nameof(ChartViewModel.ComparisonZScorePeriod) ||
@@ -1042,6 +1093,35 @@ public class ChartDataCoordinator
 
     #region Private Methods
 
+    private static (decimal? Min, decimal? Max, decimal TopPad, decimal BottomPad) ResolveManualYRange(
+        ChartViewModel viewModel,
+        decimal defaultTopPad = StandardPricePaddingPx,
+        decimal defaultBottomPad = StandardPricePaddingPx,
+        decimal? defaultOverrideMin = null,
+        decimal? defaultOverrideMax = null)
+    {
+        if (viewModel.IsManualYScale
+            && viewModel.CanUseManualYScale
+            && viewModel.ManualMinPrice.HasValue
+            && viewModel.ManualMaxPrice.HasValue
+            && viewModel.ManualMaxPrice.Value > viewModel.ManualMinPrice.Value)
+        {
+            if (viewModel.PriceScale == PriceScaleType.Log)
+            {
+                if (Common.AxisRangeMath.TrySanitizeForLogScale(viewModel.ManualMinPrice, viewModel.ManualMaxPrice, out decimal logMin, out decimal logMax))
+                {
+                    return (logMin, logMax, 0m, 0m);
+                }
+                return (defaultOverrideMin, defaultOverrideMax, defaultTopPad, defaultBottomPad);
+            }
+
+            // Pass 0px vertical padding so ChartDataSnapshot preserves manual bounds verbatim without per-frame drift.
+            return (viewModel.ManualMinPrice.Value, viewModel.ManualMaxPrice.Value, 0m, 0m);
+        }
+
+        return (defaultOverrideMin, defaultOverrideMax, defaultTopPad, defaultBottomPad);
+    }
+
     private ChartDataSnapshot CreateChartTypeSnapshot(
         ChartViewModel viewModel,
         IReadOnlyDictionary<string, IIndicatorResult> indicatorResults,
@@ -1083,6 +1163,7 @@ public class ChartDataCoordinator
                 _convertedCandleCount = _standardCandleBuffer.Count;
                 effectiveVisibleCount = _visibleCandleCount;
 
+                var yRange = ResolveManualYRange(viewModel);
                 return new ChartDataSnapshot(
                     _standardCandleBuffer,
                     viewModel.Symbol,
@@ -1091,13 +1172,16 @@ public class ChartDataCoordinator
                     viewModel.Indicators,
                     _startIndex,
                     effectiveVisibleCount,
-                    paddingTopPx: StandardPricePaddingPx,
-                    paddingBottomPx: StandardPricePaddingPx,
+                    paddingTopPx: yRange.TopPad,
+                    paddingBottomPx: yRange.BottomPad,
                     chartHeightPx: (decimal)layout.ChartArea.Height,
                     chartType: viewModel.ChartType,
                     allCandles: _standardCandleBuffer, // FIX: Use correct parameter name for IReadOnlyList ctor
                     priceRangeCalculator: ChartTypeProfileRegistry.Get(viewModel.ChartType).PriceRangeCalculator,
-                    priceScale: viewModel.PriceScale, modelAnalysis: viewModel.ModelAnalysis, attention: viewModel.AttentionSnapshot);
+                    overrideMinPrice: yRange.Min,
+                    overrideMaxPrice: yRange.Max,
+                    priceScale: viewModel.PriceScale, modelAnalysis: viewModel.ModelAnalysis, attention: viewModel.AttentionSnapshot,
+                    manualPanelRanges: viewModel.CreateManualPanelRangesSnapshot());
         }
     }
 
@@ -1114,6 +1198,7 @@ public class ChartDataCoordinator
         _convertedCandleCount = _heikinAshiBuffer.Count;
         effectiveVisibleCount = _visibleCandleCount;
 
+        var yRange = ResolveManualYRange(viewModel);
         return new ChartDataSnapshot(
             _heikinAshiBuffer,
             viewModel.Symbol,
@@ -1122,13 +1207,16 @@ public class ChartDataCoordinator
             viewModel.Indicators,
             _startIndex,
             effectiveVisibleCount,
-            paddingTopPx: StandardPricePaddingPx,
-            paddingBottomPx: StandardPricePaddingPx,
+            paddingTopPx: yRange.TopPad,
+            paddingBottomPx: yRange.BottomPad,
             chartHeightPx: (decimal)layout.ChartArea.Height,
             chartType: ChartType.HeikinAshi,
             allCandles: _heikinAshiBuffer, // FIX: Use correct parameter name for IReadOnlyList ctor
             priceRangeCalculator: ChartTypeProfileRegistry.Get(ChartType.HeikinAshi).PriceRangeCalculator,
-            priceScale: viewModel.PriceScale, modelAnalysis: viewModel.ModelAnalysis, attention: viewModel.AttentionSnapshot);
+            overrideMinPrice: yRange.Min,
+            overrideMaxPrice: yRange.Max,
+            priceScale: viewModel.PriceScale, modelAnalysis: viewModel.ModelAnalysis, attention: viewModel.AttentionSnapshot,
+            manualPanelRanges: viewModel.CreateManualPanelRangesSnapshot());
     }
 
     private void AdaptViewToTimeRange(ChartViewModel viewModel, IReadOnlyList<CoreCandleData> transformedCandles, DateTime endTime)
@@ -1517,6 +1605,7 @@ public class ChartDataCoordinator
         AdjustSpecialChartView(viewModel, _renkoBuffer, isTransition);
         effectiveVisibleCount = _visibleCandleCount;
 
+        var renkoY = ResolveManualYRange(viewModel);
         return new ChartDataSnapshot(
             _renkoBuffer,
             viewModel.Symbol,
@@ -1525,8 +1614,8 @@ public class ChartDataCoordinator
             viewModel.Indicators,
             startIndex: _startIndex,
             count: effectiveVisibleCount,
-            paddingTopPx: StandardPricePaddingPx,
-            paddingBottomPx: StandardPricePaddingPx,
+            paddingTopPx: renkoY.TopPad,
+            paddingBottomPx: renkoY.BottomPad,
             chartHeightPx: (decimal)layout.ChartArea.Height,
             minBrickSize: viewModel.EffectiveRenkoBrickSize,
             pnfAnalysis: null,
@@ -1534,7 +1623,10 @@ public class ChartDataCoordinator
             allCandles: _renkoBuffer,
             chartType: ChartType.Renko,
             priceRangeCalculator: ChartTypeProfileRegistry.Get(ChartType.Renko).PriceRangeCalculator,
-            priceScale: viewModel.PriceScale, modelAnalysis: viewModel.ModelAnalysis, attention: viewModel.AttentionSnapshot);
+            overrideMinPrice: renkoY.Min,
+            overrideMaxPrice: renkoY.Max,
+            priceScale: viewModel.PriceScale, modelAnalysis: viewModel.ModelAnalysis, attention: viewModel.AttentionSnapshot,
+            manualPanelRanges: viewModel.CreateManualPanelRangesSnapshot());
     }
 
 
@@ -1653,6 +1745,7 @@ public class ChartDataCoordinator
         AdjustSpecialChartView(viewModel, _pnfBuffer, isTransition);
         effectiveVisibleCount = _visibleCandleCount;
 
+        var pnfY = ResolveManualYRange(viewModel);
         return new ChartDataSnapshot(
             _pnfBuffer,
             viewModel.Symbol,
@@ -1661,8 +1754,8 @@ public class ChartDataCoordinator
             viewModel.Indicators,
             startIndex: _startIndex,
             count: effectiveVisibleCount,
-            paddingTopPx: StandardPricePaddingPx,
-            paddingBottomPx: StandardPricePaddingPx,
+            paddingTopPx: pnfY.TopPad,
+            paddingBottomPx: pnfY.BottomPad,
             chartHeightPx: (decimal)layout.ChartArea.Height,
             minBrickSize: viewModel.EffectivePnfBoxSize,
             maxBrickSize: viewModel.EffectivePnfBoxSize,
@@ -1672,8 +1765,11 @@ public class ChartDataCoordinator
             chartType: ChartType.PointAndFigure,
             // FR-PNF-02: ボックスサイズに基づくマージン込み価格範囲（最高値+1ボックス、最安値はスナップ切り捨て）
             priceRangeCalculator: PnfProfile.GetPriceRangeCalculator(viewModel.EffectivePnfBoxSize),
+            overrideMinPrice: pnfY.Min,
+            overrideMaxPrice: pnfY.Max,
             priceScale: viewModel.PriceScale, modelAnalysis: viewModel.ModelAnalysis, attention: viewModel.AttentionSnapshot,
-            elementDates: SharedDatesOrNull(_pnfDatesBuffer, _pnfBuffer.Count, ref _pnfDatesShared));
+            elementDates: SharedDatesOrNull(_pnfDatesBuffer, _pnfBuffer.Count, ref _pnfDatesShared),
+            manualPanelRanges: viewModel.CreateManualPanelRangesSnapshot());
     }
 
     /// <summary>
@@ -1876,6 +1972,7 @@ public class ChartDataCoordinator
         }
         viewModel.KagiInitialColumn = initialColumn;
 
+        var kagiY = ResolveManualYRange(viewModel);
         return new ChartDataSnapshot(
             candles: _kagiBuffer,
             symbol: viewModel.Symbol,
@@ -1884,8 +1981,8 @@ public class ChartDataCoordinator
             indicatorSettings: viewModel.Indicators,
             startIndex: _startIndex,
             count: effectiveVisibleCount,
-            paddingTopPx: StandardPricePaddingPx,
-            paddingBottomPx: StandardPricePaddingPx,
+            paddingTopPx: kagiY.TopPad,
+            paddingBottomPx: kagiY.BottomPad,
             chartHeightPx: (decimal)layout.ChartArea.Height,
             minBrickSize: viewModel.EffectiveKagiReversalAmount,
             maxBrickSize: viewModel.EffectiveKagiReversalAmount,
@@ -1897,12 +1994,13 @@ public class ChartDataCoordinator
             priceRangeCalculator: ChartTypeProfileRegistry.Get(ChartType.Kagi).PriceRangeCalculator,
             renderingMetadata: null,
             comparisonSeries: null,
-            overrideMinPrice: null,
-            overrideMaxPrice: null,
+            overrideMinPrice: kagiY.Min,
+            overrideMaxPrice: kagiY.Max,
             visibleCandleCount: effectiveVisibleCount,
             kagiColumnMap: _lastKagiColumnMapArray ?? _kagiColumnMapBuffer.ToArray(),
             priceScale: viewModel.PriceScale, modelAnalysis: viewModel.ModelAnalysis, attention: viewModel.AttentionSnapshot,
-            elementDates: SharedDatesOrNull(_kagiDatesBuffer, _kagiBuffer.Count, ref _kagiDatesShared));
+            elementDates: SharedDatesOrNull(_kagiDatesBuffer, _kagiBuffer.Count, ref _kagiDatesShared),
+            manualPanelRanges: viewModel.CreateManualPanelRangesSnapshot());
     }
 
     private ChartDataSnapshot CreateRelativePerformanceSnapshot(
@@ -1977,6 +2075,13 @@ public class ChartDataCoordinator
                     }
                 }
 
+                var rpY = ResolveManualYRange(
+                    viewModel,
+                    defaultTopPad: (decimal)layout.MarginTop,
+                    defaultBottomPad: (decimal)layout.MarginBottom,
+                    defaultOverrideMin: globalMin != decimal.MaxValue ? globalMin : null,
+                    defaultOverrideMax: globalMax != decimal.MinValue ? globalMax : null);
+
                 return new ChartDataSnapshot(
                     _standardCandleBuffer,
                     viewModel.Symbol,
@@ -1985,16 +2090,17 @@ public class ChartDataCoordinator
                     viewModel.Indicators,
                     _startIndex,
                     effectiveVisibleCount,
-                    paddingTopPx: (decimal)layout.MarginTop,
-                    paddingBottomPx: (decimal)layout.MarginBottom,
+                    paddingTopPx: rpY.TopPad,
+                    paddingBottomPx: rpY.BottomPad,
                     chartHeightPx: (decimal)layout.ChartArea.Height,
                     chartType: viewModel.ChartType,
                     priceRangeCalculator: priceCalc,
                     renderingMetadata: renderingMetadata,
                     comparisonSeries: comparisonSeries,
-                    overrideMinPrice: globalMin != decimal.MaxValue ? globalMin : null,
-                    overrideMaxPrice: globalMax != decimal.MinValue ? globalMax : null,
-                    priceScale: viewModel.PriceScale, modelAnalysis: viewModel.ModelAnalysis, attention: viewModel.AttentionSnapshot);
+                    overrideMinPrice: rpY.Min,
+                    overrideMaxPrice: rpY.Max,
+                    priceScale: viewModel.PriceScale, modelAnalysis: viewModel.ModelAnalysis, attention: viewModel.AttentionSnapshot,
+                    manualPanelRanges: viewModel.CreateManualPanelRangesSnapshot());
             }
         }
         catch (Exception ex)
@@ -2004,6 +2110,7 @@ public class ChartDataCoordinator
         }
 
         // FALLBACK: Return standard candle snapshot if comparison fails or is missing
+        var fallbackY = ResolveManualYRange(viewModel);
         return new ChartDataSnapshot(
             _standardCandleBuffer,
             viewModel.Symbol,
@@ -2012,13 +2119,16 @@ public class ChartDataCoordinator
             viewModel.Indicators,
             _startIndex,
             effectiveVisibleCount,
-            paddingTopPx: StandardPricePaddingPx,
-            paddingBottomPx: StandardPricePaddingPx,
+            paddingTopPx: fallbackY.TopPad,
+            paddingBottomPx: fallbackY.BottomPad,
             chartHeightPx: (decimal)layout.ChartArea.Height,
             chartType: viewModel.ChartType,
             allCandles: _standardCandleBuffer,
             priceRangeCalculator: StandardPriceRangeCalculator.Instance,
-            priceScale: viewModel.PriceScale, modelAnalysis: viewModel.ModelAnalysis, attention: viewModel.AttentionSnapshot);
+            overrideMinPrice: fallbackY.Min,
+            overrideMaxPrice: fallbackY.Max,
+            priceScale: viewModel.PriceScale, modelAnalysis: viewModel.ModelAnalysis, attention: viewModel.AttentionSnapshot,
+            manualPanelRanges: viewModel.CreateManualPanelRangesSnapshot());
     }
 
     private ChartDataSnapshot CreateThreeLineBreakSnapshot(
@@ -2076,6 +2186,7 @@ public class ChartDataCoordinator
             _lastSourceIndicatorResults = indicatorResults;
         }
 
+        var tlbY = ResolveManualYRange(viewModel);
         return new ChartDataSnapshot(
             _tlbBuffer,
             viewModel.Symbol,
@@ -2084,15 +2195,18 @@ public class ChartDataCoordinator
             viewModel.Indicators,
             startIndex: _startIndex,
             count: effectiveVisibleCount,
-            paddingTopPx: StandardPricePaddingPx,
-            paddingBottomPx: StandardPricePaddingPx,
+            paddingTopPx: tlbY.TopPad,
+            paddingBottomPx: tlbY.BottomPad,
             chartHeightPx: (decimal)layout.ChartArea.Height,
             pnfAnalysis: null,
             multiWaveSignals: mwSignals,
             allCandles: _tlbBuffer,
             chartType: ChartType.ThreeLineBreak,
             priceRangeCalculator: ChartTypeProfileRegistry.Get(ChartType.ThreeLineBreak).PriceRangeCalculator,
-            priceScale: viewModel.PriceScale, modelAnalysis: viewModel.ModelAnalysis, attention: viewModel.AttentionSnapshot);
+            overrideMinPrice: tlbY.Min,
+            overrideMaxPrice: tlbY.Max,
+            priceScale: viewModel.PriceScale, modelAnalysis: viewModel.ModelAnalysis, attention: viewModel.AttentionSnapshot,
+            manualPanelRanges: viewModel.CreateManualPanelRangesSnapshot());
     }
 
     private int[] CalculateIndexMapping(IReadOnlyList<CoreCandleData> targetBlocks, IReadOnlyList<CoreCandleData> originalCandles)

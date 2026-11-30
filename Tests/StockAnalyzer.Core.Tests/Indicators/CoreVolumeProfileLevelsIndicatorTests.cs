@@ -11,6 +11,7 @@ using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Backtest.Engine;
 using StockAnalyzer.Core.Tests.Analysis;
 using StockAnalyzer.Core.Tests.Common;
+using StockAnalyzer.TestSupport;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -18,6 +19,7 @@ namespace StockAnalyzer.Core.Tests.Indicators;
 
 /// <summary>WebAiExpansion plan 03 T7 (D-04=A): causal POC / VAH / VAL series, one profile of the last Period bars per bar.</summary>
 [Collection("LongRunningMeasurement")]
+[Trait(TestTraits.CategoryKey, TestTraits.Slow)]
 public class CoreVolumeProfileLevelsIndicatorTests
 {
     private readonly ITestOutputHelper _output;

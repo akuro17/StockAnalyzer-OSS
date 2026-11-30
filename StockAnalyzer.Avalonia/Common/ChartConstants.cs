@@ -471,4 +471,44 @@ public static class ChartConstants
     public static readonly int[] ViewportSnapTargets = { 20, 60, 120, 240, 480, 960, 1920, 3840, 7680, 15360, 30720, 61440, 122880, 200000 };
 
     #endregion
+
+    #region Axis Drag Scaling & Auto Fit
+
+    /// <summary>Minimum pointer displacement in screen pixels before an axis press becomes a drag scale operation.</summary>
+    public const double AxisDragDeadzonePx = 3.0;
+
+    /// <summary>Exponential scaling sensitivity per screen pixel for Y-axis drag scaling.</summary>
+    public const double YAxisDragSensitivity = 0.005;
+
+    /// <summary>Exponential scaling sensitivity per screen pixel for X-axis drag scaling.</summary>
+    public const double XAxisDragSensitivity = 0.005;
+
+    /// <summary>Absolute minimum allowed price span (MaxPrice - MinPrice) during manual Y-axis scaling.</summary>
+    public const decimal MinManualPriceSpanAbs = 0.000001m;
+
+    /// <summary>Relative minimum allowed price span (as a fraction of midpoint magnitude) during manual Y-axis scaling.</summary>
+    public const decimal MinManualPriceSpanRel = 0.000001m;
+
+    /// <summary>Maximum allowed price span during manual Y-axis scaling to prevent decimal/double overflow.</summary>
+    public const decimal MaxManualPriceSpan = 1_000_000_000_000m;
+
+    /// <summary>Minimum positive price permitted under logarithmic Y-axis scaling.</summary>
+    public const decimal MinLogScalePrice = 0.0001m;
+
+    /// <summary>Minimum half-span in natural log units permitted under logarithmic Y-axis scaling.</summary>
+    public const double MinLogHalfSpan = 1e-5;
+
+    /// <summary>Maximum half-span in natural log units permitted under logarithmic Y-axis scaling.</summary>
+    public const double MaxLogHalfSpan = 15.0;
+
+    /// <summary>Alpha (0-255) for subtle axis strip hover highlight.</summary>
+    public const byte AxisHoverHighlightAlpha = 0x18;
+
+    /// <summary>Button size (width and height in DIPs) for bottom-right chart axis overlay buttons.</summary>
+    public const double BottomRightOverlayButtonSize = 26.0;
+
+    /// <summary>Horizontal spacing between bottom-right chart axis overlay buttons.</summary>
+    public const double BottomRightOverlaySpacing = 2.0;
+
+    #endregion
 }

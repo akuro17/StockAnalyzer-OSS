@@ -12,9 +12,6 @@ public static class ChartConstants
     /// <summary>Right margin for chart area (wide enough for Y-axis price labels).</summary>
     public const float MarginRight = 65f;
 
-    /// <summary>Horizontal margin (legacy).</summary>
-    public const float MarginHorizontal = 10f;
-
     /// <summary>Top margin for chart area.</summary>
     public const float MarginTop = 0f;
 

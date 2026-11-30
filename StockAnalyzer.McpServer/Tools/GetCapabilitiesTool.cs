@@ -16,6 +16,7 @@ internal sealed class GetCapabilitiesTool : IMcpTool
     private const string DetailsArgument = "includeDetails";
     private const string ScreenerCatalogArgument = "includeScreenerCatalog";
     private const string RegisteredOnlyArgument = "registeredOnly";
+    private const string IndicatorsArgument = "includeIndicators";
 
     /// <summary>The unit of every period parameter and result length the tools use, whatever the time frame.</summary>
     public const string PeriodUnit = "bars";
@@ -38,11 +39,13 @@ internal sealed class GetCapabilitiesTool : IMcpTool
     public string Name => "sa_get_capabilities";
 
     public string Description =>
-        $"Returns supported indicators, parameters, eligibility flags, time frames ({PeriodUnit}), screener catalogue (includeScreenerCatalog), backtest optimization objectives, and training capabilities. " +
+        $"Returns indicators, parameters, eligibility, time frames ({PeriodUnit}), screener/backtest optimization, and training capabilities. " +
         "Call before sa_calculate_indicators or sa_run_screener. " +
         ToolJson.DocLink(Name);
 
     public bool IsHeavy => false;
+
+    public string? CompactUsageHint => "Pass includeIndicators: false, includeDetails: false, or indicatorTypeFilter.";
 
     public string? ExampleArgumentsJson => "{\"category\":\"Oscillator\",\"includeDetails\":true}";
 
@@ -52,6 +55,7 @@ internal sealed class GetCapabilitiesTool : IMcpTool
         .Boolean(DetailsArgument, "Add parameters, output series and flags to each indicator. Default: true when indicatorTypeFilter is given, otherwise false.")
         .Boolean(ScreenerCatalogArgument, "Add the screener catalogue (columns, criteria, price sources, operators). Default false.")
         .Boolean(RegisteredOnlyArgument, "Only return indicators that are registered for calculation (isRegistered true). Default false.")
+        .Boolean(IndicatorsArgument, "Include indicators/unitUndefined (false emits []). Default true.")
         .Build();
 
     public string? OutputSchemaJson => OutputSchema;
@@ -71,7 +75,7 @@ internal sealed class GetCapabilitiesTool : IMcpTool
             .String("displayName", "Display name.", required: true)
             .String("category", "Indicator category.")
             .String("backtestEligibility", "Backtest eligibility.")
-            .String("screenerEligibility", "Screener eligibility (details only): Allowed, NonCausal or SynchronousCalculationUnsupported; differs from backtestEligibility for the indicators that compare two symbols or compute universe breadth.")
+            .String("screenerEligibility", "Screener eligibility (details only): Allowed, NonCausal, or SynchronousCalculationUnsupported.")
             .NullableString("unit", "Unit of measurement.")
             .Boolean("isCrossTicker", "True when indicator compares two symbols.")
             .StringArray("outputSeriesNames", "Output series names.")
@@ -102,9 +106,52 @@ internal sealed class GetCapabilitiesTool : IMcpTool
     {
         string? category = ToolArgs.String(arguments, CategoryArgument);
         IReadOnlyList<string>? filter = ToolArgs.StringArray(arguments, FilterArgument);
-        bool details = ToolArgs.Boolean(arguments, DetailsArgument) ?? filter is not null;
+        bool? explicitDetails = ToolArgs.Boolean(arguments, DetailsArgument);
+        bool details = explicitDetails ?? filter is not null;
         bool screener = ToolArgs.Boolean(arguments, ScreenerCatalogArgument) ?? false;
         bool registeredOnly = ToolArgs.Boolean(arguments, RegisteredOnlyArgument) ?? false;
+        bool includeIndicators = ToolArgs.Boolean(arguments, IndicatorsArgument) ?? true;
+
+        if (!includeIndicators)
+        {
+            if (category is not null)
+            {
+                throw new ToolException(
+                    ToolErrorCodes.InvalidArgument,
+                    $"'{CategoryArgument}' filters indicators and cannot be combined with '{IndicatorsArgument}' false.",
+                    CategoryArgument,
+                    $"Set {IndicatorsArgument} to true, or omit {CategoryArgument}.");
+            }
+
+            if (filter is not null)
+            {
+                throw new ToolException(
+                    ToolErrorCodes.InvalidArgument,
+                    $"'{FilterArgument}' selects indicators and cannot be combined with '{IndicatorsArgument}' false.",
+                    FilterArgument,
+                    $"Set {IndicatorsArgument} to true, or omit {FilterArgument}.");
+            }
+
+            if (explicitDetails == true)
+            {
+                throw new ToolException(
+                    ToolErrorCodes.InvalidArgument,
+                    $"'{DetailsArgument}' true requires '{IndicatorsArgument}' true.",
+                    DetailsArgument,
+                    $"Set {IndicatorsArgument} to true, or omit {DetailsArgument}.");
+            }
+
+            if (registeredOnly)
+            {
+                throw new ToolException(
+                    ToolErrorCodes.InvalidArgument,
+                    $"'{RegisteredOnlyArgument}' true requires '{IndicatorsArgument}' true.",
+                    RegisteredOnlyArgument,
+                    $"Set {IndicatorsArgument} to true, or omit {RegisteredOnlyArgument}.");
+            }
+
+            return Task.FromResult(BuildJson(new List<IndicatorCatalogEntry>(), details: false, screener, includeExecution: true));
+        }
 
         IEnumerable<IndicatorCatalogEntry> selected = _catalog.Entries;
         if (filter is not null)

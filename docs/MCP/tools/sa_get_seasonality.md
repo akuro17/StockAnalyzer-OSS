@@ -18,6 +18,7 @@ Extracts the historical calendar seasonality matrix and monthly fractional retur
 | `years` | `integer` | No | default: `10`, min: `1`, max: `50` | Number of overlaid calendar years to analyze (1..50). Default 10. |
 | `allowUnregistered` | `boolean` | No | - | Accept a symbol that is not in the ticker list but has stored bars. Default false. |
 | `decimalPlaces` | `integer` | No | min: `0`, max: `10` | Round returnRatio and average (0..10, output only). Default: unrounded. |
+| `includeCells` | `boolean` | No | - | Include per-year cells in each row (false omits cells and keeps row averages). Default true. |
 
 ## Example Call
 

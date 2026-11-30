@@ -19,6 +19,7 @@ namespace StockAnalyzer.Core.Tests.Services;
 /// artifact publication); it is not market data, not a trained-quality claim and not a qualification.
 /// </summary>
 [Collection("PathDiscovery UIA environment")]
+[Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
 public sealed class RlPortfolioTrainingSmokeTests : IDisposable
 {
     public const string EnabledVariable = "SA_RL_PORTFOLIO_SMOKE";

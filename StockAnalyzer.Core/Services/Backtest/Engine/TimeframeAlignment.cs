@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Immutable;
+using System.Runtime.InteropServices;
 using StockAnalyzer.Core.Models;
 
 namespace StockAnalyzer.Core.Services.Backtest.Engine;
@@ -43,6 +44,120 @@ public static class TimeframeAlignment
             aligned[i] = lastClosedPeriodIndex >= 0 ? higherTimeframeValues[lastClosedPeriodIndex] : null;
         }
         return aligned.ToImmutableArray();
+    }
+
+    /// <summary>
+    /// Aligns <paramref name="higherTimeframeValues"/> onto <paramref name="baseBars"/> by counting
+    /// <paramref name="periodOffset"/> periods backward in higher-timeframe index space using the specified
+    /// <paramref name="closureRule"/>.
+    /// </summary>
+    public static ImmutableArray<decimal?> AlignWithPeriodOffset(
+        ImmutableArray<CandleData> baseBars,
+        ImmutableArray<CandleData> higherTimeframeBars,
+        ImmutableArray<decimal?> higherTimeframeValues,
+        TimeFrame baseFrame,
+        TimeFrame higherFrame,
+        int periodOffset,
+        HigherTimeframeClosureRule closureRule)
+    {
+        if (baseBars.IsDefault)
+        {
+            throw new ArgumentException("baseBars must not be default.", nameof(baseBars));
+        }
+
+        if (higherTimeframeBars.IsDefault)
+        {
+            throw new ArgumentException("higherTimeframeBars must not be default.", nameof(higherTimeframeBars));
+        }
+
+        if (higherTimeframeValues.IsDefault)
+        {
+            throw new ArgumentException("higherTimeframeValues must not be default.", nameof(higherTimeframeValues));
+        }
+
+        if (higherTimeframeBars.Length != higherTimeframeValues.Length)
+        {
+            throw new ArgumentException(
+                "higherTimeframeBars and higherTimeframeValues must have the same length (index-aligned).",
+                nameof(higherTimeframeValues));
+        }
+
+        if (periodOffset < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(periodOffset), periodOffset, "periodOffset must be non-negative.");
+        }
+
+        if (!Enum.IsDefined(closureRule))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(closureRule),
+                closureRule,
+                "closureRule must be a defined HigherTimeframeClosureRule value.");
+        }
+
+        if (closureRule == HigherTimeframeClosureRule.CalendarPeriodEnd)
+        {
+            if (!TimeFrameAggregator.IsPeriodFrame(higherFrame))
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(higherFrame),
+                    higherFrame,
+                    "CalendarPeriodEnd requires higherFrame to be a period frame (W1 or MN1).");
+            }
+
+            if (baseFrame is not (TimeFrame.D1 or TimeFrame.W1 or TimeFrame.MN1))
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(baseFrame),
+                    baseFrame,
+                    "CalendarPeriodEnd requires baseFrame to be D1, W1, or MN1.");
+            }
+
+            if (higherFrame <= baseFrame)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(higherFrame),
+                    higherFrame,
+                    "higherFrame must be strictly coarser than baseFrame.");
+            }
+        }
+
+        if (baseBars.Length == 0)
+        {
+            return ImmutableArray<decimal?>.Empty;
+        }
+
+        var aligned = new decimal?[baseBars.Length];
+        if (higherTimeframeBars.Length == 0)
+        {
+            return ImmutableCollectionsMarshal.AsImmutableArray(aligned);
+        }
+
+        bool useCalendarClosure = closureRule == HigherTimeframeClosureRule.CalendarPeriodEnd;
+        for (int i = 0; i < baseBars.Length; i++)
+        {
+            int p = FindLastIndexAtOrBefore(higherTimeframeBars, baseBars[i].Timestamp);
+            int c;
+            if (p < 0)
+            {
+                c = -1;
+            }
+            else if (!useCalendarClosure)
+            {
+                c = p - 1;
+            }
+            else
+            {
+                DateTime referenceDate = TimeFrameAggregator.PeriodEnd(baseBars[i].Timestamp, baseFrame);
+                c = !TimeFrameAggregator.IsPartialPeriod(higherTimeframeBars[p].Timestamp, higherFrame, referenceDate)
+                    ? p
+                    : p - 1;
+            }
+
+            aligned[i] = c >= periodOffset ? higherTimeframeValues[c - periodOffset] : null;
+        }
+
+        return ImmutableCollectionsMarshal.AsImmutableArray(aligned);
     }
 
     /// <summary>Binary search for the last index whose Timestamp is &lt;= <paramref name="timestamp"/>.

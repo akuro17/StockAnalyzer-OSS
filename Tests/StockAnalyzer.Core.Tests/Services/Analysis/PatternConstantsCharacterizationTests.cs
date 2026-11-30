@@ -7,11 +7,13 @@ using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.GeometricPattern;
 using StockAnalyzer.Core.Services.Analysis;
 using StockAnalyzer.Core.Tests.Backtest.Verification;
+using StockAnalyzer.TestSupport;
 using Xunit;
 
 namespace StockAnalyzer.Core.Tests.Services.Analysis;
 
 [Collection("LongRunningMeasurement")]
+[Trait(TestTraits.CategoryKey, TestTraits.Slow)]
 public class PatternConstantsCharacterizationTests
 {
     private static string ComputeCharacterizationHash()

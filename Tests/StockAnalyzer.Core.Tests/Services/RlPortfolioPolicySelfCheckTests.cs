@@ -21,6 +21,7 @@ namespace StockAnalyzer.Core.Tests.Services;
 /// is detected when changed). It does not compare numbers with Stable-Baselines3 internals and says nothing about training quality.
 /// </summary>
 [Collection("ChildProcess")]
+[Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
 public sealed class RlPortfolioPolicySelfCheckTests
 {
     private const string SelfCheckScript = "rl_portfolio_policy_selfcheck.py";

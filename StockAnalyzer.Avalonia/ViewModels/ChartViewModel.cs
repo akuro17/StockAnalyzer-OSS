@@ -400,6 +400,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
     partial void OnIsSubWindowVisibleChanged(bool value)
     {
+        PruneStalePanelRanges(notify: false);
         VerifyStateInvariants();
         RequestRender(RenderReason.ForceRedraw);
     }
@@ -906,7 +907,15 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     [ObservableProperty]
     private ComparisonMode _comparisonMode = ComparisonMode.Performance;
 
-    partial void OnComparisonModeChanged(ComparisonMode value) => RequestRender(RenderReason.DataChanged);
+    partial void OnComparisonModeChanged(ComparisonMode value)
+    {
+        if (ChartType == ChartType.RelativePerformance)
+        {
+            ResetMainYScale();
+            ResetAllPanelYScales();
+        }
+        RequestRender(RenderReason.DataChanged);
+    }
 
     [ObservableProperty]
     private int _comparisonZScorePeriod = ComparisonSeriesDefaults.DefaultZScorePeriod;
@@ -932,6 +941,8 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     /// </summary>
     partial void OnSymbolChanged(string value)
     {
+        ResetMainYScale();
+        ResetAllPanelYScales();
         if (!_applyingRlReplay) ClearRlPresentation();
         if (string.IsNullOrEmpty(value)) return;
         _predictionRequestId++;
@@ -1837,6 +1848,304 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     private bool _invertOscillator = false;
     partial void OnInvertOscillatorChanged(bool value) => RequestRender(RenderReason.VisualChanged);
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsAutoYScale))]
+    [NotifyPropertyChangedFor(nameof(IsContextMenuTargetAutoFit))]
+    private bool _isManualYScale = false;
+
+    [ObservableProperty]
+    private long _manualScaleRevision;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsContextMenuTargetAutoFit))]
+    private bool _isContextMenuOnYAxis;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsContextMenuTargetAutoFit))]
+    private int _contextMenuPanelIndex = -1;
+
+    /// <summary>Frozen manual lower price bound for the main chart when <see cref="IsManualYScale"/> is true.</summary>
+    public decimal? ManualMinPrice { get; private set; }
+
+    /// <summary>Frozen manual upper price bound for the main chart when <see cref="IsManualYScale"/> is true.</summary>
+    public decimal? ManualMaxPrice { get; private set; }
+
+    /// <summary>True when manual Y-axis scaling is supported for the current chart type and non-empty data.</summary>
+    public bool CanUseManualYScale => HasData && ChartType != ChartType.ReverseWatch && ChartType != ChartType.Invisible;
+
+    /// <summary>Inverse of <see cref="IsManualYScale"/> bound to the bottom-right Auto Fit toggle button.</summary>
+    public bool IsAutoYScale
+    {
+        get => !IsManualYScale;
+        set
+        {
+            if (value == !IsManualYScale) return;
+
+            if (value)
+            {
+                ResetMainYScale();
+            }
+            else
+            {
+                if (!CanUseManualYScale
+                    || CurrentSnapshot is not { Candles.Count: > 0 } snap
+                    || snap.MaxPrice <= snap.MinPrice)
+                {
+                    PostAutoYScaleRevertNotification();
+                    return;
+                }
+
+                decimal min = snap.MinPrice;
+                decimal max = snap.MaxPrice;
+                if (PriceScale == PriceScaleType.Log
+                    && !Common.AxisRangeMath.TrySanitizeForLogScale(min, max, out min, out max))
+                {
+                    PostAutoYScaleRevertNotification();
+                    return;
+                }
+
+                SetManualYRange(min, max);
+            }
+        }
+    }
+
+    private readonly Dictionary<PanelKey, (decimal Min, decimal Max)> _manualPanelRanges = new();
+
+    /// <summary>True when the pane targeted by the right-click Y-axis context menu is currently in Auto Fit mode.</summary>
+    public bool IsContextMenuTargetAutoFit => !HasManualYScaleForPanel(ContextMenuPanelIndex);
+
+    /// <summary>Raised when the user requests a full chart view reset (e.g. via Y-axis context menu).</summary>
+    public event Action? ResetViewRequested;
+
+    public bool HasManualYScaleForPanel(int panelIndex)
+    {
+        if (panelIndex < 0) return IsManualYScale;
+
+        var key = DrawingPanelResolver.TryResolvePanelKey(panelIndex, Indicators, EffectiveIsSubWindowVisible);
+        return key.HasValue && _manualPanelRanges.ContainsKey(key.Value);
+    }
+
+    public bool TryGetManualPanelRange(PanelKey key, out (decimal Min, decimal Max) range)
+    {
+        if (key.Kind == PanelKind.Main)
+        {
+            if (IsManualYScale && ManualMinPrice.HasValue && ManualMaxPrice.HasValue)
+            {
+                range = (ManualMinPrice.Value, ManualMaxPrice.Value);
+                return true;
+            }
+
+            range = default;
+            return false;
+        }
+
+        return _manualPanelRanges.TryGetValue(key, out range);
+    }
+
+    public System.Collections.Immutable.ImmutableDictionary<PanelKey, (decimal Min, decimal Max)>? CreateManualPanelRangesSnapshot()
+    {
+        PruneStalePanelRanges(notify: false);
+        return _manualPanelRanges.Count > 0
+            ? System.Collections.Immutable.ImmutableDictionary.CreateRange(_manualPanelRanges)
+            : null;
+    }
+
+    public void PruneStalePanelRanges(bool notify = true)
+    {
+        if (_manualPanelRanges.Count == 0) return;
+
+        List<PanelKey>? toRemove = null;
+        foreach (var key in _manualPanelRanges.Keys)
+        {
+            if (!DrawingPanelResolver.IsPanelPresent(key, Indicators, EffectiveIsSubWindowVisible))
+            {
+                toRemove ??= new List<PanelKey>();
+                toRemove.Add(key);
+            }
+        }
+
+        if (toRemove == null) return;
+
+        for (int i = 0; i < toRemove.Count; i++)
+        {
+            _manualPanelRanges.Remove(toRemove[i]);
+        }
+
+        if (notify)
+        {
+            ManualScaleRevision++;
+            OnPropertyChanged(nameof(IsContextMenuTargetAutoFit));
+        }
+    }
+
+    public void SetManualYRange(decimal minPrice, decimal maxPrice)
+    {
+        if (!CanUseManualYScale || maxPrice <= minPrice)
+        {
+            return;
+        }
+
+        if (PriceScale == PriceScaleType.Log
+            && !Common.AxisRangeMath.TrySanitizeForLogScale(minPrice, maxPrice, out minPrice, out maxPrice))
+        {
+            return;
+        }
+
+        ManualMinPrice = minPrice;
+        ManualMaxPrice = maxPrice;
+        if (_isManualYScale)
+        {
+            ManualScaleRevision++;
+        }
+        else
+        {
+            IsManualYScale = true;
+        }
+    }
+
+    public void SetManualPanelYRange(PanelKey key, decimal minPrice, decimal maxPrice)
+    {
+        if (key.Kind == PanelKind.Main)
+        {
+            SetManualYRange(minPrice, maxPrice);
+            return;
+        }
+
+        if (!CanUseManualYScale || maxPrice <= minPrice)
+        {
+            return;
+        }
+
+        _manualPanelRanges[key] = (minPrice, maxPrice);
+        ManualScaleRevision++;
+        OnPropertyChanged(nameof(IsContextMenuTargetAutoFit));
+    }
+
+    public void ResetMainYScale()
+    {
+        ManualMinPrice = null;
+        ManualMaxPrice = null;
+        if (_isManualYScale)
+        {
+            IsManualYScale = false;
+        }
+    }
+
+    public void ResetPanelYScale(PanelKey key)
+    {
+        if (key.Kind == PanelKind.Main)
+        {
+            ResetMainYScale();
+            return;
+        }
+
+        if (_manualPanelRanges.Remove(key))
+        {
+            ManualScaleRevision++;
+            OnPropertyChanged(nameof(IsContextMenuTargetAutoFit));
+        }
+    }
+
+    public void ResetAllPanelYScales()
+    {
+        if (_manualPanelRanges.Count == 0) return;
+
+        _manualPanelRanges.Clear();
+        ManualScaleRevision++;
+        OnPropertyChanged(nameof(IsContextMenuTargetAutoFit));
+    }
+
+    public void RestoreManualYScale(bool wasManual, decimal? initialMin, decimal? initialMax)
+    {
+        if (!wasManual || !initialMin.HasValue || !initialMax.HasValue || initialMax.Value <= initialMin.Value)
+        {
+            ResetMainYScale();
+            return;
+        }
+
+        SetManualYRange(initialMin.Value, initialMax.Value);
+    }
+
+    public void RestorePanelYScale(PanelKey key, bool wasManual, decimal? initialMin, decimal? initialMax)
+    {
+        if (key.Kind == PanelKind.Main)
+        {
+            RestoreManualYScale(wasManual, initialMin, initialMax);
+            return;
+        }
+
+        if (!wasManual || !initialMin.HasValue || !initialMax.HasValue || initialMax.Value <= initialMin.Value)
+        {
+            ResetPanelYScale(key);
+            return;
+        }
+
+        SetManualPanelYRange(key, initialMin.Value, initialMax.Value);
+    }
+
+    public void SetContextMenuAxisTarget(bool isOnYAxis, int panelIndex = -1)
+    {
+        IsContextMenuOnYAxis = isOnYAxis;
+        ContextMenuPanelIndex = isOnYAxis ? panelIndex : -1;
+    }
+
+    [RelayCommand(CanExecute = nameof(CanUseManualYScale))]
+    private void ToggleAutoYScale()
+    {
+        IsAutoYScale = !IsAutoYScale;
+    }
+
+    [RelayCommand]
+    private void ToggleContextMenuPaneAutoFit()
+    {
+        if (ContextMenuPanelIndex < 0)
+        {
+            IsAutoYScale = !IsAutoYScale;
+            return;
+        }
+
+        var panelKey = DrawingPanelResolver.TryResolvePanelKey(
+            ContextMenuPanelIndex,
+            Indicators,
+            EffectiveIsSubWindowVisible);
+        if (!panelKey.HasValue)
+        {
+            return;
+        }
+
+        if (_manualPanelRanges.ContainsKey(panelKey.Value))
+        {
+            ResetPanelYScale(panelKey.Value);
+            return;
+        }
+
+        if (CanUseManualYScale
+            && CurrentSnapshot != null
+            && CurrentSnapshot.TryResolvePanelRange(
+                panelKey.Value,
+                EffectiveIsSubWindowVisible,
+                out decimal minVal,
+                out decimal maxVal))
+        {
+            SetManualPanelYRange(panelKey.Value, minVal, maxVal);
+        }
+    }
+
+    private void PostAutoYScaleRevertNotification()
+    {
+        _dispatcherService.Post(
+            static vm => vm.OnPropertyChanged(nameof(IsAutoYScale)),
+            this);
+    }
+
+    [RelayCommand]
+    private void ResetChartView()
+    {
+        ResetMainYScale();
+        ResetAllPanelYScales();
+        ResetViewRequested?.Invoke();
+    }
+
     public string PriceScaleCode => PriceScale switch
     {
         PriceScaleType.Linear => "L",
@@ -1848,6 +2157,18 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
     partial void OnPriceScaleChanged(PriceScaleType value)
     {
+        if (value == PriceScaleType.Log && IsManualYScale)
+        {
+            if (Common.AxisRangeMath.TrySanitizeForLogScale(ManualMinPrice, ManualMaxPrice, out decimal clampedMin, out decimal clampedMax))
+            {
+                SetManualYRange(clampedMin, clampedMax);
+            }
+            else
+            {
+                ResetMainYScale();
+            }
+        }
+
         OnPropertyChanged(nameof(PriceScaleCode));
         RequestRender(RenderReason.VisualChanged);
     }
@@ -2906,8 +3227,20 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
     public bool IsKagiChart => ChartType == ChartType.Kagi;
 
+    partial void OnChartTypeChanging(ChartType oldValue, ChartType newValue)
+    {
+        if (oldValue is ChartType.ReverseWatch or ChartType.RelativePerformance or ChartType.Invisible
+            || newValue is ChartType.ReverseWatch or ChartType.RelativePerformance or ChartType.Invisible)
+        {
+            ResetMainYScale();
+            ResetAllPanelYScales();
+        }
+    }
+
     partial void OnChartTypeChanged(ChartType value)
     {
+        OnPropertyChanged(nameof(CanUseManualYScale));
+        ToggleAutoYScaleCommand.NotifyCanExecuteChanged();
         if (_dispatcherService is not null) AttentionHeatmap.SetChartType(value);
         var caps = Core.Models.ChartTypeCapabilitiesRegistry.Get(value);
         CanToggleIndicators = caps.CanToggleIndicators;
@@ -2968,9 +3301,13 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         _spiralAnalysisDataSource?.SetCandles(value);
 
         OnPropertyChanged(nameof(HasData));
+        OnPropertyChanged(nameof(CanUseManualYScale));
+        ToggleAutoYScaleCommand.NotifyCanExecuteChanged();
 
         if (value == null || value.Count == 0)
         {
+            ResetMainYScale();
+            ResetAllPanelYScales();
             // Clear indicators and state when data is empty
             IndicatorResults = null;
             CurrentPrice = 0;

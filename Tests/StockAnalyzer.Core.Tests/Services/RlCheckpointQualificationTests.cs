@@ -18,6 +18,7 @@ using Xunit;
 namespace StockAnalyzer.Core.Tests.Services;
 
 [Collection("ChildProcess")]
+[Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
 public sealed class RlCheckpointQualificationTests
 {
     private const string EvidenceRunsFolderName = "SA_R09TestRuns";

@@ -16,6 +16,8 @@ Returns the drawings the user saved in StockAnalyzer for a symbol on a daily, we
 | `endDate` | `string` | No | - | Evaluate the values at the last stored bar on or before this date (yyyy-MM-dd); later bars are never read. Default: the last stored bar. |
 | `lookbackBars` | `integer` | No | default: `10000`, min: `1`, max: `10000` | Stored bars loaded up to endDate for the values of bar-based tools (regression trend, anchored VWAP, classic pivot points). Default and maximum 10000. |
 | `allowUnregistered` | `boolean` | No | - | Accept a symbol that is not in the ticker list but has stored bars. Default false. |
+| `includeParameters` | `boolean` | No | - | Include saved style and parameter dictionary per object. Default true. |
+| `includeCalculatedValues` | `boolean` | No | - | Include Data-tab calculatedValues and valuesSupported (false skips bar loading/calculation; cannot be combined with lookbackBars). Default true. |
 
 ## Example Call
 

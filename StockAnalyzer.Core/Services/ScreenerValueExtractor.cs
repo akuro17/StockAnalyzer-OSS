@@ -1090,4 +1090,14 @@ public class ScreenerValueExtractor : IScreenerValueExtractor
 
         return PriceType.Close;
     }
+
+    /// <summary>
+    /// Exposes Screener's <see cref="PriceType"/> resolution for <see cref="ScreenerBacktestConditionBridge"/>
+    /// without altering or duplicating <see cref="ResolvePriceType(ScreenerIndicatorSideConfig)"/>.
+    /// </summary>
+    internal static PriceType ResolveSidePriceType(ScreenerIndicatorSideConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        return ResolvePriceType(config);
+    }
 }

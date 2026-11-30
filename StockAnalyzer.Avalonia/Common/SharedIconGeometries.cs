@@ -54,4 +54,13 @@ public static class SharedIconGeometries
 
     /// <summary>Pin off / unpinned glyph for auto-collapse panel state.</summary>
     public const string PinOff = "M2,5.27L3.28,4L20,20.72L18.73,22L12.8,16.07V22H11.2V16H6V14L8,12V11.27L2,5.27M16,12L18,14V16H17.82L8,6.18V4H7V2H17V4H16V12Z";
+
+    /// <summary>Aspect-ratio / Auto Fit ON icon geometry extracted from Assets/Icons/aspect_ratio.svg.</summary>
+    public const string AspectRatio = "M14,17h5V12H17v3H14v2ZM5,12H7V9h3V7H5v5ZM4,20q-0.82,0-1.41-0.59T2,18V6Q2,5.18 2.59,4.59T4,4H20q0.83,0 1.41,0.59Q22,5.18 22,6V18q0,0.82-0.59,1.41T20,20H4Z";
+
+    /// <summary>Fit-screen / Auto Fit OFF icon geometry extracted from Assets/Icons/fit_screen.svg.</summary>
+    public const string FitScreen = "M20,9V6H17V4h3q0.83,0 1.41,0.59Q22,5.18 22,6V9H20ZM2,9V6Q2,5.18 2.59,4.59T4,4H7V6H4V9H2ZM17,20V18h3V15h2v3q0,0.82-0.59,1.41T20,20H17ZM4,20q-0.82,0-1.41-0.59T2,18V15H4v3H7v2H4Zm2-4V8H18v8H6Z";
+
+    /// <summary>Gear icon geometry used by the bottom-right Price Scale Options button.</summary>
+    public const string PriceScaleGear = "M19.14,12.94c0.04-0.3,0.06-0.61,0.06-0.94c0-0.32-0.02-0.64-0.07-0.94l2.03-1.58c0.18-0.14,0.23-0.41,0.12-0.61 l-1.92-3.32c-0.12-0.22-0.37-0.29-0.59-0.22l-2.39,0.96c-0.5-0.38-1.03-0.7-1.62-0.94L14.4,2.81c-0.04-0.24-0.24-0.41-0.48-0.41 h-3.84c-0.24,0-0.43,0.17-0.47,0.41l-0.36,2.54c-0.59,0.24-1.13,0.57-1.62,0.94L5.24,5.33c-0.22-0.08-0.47,0-0.59,0.22L2.74,8.87 C2.62,9.08,2.66,9.34,2.86,9.48l2.03,1.58C4.84,11.36,4.81,11.69,4.81,12c0,0.31,0.02,0.64,0.07,0.94l-2.03,1.58 c-0.18,0.14-0.23,0.41-0.12,0.61l1.92,3.32c0.12,0.22,0.37,0.29,0.59,0.22l2.39-0.96c0.5,0.38,1.03,0.7,1.62,0.94l0.36,2.54 c0.05,0.24,0.24,0.41,0.48,0.41h3.84c0.24,0,0.44-0.17,0.47-0.41l0.36-2.54c0.59-0.24,1.13-0.56,1.62-0.94l2.39,0.96 c0.22,0.08,0.47,0,0.59-0.22l1.92-3.32c0.12-0.22,0.07-0.47-0.12-0.61L19.14,12.94z M12,15.6c-1.98,0-3.6-1.62-3.6-3.6 s1.62-3.6,3.6-3.6s3.6,1.62,3.6,3.6S13.98,15.6,12,15.6z";
 }

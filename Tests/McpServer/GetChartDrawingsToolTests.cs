@@ -461,4 +461,31 @@ public sealed class GetChartDrawingsToolTests : IDisposable
 
         Assert.False(DrawingAsOfRule.IsAfter(indexBased, new DateOnly(2000, 1, 1)));
     }
+
+    [Fact]
+    public async Task IncludeParametersAndCalculatedValuesFalse_OmitFieldsAndSkipBarLoad_WhileDefaultsStayByteIdentical()
+    {
+        var trend = Record("TrendLineObject", new[] { Point(10, _closes[10]), Point(Days + 15, _closes[40]) });
+        WriteDocument("Standard", trend);
+        var dispatcher = await StartAsync();
+
+        JsonElement omitted = Result(await CallAsync(dispatcher));
+        JsonElement explicitTrue = Result(await CallAsync(dispatcher, ",\"includeParameters\":true,\"includeCalculatedValues\":true"));
+        Assert.Equal(omitted.GetRawText(), explicitTrue.GetRawText());
+
+        // Suppressing parameters and calculatedValues keeps lookAheadSuspect when endDate is passed, and omits evaluationDate/parameters/calculatedValues/valuesSupported
+        JsonElement suppressed = Result(await CallAsync(dispatcher, $",\"endDate\":\"{DateText(60)}\",\"includeParameters\":false,\"includeCalculatedValues\":false"));
+        Assert.False(suppressed.TryGetProperty("evaluationDate", out _));
+        JsonElement obj = ObjectOf(suppressed, trend.ObjectId);
+        Assert.False(obj.TryGetProperty("parameters", out _));
+        Assert.False(obj.TryGetProperty("valuesSupported", out _));
+        Assert.False(obj.TryGetProperty("calculatedValues", out _));
+        Assert.True(obj.GetProperty("lookAheadSuspect").GetBoolean());
+
+        // lookbackBars cannot be combined with includeCalculatedValues: false
+        using JsonDocument conflict = (await McpTestSupport.CallAsync(dispatcher, Tool, $"{{\"symbol\":\"{Symbol}\",\"timeFrame\":\"D1\",\"includeCalculatedValues\":false,\"lookbackBars\":100}}"))!;
+        Assert.True(McpTestSupport.IsError(conflict));
+        Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(conflict));
+        Assert.Equal("lookbackBars", McpTestSupport.Structured(conflict).GetProperty("param").GetString());
+    }
 }

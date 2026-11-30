@@ -21,6 +21,7 @@ namespace StockAnalyzer.Core.Tests.Models.Training;
 /// docs/sa_step_log_OnnxTrainingFoundation) and added here in Task 10.
 /// </summary>
 [Collection("ChildProcess")]
+[Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
 public class TrainingConfigJsonTests
 {
     [Fact]

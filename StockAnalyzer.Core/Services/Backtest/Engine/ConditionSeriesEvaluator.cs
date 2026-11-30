@@ -69,7 +69,7 @@ public static class ConditionSeriesEvaluator
     public static (IReadOnlyList<StrategyIndicatorRequest> Requests, IReadOnlyDictionary<BacktestConditionSide, string> Mapping)
         BuildIndicatorRequests(IEnumerable<BacktestConditionSide> activeSides)
     {
-        var dedup = new Dictionary<(IndicatorType Type, string ParametersKey, string OutputName, TimeFrame? Frame, PriceType? PriceSource), string>();
+        var dedup = new Dictionary<(IndicatorType Type, string ParametersKey, string OutputName, TimeFrame? Frame, PriceType? PriceSource, int ForeignPeriodOffset, HigherTimeframeClosureRule ClosureRule), string>();
         var mapping = new Dictionary<BacktestConditionSide, string>();
         var requests = new List<StrategyIndicatorRequest>();
 
@@ -133,6 +133,12 @@ public static class ConditionSeriesEvaluator
 
             if (request.Frame is null || request.Frame == primaryFrame)
             {
+                if (request.ClosureRule == HigherTimeframeClosureRule.CalendarPeriodEnd && request.ForeignPeriodOffset > 0)
+                {
+                    throw new InvalidOperationException(
+                        $"StrategyIndicatorRequest '{request.Key}': SideFrameBar offset needs a coarser Frame than the run frame ({primaryFrame}).");
+                }
+
                 IIndicatorResult result = indicator.Calculate(coreCandles);
                 EnsureCalculationSucceeded(request, result);
                 series[request.Key] = ExtractRequestedSeries(result, request.OutputName, request.StrictOutputName).ToImmutableArray();
@@ -166,7 +172,16 @@ public static class ConditionSeriesEvaluator
             ImmutableArray<decimal?> foreignValues = ExtractRequestedSeries(foreignResult, request.OutputName, request.StrictOutputName)
                 .Take(foreignBarsImmutable.Length)
                 .ToImmutableArray();
-            series[request.Key] = TimeframeAlignment.Align(baseBarsImmutable, foreignBarsImmutable, foreignValues);
+            series[request.Key] = (request.ForeignPeriodOffset == 0 && request.ClosureRule == HigherTimeframeClosureRule.StrictNextPeriodStart)
+                ? TimeframeAlignment.Align(baseBarsImmutable, foreignBarsImmutable, foreignValues)
+                : TimeframeAlignment.AlignWithPeriodOffset(
+                    baseBarsImmutable,
+                    foreignBarsImmutable,
+                    foreignValues,
+                    primaryFrame,
+                    foreignFrame,
+                    request.ForeignPeriodOffset,
+                    request.ClosureRule);
         }
 
         return new IndicatorSeriesSet(series);
@@ -254,16 +269,29 @@ public static class ConditionSeriesEvaluator
         {
             throw new KeyNotFoundException("BacktestConditionSide was not mapped to an indicator key.");
         }
-        return indicators.ValueAt(key, barIndex - side.Offset);
+        int shift = side.OffsetUnit == BacktestOffsetUnit.SideFrameBar ? 0 : side.Offset;
+        return indicators.ValueAt(key, barIndex - shift);
     }
 
     private static void RegisterSide(
         BacktestConditionSide side,
-        Dictionary<(IndicatorType Type, string ParametersKey, string OutputName, TimeFrame? Frame, PriceType? PriceSource), string> dedup,
+        Dictionary<(IndicatorType Type, string ParametersKey, string OutputName, TimeFrame? Frame, PriceType? PriceSource, int ForeignPeriodOffset, HigherTimeframeClosureRule ClosureRule), string> dedup,
         Dictionary<BacktestConditionSide, string> mapping,
         List<StrategyIndicatorRequest> requests)
     {
-        (IndicatorType, string, string, TimeFrame?, PriceType?) dedupKey = (side.IndicatorType, ParametersContentKey(side.Parameters), side.OutputName, side.Frame, side.PriceSource);
+        int foreignPeriodOffset = side.OffsetUnit == BacktestOffsetUnit.SideFrameBar ? side.Offset : 0;
+        HigherTimeframeClosureRule closureRule = side.OffsetUnit == BacktestOffsetUnit.SideFrameBar
+            ? HigherTimeframeClosureRule.CalendarPeriodEnd
+            : HigherTimeframeClosureRule.StrictNextPeriodStart;
+
+        (IndicatorType, string, string, TimeFrame?, PriceType?, int, HigherTimeframeClosureRule) dedupKey = (
+            side.IndicatorType,
+            ParametersContentKey(side.Parameters),
+            side.OutputName,
+            side.Frame,
+            side.PriceSource,
+            foreignPeriodOffset,
+            closureRule);
         if (!dedup.TryGetValue(dedupKey, out string? key))
         {
             key = $"cond{dedup.Count}";
@@ -275,7 +303,9 @@ public static class ConditionSeriesEvaluator
                 side.Frame,
                 BacktestConditionValidator.NormalizeOutputName(side),
                 side.PriceSource,
-                StrictOutputName: true));
+                StrictOutputName: true,
+                ForeignPeriodOffset: foreignPeriodOffset,
+                ClosureRule: closureRule));
         }
         mapping[side] = key;
     }

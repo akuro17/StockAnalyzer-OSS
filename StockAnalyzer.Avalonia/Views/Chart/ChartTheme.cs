@@ -18,12 +18,6 @@ public static class ChartTheme
     public static readonly float MarginRight = StockAnalyzer.Core.ChartConstants.MarginRight;
 
     /// <summary>
-    /// Horizontal margin (legacy: used as left margin in some places).
-    /// Prefer MarginLeft/MarginRight for new code.
-    /// </summary>
-    public static readonly float MarginHorizontal = StockAnalyzer.Core.ChartConstants.MarginHorizontal;
-
-    /// <summary>
     /// Top margin for chart area.
     /// </summary>
     public static readonly float MarginTop = StockAnalyzer.Core.ChartConstants.MarginTop;

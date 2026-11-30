@@ -27,6 +27,7 @@ namespace StockAnalyzer.Core.Tests.Services;
 /// linear three-slot ONNX fixture (not trained) published into a real artifact store folder, so the store, the manifests and the hashes are the real ones.
 /// </summary>
 [Collection("PathDiscovery UIA environment")]
+[Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
 public sealed class RlPortfolioTransferTests : IDisposable
 {
     private static readonly DateOnly First = RlSourceFixture.FirstDay;

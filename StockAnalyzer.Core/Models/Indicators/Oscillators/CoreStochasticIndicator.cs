@@ -5,6 +5,12 @@ namespace StockAnalyzer.Core.Models.Indicators.Oscillators;
 [StockAnalyzerIndicator(IndicatorType.Stoch)]
 public class CoreStochasticIndicator : CoreIndicatorBase
 {
+    /// <summary>Series name of Slow %K (the Main series carries the same values).</summary>
+    public const string SlowKSeriesName = "Slow %K";
+
+    /// <summary>Series name of Slow %D.</summary>
+    public const string SlowDSeriesName = "Slow %D";
+
     public int KPeriod { get; set; } = 14;
     public int DPeriod { get; set; } = 3;
     public int Smooth { get; set; } = 3;
@@ -100,8 +106,8 @@ public class CoreStochasticIndicator : CoreIndicatorBase
         var results = new Dictionary<string, IReadOnlyList<decimal?>>
         {
             { IndicatorResult.MainSeriesName, slowK },
-            { "Slow %K", slowK },
-            { "Slow %D", slowD },
+            { SlowKSeriesName, slowK },
+            { SlowDSeriesName, slowD },
             { "PercentK", slowK },
             { "PercentD", slowD }
         };

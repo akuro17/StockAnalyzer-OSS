@@ -53,6 +53,7 @@ internal sealed class RlEnvironmentFactAttribute : FactAttribute
 /// folder with the period proposed by the application's own rule, the status, and the proof that the Data folder was not touched and that no file of the run is left.
 /// </summary>
 [Collection("ChildProcess")]
+[Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
 public sealed class RlExecutionEndToEndTests
 {
     private static readonly TimeSpan Patience = TimeSpan.FromMinutes(10);

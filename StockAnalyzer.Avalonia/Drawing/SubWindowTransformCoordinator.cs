@@ -41,7 +41,8 @@ public class SubWindowTransformCoordinator
         ChartLayoutContext layout,
         ChartDataSnapshot snapshot,
         ICoordinateTransform? mainTransform,
-        bool isSubWindowVisible)
+        bool isSubWindowVisible,
+        bool invertOscillator = false)
     {
         lock (_gate)
         {
@@ -61,17 +62,28 @@ public class SubWindowTransformCoordinator
                 isSubWindowVisible,
                 _seenGroups,
                 _groupBuffer,
-                (Coord: this, Layout: layout, Snapshot: snapshot, Main: mainTransform),
+                (Coord: this, Layout: layout, Snapshot: snapshot, Main: mainTransform, InvertOscillator: invertOscillator),
                 static (int panelIndex, CoreIndicatorSettings primary, IReadOnlyList<CoreIndicatorSettings>? group,
-                        (SubWindowTransformCoordinator Coord, ChartLayoutContext Layout, ChartDataSnapshot Snapshot, ICoordinateTransform Main) st) =>
+                        (SubWindowTransformCoordinator Coord, ChartLayoutContext Layout, ChartDataSnapshot Snapshot, ICoordinateTransform Main, bool InvertOscillator) st) =>
                 {
                     if (panelIndex >= st.Layout.PanelAreas.Count) return;
 
-                    var (minVal, maxVal) = group != null
-                        ? PanelValueRangeCalculator.CalculateGroup(st.Snapshot, group)
-                        : PanelValueRangeCalculator.Calculate(st.Snapshot, primary);
+                    var panelKey = DrawingPanelResolver.CreateKeyFromSetting(primary);
+                    var (minVal, maxVal) = PanelValueRangeCalculator.ResolveEffectiveRange(
+                        st.Snapshot,
+                        panelKey,
+                        primary,
+                        group,
+                        out _);
 
-                    st.Coord.ConfigurePanelTransform(panelIndex, st.Layout.PanelAreas[panelIndex], minVal, maxVal, st.Main, st.Snapshot);
+                    st.Coord.ConfigurePanelTransform(
+                        panelIndex,
+                        st.Layout.PanelAreas[panelIndex],
+                        minVal,
+                        maxVal,
+                        st.Main,
+                        st.Snapshot,
+                        st.InvertOscillator);
                     st.Coord._panelCountThisPass = panelIndex + 1;
                 });
 
@@ -93,7 +105,8 @@ public class SubWindowTransformCoordinator
         decimal minVal,
         decimal maxVal,
         ICoordinateTransform mainTransform,
-        ChartDataSnapshot snapshot)
+        ChartDataSnapshot snapshot,
+        bool invertOscillator)
     {
         double width = Math.Max(1.0, panelArea.Width);
         double height = Math.Max(1.0, panelArea.Height);
@@ -108,7 +121,7 @@ public class SubWindowTransformCoordinator
             yTransform.UpdateCanvasSize(width, height, 0, 0, width, height);
         }
 
-        yTransform.PriceScale = PriceScaleType.Linear;
+        yTransform.PriceScale = AxisScaleMath.ResolveSubPanelScaleType(mainTransform.PriceScale, invertOscillator);
         yTransform.SetPriceRange(minVal, maxVal);
 
         if (snapshot.Candles != null && snapshot.Candles.Count > 0)

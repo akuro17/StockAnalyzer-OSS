@@ -32,6 +32,7 @@ public sealed class AllocationMeasurementCollection
 /// Runs only when <see cref="MeasureVariable"/> is set; run it alone (<c>--filter</c>). No threshold is asserted: the test reports, and checks that the scan itself still works.
 /// </summary>
 [Collection(AllocationMeasurementCollection.Name)]
+[Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
 public sealed class ScreenerPointInTimeScanMeasurementTests
 {
     private const string MeasureVariable = "SA_PIT_SCAN_MEASURE";

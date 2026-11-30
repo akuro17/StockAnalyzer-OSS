@@ -25,6 +25,7 @@ namespace StockAnalyzer.Core.Tests.Services;
 
 /// <summary>Numerical ONNX/source/evaluation fixtures test integrity and lifecycle only; they are never trained-market qualification evidence.</summary>
 [Collection("ChildProcess")]
+[Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
 public sealed partial class RlGenerationAndQValueTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "sa_rl_generation_contract_" + Guid.NewGuid().ToString("N"));
