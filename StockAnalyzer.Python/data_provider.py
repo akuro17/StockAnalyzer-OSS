@@ -5,6 +5,8 @@ import datetime
 import time
 import random
 
+from symbol_validator import canonicalize_ticker
+
 # Conditional Import for yfinance (Local/Desktop only)
 try:
     import yfinance as yf
@@ -33,6 +35,18 @@ WHOLE_HISTORY_START_TS = 0
 NO_EVENT_VALUE = 0.0
 # Maximum number of imputed sample dates included in a single OHLCV imputation warning.
 MAX_IMPUTATION_SAMPLE_DATES = 5
+
+
+def prepare_provider_symbols(symbol: str) -> tuple[str, str]:
+    """Return ``(canonical_symbol, yf_symbol)`` for provider requests (e.g. ``('7203-T', '7203.T')``)."""
+    canonical = canonicalize_ticker(symbol, auto_suffix_japanese_code=True)
+    yf_symbol = re.sub(r"-([A-Z]{1,3})$", r".\1", canonical)
+    return canonical, yf_symbol
+
+
+def should_retry_original_spelling(canonical_symbol: str, yf_symbol: str) -> bool:
+    """True when the provider request spelling differs from the original hyphenated symbol (e.g. ``BRK-B``)."""
+    return yf_symbol != canonical_symbol
 
 
 class StockDataProvider:
@@ -74,12 +88,7 @@ class StockDataProvider:
         if not self.yf:
             raise RuntimeError("yfinance module not installed.")
 
-        symbol = symbol.strip().upper()
-        if re.match(r'^\d[0-9A-Z]{3}$', symbol):
-            symbol = symbol + "-T"
-
-        # Replace trailing hyphenated market suffix (-SS, -SZ, -T, -HK, etc.) with dot (.SS, .SZ, .T, etc.)
-        yf_symbol = re.sub(r'-([A-Z]{1,3})$', r'.\1', symbol)
+        symbol, yf_symbol = prepare_provider_symbols(symbol)
 
         # Resolve market timezone dynamically
         market_tz = "America/New_York"
@@ -123,7 +132,7 @@ class StockDataProvider:
                 backoff_seconds = min(30.0, (2 ** attempt) * random.uniform(0.8, 1.2))
                 time.sleep(backoff_seconds)
         
-        if (df_raw is None or df_raw.empty) and yf_symbol != symbol:
+        if (df_raw is None or df_raw.empty) and should_retry_original_spelling(symbol, yf_symbol):
             # A trailing "-X" is a market suffix for some tickers (7203-T -> 7203.T) but part of the name of a share class
             # (BRK-B), which Yahoo knows only with the hyphen. When the rewritten spelling returned nothing, retry once with
             # the original spelling.
@@ -237,20 +246,30 @@ class StockDataProvider:
         
         try:
             # Normalize symbol
-            symbol = symbol.strip().upper()
-            if re.match(r'^\d[0-9A-Z]{3}$', symbol):
-                symbol = symbol + "-T"
-            yf_symbol = re.sub(r'-([A-Z]{1,3})$', r'.\1', symbol)
+            symbol, yf_symbol = prepare_provider_symbols(symbol)
             res["providerSymbol"] = yf_symbol
             ticker = self.yf.Ticker(yf_symbol)
 
             # 1. Fetch info first (single round-trip).
-            # If info is empty/missing shortName, retry with ^ prefix for index symbols (e.g. GSPC -> ^GSPC)
+            # If info is empty/missing shortName, retry original hyphen spelling once (D-08-8d = C), then ^ index fallback.
             info = {}
             try:
                 info = ticker.info or {}
             except Exception as e:
                 logging.warning(f"Ticker info fetch failed for {symbol}: {e}")
+
+            if not info.get("shortName") and should_retry_original_spelling(symbol, yf_symbol):
+                logging.info(f"No shortName for {yf_symbol}, retrying once with the original spelling: {symbol}")
+                _orig_ticker = self.yf.Ticker(symbol)
+                try:
+                    _orig_info = _orig_ticker.info or {}
+                except Exception as e:
+                    logging.warning(f"Original-spelling retry info fetch failed for {symbol}: {e}")
+                    _orig_info = {}
+                if _orig_info.get("shortName"):
+                    ticker = _orig_ticker
+                    info = _orig_info
+                    res["providerSymbol"] = symbol
 
             if not info.get("shortName") and not yf_symbol.startswith("^"):
                 _index_sym = "^" + yf_symbol

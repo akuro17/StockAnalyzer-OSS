@@ -87,15 +87,66 @@ public class UserStrategyMetadataRepository
     /// background thread - subscribers must marshal to the UI thread themselves.</summary>
     public event Action<string>? StrategyChanged;
 
+    private static string CanonicalKey(string ticker) => Models.TickerSymbol.Canonicalize(ticker);
+    private static string StrategyChangedKey(string ticker) => ticker.Trim().Replace('.', '-');
+
+    private static bool TryNormalizePlainStrategyKey(string? ticker, out string canonicalKey, out string fileStem)
+    {
+        canonicalKey = string.Empty;
+        fileStem = string.Empty;
+        if (string.IsNullOrWhiteSpace(ticker)) return false;
+
+        string trimmed = ticker.Trim();
+        if (!AttestedFileNames.IsPlain(trimmed)) return false;
+
+        string stem = StrategyChangedKey(trimmed);
+        if (!AttestedFileNames.IsPlain(stem)) return false;
+
+        string canonical = CanonicalKey(trimmed);
+        if (!AttestedFileNames.IsPlain(canonical)) return false;
+
+        canonicalKey = canonical;
+        fileStem = stem;
+        return true;
+    }
+
+    private static string? ResolveSignalBundlesFilePath(string dir, string canonicalKey, string fileStem)
+    {
+        string primary = Path.Combine(dir, $"{fileStem}.signals.json");
+        if (File.Exists(primary)) return primary;
+
+        if (!string.Equals(canonicalKey, fileStem, StringComparison.Ordinal))
+        {
+            string canonicalPath = Path.Combine(dir, $"{canonicalKey}.signals.json");
+            if (File.Exists(canonicalPath)) return canonicalPath;
+        }
+
+        if (canonicalKey.Contains('-'))
+        {
+            string dotStem = fileStem.Contains('-') ? fileStem.Replace('-', '.') : canonicalKey.Replace('-', '.');
+            string dotPath = Path.Combine(dir, $"{dotStem}.signals.json");
+            if (File.Exists(dotPath)) return dotPath;
+
+            if (!string.Equals(canonicalKey, fileStem, StringComparison.Ordinal))
+            {
+                string canonicalDotPath = Path.Combine(dir, $"{canonicalKey.Replace('-', '.')}.signals.json");
+                if (File.Exists(canonicalDotPath)) return canonicalDotPath;
+            }
+        }
+
+        return null;
+    }
+
     public UserStrategyItem? GetCachedStrategy(string ticker)
     {
-        if (string.IsNullOrWhiteSpace(ticker)) return null;
-        return _cache.TryGetValue(ticker, out var item) ? item : null;
+        if (!TryNormalizePlainStrategyKey(ticker, out var key, out _)) return null;
+        return _cache.TryGetValue(key, out var item) ? item : null;
     }
 
     public UserStrategyItem? GetStrategy(string ticker)
     {
-        var cached = GetCachedStrategy(ticker);
+        if (!TryNormalizePlainStrategyKey(ticker, out var key, out _)) return null;
+        var cached = _cache.TryGetValue(key, out var cachedItem) ? cachedItem : null;
         if (cached != null) return cached;
 
         try
@@ -103,24 +154,24 @@ public class UserStrategyMetadataRepository
             var provider = MarketDataProvider;
             if (provider != null)
             {
-                var metaTask = provider.GetMetadataAsync(ticker);
+                var metaTask = provider.GetMetadataAsync(key);
                 if (metaTask.IsCompleted)
                 {
                     if (TryCreateItemFromMetadata(metaTask.Result, out var item))
                     {
-                        return _cache.GetOrAdd(ticker, item); // a save that won the race stays
+                        return _cache.GetOrAdd(key, item); // a save that won the race stays
                     }
                 }
                 else
                 {
                     // Asynchronously fetch in background to avoid blocking the calling UI thread
-                    _ = Task.Run(async () => await provider.GetMetadataAsync(ticker));
+                    _ = Task.Run(async () => await provider.GetMetadataAsync(key));
                 }
             }
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"Failed to load strategy from Parquet for {ticker}: {ex.Message}");
+            System.Diagnostics.Debug.WriteLine($"Failed to load strategy from Parquet for {key}: {ex.Message}");
         }
 
         return null;
@@ -138,24 +189,24 @@ public class UserStrategyMetadataRepository
     /// a false answer; the caller must not write.</exception>
     public async Task<UserStrategyItem?> GetStrategyAsync(string ticker, CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(ticker)) return null;
+        if (!TryNormalizePlainStrategyKey(ticker, out var key, out _)) return null;
 
-        var cached = GetCachedStrategy(ticker);
+        var cached = _cache.TryGetValue(key, out var cachedItem) ? cachedItem : null;
         if (cached != null) return cached;
 
         var provider = MarketDataProvider;
-        if (provider == null) return GetStrategy(ticker);
+        if (provider == null) return GetStrategy(key);
 
         ct.ThrowIfCancellationRequested();
-        var load = await provider.TryLoadStoredMetadataAsync(ticker).ConfigureAwait(false);
+        var load = await provider.TryLoadStoredMetadataAsync(key).ConfigureAwait(false);
         if (load.ReadFailed) throw new StrategyLoadFailedException(ticker);
 
         // The load registers what it found with UserStrategyMetadataRepository.Instance; this instance may be another one.
-        cached = GetCachedStrategy(ticker);
+        cached = GetCachedStrategy(key);
         if (cached != null) return cached;
         if (!TryCreateItemFromMetadata(load.Meta, out var item)) return null;
 
-        return _cache.GetOrAdd(ticker, item);
+        return _cache.GetOrAdd(key, item);
     }
 
     /// <summary>
@@ -206,18 +257,18 @@ public class UserStrategyMetadataRepository
     /// <exception cref="StrategyLoadFailedException">The stored strategy could not be read; nothing is changed.</exception>
     public async Task SetNotesAsync(string ticker, string? notes, CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(ticker)) return;
+        if (!TryNormalizePlainStrategyKey(ticker, out var key, out var fileStem)) return;
 
-        await GetStrategyAsync(ticker, ct).ConfigureAwait(false);
+        await GetStrategyAsync(key, ct).ConfigureAwait(false);
 
-        _savedTickers[ticker] = 0;
+        _savedTickers[key] = 0;
         var updated = _cache.AddOrUpdate(
-            ticker,
+            key,
             _ => new UserStrategyItem { Notes = notes },
             (_, current) => current with { Notes = notes });
         // Persist before notifying: a subscriber that throws must not leave the in-memory value ahead of the disk.
-        SchedulePersist(ticker, updated);
-        StrategyChanged?.Invoke(ticker);
+        SchedulePersist(key, updated);
+        StrategyChanged?.Invoke(fileStem);
     }
 
     /// <summary>Latest-wins persistence slot of one ticker (see <see cref="SchedulePersist"/>).</summary>
@@ -286,7 +337,7 @@ public class UserStrategyMetadataRepository
     public void SaveStrategy(string ticker, decimal? longVal, decimal? exitLong, decimal? stopLossLong, decimal? shortVal, decimal? exitShort, decimal? stopLossShort, string? notes,
         bool? isLong = null, bool? isTPLong = null, bool? isSLLong = null, bool? isShort = null, bool? isTPShort = null, bool? isSLShort = null, string? reminder = null)
     {
-        if (string.IsNullOrWhiteSpace(ticker)) return;
+        if (!TryNormalizePlainStrategyKey(ticker, out var key, out var fileStem)) return;
 
         var item = new UserStrategyItem
         {
@@ -308,12 +359,12 @@ public class UserStrategyMetadataRepository
             Notes = notes,
             Reminder = reminder
         };
-        _savedTickers[ticker] = 0;
-        _cache[ticker] = item;
-        StrategyChanged?.Invoke(ticker);
+        _savedTickers[key] = 0;
+        _cache[key] = item;
+        StrategyChanged?.Invoke(fileStem);
 
         // Persist into Data/Metadata/{ticker}.meta.parquet (ordered per ticker, latest item wins)
-        SchedulePersist(ticker, item);
+        SchedulePersist(key, item);
     }
 
     public void SaveStrategy(string ticker, decimal? entryPrice, decimal? targetPrice, decimal? stopLoss, string? notes)
@@ -324,9 +375,9 @@ public class UserStrategyMetadataRepository
     public void RegisterLoadedStrategy(string ticker, decimal? longVal, decimal? exitLong, decimal? stopLossLong, decimal? shortVal, decimal? exitShort, decimal? stopLossShort, string? notes,
         bool? isLong = null, bool? isTPLong = null, bool? isSLLong = null, bool? isShort = null, bool? isTPShort = null, bool? isSLShort = null, string? reminder = null)
     {
-        if (string.IsNullOrWhiteSpace(ticker)) return;
-        if (_savedTickers.ContainsKey(ticker)) return; // saved in this session: the cache is newer than anything a load read from the file
-        _cache.AddOrUpdate(ticker,
+        if (!TryNormalizePlainStrategyKey(ticker, out var key, out _)) return;
+        if (_savedTickers.ContainsKey(key)) return; // saved in this session: the cache is newer than anything a load read from the file
+        _cache.AddOrUpdate(key,
             _ => new UserStrategyItem
             {
                 Long = longVal,
@@ -380,19 +431,20 @@ public class UserStrategyMetadataRepository
 
     public List<StockAnalyzer.Core.Models.Screener.BundledSignalCondition> GetSignalBundles(string ticker)
     {
-        if (string.IsNullOrWhiteSpace(ticker)) return new List<StockAnalyzer.Core.Models.Screener.BundledSignalCondition>();
-        if (_signalBundlesCache.TryGetValue(ticker, out var cached)) return cached;
+        if (!TryNormalizePlainStrategyKey(ticker, out var key, out var fileStem))
+            return new List<StockAnalyzer.Core.Models.Screener.BundledSignalCondition>();
+        if (_signalBundlesCache.TryGetValue(key, out var cached)) return cached;
 
         try
         {
             string dir = ResolveSignalBundlesDirectory();
-            string path = Path.Combine(dir, $"{ticker}.signals.json");
-            if (!File.Exists(path) && SignalBundlesDirectory is null)
+            string? path = ResolveSignalBundlesFilePath(dir, key, fileStem);
+            if (path == null && SignalBundlesDirectory is null)
             {
-                string fallbackPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Data", "Metadata", $"{ticker}.signals.json");
-                if (File.Exists(fallbackPath)) path = fallbackPath;
+                string fallbackDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Data", "Metadata");
+                path = ResolveSignalBundlesFilePath(fallbackDir, key, fileStem);
             }
-            if (File.Exists(path))
+            if (path != null && File.Exists(path))
             {
                 string json = AtomicJsonFile.ReadAllText(path);
                 var list = JsonSerializer.Deserialize<List<StockAnalyzer.Core.Models.Screener.BundledSignalCondition>>(json);
@@ -410,13 +462,13 @@ public class UserStrategyMetadataRepository
                         }
                     }
                     // Add-if-absent: a save that filled the cache while the file was being read keeps its newer list.
-                    return _signalBundlesCache.GetOrAdd(ticker, list);
+                    return _signalBundlesCache.GetOrAdd(key, list);
                 }
             }
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"Failed to load signal bundles for {ticker}: {ex.Message}");
+            System.Diagnostics.Debug.WriteLine($"Failed to load signal bundles for {key}: {ex.Message}");
         }
 
         return new List<StockAnalyzer.Core.Models.Screener.BundledSignalCondition>();
@@ -455,12 +507,12 @@ public class UserStrategyMetadataRepository
 
     public void SaveSignalBundles(string ticker, IEnumerable<StockAnalyzer.Core.Models.Screener.BundledSignalCondition> bundles)
     {
-        if (string.IsNullOrWhiteSpace(ticker)) return;
+        if (!TryNormalizePlainStrategyKey(ticker, out var key, out var fileStem)) return;
         var list = bundles?.ToList() ?? new List<StockAnalyzer.Core.Models.Screener.BundledSignalCondition>();
-        _signalBundlesCache[ticker] = list;
+        _signalBundlesCache[key] = list;
 
         // The target is fixed on the caller's thread so a later change of SignalBundlesDirectory cannot redirect a queued save.
-        string path = Path.Combine(ResolveSignalBundlesDirectory(), $"{ticker}.signals.json");
+        string path = Path.Combine(ResolveSignalBundlesDirectory(), $"{fileStem}.signals.json");
         Task.Run(() =>
         {
             try
@@ -469,13 +521,13 @@ public class UserStrategyMetadataRepository
                 // ticker, so quick repeated saves can neither fail on the shared temporary file nor end with an older list.
                 lock (_signalBundlesSaveGates.GetOrAdd(path, _ => new object()))
                 {
-                    var newest = _signalBundlesCache.TryGetValue(ticker, out var current) ? current : list;
+                    var newest = _signalBundlesCache.TryGetValue(key, out var current) ? current : list;
                     AtomicJsonFile.Save(path, newest, SignalBundlesJsonOptions, preserveBackup: true);
                 }
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine($"Failed to save signal bundles for {ticker}: {ex.Message}");
+                System.Diagnostics.Debug.WriteLine($"Failed to save signal bundles for {key}: {ex.Message}");
             }
         });
     }

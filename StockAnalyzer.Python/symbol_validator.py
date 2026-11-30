@@ -7,10 +7,24 @@ same file with parity tests, so a rule changed on one side only fails there. Run
 from __future__ import annotations
 
 import json
+import os
+import re
 import sys
+import unicodedata
 from pathlib import Path
 
 CONTRACT_FILE: Path = Path(__file__).resolve().with_name("symbol_contract.json")
+
+# ASCII-strict 4-character Japanese stock code pattern (e.g. 7203, 285A), matching C# TickerHelper.IsFourDigitJapaneseCode.
+JAPANESE_CODE_PATTERN = re.compile(r"^[0-9][0-9A-Z]{3}$", re.ASCII)
+
+# Plain file-stem rules matching C# AttestedFileNames.IsPlain.
+_PLAIN_RESERVED_CHARS = frozenset('<>:"/\\|?*')
+_WINDOWS_DEVICE_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
 
 
 def _load_contract() -> dict:
@@ -69,6 +83,87 @@ def is_well_formed_ticker(symbol: object) -> bool:
         if ch in _INVALID_CHARS or _is_control(ord(ch)):
             return False
     return True
+
+
+def is_plain_file_stem(name: object) -> bool:
+    """True when ``name`` is safe as a cross-platform plain file stem (matches C# AttestedFileNames.IsPlain)."""
+    if not isinstance(name, str) or not name or not name.strip():
+        return False
+    if any(ch in _PLAIN_RESERVED_CHARS or ord(ch) < 0x20 for ch in name):
+        return False
+    if name.endswith(" ") or name.endswith("."):
+        return False
+    if name in (".", ".."):
+        return False
+    if not unicodedata.is_normalized("NFC", name):
+        return False
+    if name.split(".")[0].upper() in _WINDOWS_DEVICE_NAMES:
+        return False
+    return True
+
+
+def is_japanese_stock_code(symbol: object) -> bool:
+    """True when ``symbol`` is a strict uppercase 4-char Japanese stock code matching ``^[0-9][0-9A-Z]{3}$`` (ASCII only)."""
+    return isinstance(symbol, str) and JAPANESE_CODE_PATTERN.fullmatch(symbol) is not None
+
+
+def canonicalize_ticker(symbol: str, auto_suffix_japanese_code: bool = False) -> str:
+    """Return canonical ticker form (trimmed, upper-case, '.' replaced by '-'), optionally appending '-T' for Japanese codes."""
+    if not isinstance(symbol, str):
+        raise TypeError("symbol must be a str")
+    canonical = _trim(symbol).upper().replace(".", "-")
+    if auto_suffix_japanese_code and is_japanese_stock_code(canonical):
+        return f"{canonical}-T"
+    return canonical
+
+
+def validate_and_canonicalize_ticker(raw_symbol: object, auto_suffix_japanese_code: bool = False) -> str | None:
+    """Verify-before-canonicalize guard: validates raw symbol safety before '.' -> '-' conversion, then re-validates."""
+    if not is_well_formed_ticker(raw_symbol):
+        return None
+    trimmed = _trim(raw_symbol)  # type: ignore[arg-type]
+    if not is_plain_file_stem(trimmed):
+        return None
+    canonical = canonicalize_ticker(trimmed, auto_suffix_japanese_code=auto_suffix_japanese_code)
+    if not is_well_formed_ticker(canonical) or not is_plain_file_stem(canonical):
+        return None
+    return canonical
+
+
+def resolve_parquet_path(directory: str, symbol: str, suffix: str) -> str | None:
+    """Resolve existing Parquet path in ``directory`` checking canonical, '^'-toggled, and '.' <-> '-' alias candidates."""
+    if not directory or not symbol or not is_plain_file_stem(symbol):
+        return None
+    candidates = [symbol, symbol[1:] if symbol.startswith("^") else "^" + symbol]
+    initial_count = len(candidates)
+    for i in range(initial_count):
+        s = candidates[i]
+        if "." in s:
+            candidates.append(s.replace(".", "-"))
+        if "-" in s:
+            candidates.append(s.replace("-", "."))
+    for candidate in candidates:
+        path = os.path.join(directory, f"{candidate}{suffix}")
+        if os.path.exists(path):
+            return path
+    return None
+
+
+def remove_legacy_alias_file(legacy_path: str | None, canonical_path: str, log=None) -> bool:
+    """Best-effort post-commit removal of a superseded legacy alias file distinct from ``canonical_path``."""
+    if not legacy_path:
+        return False
+    if os.path.normcase(os.path.abspath(legacy_path)) == os.path.normcase(os.path.abspath(canonical_path)):
+        return False
+    if not os.path.exists(legacy_path):
+        return False
+    try:
+        os.remove(legacy_path)
+        return True
+    except OSError as exc:
+        if log is not None:
+            log.warning(f"Could not remove legacy file {legacy_path}: {exc}")
+        return False
 
 
 def check_contract(contract: dict) -> list[str]:

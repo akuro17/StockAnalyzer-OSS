@@ -330,17 +330,21 @@ public class ParquetMarketDataProvider : IMarketDataProvider
             throw new DataUnavailableException("The ticker list could not be read.");
         }
 
-        var deduplicatedList = rawList
-            .Where(s => !string.IsNullOrWhiteSpace(s))
-            .Select(s => TickerSymbol.Canonicalize(s))
-            .Where(s =>
+        var deduplicatedList = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var raw in rawList)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            if (!TryNormalizePlainCanonicalSymbol(raw, out var normalized))
             {
-                if (AttestedFileNames.IsPlain(s)) return true;
-                _logger.LogWarning("Ignored unsafe ticker symbol '{Symbol}' in master ticker list.", s);
-                return false;
-            })
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
+                _logger.LogWarning("Ignored unsafe ticker symbol '{Symbol}' in master ticker list.", raw.Trim());
+                continue;
+            }
+            if (seen.Add(normalized))
+            {
+                deduplicatedList.Add(normalized);
+            }
+        }
 
         _logger.LogTrace("Loaded {Count} available tickers from master list: {Path}", deduplicatedList.Count, path);
         return deduplicatedList;
@@ -349,8 +353,7 @@ public class ParquetMarketDataProvider : IMarketDataProvider
     public async Task AddTickerAsync(string symbol)
     {
         if (string.IsNullOrWhiteSpace(symbol)) return;
-        symbol = TickerSymbol.Canonicalize(symbol);
-        if (!AttestedFileNames.IsPlain(symbol))
+        if (!TryNormalizePlainCanonicalSymbol(symbol, out var canonical))
         {
             _logger.LogWarning("Rejected unsafe ticker symbol '{Symbol}' in AddTickerAsync.", symbol);
             throw new ArgumentException($"Ticker symbol '{symbol}' is not a valid plain file name stem.", nameof(symbol));
@@ -358,9 +361,9 @@ public class ParquetMarketDataProvider : IMarketDataProvider
 
         await UpdateTickerListAsync(list =>
         {
-            if (!list.Contains(symbol, StringComparer.OrdinalIgnoreCase))
+            if (!list.Contains(canonical, StringComparer.OrdinalIgnoreCase))
             {
-                list.Add(symbol);
+                list.Add(canonical);
                 return true;
             }
             return false;
@@ -371,16 +374,17 @@ public class ParquetMarketDataProvider : IMarketDataProvider
     {
         if (symbols == null) return;
 
-        var normalizedSymbols = symbols
-            .Where(s => !string.IsNullOrWhiteSpace(s))
-            .Select(s => TickerSymbol.Canonicalize(s))
-            .Where(s =>
+        var normalizedSymbols = new List<string>();
+        foreach (var raw in symbols)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            if (!TryNormalizePlainCanonicalSymbol(raw, out var canonical))
             {
-                if (AttestedFileNames.IsPlain(s)) return true;
-                _logger.LogWarning("Ignored unsafe ticker symbol '{Symbol}' in AddTickersAsync.", s);
-                return false;
-            })
-            .ToList();
+                _logger.LogWarning("Ignored unsafe ticker symbol '{Symbol}' in AddTickersAsync.", raw);
+                continue;
+            }
+            normalizedSymbols.Add(canonical);
+        }
 
         if (normalizedSymbols.Count == 0) return;
 
@@ -789,6 +793,12 @@ public class ParquetMarketDataProvider : IMarketDataProvider
 
     public async Task<TickerMetadata> FetchMetadataFromPythonAsync(string ticker)
     {
+        if (!TryNormalizeMetadataSymbol(ticker, out var canonical))
+        {
+            _logger.LogWarning("Cannot fetch metadata via Python: Invalid ticker symbol '{Ticker}'", ticker);
+            return TickerMetadata.Unknown;
+        }
+
         await _metadataSemaphore.WaitAsync();
         try
         {
@@ -822,14 +832,14 @@ public class ParquetMarketDataProvider : IMarketDataProvider
                     using var dp = py.Import("data_provider");
                     using var providerClass = dp.GetAttr("StockDataProvider");
                     using var provider = providerClass.Invoke();
-                    using var pyTicker = new PyString(ticker);
+                    using var pyTicker = new PyString(canonical);
                     using var result = provider.InvokeMethod("get_ticker_metadata", pyTicker);
 
                     using (var status = result["status"])
                     {
                         if (status.ToString() != "ok")
                         {
-                            return new TickerMetadata(ticker, ticker, "", "", "", "");
+                            return new TickerMetadata(canonical, canonical, "", "", "", "");
                         }
                     }
 
@@ -902,8 +912,8 @@ public class ParquetMarketDataProvider : IMarketDataProvider
                     using var lastClose = result["lastClose"];
 
                     var rawMeta = new TickerMetadata(
-                        Normalize(shortName, ticker),
-                        Normalize(longName, ticker),
+                        Normalize(shortName, canonical),
+                        Normalize(longName, canonical),
                         Normalize(country),
                         Normalize(sector),
                         Normalize(industry),
@@ -970,7 +980,7 @@ public class ParquetMarketDataProvider : IMarketDataProvider
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex, "Failed to fetch metadata for {Ticker} via Python", ticker);
+                    _logger.LogWarning(ex, "Failed to fetch metadata for {Ticker} via Python", canonical);
                     return TickerMetadata.Unknown;
                 }
             });
@@ -978,10 +988,10 @@ public class ParquetMarketDataProvider : IMarketDataProvider
             // Persist successful fetch results
             if (!string.IsNullOrEmpty(meta.ShortName))
             {
-                await SaveMetadataToDiskAsync(ticker, meta);
+                await SaveMetadataToDiskAsync(canonical, meta);
             }
 
-            _metadataCache[ticker] = (meta, DateTime.UtcNow);
+            _metadataCache[canonical] = (meta, DateTime.UtcNow);
             return meta;
         }
         finally
@@ -993,11 +1003,17 @@ public class ParquetMarketDataProvider : IMarketDataProvider
     public async Task SaveStrategyMetadataAsync(string ticker, decimal? longVal, decimal? exitLong, decimal? stopLossLong, decimal? shortVal, decimal? exitShort, decimal? stopLossShort, string? notes,
         bool? isLong = null, bool? isTPLong = null, bool? isSLLong = null, bool? isShort = null, bool? isTPShort = null, bool? isSLShort = null, string? reminder = null)
     {
-        var loadResult = await TryLoadStoredMetadataAsync(ticker);
+        if (!TryNormalizeMetadataSymbol(ticker, out var canonical))
+        {
+            _logger.LogWarning("Cannot save strategy metadata: Invalid ticker symbol '{Ticker}'", ticker);
+            throw new ArgumentException($"Invalid ticker symbol '{ticker}'.", nameof(ticker));
+        }
+
+        var loadResult = await TryLoadStoredMetadataAsync(canonical);
         if (loadResult.ReadFailed)
         {
-            _logger.LogError("Aborting SaveStrategyMetadataAsync for {Ticker}: Disk read failed and overwriting would destroy existing metadata.", ticker);
-            throw new InvalidOperationException($"Cannot save strategy metadata for {ticker} because loading existing metadata failed.");
+            _logger.LogError("Aborting SaveStrategyMetadataAsync for {Ticker}: Disk read failed and overwriting would destroy existing metadata.", canonical);
+            throw new InvalidOperationException($"Cannot save strategy metadata for {canonical} because loading existing metadata failed.");
         }
         var existing = loadResult.Meta;
         var updated = existing with
@@ -1020,7 +1036,7 @@ public class ParquetMarketDataProvider : IMarketDataProvider
             IsTPShort = isTPShort ?? existing.IsTPShort,
             IsSLShort = isSLShort ?? existing.IsSLShort
         };
-        await SaveMetadataAsync(ticker, updated);
+        await SaveMetadataAsync(canonical, updated);
     }
 
     public async Task SaveStrategyMetadataAsync(string ticker, decimal? entryPrice, decimal? targetPrice, decimal? stopLoss, string? notes)
@@ -1030,7 +1046,7 @@ public class ParquetMarketDataProvider : IMarketDataProvider
 
     public Task SaveMetadataAsync(string ticker, TickerMetadata meta)
     {
-        if (!AttestedFileNames.IsPlain(ticker))
+        if (!TryNormalizeMetadataSymbol(ticker, out var canonical))
         {
             _logger.LogWarning("Cannot save metadata: Invalid ticker symbol '{Ticker}'", ticker);
             return Task.CompletedTask;
@@ -1038,15 +1054,15 @@ public class ParquetMarketDataProvider : IMarketDataProvider
 
         if (meta.Tag != null)
         {
-            _userTags[ticker] = meta.Tag;
+            _userTags[canonical] = meta.Tag;
         }
-        _metadataCache[ticker] = (meta, DateTime.UtcNow);
-        return SaveMetadataToDiskAsync(ticker, meta);
+        _metadataCache[canonical] = (meta, DateTime.UtcNow);
+        return SaveMetadataToDiskAsync(canonical, meta);
     }
 
     private async Task SaveMetadataToDiskAsync(string ticker, TickerMetadata meta)
     {
-        if (!AttestedFileNames.IsPlain(ticker))
+        if (!TryNormalizeMetadataSymbol(ticker, out var canonical))
         {
             _logger.LogWarning("Cannot save metadata to disk: Invalid ticker symbol '{Ticker}'", ticker);
             return;
@@ -1054,21 +1070,21 @@ public class ParquetMarketDataProvider : IMarketDataProvider
 
         if (string.IsNullOrEmpty(meta.Tag))
         {
-            if (_userTags.TryGetValue(ticker, out var userTag) && !string.IsNullOrEmpty(userTag))
+            if (_userTags.TryGetValue(canonical, out var userTag) && !string.IsNullOrEmpty(userTag))
             {
                 meta = meta with { Tag = userTag };
             }
-            else if (_metadataCache.TryGetValue(ticker, out var cached) && !string.IsNullOrEmpty(cached.Meta.Tag))
+            else if (_metadataCache.TryGetValue(canonical, out var cached) && !string.IsNullOrEmpty(cached.Meta.Tag))
             {
                 meta = meta with { Tag = cached.Meta.Tag };
             }
         }
         else
         {
-            _userTags[ticker] = meta.Tag;
+            _userTags[canonical] = meta.Tag;
         }
 
-        var strategy = UserStrategyMetadataRepository.Instance.GetCachedStrategy(ticker);
+        var strategy = UserStrategyMetadataRepository.Instance.GetCachedStrategy(canonical);
         if (strategy != null)
         {
             meta = meta with
@@ -1097,7 +1113,7 @@ public class ParquetMarketDataProvider : IMarketDataProvider
         {
             try { Directory.CreateDirectory(_metadataPath); } catch { /* Ignore creation errors, will fail on save */ }
         }
-        var finalPath = Path.Combine(_metadataPath, $"{ticker}.meta.parquet");
+        var finalPath = Path.Combine(_metadataPath, $"{canonical}{ReinforcementLearning.RlLocalParquetReader.MetadataFileSuffix}");
         var tempPath = finalPath + ".tmp";
         var duckDbPath = tempPath.Replace("\\", "/");
 
@@ -1352,11 +1368,24 @@ public class ParquetMarketDataProvider : IMarketDataProvider
                     {
                         File.Move(tempPath, finalPath);
                     }
-                    _logger.LogTrace("Saved metadata for {Ticker} to disk.", ticker);
+                    _logger.LogTrace("Saved metadata for {Ticker} to disk.", canonical);
+
+                    // Post-commit cleanup only: remove superseded dot-alias file once the canonical file is safely committed.
+                    if (canonical.Contains('-'))
+                    {
+                        var dotAliasPath = Path.Combine(
+                            _metadataPath,
+                            $"{canonical.Replace('-', '.')}{ReinforcementLearning.RlLocalParquetReader.MetadataFileSuffix}");
+                        if (File.Exists(dotAliasPath) &&
+                            !string.Equals(Path.GetFullPath(dotAliasPath), Path.GetFullPath(finalPath), Common.PathDiscovery.PathComparison))
+                        {
+                            Common.BestEffortFile.TryDelete(dotAliasPath);
+                        }
+                    }
                 }
                 else
                 {
-                    _logger.LogWarning("Metadata save failed: Temporary file is missing or empty for {Ticker} at {Path}", ticker, tempPath);
+                    _logger.LogWarning("Metadata save failed: Temporary file is missing or empty for {Ticker} at {Path}", canonical, tempPath);
                 }
             }
         }
@@ -1364,24 +1393,24 @@ public class ParquetMarketDataProvider : IMarketDataProvider
         {
             // Cleanup incomplete temp file
             try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
-            _logger.LogError(ex, "Failed to save metadata to disk for {Ticker}", ticker);
+            _logger.LogError(ex, "Failed to save metadata to disk for {Ticker}", canonical);
         }
     }
 
     public async ValueTask<TickerMetadata> GetMetadataAsync(string ticker)
     {
-        if (string.IsNullOrWhiteSpace(ticker)) return TickerMetadata.Unknown;
+        if (!TryNormalizeMetadataSymbol(ticker, out var canonical)) return TickerMetadata.Unknown;
 
         // 1. Memory Check
-        if (_metadataCache.TryGetValue(ticker, out var cached))
+        if (_metadataCache.TryGetValue(canonical, out var cached))
         {
             // Simple TTL: 24h for valid data, 1m for empty/error/fallback results
-            var isFallback = string.IsNullOrEmpty(cached.Meta.ShortName) || cached.Meta.ShortName.Equals(ticker, StringComparison.OrdinalIgnoreCase);
+            var isFallback = string.IsNullOrEmpty(cached.Meta.ShortName) || cached.Meta.ShortName.Equals(canonical, StringComparison.OrdinalIgnoreCase);
             var ttl = isFallback ? TimeSpan.FromMinutes(1) : TimeSpan.FromHours(24);
             if (DateTime.UtcNow - cached.Timestamp < ttl)
             {
                 var result = cached.Meta;
-                if (string.IsNullOrEmpty(result.Tag) && _userTags.TryGetValue(ticker, out var uTag) && !string.IsNullOrEmpty(uTag))
+                if (string.IsNullOrEmpty(result.Tag) && _userTags.TryGetValue(canonical, out var uTag) && !string.IsNullOrEmpty(uTag))
                 {
                     result = result with { Tag = uTag };
                 }
@@ -1390,12 +1419,12 @@ public class ParquetMarketDataProvider : IMarketDataProvider
         }
 
         // 2. Disk Check (NEW: Primary local source)
-        var diskMeta = await LoadMetadataFromDiskAsync(ticker);
-        if (_userTags.TryGetValue(ticker, out var userTag) && !string.IsNullOrEmpty(userTag))
+        var diskMeta = await LoadMetadataFromDiskAsync(canonical);
+        if (_userTags.TryGetValue(canonical, out var userTag) && !string.IsNullOrEmpty(userTag))
         {
             diskMeta = diskMeta with { Tag = userTag };
         }
-        else if (_metadataCache.TryGetValue(ticker, out var prevCached) && !string.IsNullOrEmpty(prevCached.Meta.Tag) && string.IsNullOrEmpty(diskMeta.Tag))
+        else if (_metadataCache.TryGetValue(canonical, out var prevCached) && !string.IsNullOrEmpty(prevCached.Meta.Tag) && string.IsNullOrEmpty(diskMeta.Tag))
         {
             diskMeta = diskMeta with { Tag = prevCached.Meta.Tag };
         }
@@ -1405,25 +1434,25 @@ public class ParquetMarketDataProvider : IMarketDataProvider
             if (!diskMeta.MetadataLastUpdated.HasValue)
             {
                 diskMeta = diskMeta with { MetadataLastUpdated = DateTime.UtcNow };
-                await SaveMetadataToDiskAsync(ticker, diskMeta);
+                await SaveMetadataToDiskAsync(canonical, diskMeta);
             }
-            _metadataCache[ticker] = (diskMeta, DateTime.UtcNow);
+            _metadataCache[canonical] = (diskMeta, DateTime.UtcNow);
             return diskMeta;
         }
 
         // 3. User-Triggered Throttled Python Fetch
         // NOTE: We no longer auto-fetch here as per user constraint.
         // Python fetch is ONLY triggered via manual Sync calls that write back to disk.
-        var fallbackMeta = new TickerMetadata(ticker, ticker, "", "Unknown", "Unknown", "");
+        var fallbackMeta = new TickerMetadata(canonical, canonical, "", "Unknown", "Unknown", "");
         if (!string.IsNullOrEmpty(diskMeta.Tag))
         {
             fallbackMeta = fallbackMeta with { Tag = diskMeta.Tag };
         }
-        else if (_userTags.TryGetValue(ticker, out var uTagFallback) && !string.IsNullOrEmpty(uTagFallback))
+        else if (_userTags.TryGetValue(canonical, out var uTagFallback) && !string.IsNullOrEmpty(uTagFallback))
         {
             fallbackMeta = fallbackMeta with { Tag = uTagFallback };
         }
-        _metadataCache[ticker] = (fallbackMeta, DateTime.UtcNow);
+        _metadataCache[canonical] = (fallbackMeta, DateTime.UtcNow);
         return fallbackMeta;
     }
 
@@ -1446,16 +1475,16 @@ public class ParquetMarketDataProvider : IMarketDataProvider
 
     private async Task<MetadataDiskLoad> TryLoadMetadataFromDiskAsync(string ticker)
     {
-        if (!AttestedFileNames.IsPlain(ticker))
+        if (!TryNormalizeMetadataSymbol(ticker, out var canonical))
         {
             _logger.LogWarning("Cannot load metadata: Invalid ticker symbol '{Ticker}'", ticker);
             return new MetadataDiskLoad(TickerMetadata.Unknown, ReadFailed: false);
         }
 
-        var filePath = Path.Combine(_metadataPath, $"{ticker}.meta.parquet").Replace("\\", "/");
-        if (!File.Exists(filePath))
+        var filePath = ResolveMetadataFilePath(_metadataPath, canonical);
+        if (filePath == null)
         {
-            _logger.LogWarning("Metadata file does not exist for {Ticker} at path {Path}", ticker, filePath);
+            _logger.LogWarning("Metadata file does not exist for {Ticker} under {MetadataPath}", canonical, _metadataPath);
             return new MetadataDiskLoad(TickerMetadata.Unknown, ReadFailed: false);
         }
 
@@ -1531,16 +1560,16 @@ public class ParquetMarketDataProvider : IMarketDataProvider
                         var loadedTag = GetString(ColTag);
                         if (!string.IsNullOrEmpty(loadedTag))
                         {
-                            _userTags[ticker] = loadedTag;
+                            _userTags[canonical] = loadedTag;
                         }
-                        else if (_userTags.TryGetValue(ticker, out var storedTag) && !string.IsNullOrEmpty(storedTag))
+                        else if (_userTags.TryGetValue(canonical, out var storedTag) && !string.IsNullOrEmpty(storedTag))
                         {
                             loadedTag = storedTag;
                         }
 
                         var rawMeta = new TickerMetadata(
-                            GetString(ColShortName) ?? ticker,
-                            GetString(ColLongName) ?? ticker,
+                            GetString(ColShortName) ?? canonical,
+                            GetString(ColLongName) ?? canonical,
                             GetString(ColRegion) ?? "",
                             GetString(ColSector) ?? "",
                             GetString(ColIndustry) ?? "",
@@ -1649,14 +1678,14 @@ public class ParquetMarketDataProvider : IMarketDataProvider
                         if (rawMeta.Long != null || rawMeta.ExitLong != null || rawMeta.StopLossLong != null || rawMeta.Short != null || rawMeta.ExitShort != null || rawMeta.StopLossShort != null || rawMeta.Notes != null || rawMeta.Reminder != null ||
                             rawMeta.IsLong != null || rawMeta.IsTPLong != null || rawMeta.IsSLLong != null || rawMeta.IsShort != null || rawMeta.IsTPShort != null || rawMeta.IsSLShort != null)
                         {
-                            UserStrategyMetadataRepository.Instance.RegisterLoadedStrategy(ticker, rawMeta.Long, rawMeta.ExitLong, rawMeta.StopLossLong, rawMeta.Short, rawMeta.ExitShort, rawMeta.StopLossShort, rawMeta.Notes,
+                            UserStrategyMetadataRepository.Instance.RegisterLoadedStrategy(canonical, rawMeta.Long, rawMeta.ExitLong, rawMeta.StopLossLong, rawMeta.Short, rawMeta.ExitShort, rawMeta.StopLossShort, rawMeta.Notes,
                                 rawMeta.IsLong, rawMeta.IsTPLong, rawMeta.IsSLLong, rawMeta.IsShort, rawMeta.IsTPShort, rawMeta.IsSLShort, rawMeta.Reminder);
                         }
                         var finalMeta = FundamentalsCalculator.CalculateDerived(rawMeta);
-                        _logger.LogInformation("Successfully loaded metadata for {Ticker} from disk. ShortName: {ShortName}, ROE: {ROE}", ticker, finalMeta.ShortName, finalMeta.ReturnOnEquity);
+                        _logger.LogInformation("Successfully loaded metadata for {Ticker} from disk. ShortName: {ShortName}, ROE: {ROE}", canonical, finalMeta.ShortName, finalMeta.ReturnOnEquity);
                         return finalMeta;
                     }
-                    _logger.LogWarning("No metadata row found for {Ticker} in Parquet file", ticker);
+                    _logger.LogWarning("No metadata row found for {Ticker} in Parquet file", canonical);
                     return TickerMetadata.Unknown;
                 }, CancellationToken.None);
                 return new MetadataDiskLoad(loaded, ReadFailed: false);
@@ -1664,7 +1693,7 @@ public class ParquetMarketDataProvider : IMarketDataProvider
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to load metadata from disk for {Ticker}", ticker);
+            _logger.LogError(ex, "Failed to load metadata from disk for {Ticker}", canonical);
             return new MetadataDiskLoad(TickerMetadata.Unknown, ReadFailed: true);
         }
     }
@@ -1672,7 +1701,11 @@ public class ParquetMarketDataProvider : IMarketDataProvider
     public void InvalidateMetadataCache(string ticker)
     {
         if (string.IsNullOrWhiteSpace(ticker)) return;
-        _metadataCache.TryRemove(ticker, out _);
+        if (TryNormalizeMetadataSymbol(ticker, out var canonical))
+        {
+            _metadataCache.TryRemove(canonical, out _);
+        }
+        _metadataCache.TryRemove(ticker.Trim(), out _);
     }
 
     public async Task<System.DateTimeOffset?> GetTimeSeriesLastUpdatedAsync(string symbol)
@@ -1748,9 +1781,43 @@ public class ParquetMarketDataProvider : IMarketDataProvider
         return map;
     }
 
-    internal static string? ResolveFilePath(string basePath, string symbol)
+    internal static bool TryNormalizeMetadataSymbol(string? ticker, out string canonical) =>
+        TryNormalizePlainCanonicalSymbol(ticker, out canonical);
+
+    internal static bool TryNormalizePlainCanonicalSymbol(string? ticker, out string canonical)
     {
-        if (string.IsNullOrWhiteSpace(symbol)) return null;
+        canonical = string.Empty;
+        if (string.IsNullOrWhiteSpace(ticker))
+        {
+            return false;
+        }
+
+        string trimmed = ticker.Trim();
+        // Validate plain-filename rules BEFORE '.' -> '-' canonicalization so trailing '.' or reserved device stems (e.g. "victim.", "CON.T") are rejected.
+        if (!AttestedFileNames.IsPlain(trimmed))
+        {
+            return false;
+        }
+
+        string candidate = TickerSymbol.Canonicalize(trimmed);
+        if (!AttestedFileNames.IsPlain(candidate))
+        {
+            return false;
+        }
+
+        canonical = candidate;
+        return true;
+    }
+
+    internal static string? ResolveFilePath(string basePath, string symbol) =>
+        ResolveFilePathCore(basePath, symbol, ".parquet");
+
+    internal static string? ResolveMetadataFilePath(string basePath, string symbol) =>
+        ResolveFilePathCore(basePath, symbol, ReinforcementLearning.RlLocalParquetReader.MetadataFileSuffix);
+
+    private static string? ResolveFilePathCore(string basePath, string symbol, string extension)
+    {
+        if (string.IsNullOrWhiteSpace(basePath) || string.IsNullOrWhiteSpace(symbol)) return null;
 
         // The symbol becomes a file name below; a name that is not a plain file name (separators, "..", reserved characters, device names)
         // could leave the data folder, so it resolves to "not found".
@@ -1776,7 +1843,7 @@ public class ParquetMarketDataProvider : IMarketDataProvider
 
         for (int i = 0; i < candidates.Count; i++)
         {
-            var path = Path.Combine(basePath, $"{candidates[i]}.parquet").Replace("\\", "/");
+            var path = Path.Combine(basePath, $"{candidates[i]}{extension}").Replace("\\", "/");
             if (File.Exists(path)) return path;
         }
 

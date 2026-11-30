@@ -124,8 +124,8 @@ public sealed class StoredPeriodAdvisor : IStoredPeriodAdvisor
                 try
                 {
                     string? source = ParquetMarketDataProvider.ResolveFilePath(dailyFolder, symbol);
-                    string? metadataFile = source is null ? null : Path.Combine(metadataFolder, Path.GetFileNameWithoutExtension(source) + RlLocalParquetReader.MetadataFileSuffix);
-                    if (source is null || !File.Exists(metadataFile)) continue;
+                    string? metadataFile = source is null ? null : ParquetMarketDataProvider.ResolveMetadataFilePath(metadataFolder, Path.GetFileNameWithoutExtension(source));
+                    if (source is null || metadataFile is null) continue;
                     RlLocalSourceFiles.ValidatePath(dailyFolder, source);
                     RlLocalSourceFiles.ValidatePath(metadataFolder, metadataFile!);
                     session ??= new RlLocalParquetSession(_limits);

@@ -121,3 +121,41 @@ def test_unknown_currency_pair_root_ends_with_the_index_retry_and_none():
     yf = FakeYf()  # nothing is known: three attempts with the symbol itself, then the index retry only (no original-spelling retry)
     assert _fetch(yf, "A=X") is None
     assert yf.asked == ["A=X", "A=X", "A=X", "^A=X"]
+
+
+class _FakeMetaTicker:
+    def __init__(self, info):
+        self.info = info
+        self.fast_info = {"last_price": 450.0, "regularMarketPreviousClose": 445.0}
+
+
+class _FakeYfMetadata:
+    def __init__(self, mapping):
+        self._mapping = mapping
+        self.asked = []
+
+    def Ticker(self, symbol):
+        self.asked.append(symbol)
+        return self._mapping.get(symbol, _FakeMetaTicker({}))
+
+
+def test_get_ticker_metadata_retries_original_hyphen_spelling_for_share_class():
+    provider = data_provider.StockDataProvider()
+    provider.yf = _FakeYfMetadata({
+        "BRK-B": _FakeMetaTicker({
+            "shortName": "Berkshire Hathaway Inc.",
+            "longName": "Berkshire Hathaway Inc.",
+            "sector": "Financial Services",
+            "industry": "Insurance - Diversified",
+            "country": "United States",
+            "currency": "USD",
+        }),
+    })
+
+    res = provider.get_ticker_metadata("BRK-B")
+
+    assert res["status"] == "ok"
+    assert res["shortName"] == "Berkshire Hathaway Inc."
+    assert res["providerSymbol"] == "BRK-B"
+    assert res["resolvedAsIndex"] is False
+    assert provider.yf.asked == ["BRK.B", "BRK-B"]

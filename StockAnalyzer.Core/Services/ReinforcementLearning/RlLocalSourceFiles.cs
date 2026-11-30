@@ -29,8 +29,8 @@ internal static class RlLocalSourceFiles
             ?? throw new FileNotFoundException("Unavailable: no existing Data/Daily Parquet matches the requested symbol.");
         string mapped = Path.GetFileNameWithoutExtension(source);
         // Metadata is reference information, never an additional time-series input.
-        string metadataFile = Path.Combine(metadata, mapped + RlLocalParquetReader.MetadataFileSuffix);
-        if (!File.Exists(metadataFile)) throw new FileNotFoundException("Unavailable: existing local symbol metadata is required.", metadataFile);
+        string metadataFile = ParquetMarketDataProvider.ResolveMetadataFilePath(metadata, mapped)
+            ?? throw new FileNotFoundException("Unavailable: existing local symbol metadata is required.", Path.Combine(metadata, mapped + RlLocalParquetReader.MetadataFileSuffix));
         Directory.CreateDirectory(destination);
         long bound = Math.Min(RlContract.BufferByteLimit, checked((long)limits.MaxTensorSizeMiB * TrainingResourceOverrides.MiB));
         string sourceHash = await CopyAsync(daily, source, Path.Combine(destination, RlFiles.RawParquet), bound, ct).ConfigureAwait(false);
@@ -38,7 +38,7 @@ internal static class RlLocalSourceFiles
         // Named folders may be called anything; the manifest always describes the approved logical files (the rule RlSourceSnapshot checks) and never a real path.
         return folders is null
             ? new(Path.GetRelativePath(Directory.GetParent(daily)!.FullName, Path.GetFullPath(source)).Replace('\\', '/'),
-                mapped, sourceHash, Path.GetRelativePath(Directory.GetParent(metadata)!.FullName, metadataFile).Replace('\\', '/'), metadataHash)
+                mapped, sourceHash, LogicalIdentity(MarketDataSettings.DefaultMetadataDataPath, mapped + RlLocalParquetReader.MetadataFileSuffix), metadataHash)
             : new(LogicalIdentity(MarketDataSettings.DefaultDailyDataPath, mapped + ".parquet"),
                 mapped, sourceHash, LogicalIdentity(MarketDataSettings.DefaultMetadataDataPath, mapped + RlLocalParquetReader.MetadataFileSuffix), metadataHash);
     }

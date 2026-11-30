@@ -68,8 +68,8 @@ public static class RlPanelPreflightEvaluator
                 if (symbol.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || symbol.Contains('/') || symbol.Contains('\\'))
                 { statuses[symbol] = Status(RlPanelSymbolStatus.ReadError, detail: "The symbol is not a safe file name."); continue; }
                 string? source = ParquetMarketDataProvider.ResolveFilePath(dailyFolder, symbol);
-                string? metadataFile = source is null ? null : Path.Combine(metadataFolder, Path.GetFileNameWithoutExtension(source) + RlLocalParquetReader.MetadataFileSuffix);
-                if (source is null || !File.Exists(metadataFile)) { statuses[symbol] = Status(RlPanelSymbolStatus.MissingFile); continue; }
+                string? metadataFile = source is null ? null : ParquetMarketDataProvider.ResolveMetadataFilePath(metadataFolder, Path.GetFileNameWithoutExtension(source));
+                if (source is null || metadataFile is null) { statuses[symbol] = Status(RlPanelSymbolStatus.MissingFile); continue; }
                 RlLocalSourceFiles.ValidatePath(dailyFolder, source);
                 RlLocalSourceFiles.ValidatePath(metadataFolder, metadataFile!);
                 var meta = RlLocalParquetReader.ReadMetadata(metadataFile!);

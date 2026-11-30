@@ -6,7 +6,14 @@ import logging
 import argparse
 import polars as pl
 from data_provider import StockDataProvider
-from symbol_validator import is_well_formed_ticker
+from symbol_validator import (
+    canonicalize_ticker,
+    is_plain_file_stem,
+    is_well_formed_ticker,
+    remove_legacy_alias_file,
+    resolve_parquet_path,
+    validate_and_canonicalize_ticker,
+)
 
 # Setup Logging
 logging.basicConfig(
@@ -18,6 +25,111 @@ logger = logging.getLogger(__name__)
 
 # Configuration
 DEFAULT_METADATA_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "Data", "Metadata"))
+
+# Single Source of Truth for provider-managed metadata columns (overwritten on refresh).
+# Every column outside this set (tag, notes, reminder, strategy prices/flags, and any future C# user columns) is dynamically preserved.
+PROVIDER_METADATA_SCHEMA = {
+    "short_name": pl.String,
+    "long_name": pl.String,
+    "region": pl.String,
+    "sector": pl.String,
+    "industry": pl.String,
+    "currency": pl.String,
+    "current_price": pl.Float64,
+    "last_close": pl.Float64,
+
+    # Fundamentals
+    "return_on_equity": pl.Float64,
+    "return_on_assets": pl.Float64,
+    "gross_margins": pl.Float64,
+    "operating_margins": pl.Float64,
+    "profit_margins": pl.Float64,
+    "current_ratio": pl.Float64,
+    "debt_to_equity": pl.Float64,
+    "ebitda": pl.Float64,
+    "free_cashflow": pl.Float64,
+    "operating_cashflow": pl.Float64,
+    "trailing_pe": pl.Float64,
+    "forward_pe": pl.Float64,
+    "price_to_book": pl.Float64,
+    "trailing_eps": pl.Float64,
+    "forward_eps": pl.Float64,
+    "book_value": pl.Float64,
+    "shares_outstanding": pl.Float64,
+    "float_shares": pl.Float64,
+    "short_ratio": pl.Float64,
+    "short_percent_of_float": pl.Float64,
+    "held_percent_insiders": pl.Float64,
+    "held_percent_institutions": pl.Float64,
+    "long_business_summary": pl.String,
+    "full_time_employees": pl.Int64,
+    "fifty_two_week_high": pl.Float64,
+    "fifty_two_week_low": pl.Float64,
+    "revenue_growth": pl.Float64,
+    "earnings_growth": pl.Float64,
+    "enterprise_value": pl.Float64,
+    "enterprise_to_ebitda": pl.Float64,
+    "beta": pl.Float64,
+    "payout_ratio": pl.Float64,
+    "dividend_rate": pl.Float64,
+    "dividend_yield": pl.Float64,
+    "total_debt": pl.Float64,
+    "total_cash": pl.Float64,
+    "total_revenue": pl.Float64,
+    "market_cap": pl.Float64,
+
+    # Additional raw fields
+    "price_to_sales_trailing_12_months": pl.Float64,
+    "enterprise_to_revenue": pl.Float64,
+    "ebitda_margins": pl.Float64,
+    "quick_ratio": pl.Float64,
+    "average_volume": pl.Float64,
+
+    # Derived
+    "pbr_calculated": pl.Float64,
+    "dividend_yield_calculated": pl.Float64,
+    "earnings_yield": pl.Float64,
+    "fcf_yield": pl.Float64,
+    "fcf_margin": pl.Float64,
+    "net_debt": pl.Float64,
+    "net_debt_to_ebitda": pl.Float64,
+    "dividend_coverage": pl.Float64,
+    "pct_from_fifty_two_week_high": pl.Float64,
+    "float_ratio": pl.Float64,
+    "market_cap_per_employee": pl.Float64,
+    "peg_ratio": pl.Float64,
+    "operating_cash_flow_yield": pl.Float64,
+    "net_cash_ratio": pl.Float64,
+    "price_to_cash_flow_ratio": pl.Float64,
+    "net_debt_equity_ratio": pl.Float64,
+    "fifty_two_week_range_position": pl.Float64,
+    "daily_turnover_rate": pl.Int32,
+    "average_turnover_rate": pl.Int32,
+    "daily_float_turnover_ratio": pl.Int32,
+    "average_float_turnover": pl.Int32,
+
+    # New yfinance metadata fields
+    "quote_type": pl.String,
+    "exchange_timezone_name": pl.String,
+    "gmt_offset_milliseconds": pl.Int64,
+    "ex_dividend_date": pl.Int64,
+    "last_fiscal_year_end": pl.Int64,
+    "most_recent_quarter": pl.Int64,
+    "target_high_price": pl.Float64,
+    "target_low_price": pl.Float64,
+    "target_mean_price": pl.Float64,
+    "target_median_price": pl.Float64,
+    "recommendation_key": pl.String,
+    "recommendation_mean": pl.Float64,
+    "number_of_analyst_opinions": pl.Int64,
+
+    # Timestamp
+    "metadata_last_updated": pl.Int32,
+}
+
+# metadata_version MUST be included here: Python writes raw Version-1 ratios while C# writes 100x Version-2 percentages.
+# Preserving metadata_version=2 on a Python-written file would silently under-scale percentage metrics by 100x.
+PROVIDER_MANAGED_COLUMNS = frozenset(PROVIDER_METADATA_SCHEMA.keys()) | {"metadata_version"}
 
 def to_float(val):
     if val is None or val == "" or val == "N/A" or val == "None":
@@ -189,23 +301,67 @@ def impute_missing_metadata(meta: dict) -> dict:
 
     return m
 
+def _normalize_tag_series(series: pl.Series) -> pl.Series:
+    raw_val = series[0] if len(series) > 0 else None
+    clean_tag = str(raw_val).strip() if raw_val is not None and str(raw_val).strip() else None
+    return pl.Series("tag", [clean_tag], dtype=pl.String)
+
+
+def preserve_user_columns(df: pl.DataFrame, existing_path: str | None, *, strict: bool = True) -> pl.DataFrame:
+    """Preserve all non-provider user/strategy columns from ``existing_path`` while guaranteeing ``tag: pl.String``."""
+    if existing_path and os.path.exists(existing_path):
+        try:
+            existing_df = pl.read_parquet(existing_path)
+            if existing_df.height > 0:
+                user_cols = [c for c in existing_df.columns if c not in PROVIDER_MANAGED_COLUMNS]
+                for col_name in user_cols:
+                    series = existing_df.get_column(col_name).head(1)
+                    if col_name == "tag":
+                        series = _normalize_tag_series(series)
+                    df = df.with_columns(series.alias(col_name))
+        except Exception as e:
+            if strict:
+                logger.error(f"Aborting metadata write because existing user columns could not be read from {existing_path}: {e}")
+                raise
+            logger.warning(f"Could not preserve existing user columns from {existing_path}: {e}")
+
+    if "tag" not in df.columns:
+        df = df.with_columns(pl.lit(None).cast(pl.String).alias("tag"))
+    return df
+
+
+def _atomic_write_parquet(df: pl.DataFrame, output_path: str) -> None:
+    tmp_path = f"{output_path}.tmp"
+    try:
+        df.write_parquet(tmp_path)
+        os.replace(tmp_path, output_path)
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+
 def update_ticker_metadata(symbol, metadata_root=DEFAULT_METADATA_ROOT, impute_missing=False):
-    """Fetch metadata for a ticker and save it as a parquet file."""
-    if not is_well_formed_ticker(symbol):
+    """Fetch metadata for a ticker and save it atomically as a canonical ``{symbol}.meta.parquet`` file."""
+    canonical_symbol = validate_and_canonicalize_ticker(symbol, auto_suffix_japanese_code=True)
+    if canonical_symbol is None:
         logger.error(f"Invalid ticker symbol: {symbol!r}")
         return False
     os.makedirs(metadata_root, exist_ok=True)
-    
-    logger.info(f"Fetching metadata for {symbol} (impute_missing={impute_missing})...")
+
+    logger.info(f"Fetching metadata for {canonical_symbol} (impute_missing={impute_missing})...")
     provider = StockDataProvider()
-    metadata = provider.get_ticker_metadata(symbol)
-    
+    metadata = provider.get_ticker_metadata(canonical_symbol)
+
     if metadata.get("status") == "ok":
         if impute_missing:
             metadata = impute_missing_metadata(metadata)
-        # Check if local daily parquet exists to compute accurate 52-week high/low
-        daily_parquet = os.path.abspath(os.path.join(metadata_root, "..", "Daily", f"{symbol}.parquet"))
-        if os.path.exists(daily_parquet):
+        # Check if local daily parquet exists (canonical first, dot/caret fallback) to compute accurate 52-week high/low
+        daily_dir = os.path.abspath(os.path.join(metadata_root, "..", "Daily"))
+        daily_parquet = resolve_parquet_path(daily_dir, canonical_symbol, ".parquet")
+        if daily_parquet is not None:
             try:
                 df_daily = pl.read_parquet(daily_parquet)
                 if not df_daily.is_empty() and "date" in df_daily.columns:
@@ -216,7 +372,7 @@ def update_ticker_metadata(symbol, metadata_root=DEFAULT_METADATA_ROOT, impute_m
                         metadata["fiftyTwoWeekHigh"] = float(df_year["high"].max())
                         metadata["fiftyTwoWeekLow"] = float(df_year["low"].min())
             except Exception as e:
-                logger.warning(f"Could not compute 52-week high/low from daily parquet for {symbol}: {e}")
+                logger.warning(f"Could not compute 52-week high/low from daily parquet for {canonical_symbol}: {e}")
 
         # Prepare data for Parquet (Strict schema compliance with C# ParquetMarketDataProvider)
         data = {
@@ -318,153 +474,226 @@ def update_ticker_metadata(symbol, metadata_root=DEFAULT_METADATA_ROOT, impute_m
             "metadata_last_updated": [None]
         }
         
-        # Define explicit schema to prevent Polars from inferring types as Null or mismatched types when fields are None
-        schema = {
-            "short_name": pl.String,
-            "long_name": pl.String,
-            "region": pl.String,
-            "sector": pl.String,
-            "industry": pl.String,
-            "currency": pl.String,
-            "current_price": pl.Float64,
-            "last_close": pl.Float64,
-            
-            # Fundamentals
-            "return_on_equity": pl.Float64,
-            "return_on_assets": pl.Float64,
-            "gross_margins": pl.Float64,
-            "operating_margins": pl.Float64,
-            "profit_margins": pl.Float64,
-            "current_ratio": pl.Float64,
-            "debt_to_equity": pl.Float64,
-            "ebitda": pl.Float64,
-            "free_cashflow": pl.Float64,
-            "operating_cashflow": pl.Float64,
-            "trailing_pe": pl.Float64,
-            "forward_pe": pl.Float64,
-            "price_to_book": pl.Float64,
-            "trailing_eps": pl.Float64,
-            "forward_eps": pl.Float64,
-            "book_value": pl.Float64,
-            "shares_outstanding": pl.Float64,
-            "float_shares": pl.Float64,
-            "short_ratio": pl.Float64,
-            "short_percent_of_float": pl.Float64,
-            "held_percent_insiders": pl.Float64,
-            "held_percent_institutions": pl.Float64,
-            "long_business_summary": pl.String,
-            "full_time_employees": pl.Int64,
-            "fifty_two_week_high": pl.Float64,
-            "fifty_two_week_low": pl.Float64,
-            "revenue_growth": pl.Float64,
-            "earnings_growth": pl.Float64,
-            "enterprise_value": pl.Float64,
-            "enterprise_to_ebitda": pl.Float64,
-            "beta": pl.Float64,
-            "payout_ratio": pl.Float64,
-            "dividend_rate": pl.Float64,
-            "dividend_yield": pl.Float64,
-            "total_debt": pl.Float64,
-            "total_cash": pl.Float64,
-            "total_revenue": pl.Float64,
-            "market_cap": pl.Float64,
-            
-            # Additional raw fields
-            "price_to_sales_trailing_12_months": pl.Float64,
-            "enterprise_to_revenue": pl.Float64,
-            "ebitda_margins": pl.Float64,
-            "quick_ratio": pl.Float64,
-            "average_volume": pl.Float64,
+        df = pl.DataFrame(data, schema=PROVIDER_METADATA_SCHEMA)
 
-            # Derived
-            "pbr_calculated": pl.Float64,
-            "dividend_yield_calculated": pl.Float64,
-            "earnings_yield": pl.Float64,
-            "fcf_yield": pl.Float64,
-            "fcf_margin": pl.Float64,
-            "net_debt": pl.Float64,
-            "net_debt_to_ebitda": pl.Float64,
-            "dividend_coverage": pl.Float64,
-            "pct_from_fifty_two_week_high": pl.Float64,
-            "float_ratio": pl.Float64,
-            "market_cap_per_employee": pl.Float64,
-            "peg_ratio": pl.Float64,
-            "operating_cash_flow_yield": pl.Float64,
-            "net_cash_ratio": pl.Float64,
-            "price_to_cash_flow_ratio": pl.Float64,
-            "net_debt_equity_ratio": pl.Float64,
-            "fifty_two_week_range_position": pl.Float64,
-            "daily_turnover_rate": pl.Int32,
-            "average_turnover_rate": pl.Int32,
-            "daily_float_turnover_ratio": pl.Int32,
-            "average_float_turnover": pl.Int32,
-            
-            # New yfinance metadata fields
-            "quote_type": pl.String,
-            "exchange_timezone_name": pl.String,
-            "gmt_offset_milliseconds": pl.Int64,
-            "ex_dividend_date": pl.Int64,
-            "last_fiscal_year_end": pl.Int64,
-            "most_recent_quarter": pl.Int64,
-            "target_high_price": pl.Float64,
-            "target_low_price": pl.Float64,
-            "target_mean_price": pl.Float64,
-            "target_median_price": pl.Float64,
-            "recommendation_key": pl.String,
-            "recommendation_mean": pl.Float64,
-            "number_of_analyst_opinions": pl.Int64,
+        # Preserve all user-managed columns from canonical file first, or legacy dot-alias fallback
+        output_path = os.path.join(metadata_root, f"{canonical_symbol}.meta.parquet")
+        existing_meta_path = resolve_parquet_path(metadata_root, canonical_symbol, ".meta.parquet")
+        try:
+            df = preserve_user_columns(df, existing_meta_path, strict=True)
+        except Exception:
+            return False
 
-            # Timestamp
-            "metadata_last_updated": pl.Int32
-        }
-        
-        # Preserve user-defined custom 'tag' column if existing in target metadata file
-        output_path = os.path.join(metadata_root, f"{symbol}.meta.parquet")
-        existing_tag = None
-        if os.path.exists(output_path):
-            try:
-                existing_df = pl.read_parquet(output_path)
-                if "tag" in existing_df.columns and len(existing_df) > 0:
-                    val = existing_df["tag"][0]
-                    if val is not None and str(val).strip():
-                        existing_tag = str(val).strip()
-            except Exception as e:
-                logger.warning(f"Could not read existing tag from {output_path}: {e}")
+        # Atomic Safe Write (write .tmp then os.replace directly; remove legacy dot file only post-commit)
+        _atomic_write_parquet(df, output_path)
+        remove_legacy_alias_file(existing_meta_path, output_path, logger)
 
-        data["tag"] = [existing_tag]
-        schema["tag"] = pl.String
-
-        df = pl.DataFrame(data, schema=schema)
-        
-        # Save as .meta.parquet (Atomic Safe Write)
-        tmp_path = f"{output_path}.tmp"
-        
-        df.write_parquet(tmp_path)
-        
-        if os.path.exists(output_path):
-            os.remove(output_path)
-        os.replace(tmp_path, output_path)
-        
-        logger.info(f"Saved metadata for {symbol} to {output_path}")
+        logger.info(f"Saved metadata for {canonical_symbol} to {output_path}")
         return True
     else:
-        logger.error(f"Failed to fetch metadata for {symbol}: {metadata.get('message', 'Unknown error')}")
+        logger.error(f"Failed to fetch metadata for {canonical_symbol}: {metadata.get('message', 'Unknown error')}")
         return False
+
+
+def _has_non_empty_value(val) -> bool:
+    if val is None:
+        return False
+    if isinstance(val, str):
+        return bool(val.strip())
+    return True
+
+
+def _extract_metadata_updated_epoch_ns(df: pl.DataFrame) -> int | None:
+    if df.height == 0 or "metadata_last_updated" not in df.columns:
+        return None
+    val = df["metadata_last_updated"][0]
+    if val is None:
+        return None
+    if isinstance(val, datetime.datetime):
+        dt = val if val.tzinfo is not None else val.replace(tzinfo=datetime.timezone.utc)
+        return int(dt.timestamp() * 1_000_000_000)
+    if isinstance(val, datetime.date):
+        dt = datetime.datetime(val.year, val.month, val.day, tzinfo=datetime.timezone.utc)
+        return int(dt.timestamp() * 1_000_000_000)
+    if isinstance(val, (int, float)):
+        return int(val)
+    return None
+
+
+def _merge_metadata_frames(source_df: pl.DataFrame, source_path: str, target_df: pl.DataFrame, target_path: str) -> pl.DataFrame:
+    src_updated = _extract_metadata_updated_epoch_ns(source_df)
+    tgt_updated = _extract_metadata_updated_epoch_ns(target_df)
+    src_mtime = os.stat(source_path).st_mtime_ns
+    tgt_mtime = os.stat(target_path).st_mtime_ns
+
+    if src_updated is not None and tgt_updated is not None:
+        source_newer = (src_updated, src_mtime) > (tgt_updated, tgt_mtime)
+    else:
+        source_newer = src_mtime > tgt_mtime
+
+    winner_df, loser_df = (source_df, target_df) if source_newer else (target_df, source_df)
+
+    winner_short = winner_df["short_name"][0] if winner_df.height > 0 and "short_name" in winner_df.columns else None
+    loser_short = loser_df["short_name"][0] if loser_df.height > 0 and "short_name" in loser_df.columns else None
+    market_df = loser_df if (not _has_non_empty_value(winner_short) and _has_non_empty_value(loser_short)) else winner_df
+
+    merged_columns: list[pl.Series] = []
+    for col in market_df.columns:
+        if col in PROVIDER_MANAGED_COLUMNS:
+            merged_columns.append(market_df.get_column(col).head(1))
+
+    all_user_cols: list[str] = []
+    for col in list(winner_df.columns) + list(loser_df.columns):
+        if col not in PROVIDER_MANAGED_COLUMNS and col not in all_user_cols:
+            all_user_cols.append(col)
+
+    for col in all_user_cols:
+        w_series = winner_df.get_column(col).head(1) if col in winner_df.columns and winner_df.height > 0 else None
+        l_series = loser_df.get_column(col).head(1) if col in loser_df.columns and loser_df.height > 0 else None
+        w_val = w_series[0] if w_series is not None and len(w_series) > 0 else None
+        chosen = w_series if (_has_non_empty_value(w_val) or l_series is None) else l_series
+        if chosen is None:
+            continue
+        if col == "tag":
+            chosen = _normalize_tag_series(chosen)
+        merged_columns.append(chosen.alias(col))
+
+    if "tag" not in [s.name for s in merged_columns]:
+        merged_columns.append(pl.Series("tag", [None], dtype=pl.String))
+
+    return pl.DataFrame(merged_columns)
+
+
+def migrate_legacy_dots(
+    metadata_root: str = DEFAULT_METADATA_ROOT,
+    apply: bool = False,
+    merge_conflicts: bool = False,
+    exclude: set[str] | None = None,
+    keep_legacy_dots: bool = False,
+) -> dict:
+    """Scan ``metadata_root`` for legacy dotted ``.meta.parquet`` files and migrate/merge them to canonical stems."""
+    summary = {
+        "apply": apply,
+        "migrated": 0,
+        "merged": 0,
+        "skipped_protected": 0,
+        "skipped_excluded": 0,
+        "errors": 0,
+        "actions": [],
+    }
+    if not os.path.isdir(metadata_root):
+        return summary
+
+    exclude_set: set[str] = set()
+    for item in (exclude or set()):
+        cleaned = item.strip()
+        if not cleaned:
+            continue
+        norm = canonicalize_ticker(cleaned)
+        exclude_set.add(norm)
+        exclude_set.add(cleaned.upper())
+
+    suffix = ".meta.parquet"
+    for filename in sorted(os.listdir(metadata_root)):
+        if not filename.endswith(suffix):
+            continue
+        source_path = os.path.join(metadata_root, filename)
+        if not os.path.isfile(source_path):
+            continue
+        stem = filename[: -len(suffix)]
+        if "." not in stem:
+            continue
+        canonical = validate_and_canonicalize_ticker(stem, auto_suffix_japanese_code=False)
+        if canonical is None or canonical == stem:
+            continue
+
+        if canonical in exclude_set or stem.upper() in exclude_set:
+            summary["skipped_excluded"] += 1
+            summary["actions"].append(("SKIP-EXCLUDED", filename, f"{canonical}{suffix}"))
+            logger.info(f"[SKIP-EXCLUDED] {filename}")
+            continue
+
+        target_name = f"{canonical}{suffix}"
+        target_path = os.path.join(metadata_root, target_name)
+        has_conflict = os.path.exists(target_path) and os.path.normcase(os.path.abspath(target_path)) != os.path.normcase(os.path.abspath(source_path))
+
+        if has_conflict and not merge_conflicts:
+            summary["skipped_protected"] += 1
+            summary["actions"].append(("SKIP-PROTECTED", filename, target_name))
+            logger.info(f"[SKIP-PROTECTED] {filename} -> {target_name} (existing target protected)")
+            continue
+
+        try:
+            if has_conflict:
+                if apply:
+                    source_df = pl.read_parquet(source_path)
+                    target_df = pl.read_parquet(target_path)
+                    merged_df = _merge_metadata_frames(source_df, source_path, target_df, target_path)
+                    _atomic_write_parquet(merged_df, target_path)
+                    if not keep_legacy_dots:
+                        remove_legacy_alias_file(source_path, target_path, logger)
+                summary["merged"] += 1
+                summary["actions"].append(("MERGE", filename, target_name))
+                logger.info(f"[MERGE{' (dry-run)' if not apply else ''}] {filename} -> {target_name}")
+            else:
+                if apply:
+                    source_df = pl.read_parquet(source_path)
+                    if "tag" in source_df.columns and source_df.height > 0:
+                        source_df = source_df.with_columns(_normalize_tag_series(source_df.get_column("tag").head(1)))
+                    _atomic_write_parquet(source_df, target_path)
+                    if not keep_legacy_dots:
+                        remove_legacy_alias_file(source_path, target_path, logger)
+                summary["migrated"] += 1
+                summary["actions"].append(("MIGRATE", filename, target_name))
+                logger.info(f"[MIGRATE{' (dry-run)' if not apply else ''}] {filename} -> {target_name}")
+        except Exception as e:
+            summary["errors"] += 1
+            summary["actions"].append(("ERROR", filename, str(e)))
+            logger.error(f"[ERROR] {filename}: {e}")
+
+    return summary
+
 
 def main():
     parser = argparse.ArgumentParser(description="Update ticker metadata.")
-    parser.add_argument("--ticker", "-t", type=str, required=True, help="Specific ticker to update.")
+    parser.add_argument("--ticker", "-t", type=str, required=False, help="Specific ticker to update.")
     parser.add_argument("--impute-missing", action="store_true", help="Enable estimation/imputation of missing metadata indicators.")
+    parser.add_argument("--migrate-legacy-dots", action="store_true", help="Scan Data/Metadata for dotted filenames and migrate to canonical '-' stems (dry-run unless --apply).")
+    parser.add_argument("--apply", action="store_true", help="Apply filesystem changes for --migrate-legacy-dots (default is dry-run).")
+    parser.add_argument("--merge-conflicts", action="store_true", help="Merge when both dotted and canonical files exist (default skips existing canonical files).")
+    parser.add_argument("--exclude", type=str, default="", help="Comma-separated ticker stems to exclude from --migrate-legacy-dots.")
+    parser.add_argument("--keep-legacy-dots", action="store_true", help="Keep original dotted files after migrating/merging.")
     args = parser.parse_args()
 
-    if not is_well_formed_ticker(args.ticker):
+    if args.migrate_legacy_dots:
+        if args.ticker:
+            parser.error("--ticker cannot be combined with --migrate-legacy-dots.")
+        excludes = {s.strip() for s in args.exclude.split(",") if s.strip()}
+        result = migrate_legacy_dots(
+            apply=args.apply,
+            merge_conflicts=args.merge_conflicts,
+            exclude=excludes,
+            keep_legacy_dots=args.keep_legacy_dots,
+        )
+        logger.info(
+            f"Legacy dot migration summary (apply={result['apply']}): "
+            f"migrated={result['migrated']}, merged={result['merged']}, "
+            f"skipped_protected={result['skipped_protected']}, skipped_excluded={result['skipped_excluded']}, errors={result['errors']}"
+        )
+        if result["errors"] > 0:
+            sys.exit(1)
+        return
+
+    if not args.ticker:
+        parser.error("--ticker is required unless --migrate-legacy-dots is specified.")
+
+    canonical_symbol = validate_and_canonicalize_ticker(args.ticker, auto_suffix_japanese_code=True)
+    if canonical_symbol is None:
         logger.error(f"Invalid ticker symbol: {args.ticker!r}")
-        import sys
         sys.exit(1)
 
-    success = update_ticker_metadata(args.ticker, impute_missing=args.impute_missing)
+    success = update_ticker_metadata(canonical_symbol, impute_missing=args.impute_missing)
     if not success:
-        import sys
         sys.exit(1)
 
 if __name__ == "__main__":

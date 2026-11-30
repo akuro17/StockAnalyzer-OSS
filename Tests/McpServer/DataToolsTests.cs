@@ -442,6 +442,35 @@ public sealed class DataToolsTests : IDisposable
     }
 
     [Fact]
+    public async Task GetTickerMetadata_ReadsLegacyDottedMetadataFileWithoutModifyingDataTree()
+    {
+        await _fixture.SeedMetadataAsync("7203.T", TickerMetadata.Unknown with
+        {
+            ShortName = "Toyota Motor",
+            Sector = "Consumer Cyclical",
+            Tag = "nikkei225",
+            Notes = "legacy dot note",
+            Reminder = "legacy dot reminder",
+        });
+        var before = _fixture.Snapshot();
+        var dispatcher = await StartAsync();
+
+        using var response = await CallAsync(dispatcher, "sa_get_ticker_metadata", """{"symbols":["7203-T","7203.T"]}""");
+
+        JsonElement[] results = Results(response);
+        Assert.Single(results);
+        Assert.Equal("7203-T", results[0].GetProperty("symbol").GetString());
+        Assert.True(results[0].GetProperty("found").GetBoolean());
+        JsonElement metadata = results[0].GetProperty("metadata");
+        Assert.Equal("Toyota Motor", metadata.GetProperty("shortName").GetString());
+        Assert.Equal("Consumer Cyclical", metadata.GetProperty("sector").GetString());
+        Assert.Equal("nikkei225", metadata.GetProperty("tag").GetString());
+        Assert.Equal("legacy dot note", metadata.GetProperty("notes").GetString());
+        Assert.Equal("legacy dot reminder", metadata.GetProperty("reminder").GetString());
+        Assert.Equal(before, _fixture.Snapshot());
+    }
+
+    [Fact]
     public async Task GetTickerMetadata_ReturnsTheStoredFieldsIncludingTheUsersOwnEntries()
     {
         await _fixture.SeedMetadataAsync("MSFT", TickerMetadata.Unknown with

@@ -7,7 +7,12 @@ from types import MappingProxyType
 from data_provider import (
     StockDataProvider, CORPORATE_ACTION_COLUMNS, DAILY_COLUMNS, PRICE_COLUMNS, STOCK_SPLITS_COLUMN, WHOLE_HISTORY_START_TS,
 )
-from symbol_validator import is_well_formed_ticker
+from symbol_validator import (
+    is_well_formed_ticker,
+    remove_legacy_alias_file,
+    resolve_parquet_path,
+    validate_and_canonicalize_ticker,
+)
 import argparse
 import json
 
@@ -298,17 +303,20 @@ def validate_resync_file(path, stored_dates):
 
 
 def _update_ticker_impl(provider, symbol, delay=None, start_period=5, full_history=False, force_period=False):
-    if not is_well_formed_ticker(symbol):
+    canonical = validate_and_canonicalize_ticker(symbol, auto_suffix_japanese_code=True)
+    if canonical is None:
         logging.error(f"Skipping invalid ticker symbol: {symbol!r}")
         return False, 0
+    symbol = canonical
     file_path = os.path.join(DATA_ROOT, f"{symbol}.parquet")
-    
+    existing_daily_path = file_path if os.path.exists(file_path) else resolve_parquet_path(DATA_ROOT, symbol, ".parquet")
+
     start_ts = WHOLE_HISTORY_START_TS
     existing_df = None
-    
-    if os.path.exists(file_path):
+
+    if existing_daily_path is not None:
         try:
-            existing_df = pl.read_parquet(file_path)
+            existing_df = pl.read_parquet(existing_daily_path)
             if not existing_df.is_empty() and not force_period:
                 last_date = existing_df.select(pl.col("date")).max().item()
                 next_date = last_date + datetime.timedelta(days=1)
@@ -384,13 +392,15 @@ def _update_ticker_impl(provider, symbol, delay=None, start_period=5, full_histo
             os.remove(tmp_path)
             return False, 0
         logging.info(f"{symbol}: {action} successfully (Atomic). Total rows: {len(df_combined)}")
+        remove_legacy_alias_file(existing_daily_path, file_path, logging)
 
         # Update 52-week high/low in metadata parquet file upon time-series update
         meta_dir = os.path.abspath(os.path.join(DATA_ROOT, "..", "Metadata"))
         meta_path = os.path.join(meta_dir, f"{symbol}.meta.parquet")
-        if os.path.exists(meta_path):
+        existing_meta_path = meta_path if os.path.exists(meta_path) else resolve_parquet_path(meta_dir, symbol, ".meta.parquet")
+        if existing_meta_path is not None:
             try:
-                meta_df = pl.read_parquet(meta_path)
+                meta_df = pl.read_parquet(existing_meta_path)
                 if not meta_df.is_empty() and "date" in df_combined.columns:
                     max_date = df_combined.select(pl.col("date")).max().item()
                     cutoff = max_date - datetime.timedelta(days=365)
@@ -407,6 +417,7 @@ def _update_ticker_impl(provider, symbol, delay=None, start_period=5, full_histo
                             meta_df.write_parquet(tmp_meta)
                             os.replace(tmp_meta, meta_path)
                             logging.info(f"{symbol}: Updated 52-week high/low ({h}/{l}) in metadata parquet.")
+                            remove_legacy_alias_file(existing_meta_path, meta_path, logging)
                         finally:
                             if os.path.exists(tmp_meta):
                                 os.remove(tmp_meta)
@@ -446,11 +457,16 @@ def main():
     tickers = load_tickers()
     if args.ticker:
         # Support multiple comma separated tickers just in case, or just one
-        target_tickers = [t.strip().upper() for t in args.ticker.split(",")]
-        # Filter: only update if it's in our known list, or allow any if requested
-        tickers = target_tickers
+        tickers = [t for t in args.ticker.split(",") if t.strip()]
 
-    tickers = [t for t in tickers if is_well_formed_ticker(t)]
+    canonical_tickers = []
+    seen_tickers = set()
+    for raw_t in tickers:
+        canonical_t = validate_and_canonicalize_ticker(raw_t, auto_suffix_japanese_code=True)
+        if canonical_t is not None and canonical_t not in seen_tickers:
+            seen_tickers.add(canonical_t)
+            canonical_tickers.append(canonical_t)
+    tickers = canonical_tickers
 
     logging.info(f"Starting daily update for {len(tickers)} tickers...")
     

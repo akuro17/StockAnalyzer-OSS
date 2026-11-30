@@ -72,8 +72,8 @@ public static class RlPanelPeriodAdvisor
             {
                 if (symbol.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || symbol.Contains('/') || symbol.Contains('\\')) continue;
                 string? source = ParquetMarketDataProvider.ResolveFilePath(dailyFolder, symbol);
-                string? metadataFile = source is null ? null : Path.Combine(metadataFolder, Path.GetFileNameWithoutExtension(source) + RlLocalParquetReader.MetadataFileSuffix);
-                if (source is null || !File.Exists(metadataFile)) continue;
+                string? metadataFile = source is null ? null : ParquetMarketDataProvider.ResolveMetadataFilePath(metadataFolder, Path.GetFileNameWithoutExtension(source));
+                if (source is null || metadataFile is null) continue;
                 RlLocalSourceFiles.ValidatePath(dailyFolder, source);
                 RlLocalSourceFiles.ValidatePath(metadataFolder, metadataFile!);
                 var meta = RlLocalParquetReader.ReadMetadata(metadataFile!);

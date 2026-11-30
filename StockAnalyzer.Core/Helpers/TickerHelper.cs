@@ -9,12 +9,15 @@ namespace StockAnalyzer.Core.Helpers;
 /// </summary>
 public static partial class TickerHelper
 {
-    // [0-9], not \d: \d also matches the digits of other scripts (full-width, Arabic-Indic), which are not Japanese stock codes.
-    [GeneratedRegex(@"^[0-9]{4}$", RegexOptions.Compiled)]
+    // [0-9][0-9A-Z]{3}, ASCII-only: covers both legacy 4-digit Japanese stock codes (7203) and TSE alphanumeric 4-char codes (285A)
+    // while excluding 4-letter US tickers starting with an ASCII letter (AAPL) and non-ASCII digits.
+    [GeneratedRegex(@"^[0-9][0-9A-Z]{3}$", RegexOptions.Compiled)]
     private static partial Regex FourDigitJapaneseCodeRegex();
 
     /// <summary>
-    /// Checks whether the provided character span matches a 4-digit Japanese stock code.
+    /// Checks whether the provided character span matches a 4-character Japanese stock code
+    /// (an ASCII digit followed by three ASCII digits or uppercase ASCII letters, e.g. <c>7203</c> or <c>285A</c>).
+    /// Method name is retained for backward compatibility.
     /// </summary>
     public static bool IsFourDigitJapaneseCode(ReadOnlySpan<char> code)
     {
@@ -22,7 +25,9 @@ public static partial class TickerHelper
     }
 
     /// <summary>
-    /// Checks whether the provided string matches a 4-digit Japanese stock code.
+    /// Checks whether the provided string matches a 4-character Japanese stock code
+    /// (an ASCII digit followed by three ASCII digits or uppercase ASCII letters, e.g. <c>7203</c> or <c>285A</c>).
+    /// Method name is retained for backward compatibility.
     /// </summary>
     public static bool IsFourDigitJapaneseCode(string code)
     {
@@ -31,7 +36,7 @@ public static partial class TickerHelper
 
     /// <summary>
     /// Normalizes a ticker symbol: the canonical form (<see cref="StockAnalyzer.Core.Models.TickerSymbol.Canonicalize"/>: trimmed, upper-case, dots replaced by hyphens), plus the
-    /// "-T" suffix when the result is a 4-digit Japanese stock code. Null or white space gives an empty string. The suffix rule is the only rule owned here.
+    /// "-T" suffix when the result matches a 4-character Japanese stock code (<see cref="IsFourDigitJapaneseCode(string)"/>). Null or white space gives an empty string. The suffix rule is the only rule owned here.
     /// </summary>
     public static string NormalizeTicker(string input)
     {

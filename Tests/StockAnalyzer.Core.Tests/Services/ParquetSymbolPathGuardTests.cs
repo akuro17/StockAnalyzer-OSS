@@ -46,6 +46,33 @@ public sealed class ParquetSymbolPathGuardTests : IDisposable
     public void ResolveFilePath_UnsafeSymbol_ResolvesToNotFound(string symbol)
     {
         Assert.Null(ParquetMarketDataProvider.ResolveFilePath(_dataDir, symbol));
+        Assert.Null(ParquetMarketDataProvider.ResolveMetadataFilePath(_dataDir, symbol));
+        Assert.False(ParquetMarketDataProvider.TryNormalizeMetadataSymbol(symbol, out _));
+    }
+
+    [Theory]
+    [InlineData("CON.T")]
+    [InlineData("victim.")]
+    [InlineData(" victim. ")]
+    [InlineData(" CON.T ")]
+    public void TryNormalizeMetadataSymbol_RejectsUnsafeDotNamesBeforeCanonicalization(string symbol)
+    {
+        Assert.False(ParquetMarketDataProvider.TryNormalizeMetadataSymbol(symbol, out _));
+    }
+
+    [Theory]
+    [InlineData("7203-T", "7203.T")]
+    [InlineData("7203-T", "7203-T")]
+    [InlineData("BRK-B", "BRK.B")]
+    [InlineData("GSPC", "^GSPC")]
+    public void ResolveMetadataFilePath_ResolvesCanonicalAndDotAliasStems(string symbol, string existingStem)
+    {
+        string expectedPath = Path.Combine(_dataDir, existingStem + ".meta.parquet").Replace("\\", "/");
+        File.WriteAllBytes(expectedPath, Array.Empty<byte>());
+
+        string? resolved = ParquetMarketDataProvider.ResolveMetadataFilePath(_dataDir, symbol);
+
+        Assert.Equal(expectedPath, resolved);
     }
 
     [Theory]

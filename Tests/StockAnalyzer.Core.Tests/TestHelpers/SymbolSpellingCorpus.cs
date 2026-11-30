@@ -16,11 +16,11 @@ public static class SymbolSpellingCorpus
 
     private static string Emoji => char.ConvertFromUtf32(0x1F600);
 
-    private static readonly Regex FourAsciiDigits = new("^[0-9]{4}$", RegexOptions.Compiled);
+    private static readonly Regex FourAsciiDigits = new("^[0-9][0-9A-Z]{3}$", RegexOptions.Compiled);
 
     /// <summary>
-    /// The entry-point spelling as it was written before the consolidation (an independent copy for the equivalence proof): empty for null or white space; trim and upper-case
-    /// (invariant); a four-ASCII-digit code gets "-T"; then every '.' becomes '-'.
+    /// The entry-point spelling (empty for null or white space; trim and upper-case (invariant);
+    /// a 4-character Japanese stock code <c>^[0-9][0-9A-Z]{3}$</c> gets "-T"; every '.' becomes '-').
     /// </summary>
     public static string ReferenceNormalizeTicker(string? input)
     {
@@ -58,8 +58,8 @@ public static class SymbolSpellingCorpus
         {
             // plain
             "AAPL", "aapl", "A", "1", "BRK-B", "BRK.B", "brk.b", "^GSPC", "^gspc", "7203-T", "7203-t", "7203.T", "7203.t", "MSFT", "msft ", " msft",
-            // four-digit codes (half-width), with and without blanks, and near misses
-            "7203", " 7203 ", "7203 ", " 7203", "\t7203\t", "0000", "9999", "123", "12345", "7203A", "A7203", "720", "72031", "7203-", "-7203",
+            // four-digit codes (half-width) and TSE alphanumeric 4-char codes, with and without blanks, and near misses
+            "7203", " 7203 ", "7203 ", " 7203", "\t7203\t", "0000", "9999", "285A", "285a", "285A-T", "285A.T", "12A", "123", "12345", "7203A", "A7203", "720", "72031", "7203-", "-7203",
             // four digits of other scripts (full-width, Arabic-Indic, Devanagari)
             Units(0xFF17, 0xFF12, 0xFF10, 0xFF13), Units(0x0663, 0x0663, 0x0663, 0x0663), Units(0x0967, 0x0967, 0x0967, 0x0967), "72" + Units(0xFF10, 0xFF13),
             // full-width letters and dot
