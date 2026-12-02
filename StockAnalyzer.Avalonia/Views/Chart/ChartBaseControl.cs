@@ -47,7 +47,7 @@ namespace StockAnalyzer.Avalonia.Views.Chart;
 /// Uses SkiaSharp and ICustomDrawOperation pattern for
 /// efficient rendering of large time-series data.
 /// </summary>
-public class ChartBaseControl : Control, ICustomHitTest
+public partial class ChartBaseControl : Control, ICustomHitTest
 {
     public static readonly StyledProperty<double> RlFontSizeProperty = AvaloniaProperty.Register<ChartBaseControl, double>(nameof(RlFontSize));
     public static readonly StyledProperty<global::Avalonia.Media.IBrush?> RlTextBrushProperty = AvaloniaProperty.Register<ChartBaseControl, global::Avalonia.Media.IBrush?>(nameof(RlTextBrush));
@@ -409,6 +409,56 @@ public class ChartBaseControl : Control, ICustomHitTest
         }
     }
 
+    /// <summary>
+    /// Freezes the Y-axis start state (panel key, Auto/Manual flag, current range, price-scale type) of the panel at
+    /// <paramref name="panelIndex"/> (<c>-1</c> = main chart, <c>0..K-1</c> = sub-panel). Shared by the axis-strip drag and the
+    /// hold-key scale drag. Returns false when a sub-panel cannot be resolved or has no current range.
+    /// </summary>
+    private bool TryCaptureYAxisDragInit(int panelIndex, out AxisHoldYDragInit init)
+    {
+        init = default;
+        if (ViewModel is null)
+        {
+            return false;
+        }
+
+        if (panelIndex >= 0)
+        {
+            var panelKey = DrawingPanelResolver.TryResolvePanelKey(
+                panelIndex,
+                ViewModel.Indicators,
+                ViewModel.EffectiveIsSubWindowVisible);
+            if (!panelKey.HasValue
+                || !Renderers.PanelValueRangeCalculator.TryResolveCurrentPanelRange(
+                    _currentSnapshot,
+                    panelKey.Value,
+                    ViewModel.EffectiveIsSubWindowVisible,
+                    out decimal panelMin,
+                    out decimal panelMax))
+            {
+                return false;
+            }
+
+            init = new AxisHoldYDragInit(
+                panelKey.Value,
+                ViewModel.TryGetManualPanelRange(panelKey.Value, out _),
+                panelMin,
+                panelMax,
+                Renderers.AxisScaleMath.ResolveSubPanelScaleType(
+                    _currentSnapshot.PriceScale,
+                    ViewModel.InvertOscillator));
+            return true;
+        }
+
+        init = new AxisHoldYDragInit(
+            StockAnalyzer.Core.Models.Drawing.PanelKey.Main,
+            ViewModel.IsManualYScale,
+            _currentSnapshot.MinPrice,
+            _currentSnapshot.MaxPrice,
+            ViewModel.PriceScale);
+        return true;
+    }
+
     private void ClearAxisDragState(bool releasePointer = true)
     {
         _axisDragZone = AxisHitZone.None;
@@ -683,6 +733,9 @@ public class ChartBaseControl : Control, ICustomHitTest
 
     private void OnViewModelChanged(ChartViewModel? oldVm, ChartViewModel? newVm)
     {
+        // A replaced view model invalidates any hold-key scale snapshot: end the mode now, without restoring.
+        _axisHold?.OnViewModelContextChanged();
+
         // The scene keeps references to the objects of the manager between frames, so the manager must tell it about every removal before it disposes
         // (D-3). Bound for as long as this control has this view model (not only while attached: the control is cached across tab switches, and a frame
         // queued before a detach may still draw the scene). The old binding goes first, so an old manager never reaches the scene again.
@@ -731,6 +784,10 @@ public class ChartBaseControl : Control, ICustomHitTest
 
     private void OnViewModelPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
+        // Identity changes (symbol, chart type, time frame, price scale, data availability) end the hold-key scale mode
+        // at the moment they happen, without restoring a snapshot that no longer applies.
+        _axisHold?.OnViewModelContextChanged();
+
         if (e.PropertyName == nameof(ChartViewModel.RlPresentation))
             _pipeline.PrepareRlHud(ViewModel?.RlPresentation, (float)RlFontSize);
         // Properties handled specially by Control (interaction/view logic)
@@ -1209,6 +1266,7 @@ public class ChartBaseControl : Control, ICustomHitTest
         try
         {
             base.OnAttachedToVisualTree(e);
+            AttachAxisHoldWindow();
             if (ViewModel != null)
             {
                 SubscribeToViewModel(ViewModel);
@@ -1228,6 +1286,7 @@ public class ChartBaseControl : Control, ICustomHitTest
     {
         _pointerInvalidateQueued = false;
         base.OnDetachedFromVisualTree(e);
+        DetachAxisHoldWindow();
 
         if (_freehandAdapter.IsActive)
         {
@@ -1286,6 +1345,13 @@ public class ChartBaseControl : Control, ICustomHitTest
         var renderMarginTop = GetRenderMarginTop();
         var chartX = position.X - EffectiveMarginLeft;
         var chartWidth = Bounds.Width - EffectiveMarginLeft - EffectiveMarginRight;
+
+        // Hold-key axis scale mode (Alt+1/2/3): consumes the drag step; ends itself when Alt is no longer held.
+        if (HandleAxisHoldPointerMoved(position, e.KeyModifiers))
+        {
+            e.Handled = true;
+            return;
+        }
 
         // Captured samples use the same panel coordinates as Press and Release.
         // Clipping belongs to rendering; clamping here would alter the stroke.
@@ -1581,6 +1647,14 @@ public class ChartBaseControl : Control, ICustomHitTest
     {
         base.OnPointerPressed(e);
 
+        // Hold-key axis scale mode (Alt+1/2/3) goes first: a press with Alt missing ends the mode (rollback) and falls through
+        // to the normal handling below; a press with Alt held starts/ignores the scale drag and is consumed here.
+        if (HandleAxisHoldPointerPressed(e))
+        {
+            e.Handled = true;
+            return;
+        }
+
         // Before hit-testing: pick up drawings another tab persisted so the pressed object is a current one.
         // Not while a shape is being created: the preview is held by the interaction controller and only enters the
         // manager when the shape is completed, so that completing edit refreshes through DrawingEditCoordinator instead.
@@ -1627,40 +1701,17 @@ public class ChartBaseControl : Control, ICustomHitTest
 
                     if (axisHit.Zone is AxisHitZone.RightYAxis or AxisHitZone.LeftYAxis)
                     {
-                        if (axisHit.PanelIndex >= 0)
+                        if (!TryCaptureYAxisDragInit(axisHit.PanelIndex, out var yInit))
                         {
-                            var panelKey = DrawingPanelResolver.TryResolvePanelKey(
-                                axisHit.PanelIndex,
-                                ViewModel.Indicators,
-                                ViewModel.EffectiveIsSubWindowVisible);
-                            if (!panelKey.HasValue
-                                || !Renderers.PanelValueRangeCalculator.TryResolveCurrentPanelRange(
-                                    _currentSnapshot,
-                                    panelKey.Value,
-                                    ViewModel.EffectiveIsSubWindowVisible,
-                                    out decimal panelMin,
-                                    out decimal panelMax))
-                            {
-                                ClearAxisDragState(releasePointer: false);
-                                return;
-                            }
+                            ClearAxisDragState(releasePointer: false);
+                            return;
+                        }
 
-                            _axisDragPanelKey = panelKey.Value;
-                            _axisDragInitialIsManual = ViewModel.TryGetManualPanelRange(panelKey.Value, out _);
-                            _axisDragInitialMinPrice = panelMin;
-                            _axisDragInitialMaxPrice = panelMax;
-                            _axisDragPanelScaleType = Renderers.AxisScaleMath.ResolveSubPanelScaleType(
-                                _currentSnapshot.PriceScale,
-                                ViewModel.InvertOscillator);
-                        }
-                        else
-                        {
-                            _axisDragPanelKey = StockAnalyzer.Core.Models.Drawing.PanelKey.Main;
-                            _axisDragInitialIsManual = ViewModel.IsManualYScale;
-                            _axisDragInitialMinPrice = _currentSnapshot.MinPrice;
-                            _axisDragInitialMaxPrice = _currentSnapshot.MaxPrice;
-                            _axisDragPanelScaleType = ViewModel.PriceScale;
-                        }
+                        _axisDragPanelKey = yInit.PanelKey;
+                        _axisDragInitialIsManual = yInit.IsManual;
+                        _axisDragInitialMinPrice = yInit.Min;
+                        _axisDragInitialMaxPrice = yInit.Max;
+                        _axisDragPanelScaleType = yInit.ScaleType;
                     }
                     else
                     {
@@ -1916,6 +1967,12 @@ public class ChartBaseControl : Control, ICustomHitTest
 
     private void OnDoubleTappedHandler(object? sender, TappedEventArgs e)
     {
+        if (_axisHold is { IsActive: true } holdSession && holdSession.OnDoubleTapped())
+        {
+            e.Handled = true;
+            return;
+        }
+
         var pos = e.GetPosition(this);
 
         if (!e.KeyModifiers.HasFlag(KeyModifiers.Shift)
@@ -2020,6 +2077,13 @@ public class ChartBaseControl : Control, ICustomHitTest
             return;
         }
 
+        // Alt+1/2/3 hold-key axis scale mode (see ChartBaseControl.AxisHoldScale.cs). Alt+R below is unaffected: it resolves to None.
+        if (HandleAxisHoldKeyDown(e))
+        {
+            e.Handled = true;
+            return;
+        }
+
         if (e.Key == Key.R
             && e.KeyModifiers.HasFlag(KeyModifiers.Alt)
             && !e.KeyModifiers.HasFlag(KeyModifiers.Control)
@@ -2101,6 +2165,12 @@ public class ChartBaseControl : Control, ICustomHitTest
         _vpCoordinator.NotifyPointerReleased(_currentSnapshot);
         _tapCoordinator.IsPointerCaptured = false;
         _tapCoordinator.NotifyPointerReleased(_currentSnapshot);
+
+        if (_axisHold is { IsDragging: true } holdSession && holdSession.OnPointerReleased())
+        {
+            e.Handled = true;
+            return;
+        }
 
         if (_axisDragZone != AxisHitZone.None)
         {
@@ -2198,6 +2268,8 @@ public class ChartBaseControl : Control, ICustomHitTest
         _vpCoordinator.NotifyPointerReleased(_currentSnapshot);
         _tapCoordinator.IsPointerCaptured = false;
         _tapCoordinator.NotifyPointerReleased(_currentSnapshot);
+
+        _axisHold?.OnPointerCaptureLost();
 
         if (_axisDragZone != AxisHitZone.None)
         {

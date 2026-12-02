@@ -177,7 +177,8 @@ Canonical paths for time-series parquet data and symbol coverage.
 - **`WeeklyDataPath`** (`string`, default `"Data/Weekly"`): Folder holding weekly candle parquet files.
 - **`MonthlyDataPath`** (`string`, default `"Data/Monthly"`): Folder holding monthly candle parquet files.
 - **`MetadataPath`** (`string`, default `"Data/Metadata"`): Folder holding strategy metadata (`{ticker}.meta.parquet`) and signal bundles.
-- **`TickerListPath`** (`string`, default `"StockAnalyzer.Python/tickers.json"`): S&P 500 / universe ticker definitions.
+- **`TickerListPath`** (`string`, default `"StockAnalyzer.Python/tickers.json"`): S&P 500 / universe ticker definitions. A JSON array of ticker strings. The release package does not contain this file, and the application creates an empty list (`[]`) when it is missing; see `10_installation_and_data_pipeline.md`.
+- File names below the folders above use the canonical ticker form (upper case, `-` instead of `.`, for example `7203-T.parquet`); see `10_installation_and_data_pipeline.md`.
 - **`TimeFrameCacheMaxEntries`** (`integer`, default `256`, hard `[1, 4096]`, standard `[20, 512]`): Maximum LRU entries held in `TimeFrameManager` candle cache.
 
 ### `Rendering`

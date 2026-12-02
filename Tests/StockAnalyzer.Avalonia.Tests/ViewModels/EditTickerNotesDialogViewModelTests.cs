@@ -306,12 +306,17 @@ public class EditTickerNotesDialogViewModelTests
         var vm = new EditTickerNotesDialogViewModel("AAPL");
         vm.IsSyncEnabled = true;
 
-        // Act
+        // Enabling Sync asks the shared messenger for the main chart ticker, so the symbol after that is whatever a live
+        // main window answered (or "AAPL" when none did): the symbol at the moment of Dispose is the reference.
         vm.Dispose();
-        WeakReferenceMessenger.Default.Send(new TickerSelectedMessage("TSLA"));
+        string symbolAtDispose = vm.Symbol;
+
+        // Act
+        // A symbol no other test or main window can already hold, so a change can only come from this message.
+        WeakReferenceMessenger.Default.Send(new TickerSelectedMessage("ZZGHOST"));
 
         // Assert: a disposed dashboard must not process further Sync updates ("Ghost" prevention)
-        Assert.Equal("AAPL", vm.Symbol);
+        Assert.Equal(symbolAtDispose, vm.Symbol);
     }
 
     /// <summary>Minimal IMarketDataProvider test double for History-tab tests: returns a fixed

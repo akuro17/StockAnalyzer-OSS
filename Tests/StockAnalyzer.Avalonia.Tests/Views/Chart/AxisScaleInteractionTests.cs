@@ -30,7 +30,7 @@ namespace StockAnalyzer.Avalonia.Tests.Views.Chart;
 
 public class AxisScaleInteractionTests
 {
-    private static ChartViewModel CreateTestViewModel(IDispatcherService? dispatcherService = null)
+    internal static ChartViewModel CreateTestViewModel(IDispatcherService? dispatcherService = null)
     {
         var settingsManager = new MockChartSettingsManager();
         settingsManager.UpdatePreview(new GlobalChartSettings { IsSubWindowVisible = false });
@@ -53,7 +53,7 @@ public class AxisScaleInteractionTests
             messenger: new StrongReferenceMessenger());
     }
 
-    private static List<CoreCandleData> CreateCandles(int count, decimal basePrice = 100m, decimal step = 1m)
+    internal static List<CoreCandleData> CreateCandles(int count, decimal basePrice = 100m, decimal step = 1m)
     {
         var list = new List<CoreCandleData>(count);
         var start = new DateTime(2024, 1, 1);
@@ -470,7 +470,7 @@ public class AxisScaleInteractionTests
 
     #region MP-3: Sub-Panel Y-Axis Scaling & SSoT
 
-    private static CoreIndicatorSettings CreateSubPanelIndicator(
+    internal static CoreIndicatorSettings CreateSubPanelIndicator(
         string id,
         IndicatorType type = IndicatorType.RSI,
         decimal? minVal = 0m,

@@ -52,6 +52,8 @@ StockAnalyzer resolves all configuration and data paths dynamically via the Sing
 | **Prediction Monitoring & Drift** | `Data/PredictionMonitoring/` | `SqliteMonitoringStore` / `PredictionMonitoringPaths` | SQLite (`monitoring.db`), JSON |
 | **Market Data Time Series** | `Data/Daily/`, `Weekly/`, `Monthly/` | `PathDiscovery.ResolveDataPath(null, "Data/{Frame}")` | Parquet (`{ticker}.parquet`) |
 
+The application contains no code that reads or writes a `Data/Indicators/` folder; a folder of that name is not part of the application and its files are not used by it.
+
 ### Three-Tier Directory Fallback
 When running on read-only filesystems or unprivileged environments, `PathDiscovery` degrades safely through the following priority tiers:
 1. **Target Preferred Path**: e.g., `<ProjectRoot>/Data/Config/`
@@ -85,3 +87,4 @@ The specification is divided into dedicated, topic-specific documents:
 | [**07. Indicator Defaults & Drivers**](07_indicator_defaults_and_drivers.md) | `user_indicator_defaults.json`, `source_indicators.json`, `dynamic_period_drivers.json` |
 | [**08. Domain Templates Schema**](08_templates_reference.md) | `Data/Templates/{TemplateType}/{guid}.json` (Indicator, Column, Filter, Screener, Theme, Feature, BacktestCondition) |
 | [**09. Indicator Catalog & Polymorphic Parameters**](09_indicator_catalog.md) | Complete reference of `IndicatorType`, `$type` parameter class names, property ranges, defaults, and multi-line series |
+| [**10. Installation & Market Data Pipeline**](10_installation_and_data_pipeline.md) | What the release package does not contain, `tickers.json`, the Python data scripts, canonical ticker names, metadata units (`metadata_version`), invalid OHLCV bars |

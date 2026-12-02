@@ -51,6 +51,7 @@ public class MainWindowAxisOverlayTests
 
         // Bindings respond dynamically to IsContextMenuOnYAxis when DataContext is MainWindowViewModel
         var parts = MainWindowViewModelFactory.Create();
+        using var mainVm = parts.Vm; // self-registers on the shared messenger: dispose before the test ends
         window.DataContext = parts.Vm;
         border.ContextMenu.DataContext = parts.Vm;
 

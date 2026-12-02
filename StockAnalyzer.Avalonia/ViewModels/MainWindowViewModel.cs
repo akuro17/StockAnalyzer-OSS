@@ -1616,16 +1616,33 @@ public partial class MainWindowViewModel : ViewModelBase,
 
     public void Receive(CurrentTickerRequestMessage message)
     {
+        // A request accepts exactly one reply and every live instance is a recipient on the shared messenger: the first answer
+        // stays, a later responder must not throw into the sender (RequestMessage.Reply throws on a second reply).
+        if (message.HasReceivedResponse)
+        {
+            return;
+        }
+
         message.Reply(SelectedTicker ?? ChartViewModel.Symbol);
     }
 
     public void Receive(CurrentPeriodRequestMessage message)
     {
+        if (message.HasReceivedResponse)
+        {
+            return; // first answer stays; see Receive(CurrentTickerRequestMessage)
+        }
+
         message.Reply(ChartViewModel.MaxCandleCount);
     }
 
     public void Receive(CurrentTimeframeRequestMessage message)
     {
+        if (message.HasReceivedResponse)
+        {
+            return; // first answer stays; see Receive(CurrentTickerRequestMessage)
+        }
+
         message.Reply(ChartViewModel.SelectedTimeFrame);
     }
 

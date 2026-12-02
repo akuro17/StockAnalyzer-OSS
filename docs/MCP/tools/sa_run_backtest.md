@@ -8,7 +8,7 @@ Runs one backtest on the stored bars of one symbol (daily D1, weekly W1 or month
 
 ## Execution model
 
-Fill rules of the Legacy engine for every run of sa_run_backtest, and for each run inside sa_optimize_backtest and sa_run_walk_forward_analysis. Source of truth: docs/ja/API_SPECIFICATION.md section 22 (api_specification_0160 and the notes that follow it), executionSemanticsVersion 4; this section only summarises it. Notation: bar i, Open(i), s = slippageRatio, E = the bar where the entry filled, N = maxHoldingBars. All counts are in bars of the evaluated time frame.
+Fill rules of the Legacy engine for every run of sa_run_backtest, and for each run inside sa_optimize_backtest and sa_run_walk_forward_analysis. Source of truth: docs/API_SPECIFICATION.md section 22 (api_specification_0160 and the notes that follow it), executionSemanticsVersion 4; this section only summarises it. Notation: bar i, Open(i), s = slippageRatio, E = the bar where the entry filled, N = maxHoldingBars. All counts are in bars of the evaluated time frame.
 
 1. Signal timing (R1). A condition is evaluated on the close of bar i. The earliest fill is bar i+1. Entry conditions are not evaluated while a position is held, so the number of signals is larger than the number of trades.
 2. Market fills (R2). A conditional entry, a conditional exit and a Time Stop fill at Open(i+1) x (1 + s) for a buy and Open(i+1) x (1 - s) for a sell. The fee of each fill is commissionFlat + commissionPerUnit x quantity.

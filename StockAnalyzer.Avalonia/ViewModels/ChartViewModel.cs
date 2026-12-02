@@ -2055,6 +2055,62 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         OnPropertyChanged(nameof(IsContextMenuTargetAutoFit));
     }
 
+    /// <summary>
+    /// Replaces the complete set of sub-panel manual Y ranges with <paramref name="ranges"/> (<c>null</c> = every sub-panel Auto-Fit)
+    /// in one step: a single <see cref="ManualScaleRevision"/> increment and one context-menu notification, and none at all when the
+    /// resulting content equals the current content. Entries for panels that are no longer present, with an empty range or for
+    /// <see cref="PanelKind.Main"/> are skipped. Used to roll a whole view back to a previously captured
+    /// <see cref="CreateManualPanelRangesSnapshot"/>; the per-panel setters above stay unchanged.
+    /// </summary>
+    public void RestoreManualPanelRanges(System.Collections.Immutable.ImmutableDictionary<PanelKey, (decimal Min, decimal Max)>? ranges)
+    {
+        if (ranges is { Count: > 0 } && !CanUseManualYScale)
+        {
+            return;
+        }
+
+        var target = new Dictionary<PanelKey, (decimal Min, decimal Max)>();
+        if (ranges != null)
+        {
+            foreach (var entry in ranges)
+            {
+                if (entry.Key.Kind != PanelKind.Main
+                    && entry.Value.Max > entry.Value.Min
+                    && DrawingPanelResolver.IsPanelPresent(entry.Key, Indicators, EffectiveIsSubWindowVisible))
+                {
+                    target[entry.Key] = entry.Value;
+                }
+            }
+        }
+
+        bool unchanged = target.Count == _manualPanelRanges.Count;
+        if (unchanged)
+        {
+            foreach (var entry in target)
+            {
+                if (!_manualPanelRanges.TryGetValue(entry.Key, out var current) || current != entry.Value)
+                {
+                    unchanged = false;
+                    break;
+                }
+            }
+        }
+
+        if (unchanged)
+        {
+            return;
+        }
+
+        _manualPanelRanges.Clear();
+        foreach (var entry in target)
+        {
+            _manualPanelRanges[entry.Key] = entry.Value;
+        }
+
+        ManualScaleRevision++;
+        OnPropertyChanged(nameof(IsContextMenuTargetAutoFit));
+    }
+
     public void RestoreManualYScale(bool wasManual, decimal? initialMin, decimal? initialMax)
     {
         if (!wasManual || !initialMin.HasValue || !initialMax.HasValue || initialMax.Value <= initialMin.Value)
