@@ -6,8 +6,8 @@ namespace StockAnalyzer.Core.Models.Parameters;
 
 public class CoreStandardDeviationParameter : CoreIndicatorParameterBase
 {
-    private int _period = 20;
-    private bool _isPopulation = false;
+    private int _period = IndicatorDefaultConstants.StandardDeviationDefaultPeriod;
+    private bool _isPopulation = IndicatorDefaultConstants.StandardDeviationDefaultIsPopulation;
 
     [CoreParameterRange(1, 10000)]
     [Range(1, 10000)]

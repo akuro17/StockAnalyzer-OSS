@@ -10,6 +10,7 @@ using StockAnalyzer.Core.Services.Backtest.Engine;
 using StockAnalyzer.Core.Services.Backtest.Evaluation;
 using StockAnalyzer.Core.Tests.Backtest.Verification;
 using Xunit;
+using static StockAnalyzer.Core.Tests.Backtest.Verification.VerificationHarness;
 
 namespace StockAnalyzer.Core.Tests.Backtest;
 
@@ -26,16 +27,6 @@ public class StrategyStateIsolationTests
         {
             TrailingStop = new TrailingExitParameters { Mode = TrailingExitMode.Ratio, Ratio = 0.10m },
         },
-    };
-
-    private static BacktestConditionEntry CloseAbove(decimal threshold) => new()
-    {
-        Left = new BacktestConditionSide { IndicatorType = IndicatorType.Price, PriceSource = PriceType.Close },
-        Operator = ComparisonOperator.GreaterThan,
-        TargetMode = RightHandTargetMode.NumericValue,
-        RightNumericValue = threshold,
-        Role = BacktestConditionRole.EntryOnly,
-        Position = TradeSide.Long,
     };
 
     // Run A: entry at bar 2 (100), the price climbs to 125 and the run ends with the position open (trailing stop 0.9 x 125 = 112.5).
@@ -62,7 +53,7 @@ public class StrategyStateIsolationTests
     [Fact]
     public void EachCreateStrategyCall_ReturnsANewInstance()
     {
-        BacktestStrategySpecification specification = BacktestStrategySpecification.ConditionBased(new[] { CloseAbove(102m) }, TrailingRatio);
+        BacktestStrategySpecification specification = BacktestStrategySpecification.ConditionBased(new[] { LongEntryCloseAbove(102m) }, TrailingRatio);
 
         IBacktestStrategy first = specification.CreateStrategy();
         IBacktestStrategy second = specification.CreateStrategy();
@@ -73,12 +64,12 @@ public class StrategyStateIsolationTests
     [Fact]
     public void ReusingOneStrategyInstanceForASecondRunFromBarZero_EqualsAFreshInstance()
     {
-        var reused = new ConditionBasedBacktestStrategy(new[] { CloseAbove(102m) }, TrailingRatio);
+        var reused = new ConditionBasedBacktestStrategy(new[] { LongEntryCloseAbove(102m) }, TrailingRatio);
         BacktestResult runA = Run(RunA, reused);
         Assert.Empty(runA.Trades); // run A really ends with an open position (trailing state is set)
 
         BacktestResult second = Run(RunB, reused);
-        BacktestResult fresh = Run(RunB, new ConditionBasedBacktestStrategy(new[] { CloseAbove(102m) }, TrailingRatio));
+        BacktestResult fresh = Run(RunB, new ConditionBasedBacktestStrategy(new[] { LongEntryCloseAbove(102m) }, TrailingRatio));
 
         Assert.Empty(fresh.Trades);
         Assert.Empty(second.Trades);
@@ -90,7 +81,7 @@ public class StrategyStateIsolationTests
     [Fact]
     public void ParallelRunsOfOneSpecification_EqualTheSerialRun()
     {
-        BacktestStrategySpecification specification = BacktestStrategySpecification.ConditionBased(new[] { CloseAbove(102m) }, TrailingRatio);
+        BacktestStrategySpecification specification = BacktestStrategySpecification.ConditionBased(new[] { LongEntryCloseAbove(102m) }, TrailingRatio);
         ImmutableArray<CandleData>[] inputs = Enumerable.Range(0, 16).Select(i => i % 2 == 0 ? RunA : RunB).ToArray();
 
         byte[][] serial = inputs.Select(bars => Run(bars, specification.CreateStrategy()).ReproducibilityHash).ToArray();

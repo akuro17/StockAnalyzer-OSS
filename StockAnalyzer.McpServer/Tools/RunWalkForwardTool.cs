@@ -297,6 +297,19 @@ internal sealed class RunWalkForwardTool : IMcpTool
         {
             warnings.Add(sampleWarning);
         }
+
+        // The subject of both advisories is the out-of-sample part of the evaluated windows, taken together: one message each, not one per window.
+        SweepRun[] windowOutOfSampleRuns = results.Where(r => r.Best >= 0 && r.OutOfSample is { NoEvaluatedBars: false }).Select(r => r.OutOfSample!).ToArray();
+        if (BacktestAdvisory.ForWalkForwardTradeCount(windowOutOfSampleRuns.Select(run => run.Report?.TotalTrades ?? 0).ToArray(), _limits) is { } tradeCountWarning)
+        {
+            warnings.Add(tradeCountWarning);
+        }
+
+        if (BacktestAdvisory.ForSweepOpenPositionAtEnd(windowOutOfSampleRuns.Count(run => run.OpenPositionAtEnd), windowOutOfSampleRuns.Length, "out-of-sample window(s)") is { } openPositionWarning)
+        {
+            warnings.Add(openPositionWarning);
+        }
+
         BacktestAdvisory.AppendSweepAdvisories(warnings, bound.Settings);
 
         return ToolJson.Build(writer => Write(

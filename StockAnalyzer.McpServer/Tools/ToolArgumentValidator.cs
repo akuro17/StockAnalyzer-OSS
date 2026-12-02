@@ -62,11 +62,20 @@ internal static class ToolArgumentValidator
                 if (!hasObject || !arguments.TryGetProperty(name.GetString()!, out _))
                 {
                     string path = prefix + name.GetString();
-                    throw new ToolException(ToolErrorCodes.InvalidArgument, $"Missing required argument '{path}'.", path);
+
+                    // A missing argument that only accepts named values gets the same "Allowed values" hint as a wrong value, in the order the schema declares them.
+                    string? hint = properties.TryGetProperty(name.GetString()!, out JsonElement missingSchema) && missingSchema.TryGetProperty("enum", out JsonElement missingAllowed)
+                        ? AllowedValuesHint(missingAllowed)
+                        : null;
+                    throw new ToolException(ToolErrorCodes.InvalidArgument, $"Missing required argument '{path}'.", path, hint);
                 }
             }
         }
     }
+
+    /// <summary>The hint that lists the values an enum argument accepts, in the order the schema declares them (the one wording for a wrong and a missing value).</summary>
+    private static string AllowedValuesHint(JsonElement allowed)
+        => $"Allowed values: {string.Join(", ", allowed.EnumerateArray().Select(a => a.GetString()))}.";
 
     private static bool IsRequired(JsonElement schema, string propertyName)
     {
@@ -110,8 +119,7 @@ internal static class ToolArgumentValidator
             string text = value.GetString()!;
             if (!allowed.EnumerateArray().Any(a => string.Equals(a.GetString(), text, StringComparison.Ordinal)))
             {
-                string names = string.Join(", ", allowed.EnumerateArray().Select(a => a.GetString()));
-                throw new ToolException(ToolErrorCodes.InvalidArgument, $"Argument '{name}' has an unsupported value.", name, $"Allowed values: {names}.");
+                throw new ToolException(ToolErrorCodes.InvalidArgument, $"Argument '{name}' has an unsupported value.", name, AllowedValuesHint(allowed));
             }
         }
 

@@ -10,14 +10,14 @@ namespace StockAnalyzer.Core.Models.Indicators.Volatility
     public class CoreStandardDeviationIndicator : CoreIndicatorBase
     {
         public override string Name => $"StdDev({Period})";
-        private int _period = 20;
+        private int _period = IndicatorDefaultConstants.StandardDeviationDefaultPeriod;
         public int Period
         {
             get => _period;
             set => _period = Math.Max(1, value);
         }
 
-        public bool IsPopulation { get; set; } = false;
+        public bool IsPopulation { get; set; } = IndicatorDefaultConstants.StandardDeviationDefaultIsPopulation;
 
         public override void Configure(CoreIndicatorParameterBase parameters)
         {

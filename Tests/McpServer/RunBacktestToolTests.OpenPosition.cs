@@ -1,0 +1,314 @@
+using System.Collections.Immutable;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using StockAnalyzer.Core.Models.Backtest.Engine;
+using StockAnalyzer.McpServer.Tools;
+
+namespace StockAnalyzer.Tests.McpServer;
+
+/// <summary>
+/// Run 2 of the backtest edge-verification plan: output-compatibility characterization (P2-3) and the additive output keys of sa_run_backtest.
+/// Shares the throw-away data tree and helpers of <see cref="RunBacktestToolTests"/>.
+/// </summary>
+public sealed partial class RunBacktestToolTests
+{
+    // The stored series alternates up (even index) and down (odd index) closes from 2024-01-01, so a period ending on an up day
+    // (2024-06-01, index 152) ends flat and one ending on a down day (2024-06-02, index 153) ends with the entry just filled.
+    private const string FlatEndPeriod = ",\"startDate\":\"2024-02-01\",\"endDate\":\"2024-06-01\"";
+    private const string OpenEndPeriod = ",\"startDate\":\"2024-02-01\",\"endDate\":\"2024-06-02\"";
+
+    /// <summary>SHA-256 over every top-level property of the result except the additive keys named in <paramref name="ignored"/>.</summary>
+    private static string OutputDigest(JsonElement result, params string[] ignored)
+    {
+        var text = new StringBuilder();
+        foreach (JsonProperty property in result.EnumerateObject())
+        {
+            if (!ignored.Contains(property.Name, StringComparer.Ordinal))
+            {
+                text.Append(property.Name).Append(':').Append(property.Value.GetRawText()).Append('\n');
+            }
+        }
+
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())));
+    }
+
+    private static decimal SumClosedNet(JsonElement result)
+        => result.GetProperty("trades").GetProperty("items").EnumerateArray().Sum(trade => trade.GetProperty("closedNet").GetDecimal());
+
+    private static decimal TotalPnL(JsonElement result) => result.GetProperty("report").GetProperty("totalPnL").GetProperty("value").GetDecimal();
+
+    // ---- P2-3: output compatibility (the digests were measured before any production edit of Run 2) ----------------------------------
+
+    [Fact]
+    public async Task CharacterizationFlatEndOutputIsUnchanged()
+    {
+        var dispatcher = await StartAsync();
+
+        JsonElement result = Result(await RunAsync(dispatcher, Conditions, FlatEndPeriod));
+
+        Assert.Equal(TotalPnL(result), SumClosedNet(result));
+        Assert.False(result.TryGetProperty("openPosition", out _));
+        Assert.True(OutputDigest(result) == "E4769F24100A02BB746A2BB63C4D542934D7175F98EF6DC29F0506A98075801E", "DIGEST=" + OutputDigest(result));
+    }
+
+    [Fact]
+    public async Task CharacterizationOpenEndOutputIsUnchangedApartFromTheNewKey()
+    {
+        var dispatcher = await StartAsync();
+
+        JsonElement result = Result(await RunAsync(dispatcher, Conditions, OpenEndPeriod));
+
+        Assert.NotEqual(TotalPnL(result), SumClosedNet(result));
+        Assert.True(OutputDigest(result, "openPosition") == "849BA3652DFAF1211A6D6F4A64A04EB792883601AEE75E3018BD85F1B1DC4C5A", "DIGEST=" + OutputDigest(result, "openPosition"));
+    }
+
+    // ---- openPosition (G-2) ------------------------------------------------------------------------------------------------------------
+
+    // Close of the stored bar at index i: 101 + 0.5 k on the up day 2k, 100.5 + 0.5 k on the down day 2k + 1; its Open is the Close minus 0.2.
+    private const decimal LastCloseOpenEnd = 138.5m;
+    private const string ShortConditions = $$"""{"entryShort":{{Entry}},"exitShort":{{Exit}}}""";
+    private const string LongOnlyConditions = $$"""{"entryLong":{{Entry}}}""";
+    private const string CostAccount = ",\"account\":{\"commissionFlat\":1.0,\"commissionPerUnit\":0.005,\"slippageRatio\":0.0005}";
+
+    [Fact]
+    public async Task AnOpenLongIsDescribedAndTheReportTotalEqualsTheClosedTradesPlusItsUnrealizedNet()
+    {
+        var dispatcher = await StartAsync();
+
+        JsonElement result = Result(await RunAsync(dispatcher, Conditions, OpenEndPeriod));
+
+        JsonElement open = result.GetProperty("openPosition");
+        Assert.Equal("Long", open.GetProperty("side").GetString());
+        Assert.Equal("2024-06-02", open.GetProperty("entryDate").GetString());
+        Assert.Equal("2024-06-02", open.GetProperty("valuationDate").GetString());
+        Assert.Equal(1m, open.GetProperty("quantity").GetDecimal());
+        Assert.Equal(LastCloseOpenEnd - 0.2m, open.GetProperty("entryPrice").GetDecimal());
+        Assert.Equal(0m, open.GetProperty("entryFee").GetDecimal());
+        Assert.Equal(0.2m, open.GetProperty("unrealizedNet").GetDecimal());
+        Assert.True(open.GetProperty("isIncludedInReport").GetBoolean());
+        Assert.Equal(TotalPnL(result), SumClosedNet(result) + open.GetProperty("unrealizedNet").GetDecimal());
+        Assert.DoesNotContain(result.GetProperty("warnings").EnumerateArray(), w => w.GetString()!.StartsWith("OPEN_POSITION_UNRESOLVED", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task TheUnrealizedNetOfAnOpenLongIncludesTheEntryFeeAndTheSlippage()
+    {
+        var dispatcher = await StartAsync();
+
+        JsonElement result = Result(await RunAsync(dispatcher, Conditions, OpenEndPeriod + CostAccount));
+
+        JsonElement open = result.GetProperty("openPosition");
+        decimal entryPrice = open.GetProperty("entryPrice").GetDecimal();
+        decimal quantity = open.GetProperty("quantity").GetDecimal();
+        decimal entryFee = open.GetProperty("entryFee").GetDecimal();
+        Assert.Equal((LastCloseOpenEnd - 0.2m) * 1.0005m, entryPrice);
+        Assert.Equal(1.005m, entryFee);
+        Assert.Equal(((LastCloseOpenEnd - entryPrice) * quantity) - entryFee, open.GetProperty("unrealizedNet").GetDecimal());
+        Assert.Equal(TotalPnL(result), SumClosedNet(result) + open.GetProperty("unrealizedNet").GetDecimal());
+    }
+
+    [Fact]
+    public async Task AnOpenShortIsDescribedWithTheSameIdentity()
+    {
+        var dispatcher = await StartAsync();
+
+        JsonElement result = Result(await RunAsync(dispatcher, ShortConditions, OpenEndPeriod + CostAccount));
+
+        JsonElement open = result.GetProperty("openPosition");
+        decimal entryPrice = open.GetProperty("entryPrice").GetDecimal();
+        decimal quantity = open.GetProperty("quantity").GetDecimal();
+        decimal entryFee = open.GetProperty("entryFee").GetDecimal();
+        Assert.Equal("Short", open.GetProperty("side").GetString());
+        Assert.Equal((LastCloseOpenEnd - 0.2m) * 0.9995m, entryPrice);
+        Assert.Equal(((entryPrice - LastCloseOpenEnd) * quantity) - entryFee, open.GetProperty("unrealizedNet").GetDecimal());
+        Assert.Equal(TotalPnL(result), SumClosedNet(result) + open.GetProperty("unrealizedNet").GetDecimal());
+    }
+
+    [Fact]
+    public async Task AnOpenPositionWithoutAnyClosedTradeIsDescribed()
+    {
+        var dispatcher = await StartAsync();
+
+        JsonElement result = Result(await RunAsync(dispatcher, LongOnlyConditions, OpenEndPeriod));
+
+        Assert.Equal(0, result.GetProperty("trades").GetProperty("totalTrades").GetInt32());
+        JsonElement open = result.GetProperty("openPosition");
+        Assert.Equal(TotalPnL(result), open.GetProperty("unrealizedNet").GetDecimal());
+        Assert.Equal(LastCloseOpenEnd - open.GetProperty("entryPrice").GetDecimal(), open.GetProperty("unrealizedNet").GetDecimal());
+    }
+
+    [Fact]
+    public async Task ShortBorrowFeesAreInsideTheUnrealizedNetBecauseNoClosedTradeCarriesThem()
+    {
+        var dispatcher = await StartAsync();
+        const string shortOnly = $$"""{"entryShort":{{Entry}}}""";
+
+        JsonElement result = Result(await RunAsync(dispatcher, shortOnly, OpenEndPeriod + ",\"account\":{\"shortBorrowAnnualRate\":0.02}"));
+
+        JsonElement open = result.GetProperty("openPosition");
+        decimal entryPrice = open.GetProperty("entryPrice").GetDecimal();
+        // The short entry fills on 2024-02-03 (index 33); the borrow fee is charged on each later bar through 2024-06-02 (index 153): 120 bars, one day each.
+        decimal borrowFees = 120m * (entryPrice * 0.02m * (1m / 365m));
+        Assert.Equal("2024-02-03", open.GetProperty("entryDate").GetString());
+        Assert.Equal(entryPrice - LastCloseOpenEnd - borrowFees, open.GetProperty("unrealizedNet").GetDecimal(), 9);
+        Assert.Equal(TotalPnL(result), SumClosedNet(result) + open.GetProperty("unrealizedNet").GetDecimal(), 9);
+    }
+
+    [Fact]
+    public void OpenAtTheEndIsDecidedByTheSharedInMarketPredicateAndAnUnidentifiableEntryIsNeverGuessed()
+    {
+        var configuration = new BacktestConfiguration();
+        DateTime day = new(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        byte[] hash = new byte[32];
+        BacktestResult Build(ImmutableArray<BacktestFill> fills, ImmutableArray<BacktestTrade> trades, decimal marketValue, decimal heldMargin)
+            => new(
+                ImmutableArray<BacktestOrder>.Empty, fills, trades,
+                ImmutableArray.Create(new EquityPoint(0, day, configuration.InitialCapital, configuration.InitialCapital, marketValue, heldMargin)),
+                ImmutableArray<BacktestSignal>.Empty, configuration, RunStatus.Completed, "test", hash, isInsufficientData: false);
+        var buy = new BacktestFill(1, 1, 0, day, OrderSide.Buy, 100m, 1m, 0m, 0m);
+
+        BacktestResult flat = Build(ImmutableArray<BacktestFill>.Empty, ImmutableArray<BacktestTrade>.Empty, 0m, 0m);
+        BacktestResult open = Build(ImmutableArray.Create(buy), ImmutableArray<BacktestTrade>.Empty, 100m, 0m);
+        BacktestResult twoEntryFills = Build(ImmutableArray.Create(buy, buy), ImmutableArray<BacktestTrade>.Empty, 100m, 0m);
+        BacktestResult wrongSide = Build(ImmutableArray.Create(buy), ImmutableArray<BacktestTrade>.Empty, -100m, 0m);
+        BacktestResult empty = BacktestResult.CreateEmpty(configuration);
+
+        Assert.False(BacktestOpenPosition.IsOpenAtEnd(flat));
+        Assert.False(BacktestOpenPosition.IsOpenAtEnd(empty));
+        Assert.True(BacktestOpenPosition.IsOpenAtEnd(open));
+        Assert.Equal(OpenPositionStatus.None, BacktestOpenPosition.Read(flat).Status);
+        Assert.Equal(OpenPositionStatus.None, BacktestOpenPosition.Read(empty).Status);
+        Assert.Equal(OpenPositionStatus.Resolved, BacktestOpenPosition.Read(open).Status);
+        Assert.Equal(OpenPositionStatus.Unresolved, BacktestOpenPosition.Read(twoEntryFills).Status);
+        Assert.Null(BacktestOpenPosition.Read(twoEntryFills).Position);
+        Assert.Equal(OpenPositionStatus.Unresolved, BacktestOpenPosition.Read(wrongSide).Status);
+        Assert.StartsWith("OPEN_POSITION_UNRESOLVED:", BacktestAdvisory.ForOpenPositionUnresolved(), StringComparison.Ordinal);
+        Assert.False(new SweepRun(null, false).OpenPositionAtEnd);
+    }
+
+    [Fact]
+    public async Task ARunWithThirtyOrMoreTradesHasNoLowTradeCountWarning()
+    {
+        var dispatcher = await StartAsync();
+
+        JsonElement result = Result(await RunAsync(dispatcher, Conditions, Period));
+
+        Assert.True(result.GetProperty("trades").GetProperty("totalTrades").GetInt32() >= 30);
+        Assert.DoesNotContain(result.GetProperty("warnings").EnumerateArray(), w => w.GetString()!.StartsWith("LOW_TRADE_COUNT", StringComparison.Ordinal));
+    }
+
+    // ---- exitLevel, tradesOffset, volumeConstraint (F-5, F-6, F-8) ---------------------------------------------------------------------
+
+    private const string TakeProfitRisk = ",\"riskManagement\":{\"takeProfitRatio\":0.002}";
+    private static readonly string[] TradeColumnNames =
+    {
+        "tradeId", "side", "entryDate", "entryPrice", "exitDate", "exitPrice", "quantity", "closedGross", "closedNet", "entryFee", "exitFee",
+        "holdingBars", "isForcedLiquidation", "entrySignal", "exitReason", "stopLevelAtExit", "mfePrice", "maePrice", "mfePercent", "maePercent",
+    };
+
+    [Fact]
+    public async Task ExitLevelIsAbsentByDefaultAndPresentOnlyWhenAskedFor()
+    {
+        var dispatcher = await StartAsync();
+
+        JsonElement without = Result(await RunAsync(dispatcher, Conditions, Period + TakeProfitRisk));
+        JsonElement with = Result(await RunAsync(dispatcher, Conditions, Period + TakeProfitRisk + ",\"includeExitLevel\":true"));
+
+        JsonElement[] plain = without.GetProperty("trades").GetProperty("items").EnumerateArray().ToArray();
+        JsonElement[] levelled = with.GetProperty("trades").GetProperty("items").EnumerateArray().ToArray();
+        Assert.NotEmpty(plain);
+        Assert.All(plain, trade => Assert.False(trade.TryGetProperty("exitLevel", out _)));
+        Assert.Equal(plain.Length, levelled.Length);
+        Assert.Contains(levelled, trade => trade.GetProperty("exitReason").GetString() == "Take-Profit breach");
+        foreach (JsonElement trade in levelled)
+        {
+            if (trade.GetProperty("exitReason").GetString() == "Take-Profit breach")
+            {
+                Assert.Equal(trade.GetProperty("entryPrice").GetDecimal() * 1.002m, trade.GetProperty("exitLevel").GetDecimal());
+            }
+            else
+            {
+                Assert.Equal(JsonValueKind.Null, trade.GetProperty("exitLevel").ValueKind);
+            }
+        }
+
+        // Everything else in the result is identical: the flag only adds the key.
+        Assert.Equal(without.GetProperty("reproducibilityHash").GetString(), with.GetProperty("reproducibilityHash").GetString());
+        Assert.Equal(without.GetProperty("runFingerprint").GetProperty("sha256").GetString(), with.GetProperty("runFingerprint").GetProperty("sha256").GetString());
+    }
+
+    [Fact]
+    public async Task CompactRowsAppendTheExitLevelColumnLastOnlyWhenAskedFor()
+    {
+        var dispatcher = await StartAsync();
+
+        JsonElement without = Result(await RunAsync(dispatcher, Conditions, Period + TakeProfitRisk + ",\"compactRows\":true"));
+        JsonElement with = Result(await RunAsync(dispatcher, Conditions, Period + TakeProfitRisk + ",\"compactRows\":true,\"includeExitLevel\":true"));
+
+        string[] plainColumns = without.GetProperty("trades").GetProperty("columns").EnumerateArray().Select(c => c.GetString()!).ToArray();
+        string[] levelColumns = with.GetProperty("trades").GetProperty("columns").EnumerateArray().Select(c => c.GetString()!).ToArray();
+        Assert.Equal(TradeColumnNames, plainColumns);
+        Assert.Equal(TradeColumnNames.Append("exitLevel").ToArray(), levelColumns);
+        JsonElement firstPlain = without.GetProperty("trades").GetProperty("rows")[0];
+        JsonElement firstLevel = with.GetProperty("trades").GetProperty("rows")[0];
+        Assert.Equal(plainColumns.Length, firstPlain.GetArrayLength());
+        Assert.Equal(levelColumns.Length, firstLevel.GetArrayLength());
+        for (int i = 0; i < plainColumns.Length; i++)
+        {
+            Assert.Equal(firstPlain[i].GetRawText(), firstLevel[i].GetRawText());
+        }
+    }
+
+    [Fact]
+    public async Task TradesOffsetPagesThroughTheClosedTradesAndItsBoundariesAreFixed()
+    {
+        var dispatcher = await StartAsync();
+        JsonElement all = Result(await RunAsync(dispatcher, Conditions, Period));
+        JsonElement allTrades = all.GetProperty("trades");
+        int total = allTrades.GetProperty("totalTrades").GetInt32();
+        Assert.True(total > 10, "the fixture should produce more than ten trades");
+        long[] ids = allTrades.GetProperty("items").EnumerateArray().Select(t => t.GetProperty("tradeId").GetInt64()).ToArray();
+        Assert.False(allTrades.TryGetProperty("tradesOffset", out _));
+
+        JsonElement middle = Result(await RunAsync(dispatcher, Conditions, Period + ",\"tradesOffset\":3,\"maxReturnedTrades\":4")).GetProperty("trades");
+        Assert.Equal(ids.Skip(3).Take(4).ToArray(), middle.GetProperty("items").EnumerateArray().Select(t => t.GetProperty("tradeId").GetInt64()).ToArray());
+        Assert.Equal(4, middle.GetProperty("returnedTrades").GetInt32());
+        Assert.True(middle.GetProperty("truncated").GetBoolean());
+        Assert.Equal(3, middle.GetProperty("tradesOffset").GetInt32());
+
+        JsonElement tail = Result(await RunAsync(dispatcher, Conditions, Period + $",\"tradesOffset\":{total - 2},\"maxReturnedTrades\":5")).GetProperty("trades");
+        Assert.Equal(2, tail.GetProperty("returnedTrades").GetInt32());
+        Assert.False(tail.GetProperty("truncated").GetBoolean());
+
+        foreach (int offset in new[] { total, total + 50 })
+        {
+            JsonElement past = Result(await RunAsync(dispatcher, Conditions, Period + $",\"tradesOffset\":{offset}")).GetProperty("trades");
+            Assert.Equal(0, past.GetProperty("items").GetArrayLength());
+            Assert.Equal(0, past.GetProperty("returnedTrades").GetInt32());
+            Assert.False(past.GetProperty("truncated").GetBoolean());
+            Assert.Equal(total, past.GetProperty("totalTrades").GetInt32());
+        }
+
+        JsonDocument negative = await RunAsync(dispatcher, Conditions, Period + ",\"tradesOffset\":-1");
+        Assert.Equal("INVALID_ARGUMENT", Code(negative));
+        Assert.Equal("tradesOffset", Param(negative));
+    }
+
+    [Fact]
+    public async Task VolumeConstraintIsReportedOnlyWhenNamedAndAlwaysWithItsCount()
+    {
+        var dispatcher = await StartAsync();
+
+        JsonElement unnamed = Result(await RunAsync(dispatcher, Conditions, Period));
+        JsonElement roomy = Result(await RunAsync(dispatcher, Conditions, Period + ",\"account\":{\"maxVolumeParticipationRatio\":0.5}"));
+        JsonElement tight = Result(await RunAsync(dispatcher, Conditions, Period + ",\"account\":{\"maxVolumeParticipationRatio\":0.5,\"sizingParameter\":600}"));
+
+        Assert.False(unnamed.TryGetProperty("volumeConstraint", out _));
+        JsonElement roomyConstraint = roomy.GetProperty("volumeConstraint");
+        Assert.Equal(0.5m, roomyConstraint.GetProperty("maxParticipationRatio").GetDecimal());
+        Assert.Equal("RejectIfExceeds", roomyConstraint.GetProperty("mode").GetString());
+        Assert.Equal(0, roomyConstraint.GetProperty("rejectedOrderCount").GetInt32());
+        Assert.True(tight.GetProperty("volumeConstraint").GetProperty("rejectedOrderCount").GetInt32() > 0);
+    }
+}

@@ -306,12 +306,12 @@ This section is generated from the production code (`IndicatorFactory`, each ind
 | `VaR` | `26` | `CoreCVarParameter` | `Period` (int, default `20`), `ConfidenceLevel` (double, default `0.95`) | `false` | `"Main"` |
 | `CVaR` | `27` | `CoreCVarParameter` | `Period` (int, default `20`), `ConfidenceLevel` (double, default `0.95`) | `false` | `"Main"` |
 | `Variance` | `28` | `CoreSmaParameter` | `Period` (int, default `20`, range `[1, 1000]`) | `false` | `"Main"` |
-| `StandardDeviation` | `29` | `CoreStandardDeviationParameter` | `Period` (int, default `20`, range `[1, 10000]`), `IsPopulation` (bool, default `false`) | `false` | `"Main"` |
+| `StandardDeviation` | `29` | `CoreStandardDeviationParameter` | `Period` (int, default `20`, range `[1, 10000]`), `IsPopulation` (bool, default `true`) | `false` | `"Main"` |
 | `BB` | `33` | `CoreBollingerBandsParameter` | `Period` (int, default `20`, range `[1, 1000]`), `StdDevMultiplier` (decimal, default `2.0`, range `[0.1, 10]`) | `true` | `"Main"`, `"Upper"`, `"Lower"`, `"MiddleBand"`, `"UpperBand"`, `"LowerBand"` |
 | `ATR` | `36` | `CoreAtrParameter` | `Period` (int, default `14`, range `[1, 1000]`) | `false` | `"Main"` |
 | `Keltner` | `50` | `CoreKeltnerParameter` | `EmaPeriod` (int, default `20`), `AtrPeriod` (int, default `10`), `Multiplier` (decimal, default `2.0`) | `true` | `"Main"`, `"UpperBand"`, `"LowerBand"` |
 | `ChaikinVolatility` | `55` | `CoreChaikinVolatilityParameter` | `Period` (int, default `10`), `RocPeriod` (int, default `10`) | `false` | `"Main"` |
-| `YangZhangVolatility` | `56` | `CoreSmaParameter` | `Period` (int, default `10`, range `[1, 1000]`) | `false` | `"Main"` |
+| `YangZhangVolatility` | `56` | `CoreSmaParameter` | `Period` (int, default `20`, range `[1, 1000]`) | `false` | `"Main"` |
 | `ChoppinessIndex` | `57` | `CoreSmaParameter` | `Period` (int, default `14`, range `[1, 1000]`) | `false` | `"Main"` |
 | `WilliamsVixFix` | `58` | `CoreSmaParameter` | `Period` (int, default `22`, range `[1, 1000]`) | `false` | `"Main"` |
 | `ExpectedMove` | `73` | `CoreExpectedMoveParameter` | `Period` (int, default `14`), `Multiplier` (decimal, default `1.0`) | `false` | `"Main"` |

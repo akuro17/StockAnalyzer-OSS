@@ -285,7 +285,7 @@ public sealed class ConditionBasedBacktestStrategy : IBacktestStrategy, IBacktes
             if (heldBars >= maxHoldingBars)
             {
                 SignalType timeExitSignal = context.PositionSide == TradeSide.Long ? SignalType.LongExit : SignalType.ShortExit;
-                return new StrategyOrderRequest(timeExitSignal, OrderType.Market, null, null, Gtc, "Time Stop");
+                return new StrategyOrderRequest(timeExitSignal, OrderType.Market, null, null, Gtc, BacktestExitReasons.TimeStop);
             }
         }
 
@@ -376,7 +376,7 @@ public sealed class ConditionBasedBacktestStrategy : IBacktestStrategy, IBacktes
             if (heldBars >= maxHoldingBars)
             {
                 SignalType timeExitSignal = context.PositionSide == TradeSide.Long ? SignalType.LongExit : SignalType.ShortExit;
-                return new StrategyOrderRequest(timeExitSignal, OrderType.Market, null, null, Gtc, "Time Stop");
+                return new StrategyOrderRequest(timeExitSignal, OrderType.Market, null, null, Gtc, BacktestExitReasons.TimeStop);
             }
         }
 
@@ -447,8 +447,8 @@ public sealed class ConditionBasedBacktestStrategy : IBacktestStrategy, IBacktes
 
             breachOrder = winner switch
             {
-                SlTpWinner.StopLoss => new StrategyOrderRequest(exitSignal, OrderType.Stop, null, stopPrice.Value, Gtc, stopReason ?? "Stop-Loss breach"),
-                SlTpWinner.TakeProfit => new StrategyOrderRequest(exitSignal, OrderType.Limit, limitPrice.Value, null, Gtc, limitReason ?? "Take-Profit breach"),
+                SlTpWinner.StopLoss => new StrategyOrderRequest(exitSignal, OrderType.Stop, null, stopPrice.Value, Gtc, stopReason ?? BacktestExitReasons.StopLoss),
+                SlTpWinner.TakeProfit => new StrategyOrderRequest(exitSignal, OrderType.Limit, limitPrice.Value, null, Gtc, limitReason ?? BacktestExitReasons.TakeProfit),
                 _ => null,
             };
         }
@@ -457,7 +457,7 @@ public sealed class ConditionBasedBacktestStrategy : IBacktestStrategy, IBacktes
             bool breached = isLong ? bar.Low <= stopPrice.Value : bar.High >= stopPrice.Value;
             if (breached)
             {
-                breachOrder = new StrategyOrderRequest(exitSignal, OrderType.Stop, null, stopPrice.Value, Gtc, stopReason ?? "Stop-Loss breach");
+                breachOrder = new StrategyOrderRequest(exitSignal, OrderType.Stop, null, stopPrice.Value, Gtc, stopReason ?? BacktestExitReasons.StopLoss);
             }
         }
         else if (limitPrice.HasValue)
@@ -465,7 +465,7 @@ public sealed class ConditionBasedBacktestStrategy : IBacktestStrategy, IBacktes
             bool breached = isLong ? bar.High >= limitPrice.Value : bar.Low <= limitPrice.Value;
             if (breached)
             {
-                breachOrder = new StrategyOrderRequest(exitSignal, OrderType.Limit, limitPrice.Value, null, Gtc, limitReason ?? "Take-Profit breach");
+                breachOrder = new StrategyOrderRequest(exitSignal, OrderType.Limit, limitPrice.Value, null, Gtc, limitReason ?? BacktestExitReasons.TakeProfit);
             }
         }
 
@@ -627,7 +627,7 @@ public sealed class ConditionBasedBacktestStrategy : IBacktestStrategy, IBacktes
             fixedStopPrice = EnsurePositiveThreshold(
                 isLong ? checked(entryPrice * (1m - stopLossPercent)) : checked(entryPrice * (1m + stopLossPercent)),
                 "Stop-Loss");
-            stopReason = "Stop-Loss breach";
+            stopReason = BacktestExitReasons.StopLoss;
         }
 
         decimal? atrStopPrice = null;
@@ -659,7 +659,7 @@ public sealed class ConditionBasedBacktestStrategy : IBacktestStrategy, IBacktes
         if (fixedStopPrice.HasValue)
         {
             finalStopPrice = fixedStopPrice;
-            stopReason = "Stop-Loss breach";
+            stopReason = BacktestExitReasons.StopLoss;
         }
 
         if (atrStopPrice.HasValue)
@@ -667,7 +667,7 @@ public sealed class ConditionBasedBacktestStrategy : IBacktestStrategy, IBacktes
             if (!finalStopPrice.HasValue || (isLong ? atrStopPrice.Value > finalStopPrice.Value : atrStopPrice.Value < finalStopPrice.Value))
             {
                 finalStopPrice = atrStopPrice;
-                stopReason = "ATR Stop";
+                stopReason = BacktestExitReasons.AtrStop;
             }
         }
 
@@ -675,12 +675,12 @@ public sealed class ConditionBasedBacktestStrategy : IBacktestStrategy, IBacktes
         {
             bool isTighter = !finalStopPrice.HasValue ||
                 (isLong ? trailingStopPrice.Value > finalStopPrice.Value : trailingStopPrice.Value < finalStopPrice.Value);
-            bool isDynamicTie = finalStopPrice.HasValue && trailingStopPrice.Value == finalStopPrice.Value && stopReason == "ATR Stop";
+            bool isDynamicTie = finalStopPrice.HasValue && trailingStopPrice.Value == finalStopPrice.Value && stopReason == BacktestExitReasons.AtrStop;
 
             if (isTighter || isDynamicTie)
             {
                 finalStopPrice = trailingStopPrice;
-                stopReason = "Trailing Stop";
+                stopReason = BacktestExitReasons.TrailingStop;
             }
         }
 
@@ -691,7 +691,7 @@ public sealed class ConditionBasedBacktestStrategy : IBacktestStrategy, IBacktes
             fixedLimitPrice = EnsurePositiveThreshold(
                 isLong ? checked(entryPrice * (1m + takeProfitPercent)) : checked(entryPrice * (1m - takeProfitPercent)),
                 "Take-Profit");
-            limitReason = "Take-Profit breach";
+            limitReason = BacktestExitReasons.TakeProfit;
         }
 
         decimal? atrTargetPrice = null;
@@ -718,12 +718,12 @@ public sealed class ConditionBasedBacktestStrategy : IBacktestStrategy, IBacktes
                 if (atrTargetPrice.Value < fixedLimitPrice.Value)
                 {
                     finalLimitPrice = atrTargetPrice;
-                    limitReason = "ATR Target";
+                    limitReason = BacktestExitReasons.AtrTarget;
                 }
                 else
                 {
                     finalLimitPrice = fixedLimitPrice;
-                    limitReason = "Take-Profit breach";
+                    limitReason = BacktestExitReasons.TakeProfit;
                 }
             }
             else
@@ -731,24 +731,24 @@ public sealed class ConditionBasedBacktestStrategy : IBacktestStrategy, IBacktes
                 if (atrTargetPrice.Value > fixedLimitPrice.Value)
                 {
                     finalLimitPrice = atrTargetPrice;
-                    limitReason = "ATR Target";
+                    limitReason = BacktestExitReasons.AtrTarget;
                 }
                 else
                 {
                     finalLimitPrice = fixedLimitPrice;
-                    limitReason = "Take-Profit breach";
+                    limitReason = BacktestExitReasons.TakeProfit;
                 }
             }
         }
         else if (atrTargetPrice.HasValue)
         {
             finalLimitPrice = atrTargetPrice;
-            limitReason = "ATR Target";
+            limitReason = BacktestExitReasons.AtrTarget;
         }
         else if (fixedLimitPrice.HasValue)
         {
             finalLimitPrice = fixedLimitPrice;
-            limitReason = "Take-Profit breach";
+            limitReason = BacktestExitReasons.TakeProfit;
         }
 
         return (finalStopPrice, stopReason, finalLimitPrice, limitReason);

@@ -22,6 +22,110 @@ internal static class BacktestAdvisory
     public const string PriceReturnExcludesDividendsCode = "PRICE_RETURN_EXCLUDES_DIVIDENDS";
     public const string SurvivorshipBiasUniverseCode = "SURVIVORSHIP_BIAS_UNIVERSE";
 
+    public const string OpenPositionUnresolvedCode = "OPEN_POSITION_UNRESOLVED";
+
+    public static string ForOpenPositionUnresolved()
+        => $"{OpenPositionUnresolvedCode}: The run ends with a position in the market, but its fills do not show exactly one unmatched entry fill, so openPosition is omitted; report.totalPnL still includes the position's mark-to-market.";
+
+    public const string LowTradeCountCode = "LOW_TRADE_COUNT";
+    public const string StopLossNeverExitedCode = "STOP_LOSS_NEVER_EXITED";
+    public const string OpenPositionAtEndCode = "OPEN_POSITION_AT_END";
+
+    /// <summary>True for 1 up to <c>minTrades - 1</c> closed trades: 0 trades is "nothing happened", not "too few to judge".</summary>
+    private static bool IsLowTradeCount(int trades, McpLimits limits) => trades >= 1 && trades < limits.BacktestMinTradesForConfidence;
+
+    private const string LowTradeCountConsequence = "profitFactor, winRate and the ratio metrics are statistically unreliable";
+
+    /// <summary>Single run: fires for 1 up to <c>BacktestMinTradesForConfidence - 1</c> closed trades.</summary>
+    public static string? ForSingleTradeCount(int totalTrades, McpLimits limits)
+        => IsLowTradeCount(totalTrades, limits)
+            ? FormattableString.Invariant($"{LowTradeCountCode}: Only {totalTrades} closed trade(s); {LowTradeCountConsequence} below {limits.BacktestMinTradesForConfidence} trades.")
+            : null;
+
+    /// <summary>
+    /// Optimisation: the subject is the best (rank 1) combination only, never the other combinations; its in-sample trade count and, when an out-of-sample run
+    /// exists, that run's trade count. One message at most, fired when either count is low.
+    /// </summary>
+    public static string? ForOptimizeTradeCount(int bestInSampleTrades, int? bestOutOfSampleTrades, McpLimits limits)
+    {
+        bool inSampleLow = IsLowTradeCount(bestInSampleTrades, limits);
+        bool outOfSampleLow = bestOutOfSampleTrades is { } oos && IsLowTradeCount(oos, limits);
+        if (!inSampleLow && !outOfSampleLow)
+        {
+            return null;
+        }
+
+        string counts = bestOutOfSampleTrades is { } outOfSample
+            ? FormattableString.Invariant($"{bestInSampleTrades} closed trade(s) in-sample and {outOfSample} out-of-sample")
+            : FormattableString.Invariant($"{bestInSampleTrades} closed trade(s) in-sample");
+        return FormattableString.Invariant($"{LowTradeCountCode}: The best combination made only {counts}; {LowTradeCountConsequence} below {limits.BacktestMinTradesForConfidence} trades.");
+    }
+
+    /// <summary>
+    /// Walk-forward: the subject is the aggregate out-of-sample closed trades (the sum over the windows that have an out-of-sample run); one message at most,
+    /// with every window's count in it (a call has at most <c>MaxWalkForwardWindows</c> windows, so the list is bounded by that limit). A sum of 0 does not fire.
+    /// </summary>
+    public static string? ForWalkForwardTradeCount(IReadOnlyList<int> outOfSampleTradesPerWindow, McpLimits limits)
+    {
+        int sum = 0;
+        for (int i = 0; i < outOfSampleTradesPerWindow.Count; i++)
+        {
+            sum += outOfSampleTradesPerWindow[i];
+        }
+
+        if (!IsLowTradeCount(sum, limits))
+        {
+            return null;
+        }
+
+        string listed = string.Join(",", outOfSampleTradesPerWindow.Select(count => count.ToString(CultureInfo.InvariantCulture)));
+        return FormattableString.Invariant($"{LowTradeCountCode}: The out-of-sample parts of all windows made only {sum} closed trade(s) in total (windows n=[{listed}]); {LowTradeCountConsequence} below {limits.BacktestMinTradesForConfidence} trades.");
+    }
+
+    /// <summary>
+    /// Fires when a stop-loss is set together with at least one other stop (ATR stop or trailing stop), the run closed at least one trade and none of them
+    /// exited as a stop-loss. States the observed fact only: another stop may have exited first, or the stop-loss level was never reached.
+    /// </summary>
+    public static string? ForStopLossNeverExited(BacktestRiskManagementSettings? risk, IReadOnlyList<BacktestTrade> trades)
+    {
+        if (risk?.StopLossPercent is null || trades.Count < 1)
+        {
+            return null;
+        }
+
+        var otherStops = new List<string>(2);
+        if (risk.DynamicExits?.AtrStop is not null)
+        {
+            otherStops.Add(BacktestExitReasons.AtrStop);
+        }
+
+        if (risk.DynamicExits?.TrailingStop is not null)
+        {
+            otherStops.Add(BacktestExitReasons.TrailingStop);
+        }
+
+        if (otherStops.Count == 0)
+        {
+            return null;
+        }
+
+        for (int i = 0; i < trades.Count; i++)
+        {
+            if (string.Equals(trades[i].ExitReason, BacktestExitReasons.StopLoss, StringComparison.Ordinal))
+            {
+                return null;
+            }
+        }
+
+        return FormattableString.Invariant($"{StopLossNeverExitedCode}: stopLossRatio was set but 0 of {trades.Count} exits were {BacktestExitReasons.StopLoss}; other stops also set: {string.Join(", ", otherStops)}. This states an observed fact only (another stop exited first, or the stop-loss level was never reached); it does not mean the stop-loss parameter is dead.");
+    }
+
+    /// <summary>Sweeps: <paramref name="openCount"/> of <paramref name="total"/> runs of the given kind ended with a position still open (their mark-to-market is inside the return, the open trade is not in the trade count).</summary>
+    public static string? ForSweepOpenPositionAtEnd(int openCount, int total, string runKind)
+        => openCount < 1
+            ? null
+            : FormattableString.Invariant($"{OpenPositionAtEndCode}: {openCount} of {total} {runKind} ended with an open position; its mark-to-market is inside the reported return while the closed-trade count excludes it.");
+
     public static string? ForZeroFriction(BacktestConfiguration configuration)
     {
         if (configuration.CommissionFlat != 0m || configuration.CommissionPerUnit != 0m || configuration.SlippageRatio != 0m)

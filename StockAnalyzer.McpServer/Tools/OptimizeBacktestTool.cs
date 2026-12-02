@@ -190,6 +190,25 @@ internal sealed class OptimizeBacktestTool : IMcpTool
         {
             warnings.Add(sampleWarning);
         }
+
+        // The subject of the trade-count and open-position advisories is the best (rank 1) combination, so they are one message each however large the grid is.
+        if (ranked.Length > 0 && inSample[ranked[0]].Report is { } bestReport)
+        {
+            // An out-of-sample part without a stored bar evaluated nothing: it is neither a run to count nor a trade count of 0.
+            SweepRun? bestOutOfSample = outOfSample.Length > 0 && !outOfSample[0].NoEvaluatedBars ? outOfSample[0] : null;
+            if (BacktestAdvisory.ForOptimizeTradeCount(bestReport.TotalTrades, bestOutOfSample?.Report?.TotalTrades, _limits) is { } tradeCountWarning)
+            {
+                warnings.Add(tradeCountWarning);
+            }
+
+            int openRuns = (inSample[ranked[0]].OpenPositionAtEnd ? 1 : 0) + (bestOutOfSample is { OpenPositionAtEnd: true } ? 1 : 0);
+            int bestRuns = bestOutOfSample is null ? 1 : 2;
+            if (BacktestAdvisory.ForSweepOpenPositionAtEnd(openRuns, bestRuns, "run(s) of the best combination") is { } openPositionWarning)
+            {
+                warnings.Add(openPositionWarning);
+            }
+        }
+
         BacktestAdvisory.AppendSweepAdvisories(warnings, bound.Settings);
 
         return ToolJson.Build(writer => Write(

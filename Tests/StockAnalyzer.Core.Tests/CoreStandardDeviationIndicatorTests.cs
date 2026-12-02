@@ -25,7 +25,8 @@ namespace StockAnalyzer.Core.Tests
         [Fact]
         public void Calculate_WithValidData_ReturnsCorrectStdDev()
         {
-            var indicator = new CoreStandardDeviationIndicator { Period = 5 };
+            // The expected values below are the SAMPLE form (divisor N-1); the default became the population form (2026-12-02), so the sample form is requested explicitly.
+            var indicator = new CoreStandardDeviationIndicator { Period = 5, IsPopulation = false };
             var closes = new decimal[] { 10, 12, 11, 13, 10, 11, 12 };
             var candles = CreateTestCandles(closes);
             indicator.Calculate(candles);
@@ -100,6 +101,69 @@ namespace StockAnalyzer.Core.Tests
             Assert.Null(indicator.Values[0]);
             Assert.Null(indicator.Values[1]);
             Assert.Equal(1.63299316m, indicator.Values[2]!.Value, 6);
+        }
+
+        private static readonly System.Text.Json.JsonSerializerOptions WorkspaceOptions = new() { TypeInfoResolver = StockAnalyzer.Core.Serialization.WorkspacePolymorphicResolver.CreateResolver() };
+
+        [Fact]
+        public void Defaults_ArePopulationOnEveryPath()
+        {
+            // Population (divisor N) is the default since 2026-12-02: the same definition as Bollinger Bands and the Z-Score (docs/indicators_formulas.md, decision B1 2026-10-28).
+            Assert.True(new CoreStandardDeviationIndicator().IsPopulation);
+            Assert.True(new StockAnalyzer.Core.Models.Parameters.CoreStandardDeviationParameter().IsPopulation);
+
+            var registered = Assert.IsType<StockAnalyzer.Core.Models.Parameters.CoreStandardDeviationParameter>(
+                DefaultCoreIndicatorSettings.GetDefault().Single(s => s.TypeEnum == IndicatorType.StandardDeviation).ParameterObject);
+            Assert.True(registered.IsPopulation);
+
+            var instancePath = StockAnalyzer.Core.Models.Indicators.IndicatorFactory.CreateStatic(IndicatorType.StandardDeviation)!.GetDefaultSettings().ParameterObject;
+            Assert.True(Assert.IsType<StockAnalyzer.Core.Models.Parameters.CoreStandardDeviationParameter>(instancePath).IsPopulation);
+        }
+
+        [Fact]
+        public void Calculate_Default_EqualsTheSigmaOfBollingerBandsOfTheSamePeriod()
+        {
+            const int seriesBars = 60;
+            const decimal driftPerBar = 0.1m;
+            const decimal bandMultiplier = 2.0m;
+            var candles = DeterministicCandleSeries.Create(seriesBars, DateTime.Today, driftPerBar);
+
+            var stdDev = new CoreStandardDeviationIndicator();
+            var bollinger = new CoreBollingerBandsIndicator { Period = stdDev.Period, StdDevMultiplier = bandMultiplier };
+            stdDev.Calculate(candles);
+            bollinger.Calculate(candles);
+
+            int compared = 0;
+            for (int i = 0; i < candles.Count; i++)
+            {
+                if (!stdDev.Values[i].HasValue)
+                {
+                    Assert.Null(bollinger.UpperBand[i]);
+                    continue;
+                }
+
+                decimal sigmaOfBands = (bollinger.UpperBand[i]!.Value - bollinger.MiddleBand[i]!.Value) / bandMultiplier;
+                Assert.Equal(sigmaOfBands, stdDev.Values[i]!.Value);
+                compared++;
+            }
+
+            Assert.Equal(candles.Count - stdDev.Period + 1, compared);
+        }
+
+        [Fact]
+        public void ParameterJson_WithoutIsPopulationKey_ReadsAsPopulation_AndAnExplicitKeyIsKept()
+        {
+            // A parameter saved before 2026-10-05 (the date IsPopulation was introduced) has no key: it reads as the new default (population). A saved key is never overridden.
+            var missing = Assert.IsType<StockAnalyzer.Core.Models.Parameters.CoreStandardDeviationParameter>(
+                System.Text.Json.JsonSerializer.Deserialize<CoreIndicatorParameterBase>(
+                    "{\"$type\":\"CoreStandardDeviationParameter\",\"Period\":20}", WorkspaceOptions));
+            Assert.True(missing.IsPopulation);
+            Assert.Equal(20, missing.Period);
+
+            var sample = Assert.IsType<StockAnalyzer.Core.Models.Parameters.CoreStandardDeviationParameter>(
+                System.Text.Json.JsonSerializer.Deserialize<CoreIndicatorParameterBase>(
+                    "{\"$type\":\"CoreStandardDeviationParameter\",\"Period\":20,\"IsPopulation\":false}", WorkspaceOptions));
+            Assert.False(sample.IsPopulation);
         }
 
         [Fact]

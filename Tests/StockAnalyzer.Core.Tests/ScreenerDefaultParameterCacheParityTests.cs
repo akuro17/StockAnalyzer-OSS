@@ -152,7 +152,31 @@ public class ScreenerDefaultParameterCacheParityTests
     //   Added types: SmcMarketStructureShift, SmcLiquiditySweep, SmcOrderBlock, SmcBreakerBlock, SmcFairValueGap, SmcInversionFvg (30 lines, 5 variants each; 1485 -> 1515 lines).
     //   Old -> new hash: 171A6A6382BAD0C81FA89991651304AA53AE07AFBE03D25DB0ECDE54E436B61E -> C9925688E2C8B1CEC1F6615266B184143E866DEE5AAD740A1A035EFAE55AB5CF.
     //   No existing line changed: BuildReportAtTwentyThirdPin removes SmcFlagTypes and hashes identically to FingerprintBeforeSmc (171A6A63...B61E).
-    private const string PinnedFingerprint = "C9925688E2C8B1CEC1F6615266B184143E866DEE5AAD740A1A035EFAE55AB5CF";
+    // TWENTY-FIFTH re-pin, 2026-12-02 (indicator default period review, Run 1; NOT purely additive, OWNER-APPROVED 2026-12-02: U-5 = (a) and U-11 conditional approval limited to the YangZhangVolatility block):
+    //   Changed type: YangZhangVolatility (2 lines of the 5; the line count stays 1515). CoreYangZhangVolatilityIndicator.Period no longer carries the literal 10 but
+    //   IndicatorDefaultConstants.RangeVolatilityDefaultPeriod (20), the default of its siblings ParkinsonVolatility and RogersSatchellVolatility. Only the variants WITHOUT a Period move
+    //   (a Period passed by the screener reaches the indicator and is unchanged):
+    //     none / none-again: 1.97866973075036 -> 2.90959456402816
+    //     period7 / period7+unknown / json9: unchanged (1.98474510730114 / 1.98474510730114 / 1.98392553189348)
+    //   Old -> new hash: C9925688E2C8B1CEC1F6615266B184143E866DEE5AAD740A1A035EFAE55AB5CF -> 2CF803A36D7BE353121D89C4E29EAD6C25F160DF801A7A7BAF5AE892F4A55F58.
+    //   PRECONDITION shown BEFORE the pin was changed: the report of the working tree with and without the one-line change differs in exactly those 2 lines (4 lines of a line diff) and in no other type, and
+    //   the working tree without the change passed all 70 tests selected by the names of this class, ReferenceManualJsonParityTests and ReferenceManualIndicatorCatalog. Permanent proof:
+    //   OnlyTheLinesOfYangZhangVolatilityMovedSinceTheTwentyFourthPin; every earlier proof now starts from BuildReportAtTwentyFourthPin(), which puts the 2 lines back.
+    // TWENTY-SIXTH re-pin, 2026-12-02 (indicator default period review, Run 2; NOT purely additive, OWNER-APPROVED 2026-12-02: U-4 = (a) and U-11 conditional approval limited to the StandardDeviation block):
+    //   Changed type: StandardDeviation (all 5 lines; the line count stays 1515). The default of CoreStandardDeviationParameter / CoreStandardDeviationIndicator IsPopulation is now true
+    //   (divisor N, the definition of Bollinger Bands and of the Z-Score, decision B1 2026-10-28) instead of false (divisor N-1); every variant goes through the default, so all 5 lines move by sqrt((N-1)/N):
+    //     period7 / period7+unknown: 4.14691324838208 -> 3.83929563736521
+    //     none / none-again:         7.10035772380414 -> 6.92057265084949
+    //     json9:                     5.95166091074042 -> 5.6112797190766
+    //   RviVolatility does NOT move: it pins IsPopulation = false itself (CoreRviVolatilityIndicator), and its default output is also pinned by value in CoreRviVolatilityIndicatorTests.
+    //   Old -> new hash: 2CF803A36D7BE353121D89C4E29EAD6C25F160DF801A7A7BAF5AE892F4A55F58 -> 70D0B9E423A43D6F281BE5738AFB84A7494E92914D461CE465530422F7E0BE26.
+    //   PRECONDITION shown BEFORE the pin was changed: the report of the working tree before and after the change differs in exactly those 5 StandardDeviation lines (10 lines of a line diff) and in no other
+    //   type. Permanent proof: OnlyTheLinesOfStandardDeviationMovedSinceTheTwentyFifthPin; every earlier proof now starts from BuildReportAtTwentyFifthPin(), which puts the 5 lines back.
+    private const string PinnedFingerprint = "70D0B9E423A43D6F281BE5738AFB84A7494E92914D461CE465530422F7E0BE26";
+    /// <summary>The twenty-fifth pin before the StandardDeviation default changed from the sample form (N-1) to the population form (N).</summary>
+    private const string FingerprintBeforeStandardDeviationDefault = "2CF803A36D7BE353121D89C4E29EAD6C25F160DF801A7A7BAF5AE892F4A55F58";
+    /// <summary>The twenty-fourth pin before the YangZhangVolatility default Period changed from 10 to the range volatility default (20).</summary>
+    private const string FingerprintBeforeYangZhangDefaultPeriod = "C9925688E2C8B1CEC1F6615266B184143E866DEE5AAD740A1A035EFAE55AB5CF";
     /// <summary>The twenty-third pin before the 6 SMC flag indicators were appended.</summary>
     private const string FingerprintBeforeSmc = "171A6A6382BAD0C81FA89991651304AA53AE07AFBE03D25DB0ECDE54E436B61E";
     /// <summary>The twenty-second pin before CoreChoppinessIndexIndicator single-narrowing changed the 5 ChoppinessIndex lines at the 16th+ digit.</summary>
@@ -231,10 +255,53 @@ public class ScreenerDefaultParameterCacheParityTests
         ["none-again"] = "25.564562602167646183356657577",
     };
 
+    /// <summary>The 2 YangZhangVolatility lines (variants without a Period) as they were before the twenty-fifth re-pin (default Period 10); the other 3 variants did not move.</summary>
+    private static readonly Dictionary<string, string> TwentyFourthPinYangZhangOldValues = new(StringComparer.Ordinal)
+    {
+        ["none"] = "1.97866973075036",
+        ["none-again"] = "1.97866973075036",
+    };
+
+    /// <summary>The 5 StandardDeviation lines as they were before the twenty-sixth re-pin (sample form, divisor N-1).</summary>
+    private static readonly Dictionary<string, string> TwentyFifthPinStandardDeviationOldValues = new(StringComparer.Ordinal)
+    {
+        ["period7"] = "4.14691324838208",
+        ["none"] = "7.10035772380414",
+        ["period7+unknown"] = "4.14691324838208",
+        ["json9"] = "5.95166091074042",
+        ["none-again"] = "7.10035772380414",
+    };
+
+    /// <summary>The current report with the 5 StandardDeviation lines put back to their sample-form values from before the twenty-sixth re-pin: it hashes to <see cref="FingerprintBeforeStandardDeviationDefault"/>.</summary>
+    private static string BuildReportAtTwentyFifthPin()
+    {
+        var lines = BuildReport().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line =>
+        {
+            string[] parts = line.Split('|');
+            return parts[0] == "StandardDeviation" && TwentyFifthPinStandardDeviationOldValues.TryGetValue(parts[1], out string? oldValue)
+                ? $"{parts[0]}|{parts[1]}|{oldValue}"
+                : line;
+        });
+        return string.Join("\n", lines) + "\n";
+    }
+
+    /// <summary>The report of the twenty-fifth pin with the 2 YangZhangVolatility lines put back to their values from before the twenty-fifth re-pin: it hashes to <see cref="FingerprintBeforeYangZhangDefaultPeriod"/>.</summary>
+    private static string BuildReportAtTwentyFourthPin()
+    {
+        var lines = BuildReportAtTwentyFifthPin().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line =>
+        {
+            string[] parts = line.Split('|');
+            return parts[0] == "YangZhangVolatility" && TwentyFourthPinYangZhangOldValues.TryGetValue(parts[1], out string? oldValue)
+                ? $"{parts[0]}|{parts[1]}|{oldValue}"
+                : line;
+        });
+        return string.Join("\n", lines) + "\n";
+    }
+
     private static string BuildReportAtTwentyThirdPin()
     {
         var smc = SmcFlagTypes.ToHashSet();
-        var lines = BuildReport().Split('\n', StringSplitOptions.RemoveEmptyEntries).Where(line => !smc.Contains(line.Split('|')[0]));
+        var lines = BuildReportAtTwentyFourthPin().Split('\n', StringSplitOptions.RemoveEmptyEntries).Where(line => !smc.Contains(line.Split('|')[0]));
         return string.Join("\n", lines) + "\n";
     }
 
@@ -242,7 +309,7 @@ public class ScreenerDefaultParameterCacheParityTests
     private static string BuildReportAtTwentySecondPin()
     {
         var smc = SmcFlagTypes.ToHashSet();
-        var lines = BuildReport().Split('\n', StringSplitOptions.RemoveEmptyEntries)
+        var lines = BuildReportAtTwentyFourthPin().Split('\n', StringSplitOptions.RemoveEmptyEntries)
             .Where(line => !smc.Contains(line.Split('|')[0]))
             .Select(line =>
         {
@@ -1025,10 +1092,58 @@ public class ScreenerDefaultParameterCacheParityTests
         Assert.Equal(FingerprintBeforeChoppinessNarrowing, Fingerprint(string.Join("\n", before) + "\n"));
     }
 
+    /// <summary>
+    /// Proof of the twenty-fifth re-pin: only the 2 lines of YangZhangVolatility without a Period moved (default Period 10 -> 20) and NOTHING else did; the 3 variants with a Period are unchanged.
+    /// </summary>
+    [Fact]
+    public void OnlyTheLinesOfYangZhangVolatilityMovedSinceTheTwentyFourthPin()
+    {
+        string[] current = BuildReportAtTwentyFifthPin().Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        string[] before = BuildReportAtTwentyFourthPin().Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(before.Length, current.Length);
+
+        var moved = new List<string>();
+        for (int i = 0; i < current.Length; i++)
+        {
+            if (current[i] == before[i]) continue;
+
+            string[] parts = current[i].Split('|');
+            Assert.Equal("YangZhangVolatility", parts[0]);
+            Assert.Contains(parts[1], new[] { "none", "none-again" });
+            moved.Add(current[i]);
+        }
+
+        Assert.Equal(TwentyFourthPinYangZhangOldValues.Count, moved.Count);
+        Assert.Equal(FingerprintBeforeYangZhangDefaultPeriod, Fingerprint(string.Join("\n", before) + "\n"));
+    }
+
+    /// <summary>
+    /// Proof of the twenty-sixth re-pin: only the 5 lines of StandardDeviation moved (default divisor N-1 -> N) and NOTHING else did (RviVolatility in particular pins the sample form itself).
+    /// </summary>
+    [Fact]
+    public void OnlyTheLinesOfStandardDeviationMovedSinceTheTwentyFifthPin()
+    {
+        string[] current = BuildReport().Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        string[] before = BuildReportAtTwentyFifthPin().Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(before.Length, current.Length);
+
+        var moved = new List<string>();
+        for (int i = 0; i < current.Length; i++)
+        {
+            if (current[i] == before[i]) continue;
+
+            Assert.Equal("StandardDeviation", current[i].Split('|')[0]);
+            moved.Add(current[i]);
+        }
+
+        Assert.Equal(TwentyFifthPinStandardDeviationOldValues.Count, moved.Count);
+        Assert.Equal(FingerprintBeforeStandardDeviationDefault, Fingerprint(string.Join("\n", before) + "\n"));
+    }
+
     [Fact]
     public void OnlyTheLinesOfTheSmcFlagTypesAreNewSinceTheTwentyThirdPin()
     {
-        string[] current = BuildReport().Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        string[] current = BuildReportAtTwentyFourthPin().Split('\n', StringSplitOptions.RemoveEmptyEntries);
         var added = current.Where(line => SmcFlagTypes.Contains(line.Split('|')[0])).ToArray();
         var rest = current.Where(line => !SmcFlagTypes.Contains(line.Split('|')[0])).ToArray();
 

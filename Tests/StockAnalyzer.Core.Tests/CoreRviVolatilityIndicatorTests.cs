@@ -82,5 +82,30 @@ namespace StockAnalyzer.Core.Tests
             Assert.NotNull(openBased.Values[lastIndex]);
             Assert.NotEqual(closeBased.Values[lastIndex], openBased.Values[lastIndex]);
         }
+
+        /// <summary>
+        /// RviVolatility has no specification section; it keeps its behaviour from before 2026-12-02 (sample standard deviation, divisor N-1). The default of the StandardDeviation indicator
+        /// became the population form on that date and RVI pins the sample form itself, so its default output must stay bit-identical. The expected values were taken from the implementation
+        /// BEFORE that change (default RVI, Period 10, this series).
+        /// </summary>
+        [Fact]
+        public void Calculate_DefaultIndicator_IsUnchangedByTheStandardDeviationDefault()
+        {
+            // The golden values below were captured on exactly this series (DeterministicCandleSeries, no drift, 40 bars, from 2025-01-01).
+            const int goldenSeriesBars = 40;
+            var candles = DeterministicCandleSeries.Create(goldenSeriesBars, new System.DateTime(2025, 1, 1));
+
+            var indicator = new CoreRviVolatilityIndicator();
+            indicator.Calculate(candles);
+
+            Assert.Equal(10, indicator.Period);
+            Assert.Equal(candles.Count, indicator.Values.Count);
+            Assert.Null(indicator.Values[17]);
+            Assert.Equal(49.432221714095395305987765630m, indicator.Values[18]);
+            Assert.Equal(45.374988499683208648573545180m, indicator.Values[19]);
+            Assert.Equal(47.177632959962323527400889140m, indicator.Values[25]);
+            Assert.Equal(45.051130463216228924212155030m, indicator.Values[32]);
+            Assert.Equal(43.082858908043622580858581330m, indicator.Values[39]);
+        }
     }
 }

@@ -698,7 +698,9 @@ public class SyntheticSymbolDataServiceTests
         using var dbManager = new DuckDBConnectionManager();
         var settings = Microsoft.Extensions.Options.Options.Create(new MarketDataSettings { DailyDataPath = dailyPath });
         var parquetService = new ParquetDataService(dbManager, settings);
-        var aligner = new ComparisonDataAligner(parquetService);
+        // The aligner the application registers for synthetic symbols: it never carries a close forward, so a date one leg has and the other lacks
+        // (for example the newest days, while one leg's file is not yet updated) is not a bar of the pair.
+        var aligner = ComparisonDataAligner.CreateStrict(parquetService);
         var service = new SyntheticSymbolDataService(parquetService, aligner);
 
         // The stored bars grow with every update of the Data folder, so the number of bars of the pair is not a constant: it is the number of dates both legs have, from the legs as stored.

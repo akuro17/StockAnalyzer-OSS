@@ -5,7 +5,7 @@ namespace StockAnalyzer.Core.Models.Indicators.Volatility;
 [StockAnalyzerIndicator(IndicatorType.YangZhangVolatility)]
 public class CoreYangZhangVolatilityIndicator : CoreIndicatorBase
 {
-    public int Period { get; set; } = 10;
+    public int Period { get; set; } = IndicatorDefaultConstants.RangeVolatilityDefaultPeriod;
     public override string Name => $"Yang-Zhang Vol ({Period})";
 
     public override void Configure(CoreIndicatorParameterBase parameters)

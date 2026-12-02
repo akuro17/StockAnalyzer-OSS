@@ -28,7 +28,9 @@ namespace StockAnalyzer.Core.Models.Indicators.Volatility
                 return IndicatorResult.Success(_values);
             }
 
-            var stdDev = new CoreStandardDeviationIndicator { Period = Period, PriceSource = PriceSource };
+            // RviVolatility has no specification section. It keeps its behaviour from before 2026-12-02 (sample standard deviation, divisor N-1) through the explicit flag,
+            // so it does not follow the default of the StandardDeviation indicator (population form since 2026-12-02).
+            var stdDev = new CoreStandardDeviationIndicator { Period = Period, PriceSource = PriceSource, IsPopulation = false };
             stdDev.Calculate(candles);
 
             var priceSeries = PriceDataHelper.ExtractPriceSeries(candles, PriceSource);

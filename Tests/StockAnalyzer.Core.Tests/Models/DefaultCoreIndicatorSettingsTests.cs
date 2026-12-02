@@ -1006,6 +1006,64 @@ public class DefaultCoreIndicatorSettingsTests
 
         Assert.True(differences.Count == 0, $"{type}: " + string.Join("; ", differences));
     }
+
+    // Registry (DefaultCoreIndicatorSettings.GetDefault()) versus instance path (IndicatorFactory.CreateStatic(type).GetDefaultSettings()): the value of every simple
+    // property (primitive, enum, string, decimal, or a Nullable of those) of the registry parameter object must equal the instance-path value. The set of differing
+    // (type, property) pairs must equal KnownDefaultDivergences EXACTLY, so a NEW divergence fails and a repaired one forces its removal from the list.
+    // TMA, VAMA and LSMA differ today (registry Period 20 vs 14, 14 and 25): older than this guard and changes what users see, so the owner decides which side is right
+    // (docs/ja/Future_Improvements.md, 2026-11-13). Never add a pair here without that decision.
+    private static readonly string[] KnownDefaultDivergences =
+    {
+        $"{IndicatorType.TMA}: Period",
+        $"{IndicatorType.VAMA}: Period",
+        $"{IndicatorType.LSMA}: Period"
+    };
+
+    private static bool IsSimpleValueType(System.Type propertyType)
+    {
+        var type = System.Nullable.GetUnderlyingType(propertyType) ?? propertyType;
+        return type.IsPrimitive || type.IsEnum || type == typeof(string) || type == typeof(decimal);
+    }
+
+    [Fact]
+    public void EveryRegisteredDefault_InstancePathHasSamePropertyValues_ExceptKnownDivergences()
+    {
+        var typesWithoutInstance = new List<string>();
+        var divergences = new List<string>();
+        foreach (var registered in DefaultCoreIndicatorSettings.GetDefault().Where(s => s.TypeEnum.HasValue && s.ParameterObject != null))
+        {
+            var type = registered.TypeEnum!.Value;
+            var instance = IndicatorFactory.CreateStatic(type);
+            if (instance == null)
+            {
+                typesWithoutInstance.Add(type.ToString());
+                continue;
+            }
+
+            var fromRegistry = registered.ParameterObject!;
+            var fromInstance = instance.GetDefaultSettings().ParameterObject;
+            // A missing or different parameter class is reported by EveryRegisteredDefault_InstancePathReturnsSameParameterType.
+            if (fromInstance == null || fromInstance.GetType() != fromRegistry.GetType()) continue;
+
+            foreach (var property in fromRegistry.GetType().GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
+                         .OrderBy(p => p.Name, System.StringComparer.Ordinal))
+            {
+                if (!property.CanRead || property.GetIndexParameters().Length > 0 || !IsSimpleValueType(property.PropertyType)) continue;
+                if (!Equals(property.GetValue(fromRegistry), property.GetValue(fromInstance)))
+                {
+                    divergences.Add($"{type}: {property.Name}");
+                }
+            }
+        }
+
+        Assert.True(typesWithoutInstance.Count == 0, "Registered types the factory cannot create: " + string.Join(", ", typesWithoutInstance));
+
+        var unexpected = divergences.Except(KnownDefaultDivergences).OrderBy(x => x, System.StringComparer.Ordinal).ToList();
+        var repaired = KnownDefaultDivergences.Except(divergences).OrderBy(x => x, System.StringComparer.Ordinal).ToList();
+        Assert.True(unexpected.Count == 0, "New divergence between the registry and the instance-path default (do NOT add to KnownDefaultDivergences without the owner's decision): " + string.Join("; ", unexpected));
+        Assert.True(repaired.Count == 0, "No longer divergent; remove from KnownDefaultDivergences: " + string.Join("; ", repaired));
+    }
+
     [Fact]
     public void GetDefault_EveryFixedPanelRange_HasAMinimumBelowItsMaximum()
     {

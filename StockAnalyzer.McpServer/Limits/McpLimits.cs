@@ -288,4 +288,10 @@ public sealed class McpLimits
     /// Standard value: 0.01 (1%).
     /// </summary>
     public decimal BacktestSizingWarnRatio { get; set; } = 0.01m;
+
+    /// <summary>
+    /// Closed-trade count below which a backtest result is called statistically unreliable (<c>LOW_TRADE_COUNT</c> advisory, for 1 up to this value minus 1 trades).
+    /// Defaults to <see cref="BacktestReport.SqnWarningMinTrades"/>, the rule the report's own SQN warning uses. Standard value: 30.
+    /// </summary>
+    public int BacktestMinTradesForConfidence { get; set; } = BacktestReport.SqnWarningMinTrades;
 }

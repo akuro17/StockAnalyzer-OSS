@@ -25,7 +25,7 @@ namespace StockAnalyzer.Tests.McpServer;
 /// 2024-01-01, so "close above the previous close" opens a position every other day and "close below the previous close" closes it.
 /// The parity test runs the same inputs through the application's preparation and evaluation services directly.
 /// </summary>
-public sealed class RunBacktestToolTests : IDisposable
+public sealed partial class RunBacktestToolTests : IDisposable
 {
     private const int Days = 400;
     private const string Entry = """{"left":{"price":"Close"},"comparison":"GreaterThan","right":{"price":"Close","offset":1}}""";

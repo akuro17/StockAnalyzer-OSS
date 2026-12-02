@@ -6,7 +6,7 @@ using StockAnalyzer.Core.Models.Backtest.Engine;
 namespace StockAnalyzer.Core.Services.Backtest.Reporting;
 
 /// <summary>Bar-presence metrics derived from the per-bar position state recorded in <see cref="EquityPoint"/>.</summary>
-internal static class ExposureMetricsCalculator
+public static class ExposureMetricsCalculator
 {
     /// <summary>
     /// A sample bar is "in the market" when its Close snapshot shows an open position: <c>MarketValue != 0</c> (cash account, Q*Close) or
@@ -20,7 +20,7 @@ internal static class ExposureMetricsCalculator
     /// linear scaling, not a compounded always-invested CAGR. Precedence follows CalmarFullPeriod: a non-Valid CAGR propagates first
     /// (including the coverage-qualified NotApplicable), then a non-Valid Exposure, then Exposure == 0 -&gt; Undefined(ZeroDivisor).
     /// </summary>
-    public static MetricValue ComputeExposureAdjustedCagr(MetricValue cagr, MetricValue exposure)
+    internal static MetricValue ComputeExposureAdjustedCagr(MetricValue cagr, MetricValue exposure)
     {
         if (cagr.Status != MetricStatus.Valid) return MetricCalculation.Propagate(cagr, MetricUnit.ReturnRatio);
         if (exposure.Status != MetricStatus.Valid) return MetricCalculation.Propagate(exposure, MetricUnit.ReturnRatio);
@@ -42,7 +42,7 @@ internal static class ExposureMetricsCalculator
     /// bar (<c>EntryBar == ExitBar</c>, e.g. a forced liquidation on the entry bar, which leaves a flat Close snapshot); each bar is counted once.
     /// m &lt; 1 -&gt; both InsufficientData(EmptyInput).
     /// </summary>
-    public static (MetricValue TimeInMarket, MetricValue Exposure) Compute(
+    internal static (MetricValue TimeInMarket, MetricValue Exposure) Compute(
         ImmutableArray<EquityPoint> points,
         ImmutableArray<BacktestTrade> trades,
         int historyStartIndex,

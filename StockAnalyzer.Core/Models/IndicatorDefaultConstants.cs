@@ -215,6 +215,11 @@ public static class IndicatorDefaultConstants
     public const int RangeVolatilityMinPeriod = 2;
     public const int RangeVolatilityMaxPeriod = 1000;
 
+    // === Standard Deviation (unit: price, same as the price source) ===
+    // IsPopulation true = divisor N, the definition of Bollinger Bands and of the Z-Score (decision B1, 2026-10-28); default changed from false (divisor N-1) on 2026-12-02.
+    public const int StandardDeviationDefaultPeriod = 20;
+    public const bool StandardDeviationDefaultIsPopulation = true;
+
     // === Prime Number Bands ===
     public const int PrimeNumberBandsPeriod = 8;
     public const decimal PrimeNumberBandsScaleMultiplier = 10.0m;

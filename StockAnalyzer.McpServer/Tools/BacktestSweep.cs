@@ -14,7 +14,7 @@ using StockAnalyzer.McpServer.Limits;
 namespace StockAnalyzer.McpServer.Tools;
 
 /// <summary>What a swept run keeps: its report (null when the run produced none), whether it evaluated no stored bar at all (no bar of the period, which the engine does not treat as an error), and the evaluated sample count.</summary>
-internal sealed record SweepRun(BacktestReport? Report, bool NoEvaluatedBars, int SampleCount = 0);
+internal sealed record SweepRun(BacktestReport? Report, bool NoEvaluatedBars, int SampleCount = 0, bool OpenPositionAtEnd = false);
 
 /// <summary>One run of a sweep: the combination of the grid and the first and last evaluated day.</summary>
 internal readonly record struct SweepItem(int Combination, DateOnly Start, DateOnly End);
@@ -273,7 +273,7 @@ internal sealed class BacktestSweep
         try
         {
             IReadOnlyList<SweepRun> runs = await _gateway
-                .RunBacktestBatchAsync(snapshots, _limits.OptimizationDegreeOfParallelism, artifact => new SweepRun(artifact.Report, artifact.Result.IsInsufficientData || artifact.Metadata.SampleCount == 0, artifact.Metadata.SampleCount), cancellationToken)
+                .RunBacktestBatchAsync(snapshots, _limits.OptimizationDegreeOfParallelism, artifact => new SweepRun(artifact.Report, artifact.Result.IsInsufficientData || artifact.Metadata.SampleCount == 0, artifact.Metadata.SampleCount, BacktestOpenPosition.IsOpenAtEnd(artifact.Result)), cancellationToken)
                 .ConfigureAwait(false);
             return runs.ToArray();
         }

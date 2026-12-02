@@ -30,6 +30,9 @@ internal sealed class RunBacktestTool : IMcpTool
     private const string DrawdownEpisodesArgument = BacktestDiagnostics.DrawdownEpisodesArgument;
     private const string PeriodicReturnsArgument = BacktestDiagnostics.PeriodicReturnsArgument;
     private const string CompactRowsArgument = "compactRows";
+    private const string IncludeExitLevelArgument = "includeExitLevel";
+    private const string TradesOffsetArgument = "tradesOffset";
+    private const string ExitLevelColumn = "exitLevel";
     internal const int DefaultCompactMaxReturnedTrades = 20;
 
     private static readonly string[] TradeColumns =
@@ -94,6 +97,8 @@ internal sealed class RunBacktestTool : IMcpTool
                 .Boolean(PeriodicReturnsArgument, "Include monthly and yearly equity returns. Default false.")
                 .Boolean(BacktestReportJson.CompactReportArgument, BacktestReportJson.GetCompactReportDescription(_compactDefaults))
                 .Boolean(CompactRowsArgument, $"true empties trades.items/equityCurve.points and emits columns/rows arrays. Default {(_compactDefaults ? "true" : "false")}.")
+                .Boolean(IncludeExitLevelArgument, "Add exitLevel to each trade.")
+                .Integer(TradesOffsetArgument, "Trades to skip.", defaultValue: 0, minimum: 0)
                 .Build();
         }
     }
@@ -119,6 +124,8 @@ internal sealed class RunBacktestTool : IMcpTool
         BacktestDiagnostics.EnsureTimeFrameSupported(diagnosticsRequest, timeFrame);
         bool compactReport = ToolArgs.Boolean(arguments, BacktestReportJson.CompactReportArgument) ?? _compactDefaults;
         bool compactRows = ToolArgs.Boolean(arguments, CompactRowsArgument) ?? _compactDefaults;
+        bool includeExitLevel = ToolArgs.Boolean(arguments, IncludeExitLevelArgument) ?? false;
+        int tradesOffset = ToolArgs.NonNegativeWithin(arguments, TradesOffsetArgument, 0, int.MaxValue);
 
         // Everything the client sent is checked before any data is read.
         string? templateText = ToolArgs.String(arguments, TemplateIdArgument);
@@ -233,8 +240,16 @@ internal sealed class RunBacktestTool : IMcpTool
         {
             advisoryWarnings.Add(sampleWarning);
         }
+        if (BacktestAdvisory.ForSingleTradeCount(totalTrades, _limits) is { } tradeCountWarning)
+        {
+            advisoryWarnings.Add(tradeCountWarning);
+        }
+        if (BacktestAdvisory.ForStopLossNeverExited(settings.RiskManagement, artifact.Result.Trades) is { } stopLossWarning)
+        {
+            advisoryWarnings.Add(stopLossWarning);
+        }
         BacktestAdvisory.AppendBacktestAdvisories(advisoryWarnings, settings.Configuration);
-        return ToolJson.Build(writer => Write(writer, artifact, symbol, timeFrame, effectiveStart, effectiveEnd, requestedStart is null || requestedEnd is null, settings, accountArguments, conditions, maxTrades, template, symbolWarnings, advisoryWarnings, diagnostics, compactReport, compactRows));
+        return ToolJson.Build(writer => Write(writer, artifact, symbol, timeFrame, effectiveStart, effectiveEnd, requestedStart is null || requestedEnd is null, settings, accountArguments, conditions, maxTrades, template, symbolWarnings, advisoryWarnings, diagnostics, compactReport, compactRows, includeExitLevel, tradesOffset));
     }
 
     internal static DateTime ToUtc(DateOnly date) => DateTime.SpecifyKind(date.ToDateTime(TimeOnly.MinValue), DateTimeKind.Utc);
@@ -277,7 +292,9 @@ internal sealed class RunBacktestTool : IMcpTool
         IReadOnlyList<string> advisoryWarnings,
         BacktestDiagnostics? diagnostics,
         bool compactReport,
-        bool compactRows)
+        bool compactRows,
+        bool includeExitLevel,
+        int tradesOffset)
     {
         BacktestResult result = artifact.Result;
         BacktestEvaluationMetadata metadata = artifact.Metadata;
@@ -323,6 +340,12 @@ internal sealed class RunBacktestTool : IMcpTool
 
         writer.WriteEndObject();
 
+        OpenPositionReading openPosition = BacktestOpenPosition.Read(result);
+        if (openPosition.Position is { } open)
+        {
+            WriteOpenPosition(writer, open);
+        }
+
         writer.WriteString("reproducibilityHash", Convert.ToHexString(result.ReproducibilityHash));
         BacktestReportJson.WriteRunFingerprint(writer, artifact.RunFingerprint);
 
@@ -332,11 +355,17 @@ internal sealed class RunBacktestTool : IMcpTool
             BacktestReportJson.Write(writer, report, compactReport);
         }
 
-        WriteTrades(writer, result, maxTrades, compactRows);
+        WriteTrades(writer, result, maxTrades, compactRows, includeExitLevel, tradesOffset);
         WriteEngineWarnings(writer, result);
+        WriteVolumeConstraint(writer, result, accountArguments, settings.Configuration);
         diagnostics?.Write(writer, compactRows);
         var notes = new List<string>(symbolWarnings);
         notes.AddRange(conditions.Warnings);
+        if (openPosition.Status == OpenPositionStatus.Unresolved)
+        {
+            notes.Add(BacktestAdvisory.ForOpenPositionUnresolved());
+        }
+
         if (metadata.SampleCount == 0)
         {
             notes.Add("No stored bar lies inside the period: nothing was evaluated, so every metric is undefined.");
@@ -354,6 +383,21 @@ internal sealed class RunBacktestTool : IMcpTool
             writer.WriteEndArray();
         }
 
+        writer.WriteEndObject();
+    }
+
+    /// <summary>The position still open at the end of the run; written only when there is one, so a run that ends flat has exactly the output it had before.</summary>
+    private static void WriteOpenPosition(System.Text.Json.Utf8JsonWriter writer, OpenPositionView open)
+    {
+        writer.WriteStartObject("openPosition");
+        writer.WriteString("side", open.Side.ToString());
+        writer.WriteString("entryDate", ToolJson.FormatDate(open.EntryTime));
+        writer.WriteNumber("entryPrice", open.EntryPrice);
+        writer.WriteNumber("quantity", open.Quantity);
+        writer.WriteNumber("entryFee", open.EntryFee);
+        writer.WriteString("valuationDate", ToolJson.FormatDate(open.ValuationTime));
+        writer.WriteNumber("unrealizedNet", open.UnrealizedNet);
+        writer.WriteBoolean("isIncludedInReport", true);
         writer.WriteEndObject();
     }
 
@@ -445,18 +489,25 @@ internal sealed class RunBacktestTool : IMcpTool
         writer.WriteEndArray();
     }
 
-    private void WriteTrades(System.Text.Json.Utf8JsonWriter writer, BacktestResult result, int maxTrades, bool compactRows)
+    private void WriteTrades(System.Text.Json.Utf8JsonWriter writer, BacktestResult result, int maxTrades, bool compactRows, bool includeExitLevel, int tradesOffset)
     {
-        int returned = Math.Min(maxTrades, result.Trades.Length);
+        // The page is trades[first .. first + returned): an offset at or past the end gives an empty page that is not truncated.
+        int first = Math.Min(tradesOffset, result.Trades.Length);
+        int returned = Math.Min(maxTrades, result.Trades.Length - first);
         writer.WriteStartObject("trades");
         writer.WriteNumber("totalTrades", result.Trades.Length);
         writer.WriteNumber("returnedTrades", returned);
-        writer.WriteBoolean("truncated", returned < result.Trades.Length);
+        writer.WriteBoolean("truncated", first + returned < result.Trades.Length);
+        if (tradesOffset > 0)
+        {
+            writer.WriteNumber(TradesOffsetArgument, tradesOffset);
+        }
+
         writer.WriteString("order", "in the order the engine closed them");
         writer.WriteStartArray("items");
         if (!compactRows)
         {
-            for (int i = 0; i < returned; i++)
+            for (int i = first; i < first + returned; i++)
             {
                 BacktestTrade trade = result.Trades[i];
                 writer.WriteStartObject();
@@ -476,6 +527,11 @@ internal sealed class RunBacktestTool : IMcpTool
                 writer.WriteString("entrySignal", trade.EntrySignal);
                 writer.WriteString("exitReason", trade.ExitReason);
                 ToolJson.WriteNullableNumber(writer, "stopLevelAtExit", trade.StopLevelAtExit);
+                if (includeExitLevel)
+                {
+                    ToolJson.WriteNullableNumber(writer, ExitLevelColumn, trade.ExitLevel);
+                }
+
                 writer.WriteNumber("mfePrice", trade.MfePrice);
                 writer.WriteNumber("maePrice", trade.MaePrice);
                 ToolJson.WriteNullableNumber(writer, "mfePercent", trade.MfePercent);
@@ -487,9 +543,9 @@ internal sealed class RunBacktestTool : IMcpTool
         writer.WriteEndArray();
         if (compactRows)
         {
-            ToolJson.WriteStringArray(writer, "columns", TradeColumns);
+            ToolJson.WriteStringArray(writer, "columns", includeExitLevel ? TradeColumns.Append(ExitLevelColumn).ToArray() : TradeColumns);
             writer.WriteStartArray("rows");
-            for (int i = 0; i < returned; i++)
+            for (int i = first; i < first + returned; i++)
             {
                 BacktestTrade trade = result.Trades[i];
                 writer.WriteStartArray();
@@ -513,12 +569,38 @@ internal sealed class RunBacktestTool : IMcpTool
                 writer.WriteNumberValue(trade.MaePrice);
                 ToolJson.WriteNullableValue(writer, trade.MfePercent);
                 ToolJson.WriteNullableValue(writer, trade.MaePercent);
+                if (includeExitLevel)
+                {
+                    ToolJson.WriteNullableValue(writer, trade.ExitLevel);
+                }
+
                 writer.WriteEndArray();
             }
 
             writer.WriteEndArray();
         }
 
+        writer.WriteEndObject();
+    }
+
+    /// <summary>
+    /// Written only when the call named maxVolumeParticipationRatio (so every other output is unchanged); then always, with a count of 0 when nothing was
+    /// rejected, because "no order was refused" is itself the information about the constraint.
+    /// </summary>
+    private static void WriteVolumeConstraint(System.Text.Json.Utf8JsonWriter writer, BacktestResult result, JsonElement? accountArguments, BacktestConfiguration configuration)
+    {
+        if (accountArguments is not { ValueKind: JsonValueKind.Object } account
+            || !account.TryGetProperty(McpBacktestSettingsExposure.MaxVolumeParticipationRatioKey, out _)
+            || configuration.MaxVolumeParticipationRatio is not { } ratio)
+        {
+            return;
+        }
+
+        int rejected = result.Orders.Count(order => order.Status == OrderStatus.Rejected && order.RejectedReason == RejectedReason.InsufficientVolume);
+        writer.WriteStartObject("volumeConstraint");
+        writer.WriteNumber("maxParticipationRatio", ratio);
+        writer.WriteString("mode", configuration.VolumeConstraintMode.ToString());
+        writer.WriteNumber("rejectedOrderCount", rejected);
         writer.WriteEndObject();
     }
 

@@ -425,7 +425,7 @@ internal static class RiskAdjustedMetricsCalculator
     public static MetricValue ComputeSqn(ImmutableArray<BacktestTrade> trades) =>
         MetricValue.NonValid(MetricStatus.NotApplicable, MetricUnit.Dimensionless, MetricReason.RiskDataMissing);
 
-    public static bool ComputeSqnWarning(int totalTrades) => totalTrades < 30;
+    public static bool ComputeSqnWarning(int totalTrades) => totalTrades < BacktestReport.SqnWarningMinTrades;
 
     public static MetricValue ComputeRecoveryFactor(MetricValue totalPnL, MetricValue maxDrawdownAmount)
     {

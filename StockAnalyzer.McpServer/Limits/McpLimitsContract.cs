@@ -133,6 +133,7 @@ public static class McpLimitsContract
         Band(nameof(McpLimits.MaxDrawingFileBytes), limits.MaxDrawingFileBytes, 64 * Kibibyte, 64 * Mebibyte);
         Band(nameof(McpLimits.BacktestMinBarsForRatioMetrics), limits.BacktestMinBarsForRatioMetrics, 2, 1000);
         Band(nameof(McpLimits.BacktestSizingWarnRatio), limits.BacktestSizingWarnRatio, 0.0m, 1.0m);
+        Band(nameof(McpLimits.BacktestMinTradesForConfidence), limits.BacktestMinTradesForConfidence, 1, 100000);
     }
 
     /// <summary>

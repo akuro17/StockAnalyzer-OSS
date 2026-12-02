@@ -20,7 +20,8 @@ public class CoreStdDevIndicatorTests
     [Fact]
     public void Calculate_WithValidData_ReturnsCorrectValues()
     {
-        var indicator = new CoreStandardDeviationIndicator { Period = 3 };
+        // The expected values are the SAMPLE form (divisor N-1); the default became the population form (2026-12-02), so the sample form is requested explicitly.
+        var indicator = new CoreStandardDeviationIndicator { Period = 3, IsPopulation = false };
         var candles = CreateTestCandles(new decimal[] { 10, 12, 14, 13, 15 });
 
         indicator.Calculate(candles);

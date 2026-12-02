@@ -19,6 +19,17 @@ internal static class VerificationHarness
 {
     public static readonly TimeInForce Gtc = new(true, -1);
 
+    /// <summary>The Long entry "Close greater than <paramref name="threshold"/>" every condition-based backtest test builds; the one shared definition.</summary>
+    public static BacktestConditionEntry LongEntryCloseAbove(decimal threshold) => new()
+    {
+        Left = new BacktestConditionSide { IndicatorType = IndicatorType.Price, PriceSource = PriceType.Close },
+        Operator = ComparisonOperator.GreaterThan,
+        TargetMode = RightHandTargetMode.NumericValue,
+        RightNumericValue = threshold,
+        Role = BacktestConditionRole.EntryOnly,
+        Position = TradeSide.Long,
+    };
+
     public static BacktestInput MakeInput(ImmutableArray<CandleData> bars, int tradingStartIndex = 0)
         => new(bars, "TEST", TimeFrame.D1, BacktestInput.CurrentDataVersion,
             SyntheticBars.Start, SyntheticBars.Start.AddDays(bars.Length + 1), 0, tradingStartIndex);

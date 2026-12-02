@@ -35,6 +35,14 @@ public readonly record struct BacktestTrade(
     [JsonIgnore]
     public decimal? StopLevelAtExit { get; init; } = null;
 
+    /// <summary>
+    /// The trigger level of the Stop or Limit order that closed the trade: its stop price for a Stop order (stop-loss, ATR stop, trailing stop) and its limit
+    /// price for a Limit order (take-profit, ATR target). Null for a market exit (condition exit, Time Stop, reversal), a forced liquidation and an order of
+    /// any other type. Diagnostic only: not part of the run fingerprint, the reproducibility hash or any persisted form.
+    /// </summary>
+    [JsonIgnore]
+    public decimal? ExitLevel { get; init; } = null;
+
     [JsonIgnore]
     public decimal EntryValue => checked(EntryPrice * Quantity);
     [JsonIgnore]

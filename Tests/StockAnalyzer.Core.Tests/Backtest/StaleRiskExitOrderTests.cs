@@ -7,6 +7,7 @@ using StockAnalyzer.Core.Models.Screener;
 using StockAnalyzer.Core.Services.Backtest.Engine;
 using StockAnalyzer.Core.Tests.Backtest.Verification;
 using Xunit;
+using static StockAnalyzer.Core.Tests.Backtest.Verification.VerificationHarness;
 
 namespace StockAnalyzer.Core.Tests.Backtest;
 
@@ -19,16 +20,6 @@ namespace StockAnalyzer.Core.Tests.Backtest;
 /// </summary>
 public class StaleRiskExitOrderTests
 {
-    private static BacktestConditionEntry LongEntryCloseAbove(decimal threshold) => new()
-    {
-        Left = new BacktestConditionSide { IndicatorType = IndicatorType.Price, PriceSource = PriceType.Close },
-        Operator = ComparisonOperator.GreaterThan,
-        TargetMode = RightHandTargetMode.NumericValue,
-        RightNumericValue = threshold,
-        Role = BacktestConditionRole.EntryOnly,
-        Position = TradeSide.Long,
-    };
-
     private static BacktestConditionEntry ShortEntryCloseBelow(decimal threshold) => new()
     {
         Left = new BacktestConditionSide { IndicatorType = IndicatorType.Price, PriceSource = PriceType.Close },

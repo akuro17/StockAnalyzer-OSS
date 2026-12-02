@@ -7,21 +7,12 @@ using StockAnalyzer.Core.Models.Screener;
 using StockAnalyzer.Core.Services.Backtest.Engine;
 using StockAnalyzer.Core.Tests.Backtest.Verification;
 using Xunit;
+using static StockAnalyzer.Core.Tests.Backtest.Verification.VerificationHarness;
 
 namespace StockAnalyzer.Core.Tests.Backtest;
 
 public class DynamicExitsTests
 {
-    private static BacktestConditionEntry CloseAbove(decimal threshold) => new()
-    {
-        Left = new BacktestConditionSide { IndicatorType = IndicatorType.Price, PriceSource = PriceType.Close },
-        Operator = ComparisonOperator.GreaterThan,
-        TargetMode = RightHandTargetMode.NumericValue,
-        RightNumericValue = threshold,
-        Role = BacktestConditionRole.EntryOnly,
-        Position = TradeSide.Long,
-    };
-
     private static BacktestConditionEntry CloseBelow(decimal threshold) => new()
     {
         Left = new BacktestConditionSide { IndicatorType = IndicatorType.Price, PriceSource = PriceType.Close },
@@ -50,11 +41,11 @@ public class DynamicExitsTests
         var config = DefaultConfig();
 
         var strategyWithoutDynamic = new ConditionBasedBacktestStrategy(
-            new[] { CloseAbove(102m) },
+            new[] { LongEntryCloseAbove(102m) },
             new BacktestRiskManagementSettings { StopLossPercent = 0.05m, TakeProfitPercent = 0.10m });
 
         var strategyWithNullDynamic = new ConditionBasedBacktestStrategy(
-            new[] { CloseAbove(102m) },
+            new[] { LongEntryCloseAbove(102m) },
             new BacktestRiskManagementSettings
             {
                 StopLossPercent = 0.05m,
@@ -99,7 +90,7 @@ public class DynamicExitsTests
         var config = DefaultConfig();
 
         var strategy = new ConditionBasedBacktestStrategy(
-            new[] { CloseAbove(102m) },
+            new[] { LongEntryCloseAbove(102m) },
             new BacktestRiskManagementSettings
             {
                 DynamicExits = new DynamicExitConfiguration
@@ -144,7 +135,7 @@ public class DynamicExitsTests
         var config = DefaultConfig();
 
         var strategy = new ConditionBasedBacktestStrategy(
-            new[] { CloseAbove(101m) },
+            new[] { LongEntryCloseAbove(101m) },
             new BacktestRiskManagementSettings
             {
                 DynamicExits = new DynamicExitConfiguration
@@ -186,7 +177,7 @@ public class DynamicExitsTests
         var config = DefaultConfig();
 
         var strategy = new ConditionBasedBacktestStrategy(
-            new[] { CloseAbove(101m) },
+            new[] { LongEntryCloseAbove(101m) },
             new BacktestRiskManagementSettings
             {
                 DynamicExits = new DynamicExitConfiguration
@@ -224,7 +215,7 @@ public class DynamicExitsTests
         var config = DefaultConfig();
 
         var strategy = new ConditionBasedBacktestStrategy(
-            new[] { CloseAbove(101m) },
+            new[] { LongEntryCloseAbove(101m) },
             new BacktestRiskManagementSettings
             {
                 StopLossPercent = 0.15m,
@@ -266,7 +257,7 @@ public class DynamicExitsTests
 
         var config = DefaultConfig();
         var strategyA = new ConditionBasedBacktestStrategy(
-            new[] { CloseAbove(101m) },
+            new[] { LongEntryCloseAbove(101m) },
             new BacktestRiskManagementSettings
             {
                 DynamicExits = new DynamicExitConfiguration
@@ -275,7 +266,7 @@ public class DynamicExitsTests
                 },
             });
         var strategyB = new ConditionBasedBacktestStrategy(
-            new[] { CloseAbove(101m) },
+            new[] { LongEntryCloseAbove(101m) },
             new BacktestRiskManagementSettings
             {
                 DynamicExits = new DynamicExitConfiguration
@@ -309,7 +300,7 @@ public class DynamicExitsTests
         var config = DefaultConfig();
 
         var strategy = new ConditionBasedBacktestStrategy(
-            new[] { CloseAbove(101m) },
+            new[] { LongEntryCloseAbove(101m) },
             new BacktestRiskManagementSettings
             {
                 DynamicExits = new DynamicExitConfiguration
@@ -337,7 +328,7 @@ public class DynamicExitsTests
             (100m, 101m, 98m, 100m),   // 4: held
             (100m, 101m, 98m, 100m));  // 5: held
         var strategy = new ConditionBasedBacktestStrategy(
-            new[] { isLong ? CloseAbove(101m) : CloseBelow(99m) },
+            new[] { isLong ? LongEntryCloseAbove(101m) : CloseBelow(99m) },
             new BacktestRiskManagementSettings { DynamicExits = new DynamicExitConfiguration { AtrStop = stop, AtrTarget = target } });
         return VerificationHarness.Run(VerificationHarness.MakeInput(bars), DefaultConfig(), strategy);
     }
@@ -383,7 +374,7 @@ public class DynamicExitsTests
         var bars = SyntheticBars.FromTable(
             (100m, 101m, 99m, 100m), (100m, 106m, 99m, 105m), (100m, 106m, 99m, 105m), (100m, 106m, 99m, 105m), (100m, 106m, 99m, 105m), (100m, 106m, 99m, 105m));
         var strategy = new ConditionBasedBacktestStrategy(
-            new[] { CloseAbove(102m) },
+            new[] { LongEntryCloseAbove(102m) },
             new BacktestRiskManagementSettings { DynamicExits = new DynamicExitConfiguration { AtrStop = new AtrExitParameters { Period = 14, Multiple = 50m } } });
 
         BacktestResult result = VerificationHarness.Run(VerificationHarness.MakeInput(bars), DefaultConfig(), strategy);
@@ -419,7 +410,7 @@ public class DynamicExitsTests
         var config = DefaultConfig();
 
         var strategy = new ConditionBasedBacktestStrategy(
-            new[] { CloseAbove(101m) },
+            new[] { LongEntryCloseAbove(101m) },
             new BacktestRiskManagementSettings
             {
                 DynamicExits = new DynamicExitConfiguration
@@ -468,7 +459,7 @@ public class DynamicExitsTests
         var config = DefaultConfig();
 
         var strategy = new ConditionBasedBacktestStrategy(
-            new[] { CloseAbove(102m) },
+            new[] { LongEntryCloseAbove(102m) },
             new BacktestRiskManagementSettings
             {
                 DynamicExits = new DynamicExitConfiguration
@@ -511,7 +502,7 @@ public class DynamicExitsTests
         var config = DefaultConfig();
 
         var strategy = new ConditionBasedBacktestStrategy(
-            new[] { CloseAbove(102m) },
+            new[] { LongEntryCloseAbove(102m) },
             new BacktestRiskManagementSettings
             {
                 DynamicExits = new DynamicExitConfiguration
@@ -555,7 +546,7 @@ public class DynamicExitsTests
         var config = DefaultConfig();
 
         var strategy = new ConditionBasedBacktestStrategy(
-            new[] { CloseAbove(101m) },
+            new[] { LongEntryCloseAbove(101m) },
             new BacktestRiskManagementSettings
             {
                 StopLossPercent = 0.15m,
@@ -598,7 +589,7 @@ public class DynamicExitsTests
         var config = DefaultConfig();
 
         var strategy = new ConditionBasedBacktestStrategy(
-            new[] { CloseAbove(102m) },
+            new[] { LongEntryCloseAbove(102m) },
             new BacktestRiskManagementSettings
             {
                 TakeProfitPercent = 0.50m, // Target at 150m (far away)
@@ -641,7 +632,7 @@ public class DynamicExitsTests
         var config = DefaultConfig();
 
         var strategy = new ConditionBasedBacktestStrategy(
-            new[] { CloseAbove(130m) },
+            new[] { LongEntryCloseAbove(130m) },
             new BacktestRiskManagementSettings
             {
                 DynamicExits = new DynamicExitConfiguration
@@ -687,7 +678,7 @@ public class DynamicExitsTests
 
         var config = DefaultConfig();
         var strategyA = new ConditionBasedBacktestStrategy(
-            new[] { CloseAbove(102m) },
+            new[] { LongEntryCloseAbove(102m) },
             new BacktestRiskManagementSettings
             {
                 DynamicExits = new DynamicExitConfiguration
@@ -696,7 +687,7 @@ public class DynamicExitsTests
                 },
             });
         var strategyB = new ConditionBasedBacktestStrategy(
-            new[] { CloseAbove(102m) },
+            new[] { LongEntryCloseAbove(102m) },
             new BacktestRiskManagementSettings
             {
                 DynamicExits = new DynamicExitConfiguration
@@ -738,7 +729,7 @@ public class DynamicExitsTests
         var config = DefaultConfig();
 
         var strategy = new ConditionBasedBacktestStrategy(
-            new[] { CloseAbove(101m) },
+            new[] { LongEntryCloseAbove(101m) },
             new BacktestRiskManagementSettings
             {
                 TakeProfitPercent = 0.10m,
@@ -775,7 +766,7 @@ public class DynamicExitsTests
         var config = DefaultConfig();
 
         var strategy = new ConditionBasedBacktestStrategy(
-            new[] { CloseAbove(101m) },
+            new[] { LongEntryCloseAbove(101m) },
             new BacktestRiskManagementSettings
             {
                 StopLossPercent = 0.10m,
@@ -936,8 +927,8 @@ public class DynamicExitsTests
         var input = VerificationHarness.MakeInput(bars);
         var config = DefaultConfig();
 
-        var stratNull = new ConditionBasedBacktestStrategy(new[] { CloseAbove(102m) }, new BacktestRiskManagementSettings { DynamicExits = null });
-        var stratEmpty = new ConditionBasedBacktestStrategy(new[] { CloseAbove(102m) }, new BacktestRiskManagementSettings { DynamicExits = emptyConfig });
+        var stratNull = new ConditionBasedBacktestStrategy(new[] { LongEntryCloseAbove(102m) }, new BacktestRiskManagementSettings { DynamicExits = null });
+        var stratEmpty = new ConditionBasedBacktestStrategy(new[] { LongEntryCloseAbove(102m) }, new BacktestRiskManagementSettings { DynamicExits = emptyConfig });
 
         var resNull = VerificationHarness.Run(input, config, stratNull);
         var resEmpty = VerificationHarness.Run(input, config, stratEmpty);

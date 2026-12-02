@@ -78,6 +78,8 @@ public class McpLimitsTests
         Assert.Equal(200, limits.MaxImageBarsListed);
         Assert.Equal(BacktestReportGenerator.MinReturnSamplesForRatioMetrics, limits.BacktestMinBarsForRatioMetrics);
         Assert.Equal(0.01m, limits.BacktestSizingWarnRatio);
+        Assert.Equal(BacktestReport.SqnWarningMinTrades, limits.BacktestMinTradesForConfidence);
+        Assert.Equal(30, limits.BacktestMinTradesForConfidence);
         Assert.Equal(WatchlistConstants.MaxRelativePerformanceTargets, limits.MaxComparisonTargets);
         Assert.Equal(McpResponseTokenLimits.Default, limits.MaxResponseTokens);
         Assert.Equal(1, McpLimitsContract.MaxConcurrentToolCalls);
@@ -416,6 +418,23 @@ public class McpLimitsTests
             BacktestMinBarsForRatioMetrics = minBars,
             BacktestSizingWarnRatio = sizingWarnRatio,
         });
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(100000)]
+    public void TheEdgesOfTheMinimumTradesForConfidenceAreAccepted(int minTrades)
+    {
+        McpLimitsContract.Validate(new McpLimits { BacktestMinTradesForConfidence = minTrades });
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(100001)]
+    public void AnOutOfBandMinimumTradesForConfidenceIsRejected(int minTrades)
+    {
+        Assert.Throws<McpLimitsException>(() => McpLimitsContract.Validate(new McpLimits { BacktestMinTradesForConfidence = minTrades }));
     }
 
     [Theory]

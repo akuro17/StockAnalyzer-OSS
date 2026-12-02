@@ -1125,7 +1125,7 @@ public sealed partial class BacktestEngine : IBacktestEngine, IBacktestDiagnosti
     /// (<see cref="ExecuteForcedLiquidation"/>), since both perform the exact same account-state
     /// transition (sections 1.5.4 and 1.5.6) - kept as a single method rather than duplicated inline.
     /// </summary>
-    private static void ClosePosition(RunState s, int i, CandleData bar, TradeSide side, long originatingOrderId, OrderSide fillSide, decimal fillPrice, decimal quantity, decimal commission, decimal slippageAmount, bool isForcedLiquidation, OrderType? orderType = null, string? orderReason = null, decimal? stopPrice = null, bool exitedAtOpen = false)
+    private static void ClosePosition(RunState s, int i, CandleData bar, TradeSide side, long originatingOrderId, OrderSide fillSide, decimal fillPrice, decimal quantity, decimal commission, decimal slippageAmount, bool isForcedLiquidation, OrderType? orderType = null, string? orderReason = null, decimal? stopPrice = null, bool exitedAtOpen = false, decimal? exitLevel = null)
     {
         s.Operation = BacktestArithmeticOperation.ExitAccounting;
         decimal realizedPnL = s.Q * (fillPrice - s.EntryPrice);
@@ -1154,6 +1154,7 @@ public sealed partial class BacktestEngine : IBacktestEngine, IBacktestDiagnosti
             EntrySignal = s.CurrentEntryReason,
             ExitReason = exitReason,
             StopLevelAtExit = stopPrice,
+            ExitLevel = exitLevel,
         });
 
         s.HeldMargin = 0m;
@@ -1229,11 +1230,19 @@ public sealed partial class BacktestEngine : IBacktestEngine, IBacktestDiagnosti
         TradeSide side = s.Q > 0m ? TradeSide.Long : TradeSide.Short;
         decimal quantity = Math.Abs(s.Q);
 
-        ClosePosition(s, i, bar, side, order.OrderId, order.Side, outcome.FillPrice, quantity, outcome.Commission, outcome.SlippageAmount, isForcedLiquidation: false, order.Type, order.Reason, order.StopPrice, exitedAtOpen);
+        ClosePosition(s, i, bar, side, order.OrderId, order.Side, outcome.FillPrice, quantity, outcome.Commission, outcome.SlippageAmount, isForcedLiquidation: false, order.Type, order.Reason, order.StopPrice, exitedAtOpen, ExitLevelOf(order));
 
         s.Orders[s.PendingExitOrderIndex] = order with { Status = OrderStatus.Filled, StopActivated = outcome.StopActivated };
         s.PendingExitOrderIndex = -1;
     }
+
+    /// <summary>The trigger level a closed trade reports as <see cref="BacktestTrade.ExitLevel"/>: the stop price of a Stop order, the limit price of a Limit order, otherwise null.</summary>
+    private static decimal? ExitLevelOf(BacktestOrder order) => order.Type switch
+    {
+        OrderType.Stop => order.StopPrice,
+        OrderType.Limit => order.LimitPrice,
+        _ => null,
+    };
 
     /// <summary>
     /// Step 7's order submission: resolves a SignalType into a sized order. Defensive PositionConflict/

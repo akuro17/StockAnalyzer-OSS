@@ -189,6 +189,9 @@ public sealed class BacktestReport
     /// <summary>Single owner of the report formula version emitted by the generator and mirrored into evaluation metadata.</summary>
     public const int CurrentFormulaVersion = 1;
 
+    /// <summary>Fewest closed trades below which <see cref="SqnWarning"/> is set (spec §5.4); also the default trade-count threshold of the MCP LOW_TRADE_COUNT advisory.</summary>
+    public const int SqnWarningMinTrades = 30;
+
     public int FormulaVersion { get; init; }
     public int AnnualPeriods { get; init; }
     public decimal AnnualRiskFreeRate { get; init; }
