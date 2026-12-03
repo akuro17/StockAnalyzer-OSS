@@ -1,5 +1,6 @@
 using System.Text.Json.Serialization;
 using StockAnalyzer.Core.Analysis;
+using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Backtest.Configuration;
 
 namespace StockAnalyzer.Core.Models.Settings;
@@ -342,8 +343,15 @@ public sealed record GlobalChartSettings
             return Math.Clamp(value, ChartConstants.MinChartMargin, ChartConstants.MaxChartMargin);
         }
 
+        static float SanitizeFinitePositiveFloat(float value, float min, float max, float fallback)
+        {
+            if (!float.IsFinite(value) || value <= 0f) return fallback;
+            return Math.Clamp(value, min, max);
+        }
+
         double snapDistance = SmartGuideSnapDistance;
         if (double.IsNaN(snapDistance) || double.IsInfinity(snapDistance) ||
+            snapDistance <= 0.0 ||
             snapDistance < ChartSettingsConstants.MinSmartGuideSnapDistance ||
             snapDistance > ChartSettingsConstants.MaxSmartGuideSnapDistance)
         {
@@ -353,8 +361,8 @@ public sealed record GlobalChartSettings
         var result = this with
         {
             DefaultStrokeThickness = thickness,
-            DrawingFontSize = Math.Clamp(DrawingFontSize, ChartSettingsConstants.MinDrawingFontSize, ChartSettingsConstants.MaxDrawingFontSize),
-            DrawingIconFontSize = Math.Clamp(DrawingIconFontSize, ChartSettingsConstants.MinDrawingIconFontSize, ChartSettingsConstants.MaxDrawingIconFontSize),
+            DrawingFontSize = SanitizeFinitePositiveFloat(DrawingFontSize, ChartSettingsConstants.MinDrawingFontSize, ChartSettingsConstants.MaxDrawingFontSize, ChartSettingsConstants.DefaultDrawingFontSize),
+            DrawingIconFontSize = SanitizeFinitePositiveFloat(DrawingIconFontSize, ChartSettingsConstants.MinDrawingIconFontSize, ChartSettingsConstants.MaxDrawingIconFontSize, ChartSettingsConstants.DefaultDrawingIconFontSize),
             DrawingDefaultColor = IsValidHexColor(DrawingDefaultColor) ? DrawingDefaultColor : ChartSettingsConstants.DefaultDrawingColor,
             DrawingHandleColor = IsValidHexColor(DrawingHandleColor) ? DrawingHandleColor : ChartSettingsConstants.DefaultDrawingHandleColor,
             AnchorPointColor = IsValidHexColor(AnchorPointColor) ? AnchorPointColor : ChartSettingsConstants.DefaultAnchorPointColor,
@@ -362,8 +370,8 @@ public sealed record GlobalChartSettings
             SmartGuideSnapDistance = snapDistance,
             DrawingLinkMode = Enum.IsDefined(DrawingLinkMode) ? DrawingLinkMode : DrawingLinkMode.SnapToParentAnchorPoint,
             ControlPointHideTimeoutSeconds = Math.Clamp(ControlPointHideTimeoutSeconds, ChartSettingsConstants.MinControlPointHideTimeoutSeconds, ChartSettingsConstants.MaxControlPointHideTimeoutSeconds),
-            GhostProjectionFontSize = Math.Clamp(GhostProjectionFontSize, ChartSettingsConstants.MinDrawingFontSize, ChartSettingsConstants.MaxDrawingFontSize),
-            DotBaseRadius = double.IsNaN(DotBaseRadius) || double.IsInfinity(DotBaseRadius)
+            GhostProjectionFontSize = SanitizeFinitePositiveFloat(GhostProjectionFontSize, ChartSettingsConstants.MinGhostProjectionFontSize, ChartSettingsConstants.MaxGhostProjectionFontSize, ChartSettingsConstants.DefaultDrawingFontSize),
+            DotBaseRadius = double.IsNaN(DotBaseRadius) || double.IsInfinity(DotBaseRadius) || DotBaseRadius <= 0.0
                 ? ChartSettingsConstants.DefaultDotBaseRadius
                 : Math.Clamp(DotBaseRadius, ChartSettingsConstants.MinDotBaseRadius, ChartSettingsConstants.MaxDotBaseRadius),
             DotUpColor = IsValidHexColor(DotUpColor) ? DotUpColor : ChartSettingsConstants.DefaultBullishColor,
@@ -371,24 +379,25 @@ public sealed record GlobalChartSettings
             DotNaturalColor = IsValidHexColor(DotNaturalColor) ? DotNaturalColor : ChartSettingsConstants.DefaultNeutralColor,
             DotShape = Enum.IsDefined(DotShape) ? DotShape : DotShapeType.Circle,
             DotPriceType = Enum.IsDefined(DotPriceType) ? DotPriceType : PriceType.Close,
-            RenkoAtrPeriod = Math.Clamp(RenkoAtrPeriod, 1, 500),
-            KagiAtrPeriod = Math.Clamp(KagiAtrPeriod, 1, 500),
-            KagiLineThickness = Math.Clamp(KagiLineThickness, 0.5f, 10.0f),
-            PnfAtrPeriod = Math.Clamp(PnfAtrPeriod, 1, 500),
-            PnfReversal = Math.Clamp(PnfReversal, 1, 10),
-            PnfBoxPercent = Math.Clamp(PnfBoxPercent, 0.01m, 100m),
-            ComparisonZScorePeriod = Math.Clamp(ComparisonZScorePeriod, 1, 500),
-            ReverseWatchPeriod = Math.Clamp(ReverseWatchPeriod, 1, 200),
-            ReverseWatchDataCount = Math.Clamp(ReverseWatchDataCount, 10, 1000),
-            ReverseWatchLineThickness = Math.Clamp(ReverseWatchLineThickness, 0.5f, 5.0f),
+            RenkoAtrPeriod = Math.Clamp(RenkoAtrPeriod, IndicatorDefaultConstants.BlockChartOverlayMinAtrPeriod, IndicatorDefaultConstants.BlockChartOverlayMaxAtrPeriod),
+            KagiAtrPeriod = Math.Clamp(KagiAtrPeriod, IndicatorDefaultConstants.BlockChartOverlayMinAtrPeriod, IndicatorDefaultConstants.BlockChartOverlayMaxAtrPeriod),
+            KagiLineThickness = SanitizeFinitePositiveFloat(KagiLineThickness, ChartSettingsConstants.MinBlockChartLineThickness, ChartSettingsConstants.MaxBlockChartLineThickness, ChartSettingsConstants.DefaultBlockChartLineThickness),
+            PnfAtrPeriod = Math.Clamp(PnfAtrPeriod, IndicatorDefaultConstants.BlockChartOverlayMinAtrPeriod, IndicatorDefaultConstants.BlockChartOverlayMaxAtrPeriod),
+            PnfReversal = Math.Clamp(PnfReversal, ChartSettingsConstants.MinPnfReversal, ChartSettingsConstants.MaxPnfReversal),
+            PnfBoxPercent = Math.Clamp(PnfBoxPercent, ChartSettingsConstants.MinBlockChartPercentage, ChartSettingsConstants.MaxBlockChartPercentage),
+            ComparisonZScorePeriod = Math.Clamp(ComparisonZScorePeriod, 1, ComparisonSeriesDefaults.MaxZScorePeriod),
+            ReverseWatchPeriod = Math.Clamp(ReverseWatchPeriod, ChartSettingsConstants.MinReverseWatchPeriod, ChartSettingsConstants.MaxReverseWatchPeriod),
+            ReverseWatchDataCount = Math.Clamp(ReverseWatchDataCount, ChartSettingsConstants.MinReverseWatchDataCount, ChartSettingsConstants.MaxReverseWatchDataCount),
+            ReverseWatchLineThickness = SanitizeFinitePositiveFloat(ReverseWatchLineThickness, ChartSettingsConstants.MinReverseWatchLineThickness, ChartSettingsConstants.MaxReverseWatchLineThickness, ChartSettingsConstants.DefaultReverseWatchLineThickness),
             SeasonalityStartMonth = Math.Clamp(
                 SeasonalityStartMonth,
                 ChartSettingsConstants.MinSeasonalityStartMonth,
                 ChartSettingsConstants.MaxSeasonalityStartMonth),
-            SeasonalityEndpointMarkerRadius = Math.Clamp(
+            SeasonalityEndpointMarkerRadius = SanitizeFinitePositiveFloat(
                 SeasonalityEndpointMarkerRadius,
                 ChartSettingsConstants.MinSeasonalityEndpointMarkerRadius,
-                ChartSettingsConstants.MaxSeasonalityEndpointMarkerRadius),
+                ChartSettingsConstants.MaxSeasonalityEndpointMarkerRadius,
+                ChartSettingsConstants.DefaultSeasonalityEndpointMarkerRadius),
             SeasonalityMonthlyTableOrientation = Enum.IsDefined(SeasonalityMonthlyTableOrientation)
                 ? SeasonalityMonthlyTableOrientation
                 : ChartSettingsConstants.DefaultSeasonalityMonthlyTableOrientation,
@@ -396,13 +405,14 @@ public sealed record GlobalChartSettings
                 SeasonalityYearsToOverlay,
                 SeasonalityChartConstants.MinYearsToOverlay,
                 SeasonalityChartConstants.MaxYearsToOverlay),
-            SeasonalityLineThickness = Math.Clamp(
+            SeasonalityLineThickness = SanitizeFinitePositiveFloat(
                 SeasonalityLineThickness,
                 ChartSettingsConstants.MinSeasonalityLineThickness,
-                ChartSettingsConstants.MaxSeasonalityLineThickness),
-            SeasonalityLegendFontSize = Math.Clamp(SeasonalityLegendFontSize, ChartSettingsConstants.MinDrawingFontSize, ChartSettingsConstants.MaxDrawingFontSize),
-            SeasonalityAxisFontSize = Math.Clamp(SeasonalityAxisFontSize, ChartSettingsConstants.MinDrawingFontSize, ChartSettingsConstants.MaxDrawingFontSize),
-            SeasonalityMonthlyTableFontSize = Math.Clamp(SeasonalityMonthlyTableFontSize, ChartSettingsConstants.MinDrawingFontSize, ChartSettingsConstants.MaxDrawingFontSize),
+                ChartSettingsConstants.MaxSeasonalityLineThickness,
+                ChartSettingsConstants.DefaultSeasonalityLineThickness),
+            SeasonalityLegendFontSize = SanitizeFinitePositiveFloat(SeasonalityLegendFontSize, ChartSettingsConstants.MinDrawingFontSize, ChartSettingsConstants.MaxDrawingFontSize, ChartSettingsConstants.DefaultSeasonalityFontSize),
+            SeasonalityAxisFontSize = SanitizeFinitePositiveFloat(SeasonalityAxisFontSize, ChartSettingsConstants.MinDrawingFontSize, ChartSettingsConstants.MaxDrawingFontSize, ChartSettingsConstants.DefaultSeasonalityFontSize),
+            SeasonalityMonthlyTableFontSize = SanitizeFinitePositiveFloat(SeasonalityMonthlyTableFontSize, ChartSettingsConstants.MinDrawingFontSize, ChartSettingsConstants.MaxDrawingFontSize, ChartSettingsConstants.DefaultSeasonalityFontSize),
             SeasonalityMonthlyUpColor = IsValidHexColor(SeasonalityMonthlyUpColor) ? SeasonalityMonthlyUpColor : ChartSettingsConstants.DefaultSeasonalityMonthlyUpColor,
             SeasonalityMonthlyDownColor = IsValidHexColor(SeasonalityMonthlyDownColor) ? SeasonalityMonthlyDownColor : ChartSettingsConstants.DefaultSeasonalityMonthlyDownColor,
             SeasonalityMonthlyNeutralColor = IsValidHexColor(SeasonalityMonthlyNeutralColor) ? SeasonalityMonthlyNeutralColor : ChartSettingsConstants.DefaultSeasonalityMonthlyNeutralColor,

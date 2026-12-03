@@ -1,5 +1,7 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
+using System.Threading;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Indicators;
 
@@ -8,7 +10,7 @@ namespace StockAnalyzer.Core.MathUtils;
 /// <summary>
 /// Bayesian Online Changepoint Detection (Adams &amp; MacKay 2007) with a Normal-Inverse-Gamma conjugate prior
 /// and two-sided Page's recursive CUSUM detector on rolling Z-standardized log returns.
-/// Uses stack-allocated buffers exclusively (zero heap allocation in the bar loop).
+/// Uses stack-allocated buffers up to <see cref="MathBufferLimits.StackAllocThreshold"/> and pooled buffers above it.
 /// </summary>
 public static class BocpdMath
 {
@@ -53,7 +55,9 @@ public static class BocpdMath
         IList<decimal?> expectedRunLength,
         IList<decimal?> mapRunLength,
         IList<decimal?> cusumUp,
-        IList<decimal?> cusumDown)
+        IList<decimal?> cusumDown,
+        bool allowDynamicRunLength = false,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(returns);
         ArgumentNullException.ThrowIfNull(isWindowValid);
@@ -75,7 +79,7 @@ public static class BocpdMath
             return;
         }
 
-        if (maxRunLength < 1 || maxRunLength >= MathBufferLimits.StackAllocThreshold)
+        if (maxRunLength < 1 || (!allowDynamicRunLength && maxRunLength >= MathBufferLimits.StackAllocThreshold))
         {
             throw new ArgumentOutOfRangeException(
                 nameof(maxRunLength),
@@ -83,13 +87,65 @@ public static class BocpdMath
         }
 
         int len = maxRunLength + 1;
-        Span<double> pRun = stackalloc double[len];
-        Span<double> pRunNext = stackalloc double[len];
-        Span<double> mu = stackalloc double[len];
-        Span<double> kappa = stackalloc double[len];
-        Span<double> alpha = stackalloc double[len];
-        Span<double> beta = stackalloc double[len];
+        if (len <= MathBufferLimits.StackAllocThreshold)
+        {
+            Span<double> pRun = stackalloc double[len];
+            Span<double> pRunNext = stackalloc double[len];
+            Span<double> mu = stackalloc double[len];
+            Span<double> kappa = stackalloc double[len];
+            Span<double> alpha = stackalloc double[len];
+            Span<double> beta = stackalloc double[len];
 
+            ComputeWithBuffers(
+                returns, isWindowValid, warmupPeriod, hazardLambda, maxRunLength, cusumDrift, cusumThreshold,
+                changepointProb, expectedRunLength, mapRunLength, cusumUp, cusumDown,
+                pRun, pRunNext, mu, kappa, alpha, beta, cancellationToken);
+            return;
+        }
+
+        double[] pooled = ArrayPool<double>.Shared.Rent(checked(6 * len));
+        try
+        {
+            Span<double> pRun = pooled.AsSpan(0, len);
+            Span<double> pRunNext = pooled.AsSpan(len, len);
+            Span<double> mu = pooled.AsSpan(2 * len, len);
+            Span<double> kappa = pooled.AsSpan(3 * len, len);
+            Span<double> alpha = pooled.AsSpan(4 * len, len);
+            Span<double> beta = pooled.AsSpan(5 * len, len);
+
+            ComputeWithBuffers(
+                returns, isWindowValid, warmupPeriod, hazardLambda, maxRunLength, cusumDrift, cusumThreshold,
+                changepointProb, expectedRunLength, mapRunLength, cusumUp, cusumDown,
+                pRun, pRunNext, mu, kappa, alpha, beta, cancellationToken);
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(pooled);
+        }
+    }
+
+    private static void ComputeWithBuffers(
+        double[] returns,
+        Func<int, int, bool> isWindowValid,
+        int warmupPeriod,
+        double hazardLambda,
+        int maxRunLength,
+        double cusumDrift,
+        double cusumThreshold,
+        IList<decimal?> changepointProb,
+        IList<decimal?> expectedRunLength,
+        IList<decimal?> mapRunLength,
+        IList<decimal?> cusumUp,
+        IList<decimal?> cusumDown,
+        Span<double> pRun,
+        Span<double> pRunNext,
+        Span<double> mu,
+        Span<double> kappa,
+        Span<double> alpha,
+        Span<double> beta,
+        CancellationToken cancellationToken)
+    {
+        int count = returns.Length;
         double hazard = 1.0 / hazardLambda;
         int activeMaxR = 0;
         int initialRunIndex = 0;
@@ -99,6 +155,7 @@ public static class BocpdMath
 
         for (int t = 0; t < count; t++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             int start = t - warmupPeriod + 1;
             if (t < warmupPeriod || start < 1 || !isWindowValid(start, t))
             {

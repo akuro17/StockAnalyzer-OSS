@@ -42,6 +42,12 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IPredictionSettingsManager, PredictionSettingsManager>();
         services.AddSingleton<Core.Services.ITrainingResourceSettings>(
             _ => new Core.Services.TrainingResourceSettings());
+        services.AddSingleton<Core.Services.IPerformanceProfileService>(sp =>
+            new Core.Services.PerformanceProfileService(
+                sp.GetService<Microsoft.Extensions.Options.IOptions<Core.Models.Settings.RenderingSettings>>(),
+                sp.GetService<Microsoft.Extensions.Options.IOptions<Core.Models.Settings.InfrastructureSettings>>(),
+                sp.GetService<ILogger<Core.Services.PerformanceProfileService>>()));
+        services.AddSingleton<Core.Services.IResourceBudgetCoordinator, Core.Services.ResourceBudgetCoordinator>();
         services.AddSingleton<Core.Services.Notes.INotesSettingsManager, NotesSettingsManager>();
         services.AddSingleton<Core.Services.Tickers.ITickersSettingsManager, TickersSettingsManager>();
         services.AddSingleton<Core.Services.IChartSettingsManager, Core.Services.ChartSettingsManager>();
@@ -443,6 +449,7 @@ public static class ServiceCollectionExtensions
         services.AddTransient<StockAnalyzer.Avalonia.ViewModels.Dialogs.AddTickerViewModel>();
         services.AddTransient<StockAnalyzer.Avalonia.ViewModels.Dialogs.DrawingSettingsViewModel>();
         services.AddTransient<StockAnalyzer.Avalonia.ViewModels.Dialogs.TrainingWizardViewModel>();
+        services.AddTransient<StockAnalyzer.Avalonia.ViewModels.Dialogs.PerformanceSettingsViewModel>();
         services.AddTransient<StockAnalyzer.Avalonia.ViewModels.Dialogs.TrainingResourceSettingsViewModel>();
         services.AddTransient<StockAnalyzer.Avalonia.ViewModels.Dialogs.CandlestickSettingsViewModel>();
         services.AddTransient<StockAnalyzer.Avalonia.ViewModels.Dialogs.OhlcBarSettingsViewModel>();

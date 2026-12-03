@@ -38,6 +38,8 @@ public sealed class TrainingOrchestrator : ITrainingOrchestrator
     private readonly int _maxRunDurationSeconds;
     private readonly TrainingJobGate _jobGate;
     private readonly IPythonExecutableResolver? _executableResolver;
+    private readonly IPerformanceProfileService? _performanceProfileService;
+    private readonly IResourceBudgetCoordinator? _resourceBudgetCoordinator;
 
     public TrainingOrchestrator(
         IPythonService pythonService,
@@ -46,7 +48,9 @@ public sealed class TrainingOrchestrator : ITrainingOrchestrator
         ITrainingResourceSettings? resourceSettings = null,
         ITrainingSourceSnapshotProvider? sourceSnapshotProvider = null,
         IModelGenerationRegistry? modelGenerations = null, TrainingJobGate? jobGate = null,
-        IPythonExecutableResolver? executableResolver = null)
+        IPythonExecutableResolver? executableResolver = null,
+        IPerformanceProfileService? performanceProfileService = null,
+        IResourceBudgetCoordinator? resourceBudgetCoordinator = null)
     {
         _pythonService = pythonService ?? throw new ArgumentNullException(nameof(pythonService));
         _indicatorChannelExporter = indicatorChannelExporter ?? throw new ArgumentNullException(nameof(indicatorChannelExporter));
@@ -56,14 +60,18 @@ public sealed class TrainingOrchestrator : ITrainingOrchestrator
         _modelGenerations = modelGenerations;
         _jobGate = jobGate ?? new TrainingJobGate();
         _executableResolver = executableResolver;
+        _performanceProfileService = performanceProfileService;
+        _resourceBudgetCoordinator = resourceBudgetCoordinator;
         _maxRunDurationSeconds = checked(TrainingResourceOverrides.MaximumRunDurationMinutes * 60);
     }
 
     internal TrainingOrchestrator(IPythonService pythonService, IndicatorChannelExporter indicatorChannelExporter,
         int maxRunDurationSeconds, ILogger<TrainingOrchestrator>? logger = null,
         ITrainingResourceSettings? resourceSettings = null,
-        ITrainingSourceSnapshotProvider? sourceSnapshotProvider = null)
-        : this(pythonService, indicatorChannelExporter, logger, resourceSettings, sourceSnapshotProvider)
+        ITrainingSourceSnapshotProvider? sourceSnapshotProvider = null,
+        IPerformanceProfileService? performanceProfileService = null,
+        IResourceBudgetCoordinator? resourceBudgetCoordinator = null)
+        : this(pythonService, indicatorChannelExporter, logger, resourceSettings, sourceSnapshotProvider, performanceProfileService: performanceProfileService, resourceBudgetCoordinator: resourceBudgetCoordinator)
     {
         if (maxRunDurationSeconds is < 1 or > TrainingResourceOverrides.MaximumRunDurationMinutes * 60)
             throw new ArgumentOutOfRangeException(nameof(maxRunDurationSeconds));
@@ -82,7 +90,8 @@ public sealed class TrainingOrchestrator : ITrainingOrchestrator
         // The immutable record is captured before any await and stays fixed for this run.
         if (_resourceSettings?.LoadError is { } loadError)
             throw new InvalidOperationException(loadError);
-        var resourceLimits = TrainingResourceGuard.Resolve(_resourceSettings?.Snapshot ?? new TrainingResourceOverrides())
+        var profileResources = _performanceProfileService?.ResolveEffectiveResources();
+        var resourceLimits = TrainingResourceGuard.Resolve(_resourceSettings?.Snapshot ?? new TrainingResourceOverrides(), profileResources)
             with
         { MaxRunDurationSeconds = _maxRunDurationSeconds };
         TrainingResourceGuard.Validate(config, resourceLimits);
@@ -96,6 +105,11 @@ public sealed class TrainingOrchestrator : ITrainingOrchestrator
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(resourceLimits.MaxRunDurationSeconds));
         var runToken = timeout.Token;
+
+        long estimatedTrainingBytes = checked((long)resourceLimits.MaxTensorSizeMiB * TrainingResourceOverrides.MiB);
+        using var budgetLease = _resourceBudgetCoordinator is not null && estimatedTrainingBytes > 0
+            ? await _resourceBudgetCoordinator.AcquireAsync(estimatedTrainingBytes, runToken).ConfigureAwait(false)
+            : null;
         var runClock = Stopwatch.StartNew();
         var startedUtc = DateTimeOffset.UtcNow;
         // Generated once for new runs; strict Resume restores the original run identity.
@@ -243,7 +257,7 @@ public sealed class TrainingOrchestrator : ITrainingOrchestrator
             if (config.ArtifactsDirectory is not null)
                 startInfo.Environment[PythonChildEnvironment.NoBytecodeVariable] = PythonChildEnvironment.NoBytecodeValue;
             TrainingResourceGuard.ApplyToChild(startInfo, resourceLimits);
-            PythonChildEnvironment.ApplyTrainingWorkerThreadCaps(startInfo);
+            PythonChildEnvironment.ApplyTrainingWorkerThreadCaps(startInfo, profileResources: profileResources);
 
             var state = new RunState { Stage = config.RequiresFinalizedSource ? "Training" : null };
             processState = state;

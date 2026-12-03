@@ -6,6 +6,7 @@ using CommunityToolkit.Mvvm.Messaging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using StockAnalyzer.Avalonia.Services;
+using StockAnalyzer.Avalonia.Tests.TestHelpers;
 using StockAnalyzer.Avalonia.ViewModels;
 using StockAnalyzer.Avalonia.ViewModels.Watchlist;
 using StockAnalyzer.Core.Interfaces;
@@ -23,22 +24,6 @@ namespace StockAnalyzer.Avalonia.Tests.ViewModels;
 public class TickerListViewModelSyncCacheInvalidationTests
 {
     private const string Symbol = "AAPL";
-
-    private sealed class StubSyncSession : IMultiSyncProgressSession
-    {
-        private readonly Func<MultiSyncProgressViewModel> _create;
-        private MultiSyncProgressViewModel? _viewModel;
-
-        public StubSyncSession(Func<MultiSyncProgressViewModel> create) => _create = create;
-
-        public MultiSyncProgressViewModel ViewModel => _viewModel ??= _create();
-
-        public void Show(object? owner = null) { }
-
-        public void Close() { }
-
-        public void Dispose() { }
-    }
 
     private sealed class Harness
     {

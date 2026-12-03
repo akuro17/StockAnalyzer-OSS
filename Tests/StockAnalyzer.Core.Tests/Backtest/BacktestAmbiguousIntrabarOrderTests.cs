@@ -149,6 +149,10 @@ public class BacktestAmbiguousIntrabarOrderTests
         SyntheticBars.Bar(3, bar3.Open, bar3.High, bar3.Low, bar3.Close),
         SyntheticBars.Bar(4, 96m, 97m, 95m, 96m));
 
+    /// <summary>The warnings of the order-dependent-bar tests: stale breach cancellations (WarningCode 7) are a separate diagnostic of the same run and are asserted on their own.</summary>
+    private static BacktestWarning[] WithoutStaleCancellations(ImmutableArray<BacktestWarning> warnings)
+        => warnings.Where(warning => warning.Code != WarningCode.StaleBreachOrderCancelled).ToArray();
+
     private static string Day(BacktestInput input, int bar) => input.Bars[bar].Timestamp.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
 
     [Fact]
@@ -172,7 +176,7 @@ public class BacktestAmbiguousIntrabarOrderTests
     {
         // Bearish bar under CanonicalOHLC: High first, so the Take-Profit wins.
         BacktestInput bearish = RiskScenario(Bar(100m, 112m, 90m, 98m));
-        BacktestWarning first = Assert.Single(VerificationHarness.Run(bearish, Config(PricePathConflictMode.CanonicalOHLC), RiskStrategy(FivePercent, 0.10m)).Warnings);
+        BacktestWarning first = Assert.Single(WithoutStaleCancellations(VerificationHarness.Run(bearish, Config(PricePathConflictMode.CanonicalOHLC), RiskStrategy(FivePercent, 0.10m)).Warnings));
         Assert.EndsWith("PricePathConflictMode=CanonicalOHLC resolved to TakeProfit.", first.Message, StringComparison.Ordinal);
         Assert.Equal(WarningCode.AmbiguousIntrabarOrderAffectsOutcome, first.Code); // Conservative would have chosen Stop-Loss: the convention decided this bar
 
@@ -188,7 +192,9 @@ public class BacktestAmbiguousIntrabarOrderTests
     {
         // Bar 3 reaches only the limit.
         BacktestResult onlyLimit = VerificationHarness.Run(RiskScenario(Bar(100m, 112m, 99m, 102m)), Config(), RiskStrategy(FivePercent, 0.10m));
-        Assert.Empty(onlyLimit.Warnings);
+        // The Limit breach of bar 3 is a real stale order here (bar 4 does not reach 110): it is counted by its own code, and no order-dependent bar is recorded.
+        Assert.Empty(WithoutStaleCancellations(onlyLimit.Warnings));
+        Assert.Equal(WarningCode.StaleBreachOrderCancelled, Assert.Single(onlyLimit.Warnings).Code);
 
         // No risk management at all.
         BacktestResult none = VerificationHarness.Run(RiskScenario(Bar(100m, 112m, 90m, 102m)), Config(),

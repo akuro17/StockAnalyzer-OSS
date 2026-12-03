@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -1034,61 +1035,78 @@ internal static partial class CalculatorHigherOrderFunctions
             return DslEvalOutcome.OkArray(emptyHandle);
         }
 
-        Span<decimal> sourceCopy = stackalloc decimal[count];
-        arena.GetSlice(arrOutcome.Value.Array).CopyTo(sourceCopy);
-
-        Span<decimal> results = stackalloc decimal[count];
-        int outCount = 0;
-
-        for (int i = 0; i < count; i++)
+        decimal[]? rentedScratch = count > MathBufferLimits.StackAllocThreshold
+            ? ArrayPool<decimal>.Shared.Rent(checked(2 * count))
+            : null;
+        try
         {
-            if (!budget.TryConsume(1))
-            {
-                return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, call.NamePosition, "Execution budget exceeded.", call.Name);
-            }
+            Span<decimal> sourceCopy = rentedScratch is null
+                ? stackalloc decimal[count]
+                : rentedScratch.AsSpan(0, count);
+            arena.GetSlice(arrOutcome.Value.Array).CopyTo(sourceCopy);
 
-            if (!boundScope.TryPush(varName, sourceCopy[i], out BoundVariableScope iterScope))
-            {
-                return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, call.NamePosition, "Bound variable depth exceeded.", call.Name);
-            }
+            Span<decimal> results = rentedScratch is null
+                ? stackalloc decimal[count]
+                : rentedScratch.AsSpan(count, count);
+            int outCount = 0;
 
-            int stepCursor = arena.Cursor;
-            DslEvalOutcome stepOutcome = CalculatorEvaluator.EvaluateValue(call.Arguments[0], in scope, limits, ref budget, in iterScope, ref arena);
-            arena.RestoreCursor(stepCursor);
-            if (stepOutcome.Error is not null)
+            for (int i = 0; i < count; i++)
             {
-                return stepOutcome;
-            }
-
-            if (stepOutcome.Value.IsArray)
-            {
-                return DslEvalOutcome.Fail(
-                    CalculatorErrorCode.DomainError,
-                    CalculatorEvaluator.GetNodePosition(call.Arguments[0]),
-                    $"'{call.Name}' body must evaluate to a scalar.",
-                    call.Name);
-            }
-
-            if (isFilter)
-            {
-                if (stepOutcome.Value.Scalar != 0m)
+                if (!budget.TryConsume(1))
                 {
-                    results[outCount++] = sourceCopy[i];
+                    return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, call.NamePosition, "Execution budget exceeded.", call.Name);
+                }
+
+                if (!boundScope.TryPush(varName, sourceCopy[i], out BoundVariableScope iterScope))
+                {
+                    return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, call.NamePosition, "Bound variable depth exceeded.", call.Name);
+                }
+
+                int stepCursor = arena.Cursor;
+                DslEvalOutcome stepOutcome = CalculatorEvaluator.EvaluateValue(call.Arguments[0], in scope, limits, ref budget, in iterScope, ref arena);
+                arena.RestoreCursor(stepCursor);
+                if (stepOutcome.Error is not null)
+                {
+                    return stepOutcome;
+                }
+
+                if (stepOutcome.Value.IsArray)
+                {
+                    return DslEvalOutcome.Fail(
+                        CalculatorErrorCode.DomainError,
+                        CalculatorEvaluator.GetNodePosition(call.Arguments[0]),
+                        $"'{call.Name}' body must evaluate to a scalar.",
+                        call.Name);
+                }
+
+                if (isFilter)
+                {
+                    if (stepOutcome.Value.Scalar != 0m)
+                    {
+                        results[outCount++] = sourceCopy[i];
+                    }
+                }
+                else
+                {
+                    results[outCount++] = stepOutcome.Value.Scalar;
                 }
             }
-            else
+
+            if (!arena.TryAllocate(outCount, out DslArrayHandle outHandle, out Span<decimal> outSlice))
             {
-                results[outCount++] = stepOutcome.Value.Scalar;
+                return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, call.NamePosition, "Array arena budget exceeded.", call.Name);
+            }
+
+            results.Slice(0, outCount).CopyTo(outSlice);
+            return DslEvalOutcome.OkArray(outHandle);
+        }
+        finally
+        {
+            if (rentedScratch is not null)
+            {
+                ArrayPool<decimal>.Shared.Return(rentedScratch, clearArray: true);
             }
         }
-
-        if (!arena.TryAllocate(outCount, out DslArrayHandle outHandle, out Span<decimal> outSlice))
-        {
-            return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, call.NamePosition, "Array arena budget exceeded.", call.Name);
-        }
-
-        results.Slice(0, outCount).CopyTo(outSlice);
-        return DslEvalOutcome.OkArray(outHandle);
     }
 
     private static DslEvalOutcome EvaluateArrayReduce(
@@ -1144,43 +1162,58 @@ internal static partial class CalculatorHigherOrderFunctions
             return DslEvalOutcome.Ok(acc);
         }
 
-        Span<decimal> sourceCopy = stackalloc decimal[count];
-        arena.GetSlice(arrOutcome.Value.Array).CopyTo(sourceCopy);
-
-        for (int i = 0; i < count; i++)
+        decimal[]? rentedSource = count > MathBufferLimits.StackAllocThreshold
+            ? ArrayPool<decimal>.Shared.Rent(count)
+            : null;
+        try
         {
-            if (!budget.TryConsume(1))
+            Span<decimal> sourceCopy = rentedSource is null
+                ? stackalloc decimal[count]
+                : rentedSource.AsSpan(0, count);
+            arena.GetSlice(arrOutcome.Value.Array).CopyTo(sourceCopy);
+
+            for (int i = 0; i < count; i++)
             {
-                return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, call.NamePosition, "Execution budget exceeded.", call.Name);
+                if (!budget.TryConsume(1))
+                {
+                    return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, call.NamePosition, "Execution budget exceeded.", call.Name);
+                }
+
+                if (!boundScope.TryPush(accVar, acc, out BoundVariableScope iterScope1) ||
+                    !iterScope1.TryPush(itemVar, sourceCopy[i], out BoundVariableScope iterScope2))
+                {
+                    return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, call.NamePosition, "Bound variable depth exceeded.", call.Name);
+                }
+
+                int stepCursor = arena.Cursor;
+                DslEvalOutcome stepOutcome = CalculatorEvaluator.EvaluateValue(call.Arguments[0], in scope, limits, ref budget, in iterScope2, ref arena);
+                arena.RestoreCursor(stepCursor);
+                if (stepOutcome.Error is not null)
+                {
+                    return stepOutcome;
+                }
+
+                if (stepOutcome.Value.IsArray)
+                {
+                    return DslEvalOutcome.Fail(
+                        CalculatorErrorCode.DomainError,
+                        CalculatorEvaluator.GetNodePosition(call.Arguments[0]),
+                        $"'{call.Name}' body must evaluate to a scalar.",
+                        call.Name);
+                }
+
+                acc = stepOutcome.Value.Scalar;
             }
 
-            if (!boundScope.TryPush(accVar, acc, out BoundVariableScope iterScope1) ||
-                !iterScope1.TryPush(itemVar, sourceCopy[i], out BoundVariableScope iterScope2))
-            {
-                return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, call.NamePosition, "Bound variable depth exceeded.", call.Name);
-            }
-
-            int stepCursor = arena.Cursor;
-            DslEvalOutcome stepOutcome = CalculatorEvaluator.EvaluateValue(call.Arguments[0], in scope, limits, ref budget, in iterScope2, ref arena);
-            arena.RestoreCursor(stepCursor);
-            if (stepOutcome.Error is not null)
-            {
-                return stepOutcome;
-            }
-
-            if (stepOutcome.Value.IsArray)
-            {
-                return DslEvalOutcome.Fail(
-                    CalculatorErrorCode.DomainError,
-                    CalculatorEvaluator.GetNodePosition(call.Arguments[0]),
-                    $"'{call.Name}' body must evaluate to a scalar.",
-                    call.Name);
-            }
-
-            acc = stepOutcome.Value.Scalar;
+            return DslEvalOutcome.Ok(acc);
         }
-
-        return DslEvalOutcome.Ok(acc);
+        finally
+        {
+            if (rentedSource is not null)
+            {
+                ArrayPool<decimal>.Shared.Return(rentedSource, clearArray: true);
+            }
+        }
     }
 
     /// <summary>
@@ -1227,43 +1260,58 @@ internal static partial class CalculatorHigherOrderFunctions
             return AllocateCombinatorResult(call, ref arena, ReadOnlySpan<decimal>.Empty);
         }
 
-        // The input array sits below every allocation the body can make; only the result buffer is copied to the stack.
+        // The input array sits below every allocation the body can make; only the result buffer uses stack/pool scratch.
         int loopBaseCursor = arena.Cursor;
         Debug.Assert(arrHandle.Offset + arrHandle.Length <= loopBaseCursor);
-        Span<decimal> results = stackalloc decimal[count];
-
-        for (int i = 0; i < count; i++)
+        decimal[]? rentedResults = count > MathBufferLimits.StackAllocThreshold
+            ? ArrayPool<decimal>.Shared.Rent(count)
+            : null;
+        try
         {
-            if (!budget.TryConsume(1))
+            Span<decimal> results = rentedResults is null
+                ? stackalloc decimal[count]
+                : rentedResults.AsSpan(0, count);
+
+            for (int i = 0; i < count; i++)
             {
-                return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, call.NamePosition, "Execution budget exceeded.", call.Name);
+                if (!budget.TryConsume(1))
+                {
+                    return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, call.NamePosition, "Execution budget exceeded.", call.Name);
+                }
+
+                decimal item = arena.GetSlice(arrHandle)[i];
+                if (!boundScope.TryPush(accVar, acc, out BoundVariableScope iterScope1) ||
+                    !iterScope1.TryPush(itemVar, item, out BoundVariableScope iterScope2))
+                {
+                    return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, call.NamePosition, "Bound variable depth exceeded.", call.Name);
+                }
+
+                int stepCursor = arena.Cursor;
+                DslEvalOutcome stepOutcome = CalculatorEvaluator.EvaluateValue(call.Arguments[0], in scope, limits, ref budget, in iterScope2, ref arena);
+                arena.RestoreCursor(stepCursor);
+                if (stepOutcome.Error is not null)
+                {
+                    return stepOutcome;
+                }
+
+                if (stepOutcome.Value.IsArray)
+                {
+                    return BodyMustBeScalarFailure(call);
+                }
+
+                acc = stepOutcome.Value.Scalar;
+                results[i] = CalculatorArrayFunctions.NormalizeZero(acc);
             }
 
-            decimal item = arena.GetSlice(arrHandle)[i];
-            if (!boundScope.TryPush(accVar, acc, out BoundVariableScope iterScope1) ||
-                !iterScope1.TryPush(itemVar, item, out BoundVariableScope iterScope2))
-            {
-                return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, call.NamePosition, "Bound variable depth exceeded.", call.Name);
-            }
-
-            int stepCursor = arena.Cursor;
-            DslEvalOutcome stepOutcome = CalculatorEvaluator.EvaluateValue(call.Arguments[0], in scope, limits, ref budget, in iterScope2, ref arena);
-            arena.RestoreCursor(stepCursor);
-            if (stepOutcome.Error is not null)
-            {
-                return stepOutcome;
-            }
-
-            if (stepOutcome.Value.IsArray)
-            {
-                return BodyMustBeScalarFailure(call);
-            }
-
-            acc = stepOutcome.Value.Scalar;
-            results[i] = CalculatorArrayFunctions.NormalizeZero(acc);
+            return AllocateCombinatorResult(call, ref arena, results);
         }
-
-        return AllocateCombinatorResult(call, ref arena, results);
+        finally
+        {
+            if (rentedResults is not null)
+            {
+                ArrayPool<decimal>.Shared.Return(rentedResults, clearArray: true);
+            }
+        }
     }
 
     /// <summary>
@@ -1331,40 +1379,55 @@ internal static partial class CalculatorHigherOrderFunctions
 
         int loopBaseCursor = arena.Cursor;
         Debug.Assert(aHandle.Offset + aHandle.Length <= loopBaseCursor && bHandle.Offset + bHandle.Length <= loopBaseCursor);
-        Span<decimal> results = stackalloc decimal[count];
-
-        for (int i = 0; i < count; i++)
+        decimal[]? rentedResults = count > MathBufferLimits.StackAllocThreshold
+            ? ArrayPool<decimal>.Shared.Rent(count)
+            : null;
+        try
         {
-            if (!budget.TryConsume(1))
+            Span<decimal> results = rentedResults is null
+                ? stackalloc decimal[count]
+                : rentedResults.AsSpan(0, count);
+
+            for (int i = 0; i < count; i++)
             {
-                return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, call.NamePosition, "Execution budget exceeded.", call.Name);
+                if (!budget.TryConsume(1))
+                {
+                    return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, call.NamePosition, "Execution budget exceeded.", call.Name);
+                }
+
+                decimal aItem = arena.GetSlice(aHandle)[i];
+                decimal bItem = arena.GetSlice(bHandle)[i];
+                if (!boundScope.TryPush(aVar, aItem, out BoundVariableScope iterScope1) ||
+                    !iterScope1.TryPush(bVar, bItem, out BoundVariableScope iterScope2))
+                {
+                    return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, call.NamePosition, "Bound variable depth exceeded.", call.Name);
+                }
+
+                int stepCursor = arena.Cursor;
+                DslEvalOutcome stepOutcome = CalculatorEvaluator.EvaluateValue(call.Arguments[0], in scope, limits, ref budget, in iterScope2, ref arena);
+                arena.RestoreCursor(stepCursor);
+                if (stepOutcome.Error is not null)
+                {
+                    return stepOutcome;
+                }
+
+                if (stepOutcome.Value.IsArray)
+                {
+                    return BodyMustBeScalarFailure(call);
+                }
+
+                results[i] = CalculatorArrayFunctions.NormalizeZero(stepOutcome.Value.Scalar);
             }
 
-            decimal aItem = arena.GetSlice(aHandle)[i];
-            decimal bItem = arena.GetSlice(bHandle)[i];
-            if (!boundScope.TryPush(aVar, aItem, out BoundVariableScope iterScope1) ||
-                !iterScope1.TryPush(bVar, bItem, out BoundVariableScope iterScope2))
-            {
-                return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, call.NamePosition, "Bound variable depth exceeded.", call.Name);
-            }
-
-            int stepCursor = arena.Cursor;
-            DslEvalOutcome stepOutcome = CalculatorEvaluator.EvaluateValue(call.Arguments[0], in scope, limits, ref budget, in iterScope2, ref arena);
-            arena.RestoreCursor(stepCursor);
-            if (stepOutcome.Error is not null)
-            {
-                return stepOutcome;
-            }
-
-            if (stepOutcome.Value.IsArray)
-            {
-                return BodyMustBeScalarFailure(call);
-            }
-
-            results[i] = CalculatorArrayFunctions.NormalizeZero(stepOutcome.Value.Scalar);
+            return AllocateCombinatorResult(call, ref arena, results);
         }
-
-        return AllocateCombinatorResult(call, ref arena, results);
+        finally
+        {
+            if (rentedResults is not null)
+            {
+                ArrayPool<decimal>.Shared.Return(rentedResults, clearArray: true);
+            }
+        }
     }
 
     /// <summary>

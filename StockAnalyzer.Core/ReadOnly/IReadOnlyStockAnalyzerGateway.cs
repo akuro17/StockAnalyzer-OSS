@@ -320,6 +320,15 @@ public interface IReadOnlyStockAnalyzerGateway
     Task<BacktestEvaluationArtifact> RunBacktestAsync(BacktestRunSnapshot snapshot, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Runs many backtests using the gateway's active profile parallelism (falling back to legacy default),
+    /// returning artifacts in the order of <paramref name="snapshots"/>.
+    /// </summary>
+    Task<IReadOnlyList<BacktestEvaluationArtifact>> RunBacktestBatchAsync(
+        IReadOnlyList<BacktestRunSnapshot> snapshots,
+        CancellationToken cancellationToken = default)
+        => RunBacktestBatchAsync(snapshots, Math.Max(1, Environment.ProcessorCount), artifact => artifact, cancellationToken);
+
+    /// <summary>
     /// Runs many backtests with <see cref="RunBacktestAsync"/>'s own path and returns the artifacts in the order of <paramref name="snapshots"/>;
     /// each artifact equals the one a single <see cref="RunBacktestAsync"/> call would return (down to the run fingerprint). The stored bars of a
     /// (symbol, time frame) are read once for the whole batch. At most <paramref name="degreeOfParallelism"/> runs execute at the same time; the

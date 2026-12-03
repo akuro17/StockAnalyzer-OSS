@@ -179,7 +179,8 @@ public partial class BacktestResultsViewModel : ViewModelBase, IDisposable
     public BacktestEvaluationArtifact? EvaluationArtifact => _presentation?.Artifact;
     public ImmutableArray<BacktestWarning> Warnings => _presentation?.Warnings ?? ImmutableArray<BacktestWarning>.Empty;
     // Order-dependent bars are shown as two counts in the Evaluation Audit rows, so they are not repeated as one sentence per bar here.
-    private IEnumerable<BacktestWarning> DisplayedWarnings => Warnings.Where(w => !OrderDependentBarCounts.IsOrderDependent(w.Code));
+    // Stale breach order cancellations are per-event bounce diagnostics (dozens in one run): the MCP result counts them, the banner does not repeat them.
+    private IEnumerable<BacktestWarning> DisplayedWarnings => Warnings.Where(w => !OrderDependentBarCounts.IsOrderDependent(w.Code) && w.Code != WarningCode.StaleBreachOrderCancelled);
     public bool HasWarnings => DisplayedWarnings.Any();
     public string? WarningSummaryText => HasWarnings
         ? string.Join("; ", DisplayedWarnings.Select(w => w.Message))

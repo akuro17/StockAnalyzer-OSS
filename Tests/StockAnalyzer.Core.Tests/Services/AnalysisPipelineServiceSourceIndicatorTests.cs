@@ -242,4 +242,194 @@ public class AnalysisPipelineServiceSourceIndicatorTests : IDisposable
         Assert.False(string.IsNullOrEmpty(consumerSma.ErrorMessage));
         Assert.Contains("Base Indicator", consumerSma.ErrorMessage);
     }
+
+    [Fact]
+    public async Task CalculateIndicators_ChainedProfileAwareIndicator_ExecutesDynamicPeriodViaCalculateSeriesWithProfile()
+    {
+        string profilePath = Path.Combine(Path.GetTempPath(), $"perf_chain_test_{Guid.NewGuid():N}.json");
+        try
+        {
+            var snapshot = new StockAnalyzer.Core.Models.Settings.HardwareCapabilitySnapshot(8, 16L * 1024 * 1024 * 1024, Is64BitProcess: true);
+            var profileService = new PerformanceProfileService(profilePath, snapshot);
+            await profileService.SelectProfileAsync(StockAnalyzer.Core.Models.Settings.PerformanceProfile.BuiltInHighPerformanceId);
+
+            using var coordinator = new ResourceBudgetCoordinator(profileService);
+            var pipeline = new AnalysisPipelineService(
+                pythonService: null,
+                indicatorFactory: IndicatorFactory.Default,
+                sourceIndicatorService: _sourceIndicatorService,
+                logger: null,
+                dynamicPeriodDriverService: null,
+                marketBreadthProvider: null,
+                performanceProfileService: profileService,
+                resourceBudgetCoordinator: coordinator);
+
+            var baseSma = new CoreIndicatorSettings
+            {
+                Id = "Base_SMA_For_Chain",
+                TypeEnum = IndicatorType.SMA,
+                DisplayName = "SMA (5)",
+                IsEnabled = true,
+                ParameterObject = new CoreSmaParameter { Period = 5 }
+            };
+
+            // Period 85 > static TheilSenMaxPeriod (70), chained onto Base_SMA_For_Chain.
+            var chainedTheilSen = new CoreIndicatorSettings
+            {
+                Id = "Chained_TheilSen_85",
+                TypeEnum = IndicatorType.TheilSenRegression,
+                DisplayName = "Theil-Sen (85)",
+                IsEnabled = true,
+                SourceIndicatorId = "Base_SMA_For_Chain",
+                ParameterObject = new CoreTheilSenRegressionParameter { Period = 85 }
+            };
+
+            var candles = CreateTestCandles(150);
+            var settings = new List<CoreIndicatorSettings> { baseSma, chainedTheilSen };
+
+            var syncResults = pipeline.CalculateIndicators(candles, settings);
+            Assert.True(syncResults["Chained_TheilSen_85"].IsSuccessful);
+            Assert.NotNull(syncResults["Chained_TheilSen_85"].MainValues[^1]);
+
+            var asyncResults = await pipeline.CalculateIndicatorsAsync(
+                candles,
+                settings,
+                secondaryCandlesBySymbol: null,
+                timeFrame: TimeFrame.D1);
+            Assert.True(asyncResults["Chained_TheilSen_85"].IsSuccessful);
+            Assert.Equal(syncResults["Chained_TheilSen_85"].MainValues[^1], asyncResults["Chained_TheilSen_85"].MainValues[^1]);
+            Assert.Equal(0L, coordinator.CurrentReservedBytes);
+        }
+        finally
+        {
+            if (File.Exists(profilePath))
+            {
+                try { File.Delete(profilePath); } catch { }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task CalculateIndicatorsWithDiagnosticsAsync_AggregatesMultipleSoftWarnings()
+    {
+        string profilePath = Path.Combine(Path.GetTempPath(), $"perf_diag_test_{Guid.NewGuid():N}.json");
+        try
+        {
+            var snapshot = new StockAnalyzer.Core.Models.Settings.HardwareCapabilitySnapshot(8, 16L * 1024 * 1024 * 1024, Is64BitProcess: true);
+            var profileService = new PerformanceProfileService(profilePath, snapshot);
+            await profileService.CreateCustomProfileAsync(
+                "Low Soft Warn",
+                StockAnalyzer.Core.Models.Settings.PerformanceProfile.BuiltInStandardId,
+                profileService.ActiveProfile.Parameters with
+                {
+                    HeavyIndicatorSoftWarningPeriod = 15,
+                    MaxIndicatorPeriod = 500
+                },
+                setActive: true);
+
+            var pipeline = new AnalysisPipelineService(
+                pythonService: null,
+                indicatorFactory: IndicatorFactory.Default,
+                sourceIndicatorService: _sourceIndicatorService,
+                performanceProfileService: profileService);
+
+            var candles = CreateTestCandles(80);
+            var settings = new List<CoreIndicatorSettings>
+            {
+                new()
+                {
+                    Id = "Warn_TheilSen",
+                    TypeEnum = IndicatorType.TheilSenRegression,
+                    DisplayName = "Theil-Sen (35)",
+                    IsEnabled = true,
+                    ParameterObject = new CoreTheilSenRegressionParameter { Period = 35 }
+                },
+                new()
+                {
+                    Id = "Warn_Hurst",
+                    TypeEnum = IndicatorType.HurstExponent,
+                    DisplayName = "Hurst (40)",
+                    IsEnabled = true,
+                    ParameterObject = new CoreHurstExponentParameter { Period = 40 }
+                }
+            };
+
+            var run = await pipeline.CalculateIndicatorsWithDiagnosticsAsync(
+                candles,
+                settings,
+                secondaryCandlesBySymbol: null,
+                timeFrame: TimeFrame.D1);
+
+            Assert.True(run.Results["Warn_TheilSen"].IsSuccessful);
+            Assert.True(run.Results["Warn_Hurst"].IsSuccessful);
+            Assert.True(run.Diagnostics.EstimatedWorkloadOps > 0);
+            Assert.True(run.Diagnostics.Warnings.Count >= 2);
+            Assert.Contains(run.Diagnostics.Warnings, w => w.Contains("Theil-Sen"));
+            Assert.Contains(run.Diagnostics.Warnings, w => w.Contains("Hurst"));
+        }
+        finally
+        {
+            if (File.Exists(profilePath))
+            {
+                try { File.Delete(profilePath); } catch { }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task CalculateIndicatorsWithDiagnosticsAsync_ChainedProfileAware_AcquiresAndReleasesBudgetAsync()
+    {
+        string profilePath = Path.Combine(Path.GetTempPath(), $"perf_chained_budget_{Guid.NewGuid():N}.json");
+        try
+        {
+            var snapshot = new StockAnalyzer.Core.Models.Settings.HardwareCapabilitySnapshot(8, 16L * 1024 * 1024 * 1024, Is64BitProcess: true);
+            var profileService = new PerformanceProfileService(profilePath, snapshot);
+            var coordinator = new ResourceBudgetCoordinator(profileService, explicitCeilingBytes: 1_000_000);
+            var pipeline = new AnalysisPipelineService(
+                pythonService: null,
+                indicatorFactory: IndicatorFactory.Default,
+                sourceIndicatorService: _sourceIndicatorService,
+                performanceProfileService: profileService,
+                resourceBudgetCoordinator: coordinator);
+
+            var candles = CreateTestCandles(100);
+            var settings = new List<CoreIndicatorSettings>
+            {
+                new()
+                {
+                    Id = "Base_SMA",
+                    TypeEnum = IndicatorType.SMA,
+                    DisplayName = "SMA (10)",
+                    IsEnabled = true,
+                    ParameterObject = new CoreSmaParameter { Period = 10 }
+                },
+                new()
+                {
+                    Id = "Chained_TheilSen",
+                    TypeEnum = IndicatorType.TheilSenRegression,
+                    DisplayName = "Theil-Sen (Chained)",
+                    IsEnabled = true,
+                    SourceIndicatorId = "Base_SMA",
+                    ParameterObject = new CoreTheilSenRegressionParameter { Period = 20 }
+                }
+            };
+
+            var run = await pipeline.CalculateIndicatorsWithDiagnosticsAsync(
+                candles,
+                settings,
+                secondaryCandlesBySymbol: null,
+                timeFrame: TimeFrame.D1);
+
+            Assert.True(run.Results["Base_SMA"].IsSuccessful);
+            Assert.True(run.Results["Chained_TheilSen"].IsSuccessful, run.Results["Chained_TheilSen"].ErrorMessage);
+            Assert.Equal(0L, coordinator.CurrentReservedBytes);
+        }
+        finally
+        {
+            if (File.Exists(profilePath))
+            {
+                try { File.Delete(profilePath); } catch { }
+            }
+        }
+    }
 }

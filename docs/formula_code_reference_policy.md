@@ -466,6 +466,9 @@ content: preserved_verbatim
 ```
 EMA[i] = (Close[i] - EMA[i-1]) × k + EMA[i-1]
        = Close[i] × k + EMA[i-1] × (1 - k)
+Series start: the recursion starts at the first bar of the series passed to the indicator and runs bar by bar; no chunking or parallel splitting of one series is used.
+EMA[i] depends only on bars 0..i; appending or removing later bars never changes it.
+The series start matters only through the seed; the seed weight after n bars is (1 - k)^n = (1 - 2 / (Period + 1))^n.
 ```
 
 <a id="indicators_formulas_resource_027"></a>
@@ -805,9 +808,14 @@ content: preserved_verbatim
 ```
 
 ```
-AvgGain + AvgLoss <= 1e-12 → RSI = 50.0
+AvgGain == 0 and AvgLoss == 0 → RSI = 50.0
 AvgLoss == 0 and AvgGain > 0 → RSI = 100.0
 AvgGain == 0 and AvgLoss > 0 → RSI = 0.0
+The three conditions are mutually exclusive and compared exactly (decimal, no tolerance); the result does not depend on the price scale.
+Otherwise RSI follows the formulas above (AvgGain + AvgLoss > 0 here, so the single-division form is defined).
+Series start: the recursion starts at the first bar of the series passed to the indicator and runs bar by bar; no chunking or parallel splitting of one series is used.
+RSI[i] depends only on bars 0..i; appending or removing later bars never changes it.
+The series start matters only through the seed; the seed weight after n bars is (1 - 1 / Period)^n.
 ```
 
 <a id="indicators_formulas_resource_046"></a>
@@ -901,6 +909,9 @@ content: preserved_verbatim
 
 ```
 Signal[i] = EMA(MACD, 9)[i]
+Series start: the three averages run bar by bar from the first bar of the series passed to the indicator; no chunking or parallel splitting of one series is used.
+MACD[i], Signal[i] and Histogram[i] depend only on bars 0..i; appending or removing later bars never changes them.
+The series start matters only through the seeds (EMA seed weight (1 - 2 / (Period + 1))^n after n bars, see indicators_formulas_resource_026); the slow average and the signal line decay slowest.
 ```
 
 <a id="indicators_formulas_resource_051"></a>

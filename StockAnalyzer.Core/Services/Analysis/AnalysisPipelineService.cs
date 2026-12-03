@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -15,6 +16,21 @@ using StockAnalyzer.Core.Utilities;
 namespace StockAnalyzer.Core.Services.Analysis;
 
 /// <summary>
+/// Runtime telemetry and aggregated non-blocking advisory warnings produced by an indicator pipeline run.
+/// </summary>
+public sealed record IndicatorPipelineDiagnostics(
+    IReadOnlyList<string> Warnings,
+    long EstimatedWorkloadOps,
+    long ElapsedMilliseconds);
+
+/// <summary>
+/// Full result of a diagnostic indicator pipeline run bundling calculated series and aggregated warnings.
+/// </summary>
+public sealed record IndicatorPipelineRunResult(
+    Dictionary<string, IIndicatorResult> Results,
+    IndicatorPipelineDiagnostics Diagnostics);
+
+/// <summary>
 /// Default implementation of the Analysis Pipeline Service with DAG dependency resolution
 /// for Indicator-on-Indicator chaining and dynamic adaptive modulation.
 /// </summary>
@@ -26,6 +42,8 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
     private readonly ISourceIndicatorService? _sourceIndicatorService;
     private readonly IDynamicPeriodDriverService? _dynamicPeriodDriverService;
     private readonly IMarketBreadthSeriesProvider? _marketBreadthProvider;
+    private readonly IPerformanceProfileService? _performanceProfileService;
+    private readonly IResourceBudgetCoordinator? _resourceBudgetCoordinator;
     private readonly ILogger<AnalysisPipelineService> _logger;
 
     public AnalysisPipelineService(
@@ -34,7 +52,9 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
         ISourceIndicatorService? sourceIndicatorService = null,
         ILogger<AnalysisPipelineService>? logger = null,
         IDynamicPeriodDriverService? dynamicPeriodDriverService = null,
-        IMarketBreadthSeriesProvider? marketBreadthProvider = null)
+        IMarketBreadthSeriesProvider? marketBreadthProvider = null,
+        IPerformanceProfileService? performanceProfileService = null,
+        IResourceBudgetCoordinator? resourceBudgetCoordinator = null)
     {
         _reverseWatchService = new ReverseWatchAnalysisService();
         _pythonService = pythonService;
@@ -42,6 +62,8 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
         _sourceIndicatorService = sourceIndicatorService;
         _dynamicPeriodDriverService = dynamicPeriodDriverService;
         _marketBreadthProvider = marketBreadthProvider;
+        _performanceProfileService = performanceProfileService;
+        _resourceBudgetCoordinator = resourceBudgetCoordinator;
         _logger = logger ?? NullLogger<AnalysisPipelineService>.Instance;
     }
 
@@ -55,7 +77,9 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
         ISourceIndicatorService? sourceIndicatorService = null,
         ILogger<AnalysisPipelineService>? logger = null,
         IDynamicPeriodDriverService? dynamicPeriodDriverService = null,
-        IMarketBreadthSeriesProvider? marketBreadthProvider = null)
+        IMarketBreadthSeriesProvider? marketBreadthProvider = null,
+        IPerformanceProfileService? performanceProfileService = null,
+        IResourceBudgetCoordinator? resourceBudgetCoordinator = null)
     {
         _pythonService = pythonService;
         _reverseWatchService = reverseWatchService;
@@ -63,6 +87,8 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
         _sourceIndicatorService = sourceIndicatorService;
         _dynamicPeriodDriverService = dynamicPeriodDriverService;
         _marketBreadthProvider = marketBreadthProvider;
+        _performanceProfileService = performanceProfileService;
+        _resourceBudgetCoordinator = resourceBudgetCoordinator;
         _logger = logger ?? NullLogger<AnalysisPipelineService>.Instance;
     }
 
@@ -362,7 +388,7 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
             ICoreIndicator? indicator = null;
             try
             {
-                indicator = _indicatorFactory.Create(setting.TypeEnum.Value, setting.ParameterObject);
+                indicator = CreateIndicatorForSetting(setting);
             }
             catch (Exception ex)
             {
@@ -403,13 +429,14 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
 
                     if (hasChaining)
                     {
-                        var chained = ResolveChainedInputs(setting, result, settingsById, candles);
-                        chainWarnings = chained.ChainWarnings;
-                        indicatorResult = indicator.CalculateSeries(chained.InputSeries, chained.DynamicPeriods);
-                        if (chained.DynamicPeriods != null && indicatorResult is IndicatorResult concreteResult)
-                        {
-                            concreteResult.SetEffectiveDynamicPeriods(chained.DynamicPeriods);
-                        }
+                        indicatorResult = CalculateChainedIndicator(
+                            indicator,
+                            setting,
+                            result,
+                            settingsById,
+                            candles,
+                            out chainWarnings,
+                            CancellationToken.None);
                     }
                     else
                     {
@@ -422,17 +449,28 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
                         else if (timeframePlan.Mode == IndicatorTimeframeMode.Aligned)
                         {
                             frameCache ??= new IndicatorTimeframeFrameCache(candles);
-                            indicatorResult = Task.Run(async () =>
-                            {
-                                return await IndicatorTimeframeCalculator.CalculateAsync(indicator, context, frameCache, timeframePlan.EffectiveFrame).ConfigureAwait(false);
-                            }).GetAwaiter().GetResult();
+                            indicatorResult = Task.Run(() => CalculateAlignedAsync(
+                                indicator,
+                                context,
+                                frameCache,
+                                candles.Count,
+                                timeframePlan.EffectiveFrame,
+                                setting.DisplayName,
+                                CancellationToken.None)).GetAwaiter().GetResult();
                         }
                         else
                         {
-                            indicatorResult = Task.Run(async () =>
+                            if (indicator is IProfileAwareIndicator profileAware && _performanceProfileService is not null)
                             {
-                                return await indicator.CalculateAsync(candles, context).ConfigureAwait(false);
-                            }).GetAwaiter().GetResult();
+                                indicatorResult = CalculateProfileAware(profileAware, candles, setting.DisplayName, CancellationToken.None);
+                            }
+                            else
+                            {
+                                indicatorResult = Task.Run(async () =>
+                                {
+                                    return await indicator.CalculateAsync(candles, context).ConfigureAwait(false);
+                                }).GetAwaiter().GetResult();
+                            }
                         }
                     }
 
@@ -478,7 +516,7 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
         IEnumerable<CoreIndicatorSettings> settings,
         IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData?>>? secondaryCandlesBySymbol,
         CancellationToken cancellationToken)
-        => CalculateIndicatorsCoreAsync(candles, settings, secondaryCandlesBySymbol, candles != null && candles.Count > 1 ? InferTimeFrame(candles) : TimeFrame.D1, endDate: null, cancellationToken);
+        => CalculateIndicatorsCoreAsync(candles, settings, secondaryCandlesBySymbol, candles != null && candles.Count > 1 ? InferTimeFrame(candles) : TimeFrame.D1, endDate: null, collectedWarnings: null, cancellationToken);
 
     /// <inheritdoc />
     public Task<Dictionary<string, IIndicatorResult>> CalculateIndicatorsAsync(
@@ -487,7 +525,7 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
         IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData?>>? secondaryCandlesBySymbol,
         TimeFrame timeFrame,
         CancellationToken cancellationToken = default)
-        => CalculateIndicatorsCoreAsync(candles, settings, secondaryCandlesBySymbol, timeFrame, endDate: null, cancellationToken);
+        => CalculateIndicatorsCoreAsync(candles, settings, secondaryCandlesBySymbol, timeFrame, endDate: null, collectedWarnings: null, cancellationToken);
 
     /// <inheritdoc />
     public Task<Dictionary<string, IIndicatorResult>> CalculateIndicatorsAsync(
@@ -497,7 +535,43 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
         TimeFrame timeFrame,
         DateOnly? endDate,
         CancellationToken cancellationToken = default)
-        => CalculateIndicatorsCoreAsync(candles, settings, secondaryCandlesBySymbol, timeFrame, endDate, cancellationToken);
+        => CalculateIndicatorsCoreAsync(candles, settings, secondaryCandlesBySymbol, timeFrame, endDate, collectedWarnings: null, cancellationToken);
+
+    /// <summary>
+    /// Executes the async indicator pipeline and captures aggregated profile soft warnings,
+    /// estimated workload ops, and runtime slow-execution notices (&gt;= 500 ms).
+    /// </summary>
+    public async Task<IndicatorPipelineRunResult> CalculateIndicatorsWithDiagnosticsAsync(
+        IReadOnlyList<CoreCandleData> candles,
+        IEnumerable<CoreIndicatorSettings> settings,
+        IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData?>>? secondaryCandlesBySymbol = null,
+        TimeFrame? timeFrame = null,
+        DateOnly? endDate = null,
+        CancellationToken cancellationToken = default)
+    {
+        TimeFrame effectiveFrame = timeFrame
+            ?? (candles != null && candles.Count > 1 ? InferTimeFrame(candles) : TimeFrame.D1);
+        long estimatedOps = candles is not null
+            ? IndicatorWorkloadEstimator.EstimateTotalWorkloadOps(candles.Count, settings)
+            : 0L;
+        var collectedWarnings = new List<string>();
+        long startTs = Stopwatch.GetTimestamp();
+
+        var results = await CalculateIndicatorsCoreAsync(
+            candles!,
+            settings,
+            secondaryCandlesBySymbol,
+            effectiveFrame,
+            endDate,
+            collectedWarnings,
+            cancellationToken).ConfigureAwait(false);
+
+        long totalElapsedMs = (long)Stopwatch.GetElapsedTime(startTs).TotalMilliseconds;
+        var uniqueWarnings = collectedWarnings.Distinct(StringComparer.Ordinal).ToList();
+        return new IndicatorPipelineRunResult(
+            results,
+            new IndicatorPipelineDiagnostics(uniqueWarnings, estimatedOps, totalElapsedMs));
+    }
 
     private async Task<Dictionary<string, IIndicatorResult>> CalculateIndicatorsCoreAsync(
         IReadOnlyList<CoreCandleData> candles,
@@ -505,6 +579,7 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
         IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData?>>? secondaryCandlesBySymbol,
         TimeFrame timeFrame,
         DateOnly? endDate,
+        List<string>? collectedWarnings,
         CancellationToken cancellationToken)
     {
         // A cancelled call throws also when there is nothing to calculate; the same check guards every indicator below.
@@ -537,7 +612,7 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
             ICoreIndicator? indicator = null;
             try
             {
-                indicator = _indicatorFactory.Create(setting.TypeEnum.Value, setting.ParameterObject);
+                indicator = CreateIndicatorForSetting(setting);
             }
             catch (Exception ex)
             {
@@ -574,16 +649,21 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
 
                     bool hasChaining = IndicatorTimeframePolicy.HasOwnChainInput(setting);
                     List<string>? chainWarnings = null;
+                    List<string>? indicatorWarnings = collectedWarnings is not null ? new List<string>() : null;
+                    long indicatorStartTs = Stopwatch.GetTimestamp();
 
                     if (hasChaining)
                     {
-                        var chained = ResolveChainedInputs(setting, result, settingsById, candles);
-                        chainWarnings = chained.ChainWarnings;
-                        indicatorResult = indicator.CalculateSeries(chained.InputSeries, chained.DynamicPeriods);
-                        if (chained.DynamicPeriods != null && indicatorResult is IndicatorResult concreteResult)
-                        {
-                            concreteResult.SetEffectiveDynamicPeriods(chained.DynamicPeriods);
-                        }
+                        var chainedOutcome = await CalculateChainedIndicatorAsync(
+                            indicator,
+                            setting,
+                            result,
+                            settingsById,
+                            candles,
+                            cancellationToken,
+                            indicatorWarnings).ConfigureAwait(false);
+                        indicatorResult = chainedOutcome.Result;
+                        chainWarnings = chainedOutcome.ChainWarnings;
                     }
                     else
                     {
@@ -596,11 +676,47 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
                         else if (timeframePlan.Mode == IndicatorTimeframeMode.Aligned)
                         {
                             frameCache ??= new IndicatorTimeframeFrameCache(candles);
-                            indicatorResult = await IndicatorTimeframeCalculator.CalculateAsync(indicator, context, frameCache, timeframePlan.EffectiveFrame).ConfigureAwait(false);
+                            indicatorResult = await CalculateAlignedAsync(
+                                indicator,
+                                context,
+                                frameCache,
+                                candles.Count,
+                                timeframePlan.EffectiveFrame,
+                                setting.DisplayName,
+                                cancellationToken,
+                                indicatorWarnings).ConfigureAwait(false);
                         }
                         else
                         {
-                            indicatorResult = await indicator.CalculateAsync(candles, context).ConfigureAwait(false);
+                            if (indicator is IProfileAwareIndicator profileAware && _performanceProfileService is not null)
+                            {
+                                indicatorResult = await CalculateProfileAwareAsync(
+                                    profileAware,
+                                    candles,
+                                    setting.DisplayName,
+                                    cancellationToken,
+                                    indicatorWarnings).ConfigureAwait(false);
+                            }
+                            else
+                            {
+                                indicatorResult = await indicator.CalculateAsync(candles, context).ConfigureAwait(false);
+                            }
+                        }
+                    }
+
+                    if (collectedWarnings is not null)
+                    {
+                        if (indicatorWarnings is { Count: > 0 })
+                        {
+                            collectedWarnings.AddRange(indicatorWarnings);
+                        }
+
+                        double indicatorElapsedMs = Stopwatch.GetElapsedTime(indicatorStartTs).TotalMilliseconds;
+                        if (indicatorElapsedMs >= IndicatorWorkloadEstimator.SlowIndicatorWarningElapsedMs
+                            && (indicatorWarnings is null || !indicatorWarnings.Any(w => w.Contains("execution time", StringComparison.OrdinalIgnoreCase))))
+                        {
+                            collectedWarnings.Add(
+                                $"{setting.DisplayName} execution time ({indicatorElapsedMs:F0} ms) exceeded {IndicatorWorkloadEstimator.SlowIndicatorWarningElapsedMs} ms.");
                         }
                     }
 
@@ -806,5 +922,254 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
 
         return medianDays >= 5 ? TimeFrame.W1 : TimeFrame.D1;
     }
+
+    private ICoreIndicator? CreateIndicatorForSetting(CoreIndicatorSettings setting)
+    {
+        try
+        {
+            return _indicatorFactory.Create(setting.TypeEnum!.Value, setting.ParameterObject);
+        }
+        catch (ArgumentOutOfRangeException) when (_performanceProfileService is not null &&
+                                                 setting.ParameterObject is not null)
+        {
+            var instance = _indicatorFactory.Create(setting.TypeEnum!.Value, parameters: null);
+            if (instance is IProfileAwareIndicator profileAware)
+            {
+                profileAware.ConfigureUnchecked(setting.ParameterObject);
+                return profileAware;
+            }
+
+            throw;
+        }
+    }
+
+    private readonly record struct ChainedIndicatorOutcome(IIndicatorResult Result, List<string>? ChainWarnings);
+
+    private IIndicatorResult CalculateChainedIndicator(
+        ICoreIndicator indicator,
+        CoreIndicatorSettings setting,
+        Dictionary<string, IIndicatorResult> priorResults,
+        Dictionary<string, CoreIndicatorSettings> settingsById,
+        IReadOnlyList<CoreCandleData> candles,
+        out List<string>? chainWarnings,
+        CancellationToken cancellationToken,
+        ICollection<string>? diagnosticWarnings = null)
+    {
+        var chained = ResolveChainedInputs(setting, priorResults, settingsById, candles);
+        chainWarnings = chained.ChainWarnings;
+
+        IIndicatorResult indicatorResult;
+        if (indicator is IProfileAwareIndicator profileAware && _performanceProfileService is not null)
+        {
+            using var budgetLease = AcquireIndicatorBudgetLease(profileAware, chained.InputSeries.Count, cancellationToken);
+            indicatorResult = ExecuteChainedProfileAware(profileAware, chained.InputSeries, chained.DynamicPeriods, setting.DisplayName, cancellationToken, diagnosticWarnings);
+        }
+        else
+        {
+            indicatorResult = indicator.CalculateSeries(chained.InputSeries, chained.DynamicPeriods);
+        }
+
+        return ApplyChainedDynamicPeriods(chained.DynamicPeriods, indicatorResult);
+    }
+
+    private async Task<ChainedIndicatorOutcome> CalculateChainedIndicatorAsync(
+        ICoreIndicator indicator,
+        CoreIndicatorSettings setting,
+        Dictionary<string, IIndicatorResult> priorResults,
+        Dictionary<string, CoreIndicatorSettings> settingsById,
+        IReadOnlyList<CoreCandleData> candles,
+        CancellationToken cancellationToken,
+        ICollection<string>? diagnosticWarnings = null)
+    {
+        var chained = ResolveChainedInputs(setting, priorResults, settingsById, candles);
+
+        IIndicatorResult indicatorResult;
+        if (indicator is IProfileAwareIndicator profileAware && _performanceProfileService is not null)
+        {
+            using var budgetLease = await AcquireIndicatorBudgetLeaseAsync(profileAware, chained.InputSeries.Count, cancellationToken).ConfigureAwait(false);
+            indicatorResult = await Task.Run(
+                () => ExecuteChainedProfileAware(profileAware, chained.InputSeries, chained.DynamicPeriods, setting.DisplayName, cancellationToken, diagnosticWarnings),
+                cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            indicatorResult = indicator.CalculateSeries(chained.InputSeries, chained.DynamicPeriods);
+        }
+
+        return new ChainedIndicatorOutcome(ApplyChainedDynamicPeriods(chained.DynamicPeriods, indicatorResult), chained.ChainWarnings);
+    }
+
+    private IIndicatorResult ExecuteChainedProfileAware(
+        IProfileAwareIndicator profileAware,
+        IReadOnlyList<decimal?> inputSeries,
+        IReadOnlyList<decimal?>? dynamicPeriods,
+        string displayName,
+        CancellationToken cancellationToken,
+        ICollection<string>? diagnosticWarnings)
+    {
+        var resolved = _performanceProfileService!.ResolveEffectiveResources();
+        var profileWarnings = new List<string>();
+        var indicatorResult = profileAware.CalculateSeriesWithProfile(
+            inputSeries,
+            resolved,
+            dynamicPeriods,
+            profileWarnings,
+            cancellationToken);
+        RecordProfileWarnings(diagnosticWarnings, profileWarnings, displayName);
+        return indicatorResult;
+    }
+
+    private static IIndicatorResult ApplyChainedDynamicPeriods(IReadOnlyList<decimal?>? dynamicPeriods, IIndicatorResult indicatorResult)
+    {
+        if (dynamicPeriods != null && indicatorResult is IndicatorResult concreteResult)
+        {
+            concreteResult.SetEffectiveDynamicPeriods(dynamicPeriods);
+        }
+
+        return indicatorResult;
+    }
+
+    private void RecordProfileWarnings(ICollection<string>? diagnosticWarnings, List<string> profileWarnings, string displayName)
+    {
+        if (profileWarnings.Count == 0)
+        {
+            return;
+        }
+
+        if (diagnosticWarnings is not null)
+        {
+            foreach (var w in profileWarnings) diagnosticWarnings.Add(w);
+        }
+
+        _logger.LogWarning(
+            "[AnalysisPipelineService] Indicator {DisplayName} advisory warning(s): {Warnings}",
+            displayName,
+            string.Join(" ", profileWarnings));
+    }
+
+    private async Task<IIndicatorResult> CalculateAlignedAsync(
+        ICoreIndicator indicator,
+        IExecutionContext context,
+        IndicatorTimeframeFrameCache frameCache,
+        int sourceCandleCount,
+        TimeFrame effectiveFrame,
+        string displayName,
+        CancellationToken cancellationToken,
+        ICollection<string>? diagnosticWarnings = null)
+    {
+        List<string>? profileWarnings = null;
+        var profileResources = indicator is IProfileAwareIndicator && _performanceProfileService is not null
+            ? _performanceProfileService.ResolveEffectiveResources()
+            : null;
+        if (profileResources is not null)
+        {
+            profileWarnings = new List<string>();
+        }
+
+        IDisposable? budgetLease = null;
+        if (indicator is IProfileAwareIndicator profileAware && _resourceBudgetCoordinator is not null)
+        {
+            long estimatedBytes = EstimateProfileAwareBytes(profileAware, sourceCandleCount);
+            if (estimatedBytes > 0)
+            {
+                budgetLease = await _resourceBudgetCoordinator.AcquireAsync(estimatedBytes, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        IIndicatorResult calculated;
+        using (budgetLease)
+        {
+            calculated = await IndicatorTimeframeCalculator.CalculateAsync(
+                indicator,
+                context,
+                frameCache,
+                effectiveFrame,
+                profileResources,
+                profileWarnings,
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        if (profileWarnings is { Count: > 0 })
+        {
+            RecordProfileWarnings(diagnosticWarnings, profileWarnings, displayName);
+        }
+
+        return calculated;
+    }
+
+    private async Task<IIndicatorResult> CalculateProfileAwareAsync(
+        IProfileAwareIndicator profileAware,
+        IReadOnlyList<CoreCandleData> candles,
+        string displayName,
+        CancellationToken cancellationToken,
+        ICollection<string>? diagnosticWarnings = null)
+    {
+        using var budgetLease = await AcquireIndicatorBudgetLeaseAsync(profileAware, candles.Count, cancellationToken).ConfigureAwait(false);
+        return await Task.Run(
+            () => ExecuteProfileAware(profileAware, candles, displayName, cancellationToken, diagnosticWarnings),
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    private IIndicatorResult CalculateProfileAware(
+        IProfileAwareIndicator profileAware,
+        IReadOnlyList<CoreCandleData> candles,
+        string displayName,
+        CancellationToken cancellationToken,
+        ICollection<string>? diagnosticWarnings = null)
+    {
+        using var budgetLease = AcquireIndicatorBudgetLease(profileAware, candles.Count, cancellationToken);
+        return ExecuteProfileAware(profileAware, candles, displayName, cancellationToken, diagnosticWarnings);
+    }
+
+    private IIndicatorResult ExecuteProfileAware(
+        IProfileAwareIndicator profileAware,
+        IReadOnlyList<CoreCandleData> candles,
+        string displayName,
+        CancellationToken cancellationToken,
+        ICollection<string>? diagnosticWarnings)
+    {
+        var resolved = _performanceProfileService!.ResolveEffectiveResources();
+        var warnings = new List<string>();
+        var result = profileAware.CalculateWithProfile(candles, resolved, warnings, cancellationToken);
+        RecordProfileWarnings(diagnosticWarnings, warnings, displayName);
+        return result;
+    }
+
+    private ValueTask<IDisposable?> AcquireIndicatorBudgetLeaseAsync(
+        IProfileAwareIndicator profileAware,
+        int elementCount,
+        CancellationToken cancellationToken)
+    {
+        if (_resourceBudgetCoordinator is null || elementCount <= 0)
+        {
+            return ValueTask.FromResult<IDisposable?>(null);
+        }
+
+        long estimatedBytes = EstimateProfileAwareBytes(profileAware, elementCount);
+        if (estimatedBytes <= 0)
+        {
+            return ValueTask.FromResult<IDisposable?>(null);
+        }
+
+        var leaseTask = _resourceBudgetCoordinator.AcquireAsync(estimatedBytes, cancellationToken);
+        if (leaseTask.IsCompletedSuccessfully)
+        {
+            return ValueTask.FromResult<IDisposable?>(leaseTask.Result);
+        }
+
+        return AwaitLeaseAsync(leaseTask);
+
+        static async ValueTask<IDisposable?> AwaitLeaseAsync(ValueTask<IDisposable> pending)
+            => await pending.ConfigureAwait(false);
+    }
+
+    private IDisposable? AcquireIndicatorBudgetLease(
+        IProfileAwareIndicator profileAware,
+        int elementCount,
+        CancellationToken cancellationToken)
+        => AcquireIndicatorBudgetLeaseAsync(profileAware, elementCount, cancellationToken).AsTask().GetAwaiter().GetResult();
+
+    private static long EstimateProfileAwareBytes(IProfileAwareIndicator profileAware, int elementCount)
+        => elementCount <= 0 ? 0L : (long)elementCount * Math.Max(1, profileAware.ResourceMetadata.BytesPerElement);
 }
 

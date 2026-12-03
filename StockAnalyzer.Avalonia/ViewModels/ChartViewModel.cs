@@ -850,6 +850,11 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             _chartSettingsManager.SettingsChanged -= OnGlobalSettingsChanged;
         }
 
+        if (_performanceProfileService != null)
+        {
+            _performanceProfileService.ActiveProfileChanged -= OnPerformanceProfileChanged;
+        }
+
         _drawingEditCoordinator?.Dispose();
         _drawingEditCoordinator = null;
         _syntheticDrawingSession = null;
@@ -889,6 +894,13 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         _indicatorCalcCts?.Cancel();
         _indicatorCalcCts?.Dispose();
         _indicatorCalcCts = null;
+
+        var deferredCts = Interlocked.Exchange(ref _deferredRecalcCts, null);
+        if (deferredCts != null)
+        {
+            try { deferredCts.Cancel(); } catch (ObjectDisposedException) { }
+            deferredCts.Dispose();
+        }
 
         CancelPreviousDtwCts(replacement: null);
 
@@ -941,6 +953,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     /// </summary>
     partial void OnSymbolChanged(string value)
     {
+        ClearIndicatorSoftWarning();
         ResetMainYScale();
         ResetAllPanelYScales();
         if (!_applyingRlReplay) ClearRlPresentation();
@@ -1044,6 +1057,61 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     [ObservableProperty]
     private IReadOnlyDictionary<string, IIndicatorResult>? _indicatorResults;
 
+    [ObservableProperty]
+    private bool _isHeavyIndicatorCalculating;
+
+    [ObservableProperty]
+    private string _heavyIndicatorProgressText = string.Empty;
+
+    [ObservableProperty]
+    private string _indicatorSoftWarningText = string.Empty;
+
+    [ObservableProperty]
+    private bool _hasIndicatorSoftWarning;
+
+    [RelayCommand]
+    private void CancelIndicatorCalculation()
+    {
+        Interlocked.Increment(ref _indicatorCalcId);
+        try { _indicatorCalcCts?.Cancel(); } catch (ObjectDisposedException) { }
+        IsHeavyIndicatorCalculating = false;
+        HeavyIndicatorProgressText = string.Empty;
+    }
+
+    [RelayCommand]
+    private void DismissIndicatorWarning() => ClearIndicatorSoftWarning();
+
+    internal void ClearIndicatorSoftWarning()
+    {
+        IndicatorSoftWarningText = string.Empty;
+        HasIndicatorSoftWarning = false;
+    }
+
+    internal static bool ShouldTriggerHeavyProgressGate(bool featureEnabled, long estimatedOps)
+        => featureEnabled && estimatedOps >= Core.Services.Analysis.IndicatorWorkloadEstimator.HeavyCalculationOpsThreshold;
+
+    private sealed class HeavyProgressGateState
+    {
+        private int _completed;
+        public bool IsCompleted => Volatile.Read(ref _completed) != 0;
+        public void MarkCompleted() => Interlocked.Exchange(ref _completed, 1);
+    }
+
+    private void OnPerformanceProfileChanged(object? sender, Core.Models.Settings.PerformanceProfile profile)
+    {
+        if (!profile.Parameters.EnableHeavyCalculationProgressAndWarning)
+        {
+            _dispatcherService.Post(static state =>
+            {
+                var vm = (ChartViewModel)state!;
+                if (!vm._isDisposed)
+                {
+                    vm.ClearIndicatorSoftWarning();
+                }
+            }, this);
+        }
+    }
+
     private int _indicatorCalcId = 0;
     private Dictionary<string, long> _lastMathVersions = new();
     private int _lastCandleCount = 0;
@@ -1058,6 +1126,9 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     private string? _clickedUniverseGroupId;
     private string? _lastDynamicUniverseGroupId;
     private CancellationTokenSource? _indicatorCalcCts;
+    private CancellationTokenSource? _deferredRecalcCts;
+    private long _deferredRecalcGeneration;
+    private readonly Core.Services.IPerformanceProfileService? _performanceProfileService;
 
     // Extended-Lookback (Warm-up) Calculation Control: when EnableExtendedLookbackForIndicators is
     // active and the current chart type is eligible, LoadDataInternalAsync fetches extra leading
@@ -1078,6 +1149,8 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         _indicatorCalcCts?.Cancel();
         _indicatorCalcCts = new CancellationTokenSource();
         var cts = _indicatorCalcCts;
+        IsHeavyIndicatorCalculating = false;
+        HeavyIndicatorProgressText = string.Empty;
 
         var snapshotCandles = Candles;
         var snapshotSettings = Indicators.ToList(); // Still need a stable list for BG calculation
@@ -1113,6 +1186,9 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             {
                 if (state.id != state.vm._indicatorCalcId || state.vm._isDisposed) return;
 
+                state.vm.IsHeavyIndicatorCalculating = false;
+                state.vm.HeavyIndicatorProgressText = string.Empty;
+                state.vm.ClearIndicatorSoftWarning();
                 state.vm.IndicatorResults = new Dictionary<string, IIndicatorResult>();
                 state.vm.RequestRender(RenderReason.DataChanged);
                 state.vm._messenger.Send(new StockAnalyzer.Avalonia.Common.IndicatorResultsUpdatedMessage());
@@ -1291,9 +1367,85 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                     var timeframeSettings = ApplyChartTypeTimeframePolicy(snapshotSettings, chartType, out var ignoredTimeframeSettings);
                     ignoredTimeframeForUi = ignoredTimeframeSettings;
                     var pipelineSettings = ApplyDynamicUniverseGroupId(timeframeSettings, effectiveDynamicGroupId);
-                    results = _analysisPipelineService is Core.Services.Analysis.ITimeFrameAwareIndicatorCalculation tfPipeline
-                        ? await tfPipeline.CalculateIndicatorsAsync(targetCandles, pipelineSettings, secondaryCandlesBySymbol, timeFrame.ToCoreTimeFrame(), cts.Token).ConfigureAwait(false)
-                        : await _analysisPipelineService.CalculateIndicatorsAsync(targetCandles, pipelineSettings, secondaryCandlesBySymbol);
+
+                    dispatcher.Post<(ChartViewModel vm, int id, CancellationTokenSource cts)>(static state =>
+                    {
+                        if (state.id != state.vm._indicatorCalcId || state.cts.IsCancellationRequested || state.vm._isDisposed) return;
+                        state.vm.ClearIndicatorSoftWarning();
+                    }, (this, currentId, cts));
+
+                    bool showHeavyUi = _performanceProfileService?.ResolveEffectiveResources().IsHeavyCalculationProgressAndWarningEnabled ?? true;
+                    long estimatedOps = showHeavyUi
+                        ? Core.Services.Analysis.IndicatorWorkloadEstimator.EstimateTotalWorkloadOps(targetCandles.Count, pipelineSettings)
+                        : 0L;
+
+                    CancellationTokenSource? progressGateCts = null;
+                    var progressGateState = new HeavyProgressGateState();
+                    if (ShouldTriggerHeavyProgressGate(showHeavyUi, estimatedOps))
+                    {
+                        progressGateCts = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+                        _ = Task.Delay(Core.Services.Analysis.IndicatorWorkloadEstimator.ProgressBannerShowDelayMs, progressGateCts.Token)
+                            .ContinueWith(
+                                t =>
+                                {
+                                    if (t.IsCanceled || progressGateState.IsCompleted || currentId != Volatile.Read(ref _indicatorCalcId) || _isDisposed)
+                                    {
+                                        return;
+                                    }
+
+                                    dispatcher.Post<(ChartViewModel vm, int id, CancellationTokenSource cts, HeavyProgressGateState gate)>(static s =>
+                                    {
+                                        if (s.gate.IsCompleted || s.id != s.vm._indicatorCalcId || s.cts.IsCancellationRequested || s.vm._isDisposed) return;
+                                        s.vm.HeavyIndicatorProgressText = StockAnalyzer.Avalonia.Services.LocalizationManager.Instance["Chart_HeavyIndicator_Calculating"];
+                                        s.vm.IsHeavyIndicatorCalculating = true;
+                                    }, (this, currentId, cts, progressGateState));
+                                },
+                                CancellationToken.None,
+                                TaskContinuationOptions.ExecuteSynchronously,
+                                TaskScheduler.Default);
+                    }
+
+                    string? aggregatedWarningText = null;
+                    try
+                    {
+                        if (_analysisPipelineService is Core.Services.Analysis.AnalysisPipelineService diagPipeline)
+                        {
+                            var diagRun = await diagPipeline.CalculateIndicatorsWithDiagnosticsAsync(
+                                targetCandles,
+                                pipelineSettings,
+                                secondaryCandlesBySymbol,
+                                timeFrame.ToCoreTimeFrame(),
+                                endDate: null,
+                                cts.Token).ConfigureAwait(false);
+                            results = diagRun.Results;
+                            if (showHeavyUi && diagRun.Diagnostics.Warnings.Count > 0)
+                            {
+                                aggregatedWarningText = string.Join(Environment.NewLine, diagRun.Diagnostics.Warnings);
+                            }
+                        }
+                        else
+                        {
+                            results = _analysisPipelineService is Core.Services.Analysis.ITimeFrameAwareIndicatorCalculation tfPipeline
+                                ? await tfPipeline.CalculateIndicatorsAsync(targetCandles, pipelineSettings, secondaryCandlesBySymbol, timeFrame.ToCoreTimeFrame(), cts.Token).ConfigureAwait(false)
+                                : await _analysisPipelineService.CalculateIndicatorsAsync(targetCandles, pipelineSettings, secondaryCandlesBySymbol);
+                        }
+                    }
+                    finally
+                    {
+                        progressGateState.MarkCompleted();
+                        if (progressGateCts != null)
+                        {
+                            try { progressGateCts.Cancel(); } catch (ObjectDisposedException) { }
+                            progressGateCts.Dispose();
+                        }
+
+                        dispatcher.Post<(ChartViewModel vm, int id)>(static s =>
+                        {
+                            if (s.id != s.vm._indicatorCalcId || s.vm._isDisposed) return;
+                            s.vm.IsHeavyIndicatorCalculating = false;
+                            s.vm.HeavyIndicatorProgressText = string.Empty;
+                        }, (this, currentId));
+                    }
 
                     if (extensionActive)
                     {
@@ -1327,6 +1479,45 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                     _lastAdapterCount = adapterCount;
                     _lastExtendedLookbackBarCount = extendedLookbackSnapshot;
                     _lastDynamicUniverseGroupId = effectiveDynamicGroupId;
+
+                    // Commit results and aggregated soft warning banner together on UI dispatcher
+                    dispatcher.Post<(ChartViewModel vm, int id, IReadOnlyDictionary<string, IIndicatorResult> results, CancellationTokenSource cts, IReadOnlyList<CoreIndicatorSettings>? ignoredTimeframe, string? warningText)>(static (state) =>
+                    {
+                        if (state.id != state.vm._indicatorCalcId || state.cts.IsCancellationRequested || state.vm._isDisposed) return;
+
+                        state.vm.IndicatorResults = state.results;
+                        bool showWarningNow = state.vm._performanceProfileService?.ResolveEffectiveResources().IsHeavyCalculationProgressAndWarningEnabled ?? true;
+                        if (showWarningNow && !string.IsNullOrEmpty(state.warningText))
+                        {
+                            state.vm.IndicatorSoftWarningText = state.warningText;
+                            state.vm.HasIndicatorSoftWarning = true;
+                        }
+                        else
+                        {
+                            state.vm.ClearIndicatorSoftWarning();
+                        }
+
+                        if (state.ignoredTimeframe != null)
+                        {
+                            foreach (var ignored in state.ignoredTimeframe)
+                            {
+                                ignored.ErrorMessage = IndicatorTimeframeMessages.ChartTypeNotApplicable;
+                            }
+                        }
+
+                        if (state.vm.Candles != null && state.vm.ObjectManager != null)
+                        {
+                            state.vm.ScheduleDeferredRecalculations(
+                                state.vm.ObjectManager.Objects,
+                                state.vm.Candles,
+                                state.results,
+                                state.vm.Indicators,
+                                state.vm.Symbol);
+                        }
+                        state.vm.RequestRender(RenderReason.DataChanged); // Trigger redraw
+                        state.vm._messenger.Send(new StockAnalyzer.Avalonia.Common.IndicatorResultsUpdatedMessage());
+                    }, (this, currentId, results, cts, ignoredTimeframeForUi, aggregatedWarningText));
+                    return;
                 }
 
 
@@ -1346,11 +1537,12 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
                     if (state.vm.Candles != null && state.vm.ObjectManager != null)
                     {
-                        var context = new Drawing.DrawingCalculationContext(state.vm.Candles, state.results, state.vm.Indicators, state.vm.Symbol);
-                        foreach (var obj in state.vm.ObjectManager.Objects)
-                        {
-                            Drawing.DeferredComputationRecalculator.TryRecalculate(obj, context);
-                        }
+                        state.vm.ScheduleDeferredRecalculations(
+                            state.vm.ObjectManager.Objects,
+                            state.vm.Candles,
+                            state.results,
+                            state.vm.Indicators,
+                            state.vm.Symbol);
                     }
                     state.vm.RequestRender(RenderReason.DataChanged); // Trigger redraw
                     state.vm._messenger.Send(new StockAnalyzer.Avalonia.Common.IndicatorResultsUpdatedMessage());
@@ -2505,8 +2697,9 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
 
 
-    public ChartViewModel(IDataService dataService, IDialogService dialogService, IChartStrategyFactory strategyFactory, IStockAnalyzerSettings settings, ITimeFrameManager timeFrameManager, Core.Services.MarketStructureService marketStructureService, Core.Theme.IThemeManager themeManager, Core.Services.IChartSettingsManager chartSettingsManager, Core.Services.IDispatcherService dispatcherService, Core.Services.IPredictionService? predictionService, Core.Services.Analysis.IAnalysisPipelineService analysisPipelineService, Core.Services.IMarketDataProvider? marketDataProvider = null, Core.Services.IPythonService? pythonService = null, Core.Services.IComparisonDataAligner? comparisonDataAligner = null, IMessenger? messenger = null, Services.Drawing.IChartDrawingRepository? drawingRepository = null, Microsoft.Extensions.Logging.ILogger<ChartViewModel>? logger = null, ISpiralAnalysisDataSource? spiralAnalysisDataSource = null, ISeasonalityChartDataSource? seasonalityChartDataSource = null, Services.Drawing.DrawingDocumentSessionStore? sessionStore = null, Core.Services.IModelAnalysisService? modelAnalysisService = null, Core.Services.IPredictionLogService? predictionLog = null, TimeProvider? timeProvider = null, Services.IMonitoringWorkOwner? monitoringWork = null, Services.IAttestedMonitoringRefresher? attestedMonitoring = null, Core.Services.IAttentionService? attentionService = null, Core.Services.IEnsembleAttentionService? ensembleAttentionService = null, Core.Services.IEnsembleSettingsManager? ensembleSettings = null, Core.Models.Indicators.IIndicatorFactory? indicatorFactory = null, Lazy<Services.IUniverseSuggestionProvider>? universeSuggestionProvider = null)
+    public ChartViewModel(IDataService dataService, IDialogService dialogService, IChartStrategyFactory strategyFactory, IStockAnalyzerSettings settings, ITimeFrameManager timeFrameManager, Core.Services.MarketStructureService marketStructureService, Core.Theme.IThemeManager themeManager, Core.Services.IChartSettingsManager chartSettingsManager, Core.Services.IDispatcherService dispatcherService, Core.Services.IPredictionService? predictionService, Core.Services.Analysis.IAnalysisPipelineService analysisPipelineService, Core.Services.IMarketDataProvider? marketDataProvider = null, Core.Services.IPythonService? pythonService = null, Core.Services.IComparisonDataAligner? comparisonDataAligner = null, IMessenger? messenger = null, Services.Drawing.IChartDrawingRepository? drawingRepository = null, Microsoft.Extensions.Logging.ILogger<ChartViewModel>? logger = null, ISpiralAnalysisDataSource? spiralAnalysisDataSource = null, ISeasonalityChartDataSource? seasonalityChartDataSource = null, Services.Drawing.DrawingDocumentSessionStore? sessionStore = null, Core.Services.IModelAnalysisService? modelAnalysisService = null, Core.Services.IPredictionLogService? predictionLog = null, TimeProvider? timeProvider = null, Services.IMonitoringWorkOwner? monitoringWork = null, Services.IAttestedMonitoringRefresher? attestedMonitoring = null, Core.Services.IAttentionService? attentionService = null, Core.Services.IEnsembleAttentionService? ensembleAttentionService = null, Core.Services.IEnsembleSettingsManager? ensembleSettings = null, Core.Models.Indicators.IIndicatorFactory? indicatorFactory = null, Lazy<Services.IUniverseSuggestionProvider>? universeSuggestionProvider = null, Core.Services.IPerformanceProfileService? performanceProfileService = null)
     {
+        _performanceProfileService = performanceProfileService ?? App.Current?.Services?.GetService<Core.Services.IPerformanceProfileService>();
         _attentionService = attentionService;
         _ensembleAttentionService = ensembleAttentionService;
         _ensembleSettings = ensembleSettings;
@@ -2539,6 +2732,10 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         _messenger = messenger ?? WeakReferenceMessenger.Default;
 
         _chartSettingsManager.SettingsChanged += OnGlobalSettingsChanged;
+        if (_performanceProfileService != null)
+        {
+            _performanceProfileService.ActiveProfileChanged += OnPerformanceProfileChanged;
+        }
 
         // Register for messages
         _messenger.RegisterAll(this);
@@ -2856,6 +3053,10 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         ComparisonTargets.CollectionChanged += OnComparisonTargetsChanged;
         _themeManager.PropertyChanged += OnThemeManagerPropertyChanged;
         _chartSettingsManager.SettingsChanged += OnGlobalSettingsChanged;
+        if (_performanceProfileService != null)
+        {
+            _performanceProfileService.ActiveProfileChanged += OnPerformanceProfileChanged;
+        }
         FloatingStyleBar = new Chart.FloatingStyleBarViewModel(this);
         OnChartTypeChanged(ChartType);
     }
@@ -3192,6 +3393,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     /// </summary>
     partial void OnSelectedTimeFrameChanged(TimeframeType value)
     {
+        ClearIndicatorSoftWarning();
         if (!_applyingRlReplay) ClearRlPresentation();
         _predictionRequestId++;
         CurrentPrediction = null;
@@ -3579,127 +3781,235 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             // Start the ML search using the selected timeframe. Use Task.Run to prevent UI deadlock/freeze during Python initialization.
             Task.Run(() => ExecuteDtwSearchAsync(dtwObj, currentRequestId, cancellationToken), cancellationToken);
         }
-        else if (obj is Drawing.Objects.KalmanFilterProjectionObject kalmanObj)
+        else if (_candles != null && _candles.Count > 0 && IsHeavyDeferredDrawingObject(obj))
         {
-            if (_candles != null && _candles.Count > 0)
+            ScheduleSingleObjectRecalculation(obj, _candles, SelectedTimeFrame.ToTimeSpan());
+        }
+    }
+
+    private int GetAsyncOffloadThreshold()
+        => _performanceProfileService?.ResolveEffectiveResources().AsyncOffloadThresholdElements.Value ?? 1_024;
+
+    private (long Generation, CancellationToken Token) BeginDeferredRecalculationWork()
+    {
+        var nextCts = new CancellationTokenSource();
+        var prevCts = Interlocked.Exchange(ref _deferredRecalcCts, nextCts);
+        if (prevCts != null)
+        {
+            try { prevCts.Cancel(); } catch (ObjectDisposedException) { }
+            prevCts.Dispose();
+        }
+        long generation = Interlocked.Increment(ref _deferredRecalcGeneration);
+        if (_isDisposed)
+        {
+            nextCts.Cancel();
+        }
+        return (generation, nextCts.Token);
+    }
+
+    internal void ScheduleDeferredRecalculations(
+        IReadOnlyList<Drawing.IChartObject> objects,
+        IReadOnlyList<CoreCandleData> candles,
+        IReadOnlyDictionary<string, IIndicatorResult>? indicatorResults,
+        IReadOnlyList<CoreIndicatorSettings>? indicatorSettings,
+        string symbol)
+    {
+        if (objects.Count == 0 || candles.Count == 0 || _isDisposed) return;
+
+        int threshold = GetAsyncOffloadThreshold();
+        bool shouldOffload = candles.Count >= threshold;
+        if (!shouldOffload)
+        {
+            for (int i = 0; i < objects.Count; i++)
             {
-                kalmanObj.Recalculate(_candles, SelectedTimeFrame.ToTimeSpan());
-                RequestRender(RenderReason.DataChanged);
+                if (ShouldOffloadDeferredObject(objects[i], candles.Count, threshold))
+                {
+                    shouldOffload = true;
+                    break;
+                }
             }
         }
-        else if (obj is Drawing.Objects.ClothoidCurveProjectionObject clothoidObj)
+
+        if (!shouldOffload)
         {
-            if (_candles != null && _candles.Count > 0)
+            var context = new Drawing.DrawingCalculationContext(candles, indicatorResults, indicatorSettings, symbol);
+            foreach (var obj in objects)
             {
-                clothoidObj.Recalculate(_candles, SelectedTimeFrame.ToTimeSpan());
+                Drawing.DeferredComputationRecalculator.TryRecalculate(obj, context);
+            }
+            return;
+        }
+
+        var (generation, ct) = BeginDeferredRecalculationWork();
+        if (ct.IsCancellationRequested) return;
+
+        var objectSnapshot = objects.ToArray();
+        var candleSnapshot = candles.ToArray();
+        var settingsSnapshot = indicatorSettings?.ToArray();
+        Task.Run(() =>
+        {
+            if (ct.IsCancellationRequested || _isDisposed) return;
+            var context = new Drawing.DrawingCalculationContext(candleSnapshot, indicatorResults, settingsSnapshot, symbol);
+            foreach (var obj in objectSnapshot)
+            {
+                if (ct.IsCancellationRequested || _isDisposed || generation != Volatile.Read(ref _deferredRecalcGeneration))
+                {
+                    return;
+                }
+                Drawing.DeferredComputationRecalculator.TryRecalculate(obj, context);
+            }
+
+            if (!ct.IsCancellationRequested && !_isDisposed && generation == Volatile.Read(ref _deferredRecalcGeneration))
+            {
+                _dispatcherService.Post(() =>
+                {
+                    if (!_isDisposed && generation == Volatile.Read(ref _deferredRecalcGeneration))
+                    {
+                        RequestRender(RenderReason.DataChanged);
+                    }
+                });
+            }
+        }, ct);
+    }
+
+    private void ScheduleSingleObjectRecalculation(Drawing.IChartObject obj, IReadOnlyList<CoreCandleData> candles, TimeSpan timeframeSpan)
+    {
+        if (!ShouldOffloadDeferredObject(obj, candles.Count, GetAsyncOffloadThreshold()))
+        {
+            if (TryRecalculateSingleObject(obj, candles, timeframeSpan))
+            {
                 RequestRender(RenderReason.DataChanged);
             }
+            return;
         }
-        else if (obj is Drawing.Objects.ArimaProjectionObject arimaObj)
+
+        var (generation, ct) = BeginDeferredRecalculationWork();
+        if (ct.IsCancellationRequested) return;
+
+        var candleSnapshot = candles.ToArray();
+        Task.Run(() =>
         {
-            if (_candles != null && _candles.Count > 0)
+            if (ct.IsCancellationRequested || _isDisposed || generation != Volatile.Read(ref _deferredRecalcGeneration))
             {
-                arimaObj.Recalculate(_candles, SelectedTimeFrame.ToTimeSpan());
-                RequestRender(RenderReason.DataChanged);
+                return;
             }
-        }
-        else if (obj is Drawing.Objects.FftProjectionObject fftObj)
-        {
-            if (_candles != null && _candles.Count > 0)
+
+            if (TryRecalculateSingleObject(obj, candleSnapshot, timeframeSpan)
+                && !ct.IsCancellationRequested
+                && !_isDisposed
+                && generation == Volatile.Read(ref _deferredRecalcGeneration))
             {
-                fftObj.Recalculate(_candles, SelectedTimeFrame.ToTimeSpan());
-                RequestRender(RenderReason.DataChanged);
+                _dispatcherService.Post(() =>
+                {
+                    if (!_isDisposed && generation == Volatile.Read(ref _deferredRecalcGeneration))
+                    {
+                        RequestRender(RenderReason.DataChanged);
+                    }
+                });
             }
-        }
-        else if (obj is Drawing.Objects.HmmProjectionObject hmmObj)
+        }, ct);
+    }
+
+    internal static bool ShouldOffloadDeferredObject(Drawing.IChartObject obj, int candleCount, int asyncThreshold)
+    {
+        if (candleCount <= 0)
         {
-            if (_candles != null && _candles.Count > 0)
-            {
-                hmmObj.Recalculate(_candles, SelectedTimeFrame.ToTimeSpan());
-                RequestRender(RenderReason.DataChanged);
-            }
+            return false;
         }
-        else if (obj is Drawing.Objects.PearsonProjectionObject pearsonObj)
+
+        if (candleCount >= asyncThreshold)
         {
-            if (_candles != null && _candles.Count > 0)
-            {
-                pearsonObj.Recalculate(_candles, SelectedTimeFrame.ToTimeSpan());
-                RequestRender(RenderReason.DataChanged);
-            }
+            return true;
         }
-        else if (obj is Drawing.Objects.FrechetProjectionObject frechetObj)
+
+        if (obj is Drawing.IComputationalCostAware costAware)
         {
-            if (_candles != null && _candles.Count > 0)
-            {
-                frechetObj.Recalculate(_candles, SelectedTimeFrame.ToTimeSpan());
-                RequestRender(RenderReason.DataChanged);
-            }
+            return costAware.EstimateComputationalCost(candleCount) >= asyncThreshold;
         }
-        else if (obj is Drawing.Objects.SsaProjectionObject ssaObj)
+
+        return false;
+    }
+
+    private static bool IsHeavyDeferredDrawingObject(Drawing.IChartObject obj)
+        => obj is Drawing.Objects.KalmanFilterProjectionObject or
+            Drawing.Objects.ClothoidCurveProjectionObject or
+            Drawing.Objects.ArimaProjectionObject or
+            Drawing.Objects.FftProjectionObject or
+            Drawing.Objects.HmmProjectionObject or
+            Drawing.Objects.PearsonProjectionObject or
+            Drawing.Objects.FrechetProjectionObject or
+            Drawing.Objects.SsaProjectionObject or
+            Drawing.Objects.SsaMultiComponentObject or
+            Drawing.Objects.SsaSupportResistanceObject or
+            Drawing.Objects.SsaAnomalyHighlightObject or
+            Drawing.Objects.AutoTimeCycleObject or
+            Drawing.Objects.HarmonicPatternObject or
+            Drawing.Objects.HoughAutoLinesObject or
+            Drawing.Objects.HoughParabolicCurveObject or
+            Drawing.Objects.HoughKeyLevelsObject or
+            Drawing.Objects.HoughResonantFanObject or
+            Drawing.Objects.HoughMagneticLineObject or
+            Drawing.DistributionRangeObject or
+            Drawing.InterpolationCurveObjectBase or
+            Drawing.IRangeAnalysisDrawing;
+
+    private static bool TryRecalculateSingleObject(Drawing.IChartObject obj, IReadOnlyList<CoreCandleData> candles, TimeSpan timeframeSpan)
+    {
+        switch (obj)
         {
-            if (_candles != null && _candles.Count > 0)
-            {
-                ssaObj.Recalculate(_candles, SelectedTimeFrame.ToTimeSpan());
-                RequestRender(RenderReason.DataChanged);
-            }
-        }
-        else if (obj is Drawing.Objects.SsaMultiComponentObject ssaMultiObj)
-        {
-            if (_candles != null && _candles.Count > 0)
-            {
-                ssaMultiObj.Recalculate(_candles, SelectedTimeFrame.ToTimeSpan());
-                RequestRender(RenderReason.DataChanged);
-            }
-        }
-        else if (obj is Drawing.Objects.SsaSupportResistanceObject ssaSnrObj)
-        {
-            if (_candles != null && _candles.Count > 0)
-            {
-                ssaSnrObj.Recalculate(_candles, SelectedTimeFrame.ToTimeSpan());
-                RequestRender(RenderReason.DataChanged);
-            }
-        }
-        else if (obj is Drawing.Objects.SsaAnomalyHighlightObject ssaAnomalyObj)
-        {
-            if (_candles != null && _candles.Count > 0)
-            {
-                ssaAnomalyObj.Recalculate(_candles, SelectedTimeFrame.ToTimeSpan());
-                RequestRender(RenderReason.DataChanged);
-            }
-        }
-        else if (obj is Drawing.Objects.AutoTimeCycleObject autoCycleObj)
-        {
-            if (_candles != null && _candles.Count > 0)
-            {
-                autoCycleObj.Recalculate(_candles, SelectedTimeFrame.ToTimeSpan());
-                RequestRender(RenderReason.DataChanged);
-            }
-        }
-        else if (obj is Drawing.Objects.HarmonicPatternObject harmonicObj)
-        {
-            // Run pattern detection within the selected region
-            if (_candles != null && _candles.Count > 0)
-            {
-                var coreCandles = _candles.Select(c =>
+            case Drawing.Objects.KalmanFilterProjectionObject kalmanObj:
+                kalmanObj.Recalculate(candles, timeframeSpan);
+                return true;
+            case Drawing.Objects.ClothoidCurveProjectionObject clothoidObj:
+                clothoidObj.Recalculate(candles, timeframeSpan);
+                return true;
+            case Drawing.Objects.ArimaProjectionObject arimaObj:
+                arimaObj.Recalculate(candles, timeframeSpan);
+                return true;
+            case Drawing.Objects.FftProjectionObject fftObj:
+                fftObj.Recalculate(candles, timeframeSpan);
+                return true;
+            case Drawing.Objects.HmmProjectionObject hmmObj:
+                hmmObj.Recalculate(candles, timeframeSpan);
+                return true;
+            case Drawing.Objects.PearsonProjectionObject pearsonObj:
+                pearsonObj.Recalculate(candles, timeframeSpan);
+                return true;
+            case Drawing.Objects.FrechetProjectionObject frechetObj:
+                frechetObj.Recalculate(candles, timeframeSpan);
+                return true;
+            case Drawing.Objects.SsaProjectionObject ssaObj:
+                ssaObj.Recalculate(candles, timeframeSpan);
+                return true;
+            case Drawing.Objects.SsaMultiComponentObject ssaMultiObj:
+                ssaMultiObj.Recalculate(candles, timeframeSpan);
+                return true;
+            case Drawing.Objects.SsaSupportResistanceObject ssaSnrObj:
+                ssaSnrObj.Recalculate(candles, timeframeSpan);
+                return true;
+            case Drawing.Objects.SsaAnomalyHighlightObject ssaAnomalyObj:
+                ssaAnomalyObj.Recalculate(candles, timeframeSpan);
+                return true;
+            case Drawing.Objects.AutoTimeCycleObject autoCycleObj:
+                autoCycleObj.Recalculate(candles, timeframeSpan);
+                return true;
+            case Drawing.Objects.HarmonicPatternObject harmonicObj:
+                var coreCandles = candles.Select(c =>
                     CandleData.CreateUnchecked(c.Timestamp, c.Open, c.High, c.Low, c.Close, c.Volume)).ToList();
                 harmonicObj.Recalculate(coreCandles);
-                RequestRender(RenderReason.DataChanged);
-            }
-        }
-        else if (obj is Drawing.Objects.HoughAutoLinesObject ||
-                 obj is Drawing.Objects.HoughParabolicCurveObject ||
-                 obj is Drawing.Objects.HoughKeyLevelsObject ||
-                 obj is Drawing.Objects.HoughResonantFanObject ||
-                 obj is Drawing.Objects.HoughMagneticLineObject ||
-                 obj is Drawing.DistributionRangeObject ||
-                 obj is Drawing.InterpolationCurveObjectBase ||
-                 obj is Drawing.IRangeAnalysisDrawing)
-        {
-            if (_candles != null && _candles.Count > 0)
-            {
-                Drawing.DeferredComputationRecalculator.TryRecalculate(obj, _candles);
-                RequestRender(RenderReason.DataChanged);
-            }
+                return true;
+            case Drawing.Objects.HoughAutoLinesObject:
+            case Drawing.Objects.HoughParabolicCurveObject:
+            case Drawing.Objects.HoughKeyLevelsObject:
+            case Drawing.Objects.HoughResonantFanObject:
+            case Drawing.Objects.HoughMagneticLineObject:
+            case Drawing.DistributionRangeObject:
+            case Drawing.InterpolationCurveObjectBase:
+            case Drawing.IRangeAnalysisDrawing:
+                Drawing.DeferredComputationRecalculator.TryRecalculate(obj, candles);
+                return true;
+            default:
+                return false;
         }
     }
 

@@ -294,3 +294,102 @@ def test_update_daily_canonicalizes_symbol_and_updates_canonical_metadata(tmp_pa
     meta_df = pl.read_parquet(meta_dir / "285A-T.meta.parquet")
     assert meta_df["fifty_two_week_high"][0] == 1700.0
     assert meta_df["fifty_two_week_low"][0] == 1480.0
+
+
+# ---- metadata_last_updated contract: a naive microsecond timestamp, the type the C# provider writes -------------------------------------------------------------
+
+_LAST_UPDATED = "metadata_last_updated"
+
+
+def _write_legacy_meta(path, dtype, short_name="Old"):
+    """A stored file whose metadata_last_updated column is all null but not of the contract type (Int32 from the former schema, Null from a schema-less frame)."""
+    pl.DataFrame({
+        "short_name": [short_name],
+        "tag": ["keep"],
+        _LAST_UPDATED: pl.Series(_LAST_UPDATED, [None], dtype=dtype),
+    }).write_parquet(path)
+
+
+def test_metadata_last_updated_schema_is_the_naive_microsecond_timestamp():
+    assert update_metadata.METADATA_LAST_UPDATED_DTYPE == pl.Datetime("us")
+    assert update_metadata.PROVIDER_METADATA_SCHEMA[_LAST_UPDATED] == pl.Datetime("us")
+
+
+def test_a_new_python_metadata_file_stores_a_microsecond_timestamp_without_utc_adjustment(tmp_path, monkeypatch):
+    pq = pytest.importorskip("pyarrow.parquet")
+    pa = pytest.importorskip("pyarrow")
+    monkeypatch.setattr(update_metadata, "StockDataProvider", lambda: _FakeMetadataProvider())
+
+    assert update_metadata.update_ticker_metadata("7203-T", metadata_root=str(tmp_path)) is True
+
+    parquet_file = pq.ParquetFile(tmp_path / "7203-T.meta.parquet")
+    assert parquet_file.schema_arrow.field(_LAST_UPDATED).type == pa.timestamp("us")  # no time zone: isAdjustedToUTC=false, as the C# files
+    assert pl.read_parquet(tmp_path / "7203-T.meta.parquet")[_LAST_UPDATED][0] is None
+
+
+@pytest.mark.parametrize("old_dtype", [pl.Int32, pl.Null])
+def test_update_ticker_metadata_rewrites_an_all_null_int32_or_null_column_as_the_timestamp_type(tmp_path, monkeypatch, old_dtype):
+    meta_path = tmp_path / "7203-T.meta.parquet"
+    _write_legacy_meta(meta_path, old_dtype)
+    monkeypatch.setattr(update_metadata, "StockDataProvider", lambda: _FakeMetadataProvider())
+
+    assert update_metadata.update_ticker_metadata("7203-T", metadata_root=str(tmp_path)) is True
+
+    written = pl.read_parquet(meta_path)
+    assert written.schema[_LAST_UPDATED] == pl.Datetime("us")
+    assert written[_LAST_UPDATED][0] is None
+    assert written["tag"][0] == "keep"
+
+
+@pytest.mark.parametrize("old_dtype", [pl.Int32, pl.Null])
+def test_update_daily_52_week_rewrite_turns_an_all_null_int32_or_null_column_into_the_timestamp_type(tmp_path, monkeypatch, old_dtype):
+    daily_dir = tmp_path / "Daily"
+    meta_dir = tmp_path / "Metadata"
+    daily_dir.mkdir()
+    meta_dir.mkdir()
+    monkeypatch.setattr(update_daily, "DATA_ROOT", str(daily_dir))
+    _write_legacy_meta(meta_dir / "285A-T.meta.parquet", old_dtype, short_name="Kioxia")
+
+    class _FakeDailyProvider:
+        def get_daily_data(self, symbol, start_ts=0, delay=None):
+            return pd.DataFrame({
+                "date": [pd.Timestamp("2026-11-20"), pd.Timestamp("2026-11-21")],
+                "open": [1500.0, 1550.0], "high": [1650.0, 1700.0], "low": [1480.0, 1510.0], "close": [1600.0, 1680.0], "volume": [10000, 12000],
+                "adj_close": [1600.0, 1680.0], "dividends": [0.0, 0.0], "stock_splits": [0.0, 0.0],
+            })
+
+    updated, _ = update_daily._update_ticker_impl(_FakeDailyProvider(), "285A-T")
+
+    assert updated is True
+    meta_df = pl.read_parquet(meta_dir / "285A-T.meta.parquet")
+    assert meta_df["fifty_two_week_high"][0] == 1700.0
+    assert meta_df.schema[_LAST_UPDATED] == pl.Datetime("us")
+    assert meta_df["short_name"][0] == "Kioxia"
+
+
+@pytest.mark.parametrize("old_dtype", [pl.Int32, pl.Null])
+def test_migrate_legacy_dots_writes_the_timestamp_type_for_a_moved_and_for_a_merged_file(tmp_path, old_dtype):
+    _write_legacy_meta(tmp_path / "7203.T.meta.parquet", old_dtype, short_name="Moved")
+    _write_legacy_meta(tmp_path / "6758.T.meta.parquet", old_dtype, short_name="Source")
+    _write_legacy_meta(tmp_path / "6758-T.meta.parquet", pl.Int32, short_name="Target")
+
+    summary = update_metadata.migrate_legacy_dots(str(tmp_path), apply=True, merge_conflicts=True)
+
+    assert summary["errors"] == 0
+    assert summary["migrated"] == 1
+    assert summary["merged"] == 1
+    assert pl.read_parquet(tmp_path / "7203-T.meta.parquet").schema[_LAST_UPDATED] == pl.Datetime("us")
+    assert pl.read_parquet(tmp_path / "6758-T.meta.parquet").schema[_LAST_UPDATED] == pl.Datetime("us")
+
+
+def test_normalize_metadata_last_updated_never_reinterprets_a_stored_value():
+    stamped = pl.DataFrame({_LAST_UPDATED: pl.Series(_LAST_UPDATED, [datetime.datetime(2026, 11, 1, 12, 0, 0)], dtype=pl.Datetime("ms"))})
+    numeric = pl.DataFrame({_LAST_UPDATED: pl.Series(_LAST_UPDATED, [5], dtype=pl.Int32)})
+    absent = pl.DataFrame({"short_name": ["A"]})
+    already = pl.DataFrame({_LAST_UPDATED: pl.Series(_LAST_UPDATED, [None], dtype=pl.Datetime("us"))})
+
+    assert update_metadata.normalize_metadata_last_updated(stamped).schema[_LAST_UPDATED] == pl.Datetime("ms")
+    assert update_metadata.normalize_metadata_last_updated(numeric).schema[_LAST_UPDATED] == pl.Int32
+    assert update_metadata.normalize_metadata_last_updated(numeric)[_LAST_UPDATED][0] == 5
+    assert update_metadata.normalize_metadata_last_updated(absent).columns == ["short_name"]
+    assert update_metadata.normalize_metadata_last_updated(already).schema[_LAST_UPDATED] == pl.Datetime("us")

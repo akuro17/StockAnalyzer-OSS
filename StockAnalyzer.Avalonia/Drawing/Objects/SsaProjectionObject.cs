@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
 using Avalonia;
@@ -6,12 +7,13 @@ using Avalonia.Media;
 using SkiaSharp;
 using StockAnalyzer.Avalonia.Common;
 using StockAnalyzer.Core.Analysis;
+using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Indicators;
 
 namespace StockAnalyzer.Avalonia.Drawing.Objects;
 
-public class SsaProjectionObject : IChartObject, IDrawingCalculatedValuesProvider
+public class SsaProjectionObject : IChartObject, IDrawingCalculatedValuesProvider, IComputationalCostAware
 {
     public string? CustomName { get; set; }
     public DrawingMoveAxisMode MoveAxisMode { get; set; } = DrawingMoveAxisMode.XY;
@@ -215,6 +217,18 @@ public class SsaProjectionObject : IChartObject, IDrawingCalculatedValuesProvide
         }
     }
 
+    public long EstimateComputationalCost(int candleCount)
+    {
+        if (candleCount <= 0)
+        {
+            return 0L;
+        }
+
+        long dim = Math.Max(1L, EmbeddingDimension);
+        long quad = dim * dim;
+        return quad > long.MaxValue / candleCount ? long.MaxValue : quad * candleCount;
+    }
+
     /// <summary>
     /// Recalculates the Singular Spectrum Analysis (SSA) trajectory decomposition and extrapolates the future path.
     /// </summary>
@@ -337,18 +351,32 @@ public class SsaProjectionObject : IChartObject, IDrawingCalculatedValuesProvide
             var decomp = SsaDecompositionEngine.Decompose(sampleArray, l, DetrendMethod);
             if (decomp.SortedIndices.Length >= r)
             {
-                Span<double> processed = stackalloc double[count];
-                SsaDecompositionEngine.Detrend(sampleArray, processed, DetrendMethod, out _, out _);
-                double[] allRecon = new double[r * count];
-                for (int m = 0; m < r; m++)
+                int wCorrLength = r * r;
+                int allReconLength = r * count;
+                double[]? rentedProcessed = count <= MathBufferLimits.StackAllocThreshold ? null : ArrayPool<double>.Shared.Rent(count);
+                double[]? rentedWCorr = wCorrLength <= MathBufferLimits.StackAllocThreshold ? null : ArrayPool<double>.Shared.Rent(wCorrLength);
+                double[] rentedAllRecon = ArrayPool<double>.Shared.Rent(allReconLength);
+                try
                 {
-                    int eigIdx = decomp.SortedIndices[m];
-                    Span<int> singleIdx = stackalloc int[1] { eigIdx };
-                    SsaDecompositionEngine.ReconstructGroup(processed, l, k, singleIdx, decomp.Eigenvectors, allRecon.AsSpan(m * count, count));
+                    Span<double> processed = rentedProcessed != null ? rentedProcessed.AsSpan(0, count) : stackalloc double[count];
+                    SsaDecompositionEngine.Detrend(sampleArray, processed, DetrendMethod, out _, out _);
+                    Span<double> allReconSpan = rentedAllRecon.AsSpan(0, allReconLength);
+                    for (int m = 0; m < r; m++)
+                    {
+                        int eigIdx = decomp.SortedIndices[m];
+                        Span<int> singleIdx = stackalloc int[1] { eigIdx };
+                        SsaDecompositionEngine.ReconstructGroup(processed, l, k, singleIdx, decomp.Eigenvectors, allReconSpan.Slice(m * count, count));
+                    }
+                    Span<double> wCorr = rentedWCorr != null ? rentedWCorr.AsSpan(0, wCorrLength) : stackalloc double[wCorrLength];
+                    SsaDiagnostics.ComputeWCorrelationMatrix(rentedAllRecon, r, count, l, wCorr);
+                    SeparabilityScore = SsaDiagnostics.ComputeSeparabilityScore(wCorr, r);
                 }
-                Span<double> wCorr = stackalloc double[r * r];
-                SsaDiagnostics.ComputeWCorrelationMatrix(allRecon, r, count, l, wCorr);
-                SeparabilityScore = SsaDiagnostics.ComputeSeparabilityScore(wCorr, r);
+                finally
+                {
+                    ArrayPool<double>.Shared.Return(rentedAllRecon);
+                    if (rentedWCorr != null) ArrayPool<double>.Shared.Return(rentedWCorr);
+                    if (rentedProcessed != null) ArrayPool<double>.Shared.Return(rentedProcessed);
+                }
             }
             else
             {

@@ -7,9 +7,9 @@ scope: Technical Indicator Formula Reference
 definition:
   items:
   - subject: Last Updated
-    value: '2026-11-17'
+    value: '2026-12-03'
   - subject: Target
-    value: StockAnalyzer.Core/Models/Indicators/ (180+ types in total)
+    value: StockAnalyzer.Core/Models/Indicators/ (every type registered in the IndicatorType enum)
   - subject: Purpose
     value: Document the formulas of all technical indicators in detail
 ```
@@ -138,7 +138,7 @@ definition:
     value: Change / Change % columns of the Tickers tab, Screener results table, screening checks (Change / Change % in the column category), day-over-day change in the Data tab (time-series charts), and Chg in the chart info object. The single definition is StockAnalyzer.Core.Utilities.PriceChange (FromCloses / FromPreviousClose). The Data tab for Renko, Point and Figure, Kagi, and Three Line Break computes the difference from the element 1 step prior in the drawing series using the same formula (FromCloses).
 ```
 
-[indicators_formulas_resource_001](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_001)
+[indicators_formulas_resource_001](formula_code_reference_policy.md#indicators_formulas_resource_001)
 
 ```yaml
 id: indicators_formulas_0004
@@ -153,7 +153,7 @@ definition:
   - subject: 2. Price Change Percent (Day-over-Day Change Percentage)
 ```
 
-[indicators_formulas_resource_002](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_002)
+[indicators_formulas_resource_002](formula_code_reference_policy.md#indicators_formulas_resource_002)
 
 ```yaml
 id: indicators_formulas_0005
@@ -285,7 +285,7 @@ definition:
     subject: Computation of Boundary Smoothing Constants
 ```
 
-[indicators_formulas_resource_003](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_003)
+[indicators_formulas_resource_003](formula_code_reference_policy.md#indicators_formulas_resource_003)
 
 ```yaml
 id: indicators_formulas_0010
@@ -302,9 +302,9 @@ definition:
     subject: 'Computation of Efficiency Ratio (Efficiency Ratio - ER)'
 ```
 
-[indicators_formulas_resource_004](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_004)
-[indicators_formulas_resource_005](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_005)
-[indicators_formulas_resource_006](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_006)
+[indicators_formulas_resource_004](formula_code_reference_policy.md#indicators_formulas_resource_004)
+[indicators_formulas_resource_005](formula_code_reference_policy.md#indicators_formulas_resource_005)
+[indicators_formulas_resource_006](formula_code_reference_policy.md#indicators_formulas_resource_006)
 
 ```yaml
 id: indicators_formulas_0011
@@ -317,7 +317,7 @@ definition:
     subject: 'Computation of Dynamic Smoothing Constant (Smoothing Constant - SC)'
 ```
 
-[indicators_formulas_resource_007](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_007)
+[indicators_formulas_resource_007](formula_code_reference_policy.md#indicators_formulas_resource_007)
 
 ```yaml
 id: indicators_formulas_0012
@@ -330,7 +330,7 @@ definition:
     subject: Sequential Update Formula (Recurrence Relation) and State Transitions
 ```
 
-[indicators_formulas_resource_008](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_008)
+[indicators_formulas_resource_008](formula_code_reference_policy.md#indicators_formulas_resource_008)
 
 ```yaml
 id: indicators_formulas_0013
@@ -359,7 +359,7 @@ definition:
     - subject: Incremental sliding update using a price ring buffer of length $Period + 1$ and a difference ring buffer $|P_t - P_{t-1}|$ of length $Period$
 ```
 
-[indicators_formulas_resource_009](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_009)
+[indicators_formulas_resource_009](formula_code_reference_policy.md#indicators_formulas_resource_009)
 
 ```yaml
 id: indicators_formulas_0014
@@ -403,7 +403,7 @@ definition:
     subject: Computation of Boundary Smoothing Constants
 ```
 
-[indicators_formulas_resource_010](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_010)
+[indicators_formulas_resource_010](formula_code_reference_policy.md#indicators_formulas_resource_010)
 
 ```yaml
 id: indicators_formulas_0017
@@ -420,9 +420,9 @@ definition:
     subject: 'Computation of Efficiency Ratio (Efficiency Ratio - ER)'
 ```
 
-[indicators_formulas_resource_011](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_011)
-[indicators_formulas_resource_012](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_012)
-[indicators_formulas_resource_013](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_013)
+[indicators_formulas_resource_011](formula_code_reference_policy.md#indicators_formulas_resource_011)
+[indicators_formulas_resource_012](formula_code_reference_policy.md#indicators_formulas_resource_012)
+[indicators_formulas_resource_013](formula_code_reference_policy.md#indicators_formulas_resource_013)
 
 ```yaml
 id: indicators_formulas_0018
@@ -437,7 +437,7 @@ definition:
     subject: 'Computation of Dynamic Smoothing Constant (Smoothing Constant - SC)'
 ```
 
-[indicators_formulas_resource_014](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_014)
+[indicators_formulas_resource_014](formula_code_reference_policy.md#indicators_formulas_resource_014)
 
 ```yaml
 id: indicators_formulas_0019
@@ -450,7 +450,7 @@ definition:
     subject: Sequential Update Formula (Recurrence Relation) and State Transitions
 ```
 
-[indicators_formulas_resource_015](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_015)
+[indicators_formulas_resource_015](formula_code_reference_policy.md#indicators_formulas_resource_015)
 
 ```yaml
 id: indicators_formulas_0020
@@ -479,7 +479,7 @@ definition:
     - subject: Incremental sliding update using a price ring buffer of length $Period + 1$ and a difference ring buffer $|P_t - P_{t-1}|$ of length $Period$
 ```
 
-[indicators_formulas_resource_016](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_016)
+[indicators_formulas_resource_016](formula_code_reference_policy.md#indicators_formulas_resource_016)
 
 ```yaml
 id: indicators_formulas_0021
@@ -533,7 +533,7 @@ definition:
     subject: Computation of Net Distance (Direction / Net Change)
 ```
 
-[indicators_formulas_resource_017](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_017)
+[indicators_formulas_resource_017](formula_code_reference_policy.md#indicators_formulas_resource_017)
 
 ```yaml
 id: indicators_formulas_0024
@@ -545,7 +545,7 @@ definition:
     subject: Computation of Total Path Length (Volatility / Total Path Length)
 ```
 
-[indicators_formulas_resource_018](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_018)
+[indicators_formulas_resource_018](formula_code_reference_policy.md#indicators_formulas_resource_018)
 
 ```yaml
 id: indicators_formulas_0025
@@ -557,7 +557,7 @@ definition:
     subject: 'Computation of Efficiency Ratio (ER)'
 ```
 
-[indicators_formulas_resource_019](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_019)
+[indicators_formulas_resource_019](formula_code_reference_policy.md#indicators_formulas_resource_019)
 
 ```yaml
 id: indicators_formulas_0026
@@ -588,7 +588,7 @@ definition:
     - subject: Differential sliding update using a price ring buffer of length $Period + 1$ and a difference ring buffer of length $Period$
 ```
 
-[indicators_formulas_resource_020](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_020)
+[indicators_formulas_resource_020](formula_code_reference_policy.md#indicators_formulas_resource_020)
 
 ```yaml
 id: indicators_formulas_0027
@@ -631,7 +631,7 @@ definition:
   - subject: Mathematical Definition
 ```
 
-[indicators_formulas_resource_021](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_021)
+[indicators_formulas_resource_021](formula_code_reference_policy.md#indicators_formulas_resource_021)
 
 ```yaml
 id: indicators_formulas_0030
@@ -677,7 +677,7 @@ definition:
   - subject: Input
 ```
 
-[indicators_formulas_resource_022](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_022)
+[indicators_formulas_resource_022](formula_code_reference_policy.md#indicators_formulas_resource_022)
 
 ```yaml
 id: indicators_formulas_0032
@@ -688,7 +688,7 @@ definition:
   - subject: Expected Output
 ```
 
-[indicators_formulas_resource_023](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_023)
+[indicators_formulas_resource_023](formula_code_reference_policy.md#indicators_formulas_resource_023)
 
 ```yaml
 id: indicators_formulas_0033
@@ -739,7 +739,7 @@ definition:
   - subject: Multiplier k
 ```
 
-[indicators_formulas_resource_024](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_024)
+[indicators_formulas_resource_024](formula_code_reference_policy.md#indicators_formulas_resource_024)
 
 ```yaml
 id: indicators_formulas_0036
@@ -750,7 +750,7 @@ definition:
   - subject: Initial Value (using SMA)
 ```
 
-[indicators_formulas_resource_025](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_025)
+[indicators_formulas_resource_025](formula_code_reference_policy.md#indicators_formulas_resource_025)
 
 ```yaml
 id: indicators_formulas_0037
@@ -761,7 +761,7 @@ definition:
   - subject: Subsequent EMA
 ```
 
-[indicators_formulas_resource_026](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_026)
+[indicators_formulas_resource_026](formula_code_reference_policy.md#indicators_formulas_resource_026)
 
 ### 🔄 Calculation Flow
 
@@ -794,7 +794,7 @@ definition:
   - subject: Input
 ```
 
-[indicators_formulas_resource_027](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_027)
+[indicators_formulas_resource_027](formula_code_reference_policy.md#indicators_formulas_resource_027)
 
 ```yaml
 id: indicators_formulas_0039
@@ -815,7 +815,7 @@ definition:
   - subject: Expected Output
 ```
 
-[indicators_formulas_resource_028](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_028)
+[indicators_formulas_resource_028](formula_code_reference_policy.md#indicators_formulas_resource_028)
 
 ---
 
@@ -853,7 +853,7 @@ definition:
   - subject: Parameters
 ```
 
-[indicators_formulas_resource_029](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_029)
+[indicators_formulas_resource_029](formula_code_reference_policy.md#indicators_formulas_resource_029)
 
 ```yaml
 id: indicators_formulas_0042
@@ -864,7 +864,7 @@ definition:
   - subject: Bands
 ```
 
-[indicators_formulas_resource_030](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_030)
+[indicators_formulas_resource_030](formula_code_reference_policy.md#indicators_formulas_resource_030)
 
 ```yaml
 id: indicators_formulas_0043
@@ -911,7 +911,7 @@ definition:
   - subject: 1. Center Line (SMA)
 ```
 
-[indicators_formulas_resource_031](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_031)
+[indicators_formulas_resource_031](formula_code_reference_policy.md#indicators_formulas_resource_031)
 
 ```yaml
 id: indicators_formulas_0046
@@ -922,7 +922,7 @@ definition:
   - subject: 2. Standard Deviation
 ```
 
-[indicators_formulas_resource_032](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_032)
+[indicators_formulas_resource_032](formula_code_reference_policy.md#indicators_formulas_resource_032)
 
 ```yaml
 id: indicators_formulas_0047
@@ -934,7 +934,7 @@ definition:
   - subject: 3. Bands
 ```
 
-[indicators_formulas_resource_033](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_033)
+[indicators_formulas_resource_033](formula_code_reference_policy.md#indicators_formulas_resource_033)
 
 ### 🔄 Calculation Flow
 
@@ -962,7 +962,7 @@ definition:
   - subject: Input
 ```
 
-[indicators_formulas_resource_034](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_034)
+[indicators_formulas_resource_034](formula_code_reference_policy.md#indicators_formulas_resource_034)
 
 ```yaml
 id: indicators_formulas_0049
@@ -978,7 +978,7 @@ definition:
   - subject: Expected Output
 ```
 
-[indicators_formulas_resource_035](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_035)
+[indicators_formulas_resource_035](formula_code_reference_policy.md#indicators_formulas_resource_035)
 
 ---
 
@@ -1010,7 +1010,7 @@ definition:
   - subject: 1. Z-Score Computation
 ```
 
-[indicators_formulas_resource_036](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_036)
+[indicators_formulas_resource_036](formula_code_reference_policy.md#indicators_formulas_resource_036)
 
 ```yaml
 id: indicators_formulas_0052
@@ -1027,7 +1027,7 @@ definition:
   - subject: 2. Outlier Clipping (Statistical Clipping)
 ```
 
-[indicators_formulas_resource_037](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_037)
+[indicators_formulas_resource_037](formula_code_reference_policy.md#indicators_formulas_resource_037)
 
 ```yaml
 id: indicators_formulas_0053
@@ -1083,7 +1083,7 @@ definition:
   - subject: 1. Price Difference Computation
 ```
 
-[indicators_formulas_resource_038](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_038)
+[indicators_formulas_resource_038](formula_code_reference_policy.md#indicators_formulas_resource_038)
 
 ```yaml
 id: indicators_formulas_0056
@@ -1129,7 +1129,7 @@ definition:
   - subject: 1. Rebased Rate of Change Computation
 ```
 
-[indicators_formulas_resource_039](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_039)
+[indicators_formulas_resource_039](formula_code_reference_policy.md#indicators_formulas_resource_039)
 
 ```yaml
 id: indicators_formulas_0059
@@ -1247,7 +1247,7 @@ definition:
   - subject: Definition
 ```
 
-[indicators_formulas_resource_040](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_040)
+[indicators_formulas_resource_040](formula_code_reference_policy.md#indicators_formulas_resource_040)
 
 ---
 
@@ -1283,7 +1283,7 @@ definition:
   - subject: Change
 ```
 
-[indicators_formulas_resource_041](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_041)
+[indicators_formulas_resource_041](formula_code_reference_policy.md#indicators_formulas_resource_041)
 
 ```yaml
 id: indicators_formulas_0064
@@ -1294,7 +1294,7 @@ definition:
   - subject: Initial Average (Simple Average)
 ```
 
-[indicators_formulas_resource_042](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_042)
+[indicators_formulas_resource_042](formula_code_reference_policy.md#indicators_formulas_resource_042)
 
 ```yaml
 id: indicators_formulas_0065
@@ -1305,7 +1305,7 @@ definition:
   - subject: Subsequent (Modified Moving Average)
 ```
 
-[indicators_formulas_resource_043](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_043)
+[indicators_formulas_resource_043](formula_code_reference_policy.md#indicators_formulas_resource_043)
 
 ```yaml
 id: indicators_formulas_0066
@@ -1316,7 +1316,7 @@ definition:
   - subject: RSI
 ```
 
-[indicators_formulas_resource_044](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_044)
+[indicators_formulas_resource_044](formula_code_reference_policy.md#indicators_formulas_resource_044)
 
 ```yaml
 id: indicators_formulas_0067
@@ -1327,7 +1327,7 @@ definition:
   - subject: Special Cases
 ```
 
-[indicators_formulas_resource_045](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_045)
+[indicators_formulas_resource_045](formula_code_reference_policy.md#indicators_formulas_resource_045)
 
 ### 🔄 Calculation Flow
 
@@ -1359,7 +1359,7 @@ definition:
   - subject: Input
 ```
 
-[indicators_formulas_resource_046](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_046)
+[indicators_formulas_resource_046](formula_code_reference_policy.md#indicators_formulas_resource_046)
 
 ```yaml
 id: indicators_formulas_0069
@@ -1370,7 +1370,7 @@ definition:
   - subject: Calculation Steps
 ```
 
-[indicators_formulas_resource_047](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_047)
+[indicators_formulas_resource_047](formula_code_reference_policy.md#indicators_formulas_resource_047)
 
 ---
 
@@ -1406,7 +1406,7 @@ definition:
   - subject: Default parameters
 ```
 
-[indicators_formulas_resource_048](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_048)
+[indicators_formulas_resource_048](formula_code_reference_policy.md#indicators_formulas_resource_048)
 
 ```yaml
 id: indicators_formulas_0072
@@ -1417,7 +1417,7 @@ definition:
   - subject: 'Step 1 - MACD Line'
 ```
 
-[indicators_formulas_resource_049](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_049)
+[indicators_formulas_resource_049](formula_code_reference_policy.md#indicators_formulas_resource_049)
 
 ```yaml
 id: indicators_formulas_0073
@@ -1428,7 +1428,7 @@ definition:
   - subject: 'Step 2 - Signal Line'
 ```
 
-[indicators_formulas_resource_050](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_050)
+[indicators_formulas_resource_050](formula_code_reference_policy.md#indicators_formulas_resource_050)
 
 ```yaml
 id: indicators_formulas_0074
@@ -1439,7 +1439,7 @@ definition:
   - subject: 'Step 3 - Histogram'
 ```
 
-[indicators_formulas_resource_051](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_051)
+[indicators_formulas_resource_051](formula_code_reference_policy.md#indicators_formulas_resource_051)
 
 ### 🔄 Calculation Flow
 
@@ -1513,7 +1513,7 @@ definition:
   - subject: '%B'
 ```
 
-[indicators_formulas_resource_052](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_052)
+[indicators_formulas_resource_052](formula_code_reference_policy.md#indicators_formulas_resource_052)
 
 ```yaml
 id: indicators_formulas_0079
@@ -1524,7 +1524,7 @@ definition:
   - subject: BandWidth
 ```
 
-[indicators_formulas_resource_053](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_053)
+[indicators_formulas_resource_053](formula_code_reference_policy.md#indicators_formulas_resource_053)
 
 ---
 
@@ -1543,7 +1543,7 @@ definition:
 ```
 
 ### 🧮 Formulas
-[indicators_formulas_resource_054](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_054)
+[indicators_formulas_resource_054](formula_code_reference_policy.md#indicators_formulas_resource_054)
 
 ```yaml
 id: indicators_formulas_0081
@@ -1588,7 +1588,7 @@ definition:
   - subject: 1. Typical Price (TP)
 ```
 
-[indicators_formulas_resource_055](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_055)
+[indicators_formulas_resource_055](formula_code_reference_policy.md#indicators_formulas_resource_055)
 
 ```yaml
 id: indicators_formulas_0084
@@ -1599,7 +1599,7 @@ definition:
   - subject: 2. SMA of TP
 ```
 
-[indicators_formulas_resource_056](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_056)
+[indicators_formulas_resource_056](formula_code_reference_policy.md#indicators_formulas_resource_056)
 
 ```yaml
 id: indicators_formulas_0085
@@ -1610,7 +1610,7 @@ definition:
   - subject: 3. Mean Deviation (MD)
 ```
 
-[indicators_formulas_resource_057](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_057)
+[indicators_formulas_resource_057](formula_code_reference_policy.md#indicators_formulas_resource_057)
 
 ```yaml
 id: indicators_formulas_0086
@@ -1621,7 +1621,7 @@ definition:
   - subject: 4. CCI
 ```
 
-[indicators_formulas_resource_058](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_058)
+[indicators_formulas_resource_058](formula_code_reference_policy.md#indicators_formulas_resource_058)
 
 ---
 
@@ -1640,7 +1640,7 @@ definition:
 ```
 
 ### 🧮 Formulas
-[indicators_formulas_resource_059](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_059)
+[indicators_formulas_resource_059](formula_code_reference_policy.md#indicators_formulas_resource_059)
 
 ---
 
@@ -1659,7 +1659,7 @@ definition:
 ```
 
 ### 🧮 Formulas
-[indicators_formulas_resource_060](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_060)
+[indicators_formulas_resource_060](formula_code_reference_policy.md#indicators_formulas_resource_060)
 
 ```yaml
 id: indicators_formulas_0089
@@ -1700,7 +1700,7 @@ definition:
   - subject: EMA
 ```
 
-[indicators_formulas_resource_061](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_061)
+[indicators_formulas_resource_061](formula_code_reference_policy.md#indicators_formulas_resource_061)
 
 ```yaml
 id: indicators_formulas_0092
@@ -1711,7 +1711,7 @@ definition:
   - subject: Bull Power
 ```
 
-[indicators_formulas_resource_062](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_062)
+[indicators_formulas_resource_062](formula_code_reference_policy.md#indicators_formulas_resource_062)
 
 ```yaml
 id: indicators_formulas_0093
@@ -1722,11 +1722,11 @@ definition:
   - subject: Bear Power
 ```
 
-[indicators_formulas_resource_063](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_063)
+[indicators_formulas_resource_063](formula_code_reference_policy.md#indicators_formulas_resource_063)
 
 ---
 
-## 15. FFT Cycle (Dominant Cycle) & Fourier Transform
+## 14. FFT Cycle (Dominant Cycle) & Fourier Transform
 
 ### 📋 Overview
 
@@ -1766,7 +1766,7 @@ definition:
 
 ---
 
-## 16. Shannon Entropy
+## 15. Shannon Entropy
 
 ### 📋 Overview
 
@@ -1798,11 +1798,11 @@ definition:
     value: "Main = -Σ(p_b > 0) p_b × ln(p_b) / ln(BinCount). p_b is the count proportion when dividing log returns inside the window into BinCount equal-width bins. It is a ratio (dimensionless) with a value range from 0 to 1."
 ```
 
-[indicators_formulas_resource_064](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_064)
+[indicators_formulas_resource_064](formula_code_reference_policy.md#indicators_formulas_resource_064)
 
 ---
 
-## 17. Hurst Exponent
+## 16. Hurst Exponent
 
 ### 📋 Overview
 
@@ -1836,12 +1836,12 @@ definition:
     value: "The Hurst exponent H is the slope of the least-squares line through the points (ln m, ln (R/S)_m). The result is clamped to [0, 1]. No correction (such as Anis-Lloyd) is applied."
 ```
 
-[indicators_formulas_resource_065](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_065)
-[indicators_formulas_resource_066](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_066)
+[indicators_formulas_resource_065](formula_code_reference_policy.md#indicators_formulas_resource_065)
+[indicators_formulas_resource_066](formula_code_reference_policy.md#indicators_formulas_resource_066)
 
 ---
 
-## 18. Market Structure (BOS / CHoCH)
+## 17. Market Structure (BOS / CHoCH)
  
 
 ```yaml
@@ -2002,7 +2002,7 @@ definition:
 
 ---
 
-## 19. Fisher Transform
+## 18. Fisher Transform
 
 ```yaml
 id: indicators_formulas_0104
@@ -2043,7 +2043,7 @@ definition:
     - fact: 'Clips $\text{Value1}$ to $[-0.999, 0.999]$'
 ```
 
-[indicators_formulas_resource_067](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_067)
+[indicators_formulas_resource_067](formula_code_reference_policy.md#indicators_formulas_resource_067)
 
 ```yaml
 id: indicators_formulas_0107
@@ -2057,11 +2057,11 @@ definition:
     - fact: '$\text{Signal} = \text{Fisher}_{\text{prev}}$'
 ```
 
-[indicators_formulas_resource_068](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_068)
+[indicators_formulas_resource_068](formula_code_reference_policy.md#indicators_formulas_resource_068)
 
 ---
 
-## 16. Gator Oscillator
+## 19. Gator Oscillator
 
 ### 📋 Overview
 
@@ -2086,7 +2086,7 @@ definition:
   - subject: Upper Bar (Green/Red)
 ```
 
-[indicators_formulas_resource_069](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_069)
+[indicators_formulas_resource_069](formula_code_reference_policy.md#indicators_formulas_resource_069)
 
 ```yaml
 id: indicators_formulas_0110
@@ -2097,11 +2097,11 @@ definition:
   - subject: Lower Bar (Green/Red)
 ```
 
-[indicators_formulas_resource_070](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_070)
+[indicators_formulas_resource_070](formula_code_reference_policy.md#indicators_formulas_resource_070)
 
 ---
 
-## 17. MA Deviation Rate
+## 20. MA Deviation Rate
 
 ### 📋 Overview
 
@@ -2116,7 +2116,7 @@ definition:
 ```
 
 ### 🧮 Formulas
-[indicators_formulas_resource_071](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_071)
+[indicators_formulas_resource_071](formula_code_reference_policy.md#indicators_formulas_resource_071)
 
 ```yaml
 id: indicators_formulas_0112
@@ -2129,7 +2129,7 @@ definition:
 
 ---
 
-## 18. McClellan Oscillator (Single Stock Approx)
+## 21. McClellan Oscillator (Single Stock Approx)
 
 ### 📋 Overview
 
@@ -2161,11 +2161,11 @@ definition:
   - subject: Calculation
 ```
 
-[indicators_formulas_resource_072](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_072)
+[indicators_formulas_resource_072](formula_code_reference_policy.md#indicators_formulas_resource_072)
 
 ---
 
-## 19. Money Flow Index (MFI)
+## 22. Money Flow Index (MFI)
 
 ### 📋 Overview
 
@@ -2194,7 +2194,7 @@ definition:
   - subject: 3. Ratio
 ```
 
-[indicators_formulas_resource_073](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_073)
+[indicators_formulas_resource_073](formula_code_reference_policy.md#indicators_formulas_resource_073)
 
 ```yaml
 id: indicators_formulas_0117
@@ -2207,11 +2207,11 @@ definition:
     value: 50 when both positive money flow and negative money flow within the period are 0 (same neutral value as RSI avgGain = avgLoss = 0). 100 when only negative flow is 0 and positive flow is non-0. Owner decision D-3=A, 2026-10-30.
 ```
 
-[indicators_formulas_resource_074](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_074)
+[indicators_formulas_resource_074](formula_code_reference_policy.md#indicators_formulas_resource_074)
 
 ---
 
-## 20. Momentum
+## 23. Momentum
 
 ### 📋 Overview
 
@@ -2226,11 +2226,11 @@ definition:
 ```
 
 ### 🧮 Formulas
-[indicators_formulas_resource_075](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_075)
+[indicators_formulas_resource_075](formula_code_reference_policy.md#indicators_formulas_resource_075)
 
 ---
 
-## 21. Qstick
+## 24. Qstick
 
 ### 📋 Overview
 
@@ -2245,11 +2245,11 @@ definition:
 ```
 
 ### 🧮 Formulas
-[indicators_formulas_resource_076](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_076)
+[indicators_formulas_resource_076](formula_code_reference_policy.md#indicators_formulas_resource_076)
 
 ---
 
-## 22. Rank Correlation Index (RCI)
+## 25. Rank Correlation Index (RCI)
 
 ### 📋 Overview
 
@@ -2264,7 +2264,7 @@ definition:
 ```
 
 ### 🧮 Formulas
-[indicators_formulas_resource_077](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_077)
+[indicators_formulas_resource_077](formula_code_reference_policy.md#indicators_formulas_resource_077)
 
 ```yaml
 id: indicators_formulas_0121
@@ -2280,7 +2280,7 @@ definition:
 
 ---
 
-## 23. Rate of Change (ROC)
+## 26. Rate of Change (ROC)
 
 ### 📋 Overview
 
@@ -2295,11 +2295,11 @@ definition:
 ```
 
 ### 🧮 Formulas
-[indicators_formulas_resource_078](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_078)
+[indicators_formulas_resource_078](formula_code_reference_policy.md#indicators_formulas_resource_078)
 
 ---
 
-## 24. Schaff Trend Cycle (STC)
+## 27. Schaff Trend Cycle (STC)
 
 ### 📋 Overview
 
@@ -2324,7 +2324,7 @@ definition:
   - subject: 1. MACD
 ```
 
-[indicators_formulas_resource_079](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_079)
+[indicators_formulas_resource_079](formula_code_reference_policy.md#indicators_formulas_resource_079)
 
 ```yaml
 id: indicators_formulas_0125
@@ -2335,7 +2335,7 @@ definition:
   - subject: 2. Stochastic of MACD (Cycle 1)
 ```
 
-[indicators_formulas_resource_080](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_080)
+[indicators_formulas_resource_080](formula_code_reference_policy.md#indicators_formulas_resource_080)
 
 ```yaml
 id: indicators_formulas_0126
@@ -2346,7 +2346,7 @@ definition:
   - subject: 3. Stochastic of PF1 (Cycle 2)
 ```
 
-[indicators_formulas_resource_081](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_081)
+[indicators_formulas_resource_081](formula_code_reference_policy.md#indicators_formulas_resource_081)
 
 ```yaml
 id: indicators_formulas_0127
@@ -2359,7 +2359,7 @@ definition:
 
 ---
 
-## 25. Stochastic Momentum Index (SMI)
+## 28. Stochastic Momentum Index (SMI)
 
 ### 📋 Overview
 
@@ -2380,11 +2380,11 @@ definition:
 ```
 
 ### 🧮 Formulas (Blau)
-[indicators_formulas_resource_082](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_082)
+[indicators_formulas_resource_082](formula_code_reference_policy.md#indicators_formulas_resource_082)
 
 ---
 
-## 26. Stochastic Oscillator
+## 29. Stochastic Oscillator
 
 ### 📋 Overview
 
@@ -2399,7 +2399,7 @@ definition:
 ```
 
 ### 🧮 Formulas
-[indicators_formulas_resource_083](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_083)
+[indicators_formulas_resource_083](formula_code_reference_policy.md#indicators_formulas_resource_083)
 
 ```yaml
 id: indicators_formulas_0130
@@ -2412,7 +2412,7 @@ definition:
 
 ---
 
-## 27. TRIX
+## 30. TRIX
 
 ### 📋 Overview
 
@@ -2427,12 +2427,12 @@ definition:
 ```
 
 ### 🧮 Formulas
-[indicators_formulas_resource_084](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_084)
+[indicators_formulas_resource_084](formula_code_reference_policy.md#indicators_formulas_resource_084)
 <!-- slide -->
 
 ---
 
-## 28. Ultimate Oscillator
+## 31. Ultimate Oscillator
 
 ### 📋 Overview
 
@@ -2466,11 +2466,11 @@ definition:
   - subject: Final Calculation
 ```
 
-[indicators_formulas_resource_085](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_085)
+[indicators_formulas_resource_085](formula_code_reference_policy.md#indicators_formulas_resource_085)
 
 ---
 
-## 29. Williams %R
+## 32. Williams %R
 
 ### 📋 Overview
 
@@ -2485,7 +2485,7 @@ definition:
 ```
 
 ### 🧮 Formulas
-[indicators_formulas_resource_086](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_086)
+[indicators_formulas_resource_086](formula_code_reference_policy.md#indicators_formulas_resource_086)
 
 
 ---
@@ -2515,7 +2515,7 @@ definition:
     subject: TR (True Range)
 ```
 
-[indicators_formulas_resource_087](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_087)
+[indicators_formulas_resource_087](formula_code_reference_policy.md#indicators_formulas_resource_087)
 
 ```yaml
 id: indicators_formulas_0137
@@ -2576,7 +2576,7 @@ definition:
 ```
 
 ### Formulas
-[indicators_formulas_resource_088](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_088)
+[indicators_formulas_resource_088](formula_code_reference_policy.md#indicators_formulas_resource_088)
 
 ### Parameters
 
@@ -2618,7 +2618,7 @@ definition:
     value: 13-period SMMA, shifted forward by 8 periods
 ```
 
-[indicators_formulas_resource_089](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_089)
+[indicators_formulas_resource_089](formula_code_reference_policy.md#indicators_formulas_resource_089)
 
 ```yaml
 id: indicators_formulas_0143
@@ -2631,7 +2631,7 @@ definition:
     value: 8-period SMMA, shifted forward by 5 periods
 ```
 
-[indicators_formulas_resource_090](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_090)
+[indicators_formulas_resource_090](formula_code_reference_policy.md#indicators_formulas_resource_090)
 
 ```yaml
 id: indicators_formulas_0144
@@ -2644,7 +2644,7 @@ definition:
     value: 5-period SMMA, shifted forward by 3 periods
 ```
 
-[indicators_formulas_resource_091](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_091)
+[indicators_formulas_resource_091](formula_code_reference_policy.md#indicators_formulas_resource_091)
    
 
 ```yaml
@@ -2698,7 +2698,7 @@ definition:
   - subject: Aroon Up
 ```
 
-[indicators_formulas_resource_092](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_092)
+[indicators_formulas_resource_092](formula_code_reference_policy.md#indicators_formulas_resource_092)
 
 ```yaml
 id: indicators_formulas_0149
@@ -2709,7 +2709,7 @@ definition:
   - subject: Aroon Down
 ```
 
-[indicators_formulas_resource_093](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_093)
+[indicators_formulas_resource_093](formula_code_reference_policy.md#indicators_formulas_resource_093)
 
 ```yaml
 id: indicators_formulas_0150
@@ -2720,7 +2720,7 @@ definition:
   - subject: Aroon Oscillator
 ```
 
-[indicators_formulas_resource_094](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_094)
+[indicators_formulas_resource_094](formula_code_reference_policy.md#indicators_formulas_resource_094)
 
 ### Parameters
 
@@ -2748,7 +2748,7 @@ definition:
 ```
 
 ### Formulas
-[indicators_formulas_resource_095](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_095)
+[indicators_formulas_resource_095](formula_code_reference_policy.md#indicators_formulas_resource_095)
 
 ```yaml
 id: indicators_formulas_0153
@@ -2868,11 +2868,11 @@ definition:
   - subject: For rolling period $N = \text{Period}$, scans the sum of products within the valid sample window at each time $t$
 ```
 
-[indicators_formulas_resource_096](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_096)
-[indicators_formulas_resource_097](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_097)
-[indicators_formulas_resource_098](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_098)
+[indicators_formulas_resource_096](formula_code_reference_policy.md#indicators_formulas_resource_096)
+[indicators_formulas_resource_097](formula_code_reference_policy.md#indicators_formulas_resource_097)
+[indicators_formulas_resource_098](formula_code_reference_policy.md#indicators_formulas_resource_098)
 
-[indicators_formulas_resource_099](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_099)
+[indicators_formulas_resource_099](formula_code_reference_policy.md#indicators_formulas_resource_099)
 
 ```yaml
 id: indicators_formulas_0161
@@ -3215,7 +3215,7 @@ definition:
     value: Excluding the DC component (k=0), selects the bin $k$ with the maximum amplitude in k = 1..W/2 as the dominant frequency (first bin on a tie). Cycle = W / k (no interpolation; cycle W for k=1 is also allowed).
 ```
 
-[indicators_formulas_resource_100](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_100)
+[indicators_formulas_resource_100](formula_code_reference_policy.md#indicators_formulas_resource_100)
 
 ```yaml
 id: indicators_formulas_0183
@@ -3228,7 +3228,7 @@ definition:
     value: Ratio of the dominant bin amplitude |X[k]| divided by the average amplitude mean(|X[1..W/2]|) over k = 1..W/2 (missing when the average is 0). Average of the entire k=1..W/2 rather than "the remainder".
 ```
 
-[indicators_formulas_resource_101](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_101)
+[indicators_formulas_resource_101](formula_code_reference_policy.md#indicators_formulas_resource_101)
 
 ```yaml
 id: indicators_formulas_0184
@@ -3382,7 +3382,7 @@ definition:
     value: Computes the instantaneous phase from the last 1 point of the complex sequence $z[n]$ obtained by inverse transform.
 ```
 
-[indicators_formulas_resource_102](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_102)
+[indicators_formulas_resource_102](formula_code_reference_policy.md#indicators_formulas_resource_102)
 
 ```yaml
 id: indicators_formulas_0195
@@ -3469,7 +3469,7 @@ definition:
     value: Outputs the instantaneous amplitude of the last 1 point (ensuring causality).
 ```
 
-[indicators_formulas_resource_103](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_103)
+[indicators_formulas_resource_103](formula_code_reference_policy.md#indicators_formulas_resource_103)
 
 ### Parameters
 
@@ -3681,7 +3681,7 @@ definition:
     value: Computes instantaneous phase with the Homodyne Discriminator (complex correlation) and applies back-end smoothing (0.2/0.8).
 ```
 
-[indicators_formulas_resource_104](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_104)
+[indicators_formulas_resource_104](formula_code_reference_policy.md#indicators_formulas_resource_104)
 
 ```yaml
 id: indicators_formulas_0214
@@ -3697,8 +3697,8 @@ definition:
     value: Computes the final output using 2-stage exponential smoothing.
 ```
 
-[indicators_formulas_resource_105](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_105)
-[indicators_formulas_resource_106](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_106)
+[indicators_formulas_resource_105](formula_code_reference_policy.md#indicators_formulas_resource_105)
+[indicators_formulas_resource_106](formula_code_reference_policy.md#indicators_formulas_resource_106)
 
 ```yaml
 id: indicators_formulas_0215
@@ -3712,8 +3712,8 @@ definition:
     - fact: Unwraps this along the shortest angular path to obtain the cumulative phase $\Phi^{\circ}_t$ (degrees).
 ```
 
-[indicators_formulas_resource_107](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_107)
-[indicators_formulas_resource_108](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_108)
+[indicators_formulas_resource_107](formula_code_reference_policy.md#indicators_formulas_resource_107)
+[indicators_formulas_resource_108](formula_code_reference_policy.md#indicators_formulas_resource_108)
 
 ```yaml
 id: indicators_formulas_0216
@@ -3920,7 +3920,7 @@ definition:
   - value: Computes the rolling correlation between Close returns and Open returns and scales the absolute value.
 ```
 
-[indicators_formulas_resource_109](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_109)
+[indicators_formulas_resource_109](formula_code_reference_policy.md#indicators_formulas_resource_109)
 
 ### Parameters
 
@@ -4083,7 +4083,7 @@ definition:
 ```
 
 ### Formulas
-[indicators_formulas_resource_110](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_110)
+[indicators_formulas_resource_110](formula_code_reference_policy.md#indicators_formulas_resource_110)
 
 ```yaml
 id: indicators_formulas_0236
@@ -4120,7 +4120,7 @@ definition:
 ```
 
 ### Formulas
-[indicators_formulas_resource_111](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_111)
+[indicators_formulas_resource_111](formula_code_reference_policy.md#indicators_formulas_resource_111)
 
 ```yaml
 id: indicators_formulas_0239
@@ -4174,7 +4174,7 @@ definition:
     subject: TR (True Range)
 ```
 
-[indicators_formulas_resource_112](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_112)
+[indicators_formulas_resource_112](formula_code_reference_policy.md#indicators_formulas_resource_112)
 
 ```yaml
 id: indicators_formulas_0243
@@ -4186,7 +4186,7 @@ definition:
     subject: ATR
 ```
 
-[indicators_formulas_resource_113](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_113)
+[indicators_formulas_resource_113](formula_code_reference_policy.md#indicators_formulas_resource_113)
 
 ```yaml
 id: indicators_formulas_0244
@@ -4234,7 +4234,7 @@ definition:
   - subject: $i = 0$ (first bar)
 ```
 
-[indicators_formulas_resource_114](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_114)
+[indicators_formulas_resource_114](formula_code_reference_policy.md#indicators_formulas_resource_114)
 
 ```yaml
 id: indicators_formulas_0248
@@ -4245,7 +4245,7 @@ definition:
   - subject: $i \ge 1$
 ```
 
-[indicators_formulas_resource_115](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_115)
+[indicators_formulas_resource_115](formula_code_reference_policy.md#indicators_formulas_resource_115)
 
 ### Parameters
 
@@ -4282,7 +4282,7 @@ definition:
   - subject: $i = 0$ (initial bar)
 ```
 
-[indicators_formulas_resource_116](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_116)
+[indicators_formulas_resource_116](formula_code_reference_policy.md#indicators_formulas_resource_116)
 
 ```yaml
 id: indicators_formulas_0252
@@ -4293,7 +4293,7 @@ definition:
   - subject: $i \ge 1$
 ```
 
-[indicators_formulas_resource_117](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_117)
+[indicators_formulas_resource_117](formula_code_reference_policy.md#indicators_formulas_resource_117)
 
 ### Parameters
 
@@ -4320,7 +4320,7 @@ definition:
 ```
 
 ### Formulas
-[indicators_formulas_resource_118](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_118)
+[indicators_formulas_resource_118](formula_code_reference_policy.md#indicators_formulas_resource_118)
 
 ```yaml
 id: indicators_formulas_0255
@@ -4331,7 +4331,7 @@ definition:
   - subject: $i = 0$ (initial bar)
 ```
 
-[indicators_formulas_resource_119](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_119)
+[indicators_formulas_resource_119](formula_code_reference_policy.md#indicators_formulas_resource_119)
 
 ```yaml
 id: indicators_formulas_0256
@@ -4342,7 +4342,7 @@ definition:
   - subject: $i \ge 1$
 ```
 
-[indicators_formulas_resource_120](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_120)
+[indicators_formulas_resource_120](formula_code_reference_policy.md#indicators_formulas_resource_120)
 
 ### Parameters
 
@@ -4401,7 +4401,7 @@ definition:
     subject: Volatility
 ```
 
-[indicators_formulas_resource_121](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_121)
+[indicators_formulas_resource_121](formula_code_reference_policy.md#indicators_formulas_resource_121)
 
 ### Parameters
 
@@ -4500,7 +4500,7 @@ definition:
   - value: 'Computation cost (measured, 5000 bars, default Period=250, Parallel.For on 12 cores) - Approximately 1.5 seconds for (P,Q)=(1,1), RefitInterval=20 (238 re-estimations), approximately 3.4 seconds for (2,2) and (3,3), and approximately 26 seconds for (1,1) with RefitInterval=1 (4749 re-estimations). Indicator calculation runs in the background (Task.Run) and does not block the UI thread. At higher orders (P,Q ≥ 2) or on short windows, many re-estimations hit the iteration cap (almost all for (3,3) on synthetic random series), and estimation can become unstable.'
 ```
 
-[indicators_formulas_resource_122](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_122)
+[indicators_formulas_resource_122](formula_code_reference_policy.md#indicators_formulas_resource_122)
 
 ### Parameters
 
@@ -4579,7 +4579,7 @@ definition:
 ```
 
 ### Formulas
-[indicators_formulas_resource_123](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_123)
+[indicators_formulas_resource_123](formula_code_reference_policy.md#indicators_formulas_resource_123)
 
 ```yaml
 id: indicators_formulas_0272
@@ -4625,7 +4625,7 @@ definition:
 ```
 
 ### Formulas
-[indicators_formulas_resource_124](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_124)
+[indicators_formulas_resource_124](formula_code_reference_policy.md#indicators_formulas_resource_124)
 
 ```yaml
 id: indicators_formulas_0275
@@ -4699,7 +4699,7 @@ definition:
 ```
 
 ### Formulas
-[indicators_formulas_resource_125](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_125)
+[indicators_formulas_resource_125](formula_code_reference_policy.md#indicators_formulas_resource_125)
 
 ### Parameters
 
@@ -4731,7 +4731,7 @@ definition:
 ```
 
 ### Formulas
-[indicators_formulas_resource_126](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_126)
+[indicators_formulas_resource_126](formula_code_reference_policy.md#indicators_formulas_resource_126)
 
 ### Parameters
 
@@ -4761,7 +4761,7 @@ definition:
 ```
 
 ### Formulas
-[indicators_formulas_resource_127](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_127)
+[indicators_formulas_resource_127](formula_code_reference_policy.md#indicators_formulas_resource_127)
 
 ### Parameters
 
@@ -5082,7 +5082,7 @@ definition:
 ```
 
 ### Formulas
-[indicators_formulas_resource_128](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_128)
+[indicators_formulas_resource_128](formula_code_reference_policy.md#indicators_formulas_resource_128)
 
 ```yaml
 id: indicators_formulas_0302
@@ -5358,7 +5358,7 @@ definition:
 ```
 
 ### Formulas
-[indicators_formulas_resource_129](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_129)
+[indicators_formulas_resource_129](formula_code_reference_policy.md#indicators_formulas_resource_129)
 
 ```yaml
 id: indicators_formulas_0311
@@ -5607,7 +5607,7 @@ definition:
 ```
 
 ### Formulas
-[indicators_formulas_resource_130](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_130)
+[indicators_formulas_resource_130](formula_code_reference_policy.md#indicators_formulas_resource_130)
 
 ```yaml
 id: indicators_formulas_0332
@@ -5651,7 +5651,7 @@ definition:
 ```
 
 ### Formulas
-[indicators_formulas_resource_131](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_131)
+[indicators_formulas_resource_131](formula_code_reference_policy.md#indicators_formulas_resource_131)
 
 ```yaml
 id: indicators_formulas_0335
@@ -5689,7 +5689,7 @@ definition:
 ```
 
 ### Formulas
-[indicators_formulas_resource_132](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_132)
+[indicators_formulas_resource_132](formula_code_reference_policy.md#indicators_formulas_resource_132)
 
 ```yaml
 id: indicators_formulas_0338
@@ -5886,7 +5886,7 @@ definition:
   - subject: When $Volume < Volume_{prev}$
 ```
 
-[indicators_formulas_resource_133](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_133)
+[indicators_formulas_resource_133](formula_code_reference_policy.md#indicators_formulas_resource_133)
 
 ```yaml
 id: indicators_formulas_0352
@@ -5969,7 +5969,7 @@ definition:
 ```
 
 ### Formulas
-[indicators_formulas_resource_134](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_134)
+[indicators_formulas_resource_134](formula_code_reference_policy.md#indicators_formulas_resource_134)
 
 ### Parameters
 
@@ -6008,7 +6008,7 @@ definition:
   - subject: When $Volume > Volume_{prev}$
 ```
 
-[indicators_formulas_resource_135](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_135)
+[indicators_formulas_resource_135](formula_code_reference_policy.md#indicators_formulas_resource_135)
 
 ```yaml
 id: indicators_formulas_0361
@@ -6216,7 +6216,7 @@ definition:
 ```
 
 ### Formulas
-[indicators_formulas_resource_136](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_136)
+[indicators_formulas_resource_136](formula_code_reference_policy.md#indicators_formulas_resource_136)
 
 ### Parameters
 
@@ -6250,7 +6250,7 @@ definition:
 ```
 
 ### Formulas
-[indicators_formulas_resource_137](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_137)
+[indicators_formulas_resource_137](formula_code_reference_policy.md#indicators_formulas_resource_137)
 
 ### Parameters
 
@@ -6284,7 +6284,7 @@ definition:
 ```
 
 ### Formulas
-[indicators_formulas_resource_138](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_138)
+[indicators_formulas_resource_138](formula_code_reference_policy.md#indicators_formulas_resource_138)
 
 ```yaml
 id: indicators_formulas_0378
@@ -6328,7 +6328,7 @@ definition:
 ```
 
 ### 🧮 Formulas
-[indicators_formulas_resource_164](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_164)
+[indicators_formulas_resource_164](formula_code_reference_policy.md#indicators_formulas_resource_164)
 
 ```yaml
 id: indicators_formulas_0609
@@ -6385,7 +6385,7 @@ definition:
   - subject: All indicators implement the `IIndicator` interface
 ```
 
-[indicators_formulas_resource_139](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_139)
+[indicators_formulas_resource_139](formula_code_reference_policy.md#indicators_formulas_resource_139)
 
 ### Handling of Null Values
 
@@ -6419,7 +6419,7 @@ definition:
 
 ### Unit Test Examples
 
-[indicators_formulas_resource_140](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_140)
+[indicators_formulas_resource_140](formula_code_reference_policy.md#indicators_formulas_resource_140)
 
 ---
 
@@ -6465,7 +6465,7 @@ definition:
 
 ---
 
-## 30. Parabolic SAR
+## 33. Parabolic SAR
 
 ### 📋 Overview
 
@@ -6490,7 +6490,7 @@ definition:
   - subject: SAR update
 ```
 
-[indicators_formulas_resource_141](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_141)
+[indicators_formulas_resource_141](formula_code_reference_policy.md#indicators_formulas_resource_141)
 
 ```yaml
 id: indicators_formulas_0388
@@ -6530,7 +6530,7 @@ definition:
 
 ---
 
-## 42. DPO (Detrended Price Oscillator)
+## 34. DPO (Detrended Price Oscillator)
 
 ### 📋 Overview
 
@@ -6547,11 +6547,11 @@ definition:
 ```
 
 ### 🧮 Formulas
-[indicators_formulas_resource_142](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_142)
+[indicators_formulas_resource_142](formula_code_reference_policy.md#indicators_formulas_resource_142)
 
 ---
 
-## 43. RVI (Relative Vigor Index)
+## 35. RVI (Relative Vigor Index)
 
 ### 📋 Overview
 
@@ -6567,7 +6567,7 @@ definition:
 ```
 
 ### 🧮 Formulas
-[indicators_formulas_resource_143](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_143)
+[indicators_formulas_resource_143](formula_code_reference_policy.md#indicators_formulas_resource_143)
 
 ```yaml
 id: indicators_formulas_0391
@@ -6580,7 +6580,7 @@ definition:
 
 ---
 
-## 44. Volume & CoreVolume
+## 36. Volume & CoreVolume
 
 ### 📋 Overview
 
@@ -6597,11 +6597,11 @@ definition:
 ```
 
 ### 🧮 Formulas
-[indicators_formulas_resource_144](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_144)
+[indicators_formulas_resource_144](formula_code_reference_policy.md#indicators_formulas_resource_144)
 
 ---
 
-## 45. VWAP (Volume Weighted Average Price)
+## 37. VWAP (Volume Weighted Average Price)
 
 ### 📋 Overview
 
@@ -6632,11 +6632,11 @@ definition:
 ```
 
 ### 🧮 Formulas
-[indicators_formulas_resource_145](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_145)
+[indicators_formulas_resource_145](formula_code_reference_policy.md#indicators_formulas_resource_145)
 
 ---
 
-## 46. VPT (Volume Price Trend)
+## 38. VPT (Volume Price Trend)
 
 ### 📋 Overview
 
@@ -6653,11 +6653,11 @@ definition:
 ```
 
 ### 🧮 Formulas
-[indicators_formulas_resource_146](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_146)
+[indicators_formulas_resource_146](formula_code_reference_policy.md#indicators_formulas_resource_146)
 
 ---
 
-## 47. GARCH(1,1) (Generalized Autoregressive Conditional Heteroskedasticity)
+## 39. GARCH(1,1) (Generalized Autoregressive Conditional Heteroskedasticity)
 
 ### 📋 Overview
 
@@ -6674,7 +6674,7 @@ definition:
 ```
 
 ### 🧮 Formulas
-[indicators_formulas_resource_147](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_147)
+[indicators_formulas_resource_147](formula_code_reference_policy.md#indicators_formulas_resource_147)
 
 ```yaml
 id: indicators_formulas_0396
@@ -6692,7 +6692,7 @@ definition:
 
 ---
 
-## 48. EGARCH(p,q) (Exponential GARCH)
+## 40. EGARCH(p,q) (Exponential GARCH)
 
 ### 📋 Overview
 
@@ -6709,7 +6709,7 @@ definition:
 ```
 
 ### 🧮 Formulas
-[indicators_formulas_resource_148](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_148)
+[indicators_formulas_resource_148](formula_code_reference_policy.md#indicators_formulas_resource_148)
 
 ```yaml
 id: indicators_formulas_0398
@@ -6723,7 +6723,7 @@ definition:
 
 ---
 
-## 49. Johansen Cointegration
+## 41. Johansen Cointegration
 
 ### 📋 Overview
 
@@ -6748,7 +6748,7 @@ definition:
   - subject: From maximum likelihood estimation based on a Vector Autoregression (VAR) model
 ```
 
-[indicators_formulas_resource_149](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_149)
+[indicators_formulas_resource_149](formula_code_reference_policy.md#indicators_formulas_resource_149)
 
 ```yaml
 id: indicators_formulas_0401
@@ -6805,7 +6805,7 @@ definition:
     - subject: Autocovariance (Biased Estimator)
 ```
 
-[indicators_formulas_resource_150](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_150)
+[indicators_formulas_resource_150](formula_code_reference_policy.md#indicators_formulas_resource_150)
 
 ```yaml
 id: indicators_formulas_0404
@@ -6829,7 +6829,7 @@ definition:
     subject: 1-Step-Ahead Forecast (Differenced Space)
 ```
 
-[indicators_formulas_resource_151](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_151)
+[indicators_formulas_resource_151](formula_code_reference_policy.md#indicators_formulas_resource_151)
 
 ```yaml
 id: indicators_formulas_0405
@@ -6955,7 +6955,7 @@ definition:
 ```
 
 ### 🧮 Formulas
-[indicators_formulas_resource_152](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_152)
+[indicators_formulas_resource_152](formula_code_reference_policy.md#indicators_formulas_resource_152)
 
 ```yaml
 id: indicators_formulas_0409
@@ -8504,8 +8504,8 @@ definition:
   - subject: For the current window $u_j = X_{t - W + 1 + j}$ and delayed window $v_j = X_{t - k - W + 1 + j}$ ($j = 0, \dots, W-1$)
 ```
 
-[indicators_formulas_resource_153](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_153)
-[indicators_formulas_resource_154](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_154)
+[indicators_formulas_resource_153](formula_code_reference_policy.md#indicators_formulas_resource_153)
+[indicators_formulas_resource_154](formula_code_reference_policy.md#indicators_formulas_resource_154)
 
 ```yaml
 id: indicators_formulas_0487
@@ -8529,7 +8529,7 @@ definition:
   - subject: Searches the range $k \in [\text{MinLag}, \text{MaxLag}]$ for the lag candidate set $C_t$ satisfying the following local maximum (Peak) and prominence conditions
 ```
 
-[indicators_formulas_resource_155](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_155)
+[indicators_formulas_resource_155](formula_code_reference_policy.md#indicators_formulas_resource_155)
 
 ```yaml
 id: indicators_formulas_0488
@@ -8544,8 +8544,8 @@ definition:
   - subject: Parabolic interpolation (sub-bin correction)
 ```
 
-[indicators_formulas_resource_156](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_156)
-[indicators_formulas_resource_157](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_157)
+[indicators_formulas_resource_156](formula_code_reference_policy.md#indicators_formulas_resource_156)
+[indicators_formulas_resource_157](formula_code_reference_policy.md#indicators_formulas_resource_157)
 
 ```yaml
 id: indicators_formulas_0489
@@ -8563,7 +8563,7 @@ definition:
   - subject: EMA smoothing
 ```
 
-[indicators_formulas_resource_158](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_158)
+[indicators_formulas_resource_158](formula_code_reference_policy.md#indicators_formulas_resource_158)
 
 ### 📋 Parameters
 
@@ -8625,7 +8625,7 @@ definition:
     subject: Close normalization range
 ```
 
-[indicators_formulas_resource_159](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_159)
+[indicators_formulas_resource_159](formula_code_reference_policy.md#indicators_formulas_resource_159)
 
 ```yaml
 id: indicators_formulas_0493
@@ -8637,7 +8637,7 @@ definition:
     subject: Normalized Euclidean curve length $L$
 ```
 
-[indicators_formulas_resource_160](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_160)
+[indicators_formulas_resource_160](formula_code_reference_policy.md#indicators_formulas_resource_160)
 
 ```yaml
 id: indicators_formulas_0494
@@ -8648,7 +8648,7 @@ definition:
   - subject: When $\text{Range} > 0$
 ```
 
-[indicators_formulas_resource_161](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_161)
+[indicators_formulas_resource_161](formula_code_reference_policy.md#indicators_formulas_resource_161)
 
 ```yaml
 id: indicators_formulas_0495
@@ -8659,7 +8659,7 @@ definition:
   - subject: When $\text{Range} == 0$ (completely flat, zero variance)
 ```
 
-[indicators_formulas_resource_162](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_162)
+[indicators_formulas_resource_162](formula_code_reference_policy.md#indicators_formulas_resource_162)
 
 ```yaml
 id: indicators_formulas_0496
@@ -8671,7 +8671,7 @@ definition:
     subject: Fractal dimension $D$
 ```
 
-[indicators_formulas_resource_163](SKILL/formula_code_reference_policy.md#indicators_formulas_resource_163)
+[indicators_formulas_resource_163](formula_code_reference_policy.md#indicators_formulas_resource_163)
 
 ```yaml
 id: indicators_formulas_0497
@@ -10668,9 +10668,9 @@ definition:
   - subject: SmallMatrixMath
     value: "Applies Householder QR in place to a row-major rows × columns matrix (reflection H = I - 2 v v^T / v^T v). Rank-deficient when pivot |R_kk| < RankTolerance × ‖X‖_F (RankTolerance = 1e-12). [(X^T X)^-1]_jj = sum of squares of row j of R^-1 (forward substitution of R^T z = e_j)."
   - subject: RobustRegressionMath
-    value: "Theil-Sen and Siegel lines (decimal). Pairwise slope s_ij = (y_j - y_i) / (j - i). Theil-Sen - slope m = median of all pairwise slopes. Siegel - m_i = median of s_ij for (j != i), m = median of m_i. Intercept b = median(y_i - m i) (value of the line at the first bar of the window). Endpoint value = b + m (W - 1). Residual e_i = y_i - (b + m i), ResidualSigma = 1.482602218505602 × median(|e_i - median(e)|). Window is 2 to MaxWindowLength (30) (default upper limit of TryFit; used by MCP trendBars, DSL functions, and flag rails). Overload TryFit(window, siegel, scratch, maxWindowLength, out line) accepting max window shares the same body (private TryFitCore) and accepts up to HardMaxWindowLength (500) (out-of-range specification throws ArgumentOutOfRangeException; data-driven failure returns false as before). TheilSenRegression passes IndicatorDefaultConstants.TheilSenMaxPeriod (70), and the Robust Regression Trend drawing tool passes RobustRegressionTrendValues.MaxBars (500). TryTheilSenSlope computes the Theil-Sen slope for points with increasing positions (missing bars are gaps)."
-  - subject: Rationale for window upper limit 30
-    value: "The number of pairs W(W-1)/2 is proportional to the square (power of 2) of the window. Calculation time for 5,000 bars (ms, both modes; Release Theil-Sen/Siegel, Debug Theil-Sen/Siegel) - W=20 - 157/188, 181/298. W=30 - 318/382, 334/675. W=40 - 447/690, 560/1,097. W=50 - 454/1,118, 715/1,658. W=60 - 942/1,403, 1,163/2,353. W=120 - 2,556/5,190, 3,844/8,602. W=250 - 10,451/20,981, 15,779/34,652. The maximum that satisfies within 1,000 ms (inclusive) across both modes and both configurations is 30 (owner decision 2026-11-17). MaxWindowLength (30) remains as the upper limit for MCP MaxRobustTrendBars, DSL functions, and flag rails. The maximum Period of TheilSenRegression was separated on 2026-11-27 into an independent IndicatorDefaultConstants.TheilSenMaxPeriod = 70 (owner decision DI-1 = A2 - a 5,000-bar sweep of an indicator calculating all bars finishes within approximately 3 seconds (inclusive) in both methods and in Debug and Release). Same-day measurements (ms, Theil-Sen/Siegel) - Debug W=60 - 1,088/2,257, W=80 - 1,914/3,879, W=120 - 4,001/8,188; Release W=60 - 642/1,335, W=80 - 1,108/2,334, W=120 - 2,328/5,075. Upper limit 70 was confirmed by directly measuring 5,000 bars on the actual indicator (fastest of 3 runs) - Debug 1,312/2,919, Release 804/1,675 (W=65 - Debug 1,154/2,687, Release 711/1,545). Future speedup work is in docs/ja/Future_Improvements.md."
+    value: "Theil-Sen and Siegel lines (decimal). Pairwise slope s_ij = (y_j - y_i) / (j - i). Theil-Sen - slope m = median of all pairwise slopes. Siegel - m_i = median of s_ij for (j != i), m = median of m_i. Intercept b = median(y_i - m i) (value of the line at the first bar of the window). Endpoint value = b + m (W - 1). Residual e_i = y_i - (b + m i), ResidualSigma = 1.482602218505602 × median(|e_i - median(e)|). Static window is 2 to MaxWindowLength (30) (default upper limit of TryFit; used by MCP trendBars, DSL functions, and flag rails). Overload TryFit(window, siegel, scratch, maxWindowLength, out line) accepting max window shares the same body (private TryFitCore) and accepts up to HardMaxWindowLength (500) (out-of-range specification throws ArgumentOutOfRangeException; data-driven failure returns false as before). TheilSenRegression passes IndicatorDefaultConstants.TheilSenMaxPeriod (70) in static Calculate(), and the Robust Regression Trend drawing tool passes RobustRegressionTrendValues.MaxBars (500). TryTheilSenSlope computes the Theil-Sen slope for points with increasing positions (missing bars are gaps). Profile-aware dynamic budgets additionally route large Theil-Sen windows (UseSiegelMedian == false) through TryFitScalableTheilSen and TryTheilSenSlopeScalable in O(K * W log W) time (iteration guard K <= 128) and O(W) pooled ArrayPool memory, using origin-shifted integer x-offsets (long)offsets[i] - offsets[0], single-call binary search with cumulative (ltLo, leHi) rank bounds, exact midpoint tie resolution, on-demand pooled 65,536-element candidate extraction buffers in try/finally, and representative-pair verification for uniform >65,536 ties while returning false on degenerate dense >65,536 clusters (leaving only the affected bar null)."
+  - subject: Rationale for static window bounds and profile-aware scaling
+    value: "For quadratic pair enumeration W(W-1)/2, calculation time for 5,000 bars (ms, both modes; Release Theil-Sen/Siegel, Debug Theil-Sen/Siegel) - W=20 - 157/188, 181/298. W=30 - 318/382, 334/675. W=40 - 447/690, 560/1,097. W=50 - 454/1,118, 715/1,658. W=60 - 942/1,403, 1,163/2,353. W=120 - 2,556/5,190, 3,844/8,602. W=250 - 10,451/20,981, 15,779/34,652. The maximum that satisfies within 1,000 ms (inclusive) across both modes and both configurations is 30. MaxWindowLength (30) remains as the upper limit for MCP MaxRobustTrendBars, DSL functions, and flag rails. The static maximum Period of TheilSenRegression remains IndicatorDefaultConstants.TheilSenMaxPeriod = 70 (Debug 1,312/2,919 ms, Release 804/1,675 ms for 5,000 bars), while profile-aware execution (IProfileAwareIndicator.CalculateWithProfile) scales non-Siegel windows up to ResolvedPerformanceResources.MaxIndicatorPeriod via TryFitScalableTheilSen with bit-identical Hyndman-Fan type-7 median parity (verified across windows 2..70). Siegel mode (UseSiegelMedian == true) remains bounded to HardMaxWindowLength = 500 due to per-point row medians."
   - subject: Window upper limit 500 (drawing tool computing 1 window at a time)
     value: "Because the Robust Regression Trend drawing tool fits only 1 window in 1 recalculation, the window upper limit is the hard limit RobustRegressionMath.HardMaxWindowLength = 500 of the TryFit overload (owner decision 2026-11-27, measured). Time for 1 window (ms, Theil-Sen/Siegel; Debug, Release) - W=250 - 5.1/8.0, 2.3/5.3. W=500 - 15.6/29.9, 9.2/18.7. W=1000 - 52.9/96.4, 35.1/67.0. The Theil-Sen work array (decimal) is 0.48 MB at W=250, 1.9 MB at W=500 (large object), and 7.7 MB at W=1000. On time alone, 1,000 is also within 100 ms (inclusive), but 500 is chosen based on memory and the directive not to exceed 500. Work arrays for windows greater than 30 are rented from ArrayPool of decimal and returned in finally. Default Period remains the conventional 30 (RobustRegressionTrendValues.DefaultPeriod = MaxWindowLength). Results for less than or equal to 30 are bit-identical to the old TryFit (verified across 800 random windows)."
 ```
@@ -10952,7 +10952,7 @@ definition:
   description: "Robust regression line (Theil-Sen or Siegel) fitted to the most recent Period prices. Resistant to outliers (up to approximately 29% for Theil-Sen and 50% for Siegel). decimal."
   implementation: "StockAnalyzer.Core/MathUtils/RobustRegressionMath.cs; StockAnalyzer.Core/Models/Indicators/Trend/CoreTheilSenRegressionIndicator.cs"
   parameters:
-    - {name: Period, type: int, default: 20, range: "[5, 70]", meaning: "Upper limit is IndicatorDefaultConstants.TheilSenMaxPeriod (rationale in 0594, DI-1 = A2). Uses the TryFit overload that takes the maximum window per window"}
+    - {name: Period, type: int, default: 20, range: "[5, 70] static / [5, ResolvedPerformanceResources.MaxIndicatorPeriod] via IProfileAwareIndicator.CalculateWithProfile (Siegel mode capped at HardMaxWindowLength = 500)", meaning: "Static Calculate() keeps IndicatorDefaultConstants.TheilSenMaxPeriod = 70 (rationale in 0594, DI-1 = A2). Profile-aware CalculateWithProfile and CalculateSeriesWithProfile (ResourceMetadata: LogLinear, BytesPerElement 72) route non-Siegel Theil-Sen windows above 70 through O(K * W log W) (K <= 128) / O(W)-memory RobustRegressionMath.TryFitScalableTheilSen with bit-identical decimal type-7 median parity, ArrayPool scratch, 65,536-candidate tie handling (representative verification for uniform ties; false leaving only the affected bar null for dense >65,536 clusters), CancellationToken, and non-blocking SettingBandValidation soft warnings above HeavyIndicatorSoftWarningPeriod."}
     - {name: BandMultiplier, type: double, default: 2.0, range: "[0, 10]"}
     - {name: UseSiegelMedian, type: bool, default: false}
   formulas:

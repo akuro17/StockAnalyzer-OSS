@@ -20,18 +20,36 @@ public sealed partial class RunBacktestToolTests
 
     /// <summary>SHA-256 over every top-level property of the result except the additive keys named in <paramref name="ignored"/>.</summary>
     private static string OutputDigest(JsonElement result, params string[] ignored)
+        => OutputDigestWithoutWarning(result, null, ignored);
+
+    /// <summary>
+    /// As <see cref="OutputDigest"/>, but the one warnings[] entry that starts with <paramref name="warningPrefix"/> is left out of the digested text (the other entries keep their exact
+    /// raw text and order). Used where the digest was measured before an additive advisory existed: the old digest then proves that the advisory is the ONLY difference.
+    /// </summary>
+    private static string OutputDigestWithoutWarning(JsonElement result, string? warningPrefix, params string[] ignored)
     {
         var text = new StringBuilder();
         foreach (JsonProperty property in result.EnumerateObject())
         {
-            if (!ignored.Contains(property.Name, StringComparer.Ordinal))
+            if (ignored.Contains(property.Name, StringComparer.Ordinal))
             {
-                text.Append(property.Name).Append(':').Append(property.Value.GetRawText()).Append('\n');
+                continue;
             }
+
+            string raw = property.Value.GetRawText();
+            if (warningPrefix is not null && property.Name == "warnings")
+            {
+                raw = "[" + string.Join(",", property.Value.EnumerateArray().Where(w => !w.GetString()!.StartsWith(warningPrefix, StringComparison.Ordinal)).Select(w => w.GetRawText())) + "]";
+            }
+
+            text.Append(property.Name).Append(':').Append(raw).Append('\n');
         }
 
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())));
     }
+
+    private static int WarningCount(JsonElement result, string prefix)
+        => result.GetProperty("warnings").EnumerateArray().Count(w => w.GetString()!.StartsWith(prefix, StringComparison.Ordinal));
 
     private static decimal SumClosedNet(JsonElement result)
         => result.GetProperty("trades").GetProperty("items").EnumerateArray().Sum(trade => trade.GetProperty("closedNet").GetDecimal());
@@ -49,7 +67,10 @@ public sealed partial class RunBacktestToolTests
 
         Assert.Equal(TotalPnL(result), SumClosedNet(result));
         Assert.False(result.TryGetProperty("openPosition", out _));
-        Assert.True(OutputDigest(result) == "E4769F24100A02BB746A2BB63C4D542934D7175F98EF6DC29F0506A98075801E", "DIGEST=" + OutputDigest(result));
+        // This run closes only winners, so it carries the PROFIT_FACTOR_INFINITE advisory of the follow-up Run 2; without that one line the output is the one measured before (digest unchanged).
+        Assert.Equal(1, WarningCount(result, BacktestAdvisory.ProfitFactorInfiniteCode + ":"));
+        string digest = OutputDigestWithoutWarning(result, BacktestAdvisory.ProfitFactorInfiniteCode + ":");
+        Assert.True(digest == "E4769F24100A02BB746A2BB63C4D542934D7175F98EF6DC29F0506A98075801E", "DIGEST=" + digest);
     }
 
     [Fact]
@@ -60,7 +81,10 @@ public sealed partial class RunBacktestToolTests
         JsonElement result = Result(await RunAsync(dispatcher, Conditions, OpenEndPeriod));
 
         Assert.NotEqual(TotalPnL(result), SumClosedNet(result));
-        Assert.True(OutputDigest(result, "openPosition") == "849BA3652DFAF1211A6D6F4A64A04EB792883601AEE75E3018BD85F1B1DC4C5A", "DIGEST=" + OutputDigest(result, "openPosition"));
+        // As above: the winners-only run carries the PROFIT_FACTOR_INFINITE line of the follow-up Run 2, and nothing else differs from the digest measured before.
+        Assert.Equal(1, WarningCount(result, BacktestAdvisory.ProfitFactorInfiniteCode + ":"));
+        string digest = OutputDigestWithoutWarning(result, BacktestAdvisory.ProfitFactorInfiniteCode + ":", "openPosition");
+        Assert.True(digest == "849BA3652DFAF1211A6D6F4A64A04EB792883601AEE75E3018BD85F1B1DC4C5A", "DIGEST=" + digest);
     }
 
     // ---- openPosition (G-2) ------------------------------------------------------------------------------------------------------------

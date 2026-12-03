@@ -63,6 +63,16 @@ public enum MatrixValidationFlags : ushort
 public readonly record struct DslArrayHandle(int Offset, int Length);
 
 /// <summary>
+/// Controls whether DSL array allocations enforce the strict 512-element / 32,768-arena static contract
+/// (for MCP and legacy headless callers) or opt into dynamic <see cref="ArrayPool{T}"/>-backed profile expansion.
+/// </summary>
+public enum DslExpansionMode : byte
+{
+    StandardContract = 0,
+    ProfileExpanded = 1
+}
+
+/// <summary>
 /// Read-only view snapshot of a parent <see cref="DslArrayArena"/> backing buffer and base cursor,
 /// allowing nested higher-order functors to read outer array slices and allocate transient arrays
 /// above <see cref="BaseCursor"/> without extra pool rentals or mutating outer bindings.
@@ -70,7 +80,9 @@ public readonly record struct DslArrayHandle(int Offset, int Length);
 internal readonly record struct DslArrayArenaSnapshot(
     decimal[]? SharedBuffer,
     int BaseCursor,
-    int Capacity = DslArrayArena.DefaultMaxArenaElements);
+    int Capacity = DslArrayArena.DefaultMaxArenaElements,
+    int MaxArrayLength = DslArrayArena.MaxArrayLength,
+    DslExpansionMode ExpansionMode = DslExpansionMode.StandardContract);
 
 /// <summary>
 /// Zero-allocation bump-allocated arena backed by a lazily rented <see cref="ArrayPool{T}"/> buffer
@@ -88,17 +100,57 @@ public ref struct DslArrayArena
     private int _cursor;
     private int _baseCursor;
     private int _capacity;
+    private int _maxArrayLength;
+    private DslExpansionMode _expansionMode;
     private bool _isScopedView;
 
-    /// <summary>Initializes an owning arena with configurable element capacity within [DefaultMaxArenaElements, MaxAllowedArenaElements].</summary>
+    /// <summary>Initializes an owning arena enforcing the standard static contract within [DefaultMaxArenaElements, MaxAllowedArenaElements].</summary>
     public DslArrayArena(int maxElements)
+        : this(maxElements, MaxArrayLength, DslExpansionMode.StandardContract)
     {
-        if (maxElements < DefaultMaxArenaElements || maxElements > MaxAllowedArenaElements)
+    }
+
+    /// <summary>
+    /// Initializes an owning arena with explicit per-array budget and <see cref="DslExpansionMode"/>.
+    /// Static/MCP paths keep <see cref="DslExpansionMode.StandardContract"/> and the 512-element ceiling intact.
+    /// </summary>
+    public DslArrayArena(int maxElements, int maxArrayLength, DslExpansionMode expansionMode = DslExpansionMode.StandardContract)
+    {
+        if (expansionMode == DslExpansionMode.StandardContract)
         {
-            throw new ArgumentOutOfRangeException(
-                nameof(maxElements),
-                maxElements,
-                $"{nameof(maxElements)} must be between {DefaultMaxArenaElements} and {MaxAllowedArenaElements}.");
+            if (maxElements < DefaultMaxArenaElements || maxElements > MaxAllowedArenaElements)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(maxElements),
+                    maxElements,
+                    $"{nameof(maxElements)} must be between {DefaultMaxArenaElements} and {MaxAllowedArenaElements}.");
+            }
+
+            if (maxArrayLength < 1 || maxArrayLength > MaxArrayLength)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(maxArrayLength),
+                    maxArrayLength,
+                    $"{nameof(maxArrayLength)} must be between 1 and {MaxArrayLength} under StandardContract.");
+            }
+        }
+        else
+        {
+            if (maxElements < DefaultMaxArenaElements)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(maxElements),
+                    maxElements,
+                    $"{nameof(maxElements)} must be at least {DefaultMaxArenaElements}.");
+            }
+
+            if (maxArrayLength < 1 || maxArrayLength > maxElements)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(maxArrayLength),
+                    maxArrayLength,
+                    $"{nameof(maxArrayLength)} must be between 1 and {maxElements}.");
+            }
         }
 
         _sharedBuffer = null;
@@ -106,16 +158,28 @@ public ref struct DslArrayArena
         _cursor = 0;
         _baseCursor = 0;
         _capacity = maxElements;
+        _maxArrayLength = maxArrayLength;
+        _expansionMode = expansionMode;
         _isScopedView = false;
     }
 
     private readonly int EffectiveCapacity => _capacity > 0 ? _capacity : DefaultMaxArenaElements;
 
+    /// <summary>Active isolation contract governing per-array length limits.</summary>
+    public readonly DslExpansionMode ExpansionMode => _expansionMode;
+
+    /// <summary>Maximum single 1D array length permitted by this arena.</summary>
+    public readonly int EffectiveMaxArrayLength =>
+        _expansionMode == DslExpansionMode.ProfileExpanded && _maxArrayLength > 0
+            ? _maxArrayLength
+            : (_maxArrayLength > 0 ? Math.Min(_maxArrayLength, MaxArrayLength) : MaxArrayLength);
+
     /// <summary>Current bump allocation offset in elements.</summary>
     public readonly int Cursor => _cursor;
 
-    /// <summary>Creates a snapshot of the active backing buffer, cursor, and capacity for scoped higher-order evaluation.</summary>
-    internal readonly DslArrayArenaSnapshot CreateSnapshot() => new(_sharedBuffer, _cursor, EffectiveCapacity);
+    /// <summary>Creates a snapshot of the active backing buffer, cursor, and budgets for scoped higher-order evaluation.</summary>
+    internal readonly DslArrayArenaSnapshot CreateSnapshot()
+        => new(_sharedBuffer, _cursor, EffectiveCapacity, EffectiveMaxArrayLength, _expansionMode);
 
     /// <summary>
     /// Creates a scoped view sharing the parent's rented backing array starting at <see cref="DslArrayArenaSnapshot.BaseCursor"/>,
@@ -124,9 +188,10 @@ public ref struct DslArrayArena
     internal static DslArrayArena CreateScopedView(DslArrayArenaSnapshot snapshot)
     {
         int capacity = snapshot.Capacity > 0 ? snapshot.Capacity : DefaultMaxArenaElements;
+        int maxArr = snapshot.MaxArrayLength > 0 ? snapshot.MaxArrayLength : MaxArrayLength;
         if (snapshot.SharedBuffer is null)
         {
-            return new DslArrayArena(capacity);
+            return new DslArrayArena(capacity, maxArr, snapshot.ExpansionMode);
         }
 
         return new DslArrayArena
@@ -136,17 +201,19 @@ public ref struct DslArrayArena
             _cursor = snapshot.BaseCursor,
             _baseCursor = snapshot.BaseCursor,
             _capacity = capacity,
+            _maxArrayLength = maxArr,
+            _expansionMode = snapshot.ExpansionMode,
             _isScopedView = true,
         };
     }
 
     /// <summary>
     /// Allocates <paramref name="length"/> elements in the arena. Returns <c>false</c> when
-    /// <paramref name="length"/> is negative, exceeds <see cref="MaxArrayLength"/>, or exceeds remaining arena capacity.
+    /// <paramref name="length"/> is negative, exceeds <see cref="EffectiveMaxArrayLength"/>, or exceeds remaining arena capacity.
     /// </summary>
     public bool TryAllocate(int length, out DslArrayHandle handle, out Span<decimal> slice)
     {
-        if (length < 0 || length > MaxArrayLength)
+        if (length < 0 || length > EffectiveMaxArrayLength)
         {
             handle = default;
             slice = default;
@@ -240,12 +307,12 @@ public ref struct DslArrayArena
         if (_sharedBuffer is null && !_isScopedView)
         {
             int capacity = EffectiveCapacity;
-            _sharedBuffer = ArrayPool<decimal>.Shared.Rent(capacity);
+            _sharedBuffer = LargeBufferPool<decimal>.Rent(capacity);
             _buffer = _sharedBuffer.AsSpan(0, capacity);
         }
     }
 
-    /// <summary>Returns any owned backing array to <see cref="ArrayPool{T}.Shared"/>, clearing sensitive values.</summary>
+    /// <summary>Returns any owned backing array to <see cref="LargeBufferPool{T}"/>, clearing sensitive values.</summary>
     public void Dispose()
     {
         if (_isScopedView)
@@ -269,7 +336,7 @@ public ref struct DslArrayArena
         _baseCursor = 0;
         if (toReturn is not null)
         {
-            ArrayPool<decimal>.Shared.Return(toReturn, clearArray: true);
+            LargeBufferPool<decimal>.Return(toReturn, clearArray: true);
         }
     }
 }

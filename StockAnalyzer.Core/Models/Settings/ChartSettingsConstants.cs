@@ -128,21 +128,84 @@ public static class ChartSettingsConstants
     public const string DefaultAnchorPointColor = "#00FFFF";
     public const float DefaultDrawingFontSize = 12.0f;
     public const float MinDrawingFontSize = 8.0f;
-    public const float MaxDrawingFontSize = 32.0f;
+    public const float MaxDrawingFontSize = 48.0f;
+    public const float MinGhostProjectionFontSize = 6.0f;
+    public const float MaxGhostProjectionFontSize = MaxDrawingFontSize;
     public const float DefaultDrawingIconFontSize = 32.0f;
     public const float MinDrawingIconFontSize = 8.0f;
     public const float MaxDrawingIconFontSize = 128.0f;
+
+    // --- Unified Stroke & Line Thickness SSoT ---
+    public const double DefaultStrokeThicknessValue = 1.0;
+    public const double MinDefaultStrokeThickness = 0.1;
+    public const double MaxDefaultStrokeThickness = 10.0;
+    public const double MinIndicatorThickness = 0.5;
+    public const double MaxIndicatorThickness = 20.0;
+    public const double IndicatorThicknessStep = 0.5;
+    public const float DefaultBlockChartLineThickness = 1.5f;
+    public const float MinBlockChartLineThickness = 0.5f;
+    public const float MaxBlockChartLineThickness = 10.0f;
+    public const float DefaultReverseWatchLineThickness = 1.5f;
+    public const float MinReverseWatchLineThickness = 0.5f;
+    public const float MaxReverseWatchLineThickness = 10.0f;
+
+    // --- Block Chart & Reverse Watch Unified Bounds ---
+    public const decimal MinBlockChartPercentage = 0.01m;
+    public const decimal MaxBlockChartPercentage = 100m;
+    public const decimal MinBlockChartSize = 0.0001m;
+    public const decimal MinAtrMultiplier = 0.1m;
+    public const decimal MaxAtrMultiplier = 10.0m;
+    public const int MinPnfReversal = 1;
+    public const int MaxPnfReversal = 10;
+    public const int MinMultiWaveMaxLines = 1;
+    public const int MaxMultiWaveMaxLines = 20;
+    public const int MinReverseWatchPeriod = 1;
+    public const int MaxReverseWatchPeriod = 50_000;
+    public const int MinReverseWatchDataCount = 10;
+    public const int MaxReverseWatchDataCount = 1_000_000;
+
+    // --- Drawing Dialog Unified Spin Bounds (decimal mirrors for NumericUpDown x:Static) ---
+    public const decimal MinDrawingObjectThicknessDecimal = 1m;
+    public const decimal MaxDrawingObjectThicknessDecimal = 100m;
+    public const decimal MinDrawingRangeBarsDecimal = 1m;
+    public const decimal MaxDrawingRangeBarsDecimal = 1_000_000m;
+    public const decimal SsaMinEmbeddingDimensionDecimal = 2m;
+    public const decimal SsaMaxEmbeddingDimensionDecimal = 500m;
+    public const decimal SsaMinNumComponentsDecimal = 1m;
+    public const decimal SsaMaxNumComponentsDecimal = 50m;
+    public const decimal MinDefaultStrokeThicknessDecimal = (decimal)MinDefaultStrokeThickness;
+    public const decimal MaxDefaultStrokeThicknessDecimal = (decimal)MaxDefaultStrokeThickness;
+    public const decimal MinDrawingFontSizeDecimal = (decimal)MinDrawingFontSize;
+    public const decimal MaxDrawingFontSizeDecimal = (decimal)MaxDrawingFontSize;
+    public const decimal MinDrawingIconFontSizeDecimal = (decimal)MinDrawingIconFontSize;
+    public const decimal MaxDrawingIconFontSizeDecimal = (decimal)MaxDrawingIconFontSize;
+    public const decimal MinGhostProjectionFontSizeDecimal = (decimal)MinGhostProjectionFontSize;
+    public const decimal MaxGhostProjectionFontSizeDecimal = (decimal)MaxGhostProjectionFontSize;
+    public const decimal MinBlockChartLineThicknessDecimal = (decimal)MinBlockChartLineThickness;
+    public const decimal MaxBlockChartLineThicknessDecimal = (decimal)MaxBlockChartLineThickness;
+    public const decimal MinReverseWatchLineThicknessDecimal = (decimal)MinReverseWatchLineThickness;
+    public const decimal MaxReverseWatchLineThicknessDecimal = (decimal)MaxReverseWatchLineThickness;
+    public const decimal MinMultiWaveMaxLinesDecimal = MinMultiWaveMaxLines;
+    public const decimal MaxMultiWaveMaxLinesDecimal = MaxMultiWaveMaxLines;
+    public const decimal MinPnfReversalDecimal = MinPnfReversal;
+    public const decimal MaxPnfReversalDecimal = MaxPnfReversal;
+    public const decimal MinBlockChartAtrPeriodDecimal = StockAnalyzer.Core.Models.IndicatorDefaultConstants.BlockChartOverlayMinAtrPeriod;
+    public const decimal MaxBlockChartAtrPeriodDecimal = StockAnalyzer.Core.Models.IndicatorDefaultConstants.BlockChartOverlayMaxAtrPeriod;
 
     // --- Smart Guide & Snapping Defaults ---
     public const bool DefaultSmartGuidesEnabled = true;
     public const double DefaultSmartGuideSnapDistance = 5.0;
     public const double MinSmartGuideSnapDistance = 1.0;
     public const double MaxSmartGuideSnapDistance = 50.0;
+    public const decimal MinSmartGuideSnapDistanceDecimal = 1.0m;
+    public const decimal MaxSmartGuideSnapDistanceDecimal = 50.0m;
 
     // --- Control Point Auto-Hide Defaults ---
     public const int DefaultControlPointHideTimeoutSeconds = 5;
     public const int MinControlPointHideTimeoutSeconds = 1;
     public const int MaxControlPointHideTimeoutSeconds = 60;
+    public const decimal MinControlPointHideTimeoutSecondsDecimal = 1m;
+    public const decimal MaxControlPointHideTimeoutSecondsDecimal = 60m;
 
     // --- Scatter Analysis Heatmap ---
     public const string DefaultScatterHeatmapUpColor = "#FF00704A";

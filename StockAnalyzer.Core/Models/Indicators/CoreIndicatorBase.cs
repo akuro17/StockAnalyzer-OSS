@@ -4,9 +4,11 @@ using System.Threading.Tasks;
 using StockAnalyzer.Core.Models.Parameters;
 using StockAnalyzer.Core.Constants;
 using System;
+using System.Diagnostics;
 using System.Reflection;
 using StockAnalyzer.Core.Models.DivergenceCross;
 using StockAnalyzer.Core.Models.Confluence;
+using StockAnalyzer.Core.Services.Analysis;
 using System.Collections.Concurrent;
 using System.Threading;
 
@@ -374,6 +376,53 @@ public abstract class CoreIndicatorBase : ICoreIndicator
     }
 
     /// <summary>
+    /// Shared null/empty/cancellation wrapper for profile-aware calculations that bypass low static period caps,
+    /// recording slow-execution telemetry when elapsed time meets <see cref="IndicatorWorkloadEstimator.SlowIndicatorWarningElapsedMs"/>.
+    /// </summary>
+    protected IIndicatorResult CalculateGuardedWithProfile(
+        IReadOnlyList<CoreCandleData> candles,
+        Func<IReadOnlyList<CoreCandleData>, CancellationToken, IIndicatorResult> body,
+        CancellationToken cancellationToken,
+        ICollection<string>? warnings = null)
+    {
+        _values.Clear();
+
+        if (candles == null)
+        {
+            return IndicatorResult.Failure("Candles data is null.");
+        }
+
+        if (candles.Count == 0)
+        {
+            return IndicatorResult.Empty();
+        }
+
+        long startTimestamp = Stopwatch.GetTimestamp();
+        try
+        {
+            var result = body(candles, cancellationToken);
+            if (warnings is not null)
+            {
+                double elapsedMs = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
+                if (elapsedMs >= IndicatorWorkloadEstimator.SlowIndicatorWarningElapsedMs)
+                {
+                    warnings.Add(
+                        $"{Name} execution time ({elapsedMs:F0} ms) exceeded {IndicatorWorkloadEstimator.SlowIndicatorWarningElapsedMs} ms.");
+                }
+            }
+            return result;
+        }
+        catch (OperationCanceledException) when (cancellationToken.CanBeCanceled)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return IndicatorResult.Failure($"Calculation error: {ex.Message}");
+        }
+    }
+
+    /// <summary>
     /// Calculates the indicator directly from an input series with an optional dynamic periods series.
     /// Default implementation wraps CalculateSeriesCore with error handling.
     /// </summary>
@@ -434,6 +483,46 @@ public abstract class CoreIndicatorBase : ICoreIndicator
     /// Default implementation creates synthetic candles and delegates to CalculateCore.
     /// </summary>
     protected virtual IIndicatorResult CalculateSeriesCore(IReadOnlyList<decimal?> series, IReadOnlyList<decimal?>? dynamicPeriods = null)
+        => ExecuteSeriesOnCandles(series, CalculateCore);
+
+    /// <summary>
+    /// Shared profile-aware series entry point that validates inputs, slices past leading nulls, executes
+    /// <paramref name="candleRunner"/> on synthetic OHLCV candles, restores leading nulls, and preserves cancellation.
+    /// </summary>
+    protected IIndicatorResult CalculateSeriesViaCandleRunner(
+        IReadOnlyList<decimal?> series,
+        Func<IReadOnlyList<CoreCandleData>, IIndicatorResult> candleRunner)
+    {
+        ArgumentNullException.ThrowIfNull(candleRunner);
+        _values.Clear();
+
+        if (series == null)
+        {
+            return IndicatorResult.Failure("Series data is null.");
+        }
+
+        if (series.Count == 0)
+        {
+            return IndicatorResult.Empty();
+        }
+
+        try
+        {
+            return ExecuteSeriesOnCandles(series, candleRunner);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return IndicatorResult.Failure($"Series calculation error: {ex.Message}");
+        }
+    }
+
+    private IIndicatorResult ExecuteSeriesOnCandles(
+        IReadOnlyList<decimal?> series,
+        Func<IReadOnlyList<CoreCandleData>, IIndicatorResult> candleRunner)
     {
         int firstValidIdx = -1;
         for (int i = 0; i < series.Count; i++)
@@ -466,7 +555,7 @@ public abstract class CoreIndicatorBase : ICoreIndicator
                 fullSynthetic.Add(new CoreCandleData(baseTime.AddDays(i), val, val, val, val, 0));
             }
 
-            var legacyResult = CalculateCore(fullSynthetic);
+            var legacyResult = candleRunner(fullSynthetic);
             if (firstValidIdx > 0 && legacyResult.IsSuccessful)
             {
                 var sanitizedSeries = new Dictionary<string, IReadOnlyList<decimal?>>(StringComparer.OrdinalIgnoreCase);
@@ -507,7 +596,7 @@ public abstract class CoreIndicatorBase : ICoreIndicator
             syntheticCandles.Add(new CoreCandleData(today.AddDays(originalIdx), val, val, val, val, 0));
         }
 
-        var result = CalculateCore(syntheticCandles);
+        var result = candleRunner(syntheticCandles);
         if (!result.IsSuccessful)
         {
             ClearInstanceSeriesProperties();
@@ -601,6 +690,9 @@ public abstract class CoreIndicatorBase : ICoreIndicator
 
     /// <summary>
     /// Calculates the indicator values/objects in parallel by partitioning the candle data indices.
+    /// Only for non-recursive indicators whose value at a bar is a function of a fixed window of the input (SMA, Bollinger Bands).
+    /// A recursive indicator (one that carries its previous result: EMA, Wilder smoothing, RSI, MACD, ...) must not use it: splitting such a series
+    /// changes the values (see docs/SA_ARCHITECTURE_RULES.md, parallel splitting rule).
     /// </summary>
     protected IReadOnlyList<TResult> CalculateParallel<TResult>(
         IReadOnlyList<CoreCandleData> candles,
@@ -631,6 +723,8 @@ public abstract class CoreIndicatorBase : ICoreIndicator
 
     /// <summary>
     /// Asynchronous version of CalculateParallel for candles.
+    /// Only for non-recursive fixed-window indicators (SMA, Bollinger Bands); a recursive indicator must not use it
+    /// (see docs/SA_ARCHITECTURE_RULES.md, parallel splitting rule).
     /// </summary>
     protected async Task<IReadOnlyList<TResult>> CalculateParallelAsync<TResult>(
         IReadOnlyList<CoreCandleData> candles,
@@ -666,6 +760,9 @@ public abstract class CoreIndicatorBase : ICoreIndicator
 
     /// <summary>
     /// Calculates the indicator values/objects in parallel by partitioning price series indices.
+    /// Only for non-recursive indicators whose value at a bar is a function of a fixed window of the input (SMA, Bollinger Bands).
+    /// A recursive indicator (one that carries its previous result: EMA, Wilder smoothing, RSI, MACD, ...) must not use it: splitting such a series
+    /// changes the values (see docs/SA_ARCHITECTURE_RULES.md, parallel splitting rule).
     /// </summary>
     protected IReadOnlyList<TResult> CalculateParallel<TResult>(
         IReadOnlyList<decimal?> series,
@@ -696,6 +793,8 @@ public abstract class CoreIndicatorBase : ICoreIndicator
 
     /// <summary>
     /// Asynchronous version of CalculateParallel for price series.
+    /// Only for non-recursive fixed-window indicators (SMA, Bollinger Bands); a recursive indicator must not use it
+    /// (see docs/SA_ARCHITECTURE_RULES.md, parallel splitting rule).
     /// </summary>
     protected async Task<IReadOnlyList<TResult>> CalculateParallelAsync<TResult>(
         IReadOnlyList<decimal?> series,

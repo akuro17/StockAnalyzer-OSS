@@ -27,12 +27,15 @@ public static class MatrixProfileMath
         int queryStart,
         int queryLength,
         Span<double> distances,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        int? maxQueryLengthOverride = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
+        int maxQuery = Math.Max(IndicatorDefaultConstants.MatrixProfileMinQueryLength,
+            maxQueryLengthOverride ?? IndicatorDefaultConstants.MatrixProfileMaxQueryLength);
         if (queryLength < IndicatorDefaultConstants.MatrixProfileMinQueryLength ||
-            queryLength > IndicatorDefaultConstants.MatrixProfileMaxQueryLength)
+            queryLength > maxQuery)
         {
             throw new ArgumentOutOfRangeException(nameof(queryLength));
         }
@@ -53,12 +56,6 @@ public static class MatrixProfileMath
             }
         }
 
-        Span<double> qNorm = stackalloc double[queryLength];
-        if (!ZNormalization.TryNormalize(querySlice, qNorm))
-        {
-            return false;
-        }
-
         int ez = Math.Max(1, queryLength / IndicatorDefaultConstants.MatrixProfileExclusionDivisor);
         int maxJ = Math.Min(distances.Length - 1, queryStart - ez);
         if (maxJ < 0)
@@ -66,55 +63,74 @@ public static class MatrixProfileMath
             return false;
         }
 
-        double invM = 1.0 / queryLength;
-        for (int j = 0; j <= maxJ; j++)
+        double[]? rentedQNorm = queryLength > MathBufferLimits.StackAllocThreshold
+            ? ArrayPool<double>.Shared.Rent(queryLength)
+            : null;
+        try
         {
-            if ((j & 63) == 0)
+            Span<double> qNorm = rentedQNorm != null ? rentedQNorm.AsSpan(0, queryLength) : stackalloc double[queryLength];
+            if (!ZNormalization.TryNormalize(querySlice, qNorm))
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                return false;
             }
 
-            ReadOnlySpan<double> cand = prices.Slice(j, queryLength);
-            double sum = 0.0;
-            bool finite = true;
-            for (int u = 0; u < queryLength; u++)
+            double invM = 1.0 / queryLength;
+            for (int j = 0; j <= maxJ; j++)
             {
-                double val = cand[u];
-                if (!double.IsFinite(val))
+                if ((j & 63) == 0)
                 {
-                    finite = false;
-                    break;
+                    cancellationToken.ThrowIfCancellationRequested();
                 }
-                sum += val;
+
+                ReadOnlySpan<double> cand = prices.Slice(j, queryLength);
+                double sum = 0.0;
+                bool finite = true;
+                for (int u = 0; u < queryLength; u++)
+                {
+                    double val = cand[u];
+                    if (!double.IsFinite(val))
+                    {
+                        finite = false;
+                        break;
+                    }
+                    sum += val;
+                }
+
+                if (!finite)
+                {
+                    continue;
+                }
+
+                double meanJ = sum * invM;
+                double varSum = 0.0;
+                double cross = 0.0;
+                for (int u = 0; u < queryLength; u++)
+                {
+                    double dev = cand[u] - meanJ;
+                    varSum += dev * dev;
+                    cross += dev * qNorm[u];
+                }
+
+                double sigmaJ = Math.Sqrt(varSum * invM);
+                if (sigmaJ <= ZNormalization.FlatSigmaEpsilon || !double.IsFinite(sigmaJ))
+                {
+                    continue;
+                }
+
+                double corr = Math.Clamp(cross / (queryLength * sigmaJ), -1.0, 1.0);
+                double distSq = Math.Max(0.0, 2.0 * queryLength * (1.0 - corr));
+                distances[j] = Math.Sqrt(distSq);
             }
 
-            if (!finite)
-            {
-                continue;
-            }
-
-            double meanJ = sum * invM;
-            double varSum = 0.0;
-            double cross = 0.0;
-            for (int u = 0; u < queryLength; u++)
-            {
-                double dev = cand[u] - meanJ;
-                varSum += dev * dev;
-                cross += dev * qNorm[u];
-            }
-
-            double sigmaJ = Math.Sqrt(varSum * invM);
-            if (sigmaJ <= ZNormalization.FlatSigmaEpsilon || !double.IsFinite(sigmaJ))
-            {
-                continue;
-            }
-
-            double corr = Math.Clamp(cross / (queryLength * sigmaJ), -1.0, 1.0);
-            double distSq = Math.Max(0.0, 2.0 * queryLength * (1.0 - corr));
-            distances[j] = Math.Sqrt(distSq);
+            return true;
         }
-
-        return true;
+        finally
+        {
+            if (rentedQNorm != null)
+            {
+                ArrayPool<double>.Shared.Return(rentedQNorm);
+            }
+        }
     }
 
     /// <summary>
@@ -129,7 +145,8 @@ public static class MatrixProfileMath
         int horizon,
         int topK,
         IList<HistoricalMatch> matches,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        int? maxQueryLengthOverride = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(matches);
@@ -158,7 +175,7 @@ public static class MatrixProfileMath
         try
         {
             Span<double> profile = pooled != null ? pooled.AsSpan(0, profileLen) : stackalloc double[profileLen];
-            if (!ComputeCausalLeftDistanceProfile(prices, queryStart, queryLength, profile, cancellationToken))
+            if (!ComputeCausalLeftDistanceProfile(prices, queryStart, queryLength, profile, cancellationToken, maxQueryLengthOverride))
             {
                 return;
             }

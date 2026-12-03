@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Tests.Common;
 using Xunit;
@@ -295,5 +297,203 @@ public class RobustRegressionMathTests
         });
 
         Assert.True(allocated == 0, $"The overload allocated {allocated} bytes in every one of {AllocationProbe.Samples} samples.");
+    }
+
+    // ----- MP-4A: Scalable exact decimal Theil-Sen O(W log^2 W) oracle equivalence & scale tests -----
+
+    [Fact]
+    public void ScalableTheilSen_MatchesExactQuadraticOracle_AcrossAllWindows2To70()
+    {
+        var rnd = new Random(20261203);
+        for (int w = 2; w <= 70; w++)
+        {
+            decimal[] window = RandomWindow(rnd, w);
+            decimal[] scratch = new decimal[RobustRegressionMath.ScratchLength(w, siegel: false)];
+
+            bool oracleOk = RobustRegressionMath.TryFit(window, siegel: false, scratch, 70, out RobustLine oracleLine);
+            bool scalableOk = RobustRegressionMath.TryFitScalableTheilSen(window, out RobustLine scalableLine, maxWindowLength: 70);
+
+            Assert.True(oracleOk, $"Oracle failed at W={w}");
+            Assert.True(scalableOk, $"Scalable failed at W={w}");
+            Assert.Equal(oracleLine, scalableLine);
+        }
+    }
+
+    [Theory]
+    [InlineData(35)]
+    [InlineData(52)]
+    [InlineData(70)]
+    public void ScalableTheilSen_MatchesOracle_OnDenseTiesConstantAndExtremeScales(int w)
+    {
+        // 1. Constant series
+        decimal[] constant = Enumerable.Repeat(123.456m, w).ToArray();
+        AssertMatchesOracle(constant);
+
+        // 2. High tie density (staircase quantized slopes: many exact ties)
+        var rnd = new Random(99 + w);
+        decimal[] tied = new decimal[w];
+        for (int i = 0; i < w; i++)
+        {
+            tied[i] = 100m + ((i / 3) * 0.5m) + (rnd.Next(0, 3) * 0.25m);
+        }
+        AssertMatchesOracle(tied);
+
+        // 3. Linear plus outliers
+        decimal[] linearOutliers = new decimal[w];
+        for (int i = 0; i < w; i++)
+        {
+            linearOutliers[i] = 50m + (1.25m * i) + (i % 7 == 0 ? 40m : 0m);
+        }
+        AssertMatchesOracle(linearOutliers);
+
+        // 4. Very small scale decimals (1e-12)
+        decimal[] micro = new decimal[w];
+        for (int i = 0; i < w; i++)
+        {
+            micro[i] = 0.000001m + (i * 0.000000000003m) + (rnd.Next(-5, 6) * 1e-12m);
+        }
+        AssertMatchesOracle(micro);
+
+        // 5. Large scale decimals (1e9)
+        decimal[] macro = new decimal[w];
+        for (int i = 0; i < w; i++)
+        {
+            macro[i] = 1_000_000_000m + (i * 12345.67m) + (rnd.Next(-100, 101) * 100m);
+        }
+        AssertMatchesOracle(macro);
+    }
+
+    [Fact]
+    public void ScalableTheilSenSlope_MatchesOracleWithGappedOffsets()
+    {
+        int[] offsets = { 0, 2, 5, 6, 10, 13, 19, 25, 31, 40, 44, 51, 59, 62, 70, 75, 81, 88, 92, 100, 105, 111, 120, 128, 135, 142, 150, 155, 162, 170, 179, 185, 190, 200, 211 };
+        var rnd = new Random(404);
+        decimal[] values = offsets.Select(x => 50m + (0.375m * x) + Math.Round((decimal)((rnd.NextDouble() - 0.5) * 4.0), 3)).ToArray();
+
+        // Oracle via exact pair slopes
+        var allSlopes = new List<decimal>();
+        for (int i = 0; i < offsets.Length - 1; i++)
+        {
+            for (int j = i + 1; j < offsets.Length; j++)
+            {
+                allSlopes.Add((values[j] - values[i]) / (offsets[j] - offsets[i]));
+            }
+        }
+        allSlopes.Sort();
+        int m = allSlopes.Count;
+        decimal oracleSlope = (m & 1) == 1 ? allSlopes[m / 2] : (allSlopes[(m / 2) - 1] + allSlopes[m / 2]) / 2m;
+
+        Assert.True(RobustRegressionMath.TryTheilSenSlopeScalable(offsets, values, out decimal scalableSlope));
+        Assert.Equal(oracleSlope, scalableSlope);
+    }
+
+    [Fact]
+    public void ScalableTheilSen_ExceedsLegacyHardCap500_AndHonorsCancellation()
+    {
+        int w = 750;
+        decimal[] window = new decimal[w];
+        for (int i = 0; i < w; i++)
+        {
+            window[i] = 200m + (1.5m * i) + (i % 11 == 0 ? 15m : 0m);
+        }
+
+        Assert.True(RobustRegressionMath.TryFitScalableTheilSen(window, out RobustLine line, maxWindowLength: 1000));
+        Assert.InRange(line.Slope, 1.49m, 1.51m);
+
+        using var cts = new System.Threading.CancellationTokenSource();
+        cts.Cancel();
+        Assert.Throws<OperationCanceledException>(() =>
+            RobustRegressionMath.TryFitScalableTheilSen(window, out _, maxWindowLength: 1000, cts.Token));
+    }
+
+    [Fact]
+    public void ScalableTheilSenSlope_IsTranslationInvariantUnderLargeOffsetsAndExtremeIntRange()
+    {
+        int[] baseOffsets = new int[40];
+        for (int i = 0; i < baseOffsets.Length; i++)
+        {
+            baseOffsets[i] = (i * 5) + (i % 3);
+        }
+
+        const int shift = 1_000_000_000;
+        int[] shiftedOffsets = baseOffsets.Select(x => x + shift).ToArray();
+        var rnd = new Random(512);
+        decimal[] values = baseOffsets.Select(x => 25m + (0.125m * x) + Math.Round((decimal)(rnd.NextDouble() * 3.0), 4)).ToArray();
+
+        Assert.True(RobustRegressionMath.TryTheilSenSlopeScalable(baseOffsets, values, out decimal baseSlope));
+        Assert.True(RobustRegressionMath.TryTheilSenSlopeScalable(shiftedOffsets, values, out decimal shiftedSlope));
+        Assert.Equal(baseSlope, shiftedSlope);
+
+        // Extreme int.MinValue .. int.MaxValue gaps across n >= 33 elements remain dx > 0 and overflow-safe.
+        int[] extremeOffsets = new int[36];
+        decimal[] extremeValues = new decimal[36];
+        for (int i = 0; i < extremeOffsets.Length; i++)
+        {
+            extremeOffsets[i] = checked((int)(int.MinValue + (i * 110_000_000L)));
+            extremeValues[i] = 1_000m + (i * 0.5m);
+        }
+
+        Assert.True(RobustRegressionMath.TryTheilSenSlopeScalable(extremeOffsets, extremeValues, out decimal extremeSlope));
+        Assert.True(extremeSlope > 0m);
+    }
+
+    [Fact]
+    public void ScalableTheilSen_ExactRationalOneThirdTieAndExpandedBandAbove512()
+    {
+        // > 512 collinear pairs with repeating decimal slope 1m/3m alongside noisy tails (sLo < 1/3 < sHi).
+        int w = 70;
+        decimal[] window = new decimal[w];
+        for (int i = 0; i < w; i++)
+        {
+            window[i] = i < 45
+                ? 100m + (i / 3m)
+                : 100m + (i / 3m) + ((i % 2 == 0 ? 1m : -1m) * 5m);
+        }
+
+        AssertMatchesOracle(window);
+
+        // Dense near-tie window producing 512 < span <= 65,536 inside narrowed bracket.
+        int wMedium = 70;
+        decimal[] nearTies = new decimal[wMedium];
+        for (int i = 0; i < wMedium; i++)
+        {
+            nearTies[i] = 100m * i + (i % 7) * 1e-22m + (i == 0 ? 1m : 0m);
+        }
+        AssertMatchesOracle(nearTies);
+    }
+
+    [Fact]
+    public void ScalableTheilSen_Above65536Pairs_DistinguishesUniformTiesFromDenseDistinctCluster()
+    {
+        // Case 1: > 65,536 uniform identical slopes (399 * 398 / 2 = 79,401 identical pairs at 0.25m) + 1 outlier.
+        int wUniform = 400;
+        decimal[] uniformWithOutlier = new decimal[wUniform];
+        uniformWithOutlier[0] = 1000m;
+        for (int i = 1; i < wUniform; i++)
+        {
+            uniformWithOutlier[i] = 100m + (0.25m * i);
+        }
+
+        Assert.True(RobustRegressionMath.TryFitScalableTheilSen(uniformWithOutlier, out RobustLine uniformLine, maxWindowLength: 1000));
+        Assert.Equal(0.25m, uniformLine.Slope);
+
+        // Case 2: > 65,536 distinct slopes tightly clustered inside [wideLo, wideHi] (420 * 419 / 2 = 87,990 pairs).
+        int wDense = 420;
+        decimal[] denseCluster = new decimal[wDense];
+        for (int i = 0; i < wDense; i++)
+        {
+            long noise = ((i * 73L) + ((long)i * i * 17L)) % 997L;
+            denseCluster[i] = (100m * i) + (noise * 1e-25m);
+        }
+
+        Assert.False(RobustRegressionMath.TryFitScalableTheilSen(denseCluster, out _, maxWindowLength: 1000));
+    }
+
+    private static void AssertMatchesOracle(decimal[] window)
+    {
+        decimal[] scratch = new decimal[RobustRegressionMath.ScratchLength(window.Length, siegel: false)];
+        Assert.True(RobustRegressionMath.TryFit(window, siegel: false, scratch, 70, out RobustLine oracleLine));
+        Assert.True(RobustRegressionMath.TryFitScalableTheilSen(window, out RobustLine scalableLine, maxWindowLength: 70));
+        Assert.Equal(oracleLine, scalableLine);
     }
 }

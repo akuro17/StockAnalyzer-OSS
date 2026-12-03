@@ -719,6 +719,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
     private readonly IBacktestEvaluationService? _backtestEvaluationService;
     private readonly IBacktestDefaultSettingsManager? _backtestDefaultSettingsManager;
     private readonly IBacktestSettingsCoordinator? _backtestSettingsCoordinator;
+    private readonly StockAnalyzer.Core.Services.IPerformanceProfileService? _performanceProfileService;
     private long _backtestGeneration;
     private CancellationTokenSource? _backtestCts;
     private readonly object _backtestGate = new();
@@ -1031,11 +1032,27 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
                 var (evaluationStartUtc, evaluationEndUtc, resolvedFrame) = defaultSettings.ResolveTargetDataAndPeriod();
                 frame = resolvedFrame;
 
-                var results = new Dictionary<string, Dictionary<string, object?>>(StringComparer.OrdinalIgnoreCase);
+                var profileService = _performanceProfileService ?? App.Current?.Services?.GetService<StockAnalyzer.Core.Services.IPerformanceProfileService>();
+                int effectiveParallelism = Math.Max(
+                    1,
+                    profileService?.ResolveEffectiveResources().EffectiveParallelism.Value
+                    ?? Math.Max(1, Math.Min(4, Environment.ProcessorCount)));
 
-                foreach (var item in items)
+                var resultsByIndex = new Dictionary<string, object?>?[items.Count];
+                var parallelOptions = new ParallelOptions
                 {
-                    if (cts.Token.IsCancellationRequested || gen != _backtestGeneration) break;
+                    MaxDegreeOfParallelism = effectiveParallelism,
+                    CancellationToken = cts.Token
+                };
+
+                await Parallel.ForEachAsync(Enumerable.Range(0, items.Count), parallelOptions, async (index, token) =>
+                {
+                    if (token.IsCancellationRequested || gen != Volatile.Read(ref _backtestGeneration))
+                    {
+                        return;
+                    }
+
+                    var item = items[index];
                     try
                     {
                         BacktestReport? report = null;
@@ -1055,14 +1072,14 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
                                 defaultSettings.BootstrapIterations,
                                 domainTree);
 
-                            PreparedBacktestRun prepared = await prepService.PrepareAsync(snapshot, cts.Token).ConfigureAwait(false);
+                            PreparedBacktestRun prepared = await prepService.PrepareAsync(snapshot, token).ConfigureAwait(false);
                             var artifact = evalService.Evaluate(
                                 prepared.Input,
                                 prepared.Configuration,
                                 prepared.StrategySpecification,
                                 prepared.ReportOptions,
                                 samplingEvidence: null,
-                                cts.Token);
+                                token);
 
                             if (artifact.Result.Status == RunStatus.Completed)
                             {
@@ -1072,18 +1089,24 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
                         else if (engine != null && reportGen != null)
                         {
                             var candles = await dataService.LoadCandlesAsync(item.Symbol, frame, count: 0).ConfigureAwait(false);
-                            if (candles == null || candles.Count < 2) continue;
+                            if (candles == null || candles.Count < 2)
+                            {
+                                return;
+                            }
 
                             var rawBars = ImmutableArray.CreateRange(candles);
                             (ImmutableArray<CandleData> bars, int evaluationStartIndex) = BacktestRunPreparationService.BuildEvaluationWindow(
                                 rawBars,
                                 evaluationStartUtc,
                                 evaluationEndUtc);
-                            if (bars.Length == 0) continue;
+                            if (bars.Length == 0)
+                            {
+                                return;
+                            }
 
                             IBacktestStrategy strategy = ConditionBasedBacktestStrategy.FromTree(domainTree, risk);
                             var input = new BacktestInput(bars, item.Symbol, frame, BacktestInput.CurrentDataVersion, evaluationStartUtc, evaluationEndUtc, evaluationStartIndex, evaluationStartIndex);
-                            var result = engine.Run(input, config, strategy, cts.Token);
+                            var result = engine.Run(input, config, strategy, token);
                             if (result.Status == RunStatus.Completed)
                             {
                                 int annualPeriods = reportDefaults.AnnualPeriodsByFrame.TryGetValue(frame, out int ap) ? ap : 252;
@@ -1110,36 +1133,42 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
                                     metricDict[BacktestMetricColumnRegistry.MetricMemberPrefix + def.Name] = mv.Value;
                                 }
                             }
-                            results[item.Symbol] = metricDict;
-
-                            if (!cts.Token.IsCancellationRequested && gen == _backtestGeneration)
-                            {
-                                _ = _dispatcherService.PostAsync(() =>
-                                {
-                                    if (gen != _backtestGeneration) return Task.CompletedTask;
-                                    item.SetMetricValues(metricDict);
-                                    return Task.CompletedTask;
-                                });
-                            }
+                            resultsByIndex[index] = metricDict;
                         }
+                    }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested || gen != Volatile.Read(ref _backtestGeneration))
+                    {
+                        // Superseded by newer backtest evaluation or cancellation.
                     }
                     catch (Exception ex)
                     {
                         _logger.LogWarning(ex, "Failed to run backtest for ticker {Symbol}", item.Symbol);
                     }
-                }
+                }).ConfigureAwait(false);
 
                 await _dispatcherService.PostAsync(() =>
                 {
                     if (gen != _backtestGeneration) return Task.CompletedTask;
                     IsEvaluatingBacktestTemplate = false;
-                    foreach (var item in items)
+                    for (int i = 0; i < items.Count; i++)
                     {
-                        if (!results.ContainsKey(item.Symbol))
+                        if (resultsByIndex[i] is { } metrics)
                         {
-                            item.ClearMetricValues();
+                            items[i].SetMetricValues(metrics);
+                        }
+                        else
+                        {
+                            items[i].ClearMetricValues();
                         }
                     }
+                    return Task.CompletedTask;
+                }).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                await _dispatcherService.PostAsync(() =>
+                {
+                    if (gen == _backtestGeneration) IsEvaluatingBacktestTemplate = false;
                     return Task.CompletedTask;
                 }).ConfigureAwait(false);
             }
@@ -1193,9 +1222,11 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         StockAnalyzer.Core.Services.ITimeFrameManager? timeFrameManager = null,
         StockAnalyzer.Core.Services.Analysis.IMarketBreadthSeriesProvider? marketBreadthSeriesProvider = null,
         IStockAnalyzerSettings? settings = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        StockAnalyzer.Core.Services.IPerformanceProfileService? performanceProfileService = null)
     {
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _performanceProfileService = performanceProfileService;
         _rsRatingRefreshDebounceMilliseconds = settings?.RsRatingRefreshDebounceMilliseconds
             ?? new MarketDataSettings().RsRatingRefreshDebounceMilliseconds;
         _timeFrameManager = timeFrameManager;
@@ -1800,9 +1831,9 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             // 1. Add to master registry
             await _marketDataProvider.AddTickersAsync(tickers);
 
-            // 2. Add to target profiles (multi-selection) or fallback to active profile
+            // 2. Add to the lists chosen in the dialog (an empty list means the master list only), or, for the Bulk Import command that has no dialog (null), to the active list
             Guid? syncTargetId = null;
-            if (targetProfileIds != null && targetProfileIds.Count > 0)
+            if (targetProfileIds != null)
             {
                 var validTarget = targetProfileIds.FirstOrDefault(id => id != AllTickersId);
                 syncTargetId = validTarget != Guid.Empty ? validTarget : null;
@@ -2265,12 +2296,12 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             // 1. Add to master registry
             await _marketDataProvider.AddTickerAsync(symbol);
 
-            // 2. Add to target profiles (multi-selection) or fallback to active profile
+            // 2. Add to the lists chosen in the dialog. No chosen list means the master list only (the dialog pre-selects the active list).
             Guid? syncTargetId = null;
             if (result.TargetProfileIds != null && result.TargetProfileIds.Count > 0)
             {
                 var validTarget = result.TargetProfileIds.FirstOrDefault(id => id != AllTickersId);
-                syncTargetId = validTarget != Guid.Empty ? validTarget : (targetProfileId != AllTickersId ? targetProfileId : null);
+                syncTargetId = validTarget != Guid.Empty ? validTarget : null;
                 await Task.Run(() =>
                 {
                     foreach (var profileId in result.TargetProfileIds)
@@ -2281,14 +2312,6 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
                             _watchlistManager.AddTickersToProfile(profileId, new[] { symbol });
                         }
                     }
-                });
-            }
-            else if (targetProfileId != AllTickersId)
-            {
-                syncTargetId = targetProfileId;
-                await Task.Run(() =>
-                {
-                    _watchlistManager.AddTickersToProfile(targetProfileId, new[] { symbol });
                 });
             }
 

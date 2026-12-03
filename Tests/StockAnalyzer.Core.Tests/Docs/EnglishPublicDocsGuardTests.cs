@@ -34,9 +34,10 @@ public sealed class EnglishPublicDocsGuardTests
 
         Assert.Contains(@"Source = 'docs\indicators_formulas.md'; Destination = 'docs\indicators_formulas.md'", helper, StringComparison.Ordinal);
         Assert.Contains(@"Source = 'docs\ja\API_SPECIFICATION.md'; Destination = 'docs\API_SPECIFICATION.md'", helper, StringComparison.Ordinal);
-        Assert.Contains(@"Source = 'docs\SKILL\formula_code_reference_policy.md'; Destination = 'docs\SKILL\formula_code_reference_policy.md'", helper, StringComparison.Ordinal);
+        Assert.Contains(@"Source = 'docs\SKILL\formula_code_reference_policy.md'; Destination = 'docs\formula_code_reference_policy.md'", helper, StringComparison.Ordinal);
         Assert.Contains("Replace('docs/ja/API_SPECIFICATION.md', 'docs/API_SPECIFICATION.md')", helper, StringComparison.Ordinal);
-        Assert.Contains("Replace('](../SKILL/formula_code_reference_policy.md#', '](SKILL/formula_code_reference_policy.md#')", helper, StringComparison.Ordinal);
+        Assert.Contains("Replace('](../SKILL/formula_code_reference_policy.md#', '](formula_code_reference_policy.md#')", helper, StringComparison.Ordinal);
+        Assert.Contains("Replace('](SKILL/formula_code_reference_policy.md#', '](formula_code_reference_policy.md#')", helper, StringComparison.Ordinal);
         Assert.Contains("Replace('docs/Github/', 'docs/')", helper, StringComparison.Ordinal);
         Assert.Contains("Replace('docs/OSS/', 'docs/ReferenceManual/')", helper, StringComparison.Ordinal);
     }
@@ -89,14 +90,15 @@ public sealed class EnglishPublicDocsGuardTests
     }
 
     [Fact]
-    public void ExportFilesScript_UsesTheSharedRules_KeepsDocsSkill_AndStopsOnJapaneseText()
+    public void ExportFilesScript_UsesTheSharedRules_KeepsAllowedDocsOnlyAtTheDocsTopLevel_AndStopsOnJapaneseText()
     {
         string script = ReadRepositoryFile(".agent", "skills", "sa_release_file", "scripts", "prepare_oss_files.ps1");
 
         Assert.Contains(@"""..\..\_shared\oss_doc_publication.ps1""", script, StringComparison.Ordinal);
         Assert.Contains("foreach ($mapping in $OssDocMappings)", script, StringComparison.Ordinal);
-        // The step-5 audit matches files by name only: the three destination names in $AllowedPublicDocs keep docs\SKILL\ and docs\API_SPECIFICATION.md.
+        // The step-5 audit keeps a file whose name is in $AllowedPublicDocs only when it sits directly in docs\ (a same-named file in a subfolder, such as the old docs\SKILL\ copy, is removed).
         Assert.Contains("@($OssDocMappings | ForEach-Object { Split-Path $_.Destination -Leaf })", script, StringComparison.Ordinal);
+        Assert.Contains("return -not (($relPath -notmatch '[\\\\/]') -and ($AllowedPublicDocs -contains $_.Name))", script, StringComparison.Ordinal);
         Assert.Contains(@"($OssDocMappings | ForEach-Object { $_.Source -replace '\\', '/' })", script, StringComparison.Ordinal);
         Assert.Contains("Convert-OssDocText -Text $newContent -DestinationRelPath $relativeMarkdown", script, StringComparison.Ordinal);
         Assert.Contains("@(Find-OssNonEnglishLines -Root $TargetDir)", script, StringComparison.Ordinal);

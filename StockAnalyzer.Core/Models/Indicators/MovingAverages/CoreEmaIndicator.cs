@@ -1,6 +1,4 @@
-using System;
 using System.Collections.Generic;
-using StockAnalyzer.Core.Constants;
 using StockAnalyzer.Core.Models.Parameters;
 
 namespace StockAnalyzer.Core.Models.Indicators.MovingAverages;
@@ -30,7 +28,8 @@ public class CoreEmaIndicator : CoreIndicatorBase
             return IndicatorResult.Success(_values);
         }
 
-        var results = CalculateParallel(series, CalculateSegment);
+        // The EMA carries its previous value, so the series is calculated in one pass from its first bar: the value at a bar depends only on the bars up to it.
+        var results = CalculateSequential(series);
 
         _values.Clear();
         _values.AddRange(results);
@@ -38,17 +37,15 @@ public class CoreEmaIndicator : CoreIndicatorBase
         return IndicatorResult.Success(_values);
     }
 
-    private List<decimal?> CalculateSegment(IReadOnlyList<decimal?> series, int start, int end)
+    private List<decimal?> CalculateSequential(IReadOnlyList<decimal?> series)
     {
-        var results = new List<decimal?>(end - start);
-
-        int overlap = Period * IndicatorDefaultConstants.EmaConvergenceMultiplier;
-        int calcStart = Math.Max(0, start - overlap);
+        int end = series.Count;
+        var results = new List<decimal?>(end);
 
         decimal? ema = null;
         decimal multiplier = 2m / (Period + 1);
 
-        for (int i = calcStart; i < end; i++)
+        for (int i = 0; i < end; i++)
         {
             if (i < Period - 1)
             {
@@ -86,10 +83,7 @@ public class CoreEmaIndicator : CoreIndicatorBase
                 }
             }
 
-            if (i >= start)
-            {
-                results.Add(ema);
-            }
+            results.Add(ema);
         }
 
         return results;

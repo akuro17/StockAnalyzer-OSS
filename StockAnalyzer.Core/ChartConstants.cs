@@ -85,8 +85,9 @@ public static class ChartConstants
     public const double DefaultValueAreaPercent = 0.70;
 
     // EMA / Recursive Indicator Convergence
-    // Multiplier for calculating warmup overlap period.
-    // Period * EmaConvergenceMultiplier steps provides 99.9% convergence for recursive indicators.
+    // History budget multiplier of the screener (bars loaded = Period * EmaConvergenceMultiplier + offset + margin, with a floor). It does not change an
+    // indicator value; the seed weight left after Period * 5 bars is 4.5e-5 for an EMA(14) and 5.6e-3 for a Wilder average(14).
+    // See IndicatorDefaultConstants.EmaConvergenceMultiplier.
     public const int EmaConvergenceMultiplier = IndicatorDefaultConstants.EmaConvergenceMultiplier;
 
     // Rendering Parameters - Bounds Calculation

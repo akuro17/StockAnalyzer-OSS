@@ -211,16 +211,19 @@
                   <TextBox Text="{Binding CommissionPerUnitText, Mode=TwoWay}" AutomationProperties.AutomationId="{x:Static ui:PrlUiConstants.UnitCommission}"
                            AutomationProperties.Name="{l:Localize Rl.UnitCost}" />
                 </StackPanel>
-                <StackPanel Grid.Row="1" Grid.Column="1" Spacing="{x:Static ui:PrlUiLayout.LabelGap}">
-                  <TextBlock Classes="label" Text="{l:Localize Rl.Slippage}" />
-                  <TextBox Text="{Binding SlippageRatioText, Mode=TwoWay}" AutomationProperties.AutomationId="{x:Static ui:PrlUiConstants.Slippage}"
+                <!-- The label and its "?" share the first row; the input is declared before the "?" so Tab stops on the "?" right after the input. -->
+                <Grid Grid.Row="1" Grid.Column="1" ColumnDefinitions="Auto,Auto,*" RowDefinitions="Auto,Auto" RowSpacing="{x:Static ui:PrlUiLayout.LabelGap}">
+                  <TextBlock Classes="label" Text="{l:Localize Rl.Slippage}" VerticalAlignment="Center" />
+                  <TextBox Grid.Row="1" Grid.ColumnSpan="3" Text="{Binding SlippageRatioText, Mode=TwoWay}" AutomationProperties.AutomationId="{x:Static ui:PrlUiConstants.Slippage}"
                            AutomationProperties.Name="{l:Localize Rl.Slippage}" />
-                </StackPanel>
-                <StackPanel Grid.Row="2" Spacing="{x:Static ui:PrlUiLayout.LabelGap}">
-                  <TextBlock Classes="label" Text="{l:Localize Rl.Liquidation}" />
-                  <TextBox Text="{Binding LiquidationPenaltyText, Mode=TwoWay}" AutomationProperties.AutomationId="{x:Static ui:PrlUiConstants.Liquidation}"
+                  <controls:HelpTip Grid.Column="1" Margin="{x:Static ui:HelpTipUiLayout.LabelGapMargin}" Text="{l:Localize Rl.Help.Slippage}" />
+                </Grid>
+                <Grid Grid.Row="2" ColumnDefinitions="Auto,Auto,*" RowDefinitions="Auto,Auto" RowSpacing="{x:Static ui:PrlUiLayout.LabelGap}">
+                  <TextBlock Classes="label" Text="{l:Localize Rl.Liquidation}" VerticalAlignment="Center" />
+                  <TextBox Grid.Row="1" Grid.ColumnSpan="3" Text="{Binding LiquidationPenaltyText, Mode=TwoWay}" AutomationProperties.AutomationId="{x:Static ui:PrlUiConstants.Liquidation}"
                            AutomationProperties.Name="{l:Localize Rl.Liquidation}" />
-                </StackPanel>
+                  <controls:HelpTip Grid.Column="1" Margin="{x:Static ui:HelpTipUiLayout.LabelGapMargin}" Text="{l:Localize Rl.Help.Liquidation}" />
+                </Grid>
               </Grid>
               <TextBlock Classes="warning" Text="{Binding CostsMessage}" IsVisible="{Binding CostsMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
             </StackPanel>

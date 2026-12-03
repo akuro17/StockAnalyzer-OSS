@@ -9,6 +9,23 @@
             <TextBlock Text="{l:Localize Settings_TrainingWizard_Intro}" TextWrapping="Wrap"
                        FontSize="{DynamicResource HelperFontSize}"
                        Foreground="{DynamicResource Brush.Text.Secondary}"/>
+            <Border Background="{DynamicResource Brush.Background.Secondary}" Padding="12" CornerRadius="8">
+                <DockPanel LastChildFill="True">
+                    <Button DockPanel.Dock="Right"
+                            Content="{l:Localize Settings_TrainingWizard_ResetToInherited}"
+                            Command="{Binding ResetToInheritedCommand}"
+                            IsEnabled="{Binding CanResetToInherited}"
+                            Margin="12,0,0,0"
+                            AutomationProperties.AutomationId="TrainingResourceSettings_ResetToInherited"/>
+                    <TextBlock Text="{Binding InheritanceStatusText}"
+                               VerticalAlignment="Center"
+                               TextWrapping="Wrap"
+                               FontWeight="SemiBold"
+                               FontSize="{DynamicResource HelperFontSize}"
+                               Foreground="{DynamicResource Brush.Text.Primary}"
+                               AutomationProperties.AutomationId="TrainingResourceSettings_InheritanceStatus"/>
+                </DockPanel>
+            </Border>
             <TextBlock Text="{l:Localize Settings_TrainingWizard_ReadOnly}"
                        IsVisible="{Binding HasOwnershipWarning}" TextWrapping="Wrap"
                        FontSize="{DynamicResource HelperFontSize}"

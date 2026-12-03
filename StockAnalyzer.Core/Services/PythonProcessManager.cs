@@ -26,26 +26,42 @@ namespace StockAnalyzer.Core.Services
         private bool _isConnected;
         private readonly SemaphoreSlim _lock = new(1, 1);
         private readonly IStockAnalyzerSettings _settings;
+        private readonly IPerformanceProfileService? _performanceProfileService;
         private CancellationTokenSource? _healthCheckCts;
         private Task? _healthCheckTask;
         private readonly ResiliencePipeline _resiliencePipeline;
         private CircuitState _currentCircuitState = CircuitState.Closed;
+        private string _lastProfileSignature;
+        private int _workerProfileGeneration;
+        private int _inFlightCommands;
+        private int _disposed;
+        private volatile bool _recyclePending;
 
         /// <inheritdoc />
         public CircuitState CurrentState => _currentCircuitState;
 
+        internal int WorkerProfileGeneration => Volatile.Read(ref _workerProfileGeneration);
+        internal bool IsRecyclePending => _recyclePending;
+
         /// <inheritdoc />
         public event EventHandler<CircuitStateChangedEventArgs>? StateChanged;
 
-        public PythonProcessManager(IStockAnalyzerSettings settings)
+        public PythonProcessManager(IStockAnalyzerSettings settings, IPerformanceProfileService? performanceProfileService = null)
         {
             _settings = settings;
+            _performanceProfileService = performanceProfileService;
             _pipeName = $"{settings.PipeName}_{Guid.NewGuid():N}";
 
             // Script directory from settings (or default)
             var baseDir = AppDomain.CurrentDomain.BaseDirectory;
             var scriptDir = Path.Combine(baseDir, _settings.PythonScriptDirectory);
             _pythonScriptPath = Path.Combine(scriptDir, _settings.PythonServerScriptName);
+
+            _lastProfileSignature = ComputeThreadProfileSignature(_performanceProfileService?.ResolveEffectiveResources());
+            if (_performanceProfileService is not null)
+            {
+                _performanceProfileService.ActiveProfileChanged += OnActiveProfileChanged;
+            }
 
             _resiliencePipeline = BuildResiliencePipeline();
         }
@@ -123,13 +139,16 @@ namespace StockAnalyzer.Core.Services
 
         public async Task StartAsync(CancellationToken cancellationToken = default)
         {
-            if (_isConnected && !IsProcessDead()) return;
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            if (!_recyclePending && _isConnected && !IsProcessDead()) return;
 
             await _lock.WaitAsync(cancellationToken);
             try
             {
-                if (_isConnected && !IsProcessDead()) return;
+                ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+                if (!_recyclePending && _isConnected && !IsProcessDead()) return;
 
+                _recyclePending = false;
                 CleanupConnection();
 
                 string pythonExe;
@@ -180,7 +199,9 @@ namespace StockAnalyzer.Core.Services
                 startInfo.ArgumentList.Add("--pipe");
                 startInfo.ArgumentList.Add(_pipeName);
                 startInfo.EnvironmentVariables[PythonChildEnvironment.IoEncodingVariable] = PythonChildEnvironment.IoEncodingValue;
-                PythonChildEnvironment.ApplyInteractiveWorkerThreadCaps(startInfo);
+                PythonChildEnvironment.ApplyInteractiveWorkerThreadCaps(
+                    startInfo,
+                    profileResources: _performanceProfileService?.ResolveEffectiveResources());
 
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 cts.CancelAfter(_settings.PipeConnectionTimeoutMs);
@@ -309,23 +330,36 @@ namespace StockAnalyzer.Core.Services
                 static async (context, state) =>
                 {
                     var manager = state.manager;
-                    var request = new CommandRequest(state.method, state.args);
-
-                    var jsonRequest = JsonSerializer.Serialize(request);
-                    return await manager.WithRequestTimeoutAsync(context.CancellationToken, async token =>
+                    if (manager._recyclePending)
                     {
-                        await manager._pipeWriter!.WriteAsync((jsonRequest + "\n").AsMemory(), token);
-                        await manager._pipeWriter.FlushAsync(); // Ensure JSON is sent
+                        await manager.StartAsync(context.CancellationToken);
+                    }
 
-                        var responseJson = await manager._pipeReader!.ReadLineAsync(token);
+                    Interlocked.Increment(ref manager._inFlightCommands);
+                    try
+                    {
+                        var request = new CommandRequest(state.method, state.args);
 
-                        if (string.IsNullOrEmpty(responseJson))
+                        var jsonRequest = JsonSerializer.Serialize(request);
+                        return await manager.WithRequestTimeoutAsync(context.CancellationToken, async token =>
                         {
-                            throw new IOException("Received empty response from Python process.");
-                        }
+                            await manager._pipeWriter!.WriteAsync((jsonRequest + "\n").AsMemory(), token);
+                            await manager._pipeWriter.FlushAsync(); // Ensure JSON is sent
 
-                        return responseJson;
-                    });
+                            var responseJson = await manager._pipeReader!.ReadLineAsync(token);
+
+                            if (string.IsNullOrEmpty(responseJson))
+                            {
+                                throw new IOException("Received empty response from Python process.");
+                            }
+
+                            return responseJson;
+                        });
+                    }
+                    finally
+                    {
+                        Interlocked.Decrement(ref manager._inFlightCommands);
+                    }
                 },
                 (manager: this, method: method, args: args),
                 cancellationToken);
@@ -510,8 +544,76 @@ namespace StockAnalyzer.Core.Services
             }
         }
 
+        private static string ComputeThreadProfileSignature(Models.Settings.ResolvedPerformanceResources? resources)
+        {
+            if (resources is null)
+            {
+                return "none";
+            }
+
+            return $"{resources.EffectiveParallelism.Source}:{resources.EffectiveParallelism.Value}:{resources.MaxWorkingMemoryBudgetBytes.Value}";
+        }
+
+        private void OnActiveProfileChanged(object? sender, Models.Settings.PerformanceProfile profile)
+        {
+            if (Volatile.Read(ref _disposed) != 0 || _performanceProfileService is null)
+            {
+                return;
+            }
+
+            string nextSignature = ComputeThreadProfileSignature(_performanceProfileService.ResolveEffectiveResources());
+            if (string.Equals(nextSignature, _lastProfileSignature, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _lastProfileSignature = nextSignature;
+            Interlocked.Increment(ref _workerProfileGeneration);
+            _recyclePending = true;
+
+            if (Volatile.Read(ref _inFlightCommands) != 0)
+            {
+                return;
+            }
+
+            try
+            {
+                if (_lock.Wait(0))
+                {
+                    try
+                    {
+                        if (Volatile.Read(ref _disposed) == 0 && Volatile.Read(ref _inFlightCommands) == 0 && _recyclePending)
+                        {
+                            if (_isConnected || _pythonProcess != null)
+                            {
+                                CleanupConnection();
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        _lock.Release();
+                    }
+                }
+            }
+            catch (ObjectDisposedException)
+            {
+                // Disposed concurrently during profile change notification.
+            }
+        }
+
         public async ValueTask DisposeAsync()
         {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            if (_performanceProfileService is not null)
+            {
+                _performanceProfileService.ActiveProfileChanged -= OnActiveProfileChanged;
+            }
+
             _healthCheckCts?.Cancel();
             try
             {

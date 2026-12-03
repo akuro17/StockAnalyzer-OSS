@@ -162,11 +162,11 @@ public partial class PnfSettingsViewModel : BaseChartSettingsViewModel
         return Snapshot with
         {
             PnfSizingMode = SizingMode,
-            PnfBoxSize = Math.Max(0.0001m, BoxSize),
-            PnfBoxPercent = Math.Clamp(BoxPercent, 0.01m, 100m),
-            PnfAtrPeriod = Math.Clamp(AtrPeriod, 1, 500),
-            PnfAtrMultiplier = Math.Max(0.1m, AtrMultiplier),
-            PnfReversal = Math.Clamp(Reversal, 1, 10),
+            PnfBoxSize = Math.Max(ChartSettingsConstants.MinBlockChartSize, BoxSize),
+            PnfBoxPercent = Math.Clamp(BoxPercent, ChartSettingsConstants.MinBlockChartPercentage, ChartSettingsConstants.MaxBlockChartPercentage),
+            PnfAtrPeriod = Math.Clamp(AtrPeriod, IndicatorDefaultConstants.BlockChartOverlayMinAtrPeriod, IndicatorDefaultConstants.BlockChartOverlayMaxAtrPeriod),
+            PnfAtrMultiplier = Math.Max(ChartSettingsConstants.MinAtrMultiplier, AtrMultiplier),
+            PnfReversal = Math.Clamp(Reversal, ChartSettingsConstants.MinPnfReversal, ChartSettingsConstants.MaxPnfReversal),
             PnfRoundingMode = RoundingMode,
             PnfFallbackMode = FallbackMode,
             PnfBullishColor = BullishColor.ToHtml(),
@@ -179,9 +179,11 @@ public partial class PnfSettingsViewModel : BaseChartSettingsViewModel
             PnfShowTriangleBreakout = ShowTriangleBreakout,
             PnfShowCatapultBreakout = ShowCatapultBreakout,
             PnfShowMultiWavePatterns = ShowMultiWavePatterns,
-            PnfMultiWaveMaxLines = Math.Clamp(MultiWaveMaxLines, 1, 20),
+            PnfMultiWaveMaxLines = Math.Clamp(MultiWaveMaxLines, ChartSettingsConstants.MinMultiWaveMaxLines, ChartSettingsConstants.MaxMultiWaveMaxLines),
             PnfShowGhostProjections = ShowGhostProjections,
-            PnfGhostProjectionFontSize = (float)Math.Clamp(GhostProjectionFontSize, 8.0f, 32.0f),
+            PnfGhostProjectionFontSize = !float.IsFinite(GhostProjectionFontSize) || GhostProjectionFontSize <= 0f
+                ? ChartSettingsConstants.DefaultDrawingFontSize
+                : Math.Clamp(GhostProjectionFontSize, ChartSettingsConstants.MinGhostProjectionFontSize, ChartSettingsConstants.MaxGhostProjectionFontSize),
             PnfShowGhostLabelsOnHoverOnly = ShowGhostLabelsOnHoverOnly
         };
     }

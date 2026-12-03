@@ -101,13 +101,18 @@ sealed class Program
     // Avalonia configuration, don't remove; also used by visual designer.
     public static AppBuilder BuildAvaloniaApp()
     {
+        var startupSnapshot = HardwareCapabilitySnapshot.CaptureCurrent();
+        PerformanceProfileStartupReader.RecordStartupCapabilitySnapshot(startupSnapshot);
+        long gpuResourceSizeBytes = ResolveMaxGpuResourceSizeBytes(snapshot: startupSnapshot);
+        PerformanceProfileStartupReader.RecordStartupGpuResourceSizeBytes(gpuResourceSizeBytes);
+
         var builder = AppBuilder.Configure<App>()
             .UsePlatformDetect()
             .WithInterFont()
             .LogToTrace()
             .With(new SkiaOptions
             {
-                MaxGpuResourceSizeBytes = ResolveMaxGpuResourceSizeBytes()
+                MaxGpuResourceSizeBytes = gpuResourceSizeBytes
             });
 
         if (OperatingSystem.IsWindows())
@@ -133,56 +138,17 @@ sealed class Program
     }
 
     /// <summary>
-    /// Reads <c>Rendering:MaxGpuResourceSizeBytes</c> prior to DI construction.
-    /// Falls back silently to <see cref="RenderingLimits.DefaultMaxGpuResourceSizeBytes"/> (128 MiB) during design mode,
-    /// when <c>appsettings.json</c> is absent/corrupt, or when the configured value is outside the hard band.
+    /// Reads startup <c>MaxGpuResourceSizeBytes</c> prior to DI construction via the shared Core
+    /// <see cref="PerformanceProfileStartupReader"/> (Performance Profile &gt; <c>appsettings.json</c> &gt; 128 MiB default).
     /// </summary>
-    internal static long ResolveMaxGpuResourceSizeBytes(string? appsettingsPath = null, bool? isDesignModeOverride = null)
-    {
-        if (isDesignModeOverride ?? Design.IsDesignMode)
-        {
-            return RenderingLimits.DefaultMaxGpuResourceSizeBytes;
-        }
-
-        string path = string.IsNullOrWhiteSpace(appsettingsPath)
-            ? Path.Combine(AppContext.BaseDirectory, "appsettings.json")
-            : appsettingsPath;
-
-        if (!File.Exists(path))
-        {
-            return RenderingLimits.DefaultMaxGpuResourceSizeBytes;
-        }
-
-        try
-        {
-            using var stream = File.OpenRead(path);
-            using var doc = JsonDocument.Parse(stream, new JsonDocumentOptions
-            {
-                CommentHandling = JsonCommentHandling.Skip,
-                AllowTrailingCommas = true
-            });
-
-            if (doc.RootElement.ValueKind == JsonValueKind.Object
-                && doc.RootElement.TryGetProperty(RenderingSettings.SectionName, out var renderingSection)
-                && renderingSection.ValueKind == JsonValueKind.Object
-                && renderingSection.TryGetProperty(nameof(RenderingSettings.MaxGpuResourceSizeBytes), out var bytesElement)
-                && bytesElement.ValueKind == JsonValueKind.Number
-                && bytesElement.TryGetInt64(out long configuredBytes))
-            {
-                // Enforce the hard band identically to DI startup validation (no silent fallback on an explicit out-of-band value).
-                _ = RenderingSettingsValidator.Validate(configuredBytes);
-                return configuredBytes;
-            }
-        }
-        catch (ArgumentOutOfRangeException)
-        {
-            throw;
-        }
-        catch (Exception)
-        {
-            // Never fail app startup or visual designer on malformed pre-DI settings JSON.
-        }
-
-        return RenderingLimits.DefaultMaxGpuResourceSizeBytes;
-    }
+    internal static long ResolveMaxGpuResourceSizeBytes(
+        string? appsettingsPath = null,
+        bool? isDesignModeOverride = null,
+        string? profileConfigPath = null,
+        HardwareCapabilitySnapshot? snapshot = null)
+        => PerformanceProfileStartupReader.ResolveGpuResourceSizeBytes(
+            appsettingsPath: appsettingsPath,
+            isDesignMode: isDesignModeOverride ?? Design.IsDesignMode,
+            profileConfigPath: profileConfigPath,
+            snapshot: snapshot);
 }

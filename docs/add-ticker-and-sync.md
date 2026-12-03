@@ -45,12 +45,12 @@ Before adding and syncing tickers, check the following:
 
 3. Import multiple tickers from a file (alternative to step 2):
    - To add several tickers at once (or symbols up to 16 characters), set any optional List and Tags in step 4 first, then click "Import From File (CSV/TXT)".
-   - As noted next to the button ("Format: One ticker per line, or separated by comma, space, or tab."), prepare a plain UTF-8 `.txt` or `.csv` file with symbols separated by line breaks, commas, spaces, or tabs.
+   - Click the round "?" button next to the button to read the format ("Format: One ticker per line, or separated by comma, space, or tab."), then prepare a plain UTF-8 `.txt` or `.csv` file with symbols separated by line breaks, commas, spaces, or tabs.
    - Clicking "Import From File (CSV/TXT)" closes the Add Ticker window and opens a file picker ("Bulk Import Tickers from File"). Choose your file to import all valid tickers and start syncing them. Duplicate or invalid entries in the file are skipped automatically.
 
 4. Assign Lists and Tags (optional):
-   - List: Click the dropdown button (which shows "Unspecified" by default) to open the list picker. Check one or more boxes under Watchlist or Portfolio (portfolios show a PF badge).
-     - Note: If you leave List as "Unspecified", the ticker is still added to All Tickers, and if you currently had a Watchlist or Portfolio selected in the Tickers panel, it is also added to that active list.
+   - List: Click the dropdown button to open the list picker. It shows the Watchlist or Portfolio that is selected in the Tickers panel; if none is selected, it shows "All Tickers". Check or uncheck boxes under Watchlist or Portfolio as needed (portfolios show a PF badge).
+     - Note: If no list is checked (the button shows "All Tickers"), the ticker is added to All Tickers only. A list is never added behind the scenes; the lists shown on the button are the lists the ticker is added to.
    - Tags: Click the box labeled "Enter tags separated by commas (e.g. Growth, Tech)" and type one or more tags separated by commas. These tags are added without removing existing tags on the ticker.
 
 5. Confirm and start syncing:

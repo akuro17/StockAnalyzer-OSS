@@ -329,16 +329,19 @@
                   <NumericUpDown Value="{Binding CommissionPerUnit, Mode=TwoWay}" ui:RlInputValidation.Field="CommissionPerUnit" AutomationProperties.Name="{l:Localize Rl.UnitCost}" AutomationProperties.AutomationId="{x:Static ui:RlUiConstants.UnitCommission}" />
                 </StackPanel>
 
-                <StackPanel Grid.Row="1" Grid.Column="1" Spacing="4">
-                  <TextBlock Classes="label" Text="{l:Localize Rl.Slippage}" />
-                  <NumericUpDown Value="{Binding SlippageRatio, Mode=TwoWay}" ui:RlInputValidation.Field="SlippageRatio" AutomationProperties.Name="{l:Localize Rl.Slippage}" AutomationProperties.AutomationId="{x:Static ui:RlUiConstants.Slippage}" />
-                </StackPanel>
+                <!-- The label and its "?" share the first row; the input is declared before the "?" so Tab stops on the "?" right after the input. -->
+                <Grid Grid.Row="1" Grid.Column="1" ColumnDefinitions="Auto,Auto,*" RowDefinitions="Auto,Auto" RowSpacing="{x:Static ui:HelpTipUiLayout.LabelGap}">
+                  <TextBlock Classes="label" Text="{l:Localize Rl.Slippage}" VerticalAlignment="Center" />
+                  <NumericUpDown Grid.Row="1" Grid.ColumnSpan="3" Value="{Binding SlippageRatio, Mode=TwoWay}" ui:RlInputValidation.Field="SlippageRatio" AutomationProperties.Name="{l:Localize Rl.Slippage}" AutomationProperties.AutomationId="{x:Static ui:RlUiConstants.Slippage}" />
+                  <controls:HelpTip Grid.Column="1" Margin="{x:Static ui:HelpTipUiLayout.LabelGapMargin}" Text="{l:Localize Rl.Help.Slippage}" />
+                </Grid>
 
                 <!-- Row 2: Liquidation penalty (left) -->
-                <StackPanel Grid.Row="2" Grid.Column="0" Spacing="4">
-                  <TextBlock Classes="label" Text="{l:Localize Rl.Liquidation}" />
-                  <NumericUpDown Value="{Binding LiquidationPenaltyRatio, Mode=TwoWay}" ui:RlInputValidation.Field="LiquidationPenaltyRatio" AutomationProperties.Name="{l:Localize Rl.Liquidation}" AutomationProperties.AutomationId="{x:Static ui:RlUiConstants.Liquidation}" />
-                </StackPanel>
+                <Grid Grid.Row="2" Grid.Column="0" ColumnDefinitions="Auto,Auto,*" RowDefinitions="Auto,Auto" RowSpacing="{x:Static ui:HelpTipUiLayout.LabelGap}">
+                  <TextBlock Classes="label" Text="{l:Localize Rl.Liquidation}" VerticalAlignment="Center" />
+                  <NumericUpDown Grid.Row="1" Grid.ColumnSpan="3" Value="{Binding LiquidationPenaltyRatio, Mode=TwoWay}" ui:RlInputValidation.Field="LiquidationPenaltyRatio" AutomationProperties.Name="{l:Localize Rl.Liquidation}" AutomationProperties.AutomationId="{x:Static ui:RlUiConstants.Liquidation}" />
+                  <controls:HelpTip Grid.Column="1" Margin="{x:Static ui:HelpTipUiLayout.LabelGapMargin}" Text="{l:Localize Rl.Help.Liquidation}" />
+                </Grid>
               </Grid>
               <!-- The blocking reason of an invalid cost editor sits directly under the costs (it was in the training card) -->
               <TextBlock Classes="diagnostic" Text="{Binding InputStatusDisplay}" IsVisible="{Binding HasInputError}" />

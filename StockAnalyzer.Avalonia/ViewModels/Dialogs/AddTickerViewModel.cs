@@ -11,6 +11,7 @@ using CommunityToolkit.Mvvm.Input;
 using CommunityToolkit.Mvvm.Messaging;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using StockAnalyzer.Core.Constants;
 using StockAnalyzer.Core.Interfaces;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Avalonia.Models;
@@ -28,6 +29,7 @@ public partial class AddTickerViewModel : ViewModelBase, IDisposable
     private readonly IWatchlistManager _watchlistManager;
     private readonly IDispatcherService _dispatcherService;
     private readonly ILogger<AddTickerViewModel> _logger;
+    private readonly Guid _targetProfileId;
     private bool _isDisposed;
 
     private IReadOnlyList<string>? _masterTickers;
@@ -108,6 +110,7 @@ public partial class AddTickerViewModel : ViewModelBase, IDisposable
         _watchlistManager = watchlistManager;
         _dispatcherService = dispatcherService;
         _logger = logger ?? NullLogger<AddTickerViewModel>.Instance;
+        _targetProfileId = targetProfileId;
 
         _ = InitializeAsync();
     }
@@ -116,7 +119,7 @@ public partial class AddTickerViewModel : ViewModelBase, IDisposable
     {
         try
         {
-            _masterTickers = await _marketDataProvider.GetAvailableTickersAsync();
+            // The lists come first: they do not depend on the master ticker list, so a failure to read that list must not leave the dialog without them.
             var profiles = _watchlistManager.GetAllProfiles();
 
             var watchlists = System.Linq.Enumerable.OrderBy(
@@ -129,18 +132,20 @@ public partial class AddTickerViewModel : ViewModelBase, IDisposable
 
             foreach (var profile in watchlists)
             {
-                var item = new WatchlistProfileSelectItemViewModel(profile.Id, profile.Name, profile.IsPortfolio, isSelected: false);
+                var item = new WatchlistProfileSelectItemViewModel(profile.Id, profile.Name, profile.IsPortfolio, isSelected: IsPreselected(profile.Id));
                 item.PropertyChanged += OnTargetProfilePropertyChanged;
                 WatchlistProfiles.Add(item);
             }
 
             foreach (var profile in portfolios)
             {
-                var item = new WatchlistProfileSelectItemViewModel(profile.Id, profile.Name, profile.IsPortfolio, isSelected: false);
+                var item = new WatchlistProfileSelectItemViewModel(profile.Id, profile.Name, profile.IsPortfolio, isSelected: IsPreselected(profile.Id));
                 item.PropertyChanged += OnTargetProfilePropertyChanged;
                 PortfolioProfiles.Add(item);
             }
             UpdateSelectedListsSummary();
+
+            _masterTickers = await _marketDataProvider.GetAvailableTickersAsync();
         }
         catch (Exception ex)
         {
@@ -149,6 +154,12 @@ public partial class AddTickerViewModel : ViewModelBase, IDisposable
             State = ValidationState.Invalid;
         }
     }
+
+    /// <summary>
+    /// The list the dialog was opened for is pre-selected. The "All Tickers" root and an id that matches no list (for example a deleted one) select nothing.
+    /// </summary>
+    private bool IsPreselected(Guid profileId) =>
+        _targetProfileId != Guid.Empty && _targetProfileId != TickerGroupIds.AllTickers && profileId == _targetProfileId;
 
     private void OnTargetProfilePropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
@@ -169,8 +180,9 @@ public partial class AddTickerViewModel : ViewModelBase, IDisposable
 
         if (selectedNames.Count == 0)
         {
-            var localized = StockAnalyzer.Avalonia.Services.LocalizationManager.Instance["AddTicker_Unspecified"];
-            SelectedListsSummary = (string.IsNullOrEmpty(localized) || localized.StartsWith("[")) ? "Unspecified" : localized;
+            // Nothing selected: the ticker is added to the master list only, which is what the "All Tickers" root stands for.
+            var localized = StockAnalyzer.Avalonia.Services.LocalizationManager.Instance["TickerList_Category_AllTickers"];
+            SelectedListsSummary = (string.IsNullOrEmpty(localized) || localized.StartsWith("[")) ? TickerGroupIds.AllTickersName : localized;
         }
         else
         {

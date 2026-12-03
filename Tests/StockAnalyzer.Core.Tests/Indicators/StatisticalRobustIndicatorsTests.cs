@@ -467,4 +467,108 @@ public class StatisticalRobustIndicatorsTests
             Assert.Contains(a.GetSeries(name).Take(150), v => v.HasValue);
         }
     }
+
+    [Fact]
+    public void TheilSen_CalculateWithProfile_UniformAbove65536ReturnsExact_DenseClusterProducesPerBarNullOnly()
+    {
+        var resources = new StockAnalyzer.Core.Models.Settings.ResolvedPerformanceResources(
+            ActiveProfileId: "custom:theilsen-test",
+            ActiveProfileName: "TheilSen Test",
+            EffectiveParallelism: new(4, StockAnalyzer.Core.Models.Settings.EffectiveResourceSource.PerformanceProfile),
+            MaxWorkingMemoryBudgetBytes: new(512L * 1024L * 1024L, StockAnalyzer.Core.Models.Settings.EffectiveResourceSource.PerformanceProfile),
+            MaxGpuResourceSizeBytes: new(128L * 1024L * 1024L, StockAnalyzer.Core.Models.Settings.EffectiveResourceSource.PerformanceProfile),
+            ExpandedDslEnabled: new(false, StockAnalyzer.Core.Models.Settings.EffectiveResourceSource.PerformanceProfile),
+            DslMaxExecutionOps: new(100_000, StockAnalyzer.Core.Models.Settings.EffectiveResourceSource.PerformanceProfile),
+            DslMaxNestingDepth: new(64, StockAnalyzer.Core.Models.Settings.EffectiveResourceSource.PerformanceProfile),
+            DslMaxArenaElements: new(32_768, StockAnalyzer.Core.Models.Settings.EffectiveResourceSource.PerformanceProfile),
+            DslMaxArrayLength: new(512, StockAnalyzer.Core.Models.Settings.EffectiveResourceSource.PerformanceProfile),
+            HeavyIndicatorSoftWarningPeriod: new(2_000, StockAnalyzer.Core.Models.Settings.EffectiveResourceSource.PerformanceProfile),
+            MaxIndicatorPeriod: new(1_000, StockAnalyzer.Core.Models.Settings.EffectiveResourceSource.PerformanceProfile),
+            AsyncOffloadThresholdElements: new(1_024, StockAnalyzer.Core.Models.Settings.EffectiveResourceSource.PerformanceProfile));
+
+        // 1. Uniform > 65,536 ties at bar 399 (Period = 400) yields exact 0.25m slope.
+        var uniformCloses = new decimal[400];
+        uniformCloses[0] = 1000m;
+        for (int i = 1; i < uniformCloses.Length; i++)
+        {
+            uniformCloses[i] = 100m + (0.25m * i);
+        }
+
+        var uniformIndicator = new CoreTheilSenRegressionIndicator();
+        uniformIndicator.ConfigureUnchecked(new CoreTheilSenRegressionParameter { Period = 400, BandMultiplier = 1.0, UseSiegelMedian = false });
+        var uniformResult = uniformIndicator.CalculateWithProfile(FromCloses(uniformCloses), resources);
+        Assert.True(uniformResult.IsSuccessful);
+        Assert.Equal(0.25m, uniformResult.GetSeries(CoreTheilSenRegressionIndicator.SlopeSeriesName)[399]);
+
+        // 2. Dense distinct cluster > 65,536 (Period = 380 => 72,010 pairs) produces null ONLY on affected bars and continues series cleanly.
+        const int period = 380;
+        var mixedCloses = new decimal[period * 2];
+        for (int i = 0; i < period; i++)
+        {
+            long noise = ((i * 73L) + ((long)i * i * 17L)) % 997L;
+            mixedCloses[i] = (100m * i) + (noise * 1e-25m);
+        }
+        for (int i = period; i < mixedCloses.Length; i++)
+        {
+            mixedCloses[i] = 500m + (0.5m * i);
+        }
+
+        var mixedIndicator = new CoreTheilSenRegressionIndicator();
+        mixedIndicator.ConfigureUnchecked(new CoreTheilSenRegressionParameter { Period = period, BandMultiplier = 1.0, UseSiegelMedian = false });
+        var mixedResult = mixedIndicator.CalculateWithProfile(FromCloses(mixedCloses), resources);
+
+        Assert.True(mixedResult.IsSuccessful);
+        var slopes = mixedResult.GetSeries(CoreTheilSenRegressionIndicator.SlopeSeriesName);
+        Assert.Null(slopes[period - 1]);
+        Assert.Null(mixedResult.MainValues[period - 1]);
+        Assert.Equal(0.5m, slopes[^1]);
+        Assert.NotNull(mixedResult.MainValues[^1]);
+    }
+
+    [Fact]
+    public void ProfileAwareIndicators_ExposeComplexityMetadataAndEnforceSafeHardCaps()
+    {
+        var highResources = new StockAnalyzer.Core.Models.Settings.ResolvedPerformanceResources(
+            ActiveProfileId: "custom:caps-test",
+            ActiveProfileName: "Caps Test",
+            EffectiveParallelism: new(4, StockAnalyzer.Core.Models.Settings.EffectiveResourceSource.PerformanceProfile),
+            MaxWorkingMemoryBudgetBytes: new(16L * 1024L * 1024L * 1024L, StockAnalyzer.Core.Models.Settings.EffectiveResourceSource.PerformanceProfile),
+            MaxGpuResourceSizeBytes: new(256L * 1024L * 1024L, StockAnalyzer.Core.Models.Settings.EffectiveResourceSource.PerformanceProfile),
+            ExpandedDslEnabled: new(false, StockAnalyzer.Core.Models.Settings.EffectiveResourceSource.PerformanceProfile),
+            DslMaxExecutionOps: new(100_000, StockAnalyzer.Core.Models.Settings.EffectiveResourceSource.PerformanceProfile),
+            DslMaxNestingDepth: new(64, StockAnalyzer.Core.Models.Settings.EffectiveResourceSource.PerformanceProfile),
+            DslMaxArenaElements: new(32_768, StockAnalyzer.Core.Models.Settings.EffectiveResourceSource.PerformanceProfile),
+            DslMaxArrayLength: new(512, StockAnalyzer.Core.Models.Settings.EffectiveResourceSource.PerformanceProfile),
+            HeavyIndicatorSoftWarningPeriod: new(2_000, StockAnalyzer.Core.Models.Settings.EffectiveResourceSource.PerformanceProfile),
+            MaxIndicatorPeriod: new(100_000, StockAnalyzer.Core.Models.Settings.EffectiveResourceSource.PerformanceProfile),
+            AsyncOffloadThresholdElements: new(1_024, StockAnalyzer.Core.Models.Settings.EffectiveResourceSource.PerformanceProfile));
+
+        var bocpd = new CoreBocpdIndicator();
+        Assert.Equal(IndicatorComplexityClass.RunLengthLinear, bocpd.ResourceMetadata.Complexity);
+        Assert.Equal(16_384, bocpd.ResourceMetadata.SafePeriodHardCap);
+        bocpd.ConfigureUnchecked(new CoreBocpdParameter { MaxRunLength = 20_000 });
+        Assert.False(bocpd.CalculateWithProfile(Candles(10), highResources).IsSuccessful);
+
+        var fft = new CoreFFTCycleIndicator();
+        Assert.Equal(IndicatorComplexityClass.LogLinear, fft.ResourceMetadata.Complexity);
+        Assert.Equal(16_384, fft.ResourceMetadata.SafePeriodHardCap);
+        fft.ConfigureUnchecked(new CoreFFTCycleParameter { WindowSize = 20_000 });
+        Assert.False(fft.CalculateWithProfile(Candles(10), highResources).IsSuccessful);
+
+        var garch = new CoreGarch11Indicator();
+        Assert.Equal(IndicatorComplexityClass.IterativeRefit, garch.ResourceMetadata.Complexity);
+        Assert.Equal(32_768, garch.ResourceMetadata.SafePeriodHardCap);
+        garch.ConfigureUnchecked(new CoreGarch11Parameter { Period = 40_000 });
+        Assert.False(garch.CalculateWithProfile(Candles(10), highResources).IsSuccessful);
+
+        var egarch = new CoreEgarchIndicator();
+        Assert.Equal(IndicatorComplexityClass.IterativeRefit, egarch.ResourceMetadata.Complexity);
+        Assert.Equal(32_768, egarch.ResourceMetadata.SafePeriodHardCap);
+        egarch.ConfigureUnchecked(new CoreEgarchParameter { Period = 40_000 });
+        Assert.False(egarch.CalculateWithProfile(Candles(10), highResources).IsSuccessful);
+
+        Assert.Equal(IndicatorComplexityClass.LogLinear, new CoreTheilSenRegressionIndicator().ResourceMetadata.Complexity);
+        Assert.Equal(IndicatorComplexityClass.Linear, new CoreHurstExponentIndicator().ResourceMetadata.Complexity);
+        Assert.Equal(IndicatorComplexityClass.Linear, new CoreEntropyIndicator().ResourceMetadata.Complexity);
+    }
 }

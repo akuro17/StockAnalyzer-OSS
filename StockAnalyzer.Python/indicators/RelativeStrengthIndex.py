@@ -51,9 +51,6 @@ def _valid_close(candle):
 # [Who]  J. Welles Wilder Jr. (1978).
 # -------------------------------------------------------------
 class RelativeStrengthIndex:
-    
-    # Constant to prevent Division By Zero
-    NEAR_ZERO = 1e-10
 
     # -------------------------------------------------------------
     # Constructor: __init__
@@ -147,13 +144,15 @@ class RelativeStrengthIndex:
     # =============================================================================
     # [Input] AvgGain, AvgLoss.
     # [Process] RS = Gain/Loss. RSI = 100 - 100/(1+RS).
+    #           Zero rule (same as C# CoreRsiIndicator.CalculateRsi, compared exactly, no tolerance, independent of the price scale):
+    #           AvgGain == 0 and AvgLoss == 0 -> 50, AvgLoss == 0 and AvgGain > 0 -> 100, AvgGain == 0 and AvgLoss > 0 -> 0 (RS = 0).
     # [Output] RSI Value (0-100).
     # =============================================================================
     def _compute_rsi_value(self, avg_gain, avg_loss):
-        # [Fail Safe] Division by Zero
-        if abs(avg_loss) < self.NEAR_ZERO:
-            if abs(avg_gain) < self.NEAR_ZERO:
-                return 50.0 # Flat line
+        # [Fail Safe] Division by Zero: only an exactly zero average loss
+        if avg_loss == 0.0:
+            if avg_gain == 0.0:
+                return 50.0 # Flat line (no gain and no loss)
             else:
                 return 100.0 # Vertical Up line
         

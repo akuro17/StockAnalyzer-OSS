@@ -81,9 +81,12 @@ public class CoreBocpdParameter : CoreIndicatorParameterBase
     public override int GetRequiredWarmupBars() => WarmupPeriod;
 
     public override void Validate()
+        => ValidateWithMaxRunLength(IndicatorDefaultConstants.BocpdMaxMaxRunLength);
+
+    internal void ValidateWithMaxRunLength(int maxRunLengthLimit)
     {
         ThrowIfDoubleOutOfRange(HazardLambda, IndicatorDefaultConstants.BocpdMinHazardLambda, IndicatorDefaultConstants.BocpdMaxHazardLambda, nameof(HazardLambda));
-        ThrowIfOutOfRange(MaxRunLength, IndicatorDefaultConstants.BocpdMinMaxRunLength, IndicatorDefaultConstants.BocpdMaxMaxRunLength, nameof(MaxRunLength));
+        ThrowIfOutOfRange(MaxRunLength, IndicatorDefaultConstants.BocpdMinMaxRunLength, maxRunLengthLimit, nameof(MaxRunLength));
         ThrowIfOutOfRange(WarmupPeriod, IndicatorDefaultConstants.BocpdMinWarmupPeriod, IndicatorDefaultConstants.BocpdMaxWarmupPeriod, nameof(WarmupPeriod));
         ThrowIfDoubleOutOfRange(CusumDrift, IndicatorDefaultConstants.BocpdMinCusumDrift, IndicatorDefaultConstants.BocpdMaxCusumDrift, nameof(CusumDrift));
         ThrowIfDoubleOutOfRange(CusumThreshold, IndicatorDefaultConstants.BocpdMinCusumThreshold, IndicatorDefaultConstants.BocpdMaxCusumThreshold, nameof(CusumThreshold));

@@ -85,6 +85,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 SettingsConstants.Keys.Backtest => _serviceProvider.GetRequiredService<BacktestSettingsViewModel>(),
                 SettingsConstants.Keys.McpServer => _serviceProvider.GetRequiredService<McpServerSettingsViewModel>(),
                 SettingsConstants.Keys.BacktestMcpServer => _serviceProvider.GetRequiredService<McpServerSettingsViewModel>(),
+                SettingsConstants.Keys.Performance => _serviceProvider.GetRequiredService<PerformanceSettingsViewModel>(),
                 SettingsConstants.Keys.TrainingWizard => _serviceProvider.GetRequiredService<TrainingResourceSettingsViewModel>(),
                 SettingsConstants.Keys.Tickers => _serviceProvider.GetRequiredService<TickersSettingsViewModel>(),
                 SettingsConstants.Keys.Notes => _serviceProvider.GetRequiredService<NotesSettingsViewModel>(),

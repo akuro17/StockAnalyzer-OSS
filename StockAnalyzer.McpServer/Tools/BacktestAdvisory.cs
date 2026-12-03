@@ -3,6 +3,7 @@ using System.Text.Json;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Backtest.Configuration;
 using StockAnalyzer.Core.Models.Backtest.Engine;
+using StockAnalyzer.Core.Services.Backtest.Reporting;
 using StockAnalyzer.McpServer.Catalog;
 using StockAnalyzer.McpServer.Limits;
 
@@ -30,6 +31,7 @@ internal static class BacktestAdvisory
     public const string LowTradeCountCode = "LOW_TRADE_COUNT";
     public const string StopLossNeverExitedCode = "STOP_LOSS_NEVER_EXITED";
     public const string OpenPositionAtEndCode = "OPEN_POSITION_AT_END";
+    public const string ProfitFactorInfiniteCode = "PROFIT_FACTOR_INFINITE";
 
     /// <summary>True for 1 up to <c>minTrades - 1</c> closed trades: 0 trades is "nothing happened", not "too few to judge".</summary>
     private static bool IsLowTradeCount(int trades, McpLimits limits) => trades >= 1 && trades < limits.BacktestMinTradesForConfidence;
@@ -40,6 +42,16 @@ internal static class BacktestAdvisory
     public static string? ForSingleTradeCount(int totalTrades, McpLimits limits)
         => IsLowTradeCount(totalTrades, limits)
             ? FormattableString.Invariant($"{LowTradeCountCode}: Only {totalTrades} closed trade(s); {LowTradeCountConsequence} below {limits.BacktestMinTradesForConfidence} trades.")
+            : null;
+
+    /// <summary>
+    /// Single run: fires when the report's profit factor has status <see cref="MetricStatus.PositiveInfinity"/>, that is when there is at least one closed trade,
+    /// the gross profit is above 0 and the gross loss is 0. 0 closed trades (InsufficientData), all-breakeven trades (Undefined) and a missing report give null.
+    /// States the observed fact only. Separate from the sweep helper <c>BacktestSweep.PositiveInfinityWarning</c>, which needs an objective and talks about ranking.
+    /// </summary>
+    public static string? ForSingleProfitFactorInfinite(BacktestReport? report)
+        => report is { ProfitFactor.Status: MetricStatus.PositiveInfinity }
+            ? FormattableString.Invariant($"{ProfitFactorInfiniteCode}: profitFactor is infinite (value null, status PositiveInfinity) because the gross loss of the {report.TotalTrades} closed trade(s) is 0; the ratio has no size, so read winRate, expectedPayoff and the trade list.")
             : null;
 
     /// <summary>

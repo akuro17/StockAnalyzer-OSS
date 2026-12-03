@@ -98,7 +98,7 @@ public sealed class HardwareConcurrencyPolicyTests
         Assert.Equal("8", trainer.Environment[PythonChildEnvironment.OmpNumThreadsVariable]);
         Assert.Equal("8", trainer.Environment[PythonChildEnvironment.OpenBlasNumThreadsVariable]);
         Assert.Equal("8", trainer.Environment[PythonChildEnvironment.MklNumThreadsVariable]);
-        Assert.Equal("8", trainer.Environment[PythonChildEnvironment.PolarsMaxThreadsVariable]);
+        Assert.Equal("4", trainer.Environment[PythonChildEnvironment.PolarsMaxThreadsVariable]);
 
         var trainerQuad = new ProcessStartInfo();
         PythonChildEnvironment.ApplyTrainingWorkerThreadCaps(trainerQuad, processorCountOverride: 4);

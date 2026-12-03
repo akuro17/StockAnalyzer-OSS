@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using StockAnalyzer.Core.MathUtils;
 
 namespace StockAnalyzer.Core.Calculator;
@@ -195,40 +196,53 @@ internal static partial class CalculatorArrayFunctions
         }
 
         // arr_rank: 1-based ranks; a group of equal values shares the mean of the ranks it spans ((first + last) / 2, exact in decimal).
-        Span<int> indices = stackalloc int[length];
-        for (int i = 0; i < length; i++)
+        int[]? rentedIndices = length > MathBufferLimits.StackAllocThreshold
+            ? ArrayPool<int>.Shared.Rent(length)
+            : null;
+        try
         {
-            indices[i] = i;
-        }
-
-        // O(n log n), allocation free: the result buffer holds the keys while sorting (it is overwritten with the ranks below). Descending order reverses the
-        // ascending order; the order inside a group of equal values is irrelevant because the group shares one rank.
-        source.CopyTo(result);
-        result.Sort(indices);
-        if (descending)
-        {
-            indices.Reverse();
-        }
-
-        int start = 0;
-        while (start < length)
-        {
-            int end = start;
-            while (end + 1 < length && source[indices[end + 1]] == source[indices[start]])
+            Span<int> indices = rentedIndices is null ? stackalloc int[length] : rentedIndices.AsSpan(0, length);
+            for (int i = 0; i < length; i++)
             {
-                end++;
+                indices[i] = i;
             }
 
-            decimal rank = 1m + (start + end) / 2m;
-            for (int k = start; k <= end; k++)
+            // O(n log n): the result buffer holds the keys while sorting (it is overwritten with the ranks below). Descending order reverses the
+            // ascending order; the order inside a group of equal values is irrelevant because the group shares one rank.
+            source.CopyTo(result);
+            result.Sort(indices);
+            if (descending)
             {
-                result[indices[k]] = rank;
+                indices.Reverse();
             }
 
-            start = end + 1;
-        }
+            int start = 0;
+            while (start < length)
+            {
+                int end = start;
+                while (end + 1 < length && source[indices[end + 1]] == source[indices[start]])
+                {
+                    end++;
+                }
 
-        return DslEvalOutcome.OkArray(handle);
+                decimal rank = 1m + (start + end) / 2m;
+                for (int k = start; k <= end; k++)
+                {
+                    result[indices[k]] = rank;
+                }
+
+                start = end + 1;
+            }
+
+            return DslEvalOutcome.OkArray(handle);
+        }
+        finally
+        {
+            if (rentedIndices is not null)
+            {
+                ArrayPool<int>.Shared.Return(rentedIndices);
+            }
+        }
     }
 
     /// <summary><c>arr_argmax</c> / <c>arr_argmin</c>: smallest 0-based index of the maximum / minimum; an empty array is a domain error.</summary>
@@ -261,10 +275,11 @@ internal static partial class CalculatorArrayFunctions
 
     private static DslEvalOutcome EvaluateLinspace(int position, string name, scoped ReadOnlySpan<DslValue> args, ref DslArrayArena arena)
     {
+        int maxArrayLength = arena.EffectiveMaxArrayLength;
         if (args[0].IsArray || args[1].IsArray || args[2].IsArray ||
-            !DslMathValidation.TryReadInt32InRange(args[2].Scalar, 0, DslArrayArena.MaxArrayLength, out int n))
+            !DslMathValidation.TryReadInt32InRange(args[2].Scalar, 0, maxArrayLength, out int n))
         {
-            return DslEvalOutcome.Fail(CalculatorErrorCode.DomainError, position, $"'{name}' expects (start, stop, n) with integer n in [0, {DslArrayArena.MaxArrayLength}].", name);
+            return DslEvalOutcome.Fail(CalculatorErrorCode.DomainError, position, $"'{name}' expects (start, stop, n) with integer n in [0, {maxArrayLength}].", name);
         }
 
         if (!arena.TryAllocate(n, out DslArrayHandle handle, out Span<decimal> result))
@@ -334,46 +349,100 @@ internal static partial class CalculatorArrayFunctions
             return DslEvalOutcome.OkArray(emptyHandle);
         }
 
-        Span<decimal> buffer = stackalloc decimal[DslArrayArena.MaxArrayLength];
-        int count = 0;
+        int maxArrayLength = arena.EffectiveMaxArrayLength;
+        if (maxArrayLength <= DslArrayArena.MaxArrayLength)
+        {
+            Span<decimal> buffer = stackalloc decimal[DslArrayArena.MaxArrayLength];
+            int count = 0;
+            try
+            {
+                decimal current = start;
+                while (step > 0m ? current < stop : current > stop)
+                {
+                    if (count >= maxArrayLength)
+                    {
+                        return DslEvalOutcome.Fail(
+                            CalculatorErrorCode.DomainError,
+                            position,
+                            $"'{name}' output length exceeds {maxArrayLength}.",
+                            name);
+                    }
+
+                    buffer[count++] = current == 0m ? 0m : current;
+                    current = checked(start + count * step);
+                }
+            }
+            catch (OverflowException)
+            {
+                return DslEvalOutcome.Fail(CalculatorErrorCode.ArithmeticOverflow, position, $"Arithmetic overflow in '{name}'.", name);
+            }
+
+            if (!arena.TryAllocate(count, out DslArrayHandle handle, out Span<decimal> result))
+            {
+                return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, position, $"Array arena budget exceeded in '{name}'.", name);
+            }
+
+            buffer.Slice(0, count).CopyTo(result);
+            return DslEvalOutcome.OkArray(handle);
+        }
+
+        decimal[] rentedBuffer = ArrayPool<decimal>.Shared.Rent(Math.Min(maxArrayLength, MathBufferLimits.StackAllocThreshold * 2));
         try
         {
-            decimal current = start;
-            while (step > 0m ? current < stop : current > stop)
+            int count = 0;
+            try
             {
-                if (count >= DslArrayArena.MaxArrayLength)
+                decimal current = start;
+                while (step > 0m ? current < stop : current > stop)
                 {
-                    return DslEvalOutcome.Fail(
-                        CalculatorErrorCode.DomainError,
-                        position,
-                        $"'{name}' output length exceeds {DslArrayArena.MaxArrayLength}.",
-                        name);
+                    if (count >= maxArrayLength)
+                    {
+                        return DslEvalOutcome.Fail(
+                            CalculatorErrorCode.DomainError,
+                            position,
+                            $"'{name}' output length exceeds {maxArrayLength}.",
+                            name);
+                    }
+
+                    if (count == rentedBuffer.Length)
+                    {
+                        int nextCapacity = (int)Math.Min((long)maxArrayLength, (long)rentedBuffer.Length * 2L);
+                        decimal[] grown = ArrayPool<decimal>.Shared.Rent(nextCapacity);
+                        rentedBuffer.AsSpan(0, count).CopyTo(grown);
+                        ArrayPool<decimal>.Shared.Return(rentedBuffer);
+                        rentedBuffer = grown;
+                    }
+
+                    rentedBuffer[count++] = current == 0m ? 0m : current;
+                    current = checked(start + count * step);
                 }
-
-                buffer[count++] = current == 0m ? 0m : current;
-                current = checked(start + count * step);
             }
-        }
-        catch (OverflowException)
-        {
-            return DslEvalOutcome.Fail(CalculatorErrorCode.ArithmeticOverflow, position, $"Arithmetic overflow in '{name}'.", name);
-        }
+            catch (OverflowException)
+            {
+                return DslEvalOutcome.Fail(CalculatorErrorCode.ArithmeticOverflow, position, $"Arithmetic overflow in '{name}'.", name);
+            }
 
-        if (!arena.TryAllocate(count, out DslArrayHandle handle, out Span<decimal> result))
-        {
-            return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, position, $"Array arena budget exceeded in '{name}'.", name);
-        }
+            if (!arena.TryAllocate(count, out DslArrayHandle handle, out Span<decimal> result))
+            {
+                return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, position, $"Array arena budget exceeded in '{name}'.", name);
+            }
 
-        buffer.Slice(0, count).CopyTo(result);
-        return DslEvalOutcome.OkArray(handle);
+            rentedBuffer.AsSpan(0, count).CopyTo(result);
+            return DslEvalOutcome.OkArray(handle);
+        }
+        finally
+        {
+            ArrayPool<decimal>.Shared.Return(rentedBuffer);
+        }
     }
 
     private static DslEvalOutcome EvaluateArrayFill(int position, string name, scoped ReadOnlySpan<DslValue> args, ref DslArrayArena arena)
     {
+        int maxArrayLength = arena.EffectiveMaxArrayLength;
         if (args[0].IsArray || (args.Length >= 2 && args[1].IsArray) ||
-            !DslMathValidation.TryReadInt32InRange(args[0].Scalar, 0, DslArrayArena.MaxArrayLength, out int n))
+            !DslMathValidation.TryReadInt32InRange(args[0].Scalar, 0, maxArrayLength, out int n))
         {
-            return DslEvalOutcome.Fail(CalculatorErrorCode.DomainError, position, $"'{name}' expects integer length n in [0, {DslArrayArena.MaxArrayLength}].", name);
+            return DslEvalOutcome.Fail(CalculatorErrorCode.DomainError, position, $"'{name}' expects integer length n in [0, {maxArrayLength}].", name);
         }
 
         if (!arena.TryAllocate(n, out DslArrayHandle handle, out Span<decimal> result))
@@ -454,13 +523,14 @@ internal static partial class CalculatorArrayFunctions
             return DslEvalOutcome.Fail(CalculatorErrorCode.DomainError, position, $"'{name}' requires two 1D arrays.", name);
         }
 
+        int maxArrayLength = arena.EffectiveMaxArrayLength;
         int totalLen = leftArg.Array.Length + rightArg.Array.Length;
-        if (totalLen > DslArrayArena.MaxArrayLength)
+        if (totalLen > maxArrayLength)
         {
             return DslEvalOutcome.Fail(
                 CalculatorErrorCode.DimensionMismatch,
                 position,
-                $"Concatenated array length {totalLen} exceeds {DslArrayArena.MaxArrayLength}.",
+                $"Concatenated array length {totalLen} exceeds {maxArrayLength}.",
                 name);
         }
 
@@ -512,27 +582,40 @@ internal static partial class CalculatorArrayFunctions
             return DslEvalOutcome.OkArray(emptyHandle);
         }
 
-        Span<decimal> sorted = stackalloc decimal[len];
-        arena.GetSlice(arrayArg.Array).CopyTo(sorted);
-        sorted.Sort();
-
-        int uniqueCount = 0;
-        for (int i = 0; i < len; i++)
+        decimal[]? rentedSorted = len > MathBufferLimits.StackAllocThreshold
+            ? ArrayPool<decimal>.Shared.Rent(len)
+            : null;
+        try
         {
-            decimal v = sorted[i] == 0m ? 0m : sorted[i];
-            if (uniqueCount == 0 || v != sorted[uniqueCount - 1])
+            Span<decimal> sorted = rentedSorted is null ? stackalloc decimal[len] : rentedSorted.AsSpan(0, len);
+            arena.GetSlice(arrayArg.Array).CopyTo(sorted);
+            sorted.Sort();
+
+            int uniqueCount = 0;
+            for (int i = 0; i < len; i++)
             {
-                sorted[uniqueCount++] = v;
+                decimal v = sorted[i] == 0m ? 0m : sorted[i];
+                if (uniqueCount == 0 || v != sorted[uniqueCount - 1])
+                {
+                    sorted[uniqueCount++] = v;
+                }
+            }
+
+            if (!arena.TryAllocate(uniqueCount, out DslArrayHandle handle, out Span<decimal> result))
+            {
+                return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, position, $"Array arena budget exceeded in '{name}'.", name);
+            }
+
+            sorted.Slice(0, uniqueCount).CopyTo(result);
+            return DslEvalOutcome.OkArray(handle);
+        }
+        finally
+        {
+            if (rentedSorted is not null)
+            {
+                ArrayPool<decimal>.Shared.Return(rentedSorted);
             }
         }
-
-        if (!arena.TryAllocate(uniqueCount, out DslArrayHandle handle, out Span<decimal> result))
-        {
-            return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, position, $"Array arena budget exceeded in '{name}'.", name);
-        }
-
-        sorted.Slice(0, uniqueCount).CopyTo(result);
-        return DslEvalOutcome.OkArray(handle);
     }
 
     private static DslEvalOutcome EvaluateArrayClip(int position, string name, scoped ReadOnlySpan<DslValue> args, ref DslArrayArena arena)

@@ -136,21 +136,23 @@ public partial class RenkoSettingsViewModel : BaseChartSettingsViewModel
         return Snapshot with
         {
             RenkoSizingMode = SizingMode,
-            RenkoBrickSize = Math.Max(0.0001m, BrickSize),
-            RenkoBrickPercent = Math.Clamp(BrickPercent, 0.01m, 100m),
-            RenkoAtrPeriod = Math.Clamp(AtrPeriod, 1, 500),
-            RenkoAtrMultiplier = Math.Max(0.1m, AtrMultiplier),
+            RenkoBrickSize = Math.Max(ChartSettingsConstants.MinBlockChartSize, BrickSize),
+            RenkoBrickPercent = Math.Clamp(BrickPercent, ChartSettingsConstants.MinBlockChartPercentage, ChartSettingsConstants.MaxBlockChartPercentage),
+            RenkoAtrPeriod = Math.Clamp(AtrPeriod, IndicatorDefaultConstants.BlockChartOverlayMinAtrPeriod, IndicatorDefaultConstants.BlockChartOverlayMaxAtrPeriod),
+            RenkoAtrMultiplier = Math.Max(ChartSettingsConstants.MinAtrMultiplier, AtrMultiplier),
             RenkoRoundingMode = RoundingMode,
             RenkoFallbackMode = FallbackMode,
-            RenkoReversal = Math.Clamp(Reversal, 1, 10),
+            RenkoReversal = Math.Clamp(Reversal, ChartSettingsConstants.MinPnfReversal, ChartSettingsConstants.MaxPnfReversal),
             RenkoBullishColor = BullishColor.ToHtml(),
             RenkoBearishColor = BearishColor.ToHtml(),
             RenkoMultiWaveBullishColor = BreakoutBullishColor.ToHtml(),
             RenkoMultiWaveBearishColor = BreakoutBearishColor.ToHtml(),
             RenkoShowMultiWavePatterns = ShowMultiWavePatterns,
-            RenkoMultiWaveMaxLines = Math.Clamp(MultiWaveMaxLines, 1, 20),
+            RenkoMultiWaveMaxLines = Math.Clamp(MultiWaveMaxLines, ChartSettingsConstants.MinMultiWaveMaxLines, ChartSettingsConstants.MaxMultiWaveMaxLines),
             RenkoShowGhostProjections = ShowGhostProjections,
-            RenkoGhostProjectionFontSize = (float)Math.Clamp(GhostProjectionFontSize, 8.0f, 32.0f),
+            RenkoGhostProjectionFontSize = !float.IsFinite(GhostProjectionFontSize) || GhostProjectionFontSize <= 0f
+                ? ChartSettingsConstants.DefaultDrawingFontSize
+                : Math.Clamp(GhostProjectionFontSize, ChartSettingsConstants.MinGhostProjectionFontSize, ChartSettingsConstants.MaxGhostProjectionFontSize),
             RenkoShowGhostLabelsOnHoverOnly = ShowGhostLabelsOnHoverOnly
         };
     }

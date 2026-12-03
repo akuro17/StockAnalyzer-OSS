@@ -123,17 +123,49 @@ public class GlobalChartSettingsTests
     }
 
     [Fact]
-    public void Validate_ShouldClampDrawingFontSize()
+    public void Validate_ShouldClampDrawingFontSize_AndHealNonFiniteOrNonPositive()
     {
         // Arrange
         var tooSmall = new GlobalChartSettings { DrawingFontSize = 2.0f };
-        var tooLarge = new GlobalChartSettings { DrawingFontSize = 50.0f };
-        var valid = new GlobalChartSettings { DrawingFontSize = 16.0f };
+        var tooLarge = new GlobalChartSettings { DrawingFontSize = 60.0f };
+        var valid = new GlobalChartSettings { DrawingFontSize = 48.0f };
+        var nan = new GlobalChartSettings { DrawingFontSize = float.NaN };
+        var infinity = new GlobalChartSettings { DrawingFontSize = float.PositiveInfinity };
+        var nonPositive = new GlobalChartSettings { DrawingFontSize = 0f, GhostProjectionFontSize = -4f };
 
         // Act & Assert
-        Assert.Equal(8.0f, tooSmall.Validate().DrawingFontSize);
-        Assert.Equal(32.0f, tooLarge.Validate().DrawingFontSize);
-        Assert.Equal(16.0f, valid.Validate().DrawingFontSize);
+        Assert.Equal(ChartSettingsConstants.MinDrawingFontSize, tooSmall.Validate().DrawingFontSize);
+        Assert.Equal(ChartSettingsConstants.MaxDrawingFontSize, tooLarge.Validate().DrawingFontSize);
+        Assert.Equal(48.0f, valid.Validate().DrawingFontSize);
+        Assert.Equal(ChartSettingsConstants.DefaultDrawingFontSize, nan.Validate().DrawingFontSize);
+        Assert.Equal(ChartSettingsConstants.DefaultDrawingFontSize, infinity.Validate().DrawingFontSize);
+        Assert.Equal(ChartSettingsConstants.DefaultDrawingFontSize, nonPositive.Validate().DrawingFontSize);
+        Assert.Equal(ChartSettingsConstants.DefaultDrawingFontSize, nonPositive.Validate().GhostProjectionFontSize);
+    }
+
+    [Fact]
+    public void Validate_AllowsUnifiedBlockChartAtrAndReverseWatchExtendedPeriods()
+    {
+        var settings = new GlobalChartSettings
+        {
+            RenkoAtrPeriod = 1000,
+            KagiAtrPeriod = 1000,
+            PnfAtrPeriod = 1000,
+            ReverseWatchPeriod = 2500,
+            ReverseWatchDataCount = 50_000,
+            KagiLineThickness = float.NaN,
+            ReverseWatchLineThickness = float.NegativeInfinity
+        };
+
+        var validated = settings.Validate();
+
+        Assert.Equal(1000, validated.RenkoAtrPeriod);
+        Assert.Equal(1000, validated.KagiAtrPeriod);
+        Assert.Equal(1000, validated.PnfAtrPeriod);
+        Assert.Equal(2500, validated.ReverseWatchPeriod);
+        Assert.Equal(50_000, validated.ReverseWatchDataCount);
+        Assert.Equal(ChartSettingsConstants.DefaultBlockChartLineThickness, validated.KagiLineThickness);
+        Assert.Equal(ChartSettingsConstants.DefaultReverseWatchLineThickness, validated.ReverseWatchLineThickness);
     }
 
     [Fact]

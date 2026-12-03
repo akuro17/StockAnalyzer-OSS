@@ -27,6 +27,7 @@ public class ViewLocator : IDataTemplate
     {
         [typeof(ChartViewModel)] = typeof(Views.Chart.ChartView),
         [typeof(ThemeSettingsViewModel)] = typeof(ThemeSettingsView),
+        [typeof(PerformanceSettingsViewModel)] = typeof(PerformanceSettingsView),
         [typeof(TrainingResourceSettingsViewModel)] = typeof(TrainingResourceSettingsView),
         [typeof(FontsSettingsViewModel)] = typeof(FontsSettingsView),
         [typeof(SeasonalitySettingsViewModel)] = typeof(SeasonalitySettingsView),

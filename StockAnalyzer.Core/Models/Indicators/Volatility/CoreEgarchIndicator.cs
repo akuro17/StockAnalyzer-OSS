@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Models.Parameters;
+using StockAnalyzer.Core.Models.Settings;
 
 namespace StockAnalyzer.Core.Models.Indicators.Volatility
 {
@@ -13,7 +14,7 @@ namespace StockAnalyzer.Core.Models.Indicators.Volatility
     /// Causal: the value at bar s uses returns up to bar s−1 only, and coefficients estimated from returns before s.
     /// </summary>
     [StockAnalyzerIndicator(IndicatorType.Egarch)]
-    public class CoreEgarchIndicator : CoreIndicatorBase
+    public class CoreEgarchIndicator : CoreIndicatorBase, IProfileAwareIndicator
     {
         public override string Name => "EGARCH";
         public string ShortName => $"EGARCH({P},{Q})";
@@ -42,7 +43,12 @@ namespace StockAnalyzer.Core.Models.Indicators.Volatility
         /// </summary>
         public int LastUnstableRefitCount { get; private set; }
 
-        public override void Configure(CoreIndicatorParameterBase parameters)
+        public IndicatorResourceMetadata ResourceMetadata { get; } =
+            new(IndicatorComplexityClass.IterativeRefit, BytesPerElement: 32, SafePeriodHardCap: 32_768);
+
+        public override void Configure(CoreIndicatorParameterBase parameters) => ConfigureUnchecked(parameters);
+
+        public void ConfigureUnchecked(CoreIndicatorParameterBase parameters)
         {
             if (parameters is CoreEgarchParameter p)
             {
@@ -56,20 +62,78 @@ namespace StockAnalyzer.Core.Models.Indicators.Volatility
             }
         }
 
+        public IIndicatorResult CalculateWithProfile(
+            IReadOnlyList<CoreCandleData> candles,
+            ResolvedPerformanceResources resources,
+            ICollection<string>? warnings = null,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(resources);
+            return CalculateGuardedWithProfile(
+                candles,
+                (c, ct) => CalculateInternal(c, resources, warnings, ct),
+                cancellationToken,
+                warnings);
+        }
+
+        public IIndicatorResult CalculateSeriesWithProfile(
+            IReadOnlyList<decimal?> series,
+            ResolvedPerformanceResources resources,
+            IReadOnlyList<decimal?>? dynamicPeriods = null,
+            ICollection<string>? warnings = null,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(resources);
+            return CalculateSeriesViaCandleRunner(series, c => CalculateWithProfile(c, resources, warnings, cancellationToken));
+        }
+
         protected override IIndicatorResult CalculateCore(IReadOnlyList<CoreCandleData> candles)
+            => CalculateInternal(candles, resources: null, warnings: null, CancellationToken.None);
+
+        private IIndicatorResult CalculateInternal(
+            IReadOnlyList<CoreCandleData> candles,
+            ResolvedPerformanceResources? resources,
+            ICollection<string>? warnings,
+            CancellationToken cancellationToken)
         {
             var parameters = new CoreEgarchParameter { P = P, Q = Q, Period = Period, RefitInterval = RefitInterval, MaxIterations = MaxIterations, MaxSigmaRatio = MaxSigmaRatio, MinSigmaRatio = MinSigmaRatio };
             try
             {
-                parameters.Validate();
+                if (resources is not null)
+                {
+                    parameters.ValidateWithMaxPeriod(resources.MaxIndicatorPeriod.Value);
+                }
+                else
+                {
+                    parameters.Validate();
+                }
             }
             catch (ArgumentOutOfRangeException ex)
             {
                 return IndicatorResult.Failure(ex.Message);
             }
 
+            if (resources is not null && !IndicatorDynamicBudgetHelper.TryValidatePeriodBudget(
+                    Name,
+                    nameof(Period),
+                    Period,
+                    IndicatorDefaultConstants.EgarchMinPeriod,
+                    resources,
+                    warnings,
+                    ResourceMetadata,
+                    out string? budgetError))
+            {
+                return IndicatorResult.Failure(budgetError!);
+            }
+
             double[] prices = PriceDataHelper.ExtractDoubleSeries(candles, PriceSource);
             int n = prices.Length;
+            if (n == 0)
+            {
+                LastRefitCount = LastFailedRefitCount = LastNonConvergedRefitCount = LastUnstableRefitCount = 0;
+                _values.Clear();
+                return IndicatorResult.Success(_values);
+            }
 
             // returns[i] = 100·ln(P_i / P_{i-1}) (percent); returns[0] has no predecessor.
             var returns = new double[n];
@@ -92,9 +156,18 @@ namespace StockAnalyzer.Core.Models.Indicators.Volatility
             int p = P, q = Q, period = Period, interval = RefitInterval;
             double minSigmaRatio = (double)MinSigmaRatio, maxSigmaRatio = (double)MaxSigmaRatio;
 
-            // Refits are independent of each other, and every one reads only returns before its own bars, so running them in parallel is deterministic and causal.
-            Parallel.For(0, fitCount, k =>
+            var parallelOptions = new ParallelOptions
             {
+                MaxDegreeOfParallelism = resources is not null
+                    ? Math.Max(1, resources.EffectiveParallelism.Value)
+                    : -1,
+                CancellationToken = cancellationToken
+            };
+
+            // Refits are independent of each other, and every one reads only returns before its own bars, so running them in parallel is deterministic and causal.
+            Parallel.For(0, fitCount, parallelOptions, k =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
                 int fitBar = firstFit + k * interval;
                 int blockEnd = Math.Min(fitBar + interval - 1, n - 1);
                 int windowStart = fitBar - period;

@@ -26,6 +26,12 @@ logger = logging.getLogger(__name__)
 # Configuration
 DEFAULT_METADATA_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "Data", "Metadata"))
 
+# Contract of ``metadata_last_updated``: a naive microsecond timestamp (Parquet INT64 Timestamp(microseconds, isAdjustedToUTC=false)), the type the C# provider
+# writes (measured on 482 stored files). Python never fills it (it writes null); the C# provider fills it with the save time. A Python column of any other
+# type (Int32 from the former schema, Null from a frame built without a schema) would differ from the C# files.
+METADATA_LAST_UPDATED_COLUMN = "metadata_last_updated"
+METADATA_LAST_UPDATED_DTYPE = pl.Datetime("us")
+
 # Single Source of Truth for provider-managed metadata columns (overwritten on refresh).
 # Every column outside this set (tag, notes, reminder, strategy prices/flags, and any future C# user columns) is dynamically preserved.
 PROVIDER_METADATA_SCHEMA = {
@@ -124,7 +130,7 @@ PROVIDER_METADATA_SCHEMA = {
     "number_of_analyst_opinions": pl.Int64,
 
     # Timestamp
-    "metadata_last_updated": pl.Int32,
+    METADATA_LAST_UPDATED_COLUMN: METADATA_LAST_UPDATED_DTYPE,
 }
 
 # metadata_version MUST be included here: Python writes raw Version-1 ratios while C# writes 100x Version-2 percentages.
@@ -328,6 +334,19 @@ def preserve_user_columns(df: pl.DataFrame, existing_path: str | None, *, strict
     if "tag" not in df.columns:
         df = df.with_columns(pl.lit(None).cast(pl.String).alias("tag"))
     return df
+
+
+def normalize_metadata_last_updated(df: pl.DataFrame) -> pl.DataFrame:
+    """Cast an all-null ``metadata_last_updated`` column of another type (Int32 or Null) to the contract type; nothing else is converted.
+
+    A column that already has the contract type, that holds a value, or that is absent is returned unchanged, so no stored timestamp is ever reinterpreted.
+    """
+    if METADATA_LAST_UPDATED_COLUMN not in df.columns:
+        return df
+    column = df.get_column(METADATA_LAST_UPDATED_COLUMN)
+    if column.dtype == METADATA_LAST_UPDATED_DTYPE or column.null_count() != df.height:
+        return df
+    return df.with_columns(pl.col(METADATA_LAST_UPDATED_COLUMN).cast(METADATA_LAST_UPDATED_DTYPE))
 
 
 def _atomic_write_parquet(df: pl.DataFrame, output_path: str) -> None:
@@ -561,7 +580,7 @@ def _merge_metadata_frames(source_df: pl.DataFrame, source_path: str, target_df:
     if "tag" not in [s.name for s in merged_columns]:
         merged_columns.append(pl.Series("tag", [None], dtype=pl.String))
 
-    return pl.DataFrame(merged_columns)
+    return normalize_metadata_last_updated(pl.DataFrame(merged_columns))
 
 
 def migrate_legacy_dots(
@@ -637,7 +656,7 @@ def migrate_legacy_dots(
                 logger.info(f"[MERGE{' (dry-run)' if not apply else ''}] {filename} -> {target_name}")
             else:
                 if apply:
-                    source_df = pl.read_parquet(source_path)
+                    source_df = normalize_metadata_last_updated(pl.read_parquet(source_path))
                     if "tag" in source_df.columns and source_df.height > 0:
                         source_df = source_df.with_columns(_normalize_tag_series(source_df.get_column("tag").head(1)))
                     _atomic_write_parquet(source_df, target_path)

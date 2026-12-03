@@ -9,6 +9,7 @@ using DuckDB.NET.Data;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using StockAnalyzer.Core.Common;
+using StockAnalyzer.Core.Models.Settings;
 
 namespace StockAnalyzer.Core.Services;
 
@@ -22,22 +23,42 @@ public sealed class ReadOnlyDuckDbConnectionPool : IReadOnlyParquetConnectionPoo
     public const int MinDefaultPoolSize = 2;
     public const int MaxDefaultPoolSize = 8;
 
-    private readonly SemaphoreSlim _gate;
+    private readonly Queue<TaskCompletionSource<bool>> _waiters = new();
+    private readonly object _gateSync = new();
     private readonly ConcurrentStack<DuckDBConnection> _idleConnections = new();
     private readonly ILogger<ReadOnlyDuckDbConnectionPool> _logger;
+    private readonly IPerformanceProfileService? _performanceProfileService;
+    private readonly bool _hasExplicitPoolSize;
+    private int _targetPoolSize;
+    private int _activeLeases;
     private int _disposed;
 
-    public ReadOnlyDuckDbConnectionPool(ILogger<ReadOnlyDuckDbConnectionPool>? logger = null, int? poolSize = null)
+    public ReadOnlyDuckDbConnectionPool(
+        ILogger<ReadOnlyDuckDbConnectionPool>? logger = null,
+        int? poolSize = null,
+        IPerformanceProfileService? performanceProfileService = null)
     {
         _logger = logger ?? NullLogger<ReadOnlyDuckDbConnectionPool>.Instance;
-        int effectiveSize = poolSize ?? ResolveDefaultPoolSize();
+        _hasExplicitPoolSize = poolSize.HasValue;
+        int effectiveSize = poolSize
+            ?? (performanceProfileService is not null
+                ? ResolveProfilePoolSize(
+                    performanceProfileService.ResolveEffectiveResources(),
+                    performanceProfileService.CapabilitySnapshot.ProcessorCount)
+                : ResolveDefaultPoolSize());
         ArgumentOutOfRangeException.ThrowIfLessThan(effectiveSize, 1);
-        PoolSize = effectiveSize;
-        _gate = new SemaphoreSlim(effectiveSize, effectiveSize);
+        _targetPoolSize = effectiveSize;
+
+        if (!_hasExplicitPoolSize && performanceProfileService is not null)
+        {
+            _performanceProfileService = performanceProfileService;
+            _performanceProfileService.ActiveProfileChanged += OnActiveProfileChanged;
+        }
+
         _logger.LogDebug("ReadOnlyDuckDbConnectionPool initialized with PoolSize={PoolSize}.", effectiveSize);
     }
 
-    public int PoolSize { get; }
+    public int PoolSize => Volatile.Read(ref _targetPoolSize);
 
     /// <summary>
     /// Computes the default pool size: <c>min(8, max(2, processorCount / 2))</c>.
@@ -46,6 +67,20 @@ public sealed class ReadOnlyDuckDbConnectionPool : IReadOnlyParquetConnectionPoo
     {
         int cores = Math.Max(1, processorCountOverride ?? Environment.ProcessorCount);
         return Math.Min(MaxDefaultPoolSize, Math.Max(MinDefaultPoolSize, cores / 2));
+    }
+
+    /// <summary>
+    /// Derives DuckDB read-pool capacity from active <see cref="ResolvedPerformanceResources"/> capped at
+    /// <c>min(32, max(MaxDefaultPoolSize, cores))</c> while preserving <see cref="MinDefaultPoolSize"/>.
+    /// </summary>
+    public static int ResolveProfilePoolSize(
+        ResolvedPerformanceResources resources,
+        int? processorCountOverride = null)
+    {
+        ArgumentNullException.ThrowIfNull(resources);
+        int cores = Math.Max(1, processorCountOverride ?? Environment.ProcessorCount);
+        int maxCap = Math.Min(32, Math.Max(MaxDefaultPoolSize, cores));
+        return Math.Clamp(resources.EffectiveParallelism.Value / 2, MinDefaultPoolSize, maxCap);
     }
 
     /// <summary>
@@ -91,7 +126,7 @@ public sealed class ReadOnlyDuckDbConnectionPool : IReadOnlyParquetConnectionPoo
     public async ValueTask<IReadOnlyDbConnectionLease> AcquireLeaseAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await AcquireSlotAsync(cancellationToken).ConfigureAwait(false);
 
         bool handedOut = false;
         try
@@ -135,8 +170,45 @@ public sealed class ReadOnlyDuckDbConnectionPool : IReadOnlyParquetConnectionPoo
         {
             if (!handedOut)
             {
-                SafeReleaseGate();
+                ReleaseSlot();
             }
+        }
+    }
+
+    private ValueTask AcquireSlotAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        TaskCompletionSource<bool> tcs;
+        lock (_gateSync)
+        {
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
+            if (_activeLeases < _targetPoolSize)
+            {
+                _activeLeases++;
+                return ValueTask.CompletedTask;
+            }
+
+            tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _waiters.Enqueue(tcs);
+        }
+
+        return WaitForSlotAsync(tcs, cancellationToken);
+    }
+
+    private async ValueTask WaitForSlotAsync(TaskCompletionSource<bool> tcs, CancellationToken cancellationToken)
+    {
+        using var ctr = cancellationToken.Register(
+            static state => ((TaskCompletionSource<bool>)state!).TrySetCanceled(),
+            tcs);
+
+        try
+        {
+            await tcs.Task.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(cancellationToken);
         }
     }
 
@@ -144,7 +216,8 @@ public sealed class ReadOnlyDuckDbConnectionPool : IReadOnlyParquetConnectionPoo
     {
         try
         {
-            if (faulted || Volatile.Read(ref _disposed) != 0 || connection.State != ConnectionState.Open)
+            int target = Volatile.Read(ref _targetPoolSize);
+            if (faulted || Volatile.Read(ref _disposed) != 0 || connection.State != ConnectionState.Open || _idleConnections.Count >= target)
             {
                 SafeDispose(connection);
             }
@@ -155,15 +228,65 @@ public sealed class ReadOnlyDuckDbConnectionPool : IReadOnlyParquetConnectionPoo
         }
         finally
         {
-            SafeReleaseGate();
+            ReleaseSlot();
         }
     }
 
-    private void SafeReleaseGate()
+    private void ReleaseSlot()
     {
-        // SemaphoreSlim is intentionally not disposed in Dispose() (SA_ARCHITECTURE_RULES Disposal Race Guard),
-        // so queued WaitAsync waiters wake up cleanly and observe Volatile.Read(ref _disposed) != 0.
-        _gate.Release();
+        lock (_gateSync)
+        {
+            _activeLeases = Math.Max(0, _activeLeases - 1);
+            DispatchWaitersLocked();
+        }
+    }
+
+    private void DispatchWaitersLocked()
+    {
+        if (_disposed != 0)
+        {
+            while (_waiters.TryDequeue(out var canceled))
+            {
+                canceled.TrySetException(new ObjectDisposedException(nameof(ReadOnlyDuckDbConnectionPool)));
+            }
+            return;
+        }
+
+        while (_activeLeases < _targetPoolSize && _waiters.TryDequeue(out var next))
+        {
+            if (next.TrySetResult(true))
+            {
+                _activeLeases++;
+            }
+        }
+    }
+
+    private void OnActiveProfileChanged(object? sender, PerformanceProfile profile)
+    {
+        if (_hasExplicitPoolSize || Volatile.Read(ref _disposed) != 0 || _performanceProfileService is null)
+        {
+            return;
+        }
+
+        int updatedSize = ResolveProfilePoolSize(
+            _performanceProfileService.ResolveEffectiveResources(),
+            _performanceProfileService.CapabilitySnapshot.ProcessorCount);
+
+        lock (_gateSync)
+        {
+            if (_disposed != 0)
+            {
+                return;
+            }
+
+            _targetPoolSize = updatedSize;
+            DispatchWaitersLocked();
+        }
+
+        while (_idleConnections.Count > updatedSize && _idleConnections.TryPop(out var extra))
+        {
+            SafeDispose(extra);
+        }
     }
 
     private static void SafeDispose(DuckDBConnection connection)
@@ -183,6 +306,16 @@ public sealed class ReadOnlyDuckDbConnectionPool : IReadOnlyParquetConnectionPoo
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
+        }
+
+        if (_performanceProfileService is not null)
+        {
+            _performanceProfileService.ActiveProfileChanged -= OnActiveProfileChanged;
+        }
+
+        lock (_gateSync)
+        {
+            DispatchWaitersLocked();
         }
 
         while (_idleConnections.TryPop(out var conn))

@@ -141,22 +141,26 @@ public partial class KagiSettingsViewModel : BaseChartSettingsViewModel
         return Snapshot with
         {
             KagiReversalMode = ReversalMode,
-            KagiReversalAmount = Math.Max(0.0001m, ReversalAmount),
-            KagiReversalPercent = Math.Clamp(ReversalPercent, 0.01m, 100m),
-            KagiAtrPeriod = Math.Clamp(AtrPeriod, 1, 500),
-            KagiAtrMultiplier = Math.Max(0.1m, AtrMultiplier),
+            KagiReversalAmount = Math.Max(ChartSettingsConstants.MinBlockChartSize, ReversalAmount),
+            KagiReversalPercent = Math.Clamp(ReversalPercent, ChartSettingsConstants.MinBlockChartPercentage, ChartSettingsConstants.MaxBlockChartPercentage),
+            KagiAtrPeriod = Math.Clamp(AtrPeriod, IndicatorDefaultConstants.BlockChartOverlayMinAtrPeriod, IndicatorDefaultConstants.BlockChartOverlayMaxAtrPeriod),
+            KagiAtrMultiplier = Math.Max(ChartSettingsConstants.MinAtrMultiplier, AtrMultiplier),
             KagiRoundingMode = RoundingMode,
             KagiFallbackMode = FallbackMode,
-            KagiLineThickness = Math.Clamp(LineThickness, 0.5f, 10.0f),
+            KagiLineThickness = !float.IsFinite(LineThickness) || LineThickness <= 0f
+                ? ChartSettingsConstants.DefaultBlockChartLineThickness
+                : Math.Clamp(LineThickness, ChartSettingsConstants.MinBlockChartLineThickness, ChartSettingsConstants.MaxBlockChartLineThickness),
             KagiInitialColumn = InitialColumn,
             KagiBullishColor = BullishColor.ToHtml(),
             KagiBearishColor = BearishColor.ToHtml(),
             KagiMultiWaveBullishColor = BreakoutBullishColor.ToHtml(),
             KagiMultiWaveBearishColor = BreakoutBearishColor.ToHtml(),
             KagiShowMultiWavePatterns = ShowMultiWavePatterns,
-            KagiMultiWaveMaxLines = Math.Clamp(MultiWaveMaxLines, 1, 20),
+            KagiMultiWaveMaxLines = Math.Clamp(MultiWaveMaxLines, ChartSettingsConstants.MinMultiWaveMaxLines, ChartSettingsConstants.MaxMultiWaveMaxLines),
             KagiShowGhostProjections = ShowGhostProjections,
-            KagiGhostProjectionFontSize = (float)Math.Clamp(GhostProjectionFontSize, 8.0f, 32.0f),
+            KagiGhostProjectionFontSize = !float.IsFinite(GhostProjectionFontSize) || GhostProjectionFontSize <= 0f
+                ? ChartSettingsConstants.DefaultDrawingFontSize
+                : Math.Clamp(GhostProjectionFontSize, ChartSettingsConstants.MinGhostProjectionFontSize, ChartSettingsConstants.MaxGhostProjectionFontSize),
             KagiShowGhostLabelsOnHoverOnly = ShowGhostLabelsOnHoverOnly
         };
     }

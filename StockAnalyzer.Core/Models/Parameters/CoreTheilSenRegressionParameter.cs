@@ -44,8 +44,11 @@ public class CoreTheilSenRegressionParameter : CoreIndicatorParameterBase
     public override int GetRequiredWarmupBars() => Period;
 
     public override void Validate()
+        => ValidateWithMaxPeriod(IndicatorDefaultConstants.TheilSenMaxPeriod);
+
+    internal void ValidateWithMaxPeriod(int maxPeriod)
     {
-        ThrowIfOutOfRange(Period, IndicatorDefaultConstants.TheilSenMinPeriod, IndicatorDefaultConstants.TheilSenMaxPeriod, nameof(Period));
+        ThrowIfOutOfRange(Period, IndicatorDefaultConstants.TheilSenMinPeriod, maxPeriod, nameof(Period));
         if (!(BandMultiplier >= IndicatorDefaultConstants.TheilSenMinBandMultiplier && BandMultiplier <= IndicatorDefaultConstants.TheilSenMaxBandMultiplier))
         {
             throw new ArgumentOutOfRangeException(nameof(BandMultiplier));

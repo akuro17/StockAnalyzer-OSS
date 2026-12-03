@@ -121,5 +121,71 @@ public class CoreRsiIndicatorTests
         Assert.Equal(50.0m, indicator.Values[3]);
         Assert.Equal(50.0m, indicator.Values[4]);
     }
+
+    // The zero rule (docs/SKILL/formula_code_reference_policy.md, resource indicators_formulas_resource_045): AvgGain == 0 and AvgLoss == 0 -> 50,
+    // AvgLoss == 0 and AvgGain > 0 -> 100, AvgGain == 0 and AvgLoss > 0 -> 0, compared exactly (decimal, no tolerance, independent of the price scale).
+    // The three tests below sit in the region where an older text of the rule (AvgGain + AvgLoss <= 1e-12 -> 50) overlapped the 100 and 0 rows.
+    private const decimal TinyStep = 0.0000000000001m; // 1e-13, below the retired 1e-12 tolerance
+
+    [Fact]
+    public void Calculate_WithOnlyTinyGains_ReturnsExactlyHundredNotNeutral()
+    {
+        // Period = 2, every change is +1e-13: AvgGain = 1e-13 (> 0), AvgLoss = 0 -> exactly 100 (the older 1e-12 text would have said 50).
+        var indicator = new CoreRsiIndicator { Period = 2 };
+        var candles = CreateTestCandles(Enumerable.Range(0, 7).Select(k => 1m + (k * TinyStep)));
+
+        indicator.Calculate(candles);
+
+        Assert.Equal(7, indicator.Values.Count);
+        Assert.Null(indicator.Values[0]);
+        Assert.Null(indicator.Values[1]);
+        for (int i = 2; i < indicator.Values.Count; i++)
+        {
+            Assert.Equal(100.0m, indicator.Values[i]);
+        }
+    }
+
+    [Fact]
+    public void Calculate_WithOnlyTinyLosses_ReturnsExactlyZeroNotNeutral()
+    {
+        // Period = 2, every change is -1e-13: AvgGain = 0, AvgLoss = 1e-13 (> 0) -> RS = 0 -> exactly 0 (the older 1e-12 text would have said 50).
+        var indicator = new CoreRsiIndicator { Period = 2 };
+        var candles = CreateTestCandles(Enumerable.Range(0, 7).Select(k => 1m - (k * TinyStep)));
+
+        indicator.Calculate(candles);
+
+        Assert.Equal(7, indicator.Values.Count);
+        Assert.Null(indicator.Values[0]);
+        Assert.Null(indicator.Values[1]);
+        for (int i = 2; i < indicator.Values.Count; i++)
+        {
+            Assert.Equal(0.0m, indicator.Values[i]);
+        }
+    }
+
+    [Fact]
+    public void Calculate_AfterOneUpMoveAndALongFlatRun_StaysAtHundredWhileAvgGainIsBelowOneTrillionth()
+    {
+        // Period = 14: one +1 move, then 413 unchanged closes. The seed gives AvgGain = 1/14, AvgLoss = 0; with no loss ever, AvgGain only decays by (13/14) per bar.
+        // It is below 1e-12 from the 338th bar after the seed on (hand calculation: ln(1e-12 x 14) / ln(13/14) = 337.2; the loop covers 413 bars), and the exact rule keeps RSI at 100 there.
+        const int Period = 14;
+        const int FlatBars = 413;
+        var closes = new List<decimal> { 100m };
+        closes.AddRange(Enumerable.Repeat(101m, 1 + (Period - 1) + FlatBars));
+        var indicator = new CoreRsiIndicator { Period = Period };
+
+        indicator.Calculate(CreateTestCandles(closes));
+
+        Assert.Equal(closes.Count, indicator.Values.Count);
+        for (int i = 0; i < Period; i++)
+        {
+            Assert.Null(indicator.Values[i]);
+        }
+
+        for (int i = Period; i < indicator.Values.Count; i++)
+        {
+            Assert.True(indicator.Values[i] == 100.0m, $"Bar {i}: expected exactly 100 (AvgLoss == 0, AvgGain > 0) but got {indicator.Values[i]}.");
+        }
+    }
 }
 

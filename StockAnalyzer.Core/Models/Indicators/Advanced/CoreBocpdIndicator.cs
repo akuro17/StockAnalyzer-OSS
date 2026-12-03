@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Models.Attributes;
 using StockAnalyzer.Core.Models.Parameters;
+using StockAnalyzer.Core.Models.Settings;
 
 namespace StockAnalyzer.Core.Models.Indicators.Advanced;
 
@@ -13,7 +15,7 @@ namespace StockAnalyzer.Core.Models.Indicators.Advanced;
 /// Causal: uses only bars &lt;= t.
 /// </summary>
 [StockAnalyzerIndicator(IndicatorType.Bocpd)]
-public class CoreBocpdIndicator : CoreIndicatorBase
+public class CoreBocpdIndicator : CoreIndicatorBase, IProfileAwareIndicator
 {
     public const string ExpectedRunLengthSeriesName = nameof(ExpectedRunLength);
     public const string MapRunLengthSeriesName = nameof(MapRunLength);
@@ -51,6 +53,14 @@ public class CoreBocpdIndicator : CoreIndicatorBase
         if (parameters is CoreBocpdParameter p)
         {
             p.Validate();
+            ConfigureUnchecked(p);
+        }
+    }
+
+    public void ConfigureUnchecked(CoreIndicatorParameterBase parameters)
+    {
+        if (parameters is CoreBocpdParameter p)
+        {
             HazardLambda = p.HazardLambda;
             MaxRunLength = p.MaxRunLength;
             WarmupPeriod = p.WarmupPeriod;
@@ -60,7 +70,42 @@ public class CoreBocpdIndicator : CoreIndicatorBase
         }
     }
 
+    public IndicatorResourceMetadata ResourceMetadata { get; } =
+        new(IndicatorComplexityClass.RunLengthLinear, BytesPerElement: 48, SafePeriodHardCap: 16_384);
+
+    public IIndicatorResult CalculateWithProfile(
+        IReadOnlyList<CoreCandleData> candles,
+        ResolvedPerformanceResources resources,
+        ICollection<string>? warnings = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(resources);
+        return CalculateGuardedWithProfile(
+            candles,
+            (c, ct) => CalculateInternal(c, resources, warnings, ct),
+            cancellationToken,
+            warnings);
+    }
+
+    public IIndicatorResult CalculateSeriesWithProfile(
+        IReadOnlyList<decimal?> series,
+        ResolvedPerformanceResources resources,
+        IReadOnlyList<decimal?>? dynamicPeriods = null,
+        ICollection<string>? warnings = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(resources);
+        return CalculateSeriesViaCandleRunner(series, c => CalculateWithProfile(c, resources, warnings, cancellationToken));
+    }
+
     protected override IIndicatorResult CalculateCore(IReadOnlyList<CoreCandleData> candles)
+        => CalculateInternal(candles, resources: null, warnings: null, CancellationToken.None);
+
+    private IIndicatorResult CalculateInternal(
+        IReadOnlyList<CoreCandleData> candles,
+        ResolvedPerformanceResources? resources,
+        ICollection<string>? warnings,
+        CancellationToken cancellationToken)
     {
         _values.Clear();
         ExpectedRunLength.Clear();
@@ -80,12 +125,34 @@ public class CoreBocpdIndicator : CoreIndicatorBase
 
         try
         {
-            parameters.Validate();
+            if (resources is not null)
+            {
+                parameters.ValidateWithMaxRunLength(resources.MaxIndicatorPeriod.Value);
+            }
+            else
+            {
+                parameters.Validate();
+            }
         }
         catch (ArgumentOutOfRangeException ex)
         {
             return IndicatorResult.Failure(ex.Message);
         }
+
+        if (resources is not null && !IndicatorDynamicBudgetHelper.TryValidatePeriodBudget(
+                Name,
+                nameof(MaxRunLength),
+                MaxRunLength,
+                IndicatorDefaultConstants.BocpdMinMaxRunLength,
+                resources,
+                warnings,
+                ResourceMetadata,
+                out string? budgetError))
+        {
+            return IndicatorResult.Failure(budgetError!);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
 
         if (candles == null || candles.Count == 0)
         {
@@ -93,6 +160,7 @@ public class CoreBocpdIndicator : CoreIndicatorBase
         }
 
         var returnWindow = ReturnSeriesWindow.FromPrices(PriceDataHelper.ExtractPriceSeries(candles, PriceSource), useLogReturn: true);
+        cancellationToken.ThrowIfCancellationRequested();
         BocpdMath.Compute(
             returnWindow.Returns,
             returnWindow.IsValid,
@@ -105,7 +173,9 @@ public class CoreBocpdIndicator : CoreIndicatorBase
             ExpectedRunLength,
             MapRunLength,
             CusumUp,
-            CusumDown);
+            CusumDown,
+            allowDynamicRunLength: resources is not null,
+            cancellationToken: cancellationToken);
 
         return CreateMultiSeriesResult();
     }

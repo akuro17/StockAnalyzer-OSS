@@ -1,6 +1,10 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
 using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Models.Attributes;
 using StockAnalyzer.Core.Models.Parameters;
+using StockAnalyzer.Core.Models.Settings;
 
 namespace StockAnalyzer.Core.Models.Indicators.Advanced;
 
@@ -12,7 +16,7 @@ namespace StockAnalyzer.Core.Models.Indicators.Advanced;
 /// Also computes companion series <c>ModifiedHurst</c> (Lo 1991), <c>VarianceRatio</c>, <c>VarianceRatioZScore</c> (Lo-MacKinlay 1988), and <c>DfaAlpha</c> (DFA-1).
 /// </summary>
 [StockAnalyzerIndicator(IndicatorType.HurstExponent)]
-public class CoreHurstExponentIndicator : CoreIndicatorBase
+public class CoreHurstExponentIndicator : CoreIndicatorBase, IProfileAwareIndicator
 {
     public const string ModifiedHurstSeriesName = nameof(ModifiedHurst);
     public const string VarianceRatioSeriesName = nameof(VarianceRatio);
@@ -50,13 +54,56 @@ public class CoreHurstExponentIndicator : CoreIndicatorBase
         if (parameters is CoreHurstExponentParameter p)
         {
             p.Validate();
+            ConfigureUnchecked(p);
+        }
+    }
+
+    public void ConfigureUnchecked(CoreIndicatorParameterBase parameters)
+    {
+        if (parameters is CoreHurstExponentParameter p)
+        {
             Period = p.Period;
             NeweyWestLag = p.NeweyWestLag;
             VarianceRatioLag = p.VarianceRatioLag;
         }
     }
 
+    public IndicatorResourceMetadata ResourceMetadata { get; } =
+        new(IndicatorComplexityClass.Linear, BytesPerElement: 24);
+
+    public IIndicatorResult CalculateWithProfile(
+        IReadOnlyList<CoreCandleData> candles,
+        ResolvedPerformanceResources resources,
+        ICollection<string>? warnings = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(resources);
+        return CalculateGuardedWithProfile(
+            candles,
+            (c, ct) => CalculateInternal(c, resources, warnings, ct),
+            cancellationToken,
+            warnings);
+    }
+
+    public IIndicatorResult CalculateSeriesWithProfile(
+        IReadOnlyList<decimal?> series,
+        ResolvedPerformanceResources resources,
+        IReadOnlyList<decimal?>? dynamicPeriods = null,
+        ICollection<string>? warnings = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(resources);
+        return CalculateSeriesViaCandleRunner(series, c => CalculateWithProfile(c, resources, warnings, cancellationToken));
+    }
+
     protected override IIndicatorResult CalculateCore(IReadOnlyList<CoreCandleData> candles)
+        => CalculateInternal(candles, resources: null, warnings: null, CancellationToken.None);
+
+    private IIndicatorResult CalculateInternal(
+        IReadOnlyList<CoreCandleData> candles,
+        ResolvedPerformanceResources? resources,
+        ICollection<string>? warnings,
+        CancellationToken cancellationToken)
     {
         _values.Clear();
         ModifiedHurst.Clear();
@@ -72,16 +119,37 @@ public class CoreHurstExponentIndicator : CoreIndicatorBase
         };
         try
         {
-            parameters.Validate();
+            if (resources is not null)
+            {
+                parameters.ValidateWithMaxPeriod(resources.MaxIndicatorPeriod.Value);
+            }
+            else
+            {
+                parameters.Validate();
+            }
         }
         catch (ArgumentOutOfRangeException ex)
         {
             return IndicatorResult.Failure(ex.Message);
         }
 
+        if (resources is not null && !IndicatorDynamicBudgetHelper.TryValidatePeriodBudget(
+                Name,
+                nameof(Period),
+                Period,
+                IndicatorDefaultConstants.HurstMinPeriod,
+                resources,
+                warnings,
+                ResourceMetadata,
+                out string? budgetError))
+        {
+            return IndicatorResult.Failure(budgetError!);
+        }
+
         var returns = ReturnSeriesWindow.FromPrices(PriceDataHelper.ExtractPriceSeries(candles, PriceSource), useLogReturn: true);
         for (int i = 0; i < returns.Count; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (i < Period || !returns.IsValid(i - Period + 1, i))
             {
                 _values.Add(null);

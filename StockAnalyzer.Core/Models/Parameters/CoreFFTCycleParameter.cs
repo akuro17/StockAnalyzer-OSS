@@ -21,8 +21,11 @@ public class CoreFFTCycleParameter : CoreIndicatorParameterBase
     public override string GetDisplayName(string type) => $"{type} ({WindowSize})";
 
     public override void Validate()
+        => ValidateWithMaxWindowSize(IndicatorDefaultConstants.FftCycleMaxWindowSize);
+
+    internal void ValidateWithMaxWindowSize(int maxWindowSize)
     {
-        if (WindowSize < IndicatorDefaultConstants.FftCycleMinWindowSize || WindowSize > IndicatorDefaultConstants.FftCycleMaxWindowSize)
-            throw new ArgumentOutOfRangeException(nameof(WindowSize), $"WindowSize must be between {IndicatorDefaultConstants.FftCycleMinWindowSize} and {IndicatorDefaultConstants.FftCycleMaxWindowSize}");
+        if (WindowSize < IndicatorDefaultConstants.FftCycleMinWindowSize || WindowSize > maxWindowSize)
+            throw new ArgumentOutOfRangeException(nameof(WindowSize), $"WindowSize must be between {IndicatorDefaultConstants.FftCycleMinWindowSize} and {maxWindowSize}");
     }
 }

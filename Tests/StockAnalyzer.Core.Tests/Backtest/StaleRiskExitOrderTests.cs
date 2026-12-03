@@ -190,6 +190,92 @@ public class StaleRiskExitOrderTests
         Assert.DoesNotContain(result.Orders, order => order.Status == OrderStatus.Cancelled);
     }
 
+    private static string Day(ImmutableArray<CandleData> bars, int bar) => bars[bar].Timestamp.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string StaleMessage(string type, string level, int bar, string day)
+        => $"Stale {type} breach order at level {level} was not reached by bar {bar} ({day}); it is cancelled at the close of this bar and the breach is evaluated again from the next bar.";
+
+    [Fact]
+    public void TheWarningCodeValueIsPinned()
+    {
+        // Append-only enum: the value is part of the engineWarnings.byCode output of the MCP tool.
+        Assert.Equal(7, (int)WarningCode.StaleBreachOrderCancelled);
+    }
+
+    [Fact]
+    public void ACancelledLimitBreachIsCountedOnceAtTheBarThatDidNotReachIt_AndNothingElseChanges()
+    {
+        // V4 bars: bar 3 touches TP (Limit 110.00 = 100 x 1.10), bar 4 (High 106) does not reach it: one warning at bar 4, the trade and the orders are the V4 ones.
+        ImmutableArray<CandleData> bars = Table(
+            (100m, 101m, 99m, 100m),   // 0
+            (100m, 106m, 99m, 105m),   // 1 entry signal
+            (100m, 102m, 99m, 101m),   // 2 entry fill at 100
+            (101m, 112m, 100m, 108m),  // 3 TP level touched -> Limit 110.00 pending
+            (105m, 106m, 101m, 103m),  // 4 does not reach 110.00 -> cancelled; warning here
+            (104m, 115m, 103m, 112m),  // 5 touches TP again -> new Limit submitted
+            (112m, 114m, 111m, 113m)); // 6 opens through the limit
+        BacktestResult result = Run(bars, StopAndTarget);
+
+        BacktestWarning warning = Assert.Single(result.Warnings);
+        Assert.Equal(WarningCode.StaleBreachOrderCancelled, warning.Code);
+        Assert.Equal(4, warning.BarIndex);
+        Assert.Equal(bars[4].Timestamp, warning.Timestamp);
+        Assert.Equal(StaleMessage("Limit", "110.00", 4, Day(bars, 4)), warning.Message);
+        Assert.Equal(6, Assert.Single(result.Trades).ExitBar);
+    }
+
+    [Fact]
+    public void ACancelledStopBreachIsNamedStop()
+    {
+        // Entry fill 100: stop level 100 x 0.95 = 95.00. Bar 3 breaches it (Low 94), bar 4 stays above it (Low 96): the Stop is cancelled at the close of bar 4.
+        ImmutableArray<CandleData> bars = Table(
+            (100m, 101m, 99m, 100m),   // 0
+            (100m, 106m, 99m, 105m),   // 1 entry signal
+            (100m, 102m, 99m, 101m),   // 2 entry fill at 100
+            (101m, 104m, 94m, 100m),   // 3 stop level breached -> Stop 95.00 pending
+            (98m, 99m, 96m, 97m),      // 4 Low 96 > 95.00: not reached -> cancelled; warning here
+            (97m, 98m, 96m, 97m));     // 5
+        BacktestResult result = Run(bars, StopAndTarget);
+
+        BacktestWarning warning = Assert.Single(result.Warnings);
+        Assert.Equal(4, warning.BarIndex);
+        Assert.Equal(StaleMessage("Stop", "95.00", 4, Day(bars, 4)), warning.Message);
+        Assert.Empty(result.Trades);
+    }
+
+    [Fact]
+    public void EveryCancellationGetsItsOwnWarning_AndAReachedOrderGetsNone()
+    {
+        // Two bounces (bars 4 and 6) give two warnings in bar order.
+        ImmutableArray<CandleData> twice = Table(
+            (100m, 101m, 99m, 100m),   // 0
+            (100m, 106m, 99m, 105m),   // 1 entry signal
+            (100m, 102m, 99m, 101m),   // 2 entry fill at 100
+            (101m, 112m, 100m, 108m),  // 3 TP touched -> Limit 110.00
+            (105m, 106m, 101m, 103m),  // 4 not reached -> warning 1
+            (104m, 115m, 103m, 112m),  // 5 TP touched again -> new Limit 110.00
+            (105m, 106m, 101m, 103m),  // 6 not reached -> warning 2
+            (105m, 106m, 101m, 103m)); // 7
+        BacktestResult bounced = Run(twice, StopAndTarget);
+        Assert.Equal(new[] { 4, 6 }, bounced.Warnings.Select(warning => warning.BarIndex).ToArray());
+        Assert.All(bounced.Warnings, warning => Assert.Equal(WarningCode.StaleBreachOrderCancelled, warning.Code));
+
+        // A bar that touches the order price exactly fills it: no cancellation, no warning.
+        BacktestResult touched = Run(
+            Table(
+                (100m, 101m, 99m, 100m),   // 0
+                (100m, 106m, 99m, 105m),   // 1 entry signal
+                (100m, 102m, 99m, 101m),   // 2 entry fill at 100
+                (101m, 104m, 94m, 100m),   // 3 stop level breached -> Stop 95 pending
+                (98m, 99m, 95m, 97m),      // 4 Low == 95: touched
+                (97m, 98m, 96m, 97m)),     // 5
+            StopAndTarget);
+        Assert.Empty(touched.Warnings);
+
+        // No risk exit at all: nothing pending, nothing to cancel.
+        Assert.Empty(Run(twice, new BacktestRiskManagementSettings()).Warnings);
+    }
+
     [Fact]
     public void ShortPosition_BuyLimitThatIsNotReached_IsCancelled_AndALaterStopBreachExits()
     {

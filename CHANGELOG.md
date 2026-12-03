@@ -27,7 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 - Removed the silent %TEMP%\StockAnalyzer\ fallback when Data cannot be created, restricted tab drops to the tab-strip row, and prevented drags from starting on close buttons.
 
 ### Fixed
-- StandardDeviation now defaults to the population form, Yang-Zhang Period defaults to 20, and registry defaults are guarded against instance defaults.
+- StandardDeviation now defaults to the population form, Yang-Zhang Period defaults to 20 (an explicitly stored Period is unchanged; only a YangZhangVolatility without a stored Period is affected), and registry defaults are guarded against instance defaults.
 - Ticker handling supports TSE 4-character alphanumeric stock codes, and metadata canonicalization is unified between C# and Python with legacy dot migration.
 - Portfolio average cost is recalculated from open lots after a partial exit, and loading fails on an unknown stored transaction type.
 - Three Line Break blocks are rebuilt on a replaced series, and index-chart views stay anchored after a symbol switch.

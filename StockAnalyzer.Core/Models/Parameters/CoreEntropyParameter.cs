@@ -72,8 +72,11 @@ public class CoreEntropyParameter : CoreIndicatorParameterBase
     public override int GetRequiredWarmupBars() => Period;
 
     public override void Validate()
+        => ValidateWithMaxPeriod(IndicatorDefaultConstants.EntropyMaxPeriod);
+
+    internal void ValidateWithMaxPeriod(int maxPeriod)
     {
-        ThrowIfOutOfRange(Period, IndicatorDefaultConstants.EntropyMinPeriod, IndicatorDefaultConstants.EntropyMaxPeriod, nameof(Period));
+        ThrowIfOutOfRange(Period, IndicatorDefaultConstants.EntropyMinPeriod, maxPeriod, nameof(Period));
         ThrowIfOutOfRange(BinCount, IndicatorDefaultConstants.EntropyMinBinCount, IndicatorDefaultConstants.EntropyMaxBinCount, nameof(BinCount));
         ThrowIfOutOfRange(EmbeddingDimension, IndicatorDefaultConstants.EntropyMinEmbeddingDimension, IndicatorDefaultConstants.EntropyMaxEmbeddingDimension, nameof(EmbeddingDimension));
         ThrowIfOutOfRange(SampleEntropyDimension, IndicatorDefaultConstants.EntropyMinSampleDimension, IndicatorDefaultConstants.EntropyMaxSampleDimension, nameof(SampleEntropyDimension));

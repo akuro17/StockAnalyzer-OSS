@@ -788,6 +788,21 @@ internal static class CalculatorEvaluator
             return indicatorOutcome;
         }
 
+        if (hasArrayArg && arena.ExpansionMode == DslExpansionMode.ProfileExpanded)
+        {
+            for (int i = 0; i < rawArgs.Length; i++)
+            {
+                if (rawArgs[i].IsArray && rawArgs[i].Array.Length > DslArrayArena.MaxArrayLength)
+                {
+                    return DslEvalOutcome.Fail(
+                        CalculatorErrorCode.DimensionMismatch,
+                        call.NamePosition,
+                        $"Function '{call.Name}' supports arrays up to {DslArrayArena.MaxArrayLength} elements (received {rawArgs[i].Array.Length}).",
+                        call.Name);
+                }
+            }
+        }
+
         if (CalculatorMatrixDataFunctions.TryEvaluate(call.Name, call.NamePosition, rawArgs, ref arena, out DslEvalOutcome matrixDataOutcome))
         {
             return matrixDataOutcome;

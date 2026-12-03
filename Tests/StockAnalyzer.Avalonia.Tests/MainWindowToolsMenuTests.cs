@@ -11,29 +11,52 @@ using Xunit;
 namespace StockAnalyzer.Avalonia.Tests;
 
 /// <summary>
-/// Implementation task (ToolsMenuAddTicker): the header Tools menu exposes "Add Ticker" right after "Tab Window"
-/// (the action group), above the separator that precedes "Settings".
+/// The header Tools menu: the order of its items and separators, and the two model groups.
 /// </summary>
 // Re-initializes the shared static LocalizationManager.Instance (see LocalizationSharedStateCollection.cs).
 [Collection("LocalizationSharedState")]
 public class MainWindowToolsMenuTests
 {
+    /// <summary>The Tools menu in the owner's order: 3 tools, the two model groups, the tab and ticker actions, then the application's own windows; 3 separators, 4 groups.</summary>
     [AvaloniaFact]
-    public void ToolsMenu_HasAddTicker_AboveTheSeparatorThatPrecedesSettings()
+    public void ToolsMenu_HasTheFourGroupsInTheOwnerOrder()
     {
+        LocalizationManager.Instance.Initialize("en");
         var window = new MainWindow();
-        var tools = window.GetLogicalDescendants()
-            .OfType<MenuItem>()
-            .Single(m => AutomationProperties.GetAutomationId(m) == "Menu_Tools");
+        var tools = window.GetLogicalDescendants().OfType<MenuItem>().Single(m => AutomationProperties.GetAutomationId(m) == "Menu_Tools");
+        var children = tools.Items.Cast<object>().ToList();
 
-        var items = tools.Items.Cast<object>().ToList();
-        var addTickerIndex = items.FindIndex(i => i is MenuItem m && AutomationProperties.GetAutomationId(m) == "Menu_AddTicker");
-        var settingsIndex = items.FindIndex(i => i is MenuItem m && AutomationProperties.GetAutomationId(m) == "Menu_ThemeSettings");
+        // Two items have no AutomationId (Tab Window, Diagnostic Logs); they are identified by their localized header.
+        string Identify(object child)
+        {
+            if (child is Separator) return "-";
+            var item = Assert.IsType<MenuItem>(child);
+            string? id = AutomationProperties.GetAutomationId(item);
+            if (!string.IsNullOrEmpty(id)) return id;
+            if (Equals(item.Header, LocalizationManager.Instance["Menu_AddChartPanel"])) return "TabWindow";
+            if (Equals(item.Header, LocalizationManager.Instance["LogViewer_Title"])) return "DiagnosticLogs";
+            return $"?{item.Header}";
+        }
 
-        Assert.True(addTickerIndex >= 0, "Tools menu must contain Add Ticker.");
-        Assert.True(settingsIndex > addTickerIndex, "Add Ticker must be above Settings.");
-        Assert.IsType<Separator>(items[addTickerIndex + 1]);
-        Assert.Equal(addTickerIndex + 2, settingsIndex);
+        var expected = new[]
+        {
+            "Menu_Screener", "Menu_Backtest", "Menu_IndicatorSettings",
+            "-",
+            ToolsMenuUiConstants.ModelTraining, ToolsMenuUiConstants.ModelExecution,
+            "-",
+            "TabWindow", "Menu_AddTicker",
+            "-",
+            "Menu_McpServer", "Menu_ThemeSettings", "DiagnosticLogs",
+        };
+
+        Assert.Equal(13, children.Count);                                   // 10 items + 3 separators
+        Assert.Equal(expected, children.Select(Identify));
+        Assert.Equal(new[] { 3, 6, 9 }, children.Select((c, i) => (c, i)).Where(t => t.c is Separator).Select(t => t.i));   // none first, last or adjacent
+
+        // Add Ticker stays right after Tab Window and right before a separator.
+        int addTicker = expected.ToList().IndexOf("Menu_AddTicker");
+        Assert.Equal("TabWindow", Identify(children[addTicker - 1]));
+        Assert.IsType<Separator>(children[addTicker + 1]);
     }
 
     [AvaloniaFact]

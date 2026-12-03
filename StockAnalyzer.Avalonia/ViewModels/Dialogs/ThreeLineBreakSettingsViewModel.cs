@@ -99,9 +99,11 @@ public partial class ThreeLineBreakSettingsViewModel : BaseChartSettingsViewMode
             ThreeLineBreakMultiWaveBullishColor = BreakoutBullishColor.ToHtml(),
             ThreeLineBreakMultiWaveBearishColor = BreakoutBearishColor.ToHtml(),
             ThreeLineBreakShowMultiWavePatterns = ShowMultiWavePatterns,
-            ThreeLineBreakMultiWaveMaxLines = Math.Clamp(MultiWaveMaxLines, 1, 20),
+            ThreeLineBreakMultiWaveMaxLines = Math.Clamp(MultiWaveMaxLines, ChartSettingsConstants.MinMultiWaveMaxLines, ChartSettingsConstants.MaxMultiWaveMaxLines),
             ThreeLineBreakShowGhostProjections = ShowGhostProjections,
-            ThreeLineBreakGhostProjectionFontSize = (float)Math.Clamp(GhostFontSize, 8.0f, 32.0f),
+            ThreeLineBreakGhostProjectionFontSize = !float.IsFinite(GhostFontSize) || GhostFontSize <= 0f
+                ? ChartSettingsConstants.DefaultDrawingFontSize
+                : Math.Clamp(GhostFontSize, ChartSettingsConstants.MinGhostProjectionFontSize, ChartSettingsConstants.MaxGhostProjectionFontSize),
             ThreeLineBreakShowGhostLabelsOnHoverOnly = ShowLabelsOnHoverOnly
         };
     }

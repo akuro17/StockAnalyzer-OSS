@@ -1,6 +1,10 @@
 using System;
+using System.Globalization;
 using System.Threading.Tasks;
+using System.Windows.Input;
+using CommunityToolkit.Mvvm.Input;
 using StockAnalyzer.Avalonia.Services;
+using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Models.Training;
 using StockAnalyzer.Core.Services;
 
@@ -11,6 +15,8 @@ public sealed class TrainingResourceSettingsViewModel : ViewModelBase,
     ISettingsPageViewModel, ITransactionalSettingsPage, IDisposable
 {
     private readonly ITrainingResourceSettings _settings;
+    private readonly IPerformanceProfileService? _performanceProfileService;
+    private readonly IDispatcherService? _dispatcher;
     private readonly object _owner = new();
     private bool _ownsPreview;
     private bool _initializing;
@@ -24,11 +30,29 @@ public sealed class TrainingResourceSettingsViewModel : ViewModelBase,
     private string? _validationMessage;
 
     public TrainingResourceSettingsViewModel(ITrainingResourceSettings settings)
+        : this(settings, performanceProfileService: null, dispatcher: null)
+    {
+    }
+
+    public TrainingResourceSettingsViewModel(
+        ITrainingResourceSettings settings,
+        IPerformanceProfileService? performanceProfileService,
+        IDispatcherService? dispatcher = null)
     {
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
+        _performanceProfileService = performanceProfileService;
+        _dispatcher = dispatcher;
+        if (_performanceProfileService is not null)
+        {
+            _performanceProfileService.ActiveProfileChanged += OnActivePerformanceProfileChanged;
+        }
+
+        ResetToInheritedCommand = new RelayCommand(ResetToDefault, () => CanResetToInherited);
         InitializeFrom(_settings.SavedSnapshot);
         Activate();
     }
+
+    public ICommand ResetToInheritedCommand { get; }
 
     public string TitleKey => "Settings_TrainingWizard";
     public string IconKey => "SettingsAdvIcon";
@@ -40,6 +64,39 @@ public sealed class TrainingResourceSettingsViewModel : ViewModelBase,
     public bool HasOwnershipWarning => !_ownsPreview;
     public bool IsSaveInProgress => _isSaveInProgress;
     public bool HasValidationMessage => !string.IsNullOrEmpty(ValidationMessage);
+
+    public bool IsUsingLocalOverrides => ChannelsEnabled || TensorEnabled || SamplesEnabled;
+
+    public bool CanResetToInherited => IsEditable && IsUsingLocalOverrides;
+
+    public string InheritanceStatusText
+    {
+        get
+        {
+            if (IsUsingLocalOverrides)
+            {
+                if (_performanceProfileService is not null)
+                {
+                    return string.Format(
+                        CultureInfo.CurrentCulture,
+                        LocalizationManager.Instance["Settings_TrainingWizard_Status_LocallyOverridden"],
+                        _performanceProfileService.ActiveProfile.DisplayName);
+                }
+
+                return LocalizationManager.Instance["Settings_TrainingWizard_Status_LocallyOverriddenGeneric"];
+            }
+
+            if (_performanceProfileService is not null)
+            {
+                return string.Format(
+                    CultureInfo.CurrentCulture,
+                    LocalizationManager.Instance["Settings_TrainingWizard_Status_InheritedFromProfile"],
+                    _performanceProfileService.ActiveProfile.DisplayName);
+            }
+
+            return LocalizationManager.Instance["Settings_TrainingWizard_Status_DefaultInherited"];
+        }
+    }
     public string? ValidationMessage
     {
         get => _validationMessage;
@@ -57,6 +114,7 @@ public sealed class TrainingResourceSettingsViewModel : ViewModelBase,
             if (!IsEditable || !SetProperty(ref _channelsEnabled, value)) return;
             if (value && ChannelsValue is null) ChannelsValue = MaximumChannels;
             RefreshPreview();
+            NotifyInheritanceChanged();
         }
     }
 
@@ -68,6 +126,7 @@ public sealed class TrainingResourceSettingsViewModel : ViewModelBase,
             if (!IsEditable || !SetProperty(ref _tensorEnabled, value)) return;
             if (value && TensorValue is null) TensorValue = MaximumTensorSizeMiB;
             RefreshPreview();
+            NotifyInheritanceChanged();
         }
     }
 
@@ -79,6 +138,7 @@ public sealed class TrainingResourceSettingsViewModel : ViewModelBase,
             if (!IsEditable || !SetProperty(ref _samplesEnabled, value)) return;
             if (value && SamplesValue is null) SamplesValue = MaximumSamples;
             RefreshPreview();
+            NotifyInheritanceChanged();
         }
     }
 
@@ -136,6 +196,7 @@ public sealed class TrainingResourceSettingsViewModel : ViewModelBase,
         OnPropertyChanged(nameof(TensorValue));
         OnPropertyChanged(nameof(SamplesValue));
         OnPropertyChanged(nameof(IsModified));
+        NotifyInheritanceChanged();
     }
 
     private bool TryBuild(out TrainingResourceOverrides value)
@@ -209,6 +270,7 @@ public sealed class TrainingResourceSettingsViewModel : ViewModelBase,
             _isSaveInProgress = false;
             OnPropertyChanged(nameof(IsEditable));
             OnPropertyChanged(nameof(IsSaveInProgress));
+            NotifyInheritanceChanged();
         }
     }
 
@@ -234,8 +296,32 @@ public sealed class TrainingResourceSettingsViewModel : ViewModelBase,
         RefreshPreview();
     }
 
+    private void OnActivePerformanceProfileChanged(object? sender, PerformanceProfile e)
+    {
+        if (_dispatcher is not null && !_dispatcher.CheckAccess())
+        {
+            _dispatcher.Post(NotifyInheritanceChanged);
+            return;
+        }
+
+        NotifyInheritanceChanged();
+    }
+
+    private void NotifyInheritanceChanged()
+    {
+        OnPropertyChanged(nameof(IsUsingLocalOverrides));
+        OnPropertyChanged(nameof(CanResetToInherited));
+        OnPropertyChanged(nameof(InheritanceStatusText));
+        (ResetToInheritedCommand as RelayCommand)?.NotifyCanExecuteChanged();
+    }
+
     public void Dispose()
     {
+        if (_performanceProfileService is not null)
+        {
+            _performanceProfileService.ActiveProfileChanged -= OnActivePerformanceProfileChanged;
+        }
+
         if (!_ownsPreview) return;
         _settings.ReleasePreview(_owner);
         _ownsPreview = false;

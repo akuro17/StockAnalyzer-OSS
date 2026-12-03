@@ -63,13 +63,16 @@ public static class ReadOnlyCoreServiceCollectionExtensions
         services.AddSingleton<IDynamicPeriodDriverService>(sp => new DynamicPeriodDriverService(
             PathDiscovery.ResolveDynamicPeriodDriversPathWithoutCreating(DynamicPeriodDriverService.FileName),
             sp.GetService<ILogger<DynamicPeriodDriverService>>()));
+        services.TryAddSingleton<IResourceBudgetCoordinator, ResourceBudgetCoordinator>();
         services.AddSingleton<IAnalysisPipelineService>(sp => new AnalysisPipelineService(
             pythonService: null,
             indicatorFactory: sp.GetRequiredService<IIndicatorFactory>(),
             sourceIndicatorService: sp.GetRequiredService<ISourceIndicatorService>(),
             logger: sp.GetService<ILogger<AnalysisPipelineService>>(),
             dynamicPeriodDriverService: sp.GetRequiredService<IDynamicPeriodDriverService>(),
-            marketBreadthProvider: sp.GetService<IMarketBreadthSeriesProvider>()));
+            marketBreadthProvider: sp.GetService<IMarketBreadthSeriesProvider>(),
+            performanceProfileService: sp.GetService<IPerformanceProfileService>(),
+            resourceBudgetCoordinator: sp.GetService<IResourceBudgetCoordinator>()));
 
         services.AddSingleton<IRsRatingClosesProvider>(sp => sp.GetRequiredService<ReadOnlyDataTree>().IsComplete
             ? new DuckDbHeatmapReturnProvider(
@@ -85,7 +88,9 @@ public static class ReadOnlyCoreServiceCollectionExtensions
             new IMarketDataProvider[] { new ReadOnlyMetadataMarketDataProvider(sp.GetRequiredService<IReadOnlyMarketDataSource>()) },
             sp.GetService<ILogger<ScreenerService>>(),
             sp.GetService<IRsRatingClosesProvider>(),
-            sp.GetService<IMarketBreadthSeriesProvider>()));
+            sp.GetService<IMarketBreadthSeriesProvider>(),
+            sp.GetService<IPerformanceProfileService>(),
+            sp.GetService<IResourceBudgetCoordinator>()));
 
         services.AddSingleton<IScreenerTemplateEvaluator>(sp => new ScreenerTemplateEvaluator(
             sp.GetRequiredService<IScreenerService>(),

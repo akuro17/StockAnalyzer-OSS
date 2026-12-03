@@ -5,7 +5,10 @@ using StockAnalyzer.Core.Models.Backtest.Engine;
 
 namespace StockAnalyzer.Core.Services.Backtest.Reporting;
 
-/// <summary>Bar-presence metrics derived from the per-bar position state recorded in <see cref="EquityPoint"/>.</summary>
+/// <summary>
+/// Bar-presence metrics derived from the per-bar position state recorded in <see cref="EquityPoint"/>.
+/// Public because StockAnalyzer.McpServer needs <see cref="IsInMarket"/>, the single definition of "in the market" used to derive openPosition; the Compute* methods stay internal.
+/// </summary>
 public static class ExposureMetricsCalculator
 {
     /// <summary>

@@ -100,9 +100,12 @@ public class CoreEgarchParameter : CoreIndicatorParameterBase
     public override string GetDisplayName(string type) => $"{type} ({P},{Q}; {Period})";
 
     public override void Validate()
+        => ValidateWithMaxPeriod(IndicatorDefaultConstants.EgarchMaxPeriod);
+
+    internal void ValidateWithMaxPeriod(int maxPeriod)
     {
-        if (Period < IndicatorDefaultConstants.EgarchMinPeriod || Period > IndicatorDefaultConstants.EgarchMaxPeriod)
-            throw new ArgumentOutOfRangeException(nameof(Period), $"Period must be between {IndicatorDefaultConstants.EgarchMinPeriod} and {IndicatorDefaultConstants.EgarchMaxPeriod}.");
+        if (Period < IndicatorDefaultConstants.EgarchMinPeriod || Period > maxPeriod)
+            throw new ArgumentOutOfRangeException(nameof(Period), $"Period must be between {IndicatorDefaultConstants.EgarchMinPeriod} and {maxPeriod}.");
         if (RefitInterval < IndicatorDefaultConstants.EgarchMinRefitInterval || RefitInterval > IndicatorDefaultConstants.EgarchMaxRefitInterval)
             throw new ArgumentOutOfRangeException(nameof(RefitInterval), $"RefitInterval must be between {IndicatorDefaultConstants.EgarchMinRefitInterval} and {IndicatorDefaultConstants.EgarchMaxRefitInterval}.");
         if (P < IndicatorDefaultConstants.EgarchMinOrder || P > IndicatorDefaultConstants.EgarchMaxOrder)

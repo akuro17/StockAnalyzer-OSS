@@ -6,6 +6,7 @@ using StockAnalyzer.Core.Models.Backtest.Engine;
 using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Models.Screener;
+using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Models.Templates;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Analysis;
@@ -28,6 +29,7 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
     private readonly IChartSeriesCalculationService _chartSeriesCalculation;
     private readonly IRsRatingClosesProvider? _rsRatingClosesProvider;
     private readonly IMarketBreadthSeriesProvider? _marketBreadthProvider;
+    private readonly IPerformanceProfileService? _performanceProfileService;
 
     public ReadOnlyStockAnalyzerGateway(
         IReadOnlyMarketDataSource marketData,
@@ -40,7 +42,8 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
         IBacktestEvaluationService backtestEvaluation,
         IChartSeriesCalculationService? chartSeriesCalculation = null,
         IRsRatingClosesProvider? rsRatingClosesProvider = null,
-        IMarketBreadthSeriesProvider? marketBreadthProvider = null)
+        IMarketBreadthSeriesProvider? marketBreadthProvider = null,
+        IPerformanceProfileService? performanceProfileService = null)
     {
         _marketData = marketData ?? throw new ArgumentNullException(nameof(marketData));
         _dataService = dataService ?? throw new ArgumentNullException(nameof(dataService));
@@ -53,6 +56,7 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
         _chartSeriesCalculation = chartSeriesCalculation ?? new ChartSeriesCalculationService();
         _rsRatingClosesProvider = rsRatingClosesProvider;
         _marketBreadthProvider = marketBreadthProvider;
+        _performanceProfileService = performanceProfileService;
     }
 
     public Task<IReadOnlyList<string>> GetAvailableTickersAsync(CancellationToken cancellationToken = default)
@@ -674,30 +678,69 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
 
     public Task<IReadOnlyList<BacktestEvaluationArtifact>> RunBacktestBatchAsync(
         IReadOnlyList<BacktestRunSnapshot> snapshots,
+        CancellationToken cancellationToken = default)
+        => RunBacktestBatchCoreAsync(snapshots, requestedDegreeOfParallelism: null, artifact => artifact, cancellationToken);
+
+    public Task<IReadOnlyList<BacktestEvaluationArtifact>> RunBacktestBatchAsync(
+        IReadOnlyList<BacktestRunSnapshot> snapshots,
         int degreeOfParallelism,
         CancellationToken cancellationToken = default)
         => RunBacktestBatchAsync(snapshots, degreeOfParallelism, artifact => artifact, cancellationToken);
 
-    public async Task<IReadOnlyList<TResult>> RunBacktestBatchAsync<TResult>(
+    public Task<IReadOnlyList<TResult>> RunBacktestBatchAsync<TResult>(
         IReadOnlyList<BacktestRunSnapshot> snapshots,
         int degreeOfParallelism,
         Func<BacktestEvaluationArtifact, TResult> project,
         CancellationToken cancellationToken = default)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(degreeOfParallelism, 1);
+        return RunBacktestBatchCoreAsync(snapshots, degreeOfParallelism, project, cancellationToken);
+    }
+
+    internal int ResolveEffectiveBatchParallelism(int? requestedDegreeOfParallelism)
+    {
+        int hardMax = _performanceProfileService is not null
+            ? (int)_performanceProfileService.Bounds.MaxParallelismBand.HardMax
+            : DynamicResourceBoundsCalculator.CalculateMaxParallelismHardMax(Environment.ProcessorCount);
+
+        int rawParallelism;
+        if (requestedDegreeOfParallelism is int explicitOverride)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(explicitOverride, 1);
+            rawParallelism = explicitOverride;
+        }
+        else if (_performanceProfileService is not null)
+        {
+            rawParallelism = _performanceProfileService.ResolveEffectiveResources().EffectiveParallelism.Value;
+        }
+        else
+        {
+            rawParallelism = Math.Max(1, Environment.ProcessorCount);
+        }
+
+        return Math.Clamp(rawParallelism, 1, Math.Max(1, hardMax));
+    }
+
+    private async Task<IReadOnlyList<TResult>> RunBacktestBatchCoreAsync<TResult>(
+        IReadOnlyList<BacktestRunSnapshot> snapshots,
+        int? requestedDegreeOfParallelism,
+        Func<BacktestEvaluationArtifact, TResult> project,
+        CancellationToken cancellationToken)
+    {
         ArgumentNullException.ThrowIfNull(snapshots);
         ArgumentNullException.ThrowIfNull(project);
-        ArgumentOutOfRangeException.ThrowIfLessThan(degreeOfParallelism, 1);
         cancellationToken.ThrowIfCancellationRequested();
         if (snapshots.Count == 0)
         {
             return Array.Empty<TResult>();
         }
 
+        int effectiveDegree = ResolveEffectiveBatchParallelism(requestedDegreeOfParallelism);
         var sharedBars = new BacktestBarCache();
         var results = new TResult[snapshots.Count];
         var failures = new ExceptionDispatchInfo?[snapshots.Count];
         int lowestFailedIndex = int.MaxValue;
-        var options = new ParallelOptions { MaxDegreeOfParallelism = degreeOfParallelism, CancellationToken = cancellationToken };
+        var options = new ParallelOptions { MaxDegreeOfParallelism = effectiveDegree, CancellationToken = cancellationToken };
 
         // Indices are handed out in ascending order. A run above an already failed index cannot change which failure is reported (the lowest
         // one wins), so it is skipped; a run below it still executes. Hence the reported failure is the one a sequential loop would hit first.

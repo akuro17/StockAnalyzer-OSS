@@ -49,8 +49,11 @@ public class CoreHurstExponentParameter : CoreIndicatorParameterBase
     public override int GetRequiredWarmupBars() => Period;
 
     public override void Validate()
+        => ValidateWithMaxPeriod(IndicatorDefaultConstants.HurstMaxPeriod);
+
+    internal void ValidateWithMaxPeriod(int maxPeriod)
     {
-        ThrowIfOutOfRange(Period, IndicatorDefaultConstants.HurstMinPeriod, IndicatorDefaultConstants.HurstMaxPeriod, nameof(Period));
+        ThrowIfOutOfRange(Period, IndicatorDefaultConstants.HurstMinPeriod, maxPeriod, nameof(Period));
         ThrowIfOutOfRange(NeweyWestLag, IndicatorDefaultConstants.HurstMinNeweyWestLag, IndicatorDefaultConstants.HurstMaxNeweyWestLag, nameof(NeweyWestLag));
         ThrowIfOutOfRange(VarianceRatioLag, IndicatorDefaultConstants.HurstMinVarianceRatioLag, IndicatorDefaultConstants.HurstMaxVarianceRatioLag, nameof(VarianceRatioLag));
     }

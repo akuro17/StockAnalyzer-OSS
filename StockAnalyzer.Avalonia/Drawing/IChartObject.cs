@@ -128,3 +128,12 @@ public interface IChartObject
     void Translate(TimeSpan timeDelta, decimal priceDelta);
 }
 
+/// <summary>
+/// Implemented by drawing objects whose deferred recalculation cost scales superlinearly
+/// beyond simple bar counts (e.g., SSA SVD trajectory decomposition).
+/// </summary>
+public interface IComputationalCostAware
+{
+    long EstimateComputationalCost(int candleCount);
+}
+

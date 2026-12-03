@@ -107,7 +107,7 @@
 
     <Panel>
         <!-- Empty Panel Placeholder -->
-        <TextBlock Text="{l:Localize Msg_EmptyPanel_Placeholder}"
+        <TextBlock Text="{l:Localize Msg_DetachedEmpty_Placeholder}"
                    VerticalAlignment="Center"
                    HorizontalAlignment="Center"
                    Foreground="{DynamicResource Brush.Foreground.Secondary}"

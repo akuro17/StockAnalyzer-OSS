@@ -213,7 +213,14 @@ public sealed class ConditionBasedBacktestStrategy : IBacktestStrategy, IBacktes
             : (sell ? TouchDirection.Upward : TouchDirection.Downward);
         CandleData bar = context.Bar;
         bool reached = FillPathScanner.TryFindTouchPosition(bar.Open, bar.High, bar.Low, bar.Close, _breachLevel, direction) is not null;
-        return reached ? OrderCancellationIntent.None : new OrderCancellationIntent(pendingId, null);
+        if (reached) return OrderCancellationIntent.None;
+
+        _warnings.Add(new BacktestWarning(
+            WarningCode.StaleBreachOrderCancelled,
+            context.BarIndex,
+            bar.Timestamp,
+            FormattableString.Invariant($"Stale {(_breachType == OrderType.Stop ? "Stop" : "Limit")} breach order at level {_breachLevel} was not reached by bar {context.BarIndex} ({bar.Timestamp:yyyy-MM-dd}); it is cancelled at the close of this bar and the breach is evaluated again from the next bar.")));
+        return new OrderCancellationIntent(pendingId, null);
     }
 
     private void RememberBreachOrder(StrategyContext context, StrategyOrderRequest order, bool isLong)

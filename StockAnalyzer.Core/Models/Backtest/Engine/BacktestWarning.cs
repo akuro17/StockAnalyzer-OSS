@@ -36,6 +36,12 @@ public enum WarningCode
     /// Informational only: never triggers AbortOnDetection or AutoAdjustHistorical/AdjustSplits. Append-only.
     /// </summary>
     PotentialUnadjustedSplitLowConfidence = 6,
+
+    /// <summary>
+    /// A stale Stop / Limit breach order of <c>ConditionBasedBacktestStrategy</c> was cancelled because the first eligible bar did not reach its price (API_SPECIFICATION "Stale breach order").
+    /// One warning per cancelled order, at the bar whose close names the cancellation (breach bar + 1). Diagnostic count only: it never changes a fill, a trade or a fingerprint. Append-only.
+    /// </summary>
+    StaleBreachOrderCancelled = 7,
 }
 
 /// <summary>

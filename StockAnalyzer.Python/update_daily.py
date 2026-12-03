@@ -13,6 +13,7 @@ from symbol_validator import (
     resolve_parquet_path,
     validate_and_canonicalize_ticker,
 )
+from update_metadata import normalize_metadata_last_updated
 import argparse
 import json
 
@@ -412,6 +413,7 @@ def _update_ticker_impl(provider, symbol, delay=None, start_period=5, full_histo
                             pl.lit(h).cast(pl.Float64).alias("fifty_two_week_high"),
                             pl.lit(l).cast(pl.Float64).alias("fifty_two_week_low")
                         ])
+                        meta_df = normalize_metadata_last_updated(meta_df)
                         tmp_meta = f"{meta_path}.tmp"
                         try:
                             meta_df.write_parquet(tmp_meta)

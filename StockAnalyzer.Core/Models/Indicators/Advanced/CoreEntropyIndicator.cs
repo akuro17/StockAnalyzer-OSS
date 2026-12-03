@@ -1,6 +1,10 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
 using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Models.Attributes;
 using StockAnalyzer.Core.Models.Parameters;
+using StockAnalyzer.Core.Models.Settings;
 
 namespace StockAnalyzer.Core.Models.Indicators.Advanced;
 
@@ -13,7 +17,7 @@ namespace StockAnalyzer.Core.Models.Indicators.Advanced;
 /// Causal: bar t uses bars &lt;= t only. Output length equals the candle count.
 /// </summary>
 [StockAnalyzerIndicator(IndicatorType.Entropy)]
-public class CoreEntropyIndicator : CoreIndicatorBase
+public class CoreEntropyIndicator : CoreIndicatorBase, IProfileAwareIndicator
 {
     public const string PermutationEntropySeriesName = nameof(PermutationEntropy);
     public const string SampleEntropySeriesName = nameof(SampleEntropy);
@@ -48,6 +52,14 @@ public class CoreEntropyIndicator : CoreIndicatorBase
         if (parameters is CoreEntropyParameter p)
         {
             p.Validate();
+            ConfigureUnchecked(p);
+        }
+    }
+
+    public void ConfigureUnchecked(CoreIndicatorParameterBase parameters)
+    {
+        if (parameters is CoreEntropyParameter p)
+        {
             Period = p.Period;
             BinCount = p.BinCount;
             EmbeddingDimension = p.EmbeddingDimension;
@@ -56,7 +68,42 @@ public class CoreEntropyIndicator : CoreIndicatorBase
         }
     }
 
+    public IndicatorResourceMetadata ResourceMetadata { get; } =
+        new(IndicatorComplexityClass.Linear, BytesPerElement: 24);
+
+    public IIndicatorResult CalculateWithProfile(
+        IReadOnlyList<CoreCandleData> candles,
+        ResolvedPerformanceResources resources,
+        ICollection<string>? warnings = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(resources);
+        return CalculateGuardedWithProfile(
+            candles,
+            (c, ct) => CalculateInternal(c, resources, warnings, ct),
+            cancellationToken,
+            warnings);
+    }
+
+    public IIndicatorResult CalculateSeriesWithProfile(
+        IReadOnlyList<decimal?> series,
+        ResolvedPerformanceResources resources,
+        IReadOnlyList<decimal?>? dynamicPeriods = null,
+        ICollection<string>? warnings = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(resources);
+        return CalculateSeriesViaCandleRunner(series, c => CalculateWithProfile(c, resources, warnings, cancellationToken));
+    }
+
     protected override IIndicatorResult CalculateCore(IReadOnlyList<CoreCandleData> candles)
+        => CalculateInternal(candles, resources: null, warnings: null, CancellationToken.None);
+
+    private IIndicatorResult CalculateInternal(
+        IReadOnlyList<CoreCandleData> candles,
+        ResolvedPerformanceResources? resources,
+        ICollection<string>? warnings,
+        CancellationToken cancellationToken)
     {
         _values.Clear();
         PermutationEntropy.Clear();
@@ -72,11 +119,31 @@ public class CoreEntropyIndicator : CoreIndicatorBase
         };
         try
         {
-            parameters.Validate();
+            if (resources is not null)
+            {
+                parameters.ValidateWithMaxPeriod(resources.MaxIndicatorPeriod.Value);
+            }
+            else
+            {
+                parameters.Validate();
+            }
         }
         catch (ArgumentOutOfRangeException ex)
         {
             return IndicatorResult.Failure(ex.Message);
+        }
+
+        if (resources is not null && !IndicatorDynamicBudgetHelper.TryValidatePeriodBudget(
+                Name,
+                nameof(Period),
+                Period,
+                IndicatorDefaultConstants.EntropyMinPeriod,
+                resources,
+                warnings,
+                ResourceMetadata,
+                out string? budgetError))
+        {
+            return IndicatorResult.Failure(budgetError!);
         }
 
         var returns = ReturnSeriesWindow.FromPrices(PriceDataHelper.ExtractPriceSeries(candles, PriceSource), useLogReturn: true);
@@ -88,6 +155,7 @@ public class CoreEntropyIndicator : CoreIndicatorBase
 
         for (int i = 0; i < returns.Count; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             int first = i - Period + 1;
             if (i < Period || !returns.IsValid(first, i))
             {

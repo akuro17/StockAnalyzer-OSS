@@ -257,6 +257,28 @@ public class BacktestResultPresentationTests
         Assert.Equal("split suspected", mixed.WarningSummaryText);
     }
 
+    [Fact]
+    public void StaleBreachCancellationWarnings_AreCountedByTheMcpResultAndNeverRepeatedInTheBanner()
+    {
+        BacktestWarning[] stale = Enumerable.Range(0, 18)
+            .Select(i => new BacktestWarning(WarningCode.StaleBreachOrderCancelled, i % 3, BarTime(i % 3), $"stale {i}"))
+            .ToArray();
+
+        BacktestResultsViewModel onlyStale = UpdateWith(WithWarnings(BacktestTestFactory.CreateResult(equityPoints: ThreeBars()), stale), 0);
+        Assert.False(onlyStale.HasWarnings);
+        Assert.Null(onlyStale.WarningSummaryText);
+        Assert.Equal(18, onlyStale.Warnings.Length); // the result itself still carries them
+
+        // Next to another warning the banner text is exactly what it was before the new code existed.
+        BacktestResultsViewModel mixed = UpdateWith(
+            WithWarnings(
+                BacktestTestFactory.CreateResult(equityPoints: ThreeBars()),
+                stale.Take(2).Append(new BacktestWarning(WarningCode.DynamicExitAtrUnavailable, 2, BarTime(2), "atr unavailable")).ToArray()),
+            0);
+        Assert.True(mixed.HasWarnings);
+        Assert.Equal("atr unavailable", mixed.WarningSummaryText);
+    }
+
     private static DateTime BarTime(int index) => new DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddDays(index);
 
     private static ImmutableArray<EquityPoint> ThreeBars()

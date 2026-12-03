@@ -88,3 +88,5 @@ The specification is divided into dedicated, topic-specific documents:
 | [**08. Domain Templates Schema**](08_templates_reference.md) | `Data/Templates/{TemplateType}/{guid}.json` (Indicator, Column, Filter, Screener, Theme, Feature, BacktestCondition) |
 | [**09. Indicator Catalog & Polymorphic Parameters**](09_indicator_catalog.md) | Complete reference of `IndicatorType`, `$type` parameter class names, property ranges, defaults, and multi-line series |
 | [**10. Installation & Market Data Pipeline**](10_installation_and_data_pipeline.md) | What the release package does not contain, `tickers.json`, the Python data scripts, canonical ticker names, metadata units (`metadata_version`), invalid OHLCV bars |
+
+The documents in this repository are exported from the development repository. Edits made here are overwritten by the next export.

@@ -1,9 +1,11 @@
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Indicators;
+using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Services.Backtest.Engine;
 
 namespace StockAnalyzer.Core.Services.Analysis;
@@ -93,7 +95,14 @@ public static class IndicatorTimeframeCalculator
     /// Runs <paramref name="indicator"/> on the bars of <paramref name="effectiveFrame"/> from <paramref name="cache"/> and aligns the result onto the chart.
     /// A failed calculation is returned unchanged; with no completed period the result is <see cref="IndicatorTimeframeMessages.InsufficientAggregatedBars"/>.
     /// </summary>
-    public static async Task<IIndicatorResult> CalculateAsync(ICoreIndicator indicator, IExecutionContext context, IndicatorTimeframeFrameCache cache, TimeFrame effectiveFrame)
+    public static async Task<IIndicatorResult> CalculateAsync(
+        ICoreIndicator indicator,
+        IExecutionContext context,
+        IndicatorTimeframeFrameCache cache,
+        TimeFrame effectiveFrame,
+        ResolvedPerformanceResources? profileResources = null,
+        ICollection<string>? profileWarnings = null,
+        CancellationToken cancellationToken = default)
     {
         var own = cache.Get(effectiveFrame);
         if (own is null)
@@ -101,7 +110,16 @@ public static class IndicatorTimeframeCalculator
             return IndicatorResult.Failure(IndicatorTimeframeMessages.InsufficientAggregatedBars);
         }
 
-        var ownResult = await indicator.CalculateAsync(own.Candles, context).ConfigureAwait(false);
+        IIndicatorResult ownResult;
+        if (profileResources is not null && indicator is IProfileAwareIndicator profileAware)
+        {
+            ownResult = profileAware.CalculateWithProfile(own.Candles, profileResources, profileWarnings, cancellationToken);
+        }
+        else
+        {
+            ownResult = await indicator.CalculateAsync(own.Candles, context).ConfigureAwait(false);
+        }
+
         if (!ownResult.IsSuccessful)
         {
             return ownResult;

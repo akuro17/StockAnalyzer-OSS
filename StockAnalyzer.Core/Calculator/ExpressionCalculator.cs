@@ -929,7 +929,7 @@ public static class ExpressionCalculator
             (arrayVariables?.Count ?? 0) + expressions.Count,
             StringComparer.Ordinal);
 
-        var arena = new MathUtils.DslArrayArena(limits.MaxArenaElements);
+        var arena = new MathUtils.DslArrayArena(limits.MaxArenaElements, limits.MaxArrayLength, limits.ExpansionMode);
         try
         {
             if (arrayVariables is not null)
@@ -941,7 +941,7 @@ public static class ExpressionCalculator
                     {
                         throw new ArgumentOutOfRangeException(
                             nameof(arrayVariables),
-                            $"Array variable '{kv.Key}' exceeds arena bounds ({MathUtils.DslArrayArena.MaxArrayLength} per array, {limits.MaxArenaElements} total).");
+                            $"Array variable '{kv.Key}' exceeds arena bounds ({arena.EffectiveMaxArrayLength} per array, {limits.MaxArenaElements} total).");
                     }
 
                     for (int i = 0; i < source.Count; i++)

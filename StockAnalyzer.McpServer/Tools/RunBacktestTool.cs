@@ -244,6 +244,10 @@ internal sealed class RunBacktestTool : IMcpTool
         {
             advisoryWarnings.Add(tradeCountWarning);
         }
+        if (BacktestAdvisory.ForSingleProfitFactorInfinite(artifact.Report) is { } profitFactorWarning)
+        {
+            advisoryWarnings.Add(profitFactorWarning);
+        }
         if (BacktestAdvisory.ForStopLossNeverExited(settings.RiskManagement, artifact.Result.Trades) is { } stopLossWarning)
         {
             advisoryWarnings.Add(stopLossWarning);
@@ -604,6 +608,16 @@ internal sealed class RunBacktestTool : IMcpTool
         writer.WriteEndObject();
     }
 
+    /// <summary>
+    /// The warnings written to engineWarnings.items, at most <paramref name="limit"/>. A run can cancel dozens of stale breach orders; they must not use up the slots and hide the
+    /// other diagnostics. Stable partition: every other warning first in its own order, then the stale-cancellation items fill the remaining slots. A run without such a warning
+    /// lists exactly what it listed before. engineWarnings.total and byCode count every warning of every code.
+    /// </summary>
+    internal static IEnumerable<BacktestWarning> ListedWarnings(IReadOnlyList<BacktestWarning> warnings, int limit)
+        => warnings.Where(warning => warning.Code != WarningCode.StaleBreachOrderCancelled)
+            .Concat(warnings.Where(warning => warning.Code == WarningCode.StaleBreachOrderCancelled))
+            .Take(limit);
+
     private void WriteEngineWarnings(System.Text.Json.Utf8JsonWriter writer, BacktestResult result)
     {
         writer.WriteStartObject("engineWarnings");
@@ -619,7 +633,7 @@ internal sealed class RunBacktestTool : IMcpTool
 
         writer.WriteEndArray();
         writer.WriteStartArray("items");
-        foreach (BacktestWarning warning in result.Warnings.Take(_limits.MaxReturnedWarnings))
+        foreach (BacktestWarning warning in ListedWarnings(result.Warnings, _limits.MaxReturnedWarnings))
         {
             writer.WriteStartObject();
             writer.WriteString("code", warning.Code.ToString());

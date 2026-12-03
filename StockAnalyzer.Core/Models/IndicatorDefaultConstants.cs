@@ -12,8 +12,14 @@ public static class IndicatorDefaultConstants
     public const double DefaultBandThickness = 1.0;
 
     /// <summary>
-    /// Multiplier for calculating warmup overlap period for recursive/EMA-based indicators.
-    /// Period * EmaConvergenceMultiplier steps provides 99.9% convergence.
+    /// History budget of the screener for a recursive indicator: <c>ScreenerHistoryRequirements</c> loads
+    /// <c>max(DefaultStandardCandleCount, Period x EmaConvergenceMultiplier + offset + HistoryMarginBars)</c> bars.
+    /// It does NOT change any indicator value: RSI, EMA and MACD calculate the series they are given in one sequential pass
+    /// (no parallel chunks, no overlap re-seed), so the value at a bar depends on the series start only through the decaying seed.
+    /// Seed weight left after Period x 5 bars: EMA (1 - 2/(Period+1))^(5 x Period), 4.5e-5 for Period 14 (about e^-10 for a long Period);
+    /// Wilder (1 - 1/Period)^(5 x Period), 5.6e-3 for Period 14 (about e^-5 = 6.7e-3 for a long Period).
+    /// The 500-bar floor of the budget makes short periods exact (RSI 14 on 500 bars: seed weight 2e-16); a long period is the case that can differ.
+    /// The value is a budget, not a convergence guarantee.
     /// </summary>
     public const int EmaConvergenceMultiplier = 5;
 
@@ -1033,7 +1039,7 @@ public static class IndicatorDefaultConstants
     public const double BlockChartOverlayMinPercentage = 0.01;
     public const double BlockChartOverlayMaxPercentage = 100.0;
     public const int BlockChartOverlayMinAtrPeriod = 1;
-    public const int BlockChartOverlayMaxAtrPeriod = 500;
+    public const int BlockChartOverlayMaxAtrPeriod = 1000;
     public const double BlockChartOverlayMinAtrMultiplier = 0.1;
     public const double BlockChartOverlayMaxAtrMultiplier = 10.0;
     public const int BlockChartOverlayMinReversal = 1;

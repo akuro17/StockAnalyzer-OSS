@@ -58,8 +58,11 @@ public class CoreGarch11Parameter : CoreAnnualizableVolatilityParameterBase
     public override int GetRequiredWarmupBars() => Period;
 
     public override void Validate()
+        => ValidateWithMaxPeriod(IndicatorDefaultConstants.Garch11MaxPeriod);
+
+    internal void ValidateWithMaxPeriod(int maxPeriod)
     {
-        ThrowIfOutOfRange(Period, IndicatorDefaultConstants.Garch11MinPeriod, IndicatorDefaultConstants.Garch11MaxPeriod, nameof(Period));
+        ThrowIfOutOfRange(Period, IndicatorDefaultConstants.Garch11MinPeriod, maxPeriod, nameof(Period));
         ThrowIfOutOfRange(RefitInterval, IndicatorDefaultConstants.Garch11MinRefitInterval, IndicatorDefaultConstants.Garch11MaxRefitInterval, nameof(RefitInterval));
         ThrowIfOutOfRange(MaxIterations, IndicatorDefaultConstants.Garch11MinMaxIterations, IndicatorDefaultConstants.Garch11MaxMaxIterations, nameof(MaxIterations));
         ValidateAnnualization();

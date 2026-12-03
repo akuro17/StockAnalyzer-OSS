@@ -230,7 +230,8 @@
                     <MenuItem Header="{l:Localize Menu_Tools}" AutomationProperties.AutomationId="Menu_Tools">
                         <MenuItem Header="{l:Localize Menu_Screener}" AutomationProperties.AutomationId="Menu_Screener" Command="{Binding OpenScreenerCommand}"/>
                         <MenuItem Header="{l:Localize Menu_Backtest}" AutomationProperties.AutomationId="Menu_Backtest" Command="{Binding OpenBacktestWindowCommand}"/>
-                        <MenuItem Header="{l:Localize Menu_McpServer}" AutomationProperties.AutomationId="Menu_McpServer" Command="{Binding StartMcpServerCommand}"/>
+                        <MenuItem Header="{l:Localize Menu_IndicatorSettings}" AutomationProperties.AutomationId="Menu_IndicatorSettings" Command="{Binding OpenSettingsCommand}"/>
+                        <Separator/>
                         <MenuItem Header="{l:Localize Menu_ModelTraining}" AutomationProperties.AutomationId="{x:Static rlui:ToolsMenuUiConstants.ModelTraining}">
                             <MenuItem Header="{l:Localize Menu_TrainingWizard}" AutomationProperties.AutomationId="Menu_TrainingWizard" Command="{Binding OpenTrainingWizardCommand}"/>
                             <MenuItem Header="{l:Localize Rl.Title}" Command="{Binding OpenRlTrainingCommand}" AutomationProperties.AutomationId="{x:Static rlui:RlUiConstants.Menu}"/>
@@ -240,11 +241,12 @@
                             <MenuItem Header="{l:Localize Menu_PredictionModels}" Command="{Binding OpenPredictionModelsCommand}" AutomationProperties.AutomationId="{x:Static rlui:PredictionModelsUiConstants.Menu}"/>
                             <MenuItem Header="{l:Localize Settings_RlPlayback}" Command="{Binding OpenRlPlaybackCommand}" AutomationProperties.AutomationId="{x:Static rlui:RlUiConstants.PlaybackMenu}"/>
                         </MenuItem>
+                        <Separator/>
                         <MenuItem Header="{l:Localize Menu_AddChartPanel}" Command="{Binding AddPanelChartCommand}"/>
                         <MenuItem Header="{l:Localize TickerList_AddTicker}" AutomationProperties.AutomationId="Menu_AddTicker" Command="{Binding TickerListViewModel.AddTickerToMasterCommand}" ToolTip.Tip="{Binding TickerListViewModel.StorageDisabledToolTip}" ToolTip.ShowOnDisabled="True"/>
                         <Separator/>
+                        <MenuItem Header="{l:Localize Menu_McpServer}" AutomationProperties.AutomationId="Menu_McpServer" Command="{Binding StartMcpServerCommand}"/>
                         <MenuItem Header="{l:Localize Menu_ThemeSettings}" AutomationProperties.AutomationId="Menu_ThemeSettings" Command="{Binding OpenThemeSettingsCommand}"/>
-                        <MenuItem Header="{l:Localize Menu_IndicatorSettings}" AutomationProperties.AutomationId="Menu_IndicatorSettings" Command="{Binding OpenSettingsCommand}"/>
                         <MenuItem Header="{l:Localize LogViewer_Title}" Command="{Binding OpenLogViewerCommand}"/>
                     </MenuItem>
                 </Menu>

@@ -97,6 +97,44 @@ class TestRelativeStrengthIndex(unittest.TestCase):
         self.assertEqual(result[:3], [None, None, 100.0])
         self.assertIsNone(result[3])
 
+    # Zero rule (docs/SKILL/formula_code_reference_policy.md, indicators_formulas_resource_045; same as C# CoreRsiIndicator):
+    # AvgGain == 0 and AvgLoss == 0 -> 50, AvgLoss == 0 and AvgGain > 0 -> 100, AvgGain == 0 and AvgLoss > 0 -> 0,
+    # compared exactly: no tolerance, so the result does not depend on the price scale.
+    def test_flat_series_is_neutral_fifty(self):
+        result = calc_rsi(_candles([100.0] * 6), 3)
+        self.assertEqual(result, [None, None, None, 50.0, 50.0, 50.0])
+
+    def test_tiny_gains_only_give_exactly_hundred(self):
+        # Every change is about +1e-13 (below the retired 1e-10 tolerance): AvgGain > 0, AvgLoss == 0 -> exactly 100.
+        closes = [1.0 + k * 1e-13 for k in range(7)]
+        result = calc_rsi(_candles(closes), 2)
+        self.assertEqual(result[:2], [None, None])
+        self.assertEqual(result[2:], [100.0] * 5)
+
+    def test_tiny_losses_only_give_exactly_zero(self):
+        # Every change is about -1e-13: AvgGain == 0, AvgLoss > 0 -> RS = 0 -> exactly 0.
+        closes = [1.0 - k * 1e-13 for k in range(7)]
+        result = calc_rsi(_candles(closes), 2)
+        self.assertEqual(result[:2], [None, None])
+        self.assertEqual(result[2:], [0.0] * 5)
+
+    def test_smallest_subnormal_scale_stays_inside_zero_to_hundred(self):
+        # Changes of 5e-324 (the smallest positive float): no exception, no overflow, exact 100 / 0.
+        up = calc_rsi(_candles([k * 5e-324 for k in range(7)]), 2)
+        down = calc_rsi(_candles([(6 - k) * 5e-324 for k in range(7)]), 2)
+        self.assertEqual(up[2:], [100.0] * 5)
+        self.assertEqual(down[2:], [0.0] * 5)
+
+    def test_mixed_tiny_and_large_moves_stay_inside_zero_to_hundred(self):
+        # One huge up move followed by tiny moves: RS becomes very large and later tiny; every value is a finite number in [0, 100].
+        closes = [0.0, 1e300, 1e300 + 1e284, 1e300, 1e300 + 1e284, 1e300, 1e300 + 1e284, 1e300]
+        result = calc_rsi(_candles(closes), 2)
+        values = [v for v in result if v is not None]
+        self.assertTrue(values)
+        for v in values:
+            self.assertTrue(math.isfinite(v))
+            self.assertTrue(0.0 <= v <= 100.0)
+
 
 if __name__ == "__main__":
     unittest.main()

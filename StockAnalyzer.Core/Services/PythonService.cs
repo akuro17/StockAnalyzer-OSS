@@ -53,14 +53,17 @@ namespace StockAnalyzer.Core.Services
         public const string UpdatePipelineOperation = "UpdatePipeline";
 
         private readonly Common.IDataStorageState? _dataStorageState;
+        private readonly IPerformanceProfileService? _performanceProfileService;
 
         public PythonService(
             IStockAnalyzerSettings settings,
             ILogger<PythonService>? logger = null,
             ITimeFrameParquetGenerator? timeframeGenerator = null,
-            Common.IDataStorageState? dataStorageState = null)
+            Common.IDataStorageState? dataStorageState = null,
+            IPerformanceProfileService? performanceProfileService = null)
         {
             _dataStorageState = dataStorageState;
+            _performanceProfileService = performanceProfileService;
             _settings = settings;
             _logger = logger ?? NullLogger<PythonService>.Instance;
             _timeframeGenerator = timeframeGenerator;
@@ -307,7 +310,7 @@ namespace StockAnalyzer.Core.Services
             // (PythonProcessManager.CleanupConnection), _processManager stays non-null
             // forever and this method becomes a permanent no-op, leaving every subsequent
             // Python-backed indicator to dereference the now-null pipe fields.
-            _processManager ??= new PythonProcessManager(_settings);
+            _processManager ??= new PythonProcessManager(_settings, _performanceProfileService);
             await _processManager.StartAsync();
         }
 

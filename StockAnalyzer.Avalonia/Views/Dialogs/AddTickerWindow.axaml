@@ -4,6 +4,8 @@
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:dialogs="using:StockAnalyzer.Avalonia.ViewModels.Dialogs"
         xmlns:l="clr-namespace:StockAnalyzer.Avalonia.Markup;assembly=StockAnalyzer.Avalonia"
+        xmlns:ui="using:StockAnalyzer.Avalonia.Common"
+        xmlns:controls="using:StockAnalyzer.Avalonia.Views.Controls"
         mc:Ignorable="d" d:DesignWidth="480" d:DesignHeight="540"
         x:Class="StockAnalyzer.Avalonia.Views.Dialogs.AddTickerWindow"
         x:DataType="dialogs:AddTickerViewModel"
@@ -153,7 +155,7 @@
 
                     <!-- Section 2: Batch -->
                     <StackPanel Spacing="8">
-                        <Grid ColumnDefinitions="Auto,*">
+                        <Grid ColumnDefinitions="Auto,Auto">
                             <Button Height="36" 
                                     Theme="{DynamicResource SecondaryButtonStyle}"
                                     Padding="14,0"
@@ -166,12 +168,8 @@
                                 </StackPanel>
                             </Button>
 
-                            <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center">
-                                <TextBlock Text="{l:Localize AddTicker_FormatHelp}" 
-                                           FontSize="{DynamicResource HelperFontSize}" 
-                                           Foreground="{DynamicResource Brush.Text.Tertiary}"
-                                           TextWrapping="Wrap"/>
-                            </StackPanel>
+                            <!-- The format of the file is a term/format explanation, so it opens from a "?" next to the button (Views/Controls/HelpTip). -->
+                            <controls:HelpTip Grid.Column="1" Margin="{x:Static ui:HelpTipUiLayout.LabelGapMargin}" Text="{l:Localize AddTicker_FormatHelp}" />
                         </Grid>
                     </StackPanel>
 

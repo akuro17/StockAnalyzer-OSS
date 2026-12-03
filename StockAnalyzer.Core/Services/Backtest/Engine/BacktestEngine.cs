@@ -12,6 +12,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Backtest.Engine;
 using StockAnalyzer.Core.Models.Indicators;
+using StockAnalyzer.Core.Models.Settings;
 
 namespace StockAnalyzer.Core.Services.Backtest.Engine;
 
@@ -30,6 +31,7 @@ public sealed partial class BacktestEngine : IBacktestEngine, IBacktestDiagnosti
 
     private readonly IIndicatorFactory _indicatorFactory;
     private readonly ILogger<BacktestEngine> _logger;
+    private readonly IPerformanceProfileService? _performanceProfileService;
 
     /// <summary>
     /// <paramref name="logger"/> defaults to null (null-object pattern via <see cref="NullLogger{T}"/>)
@@ -37,10 +39,14 @@ public sealed partial class BacktestEngine : IBacktestEngine, IBacktestDiagnosti
     /// every StockAnalyzer.Core service regardless of perceived simplicity, so observability is available
     /// without forcing every caller/test to supply one.
     /// </summary>
-    public BacktestEngine(IIndicatorFactory indicatorFactory, ILogger<BacktestEngine>? logger = null)
+    public BacktestEngine(
+        IIndicatorFactory indicatorFactory,
+        ILogger<BacktestEngine>? logger = null,
+        IPerformanceProfileService? performanceProfileService = null)
     {
         _indicatorFactory = indicatorFactory ?? throw new ArgumentNullException(nameof(indicatorFactory));
         _logger = logger ?? NullLogger<BacktestEngine>.Instance;
+        _performanceProfileService = performanceProfileService;
     }
 
     /// <summary>
@@ -1343,6 +1349,11 @@ public sealed partial class BacktestEngine : IBacktestEngine, IBacktestDiagnosti
     /// see docs/sa_implementation_plan_BacktestComparisonSignals section 3.2.4.</summary>
     private IndicatorSeriesSet PrepareIndicators(BacktestInput input, IReadOnlyList<StrategyIndicatorRequest> requests, CancellationToken cancellationToken)
     {
+        if (_performanceProfileService is not null)
+        {
+            EnforceWorkingMemoryBudget(input, requests);
+        }
+
         IReadOnlyDictionary<TimeFrame, IReadOnlyList<CandleData>>? foreignBars = input.AdditionalTimeframeBars?
             .ToDictionary(kvp => kvp.Key, kvp => (IReadOnlyList<CandleData>)kvp.Value);
 
@@ -1353,6 +1364,69 @@ public sealed partial class BacktestEngine : IBacktestEngine, IBacktestDiagnosti
             requests,
             foreignBars,
             cancellationToken);
+    }
+
+    private void EnforceWorkingMemoryBudget(BacktestInput input, IReadOnlyList<StrategyIndicatorRequest> requests)
+    {
+        int primaryReqCount = 0;
+        for (int i = 0; i < requests.Count; i++)
+        {
+            if (requests[i].Frame == input.Frame)
+            {
+                primaryReqCount++;
+            }
+        }
+
+        long seriesBytes = SaturatingMul(input.Bars.Length, SaturatingAdd(64L, SaturatingMul(primaryReqCount, 16L)));
+        if (input.AdditionalTimeframeBars is { Count: > 0 } extraFrames)
+        {
+            foreach (var kvp in extraFrames)
+            {
+                int frameReqCount = 0;
+                for (int i = 0; i < requests.Count; i++)
+                {
+                    if (requests[i].Frame == kvp.Key)
+                    {
+                        frameReqCount++;
+                    }
+                }
+
+                long frameBytes = SaturatingMul(kvp.Value.Length, SaturatingAdd(64L, SaturatingMul(frameReqCount, 16L)));
+                seriesBytes = SaturatingAdd(seriesBytes, frameBytes);
+            }
+        }
+
+        long budget = _performanceProfileService!.ResolveEffectiveResources().MaxWorkingMemoryBudgetBytes.Value;
+        long warnThreshold = (long)(budget * 0.80);
+
+        if (seriesBytes > budget)
+        {
+            throw new InvalidOperationException(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"Estimated backtest indicator working memory ({seriesBytes:N0} bytes) exceeds active performance profile budget ({budget:N0} bytes)."));
+        }
+
+        if (seriesBytes > warnThreshold)
+        {
+            _logger.LogWarning(
+                "Estimated backtest indicator working memory ({EstimatedBytes} bytes) exceeds 80% of active budget ({BudgetBytes} bytes).",
+                seriesBytes,
+                budget);
+        }
+    }
+
+    private static long SaturatingAdd(long a, long b)
+    {
+        if (b > 0 && a > long.MaxValue - b) return long.MaxValue;
+        if (b < 0 && a < long.MinValue - b) return long.MinValue;
+        return a + b;
+    }
+
+    private static long SaturatingMul(long a, long b)
+    {
+        if (a <= 0 || b <= 0) return 0L;
+        return a > long.MaxValue / b ? long.MaxValue : a * b;
     }
     /// <summary>SHA-256 over a deterministic byte serialization of every input/config/output field that affects the run's outcome, per BacktestResult's own "same input+config+strategy must hash identically" contract.</summary>
     private static byte[] ComputeReproducibilityHash(

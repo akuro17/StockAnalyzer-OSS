@@ -13,8 +13,17 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs;
 
 public partial class ReverseWatchSettingsViewModel : BaseChartSettingsViewModel
 {
+    private readonly IPerformanceProfileService? _performanceProfileService;
+
     public override string TitleKey => "ChartType_ReverseWatch";
     public override string IconKey => "SettingsChartIcon";
+
+    public decimal PeriodMinimum => ChartSettingsConstants.MinReverseWatchPeriod;
+    public decimal PeriodMaximum => _performanceProfileService?.Bounds.IndicatorPeriodBand.HardMax ?? ChartSettingsConstants.MaxReverseWatchPeriod;
+    public decimal DataCountMinimum => ChartSettingsConstants.MinReverseWatchDataCount;
+    public decimal DataCountMaximum => _performanceProfileService?.Bounds.IndicatorPeriodBand.HardMax ?? ChartSettingsConstants.MaxReverseWatchDataCount;
+    public decimal LineThicknessMinimum => (decimal)ChartSettingsConstants.MinReverseWatchLineThickness;
+    public decimal LineThicknessMaximum => (decimal)ChartSettingsConstants.MaxReverseWatchLineThickness;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsModified))]
@@ -70,9 +79,13 @@ public partial class ReverseWatchSettingsViewModel : BaseChartSettingsViewModel
         }
     }
 
-    public ReverseWatchSettingsViewModel(IChartSettingsManager settingsManager, ILogger<ReverseWatchSettingsViewModel>? logger = null)
+    public ReverseWatchSettingsViewModel(
+        IChartSettingsManager settingsManager,
+        ILogger<ReverseWatchSettingsViewModel>? logger = null,
+        IPerformanceProfileService? performanceProfileService = null)
         : base(settingsManager, logger)
     {
+        _performanceProfileService = performanceProfileService;
         PhaseColors.CollectionChanged += OnPhaseColorsChanged;
     }
 
@@ -119,14 +132,20 @@ public partial class ReverseWatchSettingsViewModel : BaseChartSettingsViewModel
 
     protected override GlobalChartSettings CreateSettings()
     {
+        int maxPeriod = (int)Math.Min(int.MaxValue, PeriodMaximum);
+        int maxDataCount = (int)Math.Min(int.MaxValue, DataCountMaximum);
+        float safeThickness = !float.IsFinite(LineThickness) || LineThickness <= 0f
+            ? ChartSettingsConstants.DefaultReverseWatchLineThickness
+            : Math.Clamp(LineThickness, ChartSettingsConstants.MinReverseWatchLineThickness, ChartSettingsConstants.MaxReverseWatchLineThickness);
+
         return Snapshot with
         {
-            ReverseWatchPeriod = Period,
-            ReverseWatchDataCount = DataCount,
+            ReverseWatchPeriod = Math.Clamp(Period, ChartSettingsConstants.MinReverseWatchPeriod, maxPeriod),
+            ReverseWatchDataCount = Math.Clamp(DataCount, ChartSettingsConstants.MinReverseWatchDataCount, maxDataCount),
             ReverseWatchIsMaBased = IsMaBased,
             ReverseWatchIsLogScaleVolume = IsLogScaleVolume,
             ShowReverseWatchGrid = ShowGrid,
-            ReverseWatchLineThickness = LineThickness,
+            ReverseWatchLineThickness = safeThickness,
             ReverseWatchPhase1Color = PhaseColors[0].ToHtml(),
             ReverseWatchPhase2Color = PhaseColors[1].ToHtml(),
             ReverseWatchPhase3Color = PhaseColors[2].ToHtml(),

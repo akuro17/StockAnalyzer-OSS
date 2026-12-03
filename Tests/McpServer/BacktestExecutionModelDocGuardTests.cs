@@ -32,6 +32,9 @@ public sealed class BacktestExecutionModelDocGuardTests
                      "(R1)", "(R2)", "(R3)", "(R4)", "(R5)", "(R6)", "(R7)", "(R8)", "(R9)", "(R10)",
                      "holdingBars = N + 1", "Time Stop", "api_specification_0160", "indicators_formulas_0063",
                      "StrictNextPeriodStart", "profitFactor swings widely when lossTrades is very small", "windows.list",
+                     "tightest by price level", "the highest level for a long", "never tested on the entry bar",
+                     "entry fill price and", "ALL stored bars of that frame", "changes ONLY runFingerprint",
+                     "reproducibilityHash stay identical", "sa_get_symbol_coverage",
                  })
         {
             Assert.Contains(anchor, body, StringComparison.Ordinal);

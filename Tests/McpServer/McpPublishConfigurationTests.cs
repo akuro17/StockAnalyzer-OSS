@@ -26,16 +26,16 @@ public sealed class McpPublishConfigurationTests
     }
 
     [Fact]
-    public void ReleaseWorkflowKeepsTheSkillFolderOfTheSpecificationDocuments()
+    public void ReleaseWorkflowPublishesTheFormulaFileNextToTheSpecificationDocuments()
     {
         string content = File.ReadAllText(Path.Combine(RepoRoot.Value, ".github", "workflows", "publish-release.yml"));
         Assert.Contains("Ensure specification documents in publish output", content, StringComparison.Ordinal);
         Assert.Contains("docs/API_SPECIFICATION.md", content, StringComparison.Ordinal);
         Assert.Contains("docs/indicators_formulas.md", content, StringComparison.Ordinal);
-        Assert.Contains("docs/SKILL/formula_code_reference_policy.md", content, StringComparison.Ordinal);
-        Assert.Contains("$skillDest = Join-Path $docsDest \"SKILL\"", content, StringComparison.Ordinal);
-        Assert.Contains("Dest = (Join-Path $skillDest \"formula_code_reference_policy.md\")", content, StringComparison.Ordinal);
-        Assert.Contains("Verified docs/API_SPECIFICATION.md, docs/indicators_formulas.md and docs/SKILL/formula_code_reference_policy.md in publish directory.", content, StringComparison.Ordinal);
+        Assert.Contains("Source = \"docs/formula_code_reference_policy.md\"; Dest = (Join-Path $docsDest \"formula_code_reference_policy.md\")", content, StringComparison.Ordinal);
+        Assert.Contains("Verified docs/API_SPECIFICATION.md, docs/indicators_formulas.md and docs/formula_code_reference_policy.md in publish directory.", content, StringComparison.Ordinal);
+        Assert.DoesNotContain("docs/SKILL", content, StringComparison.Ordinal);
+        Assert.DoesNotContain("$skillDest", content, StringComparison.Ordinal);
         Assert.DoesNotContain("docs/ja/API_SPECIFICATION.md", content, StringComparison.Ordinal);
     }
 

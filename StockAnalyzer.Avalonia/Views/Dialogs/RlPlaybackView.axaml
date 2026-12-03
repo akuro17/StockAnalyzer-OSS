@@ -6,6 +6,7 @@
              xmlns:dvm="using:StockAnalyzer.Avalonia.ViewModels.Dialogs"
              xmlns:l="using:StockAnalyzer.Avalonia.Markup"
              xmlns:ui="using:StockAnalyzer.Avalonia.Common"
+             xmlns:controls="using:StockAnalyzer.Avalonia.Views.Controls"
              mc:Ignorable="d" d:DesignWidth="800" d:DesignHeight="600"
              x:Class="StockAnalyzer.Avalonia.Views.Dialogs.RlPlaybackView"
              x:DataType="dvm:RlPlaybackViewModel"
@@ -21,19 +22,21 @@
                     CornerRadius="{x:Static ui:RlUiLayout.SectionCornerRadius}"
                     Padding="{x:Static ui:RlPlaybackUiLayout.CardPadding}">
                 <StackPanel Spacing="{x:Static ui:RlPlaybackUiLayout.SectionSpacing}">
-                    <TextBlock Text="{l:Localize Settings_RlPlayback_Title}"
-                               FontSize="{DynamicResource BaseFontSize}"
-                               FontWeight="Bold"/>
-                    <TextBlock Text="{l:Localize Settings_RlPlayback_Description}"
+                    <!-- The heading carries a "?" with the explanation of the page; the message about missing agents comes right under it, then the scope notice (a disclaimer stays visible). -->
+                    <StackPanel Orientation="Horizontal" Spacing="{x:Static ui:HelpTipUiLayout.LabelGap}">
+                        <TextBlock Text="{l:Localize Settings_RlPlayback_Title}"
+                                   FontSize="{DynamicResource BaseFontSize}"
+                                   FontWeight="Bold"
+                                   VerticalAlignment="Center"/>
+                        <controls:HelpTip Text="{l:Localize Settings_RlPlayback_Description}"/>
+                    </StackPanel>
+                    <TextBlock Text="{l:Localize Settings_RlPlayback_Empty}"
+                               IsVisible="{Binding ShowEmpty}"
                                FontSize="{DynamicResource DetailFontSize}"
                                TextWrapping="Wrap"/>
                     <TextBlock Text="{l:Localize Settings_RlPlayback_Scope}"
                                FontSize="{DynamicResource HelperFontSize}"
                                Foreground="{DynamicResource Brush.Text.Secondary}"
-                               TextWrapping="Wrap"/>
-                    <TextBlock Text="{l:Localize Settings_RlPlayback_Empty}"
-                               IsVisible="{Binding ShowEmpty}"
-                               FontSize="{DynamicResource DetailFontSize}"
                                TextWrapping="Wrap"/>
                     <TextBlock Text="{Binding ModelsDisplay}"
                                IsVisible="{Binding ShowModelsCaption}"

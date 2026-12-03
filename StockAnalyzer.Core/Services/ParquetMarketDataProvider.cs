@@ -1212,7 +1212,7 @@ public class ParquetMarketDataProvider : IMarketDataProvider
                             ? as {ColRecommendationKey},
                             ? as {ColRecommendationMean},
                             ? as {ColNumberOfAnalystOpinions},
-                            ? as {ColMetadataLastUpdated},
+                            CAST(? AS TIMESTAMP) as {ColMetadataLastUpdated},
                             ? as {ColTag},
                             ? as {ColLongPrice},
                             ? as {ColExitLong},

@@ -42,10 +42,9 @@ public class CoreMacdIndicator : CoreIndicatorBase
 
     protected override IIndicatorResult CalculateCore(IReadOnlyList<CoreCandleData> candles)
     {
-        // MACD involves multiple recursive calculations (EMAs), so we use a robust overlap strategy.
-        // FastEMA, SlowEMA, and then Signal line (EMA of MACD).
-        // Warmup needs to cover the SlowEMA convergence AND Signal convergence.
-        var results = CalculateParallel(candles, CalculateSegment);
+        // MACD chains recursive calculations (FastEMA, SlowEMA, then the Signal line = EMA of MACD), so the series is calculated in one pass from its first bar:
+        // the value at a bar depends only on the bars up to it.
+        var results = CalculateSequential(candles);
 
         // Separate the tuple results into lists
         _values.Clear();
@@ -88,13 +87,10 @@ public class CoreMacdIndicator : CoreIndicatorBase
         public decimal? Histogram;
     }
 
-    private List<MacdResult> CalculateSegment(IReadOnlyList<CoreCandleData> candles, int start, int end)
+    private List<MacdResult> CalculateSequential(IReadOnlyList<CoreCandleData> candles)
     {
-        var results = new List<MacdResult>(end - start);
-
-        // 1. Determine Warmup Start
-        int overlap = (SlowPeriod * IndicatorDefaultConstants.EmaConvergenceMultiplier) + (SignalPeriod * IndicatorDefaultConstants.EmaConvergenceMultiplier);
-        int calcStart = Math.Max(0, start - overlap);
+        int end = candles.Count;
+        var results = new List<MacdResult>(end);
 
         // Constants
         decimal fastMultiplier = 2m / (FastPeriod + 1);
@@ -106,13 +102,13 @@ public class CoreMacdIndicator : CoreIndicatorBase
         decimal? slowEma = null;
         decimal? signal = null;
 
-        // Buffer for Signal initialization (only needed if starting from beginning)
+        // Buffer for the exact Signal initialization (SMA of the first SignalPeriod valid MACD values)
         List<decimal> macdBuffer = new();
         int firstValidMacdIndex = SlowPeriod - 1;
         int firstValidSignalIndex = firstValidMacdIndex + SignalPeriod - 1;
 
         // Loop
-        for (int i = calcStart; i < end; i++)
+        for (int i = 0; i < end; i++)
         {
             decimal close = candles[i].Close;
 
@@ -130,7 +126,7 @@ public class CoreMacdIndicator : CoreIndicatorBase
                     fastEma = (close - fastEma.Value) * fastMultiplier + fastEma.Value;
                 else
                 {
-                    // Warmup initialization
+                    // Defensive seed: reached only for a non-positive FastPeriod (a positive period never resets the average to null after its first value).
                     decimal sum = 0;
                     for (int j = 0; j < FastPeriod; j++) sum += candles[i - j].Close;
                     fastEma = sum / FastPeriod;
@@ -151,7 +147,7 @@ public class CoreMacdIndicator : CoreIndicatorBase
                     slowEma = (close - slowEma.Value) * slowMultiplier + slowEma.Value;
                 else
                 {
-                    // Warmup initialization
+                    // Defensive seed: reached only for a non-positive SlowPeriod (a positive period never resets the average to null after its first value).
                     decimal sum = 0;
                     for (int j = 0; j < SlowPeriod; j++) sum += candles[i - j].Close;
                     slowEma = sum / SlowPeriod;
@@ -165,8 +161,8 @@ public class CoreMacdIndicator : CoreIndicatorBase
             if (i < firstValidSignalIndex)
             {
                 signal = null;
-                // Buffer MACD for exact initialization if we are at start
-                if (i >= firstValidMacdIndex && calcStart == 0 && macd.HasValue)
+                // Buffer MACD for the exact initialization
+                if (i >= firstValidMacdIndex && macd.HasValue)
                 {
                     macdBuffer.Add(macd.Value);
                 }
@@ -181,7 +177,7 @@ public class CoreMacdIndicator : CoreIndicatorBase
                 else
                 {
                     // Initialization
-                    if (calcStart == 0 && i == firstValidSignalIndex)
+                    if (i == firstValidSignalIndex)
                     {
                         // Exact initialization using buffer
                         if (macd.HasValue) macdBuffer.Add(macd.Value);
@@ -194,7 +190,7 @@ public class CoreMacdIndicator : CoreIndicatorBase
                     }
                     else
                     {
-                        // Warmup initialization (approximation)
+                        // The MACD line starts after the signal start index (FastPeriod > SlowPeriod): the signal starts at the first MACD value.
                         signal = macd;
                     }
                 }
@@ -203,16 +199,12 @@ public class CoreMacdIndicator : CoreIndicatorBase
             // --- Histogram ---
             decimal? histogram = (macd.HasValue && signal.HasValue) ? macd - signal : null;
 
-            // Store result if within requested range
-            if (i >= start)
+            results.Add(new MacdResult
             {
-                results.Add(new MacdResult
-                {
-                    Macd = macd,
-                    Signal = signal,
-                    Histogram = histogram
-                });
-            }
+                Macd = macd,
+                Signal = signal,
+                Histogram = histogram
+            });
         }
 
         return results;

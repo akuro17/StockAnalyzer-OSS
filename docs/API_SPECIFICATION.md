@@ -36,7 +36,7 @@ definition:
 ```
 
 ### Core Interface Contract
-[api_specification_resource_001](SKILL/formula_code_reference_policy.md#api_specification_resource_001)
+[api_specification_resource_001](formula_code_reference_policy.md#api_specification_resource_001)
 
 ---
 
@@ -89,7 +89,7 @@ definition:
   - subject: Formula
 ```
 
-[api_specification_resource_002](SKILL/formula_code_reference_policy.md#api_specification_resource_002)
+[api_specification_resource_002](formula_code_reference_policy.md#api_specification_resource_002)
 
 ### EMA (Exponential Moving Average)
 
@@ -105,12 +105,14 @@ definition:
     value: Main
   - subject: Parameters
     value: '`Period` (int, default: 12)'
+  - subject: Series Start
+    value: 'Calculated in one sequential pass from the first bar of the series passed in (no chunking or parallel splitting; `CalculateParallelUsageGuardTests`); the value at bar i depends only on bars 0..i, and on the series start only through the decaying seed (`indicators_formulas_resource_026`).'
   - subject: Formula
 ```
 
-[api_specification_resource_003](SKILL/formula_code_reference_policy.md#api_specification_resource_003)
-[api_specification_resource_004](SKILL/formula_code_reference_policy.md#api_specification_resource_004)
-[api_specification_resource_005](SKILL/formula_code_reference_policy.md#api_specification_resource_005)
+[api_specification_resource_003](formula_code_reference_policy.md#api_specification_resource_003)
+[api_specification_resource_004](formula_code_reference_policy.md#api_specification_resource_004)
+[api_specification_resource_005](formula_code_reference_policy.md#api_specification_resource_005)
 
 ### DEMA (Double Exponential Moving Average)
 
@@ -129,9 +131,9 @@ definition:
   - subject: Formula
 ```
 
-[api_specification_resource_006](SKILL/formula_code_reference_policy.md#api_specification_resource_006)
-[api_specification_resource_007](SKILL/formula_code_reference_policy.md#api_specification_resource_007)
-[api_specification_resource_008](SKILL/formula_code_reference_policy.md#api_specification_resource_008)
+[api_specification_resource_006](formula_code_reference_policy.md#api_specification_resource_006)
+[api_specification_resource_007](formula_code_reference_policy.md#api_specification_resource_007)
+[api_specification_resource_008](formula_code_reference_policy.md#api_specification_resource_008)
 
 ### TEMA (Triple Exponential Moving Average)
 
@@ -150,10 +152,10 @@ definition:
   - subject: Formula
 ```
 
-[api_specification_resource_009](SKILL/formula_code_reference_policy.md#api_specification_resource_009)
-[api_specification_resource_010](SKILL/formula_code_reference_policy.md#api_specification_resource_010)
-[api_specification_resource_011](SKILL/formula_code_reference_policy.md#api_specification_resource_011)
-[api_specification_resource_012](SKILL/formula_code_reference_policy.md#api_specification_resource_012)
+[api_specification_resource_009](formula_code_reference_policy.md#api_specification_resource_009)
+[api_specification_resource_010](formula_code_reference_policy.md#api_specification_resource_010)
+[api_specification_resource_011](formula_code_reference_policy.md#api_specification_resource_011)
+[api_specification_resource_012](formula_code_reference_policy.md#api_specification_resource_012)
 
 ### KAMA (Kaufman Adaptive Moving Average)
 
@@ -192,11 +194,11 @@ definition:
   - subject: Formula
 ```
 
-[api_specification_resource_013](SKILL/formula_code_reference_policy.md#api_specification_resource_013)
-[api_specification_resource_014](SKILL/formula_code_reference_policy.md#api_specification_resource_014)
-[api_specification_resource_015](SKILL/formula_code_reference_policy.md#api_specification_resource_015)
-[api_specification_resource_016](SKILL/formula_code_reference_policy.md#api_specification_resource_016)
-[api_specification_resource_017](SKILL/formula_code_reference_policy.md#api_specification_resource_017)
+[api_specification_resource_013](formula_code_reference_policy.md#api_specification_resource_013)
+[api_specification_resource_014](formula_code_reference_policy.md#api_specification_resource_014)
+[api_specification_resource_015](formula_code_reference_policy.md#api_specification_resource_015)
+[api_specification_resource_016](formula_code_reference_policy.md#api_specification_resource_016)
+[api_specification_resource_017](formula_code_reference_policy.md#api_specification_resource_017)
 
 ### AMA (Adaptive Moving Average)
 
@@ -236,11 +238,11 @@ definition:
   - subject: Formula
 ```
 
-[api_specification_resource_018](SKILL/formula_code_reference_policy.md#api_specification_resource_018)
-[api_specification_resource_019](SKILL/formula_code_reference_policy.md#api_specification_resource_019)
-[api_specification_resource_020](SKILL/formula_code_reference_policy.md#api_specification_resource_020)
-[api_specification_resource_021](SKILL/formula_code_reference_policy.md#api_specification_resource_021)
-[api_specification_resource_022](SKILL/formula_code_reference_policy.md#api_specification_resource_022)
+[api_specification_resource_018](formula_code_reference_policy.md#api_specification_resource_018)
+[api_specification_resource_019](formula_code_reference_policy.md#api_specification_resource_019)
+[api_specification_resource_020](formula_code_reference_policy.md#api_specification_resource_020)
+[api_specification_resource_021](formula_code_reference_policy.md#api_specification_resource_021)
+[api_specification_resource_022](formula_code_reference_policy.md#api_specification_resource_022)
 
 ### VIDYA (Variable Index Dynamic Average)
 
@@ -286,7 +288,7 @@ definition:
           series (`PriceSource`):'
 ```
 
-[api_specification_resource_023](SKILL/formula_code_reference_policy.md#api_specification_resource_023)
+[api_specification_resource_023](formula_code_reference_policy.md#api_specification_resource_023)
 
 ```yaml
 id: api_specification_0011
@@ -297,7 +299,7 @@ definition:
   - subject: Recurrence evaluation begins at index $M$ (valid count $M+1$, where $M$ differences have elapsed)
 ```
 
-[api_specification_resource_024](SKILL/formula_code_reference_policy.md#api_specification_resource_024)
+[api_specification_resource_024](formula_code_reference_policy.md#api_specification_resource_024)
 
 ```yaml
 id: api_specification_0012
@@ -316,11 +318,11 @@ definition:
   - subject: Formula
 ```
 
-[api_specification_resource_025](SKILL/formula_code_reference_policy.md#api_specification_resource_025)
-[api_specification_resource_026](SKILL/formula_code_reference_policy.md#api_specification_resource_026)
-[api_specification_resource_027](SKILL/formula_code_reference_policy.md#api_specification_resource_027)
-[api_specification_resource_028](SKILL/formula_code_reference_policy.md#api_specification_resource_028)
-[api_specification_resource_029](SKILL/formula_code_reference_policy.md#api_specification_resource_029)
+[api_specification_resource_025](formula_code_reference_policy.md#api_specification_resource_025)
+[api_specification_resource_026](formula_code_reference_policy.md#api_specification_resource_026)
+[api_specification_resource_027](formula_code_reference_policy.md#api_specification_resource_027)
+[api_specification_resource_028](formula_code_reference_policy.md#api_specification_resource_028)
+[api_specification_resource_029](formula_code_reference_policy.md#api_specification_resource_029)
 
 ### Rolling VWAP (Rolling Volume Weighted Average Price)
 
@@ -362,8 +364,8 @@ definition:
   - subject: Formula
 ```
 
-[api_specification_resource_030](SKILL/formula_code_reference_policy.md#api_specification_resource_030)
-[api_specification_resource_031](SKILL/formula_code_reference_policy.md#api_specification_resource_031)
+[api_specification_resource_030](formula_code_reference_policy.md#api_specification_resource_030)
+[api_specification_resource_031](formula_code_reference_policy.md#api_specification_resource_031)
 
 ### Clothoid Moving Average
 
@@ -403,13 +405,17 @@ definition:
     value: '`Period` (int, default: 14)'
   - subject: Output Range
     value: $[0, 100]$
+  - subject: Series Start
+    value: 'Calculated in one sequential pass from the first bar of the series passed in (no chunking or parallel splitting); the value at bar i depends only on bars 0..i, and on the series start only through the decaying seed (`indicators_formulas_resource_045`).'
+  - subject: Zero Boundary
+    value: 'Exact comparison, no tolerance, independent of the price scale: AvgGain and AvgLoss both 0 gives 50, only AvgLoss 0 gives 100, only AvgGain 0 gives 0 (`indicators_formulas_resource_045`; the Python reference `RelativeStrengthIndex.py` follows the same rule).'
   - subject: Formula
 ```
 
-[api_specification_resource_032](SKILL/formula_code_reference_policy.md#api_specification_resource_032)
-[api_specification_resource_033](SKILL/formula_code_reference_policy.md#api_specification_resource_033)
-[api_specification_resource_034](SKILL/formula_code_reference_policy.md#api_specification_resource_034)
-[api_specification_resource_035](SKILL/formula_code_reference_policy.md#api_specification_resource_035)
+[api_specification_resource_032](formula_code_reference_policy.md#api_specification_resource_032)
+[api_specification_resource_033](formula_code_reference_policy.md#api_specification_resource_033)
+[api_specification_resource_034](formula_code_reference_policy.md#api_specification_resource_034)
+[api_specification_resource_035](formula_code_reference_policy.md#api_specification_resource_035)
 
 ### MACD (Moving Average Convergence Divergence)
 
@@ -425,12 +431,14 @@ definition:
     value: Sub
   - subject: Parameters
     value: '`FastPeriod` (int, default: 12), `SlowPeriod` (int, default: 26), `SignalPeriod` (int, default: 9)'
+  - subject: Series Start
+    value: 'Calculated in one sequential pass from the first bar of the series passed in (no chunking or parallel splitting); MACD, Signal and Histogram at bar i depend only on bars 0..i, and on the series start only through the decaying seeds (`indicators_formulas_resource_050`).'
   - subject: Formula
 ```
 
-[api_specification_resource_036](SKILL/formula_code_reference_policy.md#api_specification_resource_036)
-[api_specification_resource_037](SKILL/formula_code_reference_policy.md#api_specification_resource_037)
-[api_specification_resource_038](SKILL/formula_code_reference_policy.md#api_specification_resource_038)
+[api_specification_resource_036](formula_code_reference_policy.md#api_specification_resource_036)
+[api_specification_resource_037](formula_code_reference_policy.md#api_specification_resource_037)
+[api_specification_resource_038](formula_code_reference_policy.md#api_specification_resource_038)
 
 ### Stochastic Oscillator
 
@@ -453,8 +461,8 @@ definition:
   - subject: Formula
 ```
 
-[api_specification_resource_039](SKILL/formula_code_reference_policy.md#api_specification_resource_039)
-[api_specification_resource_040](SKILL/formula_code_reference_policy.md#api_specification_resource_040)
+[api_specification_resource_039](formula_code_reference_policy.md#api_specification_resource_039)
+[api_specification_resource_040](formula_code_reference_policy.md#api_specification_resource_040)
 
 ### DPO (Detrended Price Oscillator)
 
@@ -473,7 +481,7 @@ definition:
   - subject: Formula
 ```
 
-[api_specification_resource_041](SKILL/formula_code_reference_policy.md#api_specification_resource_041)
+[api_specification_resource_041](formula_code_reference_policy.md#api_specification_resource_041)
 
 ### RVI (Relative Vigor Index)
 
@@ -492,9 +500,9 @@ definition:
   - subject: Formula
 ```
 
-[api_specification_resource_042](SKILL/formula_code_reference_policy.md#api_specification_resource_042)
-[api_specification_resource_043](SKILL/formula_code_reference_policy.md#api_specification_resource_043)
-[api_specification_resource_044](SKILL/formula_code_reference_policy.md#api_specification_resource_044)
+[api_specification_resource_042](formula_code_reference_policy.md#api_specification_resource_042)
+[api_specification_resource_043](formula_code_reference_policy.md#api_specification_resource_043)
+[api_specification_resource_044](formula_code_reference_policy.md#api_specification_resource_044)
 
 ### Autocorrelation (Rolling Pearson Autocorrelation)
 
@@ -549,7 +557,7 @@ definition:
   - subject: Formula
 ```
 
-[api_specification_resource_045](SKILL/formula_code_reference_policy.md#api_specification_resource_045)
+[api_specification_resource_045](formula_code_reference_policy.md#api_specification_resource_045)
 
 ### ER (Efficiency Ratio / Kaufman Efficiency Ratio)
 
@@ -601,8 +609,8 @@ definition:
   - subject: Formula
 ```
 
-[api_specification_resource_046](SKILL/formula_code_reference_policy.md#api_specification_resource_046)
-[api_specification_resource_047](SKILL/formula_code_reference_policy.md#api_specification_resource_047)
+[api_specification_resource_046](formula_code_reference_policy.md#api_specification_resource_046)
+[api_specification_resource_047](formula_code_reference_policy.md#api_specification_resource_047)
 
 ### Clothoid Oscillator
 
@@ -665,9 +673,9 @@ definition:
   - subject: Formula
 ```
 
-[api_specification_resource_048](SKILL/formula_code_reference_policy.md#api_specification_resource_048)
-[api_specification_resource_049](SKILL/formula_code_reference_policy.md#api_specification_resource_049)
-[api_specification_resource_050](SKILL/formula_code_reference_policy.md#api_specification_resource_050)
+[api_specification_resource_048](formula_code_reference_policy.md#api_specification_resource_048)
+[api_specification_resource_049](formula_code_reference_policy.md#api_specification_resource_049)
+[api_specification_resource_050](formula_code_reference_policy.md#api_specification_resource_050)
 
 ### Aroon
 
@@ -686,8 +694,8 @@ definition:
   - subject: Formula
 ```
 
-[api_specification_resource_051](SKILL/formula_code_reference_policy.md#api_specification_resource_051)
-[api_specification_resource_052](SKILL/formula_code_reference_policy.md#api_specification_resource_052)
+[api_specification_resource_051](formula_code_reference_policy.md#api_specification_resource_051)
+[api_specification_resource_052](formula_code_reference_policy.md#api_specification_resource_052)
 
 ### Parabolic SAR
 
@@ -707,7 +715,7 @@ definition:
   - subject: Formula
 ```
 
-[api_specification_resource_053](SKILL/formula_code_reference_policy.md#api_specification_resource_053)
+[api_specification_resource_053](formula_code_reference_policy.md#api_specification_resource_053)
 
 ### MESA (MESA Adaptive Moving Average)
 
@@ -1017,10 +1025,10 @@ definition:
   - subject: Formula
 ```
 
-[api_specification_resource_054](SKILL/formula_code_reference_policy.md#api_specification_resource_054)
-[api_specification_resource_055](SKILL/formula_code_reference_policy.md#api_specification_resource_055)
-[api_specification_resource_056](SKILL/formula_code_reference_policy.md#api_specification_resource_056)
-[api_specification_resource_057](SKILL/formula_code_reference_policy.md#api_specification_resource_057)
+[api_specification_resource_054](formula_code_reference_policy.md#api_specification_resource_054)
+[api_specification_resource_055](formula_code_reference_policy.md#api_specification_resource_055)
+[api_specification_resource_056](formula_code_reference_policy.md#api_specification_resource_056)
+[api_specification_resource_057](formula_code_reference_policy.md#api_specification_resource_057)
 
 ### ATR (Average True Range)
 
@@ -1039,8 +1047,8 @@ definition:
   - subject: Formula
 ```
 
-[api_specification_resource_058](SKILL/formula_code_reference_policy.md#api_specification_resource_058)
-[api_specification_resource_059](SKILL/formula_code_reference_policy.md#api_specification_resource_059)
+[api_specification_resource_058](formula_code_reference_policy.md#api_specification_resource_058)
+[api_specification_resource_059](formula_code_reference_policy.md#api_specification_resource_059)
 
 ### True High
 
@@ -1061,8 +1069,8 @@ definition:
   - subject: Formula
 ```
 
-[api_specification_resource_060](SKILL/formula_code_reference_policy.md#api_specification_resource_060)
-[api_specification_resource_061](SKILL/formula_code_reference_policy.md#api_specification_resource_061)
+[api_specification_resource_060](formula_code_reference_policy.md#api_specification_resource_060)
+[api_specification_resource_061](formula_code_reference_policy.md#api_specification_resource_061)
 
 ### True Low
 
@@ -1083,8 +1091,8 @@ definition:
   - subject: Formula
 ```
 
-[api_specification_resource_062](SKILL/formula_code_reference_policy.md#api_specification_resource_062)
-[api_specification_resource_063](SKILL/formula_code_reference_policy.md#api_specification_resource_063)
+[api_specification_resource_062](formula_code_reference_policy.md#api_specification_resource_062)
+[api_specification_resource_063](formula_code_reference_policy.md#api_specification_resource_063)
 
 ### True Range
 
@@ -1103,8 +1111,8 @@ definition:
   - subject: Formula
 ```
 
-[api_specification_resource_064](SKILL/formula_code_reference_policy.md#api_specification_resource_064)
-[api_specification_resource_065](SKILL/formula_code_reference_policy.md#api_specification_resource_065)
+[api_specification_resource_064](formula_code_reference_policy.md#api_specification_resource_064)
+[api_specification_resource_065](formula_code_reference_policy.md#api_specification_resource_065)
 
 ---
 
@@ -1143,7 +1151,7 @@ definition:
   - subject: Formula
 ```
 
-[api_specification_resource_066](SKILL/formula_code_reference_policy.md#api_specification_resource_066)
+[api_specification_resource_066](formula_code_reference_policy.md#api_specification_resource_066)
 
 ### VPT (Volume Price Trend)
 
@@ -1160,7 +1168,7 @@ definition:
   - subject: Formula
 ```
 
-[api_specification_resource_067](SKILL/formula_code_reference_policy.md#api_specification_resource_067)
+[api_specification_resource_067](formula_code_reference_policy.md#api_specification_resource_067)
 
 ### OBV (On-Balance Volume)
 
@@ -1177,7 +1185,7 @@ definition:
   - subject: Formula
 ```
 
-[api_specification_resource_068](SKILL/formula_code_reference_policy.md#api_specification_resource_068)
+[api_specification_resource_068](formula_code_reference_policy.md#api_specification_resource_068)
 
 ### ADL (Accumulation/Distribution Line)
 
@@ -1194,8 +1202,8 @@ definition:
   - subject: Formula
 ```
 
-[api_specification_resource_069](SKILL/formula_code_reference_policy.md#api_specification_resource_069)
-[api_specification_resource_070](SKILL/formula_code_reference_policy.md#api_specification_resource_070)
+[api_specification_resource_069](formula_code_reference_policy.md#api_specification_resource_069)
+[api_specification_resource_070](formula_code_reference_policy.md#api_specification_resource_070)
 
 ### Rolling VWAP (Rolling Volume Weighted Average Price)
 
@@ -1214,7 +1222,7 @@ definition:
   - subject: Formula
 ```
 
-[api_specification_resource_071](SKILL/formula_code_reference_policy.md#api_specification_resource_071)
+[api_specification_resource_071](formula_code_reference_policy.md#api_specification_resource_071)
 
 ```yaml
 id: api_specification_0044
@@ -1257,8 +1265,8 @@ definition:
   - subject: Formula
 ```
 
-[api_specification_resource_072](SKILL/formula_code_reference_policy.md#api_specification_resource_072)
-[api_specification_resource_073](SKILL/formula_code_reference_policy.md#api_specification_resource_073)
+[api_specification_resource_072](formula_code_reference_policy.md#api_specification_resource_072)
+[api_specification_resource_073](formula_code_reference_policy.md#api_specification_resource_073)
 
 ### Johansen Cointegration Test
 
@@ -1727,9 +1735,9 @@ definition:
     - subject: Computes the normalized Euclidean curve length $L$ via Pythagorean distance
 ```
 
-[api_specification_resource_074](SKILL/formula_code_reference_policy.md#api_specification_resource_074)
-[api_specification_resource_075](SKILL/formula_code_reference_policy.md#api_specification_resource_075)
-[api_specification_resource_076](SKILL/formula_code_reference_policy.md#api_specification_resource_076)
+[api_specification_resource_074](formula_code_reference_policy.md#api_specification_resource_074)
+[api_specification_resource_075](formula_code_reference_policy.md#api_specification_resource_075)
+[api_specification_resource_076](formula_code_reference_policy.md#api_specification_resource_076)
 
 ```yaml
 id: api_specification_0066
@@ -4098,9 +4106,9 @@ definition:
   - subject: Persistence and preview
     value: ITrainingResourceSettings is a singleton. TrainingResourceSettings reads PathDiscovery.ResolveConfigPath("user_training_resource_settings.json") and saves with AtomicJsonFile. schema_version=1 is required when the file exists; missing/null limit properties inherit. Unknown version, wrong types and out-of-range values fail loading. A corrupt file is not overwritten; saving fails with a diagnostic. One settings page owns the live preview. Save success updates the saved immutable snapshot; release or cancel restores it.
   - subject: Job start and child process
-    value: TrainingOrchestrator captures one immutable preview snapshot before its first await. Core resolves null overrides from valid parent-process environment values, otherwise the Core maxima, and validates checked 4*WindowSize*expanded_channel_count bytes. Its versioned TrainingResourceLimits snapshot is written to job JSON and result evidence. All seven effective limits and the contract version are sent to the child environment as invariant integers; the parent environment is unchanged. Python checks the same limits before fitting. Later edits do not change an active run.
+    value: TrainingOrchestrator captures one immutable preview snapshot before its first await and resolves Tier 2 profile budgets via optional IPerformanceProfileService. TrainingResourceGuard.Resolve(overrides, profileResources) enforces 3-tier precedence (Tier 1 explicit overrides / SA_* env > Tier 2 active profile working-memory tensor cap [1..256 MiB] via TensorShareDivisor=8 with a 128 MiB cap when BuiltInEcoId or working budget < 2048 MiB, plus dynamic parallelism > Tier 3 static maxima), and validates checked 4*WindowSize*expanded_channel_count bytes. Its versioned TrainingResourceLimits snapshot is written to job JSON and result evidence. All seven effective limits and the contract version are sent to the child environment as invariant integers via PythonChildEnvironment (ApplyTrainingWorkerThreadCaps bounds BLAS/OpenMP up to min(cores, 32) and POLARS_MAX_THREADS to clamp(requested/2, 1, min(cores, 16)); RlWorkerProcess remains pinned at RlContract.CpuThreads=1); the parent environment is unchanged. Python dataset.py._env_int clamps positive limits to registered maxima (1024, 256, 10000) and checks the same limits before fitting. Later edits do not change an active run.
   - subject: Effective-limit diagnostics and settings help
-    value: The training settings page describes null as inheritance from a valid parent-process environment value, otherwise the Core maximum. Core fixes the effective values before source preparation; Python rejects contract mismatch. Help distinguishes the float32 single-window MiB guard from total RSS and states that an exceeded candidate or retained-sample cap fails training without automatic downsampling.
+    value: The training settings page describes null as inheriting the active Performance profile (or parent-process environment / Core maximum when unconfigured), shows inheritance status and ResetToInheritedCommand via optional IPerformanceProfileService? + IDispatcherService? marshaling, and distinguishes the float32 single-window MiB guard from total RSS. Exceeded candidate or retained-sample caps fail training without automatic downsampling.
   - subject: Settings interaction
     value: The Training Wizard settings page appears immediately before Tickers (which is immediately before Notes) with three enable switches and bounded NumericUpDown inputs. Invalid empty or fractional enabled values show an error and keep the previous preview. Reset clears all overrides. An optional ITransactionalSettingsPage contract prevents Save-and-Close on failure, prevents close during saving and restores the last saved preview after Save then Edit then Close. Other settings pages retain their existing path; a multi-page save is not a cross-file atomic transaction.
 ```
@@ -4478,9 +4486,10 @@ definition:
     - fact: 'IsRefused is true for FinerThanChart, SelfHandledFiner, MonthlyRequiresDailyChart and UnsupportedChartFrame; RefusalMessage(chartFrame) is the fixed English text of the failure.'
     errors:
     - 'IndicatorResult.Failure with IndicatorTimeframeMessages.FinerThanChart(effective, chart), MonthlyRequiresDailyChart or UnsupportedChartFrame; InsufficientAggregatedBars when at most one period remains after the leading one is dropped.'
-  - subject: AnalysisPipelineService (synchronous and asynchronous, non-chained branch)
+  - subject: AnalysisPipelineService (synchronous, asynchronous, chained, and diagnostics branches)
     preconditions:
     - 'NeedsPlan(setting) is true (a Timeframe other than SameAsChart, or a parameter object that is ISelfTimeframeParameter); otherwise the unchanged path runs and nothing is allocated.'
+    - 'When IPerformanceProfileService is active, CreateIndicatorForSetting falls back to IProfileAwareIndicator.ConfigureUnchecked on static range rejection across SameAsChart, Aligned multi-timeframe (IndicatorTimeframeCalculator.CalculateAsync), and chained paths (CalculateChainedIndicatorAsync / CalculateSeriesWithProfile), acquiring FIFO reservations from optional IResourceBudgetCoordinator (0.80 * MaxWorkingMemoryBudgetBytes ceiling) without blocking async ThreadPool workers, while logging non-blocking soft warnings and aggregating runtime slow warnings (>= 500 ms) via CalculateIndicatorsWithDiagnosticsAsync and IndicatorWorkloadEstimator.'
     postconditions:
     - 'An Aligned indicator is calculated on the completed higher-frame bars (leading period dropped) and every named series is carried onto the chart bars with TimeframeAlignment.Align, so the value at a chart bar is that of the last closed period; the result is TimeframeAlignedIndicatorResult (CustomData and SignalProvider null; a series longer than the bars, such as the Ichimoku projection, is cut).'
   - subject: Persistence and normalisation
@@ -5019,7 +5028,7 @@ definition:
 ```
 
 ### Numerical Stability Guard Patterns
-[api_specification_resource_077](SKILL/formula_code_reference_policy.md#api_specification_resource_077)
+[api_specification_resource_077](formula_code_reference_policy.md#api_specification_resource_077)
 
 ---
 
@@ -5055,7 +5064,7 @@ definition:
 ```
 
 ### Request API
-[api_specification_resource_078](SKILL/formula_code_reference_policy.md#api_specification_resource_078)
+[api_specification_resource_078](formula_code_reference_policy.md#api_specification_resource_078)
 
 ---
 
@@ -5093,7 +5102,7 @@ definition:
   - subject: StockAnalyzer.Avalonia.Drawing.IDrawingCalculatedValuesProvider
 ```
 
-[api_specification_resource_079](SKILL/formula_code_reference_policy.md#api_specification_resource_079)
+[api_specification_resource_079](formula_code_reference_policy.md#api_specification_resource_079)
 
 ### DrawingCalculationContext
 
@@ -6868,6 +6877,7 @@ definition:
     - fact: 'Dynamic exits co-exist with fixed `StopLossPercent` / `TakeProfitPercent`. Loss exits (fixed Stop-Loss, ATR Stop, Trailing Stop) unconditionally take precedence over profit exits (fixed Take-Profit, ATR Target) on same-bar double breaches. If multiple loss stops trigger simultaneously, the tightest stop price (highest price for Long, lowest price for Short) defines the execution fill price. A gap through the stop at Open fills at Open per the existing SL gap rule.'
     - fact: 'Stale breach order (owner decision D-1 = A, 2026-11-04, `BacktestExecutionSemantics.Version` 4): a breach found at Close of bar `t` is submitted as a GTC Stop/Limit Exit order (earliest fill bar `t+1`) only when the Exit slot is free at that Close; `ConditionBasedBacktestStrategy` remembers it (bar, type, level, side). It implements `IBacktestOrderCancellationStrategy`: at Close of bar `t+1` it names the order for cancellation when it is still pending and bar `t+1` did NOT touch its level (touch rule = `FillPathScanner.TryFindTouchPosition`, inclusive: a sell Stop is touched downward, a sell Limit upward, a buy Stop upward, a buy Limit downward; a Long position exits by a sell order, a Short by a buy order). A bar that touched the level but did not fill the order (volume participation, `PriceLimitFillMode.RejectIfAtLimitPrice`) does not cancel it. Before version 4 the unfilled order stayed pending and the single Exit slot dropped every later exit signal (stop, take-profit, time stop, reversal, exit chain).'
     - fact: 'Timing consequence of the cancellation rule above: the cancellation named at Close `t+1` is applied at Step 1 of bar `t+2`, and the slot stays occupied during Close `t+1`, so a breach still present at Close `t+1` is not submitted until Close `t+2` (fills from bar `t+3`): a ONE-BAR DELAY compared with an order that would have rested from `t+1`. If bar `t+2` does not reach the level there is no exit in either model. The trailing-stop ratchet runs on the breach bar as well when the order is later cancelled. A run without any bounce has identical orders, fills and trades; every run fingerprint changed because the version is part of the hash (golden fingerprints re-pinned).'
+    - fact: 'Diagnostic count of the cancellation rule (2026-12-03): each stale cancellation adds one engine warning `WarningCode.StaleBreachOrderCancelled` (value 7, append-only) at the bar whose Close names it (breach bar `t+1`), text `Stale {Stop|Limit} breach order at level {level} was not reached by bar {barIndex} ({yyyy-MM-dd}); it is cancelled at the close of this bar and the breach is evaluated again from the next bar.`. It changes no order, fill, trade, `ReproducibilityHash` or run fingerprint (warnings are not hashed) and no `BacktestExecutionSemantics.Version`. The MCP result counts it in `engineWarnings.byCode`; its `items` list the other warnings first and let these items fill the remaining `MaxReturnedWarnings` slots; the Backtest window banner does not list it.'
     - fact: 'Zero-regression fingerprint preservation: when `DynamicExits` is null, `BacktestRunFingerprintBuilder` writes nothing additional, guaranteeing exact byte-for-byte identity of `runFingerprint` and `reproducibilityHash` for pre-existing runs.'
   - subject: DynamicExitConfiguration (D-12a through D-12d)
     clauses:

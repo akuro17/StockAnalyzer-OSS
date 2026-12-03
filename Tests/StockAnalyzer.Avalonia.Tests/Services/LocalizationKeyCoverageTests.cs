@@ -243,6 +243,25 @@ public class LocalizationKeyCoverageTests
         AssertKeysResolveInEveryLocale(keys, "ScreenerViewModel.cs");
     }
 
+    [Fact]
+    public void PerformanceSettingsViewModel_CodeReferencedLocalizationKeys_ResolveInEveryLocale()
+    {
+        var source = File.ReadAllText(
+            Path.Combine(TestSolution.Root, "StockAnalyzer.Avalonia", "ViewModels", "Dialogs", "PerformanceSettingsViewModel.cs"));
+
+        var keys = InstanceKeyPattern.Matches(source)
+            .Select(m => m.Groups[1].Value)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(k => k, StringComparer.Ordinal)
+            .ToList();
+
+        Assert.True(keys.Count >= 14, $"Expected >=14 Instance[\"...\"] keys in PerformanceSettingsViewModel.cs, found {keys.Count}.");
+        Assert.Contains("Settings_Performance_Preset_AutoDetected", keys);
+        Assert.Contains("Settings_Performance_RestartBannerFormat", keys);
+
+        AssertKeysResolveInEveryLocale(keys, "PerformanceSettingsViewModel.cs");
+    }
+
     /// <summary>
     /// <see cref="StockAnalyzer.Avalonia.ViewModels.IndicatorRegistrationViewModel"/> resolves header and
     /// navigation titles by calling <c>ILocalizationService.GetString("...")</c> from code, which the XAML

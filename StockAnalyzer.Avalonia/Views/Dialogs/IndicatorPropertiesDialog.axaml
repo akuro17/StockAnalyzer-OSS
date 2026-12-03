@@ -6,6 +6,7 @@
         xmlns:controls="clr-namespace:StockAnalyzer.Avalonia.Views.Controls;assembly=StockAnalyzer.Avalonia"
         xmlns:converters="clr-namespace:StockAnalyzer.Avalonia.Converters;assembly=StockAnalyzer.Avalonia"
         xmlns:models="clr-namespace:StockAnalyzer.Core.Models;assembly=StockAnalyzer.Core"
+        xmlns:settings="clr-namespace:StockAnalyzer.Core.Models.Settings;assembly=StockAnalyzer.Core"
         xmlns:rendering="clr-namespace:StockAnalyzer.Core.Models.Rendering;assembly=StockAnalyzer.Core"
         xmlns:lc="clr-namespace:StockAnalyzer.Core.Constants;assembly=StockAnalyzer.Core"
         xmlns:l="clr-namespace:StockAnalyzer.Avalonia.Markup;assembly=StockAnalyzer.Avalonia"
@@ -264,7 +265,9 @@
                                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                                     <Slider Name="ThicknessSlider"
                                             Value="{Binding EditingSettings.Thickness, Mode=TwoWay}" 
-                                            Minimum="0.5" Maximum="5" TickFrequency="0.5" Width="150"
+                                            Minimum="{x:Static settings:ChartSettingsConstants.MinIndicatorThickness}"
+                                            Maximum="{x:Static settings:ChartSettingsConstants.MaxIndicatorThickness}"
+                                            TickFrequency="{x:Static settings:ChartSettingsConstants.IndicatorThicknessStep}" Width="150"
                                             IsSnapToTickEnabled="True" 
                                             VerticalAlignment="Center"/>
                                     <TextBox Text="{Binding #ThicknessSlider.Value, Mode=TwoWay, StringFormat={}{0:F1}}"

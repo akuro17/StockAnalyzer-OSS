@@ -1,10 +1,13 @@
 using System;
+using StockAnalyzer.Core.MathUtils;
+using StockAnalyzer.Core.Models.Settings;
 
 namespace StockAnalyzer.Core.Calculator;
 
 /// <summary>
 /// Structural and evaluation safety bounds for <see cref="ExpressionCalculator"/>.
-/// Every property is bounded within [1, MaxAllowed*] by <see cref="Validate"/>.
+/// Under <see cref="DslExpansionMode.StandardContract"/> (default &amp; MCP), enforces legacy fixed bounds (512 / 32,768).
+/// Under opt-in <see cref="DslExpansionMode.ProfileExpanded"/>, scales dynamically from <see cref="ResolvedPerformanceResources"/>.
 /// </summary>
 public sealed record CalculatorLimits
 {
@@ -15,10 +18,14 @@ public sealed record CalculatorLimits
     public const int MaxAllowedFunctionArguments = 64;
     public const int MaxAllowedExecutionOps = 1_000_000;
     public const int MaxAllowedArrayLiteralElements = 512;
-    public const int MinAllowedArenaElements = MathUtils.DslArrayArena.DefaultMaxArenaElements;
-    public const int MaxAllowedArenaElements = MathUtils.DslArrayArena.MaxAllowedArenaElements;
+    public const int MinAllowedArenaElements = DslArrayArena.DefaultMaxArenaElements;
+    public const int MaxAllowedArenaElements = DslArrayArena.MaxAllowedArenaElements;
 
     public static CalculatorLimits Default { get; } = new();
+
+    public DslExpansionMode ExpansionMode { get; init; } = DslExpansionMode.StandardContract;
+
+    public int MaxArrayLength { get; init; } = DslArrayArena.MaxArrayLength;
 
     public int MaxExpressionChars { get; init; } = 512;
 
@@ -38,14 +45,73 @@ public sealed record CalculatorLimits
 
     public int MaxExecutionOps { get; init; } = 10_000;
 
-    public int MaxArenaElements { get; init; } = MathUtils.DslArrayArena.DefaultMaxArenaElements;
+    public int MaxArenaElements { get; init; } = DslArrayArena.DefaultMaxArenaElements;
 
     /// <summary>
-    /// Validates that every configured limit is within its allowed range.
+    /// Derives <see cref="CalculatorLimits"/> from <see cref="ResolvedPerformanceResources"/>, isolating
+    /// <see cref="DslExpansionMode.StandardContract"/> whenever <c>ExpandedDslEnabled</c> is false.
+    /// </summary>
+    public static CalculatorLimits CreateFromResources(ResolvedPerformanceResources resources)
+    {
+        ArgumentNullException.ThrowIfNull(resources);
+
+        if (!resources.ExpandedDslEnabled.Value)
+        {
+            return new CalculatorLimits
+            {
+                ExpansionMode = DslExpansionMode.StandardContract,
+                MaxArrayLength = Math.Clamp(resources.DslMaxArrayLength.Value, 1, DslArrayArena.MaxArrayLength),
+                MaxArrayLiteralElements = Math.Clamp(resources.DslMaxArrayLength.Value, 1, MaxAllowedArrayLiteralElements),
+                MaxArenaElements = Math.Clamp(resources.DslMaxArenaElements.Value, MinAllowedArenaElements, MaxAllowedArenaElements),
+                MaxExecutionOps = Math.Clamp(resources.DslMaxExecutionOps.Value, 1, MaxAllowedExecutionOps),
+                MaxNestingDepth = Math.Clamp(resources.DslMaxNestingDepth.Value, 1, MaxAllowedNestingDepth)
+            };
+        }
+
+        int expandedArena = Math.Max(MinAllowedArenaElements, resources.DslMaxArenaElements.Value);
+        int expandedArrayLen = Math.Clamp(resources.DslMaxArrayLength.Value, 1, expandedArena);
+        return new CalculatorLimits
+        {
+            ExpansionMode = DslExpansionMode.ProfileExpanded,
+            MaxArrayLength = expandedArrayLen,
+            MaxArrayLiteralElements = expandedArrayLen,
+            MaxArenaElements = expandedArena,
+            MaxExecutionOps = Math.Max(1, resources.DslMaxExecutionOps.Value),
+            MaxNestingDepth = Math.Clamp(resources.DslMaxNestingDepth.Value, 1, DynamicResourceBoundsCalculator.MaxDslNestingDepthHardLimit),
+            MaxExpressionChars = Math.Max(Default.MaxExpressionChars, 16_384),
+            MaxTokens = Math.Max(Default.MaxTokens, 8_192)
+        };
+    }
+
+    /// <summary>
+    /// Validates that every configured limit is within its allowed range for the active <see cref="ExpansionMode"/>.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when any limit falls outside its allowed range.</exception>
     public void Validate()
     {
+        if (ExpansionMode == DslExpansionMode.ProfileExpanded)
+        {
+            ValidateRange(MaxExpressionChars, int.MaxValue, nameof(MaxExpressionChars));
+            ValidateRange(MaxTokens, int.MaxValue, nameof(MaxTokens));
+            ValidateRange(MaxNestingDepth, DynamicResourceBoundsCalculator.MaxDslNestingDepthHardLimit, nameof(MaxNestingDepth));
+            ValidateRange(MaxIntegerExponent, MaxAllowedIntegerExponent, nameof(MaxIntegerExponent));
+            ValidateRange(MaxFunctionArguments, MaxAllowedFunctionArguments, nameof(MaxFunctionArguments));
+            ValidateRange(MaxStatisticalFunctionArguments, MaxAllowedFunctionArguments, nameof(MaxStatisticalFunctionArguments));
+            ValidateRange(MaxVariadicFunctionArguments, MaxAllowedFunctionArguments, nameof(MaxVariadicFunctionArguments));
+            ValidateRange(MaxExecutionOps, int.MaxValue, nameof(MaxExecutionOps));
+            if (MaxArenaElements < MinAllowedArenaElements)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(MaxArenaElements),
+                    MaxArenaElements,
+                    $"{nameof(MaxArenaElements)} must be at least {MinAllowedArenaElements}.");
+            }
+
+            ValidateRange(MaxArrayLength, MaxArenaElements, nameof(MaxArrayLength));
+            ValidateRange(MaxArrayLiteralElements, MaxArrayLength, nameof(MaxArrayLiteralElements));
+            return;
+        }
+
         ValidateRange(MaxExpressionChars, MaxAllowedExpressionChars, nameof(MaxExpressionChars));
         ValidateRange(MaxTokens, MaxAllowedTokens, nameof(MaxTokens));
         ValidateRange(MaxNestingDepth, MaxAllowedNestingDepth, nameof(MaxNestingDepth));
@@ -53,6 +119,7 @@ public sealed record CalculatorLimits
         ValidateRange(MaxFunctionArguments, MaxAllowedFunctionArguments, nameof(MaxFunctionArguments));
         ValidateRange(MaxStatisticalFunctionArguments, MaxAllowedFunctionArguments, nameof(MaxStatisticalFunctionArguments));
         ValidateRange(MaxVariadicFunctionArguments, MaxAllowedFunctionArguments, nameof(MaxVariadicFunctionArguments));
+        ValidateRange(MaxArrayLength, MaxAllowedArrayLiteralElements, nameof(MaxArrayLength));
         ValidateRange(MaxArrayLiteralElements, MaxAllowedArrayLiteralElements, nameof(MaxArrayLiteralElements));
         ValidateRange(MaxExecutionOps, MaxAllowedExecutionOps, nameof(MaxExecutionOps));
         if (MaxArenaElements < MinAllowedArenaElements || MaxArenaElements > MaxAllowedArenaElements)

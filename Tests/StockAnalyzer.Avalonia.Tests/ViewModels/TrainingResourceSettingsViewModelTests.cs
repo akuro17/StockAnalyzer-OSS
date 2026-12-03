@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using StockAnalyzer.Avalonia.Models;
 using StockAnalyzer.Avalonia.ViewModels.Dialogs;
+using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Models.Training;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Theme;
@@ -123,6 +124,87 @@ public sealed class TrainingResourceSettingsViewModelTests : IDisposable
         service.ReleaseSave();
         await saving;
         Assert.Equal(9, service.SavedSnapshot.MaxChannels);
+    }
+
+    [Fact]
+    public async Task InheritanceStatusAndResetCommand_TrackPerformanceProfileAndLocalOverrides()
+    {
+        var service = new TrainingResourceSettings(PathName);
+        var profilePath = Path.Combine(_directory, PerformanceProfile.ConfigFileName);
+        var snapshot = new HardwareCapabilitySnapshot(8, 16L * 1024 * 1024 * 1024, true);
+        var profileService = new PerformanceProfileService(profilePath, snapshot);
+
+        using var vm = new TrainingResourceSettingsViewModel(service, profileService);
+        Assert.False(vm.IsUsingLocalOverrides);
+        Assert.False(vm.CanResetToInherited);
+        Assert.Contains(profileService.ActiveProfile.DisplayName, vm.InheritanceStatusText);
+
+        await profileService.SelectProfileAsync(PerformanceProfile.BuiltInEcoId);
+        Assert.Contains(profileService.ActiveProfile.DisplayName, vm.InheritanceStatusText);
+
+        vm.ChannelsEnabled = true;
+        Assert.True(vm.IsUsingLocalOverrides);
+        Assert.True(vm.CanResetToInherited);
+        Assert.True(vm.ResetToInheritedCommand.CanExecute(null));
+        Assert.Contains(profileService.ActiveProfile.DisplayName, vm.InheritanceStatusText);
+
+        vm.ResetToInheritedCommand.Execute(null);
+        Assert.False(vm.IsUsingLocalOverrides);
+        Assert.False(vm.CanResetToInherited);
+        Assert.Equal(new TrainingResourceOverrides(), service.Snapshot);
+    }
+
+    [Fact]
+    public async Task ActiveProfileChanged_OffUiThread_MarshalsViaDispatcher()
+    {
+        var service = new TrainingResourceSettings(PathName);
+        var profilePath = Path.Combine(_directory, PerformanceProfile.ConfigFileName);
+        var snapshot = new HardwareCapabilitySnapshot(8, 16L * 1024 * 1024 * 1024, true);
+        var profileService = new PerformanceProfileService(profilePath, snapshot);
+        var dispatcher = new RecordingDispatcherService { OnUiThread = false };
+
+        using var vm = new TrainingResourceSettingsViewModel(service, profileService, dispatcher);
+
+        await Task.Run(() => profileService.SelectProfileAsync(PerformanceProfile.BuiltInEcoId));
+
+        Assert.Equal(1, dispatcher.PostCount);
+        Assert.Contains(profileService.ActiveProfile.DisplayName, vm.InheritanceStatusText);
+    }
+
+    private sealed class RecordingDispatcherService : IDispatcherService
+    {
+        public bool OnUiThread { get; set; } = true;
+        public int PostCount { get; private set; }
+
+        public bool CheckAccess() => OnUiThread;
+        public void VerifyAccess()
+        {
+            if (!OnUiThread) throw new InvalidOperationException("Not on UI thread.");
+        }
+
+        public void Post(Action action)
+        {
+            PostCount++;
+            action();
+        }
+
+        public void Post<T>(Action<T> action, T state)
+        {
+            PostCount++;
+            action(state);
+        }
+
+        public Task PostAsync(Func<Task> action)
+        {
+            PostCount++;
+            return action();
+        }
+
+        public Task PostAsync<TState>(Func<TState, Task> action, TState state)
+        {
+            PostCount++;
+            return action(state);
+        }
     }
 
     private sealed class PausedSaveSettings : ITrainingResourceSettings

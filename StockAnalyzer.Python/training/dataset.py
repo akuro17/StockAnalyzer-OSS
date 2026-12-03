@@ -152,8 +152,8 @@ COMPOSED_NORMALIZATIONS: Tuple[str, ...] = ("none", "window_min_max", "window_zs
 # to every mode; this one is composed_features-only, per the scope note above).
 # MAX_COMPOSED_BATCH_SAMPLES has no C# mirror -- inference is always exactly one window, so no
 # "batch" concept exists there; it is Python-only, hence env-var-only (no appsettings.json entry).
-def _env_int(name: str, default: int) -> int:
-    """Read a positive-int environment variable, falling back to *default* if unset or invalid."""
+def _env_int(name: str, default: int, max_value: int | None = None) -> int:
+    """Read a positive-int environment variable, clamped to *max_value* when set or *default* if unset/invalid."""
     raw = os.environ.get(name)
     if raw is None:
         return default
@@ -163,12 +163,20 @@ def _env_int(name: str, default: int) -> int:
         value = int(raw)
     except ValueError:
         return default
-    return value if 0 < value <= default else default
+    if value <= 0:
+        return default
+    if max_value is not None and value > max_value:
+        print(
+            f"[dataset] warning: {name}={value} exceeds maximum {max_value}; clamping to {max_value}.",
+            file=sys.stderr,
+        )
+        return max_value
+    return value
 
 
-MAX_COMPOSED_CHANNELS: int = _env_int("SA_MAX_COMPOSED_CHANNELS", 1024)
-MAX_COMPOSED_TENSOR_SIZE_MB: int = _env_int("SA_MAX_COMPOSED_TENSOR_SIZE_MB", 256)
-MAX_COMPOSED_BATCH_SAMPLES: int = _env_int("SA_MAX_COMPOSED_BATCH_SAMPLES", 10_000)
+MAX_COMPOSED_CHANNELS: int = _env_int("SA_MAX_COMPOSED_CHANNELS", 1024, max_value=1024)
+MAX_COMPOSED_TENSOR_SIZE_MB: int = _env_int("SA_MAX_COMPOSED_TENSOR_SIZE_MB", 256, max_value=256)
+MAX_COMPOSED_BATCH_SAMPLES: int = _env_int("SA_MAX_COMPOSED_BATCH_SAMPLES", 10_000, max_value=10_000)
 
 
 def _resolve_composed_price(
@@ -2949,6 +2957,18 @@ def _run_selfcheck() -> None:
         MAX_COMPOSED_CHANNELS, MAX_COMPOSED_TENSOR_SIZE_MB, MAX_COMPOSED_BATCH_SAMPLES = (
             _orig_max_channels, _orig_max_tensor_mb, _orig_max_batch,
         )
+
+    _orig_env_probe = os.environ.get("SA_TEST_ENV_CAP")
+    try:
+        os.environ["SA_TEST_ENV_CAP"] = "999999"
+        assert _env_int("SA_TEST_ENV_CAP", 128, max_value=256) == 256
+        os.environ["SA_TEST_ENV_CAP"] = "-5"
+        assert _env_int("SA_TEST_ENV_CAP", 128, max_value=256) == 128
+    finally:
+        if _orig_env_probe is None:
+            os.environ.pop("SA_TEST_ENV_CAP", None)
+        else:
+            os.environ["SA_TEST_ENV_CAP"] = _orig_env_probe
 
     # (24) target_type="regression" (T04): make_regression_target's forward log-return
     # formula, build_dataset's (N,1) float32 shape / extra future<=0 LabelGuard, and the

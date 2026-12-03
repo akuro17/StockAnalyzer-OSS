@@ -1,9 +1,11 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Threading;
 using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Models.Attributes;
 using StockAnalyzer.Core.Models.Parameters;
+using StockAnalyzer.Core.Models.Settings;
 
 namespace StockAnalyzer.Core.Models.Indicators.Advanced;
 
@@ -16,7 +18,7 @@ namespace StockAnalyzer.Core.Models.Indicators.Advanced;
 /// Unit: percentage per bar by default (the unit does not change with the chart time frame); annual percentage when <see cref="Annualize"/> is on.
 /// </summary>
 [StockAnalyzerIndicator(IndicatorType.Garch11)]
-public class CoreGarch11Indicator : CoreIndicatorBase
+public class CoreGarch11Indicator : CoreIndicatorBase, IProfileAwareIndicator
 {
     public const string GjrGammaSeriesName = nameof(GjrGamma);
 
@@ -51,6 +53,14 @@ public class CoreGarch11Indicator : CoreIndicatorBase
         if (parameters is CoreGarch11Parameter p)
         {
             p.Validate();
+            ConfigureUnchecked(p);
+        }
+    }
+
+    public void ConfigureUnchecked(CoreIndicatorParameterBase parameters)
+    {
+        if (parameters is CoreGarch11Parameter p)
+        {
             Period = p.Period;
             RefitInterval = p.RefitInterval;
             MaxIterations = p.MaxIterations;
@@ -60,7 +70,42 @@ public class CoreGarch11Indicator : CoreIndicatorBase
         }
     }
 
+    public IndicatorResourceMetadata ResourceMetadata { get; } =
+        new(IndicatorComplexityClass.IterativeRefit, BytesPerElement: 32, SafePeriodHardCap: 32_768);
+
+    public IIndicatorResult CalculateWithProfile(
+        IReadOnlyList<CoreCandleData> candles,
+        ResolvedPerformanceResources resources,
+        ICollection<string>? warnings = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(resources);
+        return CalculateGuardedWithProfile(
+            candles,
+            (c, ct) => CalculateInternal(c, resources, warnings, ct),
+            cancellationToken,
+            warnings);
+    }
+
+    public IIndicatorResult CalculateSeriesWithProfile(
+        IReadOnlyList<decimal?> series,
+        ResolvedPerformanceResources resources,
+        IReadOnlyList<decimal?>? dynamicPeriods = null,
+        ICollection<string>? warnings = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(resources);
+        return CalculateSeriesViaCandleRunner(series, c => CalculateWithProfile(c, resources, warnings, cancellationToken));
+    }
+
     protected override IIndicatorResult CalculateCore(IReadOnlyList<CoreCandleData> candles)
+        => CalculateInternal(candles, resources: null, warnings: null, CancellationToken.None);
+
+    private IIndicatorResult CalculateInternal(
+        IReadOnlyList<CoreCandleData> candles,
+        ResolvedPerformanceResources? resources,
+        ICollection<string>? warnings,
+        CancellationToken cancellationToken)
     {
         _values.Clear();
         GjrGamma.Clear();
@@ -76,11 +121,31 @@ public class CoreGarch11Indicator : CoreIndicatorBase
         };
         try
         {
-            parameters.Validate();
+            if (resources is not null)
+            {
+                parameters.ValidateWithMaxPeriod(resources.MaxIndicatorPeriod.Value);
+            }
+            else
+            {
+                parameters.Validate();
+            }
         }
         catch (ArgumentOutOfRangeException ex)
         {
             return IndicatorResult.Failure(ex.Message);
+        }
+
+        if (resources is not null && !IndicatorDynamicBudgetHelper.TryValidatePeriodBudget(
+                Name,
+                nameof(Period),
+                Period,
+                IndicatorDefaultConstants.Garch11MinPeriod,
+                resources,
+                warnings,
+                ResourceMetadata,
+                out string? budgetError))
+        {
+            return IndicatorResult.Failure(budgetError!);
         }
 
         int count = candles?.Count ?? 0;
@@ -111,8 +176,8 @@ public class CoreGarch11Indicator : CoreIndicatorBase
             double annualFactor = IndicatorCalculationHelper.AnnualizationFactor(Annualize, PeriodsPerYear);
             int firstFitBar = Period;
             return EnableGjrLeverage
-                ? CalculateGjrSeries(returns, count, firstFitBar, annualFactor)
-                : CalculateStandardSeries(returns, count, firstFitBar, annualFactor);
+                ? CalculateGjrSeries(returns, count, firstFitBar, annualFactor, cancellationToken)
+                : CalculateStandardSeries(returns, count, firstFitBar, annualFactor, cancellationToken);
         }
         finally
         {
@@ -121,7 +186,7 @@ public class CoreGarch11Indicator : CoreIndicatorBase
         }
     }
 
-    private IIndicatorResult CalculateStandardSeries(double[] returns, int count, int firstFitBar, double annualFactor)
+    private IIndicatorResult CalculateStandardSeries(double[] returns, int count, int firstFitBar, double annualFactor, CancellationToken cancellationToken)
     {
         bool hasEstimate = false;
         Garch11Fit fit = default;
@@ -129,6 +194,7 @@ public class CoreGarch11Indicator : CoreIndicatorBase
 
         for (int j = 0; j < count; j++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (j < firstFitBar)
             {
                 _values.Add(null);
@@ -164,7 +230,7 @@ public class CoreGarch11Indicator : CoreIndicatorBase
         return IndicatorResult.Success(_values);
     }
 
-    private IIndicatorResult CalculateGjrSeries(double[] returns, int count, int firstFitBar, double annualFactor)
+    private IIndicatorResult CalculateGjrSeries(double[] returns, int count, int firstFitBar, double annualFactor, CancellationToken cancellationToken)
     {
         bool hasEstimate = false;
         GjrGarchFit fit = default;
@@ -172,6 +238,7 @@ public class CoreGarch11Indicator : CoreIndicatorBase
 
         for (int j = 0; j < count; j++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (j < firstFitBar)
             {
                 _values.Add(null);

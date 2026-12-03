@@ -196,7 +196,8 @@ public sealed partial class RlUiTests
         {
             var checkpointExpander = window.GetLogicalDescendants().OfType<Expander>().First(e => !e.Classes.Contains("rl-storage") && !e.Classes.Contains("rl-maintenance") && e.GetLogicalDescendants().OfType<Button>().Any(b => b.Command == vm.InspectCheckpointsCommand));
             Assert.True(checkpointExpander.IsExpanded);
-            Assert.All(window.GetLogicalDescendants().OfType<TextBlock>().Where(t => t.GetType().Name != "AccessText"), t => Assert.True(t.Classes.Contains("heading") || t.Classes.Contains("groupHeader") || t.Classes.Contains("label") || t.Classes.Contains("value") || t.Classes.Contains("diagnostic"), $"Unclassed TextBlock: '{t.Text}'"));
+            // The "?" of a HelpTip is a shared control's glyph, styled by that control, not by the semantic classes of this window.
+            Assert.All(window.GetLogicalDescendants().OfType<TextBlock>().Where(t => t.GetType().Name != "AccessText" && !t.GetLogicalAncestors().OfType<StockAnalyzer.Avalonia.Views.Controls.HelpTip>().Any()), t => Assert.True(t.Classes.Contains("heading") || t.Classes.Contains("groupHeader") || t.Classes.Contains("label") || t.Classes.Contains("value") || t.Classes.Contains("diagnostic"), $"Unclassed TextBlock: '{t.Text}'"));
             foreach (var expander in window.GetLogicalDescendants().OfType<Expander>()) expander.IsExpanded = true;
             window.UpdateLayout(); AvaloniaHeadlessPlatform.ForceRenderTimerTick();
             var headings = window.GetLogicalDescendants().OfType<TextBlock>().Where(t => t.Classes.Contains("heading")).Select(t => t.Text).ToArray();

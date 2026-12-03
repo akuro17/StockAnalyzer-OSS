@@ -117,16 +117,15 @@ jobs:
 
     # StockAnalyzer-OSS layout only: docs/API_SPECIFICATION.md exists there (the export maps the development repository file to it). There is intentionally no
     # fallback to the development repository layout, whose sources are not path-converted. The formulas of the two documents live in
-    # docs/SKILL/formula_code_reference_policy.md, so it must keep its SKILL/ folder in the package (the links are SKILL/... and ../SKILL/...).
+    # docs/formula_code_reference_policy.md (next to the two documents; the links in them point to that name).
     - name: Ensure specification documents in publish output
       run: |
         $docsDest = "./publish/docs"
-        $skillDest = Join-Path $docsDest "SKILL"
-        New-Item -ItemType Directory -Path $skillDest -Force | Out-Null
+        New-Item -ItemType Directory -Path $docsDest -Force | Out-Null
         $specFiles = @(
           @{ Source = "docs/API_SPECIFICATION.md"; Dest = (Join-Path $docsDest "API_SPECIFICATION.md") },
           @{ Source = "docs/indicators_formulas.md"; Dest = (Join-Path $docsDest "indicators_formulas.md") },
-          @{ Source = "docs/SKILL/formula_code_reference_policy.md"; Dest = (Join-Path $skillDest "formula_code_reference_policy.md") }
+          @{ Source = "docs/formula_code_reference_policy.md"; Dest = (Join-Path $docsDest "formula_code_reference_policy.md") }
         )
         foreach ($spec in $specFiles) {
           if (-not (Test-Path $spec.Source)) {
@@ -138,7 +137,7 @@ jobs:
             Write-Error "$($spec.Dest) is missing from the publish directory."; exit 1
           }
         }
-        Write-Host "Verified docs/API_SPECIFICATION.md, docs/indicators_formulas.md and docs/SKILL/formula_code_reference_policy.md in publish directory." -ForegroundColor Green
+        Write-Host "Verified docs/API_SPECIFICATION.md, docs/indicators_formulas.md and docs/formula_code_reference_policy.md in publish directory." -ForegroundColor Green
 
     - name: Create ZIP archive
       run: |

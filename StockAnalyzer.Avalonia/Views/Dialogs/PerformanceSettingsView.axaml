@@ -1,0 +1,349 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:vm="using:StockAnalyzer.Avalonia.ViewModels.Dialogs"
+             xmlns:l="using:StockAnalyzer.Avalonia.Markup"
+             mc:Ignorable="d" d:DesignWidth="800" d:DesignHeight="1200"
+             x:Class="StockAnalyzer.Avalonia.Views.Dialogs.PerformanceSettingsView"
+             x:DataType="vm:PerformanceSettingsViewModel">
+
+    <UserControl.Resources>
+        <x:Double x:Key="PerfSettingsInputWidth">170</x:Double>
+        <x:Double x:Key="PerfSettingsInputHeight">28</x:Double>
+    </UserControl.Resources>
+
+    <UserControl.Styles>
+        <Style Selector="NumericUpDown.PerfInput">
+            <Setter Property="Width" Value="{StaticResource PerfSettingsInputWidth}"/>
+            <Setter Property="Height" Value="{StaticResource PerfSettingsInputHeight}"/>
+            <Setter Property="HorizontalAlignment" Value="Right"/>
+        </Style>
+        <Style Selector="ToggleSwitch.PerfInput">
+            <Setter Property="HorizontalAlignment" Value="Right"/>
+        </Style>
+    </UserControl.Styles>
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Spacing="16" Margin="16">
+
+            <TextBlock Text="{l:Localize Settings_Performance_Intro}"
+                       TextWrapping="Wrap"
+                       FontSize="{DynamicResource HelperFontSize}"
+                       Foreground="{DynamicResource Brush.Text.Secondary}"/>
+
+            <TextBlock Text="{Binding HardwareSummaryText}"
+                       AutomationProperties.AutomationId="PerformanceSettings_HardwareSummary"
+                       FontSize="{DynamicResource HelperFontSize}"
+                       Foreground="{DynamicResource Brush.Text.Tertiary}"
+                       TextWrapping="Wrap"/>
+
+            <!-- Restart Required Banner for GPU Cache Changes -->
+            <Border IsVisible="{Binding RequiresRestartBanner}"
+                    Background="{DynamicResource Brush.Background.Secondary}"
+                    BorderBrush="{DynamicResource Brush.Semantic.Warning}"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    Padding="12">
+                <TextBlock Text="{Binding RestartBannerText}"
+                           AutomationProperties.AutomationId="PerformanceSettings_RestartBanner"
+                           FontSize="{DynamicResource HelperFontSize}"
+                           Foreground="{DynamicResource Brush.Semantic.Warning}"
+                           TextWrapping="Wrap"/>
+            </Border>
+
+            <!-- Hard Validation Errors (Blocking Save Only) -->
+            <TextBlock Text="{Binding HardErrorMessage}"
+                       IsVisible="{Binding HasHardErrors}"
+                       AutomationProperties.AutomationId="PerformanceSettings_HardError"
+                       FontSize="{DynamicResource HelperFontSize}"
+                       Foreground="{DynamicResource Brush.Semantic.Error}"
+                       TextWrapping="Wrap"/>
+
+            <!-- Soft Advisory Warnings (Non-Blocking) -->
+            <Border IsVisible="{Binding HasSoftWarnings}"
+                    Background="{DynamicResource Brush.Background.Secondary}"
+                    BorderBrush="{DynamicResource Brush.Semantic.Warning}"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    Padding="12">
+                <StackPanel Spacing="4">
+                    <TextBlock Text="{l:Localize Settings_Performance_SoftWarningHeader}"
+                               FontSize="{DynamicResource HelperFontSize}"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource Brush.Semantic.Warning}"/>
+                    <TextBlock Text="{Binding SoftWarningsText}"
+                               AutomationProperties.AutomationId="PerformanceSettings_SoftWarnings"
+                               FontSize="{DynamicResource HelperFontSize}"
+                               Foreground="{DynamicResource Brush.Semantic.Warning}"
+                               TextWrapping="Wrap"/>
+                </StackPanel>
+            </Border>
+
+            <!-- Section 1: Presets & Non-Destructive Custom Profiles -->
+            <Border Background="{DynamicResource Brush.Background.Secondary}"
+                    BorderBrush="{DynamicResource Brush.Border.Primary}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="16">
+                <StackPanel Spacing="12">
+                    <TextBlock Text="{l:Localize Settings_Performance_PresetSection}"
+                               FontSize="{DynamicResource BaseFontSize}"
+                               FontWeight="Bold"
+                               Foreground="{DynamicResource Brush.Accent.Primary}"/>
+
+                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                        <TextBlock Text="{l:Localize Settings_Performance_ActiveProfile}"
+                                   VerticalAlignment="Center"
+                                   FontWeight="SemiBold"
+                                   FontSize="{DynamicResource DetailFontSize}"/>
+                        <ComboBox Grid.Column="1"
+                                  ItemsSource="{Binding AvailableProfiles}"
+                                  SelectedItem="{Binding SelectedProfileOption, Mode=TwoWay}"
+                                  HorizontalAlignment="Stretch"
+                                  AutomationProperties.AutomationId="PerformanceSettings_ProfileSelector">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate x:DataType="vm:PerformanceProfileOption">
+                                    <TextBlock Text="{Binding LocalizedDisplayName}" FontSize="{DynamicResource DetailFontSize}"/>
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
+                    </Grid>
+
+                    <TextBlock Text="{Binding StatusBadgeText}"
+                               AutomationProperties.AutomationId="PerformanceSettings_StatusBadge"
+                               FontSize="{DynamicResource HelperFontSize}"
+                               Foreground="{DynamicResource Brush.Semantic.Info}"
+                               TextWrapping="Wrap"/>
+
+                    <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8">
+                        <TextBlock Text="{l:Localize Settings_Performance_CustomProfileName}"
+                                   VerticalAlignment="Center"
+                                   FontSize="{DynamicResource DetailFontSize}"/>
+                        <TextBox Grid.Column="1"
+                                 Text="{Binding CustomProfileName, Mode=TwoWay}"
+                                 Watermark="{l:Localize Settings_Performance_CustomProfilePlaceholder}"
+                                 FontSize="{DynamicResource DetailFontSize}"
+                                 AutomationProperties.AutomationId="PerformanceSettings_CustomName"/>
+                        <Button Grid.Column="2"
+                                Content="{l:Localize Settings_Performance_SaveAsCustom}"
+                                Command="{Binding SaveAsNewCustomCommand}"
+                                Padding="12,6"
+                                AutomationProperties.AutomationId="PerformanceSettings_SaveAsCustom"/>
+                        <Button Grid.Column="3"
+                                Content="{l:Localize Settings_Performance_DeleteCustom}"
+                                Command="{Binding DeleteSelectedCustomCommand}"
+                                IsEnabled="{Binding CanDeleteSelectedCustom}"
+                                Padding="12,6"
+                                AutomationProperties.AutomationId="PerformanceSettings_DeleteCustom"/>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- Section 2: Parallelism & CPU Core Budget -->
+            <Border Background="{DynamicResource Brush.Background.Secondary}"
+                    BorderBrush="{DynamicResource Brush.Border.Primary}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="16">
+                <StackPanel Spacing="12">
+                    <TextBlock Text="{l:Localize Settings_Performance_ConcurrencySection}"
+                               FontSize="{DynamicResource BaseFontSize}"
+                               FontWeight="Bold"
+                               Foreground="{DynamicResource Brush.Accent.Primary}"/>
+
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <TextBlock Text="{l:Localize Settings_Performance_AutoScaleParallelism}"
+                                   VerticalAlignment="Center"
+                                   FontWeight="SemiBold"
+                                   TextWrapping="Wrap"/>
+                        <ToggleSwitch Grid.Column="1"
+                                      Classes="PerfInput"
+                                      IsChecked="{Binding AutoScaleParallelism, Mode=TwoWay}"
+                                      AutomationProperties.AutomationId="PerformanceSettings_AutoScale"/>
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="{l:Localize Settings_Performance_ReservedCores}" FontWeight="SemiBold"/>
+                            <TextBlock Text="{Binding ReservedCoresHelpText}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" TextWrapping="Wrap"/>
+                        </StackPanel>
+                        <NumericUpDown Grid.Column="1"
+                                       Classes="PerfInput"
+                                       Value="{Binding ReservedCpuCores, Mode=TwoWay}"
+                                       Minimum="{Binding ReservedCoresMin}"
+                                       Maximum="{Binding ReservedCoresMax}"
+                                       Increment="1" FormatString="0" ClipValueToMinMax="False"
+                                       AutomationProperties.AutomationId="PerformanceSettings_ReservedCores"/>
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <TextBlock Text="{l:Localize Settings_Performance_MaxParallelism}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                        <NumericUpDown Grid.Column="1"
+                                       Classes="PerfInput"
+                                       Value="{Binding MaxParallelism, Mode=TwoWay}"
+                                       IsEnabled="{Binding IsManualParallelismEnabled}"
+                                       Minimum="{Binding ParallelismMin}"
+                                       Maximum="{Binding ParallelismMax}"
+                                       Increment="1" FormatString="0" ClipValueToMinMax="False"
+                                       AutomationProperties.AutomationId="PerformanceSettings_MaxParallelism"/>
+                    </Grid>
+
+                    <TextBlock Text="{Binding EffectiveParallelismSummary}"
+                               FontSize="{DynamicResource HelperFontSize}"
+                               Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                </StackPanel>
+            </Border>
+
+            <!-- Section 3: Memory & SkiaSharp GPU Cache -->
+            <Border Background="{DynamicResource Brush.Background.Secondary}"
+                    BorderBrush="{DynamicResource Brush.Border.Primary}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="16">
+                <StackPanel Spacing="12">
+                    <TextBlock Text="{l:Localize Settings_Performance_MemoryGpuSection}"
+                               FontSize="{DynamicResource BaseFontSize}"
+                               FontWeight="Bold"
+                               Foreground="{DynamicResource Brush.Accent.Primary}"/>
+
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="{l:Localize Settings_Performance_MaxWorkingMemoryMiB}" FontWeight="SemiBold"/>
+                            <TextBlock Text="{Binding WorkingMemoryHelpText}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" TextWrapping="Wrap"/>
+                        </StackPanel>
+                        <NumericUpDown Grid.Column="1"
+                                       Classes="PerfInput"
+                                       Value="{Binding MaxWorkingMemoryMiB, Mode=TwoWay}"
+                                       Minimum="{Binding WorkingMemoryMinMiB}"
+                                       Maximum="{Binding WorkingMemoryMaxMiB}"
+                                       Increment="64" FormatString="0" ClipValueToMinMax="False"
+                                       AutomationProperties.AutomationId="PerformanceSettings_WorkingMemoryMiB"/>
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="{l:Localize Settings_Performance_MaxGpuCacheMiB}" FontWeight="SemiBold"/>
+                            <TextBlock Text="{Binding GpuCacheHelpText}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" TextWrapping="Wrap"/>
+                        </StackPanel>
+                        <NumericUpDown Grid.Column="1"
+                                       Classes="PerfInput"
+                                       Value="{Binding MaxGpuCacheMiB, Mode=TwoWay}"
+                                       Minimum="{Binding GpuCacheMinMiB}"
+                                       Maximum="{Binding GpuCacheMaxMiB}"
+                                       Increment="32" FormatString="0" ClipValueToMinMax="False"
+                                       AutomationProperties.AutomationId="PerformanceSettings_GpuCacheMiB"/>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- Section 4: Opt-In Expanded DSL Engine Budgets (Static 512 Contract Protected) -->
+            <Border Background="{DynamicResource Brush.Background.Secondary}"
+                    BorderBrush="{DynamicResource Brush.Border.Primary}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="16">
+                <StackPanel Spacing="12">
+                    <TextBlock Text="{l:Localize Settings_Performance_DslSection}"
+                               FontSize="{DynamicResource BaseFontSize}"
+                               FontWeight="Bold"
+                               Foreground="{DynamicResource Brush.Accent.Primary}"/>
+
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="{l:Localize Settings_Performance_ExpandedDslEnabled}" FontWeight="SemiBold"/>
+                            <TextBlock Text="{l:Localize Settings_Performance_ExpandedDslHelp}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" TextWrapping="Wrap"/>
+                        </StackPanel>
+                        <ToggleSwitch Grid.Column="1"
+                                      Classes="PerfInput"
+                                      IsChecked="{Binding ExpandedDslEnabled, Mode=TwoWay}"
+                                      AutomationProperties.AutomationId="PerformanceSettings_ExpandedDsl"/>
+                    </Grid>
+
+                    <StackPanel Spacing="10" IsEnabled="{Binding IsExpandedDslControlsEnabled}">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                            <TextBlock Text="{l:Localize Settings_Performance_DslMaxOps}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                            <NumericUpDown Grid.Column="1" Classes="PerfInput"
+                                           Value="{Binding DslMaxExecutionOps, Mode=TwoWay}"
+                                           Minimum="{Binding DslOpsMin}" Maximum="{Binding DslOpsMax}"
+                                           Increment="10000" FormatString="0" ClipValueToMinMax="False"
+                                           AutomationProperties.AutomationId="PerformanceSettings_DslMaxOps"/>
+                        </Grid>
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                            <TextBlock Text="{l:Localize Settings_Performance_DslMaxDepth}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                            <NumericUpDown Grid.Column="1" Classes="PerfInput"
+                                           Value="{Binding DslMaxNestingDepth, Mode=TwoWay}"
+                                           Minimum="{Binding DslDepthMin}" Maximum="{Binding DslDepthMax}"
+                                           Increment="8" FormatString="0" ClipValueToMinMax="False"
+                                           AutomationProperties.AutomationId="PerformanceSettings_DslMaxDepth"/>
+                        </Grid>
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                            <TextBlock Text="{l:Localize Settings_Performance_DslMaxArenaElements}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                            <NumericUpDown Grid.Column="1" Classes="PerfInput"
+                                           Value="{Binding DslMaxArenaElements, Mode=TwoWay}"
+                                           Minimum="{Binding DslArenaMin}" Maximum="{Binding DslArenaMax}"
+                                           Increment="4096" FormatString="0" ClipValueToMinMax="False"
+                                           AutomationProperties.AutomationId="PerformanceSettings_DslMaxArena"/>
+                        </Grid>
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                            <TextBlock Text="{l:Localize Settings_Performance_DslMaxArrayLength}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                            <NumericUpDown Grid.Column="1" Classes="PerfInput"
+                                           Value="{Binding DslMaxArrayLength, Mode=TwoWay}"
+                                           Minimum="{Binding DslArrayLengthMin}" Maximum="{Binding DslArrayLengthMax}"
+                                           Increment="512" FormatString="0" ClipValueToMinMax="False"
+                                           AutomationProperties.AutomationId="PerformanceSettings_DslMaxArray"/>
+                        </Grid>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- Section 5: Heavy Indicators & Async UI Offload -->
+            <Border Background="{DynamicResource Brush.Background.Secondary}"
+                    BorderBrush="{DynamicResource Brush.Border.Primary}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="16">
+                <StackPanel Spacing="12">
+                    <TextBlock Text="{l:Localize Settings_Performance_IndicatorsSection}"
+                               FontSize="{DynamicResource BaseFontSize}"
+                               FontWeight="Bold"
+                               Foreground="{DynamicResource Brush.Accent.Primary}"/>
+
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <TextBlock Text="{l:Localize Settings_Performance_HeavySoftWarnPeriod}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                        <NumericUpDown Grid.Column="1" Classes="PerfInput"
+                                       Value="{Binding HeavyIndicatorSoftWarningPeriod, Mode=TwoWay}"
+                                       Minimum="{Binding HeavySoftWarnMin}" Maximum="{Binding HeavySoftWarnMax}"
+                                       Increment="500" FormatString="0" ClipValueToMinMax="False"
+                                       AutomationProperties.AutomationId="PerformanceSettings_HeavySoftWarn"/>
+                    </Grid>
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <TextBlock Text="{l:Localize Settings_Performance_MaxIndicatorPeriod}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                        <NumericUpDown Grid.Column="1" Classes="PerfInput"
+                                       Value="{Binding MaxIndicatorPeriod, Mode=TwoWay}"
+                                       Minimum="{Binding IndicatorPeriodMin}" Maximum="{Binding IndicatorPeriodMax}"
+                                       Increment="1000" FormatString="0" ClipValueToMinMax="False"
+                                       AutomationProperties.AutomationId="PerformanceSettings_MaxIndicatorPeriod"/>
+                    </Grid>
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <TextBlock Text="{l:Localize Settings_Performance_AsyncOffloadThreshold}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                        <NumericUpDown Grid.Column="1" Classes="PerfInput"
+                                       Value="{Binding AsyncOffloadThresholdElements, Mode=TwoWay}"
+                                       Minimum="{Binding AsyncOffloadMin}" Maximum="{Binding AsyncOffloadMax}"
+                                       Increment="256" FormatString="0" ClipValueToMinMax="False"
+                                       AutomationProperties.AutomationId="PerformanceSettings_AsyncOffload"/>
+                    </Grid>
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <TextBlock Text="{l:Localize Settings_Performance_EnableHeavyProgressAndWarning}"
+                                   VerticalAlignment="Center" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                        <ToggleSwitch Grid.Column="1"
+                                      IsChecked="{Binding EnableHeavyCalculationProgressAndWarning, Mode=TwoWay}"
+                                      OnContent="" OffContent=""
+                                      AutomationProperties.AutomationId="PerformanceSettings_EnableHeavyProgressWarning"/>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

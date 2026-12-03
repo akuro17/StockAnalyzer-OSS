@@ -131,4 +131,81 @@ public class ExecutionModelDocParityTests
         Assert.Equal("Stop-Loss breach", trade.ExitReason);
         Assert.Equal(94.9905m, trade.ExitPrice);
     }
+
+    [Fact]
+    public void R3_WhenOneBarReachesTwoStopsTheHigherLevelIsUsed()
+    {
+        // Entry fill = Open 100 x 1.01 = 101.00 on bar 2. Stop-loss level = 101.00 x 0.95 = 95.95.
+        // Trailing (Ratio 0.05) at the close of bar 2: extreme = max(101.00, High(2) = 102) = 102; offset = 0.05 x 102 = 5.100;
+        // initial level = 101.00 - 5.100 = 95.900; ratcheted level = max(95.900, 102 - 5.100) = 96.900, active from bar 3.
+        // Bar 3 Low 94 reaches both 95.95 and 96.900: the tightest by price level (the higher one, 96.900) is used and names the exit.
+        // Bar 4 opens at 95 <= 96.900: a Stop sell fills at the Open x 0.99 = 94.05.
+        var bars = SyntheticBars.FromTable(
+            (100m, 101m, 99m, 100m),   // 0
+            (100m, 106m, 99m, 105m),   // 1: signal
+            (100m, 102m, 99m, 101m),   // 2: entry fill 101.00
+            (101m, 103m, 94m, 95m),    // 3: reaches the stop-loss level and the trailing level
+            (95m, 96m, 93m, 94m));     // 4: Open 95 <= 96.900 -> fill at the Open
+
+        BacktestTrade trade = RunSingleTrade(bars, new BacktestRiskManagementSettings
+        {
+            StopLossPercent = 0.05m,
+            DynamicExits = new DynamicExitConfiguration { TrailingStop = new TrailingExitParameters { Mode = TrailingExitMode.Ratio, Ratio = 0.05m } },
+        });
+
+        Assert.Equal(2, trade.EntryBar);
+        Assert.Equal(101.00m, trade.EntryPrice);
+        Assert.Equal(4, trade.ExitBar);
+        Assert.Equal(94.05m, trade.ExitPrice);
+        Assert.Equal("Trailing Stop", trade.ExitReason);
+        Assert.Equal(96.900m, trade.StopLevelAtExit);
+    }
+
+    [Fact]
+    public void R3_AStopLossBreachOnTheEntryBarIsDetectedOnItsClose()
+    {
+        // Entry fill = 101.00 on bar 2; stop-loss level = 101.00 x 0.95 = 95.95. Bar 2 itself has Low 95 <= 95.95, so the breach is
+        // seen on the close of the entry bar and the Stop order fills on bar 3 at the earliest.
+        // Bar 3 opens at 96 > 95.95 and trades down to 94 (reaches the level): fill at 95.95 x 0.99 = 94.9905.
+        var bars = SyntheticBars.FromTable(
+            (100m, 101m, 99m, 100m),   // 0
+            (100m, 106m, 99m, 105m),   // 1: signal
+            (100m, 102m, 95m, 101m),   // 2: entry fill 101.00, Low 95 <= 95.95 -> breach on the entry bar
+            (96m, 97m, 94m, 95m));     // 3: fill at the level after slippage
+
+        BacktestTrade trade = RunSingleTrade(bars, new BacktestRiskManagementSettings { StopLossPercent = 0.05m });
+
+        Assert.Equal(2, trade.EntryBar);
+        Assert.Equal(3, trade.ExitBar);
+        Assert.Equal(94.9905m, trade.ExitPrice);
+        Assert.Equal("Stop-Loss breach", trade.ExitReason);
+        Assert.Equal(95.95m, trade.StopLevelAtExit);
+    }
+
+    [Fact]
+    public void R6_TheTrailingExtremeIncludesTheEntryFillPrice()
+    {
+        // Entry fill = Open 100 x 1.01 = 101.00 on bar 2, above that bar's High 100. Trailing (Ratio 0.05): extreme = 101.00,
+        // offset = 0.05 x 101.00 = 5.050, level = 101.00 - 5.050 = 95.950, active from bar 3.
+        // Bar 3 Low 95.5 <= 95.950 breaches. With High only (extreme 100, level 95.000) bar 3 would NOT breach.
+        // Bar 4 opens at 95.8 <= 95.950: fill at the Open x 0.99 = 94.842.
+        var bars = SyntheticBars.FromTable(
+            (100m, 101m, 99m, 100m),     // 0
+            (100m, 106m, 99m, 105m),     // 1: signal
+            (100m, 100m, 100m, 100m),    // 2: entry fill 101.00 (above the bar High)
+            (100m, 100m, 95.5m, 96m),    // 3: Low 95.5 <= 95.950
+            (95.8m, 96m, 95m, 95.5m));   // 4: Open 95.8 <= 95.950 -> fill at the Open
+
+        BacktestTrade trade = RunSingleTrade(bars, new BacktestRiskManagementSettings
+        {
+            DynamicExits = new DynamicExitConfiguration { TrailingStop = new TrailingExitParameters { Mode = TrailingExitMode.Ratio, Ratio = 0.05m } },
+        });
+
+        Assert.Equal(2, trade.EntryBar);
+        Assert.Equal(101.00m, trade.EntryPrice);
+        Assert.Equal(4, trade.ExitBar);
+        Assert.Equal(94.842m, trade.ExitPrice);
+        Assert.Equal("Trailing Stop", trade.ExitReason);
+        Assert.Equal(95.950m, trade.StopLevelAtExit);
+    }
 }

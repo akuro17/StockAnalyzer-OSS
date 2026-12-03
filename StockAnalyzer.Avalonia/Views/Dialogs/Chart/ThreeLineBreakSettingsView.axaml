@@ -5,6 +5,7 @@
              xmlns:vm="using:StockAnalyzer.Avalonia.ViewModels.Dialogs"
              xmlns:vconv="using:StockAnalyzer.Avalonia.Converters"
              xmlns:l="using:StockAnalyzer.Avalonia.Markup"
+             xmlns:settings="clr-namespace:StockAnalyzer.Core.Models.Settings;assembly=StockAnalyzer.Core"
              mc:Ignorable="d" d:DesignWidth="400" d:DesignHeight="450"
              x:Class="StockAnalyzer.Avalonia.Views.Dialogs.Chart.ThreeLineBreakSettingsView"
              x:DataType="vm:ThreeLineBreakSettingsViewModel">
@@ -75,7 +76,7 @@
                         <Grid ColumnDefinitions="*, Auto" IsVisible="{Binding ShowMultiWavePatterns}">
                             <TextBlock Text="{l:Localize Settings_Chart_Item_MultiWaveMaxLines}" VerticalAlignment="Center" FontSize="{DynamicResource DetailFontSize}"/>
                             <NumericUpDown Grid.Column="1" Width="150" Height="28"
-                                           Value="{Binding MultiWaveMaxLines}" Minimum="1" Maximum="20" Increment="1"/>
+                                           Value="{Binding MultiWaveMaxLines}" Minimum="{x:Static settings:ChartSettingsConstants.MinMultiWaveMaxLinesDecimal}" Maximum="{x:Static settings:ChartSettingsConstants.MaxMultiWaveMaxLinesDecimal}" Increment="1"/>
                         </Grid>
 
                         <Separator Background="{DynamicResource Brush.Border.Primary}" Height="1"/>
@@ -89,7 +90,7 @@
 
                         <Grid ColumnDefinitions="*, Auto" IsVisible="{Binding ShowGhostProjections}">
                             <TextBlock Text="{l:Localize Settings_Chart_Item_GhostFontSize}" VerticalAlignment="Center" FontSize="{DynamicResource DetailFontSize}"/>
-                            <NumericUpDown Grid.Column="1" Value="{Binding GhostFontSize}" Minimum="6" Maximum="48" Width="120" Height="28"/>
+                            <NumericUpDown Grid.Column="1" Value="{Binding GhostFontSize}" Minimum="{x:Static settings:ChartSettingsConstants.MinGhostProjectionFontSizeDecimal}" Maximum="{x:Static settings:ChartSettingsConstants.MaxGhostProjectionFontSizeDecimal}" Width="120" Height="28"/>
                         </Grid>
 
                         <Separator Background="{DynamicResource Brush.Border.Primary}" Height="1" IsVisible="{Binding ShowGhostProjections}"/>

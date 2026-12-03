@@ -3,6 +3,7 @@
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:l="clr-namespace:StockAnalyzer.Avalonia.Markup;assembly=StockAnalyzer.Avalonia"
+        xmlns:settings="clr-namespace:StockAnalyzer.Core.Models.Settings;assembly=StockAnalyzer.Core"
         xmlns:behaviors="using:StockAnalyzer.Avalonia.Behaviors"
         xmlns:controls="using:StockAnalyzer.Avalonia.Views.Controls"
         mc:Ignorable="d" d:DesignWidth="680" d:DesignHeight="520"
@@ -166,7 +167,7 @@
                         <Border Classes="SettingsCard">
                             <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                                 <TextBlock Text="{l:Localize Label_Thickness}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
-                                <NumericUpDown x:Name="ThicknessSpin" Minimum="1" Maximum="100" Value="1" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                <NumericUpDown x:Name="ThicknessSpin" Minimum="{x:Static settings:ChartSettingsConstants.MinDrawingObjectThicknessDecimal}" Maximum="{x:Static settings:ChartSettingsConstants.MaxDrawingObjectThicknessDecimal}" Value="1" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                             </Grid>
                         </Border>
                     </StackPanel>
@@ -478,11 +479,11 @@
                         <StackPanel Spacing="10">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Setting_Ssa_EmbeddingDimension}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
-                        <NumericUpDown x:Name="SsaEmbeddingDimensionSpin" Minimum="2" Maximum="100" Increment="1" Value="10" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                        <NumericUpDown x:Name="SsaEmbeddingDimensionSpin" Minimum="{x:Static settings:ChartSettingsConstants.SsaMinEmbeddingDimensionDecimal}" Maximum="{x:Static settings:ChartSettingsConstants.SsaMaxEmbeddingDimensionDecimal}" Increment="1" Value="10" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                     </Grid>
                     <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Setting_Ssa_NumComponents}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
-                        <NumericUpDown x:Name="SsaNumComponentsSpin" Minimum="1" Maximum="10" Increment="1" Value="2" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                        <NumericUpDown x:Name="SsaNumComponentsSpin" Minimum="{x:Static settings:ChartSettingsConstants.SsaMinNumComponentsDecimal}" Maximum="{x:Static settings:ChartSettingsConstants.SsaMaxNumComponentsDecimal}" Increment="1" Value="2" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                     </Grid>
                     <CheckBox x:Name="SsaProjectionAutoRankCheck" Content="{l:Localize Setting_Ssa_AutoRank}" IsChecked="False" Foreground="{DynamicResource Brush.Text.Primary}"/>
                     <Grid ColumnDefinitions="*, Auto" MinHeight="32" IsVisible="{Binding #SsaProjectionAutoRankCheck.IsChecked}">
@@ -585,11 +586,11 @@
                         <StackPanel Spacing="10">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Setting_Ssa_EmbeddingDimension}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
-                        <NumericUpDown x:Name="SsaMultiEmbeddingDimensionSpin" Minimum="2" Maximum="100" Increment="1" Value="20" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                        <NumericUpDown x:Name="SsaMultiEmbeddingDimensionSpin" Minimum="{x:Static settings:ChartSettingsConstants.SsaMinEmbeddingDimensionDecimal}" Maximum="{x:Static settings:ChartSettingsConstants.SsaMaxEmbeddingDimensionDecimal}" Increment="1" Value="20" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                     </Grid>
                     <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Setting_Ssa_NumComponents}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
-                        <NumericUpDown x:Name="SsaMultiNumComponentsSpin" Minimum="1" Maximum="50" Increment="1" Value="2" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                        <NumericUpDown x:Name="SsaMultiNumComponentsSpin" Minimum="{x:Static settings:ChartSettingsConstants.SsaMinNumComponentsDecimal}" Maximum="{x:Static settings:ChartSettingsConstants.SsaMaxNumComponentsDecimal}" Increment="1" Value="2" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                     </Grid>
                     <CheckBox x:Name="SsaMultiAutoRankCheck" Content="{l:Localize Setting_Ssa_AutoRank}" IsChecked="False" Foreground="{DynamicResource Brush.Text.Primary}"/>
                     <Grid ColumnDefinitions="*, Auto" MinHeight="32" IsVisible="{Binding #SsaMultiAutoRankCheck.IsChecked}">
@@ -1067,7 +1068,7 @@
                     <CheckBox x:Name="TapLockRangeCheck" Content="Lock Range" IsChecked="False" Foreground="{DynamicResource Brush.Text.Primary}"/>
 
                     <TextBlock Text="Range Bars" Foreground="{DynamicResource Brush.Dialog.LabelText}"/>
-                    <NumericUpDown x:Name="TapRangeBarsSpin" Minimum="1" Maximum="100000" Value="1" FormatString="0"/>
+                    <NumericUpDown x:Name="TapRangeBarsSpin" Minimum="{x:Static settings:ChartSettingsConstants.MinDrawingRangeBarsDecimal}" Maximum="{x:Static settings:ChartSettingsConstants.MaxDrawingRangeBarsDecimal}" Value="1" FormatString="0"/>
                         </StackPanel>
                     </Border>
                 </StackPanel>
@@ -1988,7 +1989,7 @@
 
                     <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="Range Bars" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
-                        <NumericUpDown x:Name="VpRangeBarsSpin" Minimum="1" Maximum="100000" Value="1" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                        <NumericUpDown x:Name="VpRangeBarsSpin" Minimum="{x:Static settings:ChartSettingsConstants.MinDrawingRangeBarsDecimal}" Maximum="{x:Static settings:ChartSettingsConstants.MaxDrawingRangeBarsDecimal}" Value="1" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                     </Grid>
                         </StackPanel>
                     </Border>
@@ -2318,7 +2319,7 @@
 
                             <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                                 <TextBlock Text="{l:Localize Param_RangeBars}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
-                                <NumericUpDown x:Name="DistRangeBarsSpin" Minimum="1" Maximum="100000" Value="1" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                <NumericUpDown x:Name="DistRangeBarsSpin" Minimum="{x:Static settings:ChartSettingsConstants.MinDrawingRangeBarsDecimal}" Maximum="{x:Static settings:ChartSettingsConstants.MaxDrawingRangeBarsDecimal}" Value="1" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                             </Grid>
                         </StackPanel>
                     </Border>

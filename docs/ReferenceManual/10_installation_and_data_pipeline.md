@@ -162,6 +162,8 @@ python update_metadata.py --migrate-legacy-dots --apply   # performs the renames
 
   Only the folder `Data/Metadata/` is scanned. If both the dotted and the canonical file exist, the canonical file is protected and the dotted file is skipped, unless `--merge-conflicts` is given.
 
+- **Atomic writes**: `update_daily.py` (daily files, and the metadata file it rewrites for the 52-week values) and `update_metadata.py` write the new content to a temporary file next to the target (the file name plus `.tmp`) and then replace the target with `os.replace`. A failed update therefore leaves the previous file in place. The old dotted file is removed only after the new file is in place.
+
 ---
 
 ## 5. Metadata units and `metadata_version`
@@ -184,6 +186,8 @@ A metadata file holds one row per symbol. Twelve columns hold **percentages** an
 - `update_metadata.py` writes the values as the provider returns them (ratios, without conversion) and **does not write `metadata_version`**: the column is never carried over from an existing file. A file written by the script is therefore read as version 1 and shown correctly.
 - Therefore never copy the `metadata_version` column, or the twelve columns alone, from one file to another: a value in the wrong scale is displayed 100 times too small or 100 times too large.
 - All other numeric columns (for example `debt_to_equity`) are not scaled by the version.
+- **`metadata_last_updated`** is a timestamp without a time zone, stored with microsecond precision (Parquet `Timestamp(us)`, not UTC-adjusted). `update_metadata.py` writes it as null. When the application loads a metadata file whose value is null, it fills in the current UTC time and saves the file.
+- A file written by an older version can hold this column as an all-null integer or null-typed column. It is rewritten with the timestamp type the next time `update_metadata.py`, the legacy-dot migration or the 52-week refresh of `update_daily.py` writes the file; there is no bulk conversion. A value that is not null is never converted.
 - When `update_metadata.py` refreshes a file it keeps every column that is not provider-managed (the user columns such as `tag`, notes, reminders, strategy prices and flags) from the existing file, using the first row. `tag` is stored as text.
 
 ---

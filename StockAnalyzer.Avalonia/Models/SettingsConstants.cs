@@ -28,6 +28,7 @@ public static class SettingsConstants
         public const string Backtest = "Backtest";
         public const string McpServer = "McpServer";
         public const string BacktestMcpServer = "Backtest.McpServer";
+        public const string Performance = "Performance";
         public const string TrainingWizard = "TrainingWizard";
         public const string Tickers = "Tickers";
         public const string Notes = "Notes";
@@ -84,6 +85,7 @@ public static class SettingsConstants
             new(Keys.ChartRelativePerformance, "ChartType_RelativePerformance", "SettingsChartIcon"),
             new(Keys.ChartReverseWatch, "ChartType_ReverseWatch", "SettingsChartIcon")
         }),
+        new(Keys.Performance, "Settings_Performance", "SettingsAdvIcon"),
         new(Keys.About, "Settings_About", "SettingsAboutIcon")
     };
 

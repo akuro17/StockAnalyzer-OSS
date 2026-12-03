@@ -66,7 +66,7 @@ public static class ScreenerHistoryRequirements
         int maxPeriod = GetMaxPeriod(condition);
         int maxOffset = GetMaxOffset(condition);
 
-        // Warm-up bars of a recursive indicator: the same multiplier the indicators use for their own overlap.
+        // Warm-up bars of a recursive indicator: a history budget (see IndicatorDefaultConstants.EmaConvergenceMultiplier); the indicators themselves calculate the loaded series sequentially.
         int required = (maxPeriod * IndicatorDefaultConstants.EmaConvergenceMultiplier) + maxOffset + HistoryMarginBars;
 
         // A Criteria needs its whole window behind the bar it evaluates, whatever the margin above is (Granville's window is longer than the margin).

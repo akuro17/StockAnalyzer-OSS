@@ -8,6 +8,8 @@ using System.Threading.Tasks;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Models.Screener;
+using StockAnalyzer.Core.Models.Settings;
+using StockAnalyzer.Core.Optimization;
 using StockAnalyzer.Core.Services.Analysis;
 using StockAnalyzer.Core.Services.Screener;
 
@@ -24,6 +26,8 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
     private readonly ILogger<ScreenerService> _logger;
     private readonly IRsRatingClosesProvider? _rsRatingClosesProvider;
     private readonly IMarketBreadthSeriesProvider? _marketBreadthProvider;
+    private readonly IPerformanceProfileService? _performanceProfileService;
+    private readonly IResourceBudgetCoordinator? _resourceBudgetCoordinator;
 
     public ScreenerService(
         IDataService dataService,
@@ -31,7 +35,9 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
         IEnumerable<IMarketDataProvider> marketDataProviders,
         ILogger<ScreenerService>? logger = null,
         IRsRatingClosesProvider? rsRatingClosesProvider = null,
-        IMarketBreadthSeriesProvider? marketBreadthProvider = null)
+        IMarketBreadthSeriesProvider? marketBreadthProvider = null,
+        IPerformanceProfileService? performanceProfileService = null,
+        IResourceBudgetCoordinator? resourceBudgetCoordinator = null)
     {
         _dataService = dataService;
         _settings = settings;
@@ -39,6 +45,8 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
         _logger = logger ?? NullLogger<ScreenerService>.Instance;
         _rsRatingClosesProvider = rsRatingClosesProvider;
         _marketBreadthProvider = marketBreadthProvider;
+        _performanceProfileService = performanceProfileService;
+        _resourceBudgetCoordinator = resourceBudgetCoordinator;
     }
 
     public IScreenerService CreateScreener(IDataService dataService)
@@ -48,7 +56,9 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
             _marketDataProviders,
             _logger,
             _rsRatingClosesProvider,
-            _marketBreadthProvider);
+            _marketBreadthProvider,
+            _performanceProfileService,
+            _resourceBudgetCoordinator);
 
     public async Task<ScreenerBarsResult> ScreenOnBarsAsync(
         List<string> symbols,
@@ -264,10 +274,17 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
             asOfDate: evaluationContext?.AsOfDate,
             ct).ConfigureAwait(false);
         var dataService = _dataService;
+        int requiredCandleCount = ScreenerHistoryRequirements.GetRequiredCandleCount(condition);
+        int effectiveParallelism = ResolveEffectiveParallelism();
+        long estimatedScanBytes = (long)effectiveParallelism
+            * Math.Max(1, requiredCandleCount)
+            * System.Runtime.CompilerServices.Unsafe.SizeOf<CandleData>();
+        using var budgetLease = _resourceBudgetCoordinator is not null && estimatedScanBytes > 0
+            ? await _resourceBudgetCoordinator.AcquireAsync(estimatedScanBytes, ct).ConfigureAwait(false)
+            : null;
 
         return await ScanSymbolsAsync(symbols, progress, ct, async symbol =>
         {
-            int requiredCandleCount = ScreenerHistoryRequirements.GetRequiredCandleCount(condition);
             var candles = await dataService.LoadCandlesAsync(symbol, timeFrame, requiredCandleCount);
             TickerMetadata metadata = await LoadMetadataAsync(symbol);
 
@@ -420,13 +437,7 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
         var matchedSymbols = new ConcurrentBag<(int Index, string Symbol)>();
         int processedCount = 0;
 
-        int effectiveParallelism = StockAnalyzer.Core.Optimization.HardwareConcurrencyPolicy.ResolveEffectiveParallelism(
-            _settings.ScreenerMaxParallelism,
-            _settings.AutoScaleScreenerParallelism,
-            min: 1,
-            max: _settings.AutoScaleScreenerParallelism
-                ? StockAnalyzer.Core.Optimization.HardwareConcurrencyPolicy.DefaultScreenerAutoMaxParallelism
-                : int.MaxValue);
+        int effectiveParallelism = ResolveEffectiveParallelism();
 
         var parallelOptions = new ParallelOptions
         {
@@ -486,5 +497,25 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
         }
 
         return matchedSymbols.OrderBy(hit => hit.Index).Select(hit => hit.Symbol).ToList();
+    }
+
+    private int ResolveEffectiveParallelism()
+    {
+        if (_performanceProfileService is not null)
+        {
+            var resolved = _performanceProfileService.ResolveEffectiveResources();
+            if (resolved.EffectiveParallelism.Source != EffectiveResourceSource.LegacyFallback)
+            {
+                return Math.Max(1, resolved.EffectiveParallelism.Value);
+            }
+        }
+
+        return HardwareConcurrencyPolicy.ResolveEffectiveParallelism(
+            _settings.ScreenerMaxParallelism,
+            _settings.AutoScaleScreenerParallelism,
+            min: 1,
+            max: _settings.AutoScaleScreenerParallelism
+                ? HardwareConcurrencyPolicy.DefaultScreenerAutoMaxParallelism
+                : int.MaxValue);
     }
 }
