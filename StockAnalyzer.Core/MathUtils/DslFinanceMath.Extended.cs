@@ -12,7 +12,8 @@ public static partial class DslFinanceMath
     private const double BondYtmMaxPerPeriod = 10.0;
     private const double BondYtmMinPerPeriodFloor = 1e-6;
     private const double MaxLogGrowthExponent = 500.0;
-    private const int MaxBinomialSteps = 256;
+    public const int MaxBinomialSteps = 256;
+    public const int ExpandedMaxBinomialSteps = 16_384;
     private const double PortfolioVolZeroThreshold = 1e-12;
     private const double MinVarSumFloor = 1e-12;
 
@@ -430,9 +431,10 @@ public static partial class DslFinanceMath
     public static MathResult<decimal> PortVariance(
         scoped ReadOnlySpan<double> weights,
         scoped ReadOnlySpan<double> covMatrix,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxDim = DslLinearAlgebraMath.MaxMatrixDim)
     {
-        MathErrorCode err = TryComputePortfolioVariance(weights, covMatrix, ref budget, out _, out double variance);
+        MathErrorCode err = TryComputePortfolioVariance(weights, covMatrix, ref budget, out _, out double variance, maxDim);
         return err == MathErrorCode.None
             ? DslElementaryMath.NarrowDouble(variance)
             : MathResult<decimal>.Fail(err);
@@ -442,14 +444,15 @@ public static partial class DslFinanceMath
         scoped ReadOnlySpan<double> weights,
         scoped ReadOnlySpan<double> covMatrix,
         double periodsPerYear,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxDim = DslLinearAlgebraMath.MaxMatrixDim)
     {
         if (!double.IsFinite(periodsPerYear) || periodsPerYear <= 0.0)
         {
             return MathResult<decimal>.Fail(MathErrorCode.DomainError);
         }
 
-        MathErrorCode err = TryComputePortfolioVariance(weights, covMatrix, ref budget, out _, out double variance);
+        MathErrorCode err = TryComputePortfolioVariance(weights, covMatrix, ref budget, out _, out double variance, maxDim);
         return err == MathErrorCode.None
             ? DslElementaryMath.NarrowDouble(Math.Sqrt(variance * periodsPerYear))
             : MathResult<decimal>.Fail(err);
@@ -459,7 +462,8 @@ public static partial class DslFinanceMath
         scoped ReadOnlySpan<double> weights,
         scoped ReadOnlySpan<double> covMatrix,
         scoped Span<double> mrcOut,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxDim = DslLinearAlgebraMath.MaxMatrixDim)
     {
         int n = weights.Length;
         if (n == 0)
@@ -467,52 +471,63 @@ public static partial class DslFinanceMath
             return MathErrorCode.DomainError;
         }
 
-        if (n > DslLinearAlgebraMath.MaxMatrixDim || covMatrix.Length != n * n || mrcOut.Length < n)
+        long nnLong = (long)n * n;
+        if (n > maxDim || nnLong > int.MaxValue || covMatrix.Length != nnLong || mrcOut.Length < n)
         {
             return MathErrorCode.DimensionMismatch;
         }
 
-        Span<double> symCov = stackalloc double[n * n];
-        MathErrorCode err = TryComputePortfolioVariance(weights, covMatrix, ref budget, symCov, out double variance);
-        if (err != MathErrorCode.None)
+        int nn = (int)nnLong;
+        double[]? rented = nn <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(nn);
+        Span<double> symCov = rented is null ? stackalloc double[nn] : rented.AsSpan(0, nn);
+        try
         {
-            return err;
-        }
-
-        double sigmaP = Math.Sqrt(variance);
-        if (!double.IsFinite(sigmaP) || sigmaP <= PortfolioVolZeroThreshold)
-        {
-            return MathErrorCode.DivisionByZero;
-        }
-
-        for (int i = 0; i < n; i++)
-        {
-            double marginal = 0.0;
-            int rowOffset = i * n;
-            for (int j = 0; j < n; j++)
+            MathErrorCode err = TryComputePortfolioVariance(weights, covMatrix, ref budget, symCov, out double variance, maxDim);
+            if (err != MathErrorCode.None)
             {
-                marginal += symCov[rowOffset + j] * weights[j];
+                return err;
             }
 
-            double val = marginal / sigmaP;
-            if (!double.IsFinite(val))
+            double sigmaP = Math.Sqrt(variance);
+            if (!double.IsFinite(sigmaP) || sigmaP <= PortfolioVolZeroThreshold)
             {
-                return MathErrorCode.ArithmeticOverflow;
+                return MathErrorCode.DivisionByZero;
             }
 
-            mrcOut[i] = val == 0.0 ? 0.0 : val;
-        }
+            for (int i = 0; i < n; i++)
+            {
+                double marginal = 0.0;
+                int rowOffset = i * n;
+                for (int j = 0; j < n; j++)
+                {
+                    marginal += symCov[rowOffset + j] * weights[j];
+                }
 
-        return MathErrorCode.None;
+                double val = marginal / sigmaP;
+                if (!double.IsFinite(val))
+                {
+                    return MathErrorCode.ArithmeticOverflow;
+                }
+
+                mrcOut[i] = val == 0.0 ? 0.0 : val;
+            }
+
+            return MathErrorCode.None;
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     public static MathErrorCode PortCrc(
         scoped ReadOnlySpan<double> weights,
         scoped ReadOnlySpan<double> covMatrix,
         scoped Span<double> crcOut,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxDim = DslLinearAlgebraMath.MaxMatrixDim)
     {
-        MathErrorCode err = PortMrc(weights, covMatrix, crcOut, ref budget);
+        MathErrorCode err = PortMrc(weights, covMatrix, crcOut, ref budget, maxDim);
         if (err != MathErrorCode.None)
         {
             return err;
@@ -576,7 +591,8 @@ public static partial class DslFinanceMath
         scoped ReadOnlySpan<double> covMatrix,
         scoped Span<double> weightsOut,
         out int dimension,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxDim = DslLinearAlgebraMath.MaxMatrixDim)
     {
         dimension = 0;
         if (covMatrix.Length == 0)
@@ -585,91 +601,109 @@ public static partial class DslFinanceMath
         }
 
         int n = (int)Math.Round(Math.Sqrt(covMatrix.Length));
-        if (n < 1 || n > DslLinearAlgebraMath.MaxMatrixDim || n * n != covMatrix.Length || weightsOut.Length < n)
+        long nnLong = (long)n * n;
+        if (n < 1 || n > maxDim || nnLong > int.MaxValue || nnLong != covMatrix.Length || weightsOut.Length < n)
         {
             return MathErrorCode.DimensionMismatch;
         }
 
-        Span<double> symCov = stackalloc double[n * n];
-        MathErrorCode valErr = ValidateAndSymmetrizeCovariance(covMatrix, n, symCov, out double normInf);
-        if (valErr != MathErrorCode.None)
+        int nn = (int)nnLong;
+        long total = (nnLong * 2L) + (n * 2L);
+        if (total > int.MaxValue)
         {
-            return valErr;
+            return MathErrorCode.DimensionMismatch;
         }
 
-        Span<double> chol = stackalloc double[n * n];
-        MathErrorCode cholErr = DslLinearAlgebraMath.MatChol(symCov, n, chol, ref budget);
-        if (cholErr == MathErrorCode.DomainError || cholErr == MathErrorCode.SingularMatrix)
+        double[]? rented = total <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent((int)total);
+        Span<double> work = rented is null ? stackalloc double[(int)total] : rented.AsSpan(0, (int)total);
+        try
         {
-            return MathErrorCode.SingularMatrix;
-        }
+            Span<double> symCov = work.Slice(0, nn);
+            Span<double> chol = work.Slice(nn, nn);
+            Span<double> y = work.Slice(nn * 2, n);
+            Span<double> x = work.Slice((nn * 2) + n, n);
 
-        if (cholErr != MathErrorCode.None)
-        {
-            return cholErr;
-        }
-
-        Span<double> y = stackalloc double[n];
-        for (int i = 0; i < n; i++)
-        {
-            double s = 1.0;
-            int rowOffset = i * n;
-            for (int j = 0; j < i; j++)
+            MathErrorCode valErr = ValidateAndSymmetrizeCovariance(covMatrix, n, symCov, out double normInf);
+            if (valErr != MathErrorCode.None)
             {
-                s -= chol[rowOffset + j] * y[j];
+                return valErr;
             }
 
-            double yi = s / chol[rowOffset + i];
-            if (!double.IsFinite(yi))
+            MathErrorCode cholErr = DslLargeLinearAlgebraMath.MatChol(symCov, n, chol, ref budget, maxDim);
+            if (cholErr == MathErrorCode.DomainError || cholErr == MathErrorCode.SingularMatrix)
             {
-                return MathErrorCode.ArithmeticOverflow;
+                return MathErrorCode.SingularMatrix;
             }
 
-            y[i] = yi;
-        }
-
-        Span<double> x = stackalloc double[n];
-        for (int i = n - 1; i >= 0; i--)
-        {
-            double s = y[i];
-            for (int j = i + 1; j < n; j++)
+            if (cholErr != MathErrorCode.None)
             {
-                s -= chol[(j * n) + i] * x[j];
+                return cholErr;
             }
 
-            double xi = s / chol[(i * n) + i];
-            if (!double.IsFinite(xi))
+            for (int i = 0; i < n; i++)
             {
-                return MathErrorCode.ArithmeticOverflow;
+                double s = 1.0;
+                int rowOffset = i * n;
+                for (int j = 0; j < i; j++)
+                {
+                    s -= chol[rowOffset + j] * y[j];
+                }
+
+                double yi = s / chol[rowOffset + i];
+                if (!double.IsFinite(yi))
+                {
+                    return MathErrorCode.ArithmeticOverflow;
+                }
+
+                y[i] = yi;
             }
 
-            x[i] = xi;
-        }
-
-        double sumX = 0.0;
-        for (int i = 0; i < n; i++)
-        {
-            sumX += x[i];
-        }
-
-        if (!double.IsFinite(sumX) || normInf <= 0.0 || sumX <= MinVarSumFloor / normInf)
-        {
-            return MathErrorCode.SingularMatrix;
-        }
-
-        for (int i = 0; i < n; i++)
-        {
-            double w = x[i] / sumX;
-            if (!double.IsFinite(w))
+            for (int i = n - 1; i >= 0; i--)
             {
-                return MathErrorCode.ArithmeticOverflow;
+                double s = y[i];
+                for (int j = i + 1; j < n; j++)
+                {
+                    s -= chol[(j * n) + i] * x[j];
+                }
+
+                double xi = s / chol[(i * n) + i];
+                if (!double.IsFinite(xi))
+                {
+                    return MathErrorCode.ArithmeticOverflow;
+                }
+
+                x[i] = xi;
             }
 
-            weightsOut[i] = w == 0.0 ? 0.0 : w;
-        }
+            double sumX = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                sumX += x[i];
+            }
 
-        dimension = n;
-        return MathErrorCode.None;
+            if (!double.IsFinite(sumX) || normInf <= 0.0 || sumX <= MinVarSumFloor / normInf)
+            {
+                return MathErrorCode.SingularMatrix;
+            }
+
+            for (int i = 0; i < n; i++)
+            {
+                double w = x[i] / sumX;
+                if (!double.IsFinite(w))
+                {
+                    return MathErrorCode.ArithmeticOverflow;
+                }
+
+                weightsOut[i] = w == 0.0 ? 0.0 : w;
+            }
+
+            dimension = n;
+            return MathErrorCode.None;
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     // ---- Extended Derivatives ----
@@ -683,7 +717,8 @@ public static partial class DslFinanceMath
         bool isCall,
         bool isAmerican,
         int steps,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxSteps = MaxBinomialSteps)
     {
         if (!double.IsFinite(s) ||
             !double.IsFinite(k) ||
@@ -695,59 +730,17 @@ public static partial class DslFinanceMath
             t <= 0.0 ||
             sigma <= 0.0 ||
             steps < 1 ||
-            steps > MaxBinomialSteps)
+            steps > maxSteps)
         {
             return MathResult<decimal>.Fail(MathErrorCode.DomainError);
         }
 
-        int workOps = (steps * (steps + 1)) / 2;
-        if (!budget.TryConsume(Math.Max(1, workOps / DslExecutionBudget.CheapOperationsPerUnit)))
+        if (!TryConsumeBinomialBudget(steps, ref budget))
         {
             return MathResult<decimal>.Fail(MathErrorCode.BudgetExceeded);
         }
 
-        double dt = t / steps;
-        double sigmaSqrtDt = sigma * Math.Sqrt(dt);
-        double u = Math.Exp(sigmaSqrtDt);
-        double d = 1.0 / u;
-        double df = Math.Exp(-r * dt);
-        double growth = Math.Exp(r * dt);
-        if (!double.IsFinite(u) || !double.IsFinite(d) || !double.IsFinite(df) || !double.IsFinite(growth) || u <= d)
-        {
-            return MathResult<decimal>.Fail(MathErrorCode.DomainError);
-        }
-
-        double p = (growth - d) / (u - d);
-        if (!double.IsFinite(p) || p <= 0.0 || p >= 1.0)
-        {
-            return MathResult<decimal>.Fail(MathErrorCode.DomainError);
-        }
-
-        double oneMinusP = 1.0 - p;
-        Span<double> values = stackalloc double[steps + 1];
-        for (int j = 0; j <= steps; j++)
-        {
-            double spotTerminal = s * Math.Exp(((2 * j) - steps) * sigmaSqrtDt);
-            values[j] = isCall ? Math.Max(0.0, spotTerminal - k) : Math.Max(0.0, k - spotTerminal);
-        }
-
-        for (int i = steps - 1; i >= 0; i--)
-        {
-            for (int j = 0; j <= i; j++)
-            {
-                double hold = df * ((p * values[j + 1]) + (oneMinusP * values[j]));
-                if (isAmerican)
-                {
-                    double spotNode = s * Math.Exp(((2 * j) - i) * sigmaSqrtDt);
-                    double intrinsic = isCall ? Math.Max(0.0, spotNode - k) : Math.Max(0.0, k - spotNode);
-                    hold = Math.Max(hold, intrinsic);
-                }
-
-                values[j] = hold;
-            }
-        }
-
-        return DslElementaryMath.NarrowDouble(values[0]);
+        return EvaluateCrrBinomialCore(s, k, t, r, 0.0, sigma, isCall, isAmerican, steps, ref budget, applyDividend: false);
     }
 
     /// <summary>
@@ -763,13 +756,14 @@ public static partial class DslFinanceMath
         decimal sigmaDec,
         decimal stepsDec,
         decimal styleDec,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxSteps = MaxBinomialSteps)
     {
         if (sDec <= 0m ||
             kDec <= 0m ||
             tDec < 0m ||
             sigmaDec <= 0m ||
-            !DslMathValidation.TryReadInt32InRange(stepsDec, 1, MaxBinomialSteps, out int steps) ||
+            !DslMathValidation.TryReadInt32InRange(stepsDec, 1, maxSteps, out int steps) ||
             !DslMathValidation.TryReadInt32InRange(styleDec, 0, 3, out int style))
         {
             return MathResult<decimal>.Fail(MathErrorCode.DomainError);
@@ -783,8 +777,7 @@ public static partial class DslFinanceMath
             return MathResult<decimal>.Ok(DslElementaryMath.NormalizeZero(intrinsic));
         }
 
-        int workOps = (steps * (steps + 1)) / 2;
-        if (!budget.TryConsume(Math.Max(1, workOps / DslExecutionBudget.CheapOperationsPerUnit)))
+        if (!TryConsumeBinomialBudget(steps, ref budget))
         {
             return MathResult<decimal>.Fail(MathErrorCode.BudgetExceeded);
         }
@@ -801,12 +794,39 @@ public static partial class DslFinanceMath
             return MathResult<decimal>.Fail(MathErrorCode.DomainError);
         }
 
+        return EvaluateCrrBinomialCore(s, k, t, r, q, sigma, isCall, isAmerican, steps, ref budget, applyDividend: true);
+    }
+
+    private static bool TryConsumeBinomialBudget(int steps, ref DslExecutionBudget budget)
+    {
+        long workOps = ((long)steps * (steps + 1)) / 2L;
+        if (steps > MaxBinomialSteps)
+        {
+            return budget.TryConsumeOps(workOps);
+        }
+
+        return budget.TryConsume(Math.Max(1, (int)(workOps / DslExecutionBudget.CheapOperationsPerUnit)));
+    }
+
+    private static MathResult<decimal> EvaluateCrrBinomialCore(
+        double s,
+        double k,
+        double t,
+        double r,
+        double q,
+        double sigma,
+        bool isCall,
+        bool isAmerican,
+        int steps,
+        ref DslExecutionBudget budget,
+        bool applyDividend)
+    {
         double dt = t / steps;
         double sigmaSqrtDt = sigma * Math.Sqrt(dt);
         double u = Math.Exp(sigmaSqrtDt);
         double d = 1.0 / u;
         double df = Math.Exp(-r * dt);
-        double growth = Math.Exp((r - q) * dt);
+        double growth = Math.Exp((applyDividend ? r - q : r) * dt);
         if (!double.IsFinite(u) || !double.IsFinite(d) || !double.IsFinite(df) || !double.IsFinite(growth) || u <= d)
         {
             return MathResult<decimal>.Fail(MathErrorCode.DomainError);
@@ -819,30 +839,51 @@ public static partial class DslFinanceMath
         }
 
         double oneMinusP = 1.0 - p;
-        Span<double> values = stackalloc double[steps + 1];
-        for (int j = 0; j <= steps; j++)
+        int needed = steps + 1;
+        double[]? rented = needed <= MathBufferLimits.StackAllocThreshold
+            ? null
+            : LargeBufferPool<double>.Rent(needed);
+        Span<double> values = rented is null
+            ? stackalloc double[needed]
+            : rented.AsSpan(0, needed);
+        try
         {
-            double spotTerminal = s * Math.Exp(((2 * j) - steps) * sigmaSqrtDt);
-            values[j] = isCall ? Math.Max(0.0, spotTerminal - k) : Math.Max(0.0, k - spotTerminal);
-        }
-
-        for (int i = steps - 1; i >= 0; i--)
-        {
-            for (int j = 0; j <= i; j++)
+            for (int j = 0; j <= steps; j++)
             {
-                double hold = df * ((p * values[j + 1]) + (oneMinusP * values[j]));
-                if (isAmerican)
+                double spotTerminal = s * Math.Exp(((2 * j) - steps) * sigmaSqrtDt);
+                values[j] = isCall ? Math.Max(0.0, spotTerminal - k) : Math.Max(0.0, k - spotTerminal);
+            }
+
+            for (int i = steps - 1; i >= 0; i--)
+            {
+                if (steps > MaxBinomialSteps && (i & 63) == 0 && !budget.TryConsume(1))
                 {
-                    double spotNode = s * Math.Exp(((2 * j) - i) * sigmaSqrtDt);
-                    double intrinsic = isCall ? Math.Max(0.0, spotNode - k) : Math.Max(0.0, k - spotNode);
-                    hold = Math.Max(hold, intrinsic);
+                    return MathResult<decimal>.Fail(MathErrorCode.BudgetExceeded);
                 }
 
-                values[j] = hold;
+                for (int j = 0; j <= i; j++)
+                {
+                    double hold = df * ((p * values[j + 1]) + (oneMinusP * values[j]));
+                    if (isAmerican)
+                    {
+                        double spotNode = s * Math.Exp(((2 * j) - i) * sigmaSqrtDt);
+                        double intrinsic = isCall ? Math.Max(0.0, spotNode - k) : Math.Max(0.0, k - spotNode);
+                        hold = Math.Max(hold, intrinsic);
+                    }
+
+                    values[j] = hold;
+                }
+            }
+
+            return DslElementaryMath.NarrowDouble(values[0]);
+        }
+        finally
+        {
+            if (rented is not null)
+            {
+                LargeBufferPool<double>.Return(rented);
             }
         }
-
-        return DslElementaryMath.NarrowDouble(values[0]);
     }
 
     public static MathResult<decimal> FuturesFairValue(decimal spot, decimal r, decimal q, decimal t)
@@ -1194,7 +1235,8 @@ public static partial class DslFinanceMath
         scoped ReadOnlySpan<double> covMatrix,
         ref DslExecutionBudget budget,
         out double normInf,
-        out double variance)
+        out double variance,
+        int maxDim = DslLinearAlgebraMath.MaxMatrixDim)
     {
         int n = weights.Length;
         if (n == 0)
@@ -1204,15 +1246,25 @@ public static partial class DslFinanceMath
             return MathErrorCode.DomainError;
         }
 
-        if (n > DslLinearAlgebraMath.MaxMatrixDim || covMatrix.Length != n * n)
+        long nnLong = (long)n * n;
+        if (n > maxDim || nnLong > int.MaxValue || covMatrix.Length != nnLong)
         {
             variance = 0.0;
             normInf = 0.0;
             return MathErrorCode.DimensionMismatch;
         }
 
-        Span<double> symCov = stackalloc double[n * n];
-        return TryComputePortfolioVariance(weights, covMatrix, ref budget, symCov, out variance, out normInf);
+        int nn = (int)nnLong;
+        double[]? rented = nn <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(nn);
+        Span<double> symCov = rented is null ? stackalloc double[nn] : rented.AsSpan(0, nn);
+        try
+        {
+            return TryComputePortfolioVariance(weights, covMatrix, ref budget, symCov, out variance, out normInf, maxDim);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     private static MathErrorCode TryComputePortfolioVariance(
@@ -1220,8 +1272,9 @@ public static partial class DslFinanceMath
         scoped ReadOnlySpan<double> covMatrix,
         ref DslExecutionBudget budget,
         scoped Span<double> symCov,
-        out double variance)
-        => TryComputePortfolioVariance(weights, covMatrix, ref budget, symCov, out variance, out _);
+        out double variance,
+        int maxDim = DslLinearAlgebraMath.MaxMatrixDim)
+        => TryComputePortfolioVariance(weights, covMatrix, ref budget, symCov, out variance, out _, maxDim);
 
     private static MathErrorCode TryComputePortfolioVariance(
         scoped ReadOnlySpan<double> weights,
@@ -1229,7 +1282,8 @@ public static partial class DslFinanceMath
         ref DslExecutionBudget budget,
         scoped Span<double> symCov,
         out double variance,
-        out double normInf)
+        out double normInf,
+        int maxDim = DslLinearAlgebraMath.MaxMatrixDim)
     {
         variance = 0.0;
         normInf = 0.0;
@@ -1240,7 +1294,8 @@ public static partial class DslFinanceMath
             return MathErrorCode.DomainError;
         }
 
-        if (n > DslLinearAlgebraMath.MaxMatrixDim || covMatrix.Length != n * n)
+        long nnLong = (long)n * n;
+        if (n > maxDim || nnLong > int.MaxValue || covMatrix.Length != nnLong)
         {
             return MathErrorCode.DimensionMismatch;
         }
@@ -1251,7 +1306,7 @@ public static partial class DslFinanceMath
             return symErr;
         }
 
-        if (!budget.TryConsume(Math.Max(1, (n * n) / DslExecutionBudget.CheapOperationsPerUnit)))
+        if (!budget.TryConsumeOps(nnLong))
         {
             return MathErrorCode.BudgetExceeded;
         }
@@ -1290,35 +1345,50 @@ public static partial class DslFinanceMath
             return MathErrorCode.None;
         }
 
-        Span<double> evals = stackalloc double[n];
-        Span<double> evecs = stackalloc double[n * n];
-        MathErrorCode eigErr = DslLinearAlgebraMath.MatEigenSym(symCov, n, evals, evecs, ref budget);
-        if (eigErr != MathErrorCode.None)
+        long eigBufLong = n + nnLong;
+        if (eigBufLong > int.MaxValue)
         {
-            return eigErr;
+            return MathErrorCode.DimensionMismatch;
         }
 
-        double minEval = evals[0];
-        for (int i = 1; i < n; i++)
+        double[]? rentedEig = eigBufLong <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent((int)eigBufLong);
+        Span<double> eigWork = rentedEig is null ? stackalloc double[(int)eigBufLong] : rentedEig.AsSpan(0, (int)eigBufLong);
+        try
         {
-            if (evals[i] < minEval)
+            Span<double> evals = eigWork.Slice(0, n);
+            Span<double> evecs = eigWork.Slice(n, (int)nnLong);
+            MathErrorCode eigErr = DslLargeLinearAlgebraMath.MatEigenSym(symCov, n, evals, evecs, ref budget, maxDim);
+            if (eigErr != MathErrorCode.None)
             {
-                minEval = evals[i];
+                return eigErr;
             }
-        }
 
-        if (minEval < -DslLinearAlgebraMath.SymmetryTolerance * normInf)
+            double minEval = evals[0];
+            for (int i = 1; i < n; i++)
+            {
+                if (evals[i] < minEval)
+                {
+                    minEval = evals[i];
+                }
+            }
+
+            if (minEval < -DslLinearAlgebraMath.SymmetryTolerance * normInf)
+            {
+                return MathErrorCode.DomainError;
+            }
+
+            double psdFloor = -DslLinearAlgebraMath.SymmetryTolerance * Math.Max(1, n) * normInf * wNormSq;
+            if (v < psdFloor)
+            {
+                return MathErrorCode.DomainError;
+            }
+
+            variance = v < 0.0 ? 0.0 : v;
+            return MathErrorCode.None;
+        }
+        finally
         {
-            return MathErrorCode.DomainError;
+            if (rentedEig is not null) LargeBufferPool<double>.Return(rentedEig);
         }
-
-        double psdFloor = -DslLinearAlgebraMath.SymmetryTolerance * Math.Max(1, n) * normInf * wNormSq;
-        if (v < psdFloor)
-        {
-            return MathErrorCode.DomainError;
-        }
-
-        variance = v < 0.0 ? 0.0 : v;
-        return MathErrorCode.None;
     }
 }

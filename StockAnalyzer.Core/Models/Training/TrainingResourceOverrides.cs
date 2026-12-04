@@ -9,8 +9,14 @@ public sealed record TrainingResourceOverrides(int? MaxChannels = null, int? Max
 {
     public const int Minimum = 1;
     public const int MaximumChannels = FeatureSpec.MaxChannels;
-    public const int MaximumTensorSizeMiB = 256;
-    public const int MaximumSamples = 10_000;
+    /// <summary>The tensor limit of a run that does not raise it: the default and the bound of RL, previews and windows without a limit source.</summary>
+    public const int LegacyTensorSizeMiB = 256;
+    /// <summary>The sample limit of a run that does not raise it (the same callers as <see cref="LegacyTensorSizeMiB"/>).</summary>
+    public const int LegacyCap = 10_000;
+    /// <summary>The largest sample limit supervised training accepts (mirrored by <c>dataset.py</c>).</summary>
+    public const int AbsoluteMaximumSamples = 1_048_576;
+    /// <summary>The largest tensor limit supervised training accepts (mirrored by <c>dataset.py</c> under the managed contract).</summary>
+    public const int AbsoluteMaximumTensorSizeMiB = 1_048_576;
     public const int MaximumEvaluationFolds = 10;
     public const int MaximumEnsembleMembers = 8;
     public const int MaximumFeatureLag = 512;
@@ -38,8 +44,8 @@ public sealed record TrainingResourceOverrides(int? MaxChannels = null, int? Max
     public void Validate()
     {
         Check(MaxChannels, MaximumChannels, nameof(MaxChannels));
-        Check(MaxTensorSizeMiB, MaximumTensorSizeMiB, nameof(MaxTensorSizeMiB));
-        Check(MaxSamples, MaximumSamples, nameof(MaxSamples));
+        Check(MaxTensorSizeMiB, AbsoluteMaximumTensorSizeMiB, nameof(MaxTensorSizeMiB));
+        Check(MaxSamples, AbsoluteMaximumSamples, nameof(MaxSamples));
     }
 
     private static void Check(int? value, int maximum, string name)
@@ -65,8 +71,8 @@ public sealed record TrainingResourceLimits(
     {
         if (ContractVersion != CurrentContractVersion
             || MaxChannels is < 1 or > TrainingResourceOverrides.MaximumChannels
-            || MaxTensorSizeMiB is < 1 or > TrainingResourceOverrides.MaximumTensorSizeMiB
-            || MaxSamples is < 1 or > TrainingResourceOverrides.MaximumSamples
+            || MaxTensorSizeMiB is < 1 or > TrainingResourceOverrides.AbsoluteMaximumTensorSizeMiB
+            || MaxSamples is < 1 or > TrainingResourceOverrides.AbsoluteMaximumSamples
             || MaxEvaluationFolds is < 2 or > TrainingResourceOverrides.MaximumEvaluationFolds
             || MaxFeatureLag is < 1 or > TrainingResourceOverrides.MaximumFeatureLag
             || MaxEnsembleMembers is < 1 or > TrainingResourceOverrides.MaximumEnsembleMembers

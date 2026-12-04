@@ -4102,15 +4102,49 @@ kind: api
 scope: 12. Settings & Theme Infrastructure / Training Wizard resource overrides
 definition:
   - subject: Training-only setting
-    value: TrainingResourceOverrides has nullable MaxChannels, MaxTensorSizeMiB and MaxSamples. Null means no explicit override. Core defines the valid editor ranges 1..1024, 1..256 MiB and 1..10000. PredictionSettingsManager, AI inference and WindowSize persistence are separate.
+    value: TrainingResourceOverrides has nullable MaxChannels, MaxTensorSizeMiB and MaxSamples. Null means no explicit override. Core defines the valid editor ranges 1..1024, 1..AbsoluteMaximumTensorSizeMiB (1,048,576) and 1..AbsoluteMaximumSamples (1,048,576); LegacyTensorSizeMiB (256) and LegacyCap (10,000) are the defaults. TrainingJobConfig keeps the per-window bound LegacyTensorSizeMiB; ModelAnalysis accepts a period SampleCount up to AbsoluteMaximumSamples. PredictionSettingsManager, AI inference and WindowSize persistence are separate.
   - subject: Persistence and preview
     value: ITrainingResourceSettings is a singleton. TrainingResourceSettings reads PathDiscovery.ResolveConfigPath("user_training_resource_settings.json") and saves with AtomicJsonFile. schema_version=1 is required when the file exists; missing/null limit properties inherit. Unknown version, wrong types and out-of-range values fail loading. A corrupt file is not overwritten; saving fails with a diagnostic. One settings page owns the live preview. Save success updates the saved immutable snapshot; release or cancel restores it.
   - subject: Job start and child process
-    value: TrainingOrchestrator captures one immutable preview snapshot before its first await and resolves Tier 2 profile budgets via optional IPerformanceProfileService. TrainingResourceGuard.Resolve(overrides, profileResources) enforces 3-tier precedence (Tier 1 explicit overrides / SA_* env > Tier 2 active profile working-memory tensor cap [1..256 MiB] via TensorShareDivisor=8 with a 128 MiB cap when BuiltInEcoId or working budget < 2048 MiB, plus dynamic parallelism > Tier 3 static maxima), and validates checked 4*WindowSize*expanded_channel_count bytes. Its versioned TrainingResourceLimits snapshot is written to job JSON and result evidence. All seven effective limits and the contract version are sent to the child environment as invariant integers via PythonChildEnvironment (ApplyTrainingWorkerThreadCaps bounds BLAS/OpenMP up to min(cores, 32) and POLARS_MAX_THREADS to clamp(requested/2, 1, min(cores, 16)); RlWorkerProcess remains pinned at RlContract.CpuThreads=1); the parent environment is unchanged. Python dataset.py._env_int clamps positive limits to registered maxima (1024, 256, 10000) and checks the same limits before fitting. Later edits do not change an active run.
+    value: 'TrainingOrchestrator captures one immutable preview snapshot before its first await. With ITrainingLimitSource it refuses on the snapshot LoadError and takes limits from TrainingResourceGuard.ResolveForJob(config, snapshot) (config.Validate, then PreviewForJob); without one TrainingResourceGuard.Resolve(overrides, profileResources) applies and never exceeds the legacy limits. Validate checks 4*WindowSize*expanded_channel_count bytes. The versioned TrainingResourceLimits snapshot is written to job JSON and result evidence, and all seven effective limits and the contract version are sent to the child environment as invariant integers via PythonChildEnvironment (ApplyTrainingWorkerThreadCaps bounds BLAS/OpenMP up to min(cores, 32) and POLARS_MAX_THREADS to clamp(requested/2, 1, min(cores, 16)); RlWorkerProcess remains pinned at RlContract.CpuThreads=1); the parent environment is unchanged. The orchestrator takes the optional TrainingBudgetCoordinator reservation, then the shared one, reports TrainingProgress.Stage = WaitingForTrainingStage when the training reservation is not immediate (never for a wait on the shared coordinator) and then StartingStage once it is admitted, and starts the run deadline after both. Later edits do not change an active run.'
   - subject: Effective-limit diagnostics and settings help
-    value: The training settings page describes null as inheriting the active Performance profile (or parent-process environment / Core maximum when unconfigured), shows inheritance status and ResetToInheritedCommand via optional IPerformanceProfileService? + IDispatcherService? marshaling, and distinguishes the float32 single-window MiB guard from total RSS. Exceeded candidate or retained-sample caps fail training without automatic downsampling.
+    value: 'The training settings page describes null as inheriting the active Performance profile (or parent-process environment / automatic value), shows inheritance status and ResetToInheritedCommand via optional IPerformanceProfileService? + IDispatcherService? marshaling, shows the sample guide through optional ITrainingLimitSource?, and distinguishes the tensor MiB limit from total RSS. Exceeded candidate or retained-sample caps fail training without automatic downsampling.'
   - subject: Settings interaction
     value: The Training Wizard settings page appears immediately before Tickers (which is immediately before Notes) with three enable switches and bounded NumericUpDown inputs. Invalid empty or fractional enabled values show an error and keep the previous preview. Reset clears all overrides. An optional ITransactionalSettingsPage contract prevents Save-and-Close on failure, prevents close during saving and restores the last saved preview after Save then Edit then Close. Other settings pages retain their existing path; a multi-page save is not a cross-file atomic transaction.
+```
+
+### Python Interpreter Resolution And Type-Name Main Series
+
+```yaml
+id: api_specification_python_resolution_and_main_alias
+kind: api
+scope: Sandboxed execution Python resolution and indicator output series names
+definition:
+  - subject: IPythonExecutableResolver (StockAnalyzer.Core.Execution)
+    value: 'bool TryResolve(out string executablePath), never an exception; bool UsesConfiguredPath (default false) is true when the interpreter named by the settings is the only candidate. EmbeddedPythonExecutableResolver locates the embedded interpreter. ConfiguredPythonExecutableResolver(IOptions<PythonSettings>, fallback) uses Python:PythonPath when it is not blank (a full path of an existing file without surrounding spaces, otherwise false and no fallback) and the fallback while it is blank. The sandbox registration uses it.'
+  - subject: PythonEnvironmentMissingException(bool configuredPath = false)
+    value: 'ConfiguredPath distinguishes a set Python path that cannot be used from a missing embedded interpreter.'
+  - subject: IndicatorOutputSeriesResolver type-name main alias
+    value: 'For the 37 types whose main values equal none of their series properties, the type name is listed first among the output series names and normalizes to Main; a stored series name keeps selecting the series it named.'
+```
+
+### Supervised Training Limit Policy
+
+```yaml
+id: api_specification_supervised_training_limits
+kind: api
+scope: 12. Settings & Theme Infrastructure / Supervised training limit policy
+definition:
+  - subject: TrainingCapPolicy (StockAnalyzer.Core.Services, static, pure)
+    value: 'IsMeasuredShape(TrainingJobConfig) -> bool; Decide(TrainingCapRequest) -> TrainingCapDecision(MaxSamples, MaxTensorSizeMiB, Extended, AutomaticCap, HardCap, LargestUserSampleLimit, TrainingReservationBytes, SharedReservationBytes, Notices), where LargestUserSampleLimit is HardCap or, when a set tensor limit holds the sample limit down, the smaller value; ReferenceGuide(budgetBytes, hardBudgetBytes) -> TrainingCapGuide(AutomaticCap, HardCap, LimitedByMeasuredCeiling, BudgetBytes). Estimate = Base + K100/100 x samples x window x channels x element bytes (4; 8 with fixed z-score); the automatic value fits 80% of min(budget, hard budget), the hard cap fits the hard budget. Not extended (samples <= 10,000 and no tensor above 256 MiB) = the previous tensor value and reservation.'
+  - subject: TrainingCapNotices (flags)
+    value: [ClampedToHardCap, TensorReducedToHardBudget, ReducedForTensor, ExceedsProfileBudget, MayRunOutOfMemory, UnmeasuredConfiguration, BeyondMeasuredRange, SampleFloorAboveTensor]
+  - subject: TrainingResourceGuard
+    value: 'ResolveForJob(config, snapshot) -> TrainingJobLimits(Limits, Decision), validating the config; PreviewForJob(config, snapshot) is the same decision without validation (the wizard preview only).'
+  - subject: Limit source
+    value: 'TrainingLimitSnapshot(Overrides, LoadError, ProfileResources, BudgetBytes, HardBudgetBytes); ITrainingLimitSource { Capture(); ResourceSettings }; ProfileTrainingLimitSource (live settings and profile, registered by the application); ReadOnlyFileTrainingLimitSource(settingsPath, profilePath) / ForApplicationData() (read once, writes nothing, fixed load-error text); TrainingBudgetCoordinator(IResourceBudgetCoordinator), IDisposable: it owns and disposes its coordinator.'
+  - subject: Supporting members
+    value: 'ResourceBudgetCoordinator.CeilingFor(workingBudgetBytes); PerformanceProfileService.CreateForReadOnlyHost(path) and PerformanceProfileStartupReader.TryLoadStore(..., backUpCorruptFile) (false = no backup copy); optional constructor parameters ITrainingLimitSource on SandboxedExecutionGateway, McpServerComposition.Create(trainingLimitSource) and TrainingWizardViewModel(trainingLimitSource); EphemeralRlRunner(resourceSettings) applies lowered values only.'
 ```
 
 ### ITickersSettingsManager (Settings > Tickers)
@@ -8907,4 +8941,46 @@ verification:
 - 'Tests/StockAnalyzer.Core.Tests/Indicators/PatternFlag/SmcMssAndSweepTests.cs'
 - 'Tests/StockAnalyzer.Core.Tests/Indicators/PatternFlag/SmcZoneAndImbalanceTests.cs'
 - 'Tests/StockAnalyzer.Benchmarks/PatternFlagPerformanceMeasurementTests.cs'
+```
+
+---
+
+## 40. Scalable DSL Execution & Workbench Services
+
+```yaml
+id: api_specification_0230
+kind: api
+scope: 40. Scalable DSL Execution & Workbench Services
+definition:
+  items:
+  - subject: 'Dual-Path Contract (`DslExpansionMode` / `CalculatorLimits`)'
+    value: '`StandardContract` (default and MCP `sa_evaluate_expressions`) pins `MaxArrayLength = 512`, `MaxArenaElements = 4_096`, `MaxExecutionOps = 10_000`, `MaxMatrixDim = 16`, and `MaxSamples = 2_048`. `ProfileExpanded` (`CalculatorLimits.CreateFromResources`) honors `IPerformanceProfileService` resources up to `500x500` matrices, `MaxArrayLength = 524_288`, `MaxArenaElements = 4_194_304`, `MaxExecutionOps = 10_000_000`, and `MaxNestingDepth <= 256`, backed by `LargeBufferPool<T>` and `DslExecutionBudget.TryConsumeOps(long)`.'
+  - subject: '`DslLargeLinearAlgebraMath` & New DSL Functions (`mat_cov_cols`, `mat_corr_cols`)'
+    value: 'Delegates `N <= 16` bit-identically to `DslLinearAlgebraMath`; evaluates `N > 16` dense linear algebra, decompositions, `mat_nearest_corr`, and multivariate regression/portfolio/diagnostics under `LargeBufferPool<double>` with `try/finally` return and per-sweep cancellation checks (`ConvergenceFailure` on non-convergence). `mat_cov_cols(X, rows, cols[, ddof])` (`ddof` in `{0, 1}`, default `1`) and `mat_corr_cols(X, rows, cols)` (`rows >= 2`) enforce pre-allocation dimension and `O(rows * cols^2 / 2)` op-budget checks (raising `ExpressionCalculator.Functions` to 796 entries).'
+  - subject: '`IDslExecutionService` / `DslExecutionService`'
+    signature: 'GetActiveLimits(), EvaluateBatch(DslExecutionRequest, CancellationToken), EvaluateBatchAsync(DslExecutionRequest, CancellationToken)'
+    inputs: 'ScalarVariables, ArrayVariables, Expressions, optional SymbolBindings (D1/W1/MN1 via DataServiceTimeFrames.Supported), optional OverrideLimits'
+    outputs: 'DslExecutionResult(EffectiveLimits, Results)'
+    preconditions: 'EvaluateBatch throws InvalidOperationException when SymbolBindings is non-empty; EvaluateBatchAsync loads chronological OHLCV arrays via IDataService and reserves working memory (LargeMatrixScratchBufferFactor = 3L under ProfileExpanded) via IResourceBudgetCoordinator'
+  - subject: '`IDslWorkbenchFileService` / `DslWorkbenchFileService`'
+    signature: 'ImportArraysAsync(filePath, maxImportBytes, limits, existingElementCounts, ct), ExportResultsAsync(filePath, rows, expansionMode, ct), static TryParseStrictDecimal'
+    constraints: 'Rejects files exceeding maxImportBytes (MaxWorkingMemoryBudgetBytes / 4) before full read, enforces per-array MaxArrayLength and cumulative MaxArenaElements with 1-based line diagnostics, and exports atomically via AtomicFileWriter.WriteStreamAsync (BOM-free UTF-8 LF CSV or indented JSON)'
+  - subject: '`DslArraySummary` & `DslArraySummaryResult`'
+    signature: 'static DslArraySummary.Calculate(IReadOnlyList<decimal>? values) -> DslArraySummaryResult(Count, Min, Max, Mean, Latest, MeanOverflowed)'
+    constraints: 'Single-pass checked decimal calculation without double conversion; returns Count=0 and null extrema/mean on null or empty inputs, and sets MeanOverflowed=true (Mean=null) when checked summation or division overflows decimal.'
+  - subject: '`DslFunctionMetadataCatalog`, `DslFunctionCategory`, `DslFunctionReturnKind` & Return Kind Lookup'
+    signature: 'DslFunctionMetadataCatalog.Entries, DslFunctionMetadataCatalog.TryGetMetadata(string? functionName, out DslFunctionMetadata metadata), static ExpressionCalculator.GetFunctionReturnKind(string functionName), CalculatorFunctionInfo.ReturnKind'
+    constraints: 'Provides SSoT metadata bijection covering every entry in ExpressionCalculator.Functions (with ReturnKind delegating to ExpressionCalculator.GetFunctionReturnKind / CalculatorArrayFunctions.ReturnsArray and "if_gt"/"if_ge"/"if_eq" classified as ScalarOrArray).'
+  - subject: '`IDialogService.ShowDslWorkbenchAsync`'
+    signature: 'Task ShowDslWorkbenchAsync(string? initialSymbol = null)'
+    constraints: 'Opens DslWorkbenchWindow modelessly and calls DslWorkbenchViewModel.InitializeInitialSymbol(initialSymbol) with optional default null preserving caller compatibility.'
+verification:
+- 'Tests/StockAnalyzer.Core.Tests/Calculator/DslDualPathExpansionTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Calculator/DslScalableT2Tests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Calculator/DslScalableT3Tests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Calculator/DslScalableT4Tests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Calculator/DslArraySummaryTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Calculator/DslFunctionMetadataCatalogTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Services/DslExecutionServiceTests.cs'
+- 'Tests/StockAnalyzer.Avalonia.Tests/ViewModels/DslWorkbenchViewModelTests.cs'
 ```

@@ -197,7 +197,7 @@ internal static partial class CalculatorArrayFunctions
 
         // arr_rank: 1-based ranks; a group of equal values shares the mean of the ranks it spans ((first + last) / 2, exact in decimal).
         int[]? rentedIndices = length > MathBufferLimits.StackAllocThreshold
-            ? ArrayPool<int>.Shared.Rent(length)
+            ? LargeBufferPool<int>.Rent(length)
             : null;
         try
         {
@@ -240,7 +240,7 @@ internal static partial class CalculatorArrayFunctions
         {
             if (rentedIndices is not null)
             {
-                ArrayPool<int>.Shared.Return(rentedIndices);
+                LargeBufferPool<int>.Return(rentedIndices);
             }
         }
     }
@@ -386,7 +386,7 @@ internal static partial class CalculatorArrayFunctions
             return DslEvalOutcome.OkArray(handle);
         }
 
-        decimal[] rentedBuffer = ArrayPool<decimal>.Shared.Rent(Math.Min(maxArrayLength, MathBufferLimits.StackAllocThreshold * 2));
+        decimal[] rentedBuffer = LargeBufferPool<decimal>.Rent(Math.Min(maxArrayLength, MathBufferLimits.StackAllocThreshold * 2));
         try
         {
             int count = 0;
@@ -407,9 +407,9 @@ internal static partial class CalculatorArrayFunctions
                     if (count == rentedBuffer.Length)
                     {
                         int nextCapacity = (int)Math.Min((long)maxArrayLength, (long)rentedBuffer.Length * 2L);
-                        decimal[] grown = ArrayPool<decimal>.Shared.Rent(nextCapacity);
+                        decimal[] grown = LargeBufferPool<decimal>.Rent(nextCapacity);
                         rentedBuffer.AsSpan(0, count).CopyTo(grown);
-                        ArrayPool<decimal>.Shared.Return(rentedBuffer);
+                        LargeBufferPool<decimal>.Return(rentedBuffer);
                         rentedBuffer = grown;
                     }
 
@@ -432,7 +432,7 @@ internal static partial class CalculatorArrayFunctions
         }
         finally
         {
-            ArrayPool<decimal>.Shared.Return(rentedBuffer);
+            LargeBufferPool<decimal>.Return(rentedBuffer);
         }
     }
 
@@ -583,7 +583,7 @@ internal static partial class CalculatorArrayFunctions
         }
 
         decimal[]? rentedSorted = len > MathBufferLimits.StackAllocThreshold
-            ? ArrayPool<decimal>.Shared.Rent(len)
+            ? LargeBufferPool<decimal>.Rent(len)
             : null;
         try
         {
@@ -613,7 +613,7 @@ internal static partial class CalculatorArrayFunctions
         {
             if (rentedSorted is not null)
             {
-                ArrayPool<decimal>.Shared.Return(rentedSorted);
+                LargeBufferPool<decimal>.Return(rentedSorted);
             }
         }
     }

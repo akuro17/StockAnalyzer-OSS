@@ -35,10 +35,12 @@ public static partial class DslRegressionMath
         scoped ReadOnlySpan<double> y,
         scoped ReadOnlySpan<double> weights,
         scoped Span<double> betaOut,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxObservations = MaxObservations,
+        int maxFeatures = MaxFeatures)
     {
-        if (nRows < 1 || nCols < 1 || nCols > MaxFeatures || nRows > MaxObservations ||
-            x.Length != nRows * nCols || y.Length != nRows || weights.Length != nRows || betaOut.Length < nCols + 1)
+        if (nRows < 1 || nCols < 1 || nCols > maxFeatures || nRows > maxObservations ||
+            x.Length != (long)nRows * nCols || y.Length != nRows || weights.Length != nRows || betaOut.Length < nCols + 1)
         {
             return MathErrorCode.DimensionMismatch;
         }
@@ -61,75 +63,31 @@ public static partial class DslRegressionMath
             return MathErrorCode.DomainError;
         }
 
-        int opCost = Math.Max(1, nRows * nCols * nCols / 4);
-        if (!budget.TryConsume(opCost))
+        long matrixLenLong = (long)nRows * nCols;
+        long neededLong = matrixLenLong + nRows + (nCols * 3L);
+        if (neededLong > int.MaxValue)
+        {
+            return MathErrorCode.DimensionMismatch;
+        }
+
+        long opCostLong = Math.Max(1L, matrixLenLong * nCols / 4L);
+        if (nCols <= MaxFeatures)
+        {
+            if (opCostLong > budget.RemainingOps || !budget.TryConsume((int)opCostLong))
+            {
+                return MathErrorCode.BudgetExceeded;
+            }
+        }
+        else if (!budget.TryConsumeOps(matrixLenLong * nCols))
         {
             return MathErrorCode.BudgetExceeded;
         }
 
-        Span<double> xMean = stackalloc double[nCols];
-        Span<double> xScale = stackalloc double[nCols];
-        xMean.Clear();
-        xScale.Clear();
-
-        double ySum = 0.0;
-        for (int i = 0; i < nRows; i++)
-        {
-            double u = weights[i] / wMax;
-            if (u <= ActiveWeightEpsilon)
-            {
-                continue;
-            }
-
-            ySum += u * y[i];
-            int rowBase = i * nCols;
-            for (int j = 0; j < nCols; j++)
-            {
-                xMean[j] += u * x[rowBase + j];
-            }
-        }
-
-        double yMean = ySum / sumU;
-        for (int j = 0; j < nCols; j++)
-        {
-            xMean[j] /= sumU;
-        }
-
-        for (int i = 0; i < nRows; i++)
-        {
-            double u = weights[i] / wMax;
-            if (u <= ActiveWeightEpsilon)
-            {
-                continue;
-            }
-
-            int rowBase = i * nCols;
-            for (int j = 0; j < nCols; j++)
-            {
-                double d = x[rowBase + j] - xMean[j];
-                xScale[j] += u * d * d;
-            }
-        }
-
-        for (int j = 0; j < nCols; j++)
-        {
-            double wDev = Math.Sqrt(xScale[j] / sumU);
-            double flatThreshold = Math.Max(
-                ComparisonSeriesDefaults.FlatWindowDeviationEpsilon,
-                WindowMoments.SeriesRelativeFlatEpsilon * Math.Abs(xMean[j]));
-            if (!double.IsFinite(wDev) || wDev < flatThreshold)
-            {
-                return MathErrorCode.SingularMatrix;
-            }
-
-            xScale[j] = wDev;
-        }
-
-        int matrixLen = nRows * nCols;
-        int needed = matrixLen + nRows;
+        int matrixLen = (int)matrixLenLong;
+        int needed = (int)neededLong;
         double[]? rented = needed <= MathBufferLimits.StackAllocThreshold
             ? null
-            : ArrayPool<double>.Shared.Rent(needed);
+            : LargeBufferPool<double>.Rent(needed);
         Span<double> work = rented is null
             ? stackalloc double[needed]
             : rented.AsSpan(0, needed);
@@ -138,6 +96,64 @@ public static partial class DslRegressionMath
         {
             Span<double> mat = work.Slice(0, matrixLen);
             Span<double> rhs = work.Slice(matrixLen, nRows);
+            Span<double> xMean = work.Slice(matrixLen + nRows, nCols);
+            Span<double> xScale = work.Slice(matrixLen + nRows + nCols, nCols);
+            Span<double> scaledSlopes = work.Slice(matrixLen + nRows + (nCols * 2), nCols);
+            xMean.Clear();
+            xScale.Clear();
+
+            double ySum = 0.0;
+            for (int i = 0; i < nRows; i++)
+            {
+                double u = weights[i] / wMax;
+                if (u <= ActiveWeightEpsilon)
+                {
+                    continue;
+                }
+
+                ySum += u * y[i];
+                int rowBase = i * nCols;
+                for (int j = 0; j < nCols; j++)
+                {
+                    xMean[j] += u * x[rowBase + j];
+                }
+            }
+
+            double yMean = ySum / sumU;
+            for (int j = 0; j < nCols; j++)
+            {
+                xMean[j] /= sumU;
+            }
+
+            for (int i = 0; i < nRows; i++)
+            {
+                double u = weights[i] / wMax;
+                if (u <= ActiveWeightEpsilon)
+                {
+                    continue;
+                }
+
+                int rowBase = i * nCols;
+                for (int j = 0; j < nCols; j++)
+                {
+                    double d = x[rowBase + j] - xMean[j];
+                    xScale[j] += u * d * d;
+                }
+            }
+
+            for (int j = 0; j < nCols; j++)
+            {
+                double wDev = Math.Sqrt(xScale[j] / sumU);
+                double flatThreshold = Math.Max(
+                    ComparisonSeriesDefaults.FlatWindowDeviationEpsilon,
+                    WindowMoments.SeriesRelativeFlatEpsilon * Math.Abs(xMean[j]));
+                if (!double.IsFinite(wDev) || wDev < flatThreshold)
+                {
+                    return MathErrorCode.SingularMatrix;
+                }
+
+                xScale[j] = wDev;
+            }
 
             for (int i = 0; i < nRows; i++)
             {
@@ -164,7 +180,6 @@ public static partial class DslRegressionMath
                 return MathErrorCode.SingularMatrix;
             }
 
-            Span<double> scaledSlopes = stackalloc double[nCols];
             SmallMatrixMath.SolveUpperTriangular(mat, nCols, rhs, scaledSlopes);
 
             double intercept = yMean;
@@ -192,7 +207,7 @@ public static partial class DslRegressionMath
         {
             if (rented is not null)
             {
-                ArrayPool<double>.Shared.Return(rented);
+                LargeBufferPool<double>.Return(rented);
             }
         }
     }
@@ -212,10 +227,12 @@ public static partial class DslRegressionMath
         scoped ReadOnlySpan<double> weights,
         bool hasWeights,
         scoped Span<double> result,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxObservations = MaxObservations,
+        int maxFeatures = MaxFeatures)
     {
-        if (result.Length < 5 || nRows < 1 || nCols < 1 || nCols > MaxFeatures || nRows > MaxObservations ||
-            x.Length != nRows * nCols || y.Length != nRows || beta.Length != nCols + 1 ||
+        if (result.Length < 5 || nRows < 1 || nCols < 1 || nCols > maxFeatures || nRows > maxObservations ||
+            x.Length != (long)nRows * nCols || y.Length != nRows || beta.Length != nCols + 1 ||
             (hasWeights && weights.Length != nRows))
         {
             return MathErrorCode.DimensionMismatch;
@@ -246,8 +263,7 @@ public static partial class DslRegressionMath
             return MathErrorCode.DomainError;
         }
 
-        int opCost = Math.Max(1, (nRows * nCols) / DslExecutionBudget.CheapOperationsPerUnit);
-        if (!budget.TryConsume(opCost))
+        if (!budget.TryConsumeOps((long)nRows * nCols))
         {
             return MathErrorCode.BudgetExceeded;
         }
@@ -332,8 +348,9 @@ public static partial class DslRegressionMath
         scoped ReadOnlySpan<double> weights,
         bool hasWeights,
         scoped Span<double> result,
-        ref DslExecutionBudget budget)
-        => FitTransformed1DLinear(x, y, weights, hasWeights, TransformedFitKind.Exponential, result, ref budget);
+        ref DslExecutionBudget budget,
+        int maxObservations = MaxObservations)
+        => FitTransformed1DLinear(x, y, weights, hasWeights, TransformedFitKind.Exponential, result, ref budget, maxObservations);
 
     /// <summary>Fits logarithmic model <c>y = a + b * ln(x)</c> returning <c>[a, b, r2]</c>.</summary>
     public static MathErrorCode RegLogFit(
@@ -342,8 +359,9 @@ public static partial class DslRegressionMath
         scoped ReadOnlySpan<double> weights,
         bool hasWeights,
         scoped Span<double> result,
-        ref DslExecutionBudget budget)
-        => FitTransformed1DLinear(x, y, weights, hasWeights, TransformedFitKind.Logarithmic, result, ref budget);
+        ref DslExecutionBudget budget,
+        int maxObservations = MaxObservations)
+        => FitTransformed1DLinear(x, y, weights, hasWeights, TransformedFitKind.Logarithmic, result, ref budget, maxObservations);
 
     /// <summary>Fits power-law model <c>y = a * x^b</c> returning <c>[a, b, r2_log]</c>.</summary>
     public static MathErrorCode RegPowFit(
@@ -352,8 +370,9 @@ public static partial class DslRegressionMath
         scoped ReadOnlySpan<double> weights,
         bool hasWeights,
         scoped Span<double> result,
-        ref DslExecutionBudget budget)
-        => FitTransformed1DLinear(x, y, weights, hasWeights, TransformedFitKind.Power, result, ref budget);
+        ref DslExecutionBudget budget,
+        int maxObservations = MaxObservations)
+        => FitTransformed1DLinear(x, y, weights, hasWeights, TransformedFitKind.Power, result, ref budget, maxObservations);
 
     private static MathErrorCode FitTransformed1DLinear(
         scoped ReadOnlySpan<double> x,
@@ -362,7 +381,8 @@ public static partial class DslRegressionMath
         bool hasWeights,
         TransformedFitKind kind,
         scoped Span<double> result,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxObservations)
     {
         if (result.Length < 3 || x.Length != y.Length || (hasWeights && weights.Length != x.Length))
         {
@@ -370,7 +390,7 @@ public static partial class DslRegressionMath
         }
 
         int n = x.Length;
-        if (n < 3 || n > MaxObservations)
+        if (n < 3 || n > maxObservations)
         {
             return MathErrorCode.DomainError;
         }
@@ -552,7 +572,8 @@ public static partial class DslRegressionMath
         scoped ReadOnlySpan<double> y,
         double tol,
         scoped Span<double> result,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxObservations = MaxObservations)
     {
         if (result.Length < 3 || x.Length != y.Length)
         {
@@ -560,7 +581,7 @@ public static partial class DslRegressionMath
         }
 
         int n = x.Length;
-        if (n < 3 || n > MaxObservations || !double.IsFinite(tol) || tol < DslTolerance.MinTol || tol > DslTolerance.MaxTol)
+        if (n < 3 || n > maxObservations || !double.IsFinite(tol) || tol < DslTolerance.MinTol || tol > DslTolerance.MaxTol)
         {
             return MathErrorCode.DomainError;
         }

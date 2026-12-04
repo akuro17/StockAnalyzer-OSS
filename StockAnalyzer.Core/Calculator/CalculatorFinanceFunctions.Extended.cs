@@ -10,7 +10,8 @@ internal static partial class CalculatorFinanceFunctions
         int position,
         scoped ReadOnlySpan<decimal> args,
         ref DslExecutionBudget budget,
-        out CalculatorOutcome outcome)
+        out CalculatorOutcome outcome,
+        DslExpansionMode expansionMode)
     {
         switch (name)
         {
@@ -158,16 +159,21 @@ internal static partial class CalculatorFinanceFunctions
                 return true;
 
             case "binomial_option_price":
-                outcome = EvaluateBinomialOptionPrice(name, position, args, ref budget);
+                outcome = EvaluateBinomialOptionPrice(name, position, args, ref budget, expansionMode);
                 return true;
 
             case "binomial_option_price_div":
+            {
+                int maxSteps = expansionMode == DslExpansionMode.ProfileExpanded
+                    ? DslFinanceMath.ExpandedMaxBinomialSteps
+                    : DslFinanceMath.MaxBinomialSteps;
                 outcome = CalculatorElementaryFunctions.FromMathResult(
                     DslFinanceMath.BinomialOptionPriceDiv(
-                        args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], ref budget),
+                        args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], ref budget, maxSteps),
                     position,
                     name);
                 return true;
+            }
 
             case "futures_fair_value":
                 outcome = CalculatorElementaryFunctions.FromMathResult(
@@ -248,11 +254,15 @@ internal static partial class CalculatorFinanceFunctions
         string name,
         int position,
         scoped ReadOnlySpan<decimal> args,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        DslExpansionMode expansionMode)
     {
+        int maxSteps = expansionMode == DslExpansionMode.ProfileExpanded
+            ? DslFinanceMath.ExpandedMaxBinomialSteps
+            : DslFinanceMath.MaxBinomialSteps;
         if (!DslMathValidation.TryReadInt32InRange(args[5], 0, 1, out int isCallInt) ||
             !DslMathValidation.TryReadInt32InRange(args[6], 0, 1, out int isAmericanInt) ||
-            !DslMathValidation.TryReadInt32InRange(args[7], 1, 256, out int steps))
+            !DslMathValidation.TryReadInt32InRange(args[7], 1, maxSteps, out int steps))
         {
             return CalculatorElementaryFunctions.FromMathResult(
                 MathResult<decimal>.Fail(MathErrorCode.DomainError),
@@ -269,7 +279,8 @@ internal static partial class CalculatorFinanceFunctions
             isCallInt == 1,
             isAmericanInt == 1,
             steps,
-            ref budget);
+            ref budget,
+            maxSteps);
         return CalculatorElementaryFunctions.FromMathResult(result, position, name);
     }
 
@@ -297,6 +308,8 @@ internal static partial class CalculatorFinanceFunctions
         ReadOnlySpan<decimal> covDec,
         int position,
         string name,
+        int maxDim,
+        int maxArrayLen,
         out DslEvalOutcome errorOutcome)
     {
         int n = wDec.Length;
@@ -306,7 +319,8 @@ internal static partial class CalculatorFinanceFunctions
             return false;
         }
 
-        if (n > DslLinearAlgebraMath.MaxMatrixDim || covDec.Length != n * n)
+        long nnLong = (long)n * n;
+        if (n > maxDim || nnLong > maxArrayLen || covDec.Length != nnLong)
         {
             errorOutcome = CalculatorMatrixFunctions.FailMath(MathErrorCode.DimensionMismatch, position, name);
             return false;
@@ -332,21 +346,37 @@ internal static partial class CalculatorFinanceFunctions
 
         ReadOnlySpan<decimal> wDec = arena.GetSlice(args[0].Array);
         ReadOnlySpan<decimal> covDec = arena.GetSlice(args[1].Array);
-        if (!TryValidatePortfolioDimensions(wDec, covDec, position, name, out DslEvalOutcome errOutcome))
+        int maxDim = CalculatorMatrixFunctions.GetMaxMatrixDim(in arena);
+        if (!TryValidatePortfolioDimensions(wDec, covDec, position, name, maxDim, arena.EffectiveMaxArrayLength, out DslEvalOutcome errOutcome))
         {
             return errOutcome;
         }
 
         int n = wDec.Length;
-        Span<double> wBuf = stackalloc double[n];
-        Span<double> covBuf = stackalloc double[n * n];
-        CalculatorMatrixFunctions.CopyToDouble(wDec, wBuf);
-        CalculatorMatrixFunctions.CopyToDouble(covDec, covBuf);
+        long total = n + ((long)n * n);
+        if (total > int.MaxValue)
+        {
+            return CalculatorMatrixFunctions.FailMath(MathErrorCode.DimensionMismatch, position, name);
+        }
 
-        MathResult<decimal> result = returnVol
-            ? DslFinanceMath.PortVol(wBuf, covBuf, args.Length >= 3 ? (double)args[2].Scalar : 1.0, ref budget)
-            : DslFinanceMath.PortVariance(wBuf, covBuf, ref budget);
-        return ToDslScalarOutcome(result, position, name);
+        double[]? rented = total <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent((int)total);
+        Span<double> work = rented is null ? stackalloc double[(int)total] : rented.AsSpan(0, (int)total);
+        try
+        {
+            Span<double> wBuf = work.Slice(0, n);
+            Span<double> covBuf = work.Slice(n, n * n);
+            CalculatorMatrixFunctions.CopyToDouble(wDec, wBuf);
+            CalculatorMatrixFunctions.CopyToDouble(covDec, covBuf);
+
+            MathResult<decimal> result = returnVol
+                ? DslFinanceMath.PortVol(wBuf, covBuf, args.Length >= 3 ? (double)args[2].Scalar : 1.0, ref budget, maxDim)
+                : DslFinanceMath.PortVariance(wBuf, covBuf, ref budget, maxDim);
+            return ToDslScalarOutcome(result, position, name);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     private static DslEvalOutcome EvaluatePortfolioRiskContribution(
@@ -364,24 +394,40 @@ internal static partial class CalculatorFinanceFunctions
 
         ReadOnlySpan<decimal> wDec = arena.GetSlice(args[0].Array);
         ReadOnlySpan<decimal> covDec = arena.GetSlice(args[1].Array);
-        if (!TryValidatePortfolioDimensions(wDec, covDec, position, name, out DslEvalOutcome errOutcome))
+        int maxDim = CalculatorMatrixFunctions.GetMaxMatrixDim(in arena);
+        if (!TryValidatePortfolioDimensions(wDec, covDec, position, name, maxDim, arena.EffectiveMaxArrayLength, out DslEvalOutcome errOutcome))
         {
             return errOutcome;
         }
 
         int n = wDec.Length;
-        Span<double> wBuf = stackalloc double[n];
-        Span<double> covBuf = stackalloc double[n * n];
-        Span<double> outBuf = stackalloc double[n];
-        CalculatorMatrixFunctions.CopyToDouble(wDec, wBuf);
-        CalculatorMatrixFunctions.CopyToDouble(covDec, covBuf);
+        long total = (n * 2L) + ((long)n * n);
+        if (total > int.MaxValue)
+        {
+            return CalculatorMatrixFunctions.FailMath(MathErrorCode.DimensionMismatch, position, name);
+        }
 
-        MathErrorCode err = isCrc
-            ? DslFinanceMath.PortCrc(wBuf, covBuf, outBuf, ref budget)
-            : DslFinanceMath.PortMrc(wBuf, covBuf, outBuf, ref budget);
-        return err == MathErrorCode.None
-            ? CalculatorMatrixFunctions.NarrowArrayResult(outBuf, position, name, ref arena)
-            : CalculatorMatrixFunctions.FailMath(err, position, name);
+        double[]? rented = total <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent((int)total);
+        Span<double> work = rented is null ? stackalloc double[(int)total] : rented.AsSpan(0, (int)total);
+        try
+        {
+            Span<double> wBuf = work.Slice(0, n);
+            Span<double> covBuf = work.Slice(n, n * n);
+            Span<double> outBuf = work.Slice(n + (n * n), n);
+            CalculatorMatrixFunctions.CopyToDouble(wDec, wBuf);
+            CalculatorMatrixFunctions.CopyToDouble(covDec, covBuf);
+
+            MathErrorCode err = isCrc
+                ? DslFinanceMath.PortCrc(wBuf, covBuf, outBuf, ref budget, maxDim)
+                : DslFinanceMath.PortMrc(wBuf, covBuf, outBuf, ref budget, maxDim);
+            return err == MathErrorCode.None
+                ? CalculatorMatrixFunctions.NarrowArrayResult(outBuf, position, name, ref arena)
+                : CalculatorMatrixFunctions.FailMath(err, position, name);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     private static DslEvalOutcome EvaluateTrackingError(
@@ -424,20 +470,37 @@ internal static partial class CalculatorFinanceFunctions
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
         }
 
+        int maxDim = CalculatorMatrixFunctions.GetMaxMatrixDim(in arena);
         int n = (int)Math.Round(Math.Sqrt(covDec.Length));
-        if (n < 1 || n > DslLinearAlgebraMath.MaxMatrixDim || n * n != covDec.Length)
+        long nnLong = (long)n * n;
+        if (n < 1 || n > maxDim || nnLong > arena.EffectiveMaxArrayLength || nnLong != covDec.Length)
         {
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        Span<double> covBuf = stackalloc double[n * n];
-        Span<double> outBuf = stackalloc double[n];
-        CalculatorMatrixFunctions.CopyToDouble(covDec, covBuf);
+        long total = nnLong + n;
+        if (total > int.MaxValue)
+        {
+            return CalculatorMatrixFunctions.FailMath(MathErrorCode.DimensionMismatch, position, name);
+        }
 
-        MathErrorCode err = DslFinanceMath.PortMinVarWeights(covBuf, outBuf, out int dim, ref budget);
-        return err == MathErrorCode.None
-            ? CalculatorMatrixFunctions.NarrowArrayResult(outBuf.Slice(0, dim), position, name, ref arena)
-            : CalculatorMatrixFunctions.FailMath(err, position, name);
+        double[]? rented = total <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent((int)total);
+        Span<double> work = rented is null ? stackalloc double[(int)total] : rented.AsSpan(0, (int)total);
+        try
+        {
+            Span<double> covBuf = work.Slice(0, (int)nnLong);
+            Span<double> outBuf = work.Slice((int)nnLong, n);
+            CalculatorMatrixFunctions.CopyToDouble(covDec, covBuf);
+
+            MathErrorCode err = DslFinanceMath.PortMinVarWeights(covBuf, outBuf, out int dim, ref budget, maxDim);
+            return err == MathErrorCode.None
+                ? CalculatorMatrixFunctions.NarrowArrayResult(outBuf.Slice(0, dim), position, name, ref arena)
+                : CalculatorMatrixFunctions.FailMath(err, position, name);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     private static DslEvalOutcome EvaluateIrsFixedRate(

@@ -4,6 +4,7 @@
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:vm="using:StockAnalyzer.Avalonia.ViewModels.Dialogs"
              xmlns:l="using:StockAnalyzer.Avalonia.Markup"
+             xmlns:settings="clr-namespace:StockAnalyzer.Core.Models.Settings;assembly=StockAnalyzer.Core"
              mc:Ignorable="d" d:DesignWidth="800" d:DesignHeight="600"
              x:Class="StockAnalyzer.Avalonia.Views.Dialogs.ChartGeneralSettingsView"
              x:DataType="vm:ChartGeneralSettingsViewModel">
@@ -43,9 +44,9 @@
                             <TextBlock Text="{l:Localize Settings_Chart_Item_GhostFontSize}" FontWeight="SemiBold" VerticalAlignment="Center"/>
                             <NumericUpDown Grid.Column="1" 
                                            Value="{Binding GhostProjectionFontSize}" 
-                                           Minimum="8.0" 
-                                           Maximum="32.0" 
-                                           Increment="1.0" 
+                                           Minimum="{x:Static settings:ChartSettingsConstants.MinDrawingFontSizeDecimal}"
+                                           Maximum="{x:Static settings:ChartSettingsConstants.MaxDrawingFontSizeDecimal}"
+                                           Increment="1.0"
                                            FormatString="0.0"
                                            Width="120" 
                                            Height="32"/>

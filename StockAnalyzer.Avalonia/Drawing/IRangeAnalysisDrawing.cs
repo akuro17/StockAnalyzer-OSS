@@ -12,4 +12,7 @@ public interface IRangeAnalysisDrawing
 {
     /// <summary>Recalculates the result from <paramref name="candles"/> (oldest first) for the current anchors.</summary>
     void Recalculate(IReadOnlyList<CoreCandleData> candles);
+
+    /// <summary>Recalculates the result from <paramref name="candles"/> using an optional DSL execution operation budget.</summary>
+    void Recalculate(IReadOnlyList<CoreCandleData> candles, int? maxExecutionOps) => Recalculate(candles);
 }

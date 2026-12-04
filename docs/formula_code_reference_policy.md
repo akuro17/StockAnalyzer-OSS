@@ -65,7 +65,7 @@ definition:
 reference_id: indicators_formulas_resource_001
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -82,7 +82,7 @@ Change = Close[latest] - Close[latest-1]
 reference_id: indicators_formulas_resource_002
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -99,7 +99,7 @@ ChangePercent = (Change / Close[latest-1]) * 100
 reference_id: indicators_formulas_resource_003
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -114,7 +114,7 @@ $$FastSC = \frac{2}{FastPeriod + 1}, \quad SlowSC = \frac{2}{SlowPeriod + 1}$$
 reference_id: indicators_formulas_resource_004
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -129,7 +129,7 @@ $$\Delta P_t = |P_t - P_{t-Period}|$$
 reference_id: indicators_formulas_resource_005
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -144,7 +144,7 @@ $$Volatility_t = \sum_{j=0}^{Period-1} |P_{t-j} - P_{t-j-1}|$$
 reference_id: indicators_formulas_resource_006
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -159,7 +159,7 @@ $$ER_t = \begin{cases} \frac{\Delta P_t}{Volatility_t} & (Volatility_t > 0) \\ 0
 reference_id: indicators_formulas_resource_007
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -174,7 +174,7 @@ $$SC_t = \left[ ER_t \times (FastSC - SlowSC) + SlowSC \right]^2$$
 reference_id: indicators_formulas_resource_008
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -189,7 +189,7 @@ $$KAMA_t = KAMA_{prev} + SC_t \times (P_t - KAMA_{prev})$$
 reference_id: indicators_formulas_resource_009
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -204,7 +204,7 @@ $$Volatility_t = Volatility_{t-1} + |P_t - P_{t-1}| - |P_{t-Period} - P_{t-Perio
 reference_id: indicators_formulas_resource_010
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -219,7 +219,7 @@ $$FastSC = \frac{2}{FastPeriod + 1}, \quad SlowSC = \frac{2}{SlowPeriod + 1}$$
 reference_id: indicators_formulas_resource_011
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -234,7 +234,7 @@ $$\Delta P_t = |P_t - P_{t-Period}| \quad \text{(net price displacement)}$$
 reference_id: indicators_formulas_resource_012
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -249,7 +249,7 @@ $$Volatility_t = \sum_{j=0}^{Period-1} |P_{t-j} - P_{t-j-1}| \quad \text{(path l
 reference_id: indicators_formulas_resource_013
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -264,7 +264,7 @@ $$ER_t = \begin{cases} \min\left(1.0, \frac{\Delta P_t}{Volatility_t}\right) & (
 reference_id: indicators_formulas_resource_014
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -279,7 +279,7 @@ $$SC_t = \left[ ER_t \times (FastSC - SlowSC) + SlowSC \right]^2$$
 reference_id: indicators_formulas_resource_015
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -294,7 +294,7 @@ $$AMA_t = AMA_{prev} + SC_t \times (P_t - AMA_{prev})$$
 reference_id: indicators_formulas_resource_016
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -309,7 +309,7 @@ $$Volatility_t = Volatility_{t-1} + |P_t - P_{t-1}| - |P_{t-Period} - P_{t-Perio
 reference_id: indicators_formulas_resource_017
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -324,7 +324,7 @@ $$\Delta P_t = |P_t - P_{t-Period}|$$
 reference_id: indicators_formulas_resource_018
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -339,7 +339,7 @@ $$Volatility_t = \sum_{j=0}^{Period-1} |P_{t-j} - P_{t-j-1}|$$
 reference_id: indicators_formulas_resource_019
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -357,7 +357,7 @@ $$ER_t = \begin{cases}
 reference_id: indicators_formulas_resource_020
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -372,7 +372,7 @@ $$Volatility_t = Volatility_{t-1} + |P_t - P_{t-1}| - |P_{t-Period} - P_{t-Perio
 reference_id: indicators_formulas_resource_021
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -424,7 +424,7 @@ Values = [null, null, 20, 30, 40]
 reference_id: indicators_formulas_resource_024
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -441,7 +441,7 @@ k = 2 / (Period + 1)
 reference_id: indicators_formulas_resource_025
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -458,7 +458,7 @@ EMA[Period-1] = SMA(Period)
 reference_id: indicators_formulas_resource_026
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -514,7 +514,7 @@ Values = [null, null, 110, 110, 105]
 reference_id: indicators_formulas_resource_029
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -533,7 +533,7 @@ MaType = SMA or EMA
 reference_id: indicators_formulas_resource_030
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -551,7 +551,7 @@ Lower = MA * (1 - Deviation)
 reference_id: indicators_formulas_resource_031
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -568,7 +568,7 @@ Middle = SMA(Period)
 reference_id: indicators_formulas_resource_032
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -586,7 +586,7 @@ content: preserved_verbatim
 reference_id: indicators_formulas_resource_033
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -641,7 +641,7 @@ Lower  = [null, null, 100, 100, 100]
 reference_id: indicators_formulas_resource_036
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -658,7 +658,7 @@ Z[i] = (Close[i] - SMA(Period)[i]) / StdDev(Period)[i]
 reference_id: indicators_formulas_resource_037
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -675,7 +675,7 @@ Z_clipped[i] = min(max(Z[i], -3.5), 3.5)
 reference_id: indicators_formulas_resource_038
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -692,7 +692,7 @@ Spread[i] = BasePrice[i] - TargetPrice[i]
 reference_id: indicators_formulas_resource_039
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -709,7 +709,7 @@ Relative[%] = ((Price[i] - StartPrice) / StartPrice) * 100
 reference_id: indicators_formulas_resource_040
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -727,7 +727,7 @@ PL = (UpDays / Period) * 100
 reference_id: indicators_formulas_resource_041
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -746,7 +746,7 @@ Loss[i] = Change[i] < 0 ? -Change[i] : 0
 reference_id: indicators_formulas_resource_042
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -764,7 +764,7 @@ AvgLoss = Σ(Loss[0..Period-1]) / Period
 reference_id: indicators_formulas_resource_043
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -782,7 +782,7 @@ AvgLoss[i] = (AvgLoss[i-1] × (Period-1) + Loss[i]) / Period
 reference_id: indicators_formulas_resource_044
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -802,7 +802,7 @@ RSI = (100 * AvgGain) / (AvgGain + AvgLoss)
 reference_id: indicators_formulas_resource_045
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -866,7 +866,7 @@ i=3: change=-1, gain=0, loss=1 (cumulative complete)
 reference_id: indicators_formulas_resource_048
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -885,7 +885,7 @@ SignalPeriod = 9
 reference_id: indicators_formulas_resource_049
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -902,7 +902,7 @@ MACD[i] = EMA(Close, 12)[i] - EMA(Close, 26)[i]
 reference_id: indicators_formulas_resource_050
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -922,7 +922,7 @@ The series start matters only through the seeds (EMA seed weight (1 - 2 / (Perio
 reference_id: indicators_formulas_resource_051
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -939,7 +939,7 @@ Histogram[i] = MACD[i] - Signal[i]
 reference_id: indicators_formulas_resource_052
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -956,7 +956,7 @@ content: preserved_verbatim
 reference_id: indicators_formulas_resource_053
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -973,7 +973,7 @@ BandWidth = (UpperBand - LowerBand) / MiddleBand * 100
 reference_id: indicators_formulas_resource_054
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -990,7 +990,7 @@ BOP = (Close - Open) / (High - Low)
 reference_id: indicators_formulas_resource_055
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1007,7 +1007,7 @@ TP = (High + Low + Close) / 3
 reference_id: indicators_formulas_resource_056
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1024,7 +1024,7 @@ SMA_TP = SMA(TP, Period)
 reference_id: indicators_formulas_resource_057
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1041,7 +1041,7 @@ MD = SMA(Abs(TP - SMA_TP), Period)
 reference_id: indicators_formulas_resource_058
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1058,7 +1058,7 @@ CCI = (TP - SMA_TP) / (0.015 * MD)
 reference_id: indicators_formulas_resource_059
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1077,7 +1077,7 @@ CMO = 100 * (Su - Sd) / (Su + Sd)
 reference_id: indicators_formulas_resource_060
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1097,7 +1097,7 @@ Coppock = WMA(ROC1 + ROC2, SmoothingPeriod)
 reference_id: indicators_formulas_resource_061
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1114,7 +1114,7 @@ EMA = EMA(Close, Period)
 reference_id: indicators_formulas_resource_062
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1131,7 +1131,7 @@ BullPower = High - EMA
 reference_id: indicators_formulas_resource_063
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1148,7 +1148,7 @@ BearPower = Low - EMA
 reference_id: indicators_formulas_resource_064
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1163,7 +1163,7 @@ $$ H = -\frac{1}{\ln(\text{BinCount})} \sum_{p_b > 0} p_b \ln(p_b) $$
 reference_id: indicators_formulas_resource_065
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas (Rescaled Range Analysis)"
+source_section: "Formulas (Rescaled Range Analysis)"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1178,7 +1178,7 @@ $$ E[R/S] = C \cdot N^H $$
 reference_id: indicators_formulas_resource_066
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas (Rescaled Range Analysis)"
+source_section: "Formulas (Rescaled Range Analysis)"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1193,7 +1193,7 @@ $$ H = \frac{\sum_k (x_k - \bar{x})(y_k - \bar{y})}{\sum_k (x_k - \bar{x})^2}, \
 reference_id: indicators_formulas_resource_067
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas (Ehlers)"
+source_section: "Formulas (Ehlers)"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1214,7 +1214,7 @@ Value1 = 0.66 * ((Price - Min) / (Max - Min) - 0.5) + 0.67 * PrevValue1
 reference_id: indicators_formulas_resource_068
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas (Ehlers)"
+source_section: "Formulas (Ehlers)"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1232,7 +1232,7 @@ Signal = PrevFisher
 reference_id: indicators_formulas_resource_069
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1249,7 +1249,7 @@ Upper = |Jaw - Teeth|
 reference_id: indicators_formulas_resource_070
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1266,7 +1266,7 @@ Lower = -|Teeth - Lips|  (normally displayed as a negative value)
 reference_id: indicators_formulas_resource_071
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1283,7 +1283,7 @@ Deviation = ((Close - MA) / MA) * 100
 reference_id: indicators_formulas_resource_072
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1300,7 +1300,7 @@ McClellan = EMA(Up/Down, FastPeriod) - EMA(Up/Down, SlowPeriod)
 reference_id: indicators_formulas_resource_073
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1319,7 +1319,7 @@ MoneyRatio = PositiveFlow / NegativeFlow
 reference_id: indicators_formulas_resource_074
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1336,7 +1336,7 @@ MFI = 100 - (100 / (1 + MoneyRatio))
 reference_id: indicators_formulas_resource_075
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1353,7 +1353,7 @@ Momentum = Close[i] - Close[i - Period]
 reference_id: indicators_formulas_resource_076
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1371,7 +1371,7 @@ Qstick = MA(Diff, Period)  (SMA or EMA)
 reference_id: indicators_formulas_resource_077
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1389,7 +1389,7 @@ RCI = (1 - (6 * Σd²) / (N * (N² - 1))) * 100
 reference_id: indicators_formulas_resource_078
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1406,7 +1406,7 @@ ROC = ((Close[i] - Close[i - Period]) / Close[i - Period]) * 100
 reference_id: indicators_formulas_resource_079
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1423,7 +1423,7 @@ M = EMA(12) - EMA(26)
 reference_id: indicators_formulas_resource_080
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1441,7 +1441,7 @@ PF1 = EMA(%K1, CyclePeriod/2)
 reference_id: indicators_formulas_resource_081
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1459,7 +1459,7 @@ STC = EMA(%K2, CyclePeriod/2)
 reference_id: indicators_formulas_resource_082
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas (Blau)"
+source_section: "Formulas (Blau)"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1483,7 +1483,7 @@ SMI = 100 * Diff / (0.5 * Range)
 reference_id: indicators_formulas_resource_083
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1502,7 +1502,7 @@ Slow %D = SMA(Slow %K, DPeriod)
 reference_id: indicators_formulas_resource_084
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1523,7 +1523,7 @@ TRIX = (EMA3[i] - EMA3[i-1]) / EMA3[i-1] * 100
 reference_id: indicators_formulas_resource_085
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1540,7 +1540,7 @@ UO = 100 * (4*A7 + 2*A14 + A28) / (4+2+1)
 reference_id: indicators_formulas_resource_086
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -2399,7 +2399,7 @@ public void SMA_Period3_ReturnsCorrectValues()
 reference_id: indicators_formulas_resource_141
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -2416,7 +2416,7 @@ SAR[t] = SAR[t-1] + AF * (EP - SAR[t-1])
 reference_id: indicators_formulas_resource_142
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -2435,7 +2435,7 @@ content: preserved_verbatim
 reference_id: indicators_formulas_resource_143
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -2455,7 +2455,7 @@ Signal = (RVI + 2*RVI_1 + 2*RVI_2 + RVI_3) / 6
 reference_id: indicators_formulas_resource_144
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -2472,7 +2472,7 @@ Volume = Candle.Volume
 reference_id: indicators_formulas_resource_145
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -2492,7 +2492,7 @@ Band = VWAP +/- StdDevMultiplier * sqrt(max(0, Sum(V * (P - VWAP)^2) / Sum(V))) 
 reference_id: indicators_formulas_resource_146
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -2510,7 +2510,7 @@ VPT = PrevVPT + Volume * RateOfChange
 reference_id: indicators_formulas_resource_147
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -2527,7 +2527,7 @@ content: preserved_verbatim
 reference_id: indicators_formulas_resource_148
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -2544,7 +2544,7 @@ ln(σ²[t]) = ω + α(|ε[t-1]|/σ[t-1] - √(2/π)) + γ(ε[t-1]/σ[t-1]) + β 
 reference_id: indicators_formulas_resource_149
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -2561,7 +2561,7 @@ Trace statistic = -T × Σ ln(1 - λᵢ)
 reference_id: indicators_formulas_resource_150
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -2576,7 +2576,7 @@ $$\gamma_k = \frac{1}{N} \sum_{\tau=0}^{N-1-k} \tilde{Y}_\tau \tilde{Y}_{\tau+k}
 reference_id: indicators_formulas_resource_151
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -2591,7 +2591,7 @@ $$\hat{Y}_{N} = \mu + \sum_{i=1}^p \phi_i \tilde{Y}_{N-i} + \sum_{j=1}^q \theta_
 reference_id: indicators_formulas_resource_152
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -2610,7 +2610,7 @@ DTW distance = sqrt(D(M, N))
 reference_id: indicators_formulas_resource_153
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -2627,7 +2627,7 @@ $$
 reference_id: indicators_formulas_resource_154
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -2644,7 +2644,7 @@ $$
 reference_id: indicators_formulas_resource_155
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -2661,7 +2661,7 @@ $$
 reference_id: indicators_formulas_resource_156
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -2678,7 +2678,7 @@ $$
 reference_id: indicators_formulas_resource_157
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -2695,7 +2695,7 @@ $$
 reference_id: indicators_formulas_resource_158
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -2712,7 +2712,7 @@ $$
 reference_id: indicators_formulas_resource_159
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -2727,7 +2727,7 @@ $$ \text{Range} = \max_{j=0}^{N-1}(C_{t-j}) - \min_{j=0}^{N-1}(C_{t-j}) $$
 reference_id: indicators_formulas_resource_160
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -2742,7 +2742,7 @@ $$ \Delta x = \frac{1}{N - 1} $$
 reference_id: indicators_formulas_resource_161
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -2757,7 +2757,7 @@ $$ L = \sum_{k=0}^{N-2} \sqrt{(\Delta x)^2 + \left(\frac{C_{t-k} - C_{t-k-1}}{\t
 reference_id: indicators_formulas_resource_162
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -2772,7 +2772,7 @@ $$ L = 1.0 \quad (\Delta y = 0) $$
 reference_id: indicators_formulas_resource_163
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -2787,7 +2787,7 @@ $$ D = \operatorname{Clamp}\left(1.0 + \frac{\ln(L) + \ln(2)}{\ln(2 \times (N - 
 reference_id: indicators_formulas_resource_164
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "🧮 Formulas"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```

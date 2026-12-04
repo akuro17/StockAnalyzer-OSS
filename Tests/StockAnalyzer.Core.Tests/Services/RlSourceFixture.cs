@@ -26,8 +26,8 @@ internal static class RlSourceFixture
     public static readonly DateOnly FirstDay = new(2000, 1, 1);
 
     public static readonly TrainingResourceLimits Limits = new(TrainingResourceLimits.CurrentContractVersion,
-        TrainingResourceOverrides.MaximumChannels, TrainingResourceOverrides.MaximumTensorSizeMiB,
-        TrainingResourceOverrides.MaximumSamples, TrainingResourceOverrides.MaximumEvaluationFolds,
+        TrainingResourceOverrides.MaximumChannels, TrainingResourceOverrides.LegacyTensorSizeMiB,
+        TrainingResourceOverrides.LegacyCap, TrainingResourceOverrides.MaximumEvaluationFolds,
         TrainingResourceOverrides.MaximumFeatureLag, TrainingResourceOverrides.MaximumEnsembleMembers,
         TrainingResourceOverrides.MaximumRunDurationMinutes * 60);
 

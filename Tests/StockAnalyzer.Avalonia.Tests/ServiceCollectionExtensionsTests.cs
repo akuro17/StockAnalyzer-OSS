@@ -26,6 +26,28 @@ public class ServiceCollectionExtensionsTests
     }
 
     [Fact]
+    public async System.Threading.Tasks.Task AddCommonServices_GivesSupervisedTrainingItsLimitSourceAndACoordinatorOfItsOwn()
+    {
+        var services = new ServiceCollection();
+        services.AddCommonServices(new ConfigurationBuilder().Build());
+        var provider = services.BuildServiceProvider();
+
+        var training = provider.GetRequiredService<StockAnalyzer.Core.Services.TrainingBudgetCoordinator>();
+
+        Assert.IsType<StockAnalyzer.Core.Services.ProfileTrainingLimitSource>(
+            provider.GetRequiredService<StockAnalyzer.Core.Services.ITrainingLimitSource>());
+        Assert.NotSame(provider.GetRequiredService<StockAnalyzer.Core.Services.IResourceBudgetCoordinator>(), training.Coordinator);
+        var orchestrator = provider.GetRequiredService<StockAnalyzer.Core.Services.ITrainingOrchestrator>();
+        const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        Assert.Same(training.Coordinator, orchestrator.GetType().GetField("_trainingBudgetCoordinator", fields)!.GetValue(orchestrator));
+        Assert.NotNull(orchestrator.GetType().GetField("_limitSource", fields)!.GetValue(orchestrator));
+
+        // The container owns the training coordinator and releases it with itself.
+        await provider.DisposeAsync();
+        Assert.Throws<System.ObjectDisposedException>(() => training.Coordinator.TryAcquire(1, out _));
+    }
+
+    [Fact]
     public void AddCommonServices_GivesTheMainWindowViewModelTheRegisteredBacktestColumnSettingsManager()
     {
         // IoHydrationWebAiReview T7: the container builds the view model by constructor injection, so the optional

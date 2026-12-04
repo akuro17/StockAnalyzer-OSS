@@ -19,6 +19,7 @@
     <Compile Include="..\TestDataIsolationBootstrap.cs" Link="TestDataIsolationBootstrap.cs" />
     <Compile Include="..\TestRepositoryRoot.cs" Link="TestRepositoryRoot.cs" />
     <Compile Include="..\TestTraits.cs" Link="TestTraits.cs" />
+    <Compile Include="..\FixedTrainingLimitSource.cs" Link="TestHelpers\FixedTrainingLimitSource.cs" />
     <Compile Include="..\CharacterizationSupport.cs" Link="CharacterizationSupport.cs" />
     <Compile Include="..\WorkspaceSourceTestDoubles.cs" Link="WorkspaceSourceTestDoubles.cs" />
     <Compile Include="..\ReadOnlyDataTreeFixture.cs" Link="ReadOnlyDataTreeFixture.cs" />

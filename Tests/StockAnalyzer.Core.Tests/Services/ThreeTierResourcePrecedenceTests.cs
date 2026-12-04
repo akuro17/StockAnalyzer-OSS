@@ -71,7 +71,7 @@ public sealed class ThreeTierResourcePrecedenceTests : IDisposable
             // Tier 3 static fallback when profileResources == null & env unset.
             Environment.SetEnvironmentVariable("SA_MAX_COMPOSED_TENSOR_SIZE_MB", null);
             var legacyFallback = TrainingResourceGuard.Resolve(new TrainingResourceOverrides(), profileResources: null);
-            Assert.Equal(TrainingResourceOverrides.MaximumTensorSizeMiB, legacyFallback.MaxTensorSizeMiB);
+            Assert.Equal(TrainingResourceOverrides.LegacyTensorSizeMiB, legacyFallback.MaxTensorSizeMiB);
 
             // Standard on 8 GiB preserves legacy 256 MiB (TensorShareDivisor = 8 -> no regression).
             await profileService.SelectProfileAsync(PerformanceProfile.BuiltInStandardId);

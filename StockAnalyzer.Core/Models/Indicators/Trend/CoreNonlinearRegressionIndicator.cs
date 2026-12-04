@@ -1,6 +1,9 @@
+using System.Threading;
+using StockAnalyzer.Core.Calculator;
 using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Models.Indicators.Advanced;
 using StockAnalyzer.Core.Models.Parameters;
+using StockAnalyzer.Core.Models.Settings;
 
 namespace StockAnalyzer.Core.Models.Indicators.Trend;
 
@@ -14,7 +17,7 @@ namespace StockAnalyzer.Core.Models.Indicators.Trend;
 /// every bar gets a fresh execution budget. Causal: bar t uses bars &lt;= t only.
 /// </summary>
 [StockAnalyzerIndicator(IndicatorType.NonlinearRegression)]
-public class CoreNonlinearRegressionIndicator : CoreIndicatorBase
+public class CoreNonlinearRegressionIndicator : CoreIndicatorBase, IProfileAwareIndicator
 {
     public const string ParameterBSeriesName = nameof(ParameterB);
     public const string RSquaredSeriesName = nameof(RSquared);
@@ -41,7 +44,29 @@ public class CoreNonlinearRegressionIndicator : CoreIndicatorBase
         }
     }
 
+    public void ConfigureUnchecked(CoreIndicatorParameterBase parameters)
+    {
+        if (parameters is CoreNonlinearRegressionParameter p)
+        {
+            Period = p.Period;
+            ModelType = p.ModelType;
+        }
+    }
+
+    public IIndicatorResult CalculateWithProfile(
+        IReadOnlyList<CoreCandleData> candles,
+        ResolvedPerformanceResources resources,
+        ICollection<string>? warnings = null,
+        CancellationToken cancellationToken = default)
+        => CalculateWithBudget(candles, CalculatorLimits.ResolveMaxExecutionOps(resources), cancellationToken);
+
     protected override IIndicatorResult CalculateCore(IReadOnlyList<CoreCandleData> candles)
+        => CalculateWithBudget(candles, CalculatorLimits.Default.MaxExecutionOps);
+
+    private IIndicatorResult CalculateWithBudget(
+        IReadOnlyList<CoreCandleData> candles,
+        int maxExecutionOps,
+        CancellationToken cancellationToken = default)
     {
         _values.Clear();
         ParameterB.Clear();
@@ -74,12 +99,13 @@ public class CoreNonlinearRegressionIndicator : CoreIndicatorBase
         double[] mapped = new double[Period];
         for (int i = 0; i < levels.Length; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             decimal? main = null;
             decimal? shape = null;
             decimal? rSquared = null;
             int first = i - Period + 1;
             if (first >= 0 && prices.IsComplete(first, i)
-                && TryFitWindow(levels.AsSpan(first, Period), x, fitted, mapped, out double fittedLast, out double b, out double r2))
+                && TryFitWindow(levels.AsSpan(first, Period), x, fitted, mapped, maxExecutionOps, out double fittedLast, out double b, out double r2))
             {
                 main = IndicatorCalculationHelper.ToDecimalOrNull(fittedLast);
                 shape = main.HasValue ? IndicatorCalculationHelper.ToDecimalOrNull(b) : null;
@@ -95,9 +121,9 @@ public class CoreNonlinearRegressionIndicator : CoreIndicatorBase
     }
 
     /// <summary>Fits the window with the shared kernel (<see cref="NonlinearCurveFitMath"/>); <paramref name="fitted"/> receives the curve in price at every x, <paramref name="mapped"/> is scratch. <paramref name="r2"/> is NaN where the window has no variance.</summary>
-    private bool TryFitWindow(ReadOnlySpan<double> y, double[] x, double[] fitted, double[] mapped, out double fittedLast, out double b, out double r2)
+    private bool TryFitWindow(ReadOnlySpan<double> y, double[] x, double[] fitted, double[] mapped, int maxExecutionOps, out double fittedLast, out double b, out double r2)
     {
-        bool ok = NonlinearCurveFitMath.TryFit(ModelType, x, y, fitted, mapped, out NonlinearCurveFit fit, out fittedLast, out r2);
+        bool ok = NonlinearCurveFitMath.TryFit(ModelType, x, y, fitted, mapped, out NonlinearCurveFit fit, out fittedLast, out r2, maxExecutionOps);
         b = ok ? fit.B : double.NaN;
         return ok;
     }

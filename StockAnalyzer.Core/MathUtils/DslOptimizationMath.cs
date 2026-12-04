@@ -15,8 +15,22 @@ public static partial class DslOptimizationMath
     /// <summary>Iteration cap of the 1D minimizers.</summary>
     public const int Max1dIterations = 200;
 
-    /// <summary>Iteration cap of the N-dimensional minimizers.</summary>
+    /// <summary>Iteration cap of the N-dimensional minimizers under <see cref="DslExpansionMode.StandardContract"/>.</summary>
     public const int MaxNdIterations = 500;
+
+    /// <summary>Expanded iteration cap of the N-dimensional minimizers under <see cref="DslExpansionMode.ProfileExpanded"/>.</summary>
+    public const int ExpandedMaxNdIterations = 2_000;
+
+    private static bool TryCheckIterationBudget(int iter, ref DslExecutionBudget budget)
+    {
+        if (iter >= MaxNdIterations)
+        {
+            return budget.TryConsume(1);
+        }
+
+        budget.ThrowIfCancellationRequested();
+        return true;
+    }
 
     /// <summary><c>(3 - sqrt(5)) / 2</c>: the golden-section fraction of Brent's first probe.</summary>
     private const double GoldenSectionC = 0.38196601125010515;
@@ -254,7 +268,9 @@ public static partial class DslOptimizationMath
         scoped ReadOnlySpan<double> x0,
         double tol,
         scoped Span<double> xOut,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxIter = MaxNdIterations,
+        int maxAllowedIter = MaxNdIterations)
         where TFunc : struct, INdScalarFunction
     {
         int dim = f.Dimension;
@@ -262,6 +278,11 @@ public static partial class DslOptimizationMath
         if (argErr != MathErrorCode.None)
         {
             return argErr;
+        }
+
+        if (maxIter < 1 || maxIter > maxAllowedIter)
+        {
+            return MathErrorCode.DomainError;
         }
 
         int vertexCount = dim + 1;
@@ -289,8 +310,12 @@ public static partial class DslOptimizationMath
             }
         }
 
-        for (int iter = 0; iter < MaxNdIterations; iter++)
+        for (int iter = 0; iter < maxIter; iter++)
         {
+            if (!TryCheckIterationBudget(iter, ref budget))
+            {
+                return MathErrorCode.BudgetExceeded;
+            }
             SortSimplex(simplex, values, dim, vertexCount);
 
             if (HasConverged(simplex, values, dim, vertexCount, tol))
@@ -488,7 +513,9 @@ public static partial class DslOptimizationMath
         scoped ReadOnlySpan<double> x0,
         double tol,
         scoped Span<double> xOut,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxIter = MaxNdIterations,
+        int maxAllowedIter = MaxNdIterations)
         where TFunc : struct, INdScalarFunction
     {
         int dim = f.Dimension;
@@ -496,6 +523,11 @@ public static partial class DslOptimizationMath
         if (argErr != MathErrorCode.None)
         {
             return argErr;
+        }
+
+        if (maxIter < 1 || maxIter > maxAllowedIter)
+        {
+            return MathErrorCode.DomainError;
         }
 
         Span<double> x = stackalloc double[MaxOptDimensions];
@@ -525,8 +557,12 @@ public static partial class DslOptimizationMath
             return err;
         }
 
-        for (int iter = 0; iter < MaxNdIterations; iter++)
+        for (int iter = 0; iter < maxIter; iter++)
         {
+            if (!TryCheckIterationBudget(iter, ref budget))
+            {
+                return MathErrorCode.BudgetExceeded;
+            }
             if (InfinityNorm(grad, dim) <= tol)
             {
                 x.Slice(0, dim).CopyTo(xOut);
@@ -1309,7 +1345,9 @@ public static partial class DslOptimizationMath
         scoped ReadOnlySpan<double> ub,
         double tol,
         scoped Span<double> xOut,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxIter = MaxNdIterations,
+        int maxAllowedIter = MaxNdIterations)
         where TFunc : struct, INdScalarFunction
     {
         const int historySize = 7;
@@ -1319,7 +1357,8 @@ public static partial class DslOptimizationMath
             return MathErrorCode.DimensionMismatch;
         }
 
-        if (!double.IsFinite(tol) || tol < DslTolerance.MinTol || tol > DslTolerance.MaxTol)
+        if (!double.IsFinite(tol) || tol < DslTolerance.MinTol || tol > DslTolerance.MaxTol ||
+            maxIter < 1 || maxIter > maxAllowedIter)
         {
             return MathErrorCode.DomainError;
         }
@@ -1368,8 +1407,13 @@ public static partial class DslOptimizationMath
         Span<double> y = stackalloc double[dim];
         Span<bool> activeMask = stackalloc bool[dim];
 
-        for (int iter = 0; iter < MaxNdIterations; iter++)
+        for (int iter = 0; iter < maxIter; iter++)
         {
+            if (!TryCheckIterationBudget(iter, ref budget))
+            {
+                return MathErrorCode.BudgetExceeded;
+            }
+
             double kktNorm = ComputeBoxKktResidualNorm(x, g, lb, ub, dim);
             for (int j = 0; j < dim; j++)
             {

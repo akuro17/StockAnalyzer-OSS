@@ -6,6 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 ## [Unreleased]
 
 ### Added
+- The supervised training sample limit now follows the PC: for the shapes whose memory was measured (up to 5 channels and 60 bars, LightGBM or LSTM, default or smaller model, no pretraining, fixed z-score, ensemble or CPCV) the automatic value rises up to 40,000 with the memory budget of the performance profile; other training keeps 10,000. A value set by hand is accepted up to a safe limit of the PC. Settings > Training Wizard shows these figures, and the Training Wizard shows the limit of the current settings with warnings. The MCP sandbox uses the same rules (`--enable-execution` reads the two settings files at start-up). Reinforcement learning is unchanged, except that the MCP single-ticker run now applies lowered user values.
 - Added 19 Skia series primitive renderers (SeriesPrimitiveRendererRegistry), 12 single-series render modes (SeriesRenderStyleCatalog), and per-series style and visibility controls with live chart sync (SeriesStyleEditorAdapter).
 - Added Oklab heatmap color space and ramp generation with chroma-preserving sRGB gamut mapping and WCAG AA 4.5:1 tile text contrast (HeatmapColorSpace).
 - Added MCP opt-in progressive discovery (--progressive-discovery, sa_search_tools, sa_invoke_tool), result handle listing (sa_list_result_handles), compact defaults (--compact-defaults), MaxResponseTokens response budgets, and pagination on result handles.
@@ -21,6 +22,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 - Added startup read-only mode when the Data folder is not writable, partial workspace restore protection, Tab Window drag reordering, and configurable Layout:MaxPanelTabs / Layout:MaxTabReorderDistance settings.
 
 ### Changed
+- A supervised training run with a raised limit (more than 10,000 samples, or a tensor limit above 256 MiB) whose estimated memory exceeds the profile budget runs alone; another training waits, and waiting does not count toward the 120-minute limit.
+- A queued supervised training shows that it is waiting and then `Starting` once it is admitted (also as the `stage` of `sa_get_training_status`). The Training Wizard names the setting that holds the sample limit down, and warns when even the lowest limit of 10,000 does not fit it.
+- Compatibility: an older version cannot load training limits above 256 MiB or 10,000 samples and then refuses to start training until they are lowered or the file is removed; it also rejects the analysis of a model with more than 10,000 samples in one period.
 - Unified ticker symbol canonicalization and normalization (TickerSymbol.Canonicalize, TickerHelper.NormalizeTicker) with strict 4-digit ASCII Japanese stock -T suffixing and support for continuous futures (=F) and currency pairs (=X).
 - Split the MCP technical toolset into technical (6 core tools) and technical-extended (10 specialized tools), with matching prompt filtering in McpPromptRegistry.
 - Decoupled heatmap tile rendering via HeatmapDrawOperation, unified DrawingThemeContext.ScreenGeometryEpsilon, enforced StrictEnumValidator.TryParseStrict, and aligned Change / Change % calculations to the previous close.
@@ -33,6 +37,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 - Three Line Break blocks are rebuilt on a replaced series, and index-chart views stay anchored after a symbol switch.
 - Fixed OHLCV screening column matching via OutputName, Change % calculation when the previous close is negative, RSI formula consistency between RsiOversoldCondition and SQL translation, and Portfolio P&L % headers.
 - Prevented exceptions when redocking into a full panel, removed [ThreadStatic] Skia resource leaks in ReverseWatchCurveWindow, and hardened MCP JSON and cancellation boundaries.
+- The main output series of 37 indicators (ADX, Donchian, Keltner, Jarque-Bera and others) is now listed under the indicator name and is the default; before, only their secondary series were listed, so choosing ADX evaluated +DI. Saved conditions keep the series they name. MCP screener and backtest conditions that omit outputSeriesName now use the main series, which also changes their runFingerprint; sa_calculate_indicators returns the main series first.
+- Saved conditions and registered period drivers and source indicators are not migrated: each keeps reading the output series it stored, so results do not change. A driver or source indicator saved earlier on +DI can still be named "ADX(14)", the same text as a new one on ADX; re-register or rename it to tell them apart.
+- SMI no longer leaves a series of 20 or 21 bars (with the default periods) completely empty, which made the values at bars 20 and 21 depend on how many bars followed them. The minimum is now what the first value needs (Period + Smooth1 + Smooth2 - 2); the formula and the values of series of 22 bars or more are unchanged, and the signal line starts where it did.
+- The ghost projection font size box of the chart settings offers 8 to 48, the range that is saved; before, a size above 32 could not be entered and a stored one was shown as 32.
+- MCP sandboxed training now uses Python:PythonPath of appsettings.json when it is set. A set path that is missing or is not a full file path is refused instead of falling back to the embedded Python, and a configured interpreter without the training packages makes the job fail.
 
 ### Removed & Deprecated
 - Removed public LayoutConstants.MaxPanelTabs, MAX_TAB_REORDER_DISTANCE, and MAX_TABS_PER_PANEL in favor of LayoutSettings, and marked IndicatorType.ThreeLineBreakSignal obsolete (deregistered from IndicatorFactory).

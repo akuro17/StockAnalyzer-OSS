@@ -11,6 +11,9 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="2.5.3" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="..\StockAnalyzer.Core.Tests\TestHelpers\PythonIpcTestSettingsBase.cs" Link="PythonIpcTestSettingsBase.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\..\StockAnalyzer.Core\StockAnalyzer.Core.csproj" />
   </ItemGroup>
 </Project>

@@ -57,8 +57,8 @@ public sealed class TrainingResourceSettingsTests : IDisposable
     [InlineData("{\"schema_version\":1,\"max_channels\":1.5}")]
     [InlineData("{\"schema_version\":1,\"max_channels\":1.0}")]
     [InlineData("{\"schema_version\":1,\"max_channels\":0}")]
-    [InlineData("{\"schema_version\":1,\"max_tensor_size_mib\":257}")]
-    [InlineData("{\"schema_version\":1,\"max_samples\":10001}")]
+    [InlineData("{\"schema_version\":1,\"max_tensor_size_mib\":1048577}")]   // one above AbsoluteMaximumTensorSizeMiB
+    [InlineData("{\"schema_version\":1,\"max_samples\":1048577}")]           // one above AbsoluteMaximumSamples
     public async Task InvalidFile_IsDiagnosedAndNeverOverwritten(string content)
     {
         File.WriteAllText(PathName, content);

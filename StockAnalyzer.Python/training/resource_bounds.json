@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "legacy_tensor_size_mib": 256,
+  "legacy_max_samples": 10000,
+  "absolute_max_samples": 1048576,
+  "absolute_max_tensor_size_mib": 1048576
+}

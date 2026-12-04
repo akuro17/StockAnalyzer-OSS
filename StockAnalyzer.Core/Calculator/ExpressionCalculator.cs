@@ -433,8 +433,8 @@ public static class ExpressionCalculator
         // v5 Domain D: numerical optimization
         new("opt_brent", 4, 5, "opt_brent(expr, var, a, b[, tol])"),
         new("opt_golden", 4, 5, "opt_golden(expr, var, a, b[, tol])"),
-        new("opt_nelder_mead", 3, 4, "opt_nelder_mead(expr, vars, x0[, tol])"),
-        new("opt_bfgs", 3, 4, "opt_bfgs(expr, vars, x0[, tol])"),
+        new("opt_nelder_mead", 3, 5, "opt_nelder_mead(expr, vars, x0[, tol, maxIter])"),
+        new("opt_bfgs", 3, 5, "opt_bfgs(expr, vars, x0[, tol, maxIter])"),
         // v5 Domain E: bivariate statistics, correlations and hypothesis tests
         new("cov_s", 2, 2, "cov_s(x, y)"),
         new("cov_p", 2, 2, "cov_p(x, y)"),
@@ -553,7 +553,7 @@ public static class ExpressionCalculator
         new("mat_kron", 6, 6, "mat_kron(A, rA, cA, B, rB, cB)"),
         // v6 Domain 5: constrained optimization, nonlinear systems, polynomials, stiff ODE & 2D interpolation
         new("opt_qp", 5, 6, "opt_qp(H, c, n, lb, ub[, tol])"),
-        new("opt_lbfgsb", 5, 6, "opt_lbfgsb(expr, vars, x0, lb, ub[, tol])"),
+        new("opt_lbfgsb", 5, 7, "opt_lbfgsb(expr, vars, x0, lb, ub[, tol, maxIter])"),
         new("fsolve", 3, 4, "fsolve(exprs, vars, x0[, tol])"),
         new("polyval", 2, 2, "polyval(coeffs, x)"),
         new("poly_roots_re", 1, 1, "poly_roots_re(coeffs)"),
@@ -850,10 +850,37 @@ public static class ExpressionCalculator
     }
     // DSL v11: indicator-bridge functions (ind_*), appended after the frozen v1..v10 entries; the rows are data in DslIndicatorBindingCatalog.
     .Concat(DslIndicatorBindingCatalog.FunctionInfos)
+    // DSL scalable matrix covariance/correlation extensions appended after frozen v1..v11 entries.
+    .Concat(new CalculatorFunctionInfo[]
+    {
+        new("mat_cov_cols", 3, 4, "mat_cov_cols(X, rows, cols[, ddof])"),
+        new("mat_corr_cols", 3, 3, "mat_corr_cols(X, rows, cols)"),
+    })
     .ToArray();
 
     /// <summary>Input item for sequential batch evaluation in <see cref="EvaluateBatch"/>.</summary>
     public sealed record CalculatorBatchItem(string Name, string Expression);
+
+    /// <summary>
+    /// Single source of truth for the return value kind of a built-in function,
+    /// delegating array-return checks to <see cref="CalculatorArrayFunctions.ReturnsArray"/>.
+    /// </summary>
+    public static DslFunctionReturnKind GetFunctionReturnKind(string functionName)
+    {
+        if (string.IsNullOrEmpty(functionName))
+        {
+            return DslFunctionReturnKind.Scalar;
+        }
+
+        if (CalculatorArrayFunctions.ReturnsArray(functionName))
+        {
+            return DslFunctionReturnKind.Array;
+        }
+
+        return functionName is "if_gt" or "if_ge" or "if_eq"
+            ? DslFunctionReturnKind.ScalarOrArray
+            : DslFunctionReturnKind.Scalar;
+    }
 
     /// <summary>Per-expression result produced by <see cref="EvaluateBatch"/>.</summary>
     public sealed record CalculatorBatchResult(

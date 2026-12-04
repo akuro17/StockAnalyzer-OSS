@@ -1,5 +1,6 @@
 using System;
 using System.Buffers;
+using System.Numerics;
 using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Models;
 
@@ -41,7 +42,7 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
 
             case "window_hann":
             case "window_hamming":
-                outcome = EvalWindowFunction(name, position, args, ref arena);
+                outcome = EvalWindowFunction(name, position, args, ref budget, ref arena);
                 return true;
 
             case "ema_series":
@@ -185,41 +186,69 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
 
         ReadOnlySpan<decimal> src = arena.GetSlice(args[0].Array);
         int n = src.Length;
-        if (n < 1 || n > DslArrayArena.MaxArrayLength)
+        if (n < 1 || n > arena.EffectiveMaxArrayLength)
         {
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
         }
 
-        int cost = Math.Max(1, n / 16);
-        if (!budget.TryConsume(cost))
+        if (n > DslArrayArena.MaxArrayLength)
         {
-            return CalculatorMatrixFunctions.FailMath(MathErrorCode.BudgetExceeded, position, name);
+            long log2N = Math.Max(1L, BitOperations.Log2((uint)n) + 1L);
+            if (!budget.TryConsumeOps((long)n * log2N))
+            {
+                return CalculatorMatrixFunctions.FailMath(MathErrorCode.BudgetExceeded, position, name);
+            }
+        }
+        else
+        {
+            int cost = Math.Max(1, n / 16);
+            if (!budget.TryConsume(cost))
+            {
+                return CalculatorMatrixFunctions.FailMath(MathErrorCode.BudgetExceeded, position, name);
+            }
         }
 
-        Span<double> signal = stackalloc double[n];
-        Span<double> outRe = stackalloc double[n];
-        Span<double> outIm = stackalloc double[n];
-        ToDouble(src, signal);
-        FourierTransform.Forward(signal, outRe, outIm);
-
-        if (name == "fft_re")
+        bool isPhase = name != "fft_re" && name != "fft_im";
+        long totalLong = isPhase ? (long)n * 4L : (long)n * 3L;
+        if (totalLong > int.MaxValue)
         {
-            return CalculatorMatrixFunctions.NarrowArrayResult(outRe, position, name, ref arena);
+            return CalculatorMatrixFunctions.FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        if (name == "fft_im")
+        int total = (int)totalLong;
+        double[]? rented = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(total);
+        Span<double> work = rented is null ? stackalloc double[total] : rented.AsSpan(0, total);
+        try
         {
-            return CalculatorMatrixFunctions.NarrowArrayResult(outIm, position, name, ref arena);
-        }
+            Span<double> signal = work.Slice(0, n);
+            Span<double> outRe = work.Slice(n, n);
+            Span<double> outIm = work.Slice(n * 2, n);
+            ToDouble(src, signal);
+            FourierTransform.Forward(signal, outRe, outIm);
 
-        Span<double> phase = stackalloc double[n];
-        for (int k = 0; k < n; k++)
+            if (name == "fft_re")
+            {
+                return CalculatorMatrixFunctions.NarrowArrayResult(outRe, position, name, ref arena);
+            }
+
+            if (name == "fft_im")
+            {
+                return CalculatorMatrixFunctions.NarrowArrayResult(outIm, position, name, ref arena);
+            }
+
+            Span<double> phase = work.Slice(n * 3, n);
+            for (int k = 0; k < n; k++)
+            {
+                double mag = DslElementaryMath.HypotDouble(outRe[k], outIm[k]);
+                phase[k] = mag < FftZeroMagnitudeThreshold ? 0.0 : Math.Atan2(outIm[k], outRe[k]);
+            }
+
+            return CalculatorMatrixFunctions.NarrowArrayResult(phase, position, name, ref arena);
+        }
+        finally
         {
-            double mag = DslElementaryMath.HypotDouble(outRe[k], outIm[k]);
-            phase[k] = mag < FftZeroMagnitudeThreshold ? 0.0 : Math.Atan2(outIm[k], outRe[k]);
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
         }
-
-        return CalculatorMatrixFunctions.NarrowArrayResult(phase, position, name, ref arena);
     }
 
     private static DslEvalOutcome EvalFftInverse(
@@ -242,30 +271,57 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
         }
 
-        if (imSrc.Length != n || n > DslArrayArena.MaxArrayLength)
+        if (imSrc.Length != n || n > arena.EffectiveMaxArrayLength)
         {
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        int cost = Math.Max(1, n / 16);
-        if (!budget.TryConsume(cost))
+        if (n > DslArrayArena.MaxArrayLength)
         {
-            return CalculatorMatrixFunctions.FailMath(MathErrorCode.BudgetExceeded, position, name);
+            long log2N = Math.Max(1L, BitOperations.Log2((uint)n) + 1L);
+            if (!budget.TryConsumeOps((long)n * log2N))
+            {
+                return CalculatorMatrixFunctions.FailMath(MathErrorCode.BudgetExceeded, position, name);
+            }
+        }
+        else
+        {
+            int cost = Math.Max(1, n / 16);
+            if (!budget.TryConsume(cost))
+            {
+                return CalculatorMatrixFunctions.FailMath(MathErrorCode.BudgetExceeded, position, name);
+            }
         }
 
-        Span<double> inRe = stackalloc double[n];
-        Span<double> inIm = stackalloc double[n];
-        Span<double> outRe = stackalloc double[n];
-        Span<double> outIm = stackalloc double[n];
-        ToDouble(reSrc, inRe);
-        ToDouble(imSrc, inIm);
-        FourierTransform.Inverse(inRe, inIm, outRe, outIm);
+        long totalLong = (long)n * 4L;
+        if (totalLong > int.MaxValue)
+        {
+            return CalculatorMatrixFunctions.FailMath(MathErrorCode.DimensionMismatch, position, name);
+        }
 
-        return CalculatorMatrixFunctions.NarrowArrayResult(
-            name == "ifft_re" ? outRe : outIm,
-            position,
-            name,
-            ref arena);
+        int total = (int)totalLong;
+        double[]? rented = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(total);
+        Span<double> work = rented is null ? stackalloc double[total] : rented.AsSpan(0, total);
+        try
+        {
+            Span<double> inRe = work.Slice(0, n);
+            Span<double> inIm = work.Slice(n, n);
+            Span<double> outRe = work.Slice(n * 2, n);
+            Span<double> outIm = work.Slice(n * 3, n);
+            ToDouble(reSrc, inRe);
+            ToDouble(imSrc, inIm);
+            FourierTransform.Inverse(inRe, inIm, outRe, outIm);
+
+            return CalculatorMatrixFunctions.NarrowArrayResult(
+                name == "ifft_re" ? outRe : outIm,
+                position,
+                name,
+                ref arena);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     private static DslEvalOutcome EvalConvolve(
@@ -295,33 +351,33 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
         }
 
-        int outLen;
+        long outLenLong;
         int startOffset;
         switch (mode)
         {
             case 0:
-                outLen = m + n - 1;
+                outLenLong = (long)m + n - 1L;
                 startOffset = 0;
                 break;
             case 1:
-                outLen = m;
+                outLenLong = m;
                 startOffset = (n - 1) / 2;
                 break;
             default:
                 int minLen = Math.Min(m, n);
                 int maxLen = Math.Max(m, n);
-                outLen = maxLen - minLen + 1;
+                outLenLong = (long)maxLen - minLen + 1L;
                 startOffset = minLen - 1;
                 break;
         }
 
-        if (outLen > DslArrayArena.MaxArrayLength)
+        if (outLenLong > arena.EffectiveMaxArrayLength)
         {
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        int cost = Math.Max(1, (m * n) / DslExecutionBudget.CheapOperationsPerUnit);
-        if (!budget.TryConsume(cost))
+        int outLen = (int)outLenLong;
+        if (!budget.TryConsumeOps((long)m * n))
         {
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.BudgetExceeded, position, name);
         }
@@ -361,11 +417,17 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
         string name,
         int position,
         scoped ReadOnlySpan<DslValue> args,
+        ref DslExecutionBudget budget,
         ref DslArrayArena arena)
     {
-        if (args[0].IsArray || !DslMathValidation.TryReadInt32InRange(args[0].Scalar, 1, DslArrayArena.MaxArrayLength, out int n))
+        if (args[0].IsArray || !DslMathValidation.TryReadInt32InRange(args[0].Scalar, 1, arena.EffectiveMaxArrayLength, out int n))
         {
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
+        }
+
+        if (n > DslArrayArena.MaxArrayLength && !budget.TryConsumeOps(n))
+        {
+            return CalculatorMatrixFunctions.FailMath(MathErrorCode.BudgetExceeded, position, name);
         }
 
         if (n == 1)
@@ -382,14 +444,22 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
         bool isHann = name == "window_hann";
         double a0 = isHann ? 0.5 : 0.54;
         double a1 = isHann ? 0.5 : 0.46;
-        Span<double> weights = stackalloc double[n];
-        double denom = n - 1;
-        for (int k = 0; k < n; k++)
+        double[]? rented = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(n);
+        Span<double> weights = rented is null ? stackalloc double[n] : rented.AsSpan(0, n);
+        try
         {
-            weights[k] = a0 - a1 * Math.Cos((MathConstants.TwoPi * k) / denom);
-        }
+            double denom = n - 1;
+            for (int k = 0; k < n; k++)
+            {
+                weights[k] = a0 - a1 * Math.Cos((MathConstants.TwoPi * k) / denom);
+            }
 
-        return CalculatorMatrixFunctions.NarrowArrayResult(weights, position, name, ref arena);
+            return CalculatorMatrixFunctions.NarrowArrayResult(weights, position, name, ref arena);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     private static DslEvalOutcome EvalEmaSeries(
@@ -537,27 +607,7 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
         int position,
         scoped ReadOnlySpan<DslValue> args,
         in DslArrayArena arena)
-    {
-        if (!args[0].IsArray || !args[1].IsArray || !args[2].IsArray || args[3].IsArray || args[4].IsArray)
-        {
-            return FailExpected(position, name, "(xs, ys, Z, x, y)");
-        }
-
-        ReadOnlySpan<decimal> xsDec = arena.GetSlice(args[0].Array);
-        ReadOnlySpan<decimal> ysDec = arena.GetSlice(args[1].Array);
-        ReadOnlySpan<decimal> zDec = arena.GetSlice(args[2].Array);
-        Span<double> xs = stackalloc double[xsDec.Length];
-        Span<double> ys = stackalloc double[ysDec.Length];
-        Span<double> z = stackalloc double[zDec.Length];
-        ToDouble(xsDec, xs);
-        ToDouble(ysDec, ys);
-        ToDouble(zDec, z);
-
-        return CalculatorMatrixFunctions.NarrowScalarResult(
-            DslInterpolationMath.Interp2DBilinear(xs, ys, z, (double)args[3].Scalar, (double)args[4].Scalar),
-            position,
-            name);
-    }
+        => EvalInterp2D(name, position, args, in arena, bicubic: false);
 
     // ---- DSL v6 Domain 6a: Deterministic PRNG ----
 
@@ -582,7 +632,7 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
             return FailExpected(position, name, "(n, seed[, lo, hi]) scalars");
         }
 
-        if (!DslMathValidation.TryReadInt32InRange(args[0].Scalar, 0, DslArrayArena.MaxArrayLength, out int n) ||
+        if (!DslMathValidation.TryReadInt32InRange(args[0].Scalar, 0, arena.EffectiveMaxArrayLength, out int n) ||
             !DslMathValidation.TryReadUInt64Seed(args[1].Scalar, out ulong seed))
         {
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
@@ -607,13 +657,21 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
 
         var rng = new DeterministicRng(seed);
         double span = hi - lo;
-        Span<double> samples = stackalloc double[n];
-        for (int i = 0; i < n; i++)
+        double[]? rented = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(n);
+        Span<double> samples = rented is null ? stackalloc double[n] : rented.AsSpan(0, n);
+        try
         {
-            samples[i] = lo + (span * rng.NextUnitDouble());
-        }
+            for (int i = 0; i < n; i++)
+            {
+                samples[i] = lo + (span * rng.NextUnitDouble());
+            }
 
-        return CalculatorMatrixFunctions.NarrowArrayResult(samples, position, name, ref arena);
+            return CalculatorMatrixFunctions.NarrowArrayResult(samples, position, name, ref arena);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     private static DslEvalOutcome EvalRandNorm(
@@ -637,7 +695,7 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
             return FailExpected(position, name, "(n, seed[, mu, sigma]) scalars");
         }
 
-        if (!DslMathValidation.TryReadInt32InRange(args[0].Scalar, 0, DslArrayArena.MaxArrayLength, out int n) ||
+        if (!DslMathValidation.TryReadInt32InRange(args[0].Scalar, 0, arena.EffectiveMaxArrayLength, out int n) ||
             !DslMathValidation.TryReadUInt64Seed(args[1].Scalar, out ulong seed))
         {
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
@@ -662,21 +720,29 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
 
         var rng = new DeterministicRng(seed);
         const double minU1 = 1.0 / (1UL << 53);
-        Span<double> samples = stackalloc double[n];
-        for (int i = 0; i < n; i += 2)
+        double[]? rented = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(n);
+        Span<double> samples = rented is null ? stackalloc double[n] : rented.AsSpan(0, n);
+        try
         {
-            double u1 = Math.Max(rng.NextUnitDouble(), minU1);
-            double u2 = rng.NextUnitDouble();
-            double radius = Math.Sqrt(-2.0 * Math.Log(u1));
-            double angle = MathConstants.TwoPi * u2;
-            samples[i] = mu + (sigma * radius * Math.Cos(angle));
-            if (i + 1 < n)
+            for (int i = 0; i < n; i += 2)
             {
-                samples[i + 1] = mu + (sigma * radius * Math.Sin(angle));
+                double u1 = Math.Max(rng.NextUnitDouble(), minU1);
+                double u2 = rng.NextUnitDouble();
+                double radius = Math.Sqrt(-2.0 * Math.Log(u1));
+                double angle = MathConstants.TwoPi * u2;
+                samples[i] = mu + (sigma * radius * Math.Cos(angle));
+                if (i + 1 < n)
+                {
+                    samples[i + 1] = mu + (sigma * radius * Math.Sin(angle));
+                }
             }
-        }
 
-        return CalculatorMatrixFunctions.NarrowArrayResult(samples, position, name, ref arena);
+            return CalculatorMatrixFunctions.NarrowArrayResult(samples, position, name, ref arena);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     private static DslEvalOutcome EvalRandInt(
@@ -691,7 +757,7 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
             return FailExpected(position, name, "(n, lo, hi, seed) scalars");
         }
 
-        if (!DslMathValidation.TryReadInt32InRange(args[0].Scalar, 0, DslArrayArena.MaxArrayLength, out int n) ||
+        if (!DslMathValidation.TryReadInt32InRange(args[0].Scalar, 0, arena.EffectiveMaxArrayLength, out int n) ||
             !DslMathValidation.TryReadUInt64Seed(args[3].Scalar, out ulong seed))
         {
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
@@ -817,30 +883,40 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
         }
 
-        Span<double> values = stackalloc double[n];
-        Span<int> groupIds = stackalloc int[n];
-        for (int i = 0; i < n; i++)
+        double[]? rentedValues = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(n);
+        int[]? rentedGroups = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<int>.Rent(n);
+        try
         {
-            if (!DslMathValidation.TryReadInt32InRange(
-                    groupDec[i],
-                    DslBivariateAndTestMath.AnovaMinGroupId,
-                    DslBivariateAndTestMath.AnovaMaxGroupId,
-                    out groupIds[i]))
+            Span<double> values = rentedValues is null ? stackalloc double[n] : rentedValues.AsSpan(0, n);
+            Span<int> groupIds = rentedGroups is null ? stackalloc int[n] : rentedGroups.AsSpan(0, n);
+            for (int i = 0; i < n; i++)
             {
-                return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
+                if (!DslMathValidation.TryReadInt32InRange(
+                        groupDec[i],
+                        DslBivariateAndTestMath.AnovaMinGroupId,
+                        DslBivariateAndTestMath.AnovaMaxGroupId,
+                        out groupIds[i]))
+                {
+                    return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
+                }
+
+                values[i] = (double)valuesDec[i];
             }
 
-            values[i] = (double)valuesDec[i];
-        }
+            Span<double> output = stackalloc double[4];
+            MathErrorCode err = DslBivariateAndTestMath.Anova1Way(values, groupIds, output);
+            if (err != MathErrorCode.None)
+            {
+                return CalculatorMatrixFunctions.FailMath(err, position, name);
+            }
 
-        Span<double> output = stackalloc double[4];
-        MathErrorCode err = DslBivariateAndTestMath.Anova1Way(values, groupIds, output);
-        if (err != MathErrorCode.None)
+            return CalculatorMatrixFunctions.NarrowArrayResult(output, position, name, ref arena);
+        }
+        finally
         {
-            return CalculatorMatrixFunctions.FailMath(err, position, name);
+            if (rentedValues is not null) LargeBufferPool<double>.Return(rentedValues);
+            if (rentedGroups is not null) LargeBufferPool<int>.Return(rentedGroups);
         }
-
-        return CalculatorMatrixFunctions.NarrowArrayResult(output, position, name, ref arena);
     }
 
     private static DslEvalOutcome EvalChi2Gof(
@@ -867,18 +943,34 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
         }
 
-        Span<double> observed = stackalloc double[k];
-        Span<double> expected = stackalloc double[k];
-        ToDouble(obsDec, observed);
-        ToDouble(expDec, expected);
-        Span<double> output = stackalloc double[3];
-        MathErrorCode err = DslBivariateAndTestMath.Chi2Gof(observed, expected, output);
-        if (err != MathErrorCode.None)
+        long totalLong = (long)k * 2L;
+        if (totalLong > int.MaxValue)
         {
-            return CalculatorMatrixFunctions.FailMath(err, position, name);
+            return CalculatorMatrixFunctions.FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        return CalculatorMatrixFunctions.NarrowArrayResult(output, position, name, ref arena);
+        int total = (int)totalLong;
+        double[]? rented = total <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(total);
+        Span<double> work = rented is null ? stackalloc double[total] : rented.AsSpan(0, total);
+        try
+        {
+            Span<double> observed = work.Slice(0, k);
+            Span<double> expected = work.Slice(k, k);
+            ToDouble(obsDec, observed);
+            ToDouble(expDec, expected);
+            Span<double> output = stackalloc double[3];
+            MathErrorCode err = DslBivariateAndTestMath.Chi2Gof(observed, expected, output);
+            if (err != MathErrorCode.None)
+            {
+                return CalculatorMatrixFunctions.FailMath(err, position, name);
+            }
+
+            return CalculatorMatrixFunctions.NarrowArrayResult(output, position, name, ref arena);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     private static DslEvalOutcome EvalMannWhitneyU(
@@ -896,23 +988,35 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
         ReadOnlySpan<decimal> yDec = arena.GetSlice(args[1].Array);
         int n1 = xDec.Length;
         int n2 = yDec.Length;
-        if (n1 < 2 || n2 < 2 || n1 + n2 > DslArrayArena.MaxArrayLength)
+        int maxTotal = arena.EffectiveMaxArrayLength;
+        long totalLong = (long)n1 + n2;
+        if (n1 < 2 || n2 < 2 || totalLong > maxTotal)
         {
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
         }
 
-        Span<double> x = stackalloc double[n1];
-        Span<double> y = stackalloc double[n2];
-        ToDouble(xDec, x);
-        ToDouble(yDec, y);
-        Span<double> output = stackalloc double[2];
-        MathErrorCode err = DslBivariateAndTestMath.MannWhitneyU(x, y, output);
-        if (err != MathErrorCode.None)
+        int total = (int)totalLong;
+        double[]? rented = total <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(total);
+        Span<double> work = rented is null ? stackalloc double[total] : rented.AsSpan(0, total);
+        try
         {
-            return CalculatorMatrixFunctions.FailMath(err, position, name);
-        }
+            Span<double> x = work.Slice(0, n1);
+            Span<double> y = work.Slice(n1, n2);
+            ToDouble(xDec, x);
+            ToDouble(yDec, y);
+            Span<double> output = stackalloc double[2];
+            MathErrorCode err = DslBivariateAndTestMath.MannWhitneyU(x, y, output, maxTotal);
+            if (err != MathErrorCode.None)
+            {
+                return CalculatorMatrixFunctions.FailMath(err, position, name);
+            }
 
-        return CalculatorMatrixFunctions.NarrowArrayResult(output, position, name, ref arena);
+            return CalculatorMatrixFunctions.NarrowArrayResult(output, position, name, ref arena);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     private static DslEvalOutcome EvalOlsStats(
@@ -936,23 +1040,40 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
         }
 
         int p = xDec.Length / n;
-        if (p < 1 || p > DslRegressionMath.MaxFeatures)
+        int maxFeatures = CalculatorMatrixFunctions.GetMaxFeatures(in arena);
+        if (p < 1 || p > maxFeatures)
         {
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        Span<double> xBuf = stackalloc double[xDec.Length];
-        Span<double> yBuf = stackalloc double[n];
-        ToDouble(xDec, xBuf);
-        ToDouble(yDec, yBuf);
-        Span<double> output = stackalloc double[5];
-        MathErrorCode err = DslBivariateAndTestMath.OlsStats(xBuf, n, p, yBuf, output, ref budget);
-        if (err != MathErrorCode.None)
+        long totalLong = (long)xDec.Length + n;
+        if (totalLong > int.MaxValue)
         {
-            return CalculatorMatrixFunctions.FailMath(err, position, name);
+            return CalculatorMatrixFunctions.FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        return CalculatorMatrixFunctions.NarrowArrayResult(output, position, name, ref arena);
+        int total = (int)totalLong;
+        double[]? rented = total <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(total);
+        Span<double> work = rented is null ? stackalloc double[total] : rented.AsSpan(0, total);
+        try
+        {
+            Span<double> xBuf = work.Slice(0, xDec.Length);
+            Span<double> yBuf = work.Slice(xDec.Length, n);
+            ToDouble(xDec, xBuf);
+            ToDouble(yDec, yBuf);
+            Span<double> output = stackalloc double[5];
+            MathErrorCode err = DslBivariateAndTestMath.OlsStats(xBuf, n, p, yBuf, output, ref budget, arena.EffectiveMaxArrayLength, maxFeatures);
+            if (err != MathErrorCode.None)
+            {
+                return CalculatorMatrixFunctions.FailMath(err, position, name);
+            }
+
+            return CalculatorMatrixFunctions.NarrowArrayResult(output, position, name, ref arena);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     // ---- DSL v6 Domain 6d: Econometric & Time-Series Wrappers ----
@@ -989,21 +1110,22 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.BudgetExceeded, position, name);
         }
 
-        Span<double> win = stackalloc double[n];
-        ToDouble(src, win);
         int scratchLen = StationarityTestMath.ScratchLength(n, lagOrder);
-        double[]? rented = null;
+        long totalLong = (long)n + scratchLen;
+        if (totalLong > int.MaxValue)
+        {
+            return CalculatorMatrixFunctions.FailMath(MathErrorCode.DimensionMismatch, position, name);
+        }
+
+        double[]? rentedWin = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(n);
+        double[]? rented = scratchLen <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(scratchLen);
+        Span<double> win = rentedWin is null ? stackalloc double[n] : rentedWin.AsSpan(0, n);
         Span<double> scratch = scratchLen <= MathBufferLimits.StackAllocThreshold
             ? stackalloc double[scratchLen]
-            : default;
+            : rented!.AsSpan(0, scratchLen);
         try
         {
-            if (scratchLen > MathBufferLimits.StackAllocThreshold)
-            {
-                rented = ArrayPool<double>.Shared.Rent(scratchLen);
-                scratch = rented.AsSpan(0, scratchLen);
-            }
-
+            ToDouble(src, win);
             if (!StationarityTestMath.TryAugmentedDickeyFuller(win, lagOrder, 1e-12, scratch, out AugmentedDickeyFullerResult res))
             {
                 return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
@@ -1023,10 +1145,8 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
         }
         finally
         {
-            if (rented is not null)
-            {
-                ArrayPool<double>.Shared.Return(rented);
-            }
+            if (rentedWin is not null) LargeBufferPool<double>.Return(rentedWin);
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
         }
     }
 
@@ -1049,30 +1169,46 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
         }
 
-        Span<double> win = stackalloc double[n];
-        ToDouble(src, win);
-        if (!WindowMoments.TryCompute(win, FlatWindowRule.Series, out WindowMoments moments))
+        double[]? rented = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(n);
+        Span<double> win = rented is null ? stackalloc double[n] : rented.AsSpan(0, n);
+        try
         {
-            return CalculatorMatrixFunctions.FailMath(MathErrorCode.NonFiniteResult, position, name);
-        }
+            ToDouble(src, win);
+            if (!WindowMoments.TryCompute(win, FlatWindowRule.Series, out WindowMoments moments))
+            {
+                return CalculatorMatrixFunctions.FailMath(MathErrorCode.NonFiniteResult, position, name);
+            }
 
-        if (moments.IsFlat)
+            if (moments.IsFlat)
+            {
+                return CalculatorMatrixFunctions.FailMath(MathErrorCode.DivisionByZero, position, name);
+            }
+
+            if (n > DslArrayArena.MaxArrayLength)
+            {
+                long lagMax = Math.Max(1L, (long)Math.Floor(4.0 * Math.Pow(n / 100.0, 0.25)));
+                if (!budget.TryConsumeOps((long)n * lagMax))
+                {
+                    return CalculatorMatrixFunctions.FailMath(MathErrorCode.BudgetExceeded, position, name);
+                }
+            }
+            else if (!budget.TryConsume(Math.Max(1, n / DslExecutionBudget.CheapOperationsPerUnit)))
+            {
+                return CalculatorMatrixFunctions.FailMath(MathErrorCode.BudgetExceeded, position, name);
+            }
+
+            double stat = ArimaMath.ComputeKpssStatistic(win);
+            if (double.IsNaN(stat))
+            {
+                return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
+            }
+
+            return CalculatorMatrixFunctions.NarrowScalarResult(MathResult<double>.Ok(stat), position, name);
+        }
+        finally
         {
-            return CalculatorMatrixFunctions.FailMath(MathErrorCode.DivisionByZero, position, name);
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
         }
-
-        if (!budget.TryConsume(Math.Max(1, n / DslExecutionBudget.CheapOperationsPerUnit)))
-        {
-            return CalculatorMatrixFunctions.FailMath(MathErrorCode.BudgetExceeded, position, name);
-        }
-
-        double stat = ArimaMath.ComputeKpssStatistic(win);
-        if (double.IsNaN(stat))
-        {
-            return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
-        }
-
-        return CalculatorMatrixFunctions.NarrowScalarResult(MathResult<double>.Ok(stat), position, name);
     }
 
     private static DslEvalOutcome EvalHurst(
@@ -1095,32 +1231,40 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
         }
 
-        Span<double> win = stackalloc double[n];
-        ToDouble(src, win);
-        if (!WindowMoments.TryCompute(win, FlatWindowRule.Series, out WindowMoments moments))
+        double[]? rented = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(n);
+        Span<double> win = rented is null ? stackalloc double[n] : rented.AsSpan(0, n);
+        try
         {
-            return CalculatorMatrixFunctions.FailMath(MathErrorCode.NonFiniteResult, position, name);
-        }
+            ToDouble(src, win);
+            if (!WindowMoments.TryCompute(win, FlatWindowRule.Series, out WindowMoments moments))
+            {
+                return CalculatorMatrixFunctions.FailMath(MathErrorCode.NonFiniteResult, position, name);
+            }
 
-        if (moments.IsFlat)
+            if (moments.IsFlat)
+            {
+                return CalculatorMatrixFunctions.FailMath(MathErrorCode.DivisionByZero, position, name);
+            }
+
+            if (!budget.TryConsume(Math.Max(1, n / DslExecutionBudget.CheapOperationsPerUnit)))
+            {
+                return CalculatorMatrixFunctions.FailMath(MathErrorCode.BudgetExceeded, position, name);
+            }
+
+            double exp = isDfa
+                ? HurstMath.DetrendedFluctuationExponent(win)
+                : HurstMath.Exponent(win);
+            if (double.IsNaN(exp))
+            {
+                return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
+            }
+
+            return CalculatorMatrixFunctions.NarrowScalarResult(MathResult<double>.Ok(exp), position, name);
+        }
+        finally
         {
-            return CalculatorMatrixFunctions.FailMath(MathErrorCode.DivisionByZero, position, name);
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
         }
-
-        if (!budget.TryConsume(Math.Max(1, n / DslExecutionBudget.CheapOperationsPerUnit)))
-        {
-            return CalculatorMatrixFunctions.FailMath(MathErrorCode.BudgetExceeded, position, name);
-        }
-
-        double exp = isDfa
-            ? HurstMath.DetrendedFluctuationExponent(win)
-            : HurstMath.Exponent(win);
-        if (double.IsNaN(exp))
-        {
-            return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
-        }
-
-        return CalculatorMatrixFunctions.NarrowScalarResult(MathResult<double>.Ok(exp), position, name);
     }
 
     private static DslEvalOutcome EvalGarch11Fit(
@@ -1147,7 +1291,7 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.BudgetExceeded, position, name);
         }
 
-        double[] rented = ArrayPool<double>.Shared.Rent(n);
+        double[] rented = LargeBufferPool<double>.Rent(n);
         try
         {
             Span<double> buf = rented.AsSpan(0, n);
@@ -1177,7 +1321,7 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
         }
         finally
         {
-            ArrayPool<double>.Shared.Return(rented);
+            LargeBufferPool<double>.Return(rented);
         }
     }
 
@@ -1246,21 +1390,31 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
         }
 
-        Span<int> serialDates = stackalloc int[n];
-        for (int i = 0; i < n; i++)
+        int[]? rentedDates = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<int>.Rent(n);
+        double[]? rentedCf = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(n);
+        try
         {
-            if (!DslQuantAndInfoMath.TryReadSerialDate(dateDec[i], out serialDates[i]))
+            Span<int> serialDates = rentedDates is null ? stackalloc int[n] : rentedDates.AsSpan(0, n);
+            for (int i = 0; i < n; i++)
             {
-                return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
+                if (!DslQuantAndInfoMath.TryReadSerialDate(dateDec[i], out serialDates[i]))
+                {
+                    return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
+                }
             }
-        }
 
-        Span<double> cashFlows = stackalloc double[n];
-        ToDouble(cfDec, cashFlows);
-        return CalculatorMatrixFunctions.NarrowScalarResult(
-            DslQuantAndInfoMath.Xnpv((double)args[0].Scalar, cashFlows, serialDates),
-            position,
-            name);
+            Span<double> cashFlows = rentedCf is null ? stackalloc double[n] : rentedCf.AsSpan(0, n);
+            ToDouble(cfDec, cashFlows);
+            return CalculatorMatrixFunctions.NarrowScalarResult(
+                DslQuantAndInfoMath.Xnpv((double)args[0].Scalar, cashFlows, serialDates),
+                position,
+                name);
+        }
+        finally
+        {
+            if (rentedDates is not null) LargeBufferPool<int>.Return(rentedDates);
+            if (rentedCf is not null) LargeBufferPool<double>.Return(rentedCf);
+        }
     }
 
     private static DslEvalOutcome EvalXirr(
@@ -1288,22 +1442,32 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
         }
 
-        Span<int> serialDates = stackalloc int[n];
-        for (int i = 0; i < n; i++)
+        int[]? rentedDates = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<int>.Rent(n);
+        double[]? rentedCf = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(n);
+        try
         {
-            if (!DslQuantAndInfoMath.TryReadSerialDate(dateDec[i], out serialDates[i]))
+            Span<int> serialDates = rentedDates is null ? stackalloc int[n] : rentedDates.AsSpan(0, n);
+            for (int i = 0; i < n; i++)
             {
-                return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
+                if (!DslQuantAndInfoMath.TryReadSerialDate(dateDec[i], out serialDates[i]))
+                {
+                    return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
+                }
             }
-        }
 
-        Span<double> cashFlows = stackalloc double[n];
-        ToDouble(cfDec, cashFlows);
-        double guess = args.Length == 3 ? (double)args[2].Scalar : DslQuantAndInfoMath.IrrDefaultGuess;
-        return CalculatorMatrixFunctions.NarrowScalarResult(
-            DslQuantAndInfoMath.Xirr(cashFlows, serialDates, guess, ref budget),
-            position,
-            name);
+            Span<double> cashFlows = rentedCf is null ? stackalloc double[n] : rentedCf.AsSpan(0, n);
+            ToDouble(cfDec, cashFlows);
+            double guess = args.Length == 3 ? (double)args[2].Scalar : DslQuantAndInfoMath.IrrDefaultGuess;
+            return CalculatorMatrixFunctions.NarrowScalarResult(
+                DslQuantAndInfoMath.Xirr(cashFlows, serialDates, guess, ref budget),
+                position,
+                name);
+        }
+        finally
+        {
+            if (rentedDates is not null) LargeBufferPool<int>.Return(rentedDates);
+            if (rentedCf is not null) LargeBufferPool<double>.Return(rentedCf);
+        }
     }
 
     private static DslEvalOutcome AllocateEmptyArray(int position, string name, ref DslArrayArena arena)
@@ -1323,6 +1487,14 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
         int position,
         scoped ReadOnlySpan<DslValue> args,
         in DslArrayArena arena)
+        => EvalInterp2D(name, position, args, in arena, bicubic: true);
+
+    private static DslEvalOutcome EvalInterp2D(
+        string name,
+        int position,
+        scoped ReadOnlySpan<DslValue> args,
+        in DslArrayArena arena,
+        bool bicubic)
     {
         if (!args[0].IsArray || !args[1].IsArray || !args[2].IsArray || args[3].IsArray || args[4].IsArray)
         {
@@ -1334,18 +1506,25 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
         ReadOnlySpan<decimal> zDec = arena.GetSlice(args[2].Array);
         int nx = xsDec.Length;
         int ny = ysDec.Length;
-        if (nx < 3 || ny < 3)
+        int minGrid = bicubic ? 3 : 2;
+        if (nx < minGrid || ny < minGrid)
         {
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
         }
 
-        if (zDec.Length != nx * ny)
+        if (zDec.Length != (long)nx * ny)
         {
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        int total = nx + ny + zDec.Length;
-        double[]? rented = total <= MathBufferLimits.StackAllocThreshold ? null : ArrayPool<double>.Shared.Rent(total);
+        long totalLong = (long)nx + ny + zDec.Length;
+        if (totalLong > int.MaxValue)
+        {
+            return CalculatorMatrixFunctions.FailMath(MathErrorCode.DimensionMismatch, position, name);
+        }
+
+        int total = (int)totalLong;
+        double[]? rented = total <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(total);
         Span<double> work = rented is null ? stackalloc double[total] : rented.AsSpan(0, total);
         try
         {
@@ -1355,16 +1534,18 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
             ToDouble(xsDec, xs);
             ToDouble(ysDec, ys);
             ToDouble(zDec, z);
-            return CalculatorMatrixFunctions.NarrowScalarResult(
-                DslInterpolationMath.Interp2DBicubic(xs, ys, z, (double)args[3].Scalar, (double)args[4].Scalar),
-                position,
-                name);
+            double x = (double)args[3].Scalar;
+            double y = (double)args[4].Scalar;
+            MathResult<double> result = bicubic
+                ? DslInterpolationMath.Interp2DBicubic(xs, ys, z, x, y)
+                : DslInterpolationMath.Interp2DBilinear(xs, ys, z, x, y);
+            return CalculatorMatrixFunctions.NarrowScalarResult(result, position, name);
         }
         finally
         {
             if (rented is not null)
             {
-                ArrayPool<double>.Shared.Return(rented, clearArray: false);
+                LargeBufferPool<double>.Return(rented, clearArray: false);
             }
         }
     }
@@ -1416,14 +1597,30 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
         double initX = !initialIsPosterior ? (double)args[3].Scalar : (double)src[0];
         double initP = args.Length >= 5 ? (double)args[4].Scalar : r;
 
-        Span<double> series = stackalloc double[n];
-        Span<double> output = stackalloc double[n];
-        ToDouble(src, series);
+        long totalLong = (long)n * 2L;
+        if (totalLong > int.MaxValue)
+        {
+            return CalculatorMatrixFunctions.FailMath(MathErrorCode.DimensionMismatch, position, name);
+        }
 
-        MathErrorCode err = DslTimeSeriesMath.Kalman1DFilter(series, q, r, initX, initP, output, ref budget, initialIsPosterior);
-        return err != MathErrorCode.None
-            ? CalculatorMatrixFunctions.FailMath(err, position, name)
-            : CalculatorMatrixFunctions.NarrowArrayResult(output, position, name, ref arena);
+        int total = (int)totalLong;
+        double[]? rented = total <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(total);
+        Span<double> work = rented is null ? stackalloc double[total] : rented.AsSpan(0, total);
+        try
+        {
+            Span<double> series = work.Slice(0, n);
+            Span<double> output = work.Slice(n, n);
+            ToDouble(src, series);
+
+            MathErrorCode err = DslTimeSeriesMath.Kalman1DFilter(series, q, r, initX, initP, output, ref budget, initialIsPosterior, arena.EffectiveMaxArrayLength);
+            return err != MathErrorCode.None
+                ? CalculatorMatrixFunctions.FailMath(err, position, name)
+                : CalculatorMatrixFunctions.NarrowArrayResult(output, position, name, ref arena);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     private static DslEvalOutcome EvalGrangerTest(
@@ -1457,8 +1654,14 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
         }
 
         int n = xDec.Length;
-        int needed = n * 2;
-        double[]? rented = needed <= MathBufferLimits.StackAllocThreshold ? null : ArrayPool<double>.Shared.Rent(needed);
+        long neededLong = (long)n * 2L;
+        if (neededLong > int.MaxValue)
+        {
+            return CalculatorMatrixFunctions.FailMath(MathErrorCode.DimensionMismatch, position, name);
+        }
+
+        int needed = (int)neededLong;
+        double[]? rented = needed <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(needed);
         Span<double> work = rented is null ? stackalloc double[needed] : rented.AsSpan(0, needed);
         try
         {
@@ -1477,7 +1680,7 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
         {
             if (rented is not null)
             {
-                ArrayPool<double>.Shared.Return(rented, clearArray: false);
+                LargeBufferPool<double>.Return(rented, clearArray: false);
             }
         }
     }
@@ -1502,8 +1705,14 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
         }
 
         int n = xDec.Length;
-        int needed = n * 2;
-        double[]? rented = needed <= MathBufferLimits.StackAllocThreshold ? null : ArrayPool<double>.Shared.Rent(needed);
+        long neededLong = (long)n * 2L;
+        if (neededLong > int.MaxValue)
+        {
+            return CalculatorMatrixFunctions.FailMath(MathErrorCode.DimensionMismatch, position, name);
+        }
+
+        int needed = (int)neededLong;
+        double[]? rented = needed <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(needed);
         Span<double> work = rented is null ? stackalloc double[needed] : rented.AsSpan(0, needed);
         try
         {
@@ -1513,7 +1722,7 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
             ToDouble(yDec, y);
 
             Span<double> output = stackalloc double[3];
-            MathErrorCode err = DslTimeSeriesMath.JohansenTest(x, y, output, ref budget);
+            MathErrorCode err = DslTimeSeriesMath.JohansenTest(x, y, output, ref budget, arena.EffectiveMaxArrayLength);
             return err != MathErrorCode.None
                 ? CalculatorMatrixFunctions.FailMath(err, position, name)
                 : CalculatorMatrixFunctions.NarrowArrayResult(output, position, name, ref arena);
@@ -1522,7 +1731,7 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
         {
             if (rented is not null)
             {
-                ArrayPool<double>.Shared.Return(rented, clearArray: false);
+                LargeBufferPool<double>.Return(rented, clearArray: false);
             }
         }
     }
@@ -1549,14 +1758,14 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
 
         ReadOnlySpan<decimal> src = arena.GetSlice(args[0].Array);
         int n = src.Length;
-        double[]? rented = n <= MathBufferLimits.StackAllocThreshold ? null : ArrayPool<double>.Shared.Rent(n);
+        double[]? rented = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(n);
         Span<double> series = rented is null ? stackalloc double[n] : rented.AsSpan(0, n);
         try
         {
             ToDouble(src, series);
 
             Span<double> output = stackalloc double[p + q + 2];
-            MathErrorCode err = DslTimeSeriesMath.ArimaFit(series, p, d, q, output, ref budget);
+            MathErrorCode err = DslTimeSeriesMath.ArimaFit(series, p, d, q, output, ref budget, arena.EffectiveMaxArrayLength);
             return err != MathErrorCode.None
                 ? CalculatorMatrixFunctions.FailMath(err, position, name)
                 : CalculatorMatrixFunctions.NarrowArrayResult(output, position, name, ref arena);
@@ -1565,7 +1774,7 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
         {
             if (rented is not null)
             {
-                ArrayPool<double>.Shared.Return(rented, clearArray: false);
+                LargeBufferPool<double>.Return(rented, clearArray: false);
             }
         }
     }
@@ -1593,14 +1802,14 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
 
         ReadOnlySpan<decimal> src = arena.GetSlice(args[0].Array);
         int n = src.Length;
-        double[]? rented = n <= MathBufferLimits.StackAllocThreshold ? null : ArrayPool<double>.Shared.Rent(n);
+        double[]? rented = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(n);
         Span<double> series = rented is null ? stackalloc double[n] : rented.AsSpan(0, n);
         try
         {
             ToDouble(src, series);
 
             Span<double> output = stackalloc double[horizon * 2];
-            MathErrorCode err = DslTimeSeriesMath.ArimaForecast(series, p, d, q, horizon, output, ref budget);
+            MathErrorCode err = DslTimeSeriesMath.ArimaForecast(series, p, d, q, horizon, output, ref budget, arena.EffectiveMaxArrayLength);
             return err != MathErrorCode.None
                 ? CalculatorMatrixFunctions.FailMath(err, position, name)
                 : CalculatorMatrixFunctions.NarrowArrayResult(output, position, name, ref arena);
@@ -1609,7 +1818,7 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
         {
             if (rented is not null)
             {
-                ArrayPool<double>.Shared.Return(rented, clearArray: false);
+                LargeBufferPool<double>.Return(rented, clearArray: false);
             }
         }
     }
@@ -1629,28 +1838,46 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
         ReadOnlySpan<decimal> xDec = arena.GetSlice(args[0].Array);
         ReadOnlySpan<decimal> muDec = arena.GetSlice(args[1].Array);
         ReadOnlySpan<decimal> covDec = arena.GetSlice(args[2].Array);
+        int maxDim = CalculatorMatrixFunctions.GetMaxMatrixDim(in arena);
         int k = xDec.Length;
         if (k == 0)
         {
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
         }
 
-        if (k > DslLinearAlgebraMath.MaxMatrixDim || muDec.Length != k || covDec.Length != k * k)
+        long kkLong = (long)k * k;
+        if (k > maxDim || kkLong > arena.EffectiveMaxArrayLength || muDec.Length != k || covDec.Length != kkLong)
         {
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        Span<double> x = stackalloc double[k];
-        Span<double> mu = stackalloc double[k];
-        Span<double> cov = stackalloc double[k * k];
-        ToDouble(xDec, x);
-        ToDouble(muDec, mu);
-        ToDouble(covDec, cov);
+        int kk = (int)kkLong;
+        long total = (k * 2L) + kkLong;
+        if (total > int.MaxValue)
+        {
+            return CalculatorMatrixFunctions.FailMath(MathErrorCode.DimensionMismatch, position, name);
+        }
 
-        return CalculatorArrayFunctions.ToEvalOutcome(
-            CalculatorElementaryFunctions.FromMathResult(
-                DslProbabilityDistributionsMath.MvNormLogPdf(x, mu, cov, ref budget),
-                position,
-                name));
+        double[]? rented = total <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent((int)total);
+        Span<double> work = rented is null ? stackalloc double[(int)total] : rented.AsSpan(0, (int)total);
+        try
+        {
+            Span<double> x = work.Slice(0, k);
+            Span<double> mu = work.Slice(k, k);
+            Span<double> cov = work.Slice(k * 2, kk);
+            ToDouble(xDec, x);
+            ToDouble(muDec, mu);
+            ToDouble(covDec, cov);
+
+            return CalculatorArrayFunctions.ToEvalOutcome(
+                CalculatorElementaryFunctions.FromMathResult(
+                    DslProbabilityDistributionsMath.MvNormLogPdf(x, mu, cov, ref budget, maxDim),
+                    position,
+                    name));
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 }

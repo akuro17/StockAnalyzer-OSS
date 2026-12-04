@@ -52,6 +52,9 @@ internal sealed class McpServerRuntime : IDisposable
 
     public McpMessageDispatcher Dispatcher { get; }
 
+    /// <summary>Only for tests: what the composition registered.</summary>
+    internal IServiceProvider Services => _services;
+
     public void Dispose() => _services.Dispose();
 }
 
@@ -121,6 +124,7 @@ internal static class McpServerComposition
     /// <param name="toolsets">Optional CLI <c>--toolset</c> profile names restricting registered read-only tools; null registers all.</param>
     /// <param name="responseFormat">Selects whether <c>tools/call</c> emits <c>structuredContent</c> (<see cref="McpResponseFormat.Dual"/>) or omits it (<see cref="McpResponseFormat.TextOnly"/>).</param>
     /// <param name="compactDefaults">When true (<c>--compact-defaults</c>), allowlisted tools default to compact/rounded outputs when callers omit formatting parameters.</param>
+    /// <param name="trainingLimitSource">The user settings and machine behind the supervised training limits (with <paramref name="enableExecution"/>); null reads no user file and keeps the legacy limits.</param>
     /// <param name="progressiveDiscovery">When true (<c>--progressive-discovery</c>), <c>tools/list</c> exposes only <c>sa_search_tools</c> and <c>sa_invoke_tool</c> (plus <c>sa_invoke_action</c> when non-read-only tools are active) while keeping all active tools callable on demand.</param>
     public static McpServerRuntime Create(
         IConfiguration configuration,
@@ -143,7 +147,8 @@ internal static class McpServerComposition
         IReadOnlyList<string>? toolsets = null,
         McpResponseFormat responseFormat = McpResponseFormat.Dual,
         bool compactDefaults = false,
-        bool progressiveDiscovery = false)
+        bool progressiveDiscovery = false,
+        ITrainingLimitSource? trainingLimitSource = null)
     {
         McpLimits limits = configuration.GetSection(McpLimits.SectionName).Get<McpLimits>() ?? new McpLimits();
         McpLimitsContract.Validate(limits);
@@ -158,6 +163,11 @@ internal static class McpServerComposition
         {
             // The gateway's information log (job ids and states) goes to standard error; the orchestrator's own log is not routed anywhere.
             collection.AddSingleton<ILogger<SandboxedExecutionGateway>>(new LogSinkLogger<SandboxedExecutionGateway>(log));
+            if (trainingLimitSource is not null)
+            {
+                collection.AddSingleton(trainingLimitSource);
+            }
+
             collection.AddStockAnalyzerSandboxedExecution(configuration);
         }
 

@@ -196,6 +196,8 @@ internal static partial class CalculatorArrayFunctions
         "arr_zip_mul" or
         "mat_nearest_corr" or
         "mat_cov_to_corr" or
+        "mat_cov_cols" or
+        "mat_corr_cols" or
         "ols_fit" or
         "ridge_fit" or
         "pca_project" or

@@ -78,14 +78,14 @@ public static class DtwMath
             return ComputeCore(p, q, radius, prev, curr);
         }
 
-        double[] pool = ArrayPool<double>.Shared.Rent(m * 2);
+        double[] pool = LargeBufferPool<double>.Rent(m * 2);
         try
         {
             return ComputeCore(p, q, radius, pool.AsSpan(0, m), pool.AsSpan(m, m));
         }
         finally
         {
-            ArrayPool<double>.Shared.Return(pool);
+            LargeBufferPool<double>.Return(pool);
         }
     }
 

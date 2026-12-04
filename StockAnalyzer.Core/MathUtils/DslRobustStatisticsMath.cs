@@ -17,10 +17,13 @@ public static class DslRobustStatisticsMath
     public const double MaxTrimAlpha = 0.49;
     public const decimal DuplicateSlopeEpsilon = 1e-12m;
 
-    public static MathResult<double> MadScaled(scoped ReadOnlySpan<double> x, double scale = DefaultMadScale)
+    public static MathResult<double> MadScaled(
+        scoped ReadOnlySpan<double> x,
+        double scale = DefaultMadScale,
+        int maxLength = DslArrayArena.MaxArrayLength)
     {
         int n = x.Length;
-        if (n < 1 || n > DslArrayArena.MaxArrayLength || !double.IsFinite(scale) || scale <= 0.0)
+        if (n < 1 || n > maxLength || !double.IsFinite(scale) || scale <= 0.0)
         {
             return MathResult<double>.Fail(MathErrorCode.DomainError);
         }
@@ -33,51 +36,68 @@ public static class DslRobustStatisticsMath
             }
         }
 
-        Span<double> work = stackalloc double[n];
-        Span<double> scratch = stackalloc double[n];
-        x.CopyTo(work);
-        double? mad = OrderStatisticsMath.MedianAbsoluteDeviation(work, scratch);
-        if (mad is not { } validMad || !double.IsFinite(validMad))
+        double[]? rented = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(n * 2);
+        Span<double> buf = rented is null ? stackalloc double[n * 2] : rented.AsSpan(0, n * 2);
+        try
         {
-            return MathResult<double>.Fail(MathErrorCode.NonFiniteResult);
-        }
+            Span<double> work = buf.Slice(0, n);
+            Span<double> scratch = buf.Slice(n, n);
+            x.CopyTo(work);
+            double? mad = OrderStatisticsMath.MedianAbsoluteDeviation(work, scratch);
+            if (mad is not { } validMad || !double.IsFinite(validMad))
+            {
+                return MathResult<double>.Fail(MathErrorCode.NonFiniteResult);
+            }
 
-        double res = validMad * scale;
-        return double.IsFinite(res)
-            ? MathResult<double>.Ok(res)
-            : MathResult<double>.Fail(MathErrorCode.NonFiniteResult);
+            double res = validMad * scale;
+            return double.IsFinite(res)
+                ? MathResult<double>.Ok(res)
+                : MathResult<double>.Fail(MathErrorCode.NonFiniteResult);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
-    public static MathResult<double> TrimmedMean(scoped ReadOnlySpan<double> x, double alpha)
-        => ComputeTrimmedOrWinsorized(x, alpha, winsorize: false);
+    public static MathResult<double> TrimmedMean(
+        scoped ReadOnlySpan<double> x,
+        double alpha,
+        int maxLength = DslArrayArena.MaxArrayLength)
+        => ComputeTrimmedOrWinsorized(x, alpha, winsorize: false, maxLength);
 
-    public static MathResult<double> WinsorMean(scoped ReadOnlySpan<double> x, double alpha)
-        => ComputeTrimmedOrWinsorized(x, alpha, winsorize: true);
+    public static MathResult<double> WinsorMean(
+        scoped ReadOnlySpan<double> x,
+        double alpha,
+        int maxLength = DslArrayArena.MaxArrayLength)
+        => ComputeTrimmedOrWinsorized(x, alpha, winsorize: true, maxLength);
 
     public static MathResult<double> HuberLocation(
         scoped ReadOnlySpan<double> x,
         ref DslExecutionBudget budget,
-        double k = DefaultHuberK)
+        double k = DefaultHuberK,
+        int maxLength = DslArrayArena.MaxArrayLength)
     {
         if (!double.IsFinite(k) || k <= 0.0)
         {
             return MathResult<double>.Fail(MathErrorCode.DomainError);
         }
 
-        return ComputeIrlsLocation(x, k, isBiweight: false, ref budget);
+        return ComputeIrlsLocation(x, k, isBiweight: false, ref budget, maxLength);
     }
 
     public static MathResult<double> BiweightLocation(
         scoped ReadOnlySpan<double> x,
         ref DslExecutionBudget budget,
-        double c = DefaultBiweightC)
+        double c = DefaultBiweightC,
+        int maxLength = DslArrayArena.MaxArrayLength)
     {
         if (!double.IsFinite(c) || c <= 0.0)
         {
             return MathResult<double>.Fail(MathErrorCode.DomainError);
         }
 
-        return ComputeIrlsLocation(x, c, isBiweight: true, ref budget);
+        return ComputeIrlsLocation(x, c, isBiweight: true, ref budget, maxLength);
     }
 
     public static MathResult<decimal> TheilSenSlope(scoped ReadOnlySpan<decimal> y)
@@ -254,10 +274,10 @@ public static class DslRobustStatisticsMath
         }
     }
 
-    private static MathResult<double> ComputeTrimmedOrWinsorized(scoped ReadOnlySpan<double> x, double alpha, bool winsorize)
+    private static MathResult<double> ComputeTrimmedOrWinsorized(scoped ReadOnlySpan<double> x, double alpha, bool winsorize, int maxLength)
     {
         int n = x.Length;
-        if (n < 1 || n > DslArrayArena.MaxArrayLength || !double.IsFinite(alpha) || alpha < 0.0 || alpha > MaxTrimAlpha)
+        if (n < 1 || n > maxLength || !double.IsFinite(alpha) || alpha < 0.0 || alpha > MaxTrimAlpha)
         {
             return MathResult<double>.Fail(MathErrorCode.DomainError);
         }
@@ -277,18 +297,32 @@ public static class DslRobustStatisticsMath
             }
         }
 
-        Span<double> work = stackalloc double[n];
-        x.CopyTo(work);
-        work.Sort();
-
-        double sum = 0.0;
-        if (winsorize)
+        double[]? rented = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(n);
+        Span<double> work = rented is null ? stackalloc double[n] : rented.AsSpan(0, n);
+        try
         {
-            double lo = work[trim];
-            double hi = work[n - 1 - trim];
-            for (int i = 0; i < trim; i++)
+            x.CopyTo(work);
+            work.Sort();
+
+            double sum = 0.0;
+            if (winsorize)
             {
-                sum += lo + hi;
+                double lo = work[trim];
+                double hi = work[n - 1 - trim];
+                for (int i = 0; i < trim; i++)
+                {
+                    sum += lo + hi;
+                }
+
+                for (int i = trim; i < n - trim; i++)
+                {
+                    sum += work[i];
+                }
+
+                double res = sum / n;
+                return double.IsFinite(res)
+                    ? MathResult<double>.Ok(res)
+                    : MathResult<double>.Fail(MathErrorCode.NonFiniteResult);
             }
 
             for (int i = trim; i < n - trim; i++)
@@ -296,31 +330,26 @@ public static class DslRobustStatisticsMath
                 sum += work[i];
             }
 
-            double res = sum / n;
-            return double.IsFinite(res)
-                ? MathResult<double>.Ok(res)
+            double trimmed = sum / remaining;
+            return double.IsFinite(trimmed)
+                ? MathResult<double>.Ok(trimmed)
                 : MathResult<double>.Fail(MathErrorCode.NonFiniteResult);
         }
-
-        for (int i = trim; i < n - trim; i++)
+        finally
         {
-            sum += work[i];
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
         }
-
-        double trimmed = sum / remaining;
-        return double.IsFinite(trimmed)
-            ? MathResult<double>.Ok(trimmed)
-            : MathResult<double>.Fail(MathErrorCode.NonFiniteResult);
     }
 
     private static MathResult<double> ComputeIrlsLocation(
         scoped ReadOnlySpan<double> x,
         double tuning,
         bool isBiweight,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxLength)
     {
         int n = x.Length;
-        if (n < 1 || n > DslArrayArena.MaxArrayLength)
+        if (n < 1 || n > maxLength)
         {
             return MathResult<double>.Fail(MathErrorCode.DomainError);
         }
@@ -333,90 +362,99 @@ public static class DslRobustStatisticsMath
             }
         }
 
-        Span<double> work = stackalloc double[n];
-        Span<double> scratch = stackalloc double[n];
-        x.CopyTo(work);
-        double? medNullable = OrderStatisticsMath.Median(work);
-        if (medNullable is not { } med || !double.IsFinite(med))
+        double[]? rented = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(n * 2);
+        Span<double> buf = rented is null ? stackalloc double[n * 2] : rented.AsSpan(0, n * 2);
+        try
         {
-            return MathResult<double>.Fail(MathErrorCode.NonFiniteResult);
-        }
-
-        for (int i = 0; i < n; i++)
-        {
-            scratch[i] = Math.Abs(x[i] - med);
-        }
-
-        double? madNullable = OrderStatisticsMath.Median(scratch);
-        if (madNullable is not { } rawMad || !double.IsFinite(rawMad))
-        {
-            return MathResult<double>.Fail(MathErrorCode.NonFiniteResult);
-        }
-
-        double sigma = rawMad * DefaultMadScale;
-        if (!(sigma > 0.0) || (Math.Abs(med) > 0.0 && sigma <= 1e-12 * Math.Abs(med)))
-        {
-            return MathResult<double>.Ok(med);
-        }
-
-        double mu = med;
-        for (int iter = 0; iter < MaxIrlsIterations; iter++)
-        {
-            if (!budget.TryConsume(1))
-            {
-                return MathResult<double>.Fail(MathErrorCode.BudgetExceeded);
-            }
-
-            double sumW = 0.0;
-            double sumWx = 0.0;
-            for (int i = 0; i < n; i++)
-            {
-                double xi = x[i];
-                double r = (xi - mu) / sigma;
-                double w;
-                if (isBiweight)
-                {
-                    double u = r / tuning;
-                    double au = Math.Abs(u);
-                    if (au >= 1.0)
-                    {
-                        w = 0.0;
-                    }
-                    else
-                    {
-                        double oneMinus = 1.0 - (u * u);
-                        w = oneMinus * oneMinus;
-                    }
-                }
-                else
-                {
-                    double ar = Math.Abs(r);
-                    w = ar <= tuning ? 1.0 : tuning / ar;
-                }
-
-                sumW += w;
-                sumWx += w * xi;
-            }
-
-            if (sumW <= 1e-12)
-            {
-                return MathResult<double>.Ok(mu);
-            }
-
-            double muNext = sumWx / sumW;
-            if (!double.IsFinite(muNext))
+            Span<double> work = buf.Slice(0, n);
+            Span<double> scratch = buf.Slice(n, n);
+            x.CopyTo(work);
+            double? medNullable = OrderStatisticsMath.Median(work);
+            if (medNullable is not { } med || !double.IsFinite(med))
             {
                 return MathResult<double>.Fail(MathErrorCode.NonFiniteResult);
             }
 
-            if (Math.Abs(muNext - mu) <= IrlsTolerance * Math.Max(sigma, Math.Abs(mu)))
+            for (int i = 0; i < n; i++)
             {
-                return MathResult<double>.Ok(muNext);
+                scratch[i] = Math.Abs(x[i] - med);
             }
 
-            mu = muNext;
-        }
+            double? madNullable = OrderStatisticsMath.Median(scratch);
+            if (madNullable is not { } rawMad || !double.IsFinite(rawMad))
+            {
+                return MathResult<double>.Fail(MathErrorCode.NonFiniteResult);
+            }
 
-        return MathResult<double>.Fail(MathErrorCode.ConvergenceFailure);
+            double sigma = rawMad * DefaultMadScale;
+            if (!(sigma > 0.0) || (Math.Abs(med) > 0.0 && sigma <= 1e-12 * Math.Abs(med)))
+            {
+                return MathResult<double>.Ok(med);
+            }
+
+            double mu = med;
+            for (int iter = 0; iter < MaxIrlsIterations; iter++)
+            {
+                if (!budget.TryConsume(1))
+                {
+                    return MathResult<double>.Fail(MathErrorCode.BudgetExceeded);
+                }
+
+                double sumW = 0.0;
+                double sumWx = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double xi = x[i];
+                    double r = (xi - mu) / sigma;
+                    double w;
+                    if (isBiweight)
+                    {
+                        double u = r / tuning;
+                        double au = Math.Abs(u);
+                        if (au >= 1.0)
+                        {
+                            w = 0.0;
+                        }
+                        else
+                        {
+                            double oneMinus = 1.0 - (u * u);
+                            w = oneMinus * oneMinus;
+                        }
+                    }
+                    else
+                    {
+                        double ar = Math.Abs(r);
+                        w = ar <= tuning ? 1.0 : tuning / ar;
+                    }
+
+                    sumW += w;
+                    sumWx += w * xi;
+                }
+
+                if (sumW <= 1e-12)
+                {
+                    return MathResult<double>.Ok(mu);
+                }
+
+                double muNext = sumWx / sumW;
+                if (!double.IsFinite(muNext))
+                {
+                    return MathResult<double>.Fail(MathErrorCode.NonFiniteResult);
+                }
+
+                if (Math.Abs(muNext - mu) <= IrlsTolerance * Math.Max(sigma, Math.Abs(mu)))
+                {
+                    return MathResult<double>.Ok(muNext);
+                }
+
+                mu = muNext;
+            }
+
+            return MathResult<double>.Fail(MathErrorCode.ConvergenceFailure);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 }

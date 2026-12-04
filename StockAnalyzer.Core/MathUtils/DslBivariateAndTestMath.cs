@@ -92,12 +92,29 @@ public static class DslBivariateAndTestMath
             return MathResult<double>.Fail(MathErrorCode.DomainError);
         }
 
-        Span<double> rankX = stackalloc double[n];
-        Span<double> rankY = stackalloc double[n];
-        Span<int> scratch = stackalloc int[n];
-        ComputeAverageRanks(x, rankX, scratch);
-        ComputeAverageRanks(y, rankY, scratch);
-        return CorrPearson(rankX, rankY);
+        long pairDoublesLong = (long)n * 2L;
+        if (pairDoublesLong > int.MaxValue)
+        {
+            return MathResult<double>.Fail(MathErrorCode.DimensionMismatch);
+        }
+
+        double[]? rentedRanks = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent((int)pairDoublesLong);
+        int[]? rentedScratch = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<int>.Rent(n);
+        try
+        {
+            Span<double> rankWork = rentedRanks is null ? stackalloc double[n * 2] : rentedRanks.AsSpan(0, n * 2);
+            Span<double> rankX = rankWork.Slice(0, n);
+            Span<double> rankY = rankWork.Slice(n, n);
+            Span<int> scratch = rentedScratch is null ? stackalloc int[n] : rentedScratch.AsSpan(0, n);
+            ComputeAverageRanks(x, rankX, scratch);
+            ComputeAverageRanks(y, rankY, scratch);
+            return CorrPearson(rankX, rankY);
+        }
+        finally
+        {
+            if (rentedRanks is not null) LargeBufferPool<double>.Return(rentedRanks);
+            if (rentedScratch is not null) LargeBufferPool<int>.Return(rentedScratch);
+        }
     }
 
     /// <summary>
@@ -118,7 +135,7 @@ public static class DslBivariateAndTestMath
         }
 
         long pairs = (long)n * (n - 1) / 2;
-        if (!budget.TryConsume((int)Math.Max(1L, (long)n * (n - 1) / DslExecutionBudget.CheapOperationsPerUnit)))
+        if (!budget.TryConsumeOps((long)n * (n - 1)))
         {
             return MathResult<double>.Fail(MathErrorCode.BudgetExceeded);
         }
@@ -365,57 +382,73 @@ public static class DslBivariateAndTestMath
             return MathErrorCode.DomainError;
         }
 
-        Span<double> a = stackalloc double[nx];
-        Span<double> b = stackalloc double[ny];
-        x.CopyTo(a);
-        y.CopyTo(b);
-        a.Sort();
-        b.Sort();
-
-        int i = 0;
-        int j = 0;
-        double d = 0.0;
-        while (i < nx || j < ny)
+        long totalLong = (long)nx + ny;
+        if (totalLong > int.MaxValue)
         {
-            double v = i < nx ? (j < ny ? Math.Min(a[i], b[j]) : a[i]) : b[j];
-            while (i < nx && a[i] == v)
-            {
-                i++;
-            }
-
-            while (j < ny && b[j] == v)
-            {
-                j++;
-            }
-
-            d = Math.Max(d, Math.Abs(((double)i / nx) - ((double)j / ny)));
+            return MathErrorCode.DimensionMismatch;
         }
 
-        double ne = (double)nx * ny / (nx + ny);
-        double sqrtNe = Math.Sqrt(ne);
-        double lambda = (sqrtNe + KsSmallSampleOffset + (KsSmallSampleSlope / sqrtNe)) * d;
-        double p = 1.0;
-        if (lambda > 0.0)
+        int total = (int)totalLong;
+        double[]? rented = total <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(total);
+        Span<double> work = rented is null ? stackalloc double[total] : rented.AsSpan(0, total);
+        try
         {
-            double sum = 0.0;
-            double sign = 1.0;
-            for (int term = 1; term <= KsSeriesTerms; term++)
+            Span<double> a = work.Slice(0, nx);
+            Span<double> b = work.Slice(nx, ny);
+            x.CopyTo(a);
+            y.CopyTo(b);
+            a.Sort();
+            b.Sort();
+
+            int i = 0;
+            int j = 0;
+            double d = 0.0;
+            while (i < nx || j < ny)
             {
-                sum += sign * Math.Exp(-2.0 * term * term * lambda * lambda);
-                sign = -sign;
+                double v = i < nx ? (j < ny ? Math.Min(a[i], b[j]) : a[i]) : b[j];
+                while (i < nx && a[i] == v)
+                {
+                    i++;
+                }
+
+                while (j < ny && b[j] == v)
+                {
+                    j++;
+                }
+
+                d = Math.Max(d, Math.Abs(((double)i / nx) - ((double)j / ny)));
             }
 
-            p = Math.Clamp(2.0 * sum, 0.0, 1.0);
-        }
+            double ne = (double)nx * ny / (nx + ny);
+            double sqrtNe = Math.Sqrt(ne);
+            double lambda = (sqrtNe + KsSmallSampleOffset + (KsSmallSampleSlope / sqrtNe)) * d;
+            double p = 1.0;
+            if (lambda > 0.0)
+            {
+                double sum = 0.0;
+                double sign = 1.0;
+                for (int term = 1; term <= KsSeriesTerms; term++)
+                {
+                    sum += sign * Math.Exp(-2.0 * term * term * lambda * lambda);
+                    sign = -sign;
+                }
 
-        if (!double.IsFinite(p))
+                p = Math.Clamp(2.0 * sum, 0.0, 1.0);
+            }
+
+            if (!double.IsFinite(p))
+            {
+                return MathErrorCode.NonFiniteResult;
+            }
+
+            dStatistic = d;
+            pValue = p;
+            return MathErrorCode.None;
+        }
+        finally
         {
-            return MathErrorCode.NonFiniteResult;
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
         }
-
-        dStatistic = d;
-        pValue = p;
-        return MathErrorCode.None;
     }
 
     // ---- Shared helpers ----
@@ -533,86 +566,94 @@ public static class DslBivariateAndTestMath
         Span<int> uniqueIds = stackalloc int[AnovaMaxGroups];
         Span<int> groupCounts = stackalloc int[AnovaMaxGroups];
         Span<double> groupSums = stackalloc double[AnovaMaxGroups];
-        Span<int> groupOf = stackalloc int[n];
-        int k = 0;
-
-        for (int i = 0; i < n; i++)
+        int[]? rentedGroupOf = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<int>.Rent(n);
+        Span<int> groupOf = rentedGroupOf is null ? stackalloc int[n] : rentedGroupOf.AsSpan(0, n);
+        try
         {
-            int id = groupIds[i];
-            int idx = -1;
+            int k = 0;
+
+            for (int i = 0; i < n; i++)
+            {
+                int id = groupIds[i];
+                int idx = -1;
+                for (int g = 0; g < k; g++)
+                {
+                    if (uniqueIds[g] == id)
+                    {
+                        idx = g;
+                        break;
+                    }
+                }
+
+                if (idx < 0)
+                {
+                    if (k >= AnovaMaxGroups)
+                    {
+                        return MathErrorCode.DomainError;
+                    }
+
+                    idx = k++;
+                    uniqueIds[idx] = id;
+                    groupCounts[idx] = 0;
+                    groupSums[idx] = 0.0;
+                }
+
+                groupOf[i] = idx;
+                groupCounts[idx]++;
+                groupSums[idx] += values[i];
+            }
+
+            if (k < 2 || n <= k)
+            {
+                return MathErrorCode.DomainError;
+            }
+
+            Span<double> groupMeans = stackalloc double[k];
+            double ssBetween = 0.0;
             for (int g = 0; g < k; g++)
             {
-                if (uniqueIds[g] == id)
-                {
-                    idx = g;
-                    break;
-                }
+                double mean = groupSums[g] / groupCounts[g];
+                groupMeans[g] = mean;
+                double diff = mean - allMoments.Mean;
+                ssBetween += groupCounts[g] * diff * diff;
             }
 
-            if (idx < 0)
+            double ssWithin = 0.0;
+            for (int i = 0; i < n; i++)
             {
-                if (k >= AnovaMaxGroups)
-                {
-                    return MathErrorCode.DomainError;
-                }
-
-                idx = k++;
-                uniqueIds[idx] = id;
-                groupCounts[idx] = 0;
-                groupSums[idx] = 0.0;
+                double resid = values[i] - groupMeans[groupOf[i]];
+                ssWithin += resid * resid;
             }
 
-            groupOf[i] = idx;
-            groupCounts[idx]++;
-            groupSums[idx] += values[i];
-        }
+            double residualRms = Math.Sqrt(ssWithin / n);
+            double residualFloor = Math.Max(
+                ComparisonSeriesDefaults.FlatWindowDeviationEpsilon,
+                WindowMoments.SeriesRelativeFlatEpsilon * Math.Abs(allMoments.Mean));
+            if (ssWithin <= 0.0 || !(residualRms >= residualFloor))
+            {
+                return MathErrorCode.DivisionByZero;
+            }
 
-        if (k < 2 || n <= k)
+            double df1 = k - 1;
+            double df2 = n - k;
+            double fStat = (ssBetween / df1) / (ssWithin / df2);
+            double betaArg = df2 / (df2 + (df1 * fStat));
+            double pVal = DslSpecialFunctionsMath.IncBetaDouble(betaArg, 0.5 * df2, 0.5 * df1);
+            if (!double.IsFinite(fStat) || !double.IsFinite(pVal))
+            {
+                return MathErrorCode.NonFiniteResult;
+            }
+
+            result[0] = fStat == 0.0 ? 0.0 : fStat;
+            result[1] = Math.Clamp(pVal, 0.0, 1.0);
+            result[2] = df1;
+            result[3] = df2;
+            return MathErrorCode.None;
+        }
+        finally
         {
-            return MathErrorCode.DomainError;
+            if (rentedGroupOf is not null) LargeBufferPool<int>.Return(rentedGroupOf);
         }
-
-        Span<double> groupMeans = stackalloc double[k];
-        double ssBetween = 0.0;
-        for (int g = 0; g < k; g++)
-        {
-            double mean = groupSums[g] / groupCounts[g];
-            groupMeans[g] = mean;
-            double diff = mean - allMoments.Mean;
-            ssBetween += groupCounts[g] * diff * diff;
-        }
-
-        double ssWithin = 0.0;
-        for (int i = 0; i < n; i++)
-        {
-            double resid = values[i] - groupMeans[groupOf[i]];
-            ssWithin += resid * resid;
-        }
-
-        double residualRms = Math.Sqrt(ssWithin / n);
-        double residualFloor = Math.Max(
-            ComparisonSeriesDefaults.FlatWindowDeviationEpsilon,
-            WindowMoments.SeriesRelativeFlatEpsilon * Math.Abs(allMoments.Mean));
-        if (ssWithin <= 0.0 || !(residualRms >= residualFloor))
-        {
-            return MathErrorCode.DivisionByZero;
-        }
-
-        double df1 = k - 1;
-        double df2 = n - k;
-        double fStat = (ssBetween / df1) / (ssWithin / df2);
-        double betaArg = df2 / (df2 + (df1 * fStat));
-        double pVal = DslSpecialFunctionsMath.IncBetaDouble(betaArg, 0.5 * df2, 0.5 * df1);
-        if (!double.IsFinite(fStat) || !double.IsFinite(pVal))
-        {
-            return MathErrorCode.NonFiniteResult;
-        }
-
-        result[0] = fStat == 0.0 ? 0.0 : fStat;
-        result[1] = Math.Clamp(pVal, 0.0, 1.0);
-        result[2] = df1;
-        result[3] = df2;
-        return MathErrorCode.None;
     }
 
     /// <summary>
@@ -668,7 +709,8 @@ public static class DslBivariateAndTestMath
     public static MathErrorCode MannWhitneyU(
         scoped ReadOnlySpan<double> x,
         scoped ReadOnlySpan<double> y,
-        scoped Span<double> result)
+        scoped Span<double> result,
+        int maxTotalElements = DslArrayArena.MaxArrayLength)
     {
         if (result.Length < 2)
         {
@@ -677,105 +719,118 @@ public static class DslBivariateAndTestMath
 
         int n1 = x.Length;
         int n2 = y.Length;
-        int n = n1 + n2;
-        if (n1 < 2 || n2 < 2 || n > 512)
+        long totalLong = (long)n1 + n2;
+        if (n1 < 2 || n2 < 2 || totalLong > maxTotalElements || totalLong > int.MaxValue / 2)
         {
             return MathErrorCode.DomainError;
         }
 
-        Span<double> combined = stackalloc double[n];
-        for (int i = 0; i < n1; i++)
+        int n = (int)totalLong;
+        double[]? rentedDoubles = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(n * 2);
+        int[]? rentedIndices = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<int>.Rent(n);
+        try
         {
-            if (!double.IsFinite(x[i]))
+            Span<double> doubleWork = rentedDoubles is null ? stackalloc double[n * 2] : rentedDoubles.AsSpan(0, n * 2);
+            Span<double> combined = doubleWork.Slice(0, n);
+            Span<double> ranks = doubleWork.Slice(n, n);
+            Span<int> indexScratch = rentedIndices is null ? stackalloc int[n] : rentedIndices.AsSpan(0, n);
+
+            for (int i = 0; i < n1; i++)
+            {
+                if (!double.IsFinite(x[i]))
+                {
+                    return MathErrorCode.NonFiniteResult;
+                }
+
+                combined[i] = x[i];
+            }
+
+            for (int j = 0; j < n2; j++)
+            {
+                if (!double.IsFinite(y[j]))
+                {
+                    return MathErrorCode.NonFiniteResult;
+                }
+
+                combined[n1 + j] = y[j];
+            }
+
+            ComputeAverageRanks(combined, ranks, indexScratch);
+
+            double rankSum1 = 0.0;
+            for (int i = 0; i < n1; i++)
+            {
+                rankSum1 += ranks[i];
+            }
+
+            double u1 = rankSum1 - (0.5 * n1 * (n1 + 1));
+            double u2 = ((double)n1 * n2) - u1;
+            double uMin = Math.Min(u1, u2);
+            if (uMin < 0.0 && uMin > -1e-12)
+            {
+                uMin = 0.0;
+            }
+
+            double tieSum = 0.0;
+            bool hasTie = false;
+            int idx = 0;
+            while (idx < n)
+            {
+                int end = idx;
+                double v = combined[indexScratch[idx]];
+                while (end + 1 < n && combined[indexScratch[end + 1]] == v)
+                {
+                    end++;
+                }
+
+                int run = end - idx + 1;
+                if (run == n)
+                {
+                    return MathErrorCode.DivisionByZero;
+                }
+
+                if (run > 1)
+                {
+                    hasTie = true;
+                    tieSum += ((double)run * run * run) - run;
+                }
+
+                idx = end + 1;
+            }
+
+            double pVal;
+            if (!hasTie && n <= 20)
+            {
+                int uMinInt = (int)Math.Round(uMin);
+                pVal = ComputeMannWhitneyExactPValue(n1, n2, uMinInt);
+            }
+            else
+            {
+                double sigmaU2 = ((double)n1 * n2 / 12.0) * ((n + 1.0) - (tieSum / ((double)n * (n - 1))));
+                if (!double.IsFinite(sigmaU2) || sigmaU2 <= DegenerateVarianceEpsilon)
+                {
+                    return MathErrorCode.DivisionByZero;
+                }
+
+                double muU = 0.5 * n1 * n2;
+                double z = Math.Max(0.0, Math.Abs(uMin - muU) - 0.5) / Math.Sqrt(sigmaU2);
+                pVal = Math.Clamp(SpecialFunctionsMath.Erfc(z / Math.Sqrt(2.0)), 0.0, 1.0);
+            }
+
+            if (!double.IsFinite(uMin) || !double.IsFinite(pVal))
             {
                 return MathErrorCode.NonFiniteResult;
             }
 
-            combined[i] = x[i];
+            result[0] = uMin == 0.0 ? 0.0 : uMin;
+            result[1] = pVal;
+            return MathErrorCode.None;
         }
-
-        for (int j = 0; j < n2; j++)
+        finally
         {
-            if (!double.IsFinite(y[j]))
-            {
-                return MathErrorCode.NonFiniteResult;
-            }
-
-            combined[n1 + j] = y[j];
+            if (rentedDoubles is not null) LargeBufferPool<double>.Return(rentedDoubles);
+            if (rentedIndices is not null) LargeBufferPool<int>.Return(rentedIndices);
         }
-
-        Span<double> ranks = stackalloc double[n];
-        Span<int> indexScratch = stackalloc int[n];
-        ComputeAverageRanks(combined, ranks, indexScratch);
-
-        double rankSum1 = 0.0;
-        for (int i = 0; i < n1; i++)
-        {
-            rankSum1 += ranks[i];
-        }
-
-        double u1 = rankSum1 - (0.5 * n1 * (n1 + 1));
-        double u2 = ((double)n1 * n2) - u1;
-        double uMin = Math.Min(u1, u2);
-        if (uMin < 0.0 && uMin > -1e-12)
-        {
-            uMin = 0.0;
-        }
-
-        double tieSum = 0.0;
-        bool hasTie = false;
-        int idx = 0;
-        while (idx < n)
-        {
-            int end = idx;
-            double v = combined[indexScratch[idx]];
-            while (end + 1 < n && combined[indexScratch[end + 1]] == v)
-            {
-                end++;
-            }
-
-            int run = end - idx + 1;
-            if (run == n)
-            {
-                return MathErrorCode.DivisionByZero;
-            }
-
-            if (run > 1)
-            {
-                hasTie = true;
-                tieSum += ((double)run * run * run) - run;
-            }
-
-            idx = end + 1;
-        }
-
-        double pVal;
-        if (!hasTie && n <= 20)
-        {
-            int uMinInt = (int)Math.Round(uMin);
-            pVal = ComputeMannWhitneyExactPValue(n1, n2, uMinInt);
-        }
-        else
-        {
-            double sigmaU2 = ((double)n1 * n2 / 12.0) * ((n + 1.0) - (tieSum / ((double)n * (n - 1))));
-            if (!double.IsFinite(sigmaU2) || sigmaU2 <= DegenerateVarianceEpsilon)
-            {
-                return MathErrorCode.DivisionByZero;
-            }
-
-            double muU = 0.5 * n1 * n2;
-            double z = Math.Max(0.0, Math.Abs(uMin - muU) - 0.5) / Math.Sqrt(sigmaU2);
-            pVal = Math.Clamp(SpecialFunctionsMath.Erfc(z / Math.Sqrt(2.0)), 0.0, 1.0);
-        }
-
-        if (!double.IsFinite(uMin) || !double.IsFinite(pVal))
-        {
-            return MathErrorCode.NonFiniteResult;
-        }
-
-        result[0] = uMin == 0.0 ? 0.0 : uMin;
-        result[1] = pVal;
-        return MathErrorCode.None;
     }
 
     private static double ComputeMannWhitneyExactPValue(int n1, int n2, int uMin)
@@ -844,9 +899,11 @@ public static class DslBivariateAndTestMath
         int p,
         scoped ReadOnlySpan<double> y,
         scoped Span<double> result,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxObservations = DslRegressionMath.MaxObservations,
+        int maxFeatures = DslRegressionMath.MaxFeatures)
     {
-        if (result.Length < 5 || n < 1 || p < 1 || p > DslRegressionMath.MaxFeatures || y.Length != n || xMatrix.Length != n * p)
+        if (result.Length < 5 || n < 1 || p < 1 || p > maxFeatures || y.Length != n || xMatrix.Length != (long)n * p)
         {
             return MathErrorCode.DimensionMismatch;
         }
@@ -866,56 +923,65 @@ public static class DslBivariateAndTestMath
             return MathErrorCode.DivisionByZero;
         }
 
-        Span<double> beta = stackalloc double[p + 1];
-        MathErrorCode fitErr = DslRegressionMath.OlsFit(xMatrix, n, p, y, beta, ref budget);
-        if (fitErr != MathErrorCode.None)
+        int betaLen = p + 1;
+        double[]? rentedBeta = betaLen <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(betaLen);
+        Span<double> beta = rentedBeta is null ? stackalloc double[betaLen] : rentedBeta.AsSpan(0, betaLen);
+        try
         {
-            return fitErr;
-        }
-
-        double ssRes = 0.0;
-        for (int i = 0; i < n; i++)
-        {
-            double yHat = beta[0];
-            int rowBase = i * p;
-            for (int j = 0; j < p; j++)
+            MathErrorCode fitErr = DslRegressionMath.OlsFit(xMatrix, n, p, y, beta, ref budget, maxObservations, maxFeatures);
+            if (fitErr != MathErrorCode.None)
             {
-                yHat += beta[j + 1] * xMatrix[rowBase + j];
+                return fitErr;
             }
 
-            double resid = y[i] - yHat;
-            ssRes += resid * resid;
-        }
+            double ssRes = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                double yHat = beta[0];
+                int rowBase = i * p;
+                for (int j = 0; j < p; j++)
+                {
+                    yHat += beta[j + 1] * xMatrix[rowBase + j];
+                }
 
-        double ssTot = yMoments.M2;
-        if (!double.IsFinite(ssRes) || !double.IsFinite(ssTot))
+                double resid = y[i] - yHat;
+                ssRes += resid * resid;
+            }
+
+            double ssTot = yMoments.M2;
+            if (!double.IsFinite(ssRes) || !double.IsFinite(ssTot))
+            {
+                return MathErrorCode.NonFiniteResult;
+            }
+
+            if (ssRes <= PerfectFitResidualRatio * ssTot)
+            {
+                return MathErrorCode.DivisionByZero;
+            }
+
+            double r2 = 1.0 - (ssRes / ssTot);
+            double ssReg = Math.Max(0.0, ssTot - ssRes);
+            double df1 = p;
+            double df2 = n - p - 1;
+            double adjR2 = 1.0 - ((ssRes / df2) / (ssTot / (n - 1)));
+            double fStat = (ssReg / df1) / (ssRes / df2);
+            double fPval = DslSpecialFunctionsMath.IncBetaDouble(df2 / (df2 + (df1 * fStat)), 0.5 * df2, 0.5 * df1);
+            double rmse = Math.Sqrt(ssRes / n);
+            if (!double.IsFinite(r2) || !double.IsFinite(adjR2) || !double.IsFinite(fStat) || !double.IsFinite(fPval) || !double.IsFinite(rmse))
+            {
+                return MathErrorCode.NonFiniteResult;
+            }
+
+            result[0] = r2 == 0.0 ? 0.0 : r2;
+            result[1] = adjR2 == 0.0 ? 0.0 : adjR2;
+            result[2] = fStat == 0.0 ? 0.0 : fStat;
+            result[3] = Math.Clamp(fPval, 0.0, 1.0);
+            result[4] = rmse == 0.0 ? 0.0 : rmse;
+            return MathErrorCode.None;
+        }
+        finally
         {
-            return MathErrorCode.NonFiniteResult;
+            if (rentedBeta is not null) LargeBufferPool<double>.Return(rentedBeta);
         }
-
-        if (ssRes <= PerfectFitResidualRatio * ssTot)
-        {
-            return MathErrorCode.DivisionByZero;
-        }
-
-        double r2 = 1.0 - (ssRes / ssTot);
-        double ssReg = Math.Max(0.0, ssTot - ssRes);
-        double df1 = p;
-        double df2 = n - p - 1;
-        double adjR2 = 1.0 - ((ssRes / df2) / (ssTot / (n - 1)));
-        double fStat = (ssReg / df1) / (ssRes / df2);
-        double fPval = DslSpecialFunctionsMath.IncBetaDouble(df2 / (df2 + (df1 * fStat)), 0.5 * df2, 0.5 * df1);
-        double rmse = Math.Sqrt(ssRes / n);
-        if (!double.IsFinite(r2) || !double.IsFinite(adjR2) || !double.IsFinite(fStat) || !double.IsFinite(fPval) || !double.IsFinite(rmse))
-        {
-            return MathErrorCode.NonFiniteResult;
-        }
-
-        result[0] = r2 == 0.0 ? 0.0 : r2;
-        result[1] = adjR2 == 0.0 ? 0.0 : adjR2;
-        result[2] = fStat == 0.0 ? 0.0 : fStat;
-        result[3] = Math.Clamp(fPval, 0.0, 1.0);
-        result[4] = rmse == 0.0 ? 0.0 : rmse;
-        return MathErrorCode.None;
     }
 }

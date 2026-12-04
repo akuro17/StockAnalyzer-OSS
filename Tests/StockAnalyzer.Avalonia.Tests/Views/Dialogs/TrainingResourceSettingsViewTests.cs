@@ -35,8 +35,8 @@ public sealed class TrainingResourceSettingsViewTests
             Assert.Equal(new decimal[]
             {
                 TrainingResourceOverrides.MaximumChannels,
-                TrainingResourceOverrides.MaximumTensorSizeMiB,
-                TrainingResourceOverrides.MaximumSamples,
+                TrainingResourceOverrides.AbsoluteMaximumTensorSizeMiB,
+                TrainingResourceOverrides.AbsoluteMaximumSamples,
             }, inputs.Select(input => input.Maximum));
             Assert.All(inputs, input =>
             {

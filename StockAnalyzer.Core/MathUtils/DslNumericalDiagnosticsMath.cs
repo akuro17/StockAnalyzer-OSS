@@ -128,11 +128,12 @@ public static class DslNumericalDiagnosticsMath
     public static MathErrorCode KahanSum(
         scoped ReadOnlySpan<double> arr,
         out double sum,
-        out double recoveredError)
+        out double recoveredError,
+        int maxLength = DslArrayArena.MaxArrayLength)
     {
         sum = 0.0;
         recoveredError = 0.0;
-        if (arr.Length < 1 || arr.Length > DslArrayArena.MaxArrayLength)
+        if (arr.Length < 1 || arr.Length > maxLength)
         {
             return MathErrorCode.DomainError;
         }

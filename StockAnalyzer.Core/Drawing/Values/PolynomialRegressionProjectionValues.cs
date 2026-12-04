@@ -118,7 +118,8 @@ public static class PolynomialRegressionProjectionValues
         int lastIndex,
         int degree,
         int forecastBars,
-        decimal stdDevMultiplier)
+        decimal stdDevMultiplier,
+        int? maxExecutionOps = null)
     {
         if (candles == null || firstIndex < 0 || lastIndex >= candles.Count || firstIndex > lastIndex)
         {
@@ -156,7 +157,8 @@ public static class PolynomialRegressionProjectionValues
         }
 
         var beta = new double[d + 1];
-        var budget = DslExecutionBudget.Create(CalculatorLimits.Default.MaxExecutionOps);
+        int effectiveOps = maxExecutionOps is > 0 ? maxExecutionOps.Value : CalculatorLimits.Default.MaxExecutionOps;
+        var budget = DslExecutionBudget.Create(effectiveOps);
         if (DslRegressionMath.OlsFit(design, n, d, y, beta, ref budget) != MathErrorCode.None)
         {
             return Failed(RangeFitStatus.FitFailed, rangeBars, n, d, forecast, multiplier);

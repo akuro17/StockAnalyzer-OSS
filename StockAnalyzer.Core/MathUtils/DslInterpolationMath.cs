@@ -53,42 +53,53 @@ public static class DslInterpolationMath
         }
 
         int n = xs.Length;
-        Span<double> moments = stackalloc double[n];
-        Span<double> upper = stackalloc double[n];
-        Span<double> rhs = stackalloc double[n];
-        moments.Clear();
-
-        // Interior equations: h_(k-1) M_(k-1) + 2 (h_(k-1) + h_k) M_k + h_k M_(k+1) = 6 (delta_k - delta_(k-1)).
-        for (int k = 1; k < n - 1; k++)
+        double[]? rented = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(n * 3);
+        Span<double> moments = rented is null ? stackalloc double[n] : rented.AsSpan(0, n);
+        Span<double> upper = rented is null ? stackalloc double[n] : rented.AsSpan(n, n);
+        Span<double> rhs = rented is null ? stackalloc double[n] : rented.AsSpan(2 * n, n);
+        try
         {
-            double hPrev = xs[k] - xs[k - 1];
-            double hNext = xs[k + 1] - xs[k];
-            double diagonal = 2.0 * (hPrev + hNext);
-            double right = 6.0 * (((ys[k + 1] - ys[k]) / hNext) - ((ys[k] - ys[k - 1]) / hPrev));
-            if (k == 1)
+            moments.Clear();
+
+            // Interior equations: h_(k-1) M_(k-1) + 2 (h_(k-1) + h_k) M_k + h_k M_(k+1) = 6 (delta_k - delta_(k-1)).
+            for (int k = 1; k < n - 1; k++)
             {
-                upper[k] = hNext / diagonal;
-                rhs[k] = right / diagonal;
+                double hPrev = xs[k] - xs[k - 1];
+                double hNext = xs[k + 1] - xs[k];
+                double diagonal = 2.0 * (hPrev + hNext);
+                double right = 6.0 * (((ys[k + 1] - ys[k]) / hNext) - ((ys[k] - ys[k - 1]) / hPrev));
+                if (k == 1)
+                {
+                    upper[k] = hNext / diagonal;
+                    rhs[k] = right / diagonal;
+                }
+                else
+                {
+                    double denominator = diagonal - (hPrev * upper[k - 1]);
+                    upper[k] = hNext / denominator;
+                    rhs[k] = (right - (hPrev * rhs[k - 1])) / denominator;
+                }
             }
-            else
+
+            moments[n - 2] = rhs[n - 2];
+            for (int k = n - 3; k >= 1; k--)
             {
-                double denominator = diagonal - (hPrev * upper[k - 1]);
-                upper[k] = hNext / denominator;
-                rhs[k] = (right - (hPrev * rhs[k - 1])) / denominator;
+                moments[k] = rhs[k] - (upper[k] * moments[k + 1]);
+            }
+
+            double step = xs[i + 1] - xs[i];
+            double t = x - xs[i];
+            double slope = ((ys[i + 1] - ys[i]) / step) - (step * ((2.0 * moments[i]) + moments[i + 1]) / 6.0);
+            double value = ys[i] + (t * (slope + (t * ((0.5 * moments[i]) + (t * (moments[i + 1] - moments[i]) / (6.0 * step))))));
+            return Finite(value);
+        }
+        finally
+        {
+            if (rented is not null)
+            {
+                LargeBufferPool<double>.Return(rented);
             }
         }
-
-        moments[n - 2] = rhs[n - 2];
-        for (int k = n - 3; k >= 1; k--)
-        {
-            moments[k] = rhs[k] - (upper[k] * moments[k + 1]);
-        }
-
-        double step = xs[i + 1] - xs[i];
-        double t = x - xs[i];
-        double slope = ((ys[i + 1] - ys[i]) / step) - (step * ((2.0 * moments[i]) + moments[i + 1]) / 6.0);
-        double value = ys[i] + (t * (slope + (t * ((0.5 * moments[i]) + (t * (moments[i + 1] - moments[i]) / (6.0 * step))))));
-        return Finite(value);
     }
 
     /// <summary>
@@ -273,7 +284,7 @@ public static class DslInterpolationMath
             return MathResult<double>.Fail(MathErrorCode.DomainError);
         }
 
-        if (z.Length != m * n)
+        if (z.Length != (long)m * n)
         {
             return MathResult<double>.Fail(MathErrorCode.DimensionMismatch);
         }
@@ -338,7 +349,7 @@ public static class DslInterpolationMath
             return MathResult<double>.Fail(MathErrorCode.DomainError);
         }
 
-        if (z.Length != nx * ny)
+        if (z.Length != (long)nx * ny)
         {
             return MathResult<double>.Fail(MathErrorCode.DimensionMismatch);
         }

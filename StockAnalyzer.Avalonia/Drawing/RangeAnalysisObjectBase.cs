@@ -100,6 +100,10 @@ public abstract class RangeAnalysisObjectBase : IChartObject, IDisposable, IDraw
 
     /// <summary>Recalculates the result for the current anchors from <paramref name="candles"/> (oldest first).</summary>
     public void Recalculate(IReadOnlyList<CoreCandleData> candles)
+        => Recalculate(candles, maxExecutionOps: null);
+
+    /// <summary>Recalculates the result for the current anchors from <paramref name="candles"/> using an optional DSL execution budget.</summary>
+    public void Recalculate(IReadOnlyList<CoreCandleData> candles, int? maxExecutionOps)
     {
         lock (_gate.SyncRoot)
         {
@@ -122,7 +126,7 @@ public abstract class RangeAnalysisObjectBase : IChartObject, IDisposable, IDraw
 
             if (DrawingRangeBars.TryFind(candles, _computedStart, _computedEnd, out int first, out int last))
             {
-                ComputeRange(candles, first, last);
+                ComputeRange(candles, first, last, maxExecutionOps);
             }
             else
             {
@@ -135,6 +139,10 @@ public abstract class RangeAnalysisObjectBase : IChartObject, IDisposable, IDraw
 
     /// <summary>Calculates and caches the result for the bars <paramref name="firstIndex"/> .. <paramref name="lastIndex"/> (inside <see cref="SyncRoot"/>). Not called for a range without a bar.</summary>
     protected abstract void ComputeRange(IReadOnlyList<CoreCandleData> candles, int firstIndex, int lastIndex);
+
+    /// <summary>Optional budget-aware range computation; defaults to <see cref="ComputeRange(IReadOnlyList{CoreCandleData}, int, int)"/>.</summary>
+    protected virtual void ComputeRange(IReadOnlyList<CoreCandleData> candles, int firstIndex, int lastIndex, int? maxExecutionOps)
+        => ComputeRange(candles, firstIndex, lastIndex);
 
     /// <summary>Drops the cached result (inside <see cref="SyncRoot"/>).</summary>
     protected abstract void ClearResult();

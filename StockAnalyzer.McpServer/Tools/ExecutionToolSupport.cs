@@ -35,8 +35,14 @@ internal static class ExecutionToolSupport
         return clean.Length > maxChars ? clean[..(maxChars - Ellipsis.Length)] + Ellipsis : clean;
     }
 
-    /// <summary>The only hint of PYTHON_ENV_MISSING: a manual command would carry a path.</summary>
+    /// <summary>PYTHON_ENV_MISSING on Windows with no configured interpreter. No hint of this code names a path: a manual command would carry one.</summary>
     public const string PythonEnvironmentHint = "Start StockAnalyzer once to install the embedded Python.";
+
+    /// <summary>PYTHON_ENV_MISSING when the configured interpreter cannot be used.</summary>
+    public const string ConfiguredPythonHint = "The interpreter set in Python:PythonPath of appsettings.json cannot be used. Set the full path of an existing file without surrounding spaces or quotes, or clear it, then restart the server.";
+
+    /// <summary>PYTHON_ENV_MISSING outside Windows with no configured interpreter (no embedded Python is installed there).</summary>
+    public const string NonWindowsPythonHint = "Set Python:PythonPath in appsettings.json to a Python 3.13 interpreter that has the training packages, then restart the server.";
 
     /// <summary>The only hint of PYTHON_ENV_MISSING for reinforcement learning: it uses the application's managed training environment, not the embedded Python, and a command would carry a path.</summary>
     public const string RlEnvironmentHint = "Set up the application's training Python environment (the one the RL window uses), then retry.";
@@ -61,8 +67,12 @@ internal static class ExecutionToolSupport
             ArtifactNotFoundException => new ToolException(
                 ToolErrorCodes.ArtifactNotFound, "No such model: the job has not succeeded, or its files were removed.", ArtifactIdArgument,
                 "Use the artifactId of a succeeded job from sa_get_training_status, or 'latest'."),
-            PythonEnvironmentMissingException => new ToolException(
+            PythonEnvironmentMissingException { ConfiguredPath: true } => new ToolException(
+                ToolErrorCodes.PythonEnvMissing, "The configured Python interpreter cannot be used.", hint: ConfiguredPythonHint),
+            PythonEnvironmentMissingException when OperatingSystem.IsWindows() => new ToolException(
                 ToolErrorCodes.PythonEnvMissing, "The embedded Python interpreter is not installed.", hint: PythonEnvironmentHint),
+            PythonEnvironmentMissingException => new ToolException(
+                ToolErrorCodes.PythonEnvMissing, "No Python interpreter is configured.", hint: NonWindowsPythonHint),
             RlEnvironmentMissingException rl => new ToolException(
                 ToolErrorCodes.PythonEnvMissing,
                 rl.MissingModule is null

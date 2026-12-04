@@ -160,7 +160,7 @@ public sealed record ModelAnalysis(int SchemaVersion, string ModelSha256, string
         static void ValidatePeriod(AnalysisPeriod p)
         {
             Require(p is not null && !string.IsNullOrWhiteSpace(p.Symbol) && p.Kind is "train" or "validation" or "oos"
-                && p.SampleCount > 0 && p.SampleCount <= TrainingResourceOverrides.MaximumSamples
+                && p.SampleCount > 0 && p.SampleCount <= TrainingResourceOverrides.AbsoluteMaximumSamples
                 && p.AnchorStart != default && p.AnchorStart <= p.AnchorEnd && Hash(p.AnchorRevision));
         }
     }

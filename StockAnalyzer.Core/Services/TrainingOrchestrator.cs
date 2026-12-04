@@ -29,6 +29,11 @@ public sealed class TrainingOrchestrator : ITrainingOrchestrator
 {
     private const string OrchestratorScriptRelativePath = "training/run_training.py";
 
+    /// <summary>The stage reported while another supervised training holds the memory this run needs.</summary>
+    public const string WaitingForTrainingStage = "Waiting for the other training job";
+    /// <summary>Reported once when a run that reported <see cref="WaitingForTrainingStage"/> has been admitted.</summary>
+    public const string StartingStage = "Starting";
+
     private readonly IPythonService _pythonService;
     private readonly IndicatorChannelExporter _indicatorChannelExporter;
     private readonly ILogger<TrainingOrchestrator> _logger;
@@ -40,7 +45,11 @@ public sealed class TrainingOrchestrator : ITrainingOrchestrator
     private readonly IPythonExecutableResolver? _executableResolver;
     private readonly IPerformanceProfileService? _performanceProfileService;
     private readonly IResourceBudgetCoordinator? _resourceBudgetCoordinator;
+    private readonly ITrainingLimitSource? _limitSource;
+    private readonly IResourceBudgetCoordinator? _trainingBudgetCoordinator;
 
+    /// <param name="limitSource">Raises the limits to what the machine and the user allow (<see cref="TrainingCapPolicy"/>); null keeps the legacy limits.</param>
+    /// <param name="trainingBudgetCoordinator">Admits supervised runs only; it is taken before the shared coordinator and by nothing else.</param>
     public TrainingOrchestrator(
         IPythonService pythonService,
         IndicatorChannelExporter indicatorChannelExporter,
@@ -50,7 +59,9 @@ public sealed class TrainingOrchestrator : ITrainingOrchestrator
         IModelGenerationRegistry? modelGenerations = null, TrainingJobGate? jobGate = null,
         IPythonExecutableResolver? executableResolver = null,
         IPerformanceProfileService? performanceProfileService = null,
-        IResourceBudgetCoordinator? resourceBudgetCoordinator = null)
+        IResourceBudgetCoordinator? resourceBudgetCoordinator = null,
+        ITrainingLimitSource? limitSource = null,
+        TrainingBudgetCoordinator? trainingBudgetCoordinator = null)
     {
         _pythonService = pythonService ?? throw new ArgumentNullException(nameof(pythonService));
         _indicatorChannelExporter = indicatorChannelExporter ?? throw new ArgumentNullException(nameof(indicatorChannelExporter));
@@ -62,6 +73,8 @@ public sealed class TrainingOrchestrator : ITrainingOrchestrator
         _executableResolver = executableResolver;
         _performanceProfileService = performanceProfileService;
         _resourceBudgetCoordinator = resourceBudgetCoordinator;
+        _limitSource = limitSource;
+        _trainingBudgetCoordinator = trainingBudgetCoordinator?.Coordinator;
         _maxRunDurationSeconds = checked(TrainingResourceOverrides.MaximumRunDurationMinutes * 60);
     }
 
@@ -70,12 +83,46 @@ public sealed class TrainingOrchestrator : ITrainingOrchestrator
         ITrainingResourceSettings? resourceSettings = null,
         ITrainingSourceSnapshotProvider? sourceSnapshotProvider = null,
         IPerformanceProfileService? performanceProfileService = null,
-        IResourceBudgetCoordinator? resourceBudgetCoordinator = null)
-        : this(pythonService, indicatorChannelExporter, logger, resourceSettings, sourceSnapshotProvider, performanceProfileService: performanceProfileService, resourceBudgetCoordinator: resourceBudgetCoordinator)
+        IResourceBudgetCoordinator? resourceBudgetCoordinator = null,
+        ITrainingLimitSource? limitSource = null,
+        TrainingBudgetCoordinator? trainingBudgetCoordinator = null)
+        : this(pythonService, indicatorChannelExporter, logger, resourceSettings, sourceSnapshotProvider, performanceProfileService: performanceProfileService, resourceBudgetCoordinator: resourceBudgetCoordinator,
+            limitSource: limitSource, trainingBudgetCoordinator: trainingBudgetCoordinator)
     {
         if (maxRunDurationSeconds is < 1 or > TrainingResourceOverrides.MaximumRunDurationMinutes * 60)
             throw new ArgumentOutOfRangeException(nameof(maxRunDurationSeconds));
         _maxRunDurationSeconds = maxRunDurationSeconds;
+    }
+
+    private static async ValueTask<IDisposable?> AcquireBudgetAsync(IResourceBudgetCoordinator? coordinator, long bytes,
+        IProgress<TrainingProgress>? progress, CancellationToken cancellationToken)
+    {
+        if (coordinator is null || bytes <= 0)
+            return null;
+        // A queued request is not complete at once; asking first with TryAcquire would pass the runs already waiting.
+        using var abandon = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        Task<IDisposable> request = coordinator.AcquireAsync(bytes, abandon.Token).AsTask();
+        if (request.IsCompleted)
+            return await request.ConfigureAwait(false);
+        try
+        {
+            progress?.Report(new TrainingProgress { Stage = WaitingForTrainingStage });
+            IDisposable lease = await request.ConfigureAwait(false);
+            // The trainer reports its first stage only later; without this the waiting stage would stay on screen until then.
+            progress?.Report(new TrainingProgress { Stage = StartingStage });
+            return lease;
+        }
+        catch
+        {
+            // The caller never gets the lease when a report throws: a queued request is withdrawn and a granted one is released here.
+            abandon.Cancel();
+            await request.ContinueWith(static done =>
+            {
+                if (done.IsCompletedSuccessfully)
+                    done.Result.Dispose();
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default).ConfigureAwait(false);
+            throw;
+        }
     }
 
     public async Task<TrainingRunResult> StartTrainingAsync(
@@ -88,10 +135,12 @@ public sealed class TrainingOrchestrator : ITrainingOrchestrator
             throw new ArgumentNullException(nameof(config));
         }
         // The immutable record is captured before any await and stays fixed for this run.
-        if (_resourceSettings?.LoadError is { } loadError)
+        TrainingLimitSnapshot? limitSnapshot = _limitSource?.Capture();
+        if ((limitSnapshot is null ? _resourceSettings?.LoadError : limitSnapshot.LoadError) is { } loadError)
             throw new InvalidOperationException(loadError);
         var profileResources = _performanceProfileService?.ResolveEffectiveResources();
-        var resourceLimits = TrainingResourceGuard.Resolve(_resourceSettings?.Snapshot ?? new TrainingResourceOverrides(), profileResources)
+        TrainingJobLimits? jobLimits = limitSnapshot is null ? null : TrainingResourceGuard.ResolveForJob(config, limitSnapshot);
+        var resourceLimits = (jobLimits?.Limits ?? TrainingResourceGuard.Resolve(_resourceSettings?.Snapshot ?? new TrainingResourceOverrides(), profileResources))
             with
         { MaxRunDurationSeconds = _maxRunDurationSeconds };
         TrainingResourceGuard.Validate(config, resourceLimits);
@@ -103,13 +152,20 @@ public sealed class TrainingOrchestrator : ITrainingOrchestrator
         using var jobLease = _jobGate.Acquire(config);
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(resourceLimits.MaxRunDurationSeconds));
         var runToken = timeout.Token;
 
-        long estimatedTrainingBytes = checked((long)resourceLimits.MaxTensorSizeMiB * TrainingResourceOverrides.MiB);
-        using var budgetLease = _resourceBudgetCoordinator is not null && estimatedTrainingBytes > 0
-            ? await _resourceBudgetCoordinator.AcquireAsync(estimatedTrainingBytes, runToken).ConfigureAwait(false)
-            : null;
+        long tensorBytes = checked((long)resourceLimits.MaxTensorSizeMiB * TrainingResourceOverrides.MiB);
+        if (jobLimits is { Decision.Notices: not TrainingCapNotices.None })
+            _logger.LogWarning("TrainingOrchestrator: training limits {Notices} (samples {MaxSamples}, tensor {MaxTensorSizeMiB} MiB).",
+                jobLimits.Decision.Notices, resourceLimits.MaxSamples, resourceLimits.MaxTensorSizeMiB);
+        // Fixed order: the training coordinator first, then the shared one. Nothing else takes the training coordinator, so no cycle exists.
+        using var trainingLease = await AcquireBudgetAsync(_trainingBudgetCoordinator,
+            jobLimits?.Decision.TrainingReservationBytes ?? tensorBytes, progress, runToken).ConfigureAwait(false);
+        // No waiting stage here: the shared coordinator also serves the screener, indicators and the DSL, so the wait is not for a training job.
+        using var budgetLease = await AcquireBudgetAsync(_resourceBudgetCoordinator,
+            jobLimits?.Decision.SharedReservationBytes ?? tensorBytes, progress: null, runToken).ConfigureAwait(false);
+        // The run budget starts when both reservations are held, so a job that waited keeps its whole run time.
+        timeout.CancelAfter(TimeSpan.FromSeconds(resourceLimits.MaxRunDurationSeconds));
         var runClock = Stopwatch.StartNew();
         var startedUtc = DateTimeOffset.UtcNow;
         // Generated once for new runs; strict Resume restores the original run identity.

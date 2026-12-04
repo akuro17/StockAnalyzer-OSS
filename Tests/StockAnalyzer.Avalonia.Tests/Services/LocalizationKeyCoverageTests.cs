@@ -308,6 +308,23 @@ public class LocalizationKeyCoverageTests
         AssertKeysResolveInEveryLocale(keys, "BacktestIndicatorSelectionViewModel.cs");
     }
 
+    [Fact]
+    public void DslWorkbenchViewModel_CodeReferencedLocalizationKeys_ResolveInEveryLocale()
+    {
+        var source = File.ReadAllText(
+            Path.Combine(TestSolution.Root, "StockAnalyzer.Avalonia", "ViewModels", "DslWorkbenchViewModel.cs"));
+
+        var workbenchKeyPattern = new Regex(@"GetLocalized(?:OrDefault|Format)\(\s*""([A-Za-z0-9_]+)""\s*,", RegexOptions.Compiled);
+        var keys = workbenchKeyPattern.Matches(source)
+            .Select(m => m.Groups[1].Value)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(k => k, StringComparer.Ordinal)
+            .ToList();
+
+        Assert.True(keys.Count >= 18, $"Expected >=18 localized keys in DslWorkbenchViewModel.cs, found {keys.Count}.");
+        AssertKeysResolveInEveryLocale(keys, "DslWorkbenchViewModel.cs");
+    }
+
     /// <summary>
     /// Navigation group titles in Screener and Backtest are resolved from <see cref="ScreenerIndicatorGroup.LocalizationKey"/>;
     /// each group's key must resolve in every locale or fall back to an unlocalized raw key.

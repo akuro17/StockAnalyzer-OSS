@@ -32,14 +32,18 @@ public static class SandboxedExecutionServiceCollectionExtensions
         ExecutionLimits.Validate(settings);
         services.TryAddSingleton(settings);
 
-        services.TryAddSingleton<IPythonExecutableResolver, EmbeddedPythonExecutableResolver>();
+        services.TryAddSingleton<IPythonExecutableResolver>(sp => new ConfiguredPythonExecutableResolver(
+            sp.GetService<IOptions<PythonSettings>>() ?? Options.Create(new PythonSettings()),
+            new EmbeddedPythonExecutableResolver()));
         services.TryAddSingleton<ITrainingOrchestrator>(sp => new TrainingOrchestrator(
             UnavailablePythonService.Instance,
             new IndicatorChannelExporter(
                 new ReadOnlyMetadataMarketDataProvider(sp.GetRequiredService<IReadOnlyMarketDataSource>()),
                 sp.GetRequiredService<IIndicatorFactory>()),
             sp.GetService<ILogger<TrainingOrchestrator>>(),
-            executableResolver: sp.GetRequiredService<IPythonExecutableResolver>()));
+            executableResolver: sp.GetRequiredService<IPythonExecutableResolver>(),
+            limitSource: sp.GetService<ITrainingLimitSource>(),
+            trainingBudgetCoordinator: SandboxTrainingBudget(sp.GetService<ITrainingLimitSource>())));
         services.TryAddSingleton<ISandboxedExecutionGateway>(sp => new SandboxedExecutionGateway(
             sp.GetRequiredService<ITrainingOrchestrator>(),
             sp.GetRequiredService<IPythonExecutableResolver>(),
@@ -47,7 +51,21 @@ public static class SandboxedExecutionServiceCollectionExtensions
             sp.GetService<ILogger<SandboxedExecutionGateway>>(),
             sp.GetRequiredService<IOptions<MarketDataSettings>>().Value,
             modelRegistry: sp.GetService<IModelGenerationRegistry>(),
-            portfolioSettings: sp.GetService<RlPortfolioSettings>()));
+            portfolioSettings: sp.GetService<RlPortfolioSettings>(),
+            limitSource: sp.GetService<ITrainingLimitSource>()));
         return services;
+    }
+
+    // One coordinator for the orchestrator's life, so for every job of the server; it is not the container's shared coordinator.
+    private static TrainingBudgetCoordinator? SandboxTrainingBudget(ITrainingLimitSource? source)
+    {
+        if (source is null)
+        {
+            return null;
+        }
+
+        TrainingLimitSnapshot snapshot = source.Capture();
+        long ceiling = ResourceBudgetCoordinator.CeilingFor(Math.Min(snapshot.BudgetBytes, snapshot.HardBudgetBytes));
+        return new TrainingBudgetCoordinator(new ResourceBudgetCoordinator(explicitCeilingBytes: ceiling));
     }
 }

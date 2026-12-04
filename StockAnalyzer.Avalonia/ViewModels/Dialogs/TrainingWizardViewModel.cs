@@ -638,7 +638,9 @@ public partial class TrainingWizardViewModel : ViewModelBase, INotifyDataErrorIn
         get
         {
             if (string.IsNullOrEmpty(CurrentStage)) return CurrentStage;
-            var key = $"TrainingWizard_Stage_{CurrentStage}";
+            // The orchestrator's waiting stage is a sentence, not a name a locale key can be made of.
+            var key = CurrentStage == TrainingOrchestrator.WaitingForTrainingStage
+                ? "TrainingWizard_Stage_WaitingForTraining" : $"TrainingWizard_Stage_{CurrentStage}";
             var localized = LocalizationManager.Instance[key];
             return localized == $"[{key}]" ? CurrentStage : localized;
         }
@@ -718,13 +720,14 @@ public partial class TrainingWizardViewModel : ViewModelBase, INotifyDataErrorIn
         IStoredPeriodAdvisor? periodAdvisor = null, TimeProvider? clock = null, ITrainingResourceSettings? resourceSettings = null,
         IStockAnalyzerSettings? settings = null,
         IModelMetadataAnnotationService? modelMetadataAnnotationService = null,
-        StockAnalyzer.Core.Common.IDataStorageState? dataStorageState = null)
+        StockAnalyzer.Core.Common.IDataStorageState? dataStorageState = null,
+        ITrainingLimitSource? trainingLimitSource = null)
     {
         _storageGate = new StorageFeatureGate(dataStorageState);
         _settings = settings;
         _modelMetadataAnnotationService = modelMetadataAnnotationService;
         ConfigurePeriod(periodAdvisor, clock);
-        ConfigureSufficiency(resourceSettings);
+        ConfigureSufficiency(resourceSettings, trainingLimitSource);
         _messenger = messenger ?? WeakReferenceMessenger.Default;
         _tickerStore = tickerStore;
         _orchestrator = orchestrator;
@@ -777,6 +780,7 @@ public partial class TrainingWizardViewModel : ViewModelBase, INotifyDataErrorIn
     private void OnLocaleChanged(object? sender, EventArgs e)
     {
         OnPropertyChanged(nameof(CurrentStageDisplay));
+        NotifyJobLimits();
         OnPropertyChanged(nameof(SelectedSymbolSummary));
         NotifyStartBlocker(); OnPropertyChanged(nameof(ModeBadges)); NotifyPeriodStatus();
         RefreshClipSigmaValidation();
@@ -1009,11 +1013,14 @@ public partial class TrainingWizardViewModel : ViewModelBase, INotifyDataErrorIn
             _observedHyperparameters.Add(entry);
         }
         RefreshHyperparameterValidation();
+        ScheduleSufficiency();      // a model-size value decides whether the automatic sample limit is raised
     }
 
     private void OnHyperparameterEntryChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(TrainingHyperparameterEntry.Key) or nameof(TrainingHyperparameterEntry.Value)) RefreshHyperparameterValidation();
+        if (e.PropertyName is not (nameof(TrainingHyperparameterEntry.Key) or nameof(TrainingHyperparameterEntry.Value))) return;
+        RefreshHyperparameterValidation();
+        ScheduleSufficiency();
     }
 
     /// <summary>
@@ -1188,7 +1195,7 @@ public partial class TrainingWizardViewModel : ViewModelBase, INotifyDataErrorIn
         (SelectedEnsembleMethod != TrainingEnsembleMethod.None, "Enum_TrainingEnsembleMethod_" + SelectedEnsembleMethod));
     public bool HasModeBadges => ModeBadges.Count > 0;
 
-    internal TrainingJobConfig? CreateCurrentTrainingConfig(string? ephemeralJobDirectory = null, string? explicitRunId = null)
+    internal TrainingJobConfig? CreateCurrentTrainingConfig(string? ephemeralJobDirectory = null, string? explicitRunId = null, bool refreshSymbols = true)
     {
         if (!TryParseLags(out var lags)) return null;
         double clipSigma = 0;
@@ -1198,7 +1205,7 @@ public partial class TrainingWizardViewModel : ViewModelBase, INotifyDataErrorIn
 
         return new TrainingJobConfig
         {
-            Symbols = ResolveSymbols(refresh: true),
+            Symbols = ResolveSymbols(refresh: refreshSymbols),
             StartDate = StartDate is { } sd ? DateOnly.FromDateTime(sd.Date) : null,
             EndDate = EndDate is { } ed ? DateOnly.FromDateTime(ed.Date) : null,
             Timeframe = SelectedTimeframe,

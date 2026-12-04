@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -15,6 +16,21 @@ public static class IndicatorOutputSeriesResolver
 {
     private static readonly ConcurrentDictionary<Type, PropertyInfo[]> PropertyCache = new();
     private static readonly HashSet<IndicatorType> DisplayAliasesBackedByMain = new();
+
+    // Types whose main values equal none of their series properties: without an alias the main series has no selectable name,
+    // and the first secondary series would be offered (and defaulted) as if it were the indicator itself.
+    private static readonly FrozenSet<IndicatorType> TypeNameMainAliasTypes = new[]
+    {
+        IndicatorType.ADX, IndicatorType.AdaptiveRSI, IndicatorType.ADFStationarity, IndicatorType.Aroon, IndicatorType.BipowerVariation,
+        IndicatorType.ClothoidMovingAverage, IndicatorType.ClothoidOscillator, IndicatorType.CointegrationSpread, IndicatorType.CornishFisherVaR,
+        IndicatorType.Donchian, IndicatorType.DownsideDeviation, IndicatorType.ElderRay, IndicatorType.FFTCycle, IndicatorType.FisherTransform,
+        IndicatorType.GrangerCausality, IndicatorType.HilbertTransform, IndicatorType.JarqueBera, IndicatorType.JohansenCointegration,
+        IndicatorType.Keltner, IndicatorType.KpssStationarity, IndicatorType.KsTwoSampleTest, IndicatorType.LjungBoxQ,
+        IndicatorType.MannWhitneyUTest, IndicatorType.McClellanOscillator, IndicatorType.MESA, IndicatorType.NonlinearRegression,
+        IndicatorType.OneSampleTTest, IndicatorType.QuantileBands, IndicatorType.Ratiocator, IndicatorType.RollingBeta, IndicatorType.RVI,
+        IndicatorType.SkewnessKurtosis, IndicatorType.SMI, IndicatorType.TheilSenRegression, IndicatorType.TwoSampleTTest,
+        IndicatorType.VarianceRatio, IndicatorType.Vortex,
+    }.ToFrozenSet();
 
     public static IReadOnlyList<string> GetDisplayNames(IndicatorType type, IIndicatorFactory? indicatorFactory = null)
     {
@@ -157,6 +173,7 @@ public static class IndicatorOutputSeriesResolver
             IndicatorType.IFFTInstantaneousPhase => CoreIfftInstantaneousPhaseIndicator.ScreenerPhaseAngleOutputName,
             IndicatorType.PolarPhase => CorePolarPhaseIndicator.ScreenerPhaseAngleOutputName,
             IndicatorType.PolarCycleAngularFrequency => CorePolarCycleAngularFrequencyIndicator.ScreenerCycleAngularFrequencyOutputName,
+            _ when TypeNameMainAliasTypes.Contains(type) => type.ToString(),
             _ => null,
         };
         if (alias is null) return;

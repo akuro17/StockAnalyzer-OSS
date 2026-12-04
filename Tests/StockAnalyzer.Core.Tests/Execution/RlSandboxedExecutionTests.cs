@@ -287,7 +287,7 @@ public sealed class RlSandboxedExecutionTests : IDisposable
         Assert.Null(gateway.FindArtifact(ticket.JobId));
         Assert.Null(gateway.FindArtifact("latest"));
         Assert.Throws<ArtifactNotFoundException>(() => gateway.LeaseArtifact(ticket.JobId));
-        Assert.Empty(JobFolders());
+        await WaitUntilAsync(() => JobFolders().Length == 0);
     }
 
     [Fact]
@@ -392,7 +392,7 @@ public sealed class RlSandboxedExecutionTests : IDisposable
 
         Assert.Equal(TrainingJobState.Failed, status.State);
         Assert.Equal(TrainingFailureReason.Timeout, status.FailureReason);
-        Assert.Empty(JobFolders());
+        await WaitUntilAsync(() => JobFolders().Length == 0);
     }
 
     [Fact]
@@ -417,7 +417,7 @@ public sealed class RlSandboxedExecutionTests : IDisposable
         Assert.Equal(TrainingJobState.Failed, status.State);
         Assert.Equal(TrainingFailureReason.TrainingFailed, status.FailureReason);
         Assert.Contains(status.Messages, m => m.Contains("RL worker exited 1.") && m.Contains("Pinned dependency mismatch: stable-baselines3"));
-        Assert.Empty(JobFolders());
+        await WaitUntilAsync(() => JobFolders().Length == 0);
     }
 
     [Fact]
@@ -453,7 +453,7 @@ public sealed class RlSandboxedExecutionTests : IDisposable
 
         Assert.Equal(TrainingJobState.Failed, status.State);
         Assert.Equal(TrainingFailureReason.InvalidOnnx, status.FailureReason);
-        Assert.Empty(JobFolders());
+        await WaitUntilAsync(() => JobFolders().Length == 0);
     }
 
     [Fact]
@@ -593,6 +593,10 @@ public sealed class RlSandboxedExecutionTests : IDisposable
             + $"ThreadPool threads={ThreadPool.ThreadCount} pending={ThreadPool.PendingWorkItemCount})";
     }
 
+    /// <remarks>
+    /// The gateway publishes a job's final state first and removes the folder after it, outside its lock: a check of the folder waits for it,
+    /// it does not assume that a final state means the folder is already gone.
+    /// </remarks>
     private static async Task WaitUntilAsync(Func<bool> condition)
     {
         DateTime limit = DateTime.UtcNow + Patience;

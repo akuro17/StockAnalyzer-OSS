@@ -354,7 +354,7 @@ public sealed record TrainingJobConfig
             long expanded = ExpandedFeatureChannelCount();
             if (expanded > StockAnalyzer.Core.Models.Training.FeatureSpec.MaxChannels
                 || checked((long)WindowSize * expanded * TrainingResourceOverrides.Float32Bytes)
-                    > (long)TrainingResourceOverrides.MaximumTensorSizeMiB * TrainingResourceOverrides.MiB)
+                    > (long)TrainingResourceOverrides.LegacyTensorSizeMiB * TrainingResourceOverrides.MiB)
                 throw new InvalidOperationException("TrainingJobConfig: expanded tensor exceeds configured resource bounds.");
         }
 

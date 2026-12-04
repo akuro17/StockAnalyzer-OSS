@@ -1,0 +1,817 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:l="clr-namespace:StockAnalyzer.Avalonia.Markup;assembly=StockAnalyzer.Avalonia"
+        xmlns:vm="using:StockAnalyzer.Avalonia.ViewModels"
+        xmlns:ui="using:StockAnalyzer.Avalonia.Common"
+        xmlns:controls="using:StockAnalyzer.Avalonia.Views.Controls"
+        xmlns:conv="using:StockAnalyzer.Avalonia.Converters"
+        xmlns:calc="using:StockAnalyzer.Core.Calculator"
+        mc:Ignorable="d" d:DesignWidth="1160" d:DesignHeight="780"
+        x:Class="StockAnalyzer.Avalonia.Views.DslWorkbenchWindow"
+        x:DataType="vm:DslWorkbenchViewModel"
+        AutomationProperties.AutomationId="DslWorkbench_Window"
+        Icon="avares://StockAnalyzer.Avalonia/Assets/avalonia-logo.ico"
+        Title="{l:Localize DslWorkbench_Title}"
+        Width="1160" Height="780"
+        MinWidth="940" MinHeight="640"
+        WindowStartupLocation="CenterScreen"
+        Topmost="False"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaTitleBarHeightHint="-1"
+        Background="{DynamicResource Brush.Background.Primary}">
+
+    <Window.Resources>
+        <StreamGeometry x:Key="DslWorkbenchHeaderIconData">M8.3,17.5L4.5,13.7L5.9,12.3L8.3,14.7L14.1,8.9L15.5,10.3L8.3,17.5M19,3H5C3.9,3 3,3.9 3,5V19C3,20.1 3.9,21 5,21H19C20.1,21 21,20.1 21,19V5C21,3.9 20.1,3 19,3Z</StreamGeometry>
+    </Window.Resources>
+
+    <Window.Styles>
+        <Style Selector="ScrollViewer">
+            <Setter Property="AllowAutoHide" Value="False"/>
+        </Style>
+        <Style Selector="ListBox">
+            <Setter Property="ScrollViewer.AllowAutoHide" Value="False"/>
+        </Style>
+        <Style Selector="Button.pendingAdd">
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Semantic.Warning}"/>
+            <Setter Property="BorderThickness" Value="2"/>
+        </Style>
+        <Style Selector="Button.limitsExpanded">
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent.Primary}"/>
+            <Setter Property="BorderThickness" Value="1.5"/>
+        </Style>
+        <Style Selector="Button.limitsWarning">
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Semantic.Warning}"/>
+            <Setter Property="BorderThickness" Value="2"/>
+        </Style>
+        <Style Selector="TextBox.fieldError">
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Semantic.Error}"/>
+            <Setter Property="BorderThickness" Value="1.5"/>
+        </Style>
+        <Style Selector="TextBox.fieldError:pointerover /template/ Border#PART_BorderElement">
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Semantic.Error}"/>
+        </Style>
+        <Style Selector="TextBox.fieldError:focus /template/ Border#PART_BorderElement">
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Semantic.Error}"/>
+        </Style>
+        <Style Selector="AutoCompleteBox.fieldError /template/ TextBox#PART_TextBox">
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Semantic.Error}"/>
+            <Setter Property="BorderThickness" Value="1.5"/>
+        </Style>
+        <Style Selector="AutoCompleteBox.fieldError /template/ TextBox#PART_TextBox /template/ Border#PART_BorderElement">
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Semantic.Error}"/>
+            <Setter Property="BorderThickness" Value="1.5"/>
+        </Style>
+        <Style Selector="AutoCompleteBox.fieldError:pointerover /template/ TextBox#PART_TextBox /template/ Border#PART_BorderElement">
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Semantic.Error}"/>
+        </Style>
+        <Style Selector="AutoCompleteBox.fieldError:focus /template/ TextBox#PART_TextBox /template/ Border#PART_BorderElement">
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Semantic.Error}"/>
+        </Style>
+        <Style Selector="AutoCompleteBox.fieldError:focus-within /template/ TextBox#PART_TextBox /template/ Border#PART_BorderElement">
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Semantic.Error}"/>
+        </Style>
+        <Style Selector="TextBlock.fieldError">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Semantic.Error}"/>
+        </Style>
+    </Window.Styles>
+
+    <Border BorderBrush="{DynamicResource Brush.Border.Primary}" BorderThickness="1">
+        <Grid RowDefinitions="56,*,64">
+
+            <!-- Header (Right margin clears native minimize/maximize/close window chrome buttons) -->
+            <Border Grid.Row="0"
+                    Background="{DynamicResource Brush.Background.Tertiary}"
+                    BorderBrush="{DynamicResource Brush.Border.Primary}"
+                    BorderThickness="0,0,0,1"
+                    Padding="16,0"
+                    PointerPressed="OnHeaderPointerPressed">
+                <Grid ColumnDefinitions="Auto,*">
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Spacing="12">
+                        <PathIcon Data="{StaticResource DslWorkbenchHeaderIconData}" Width="20" Height="20" Foreground="{DynamicResource Brush.Accent.Primary}"/>
+                        <TextBlock Text="{l:Localize DslWorkbench_Title}"
+                                   FontSize="{DynamicResource TitleFontSize}"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource Brush.Text.Primary}"
+                                   VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="1"
+                                Orientation="Horizontal"
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Center"
+                                Spacing="8"
+                                Margin="16,0,148,0"
+                                AutomationProperties.AutomationId="DslWorkbench_HeaderActions">
+                        <Button Content="{Binding LimitsButtonText}"
+                                AutomationProperties.AutomationId="DslWorkbench_LimitsButton"
+                                Classes.limitsExpanded="{Binding IsProfileExpandedLimits}"
+                                Classes.limitsWarning="{Binding HasBudgetExceededWarning}"
+                                Theme="{StaticResource SecondaryButtonStyle}"
+                                Height="30" Padding="10,0" Margin="0"
+                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
+                            <Button.Flyout>
+                                <Flyout Placement="BottomEdgeAlignedRight">
+                                    <TextBlock Text="{Binding LimitsSummaryText}"
+                                               AutomationProperties.AutomationId="DslWorkbench_LimitsText"
+                                               FontSize="{DynamicResource DetailFontSize}"
+                                               Foreground="{DynamicResource Brush.Text.Primary}"
+                                               TextWrapping="Wrap"
+                                               MaxWidth="420"/>
+                                </Flyout>
+                            </Button.Flyout>
+                        </Button>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- Main Content -->
+            <Grid Grid.Row="1" ColumnDefinitions="400,*" Margin="16,12">
+
+                <!-- Left Panel: Scrollable Inputs (Row 0) + Fixed-Budget Function Browser (Row 1) -->
+                <Grid Grid.Column="0" RowDefinitions="*,290" Margin="0,0,12,0">
+
+                    <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" Margin="0,0,0,10">
+                        <StackPanel Spacing="10" Margin="0,0,6,0">
+
+                            <!-- Scalar & Array Variables + File I/O -->
+                            <Border BorderBrush="{DynamicResource Brush.Border.Primary}"
+                                    BorderThickness="1"
+                                    CornerRadius="4"
+                                    Padding="10">
+                                <StackPanel Spacing="8">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="{l:Localize DslWorkbench_Variables_Header}"
+                                                   FontSize="{DynamicResource BaseFontSize}"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource Brush.Text.Primary}"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   VerticalAlignment="Center"/>
+                                        <controls:HelpTip Margin="{x:Static ui:HelpTipUiLayout.LabelGapMargin}"
+                                                          Text="{l:Localize DslWorkbench_Help_Variables}"/>
+                                    </StackPanel>
+                                    <WrapPanel Orientation="Horizontal">
+                                        <Button Content="{l:Localize DslWorkbench_Btn_AddScalar}"
+                                                Command="{Binding AddScalarVariableCommand}"
+                                                Theme="{StaticResource SecondaryButtonStyle}"
+                                                Height="28" Padding="8,0" Margin="0,0,6,4"
+                                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
+                                        <Button Content="{l:Localize DslWorkbench_Btn_ImportFile}"
+                                                AutomationProperties.AutomationId="DslWorkbench_ImportButton"
+                                                Command="{Binding ImportDataFileCommand}"
+                                                Theme="{StaticResource SecondaryButtonStyle}"
+                                                Height="28" Padding="8,0" Margin="0,0,6,4"
+                                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
+                                        <Button Content="{l:Localize DslWorkbench_Btn_ClearVariables}"
+                                                AutomationProperties.AutomationId="DslWorkbench_ClearVariablesButton"
+                                                Command="{Binding ClearVariablesCommand}"
+                                                Theme="{StaticResource SecondaryButtonStyle}"
+                                                Height="28" Padding="8,0" Margin="0,0,0,4"
+                                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
+                                    </WrapPanel>
+
+                                    <ScrollViewer MaxHeight="90" VerticalScrollBarVisibility="Auto" IsVisible="{Binding HasScalarVariables}">
+                                        <ItemsControl ItemsSource="{Binding ScalarVariables}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate DataType="vm:DslScalarVariableItem">
+                                                    <Grid ColumnDefinitions="*,90,Auto" Margin="0,2">
+                                                        <TextBox Grid.Column="0"
+                                                                 Text="{Binding Name}"
+                                                                 Classes.fieldError="{Binding HasNameError}"
+                                                                 ToolTip.Tip="{Binding NameError}"
+                                                                 Margin="0,0,4,0"/>
+                                                        <TextBox Grid.Column="1"
+                                                                 Text="{Binding ValueText}"
+                                                                 Classes.fieldError="{Binding HasValueError}"
+                                                                 ToolTip.Tip="{Binding ValueError}"
+                                                                 Margin="0,0,4,0"/>
+                                                        <Button Grid.Column="2"
+                                                                Content="×"
+                                                                Command="{Binding $parent[Window].((vm:DslWorkbenchViewModel)DataContext).RemoveScalarVariableCommand}"
+                                                                CommandParameter="{Binding}"
+                                                                Width="26" Height="26" Padding="0"
+                                                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </ScrollViewer>
+
+                                    <ScrollViewer MaxHeight="80" VerticalScrollBarVisibility="Auto" IsVisible="{Binding HasArrayVariables}">
+                                        <ItemsControl ItemsSource="{Binding ArrayVariables}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate DataType="vm:DslArrayVariableItem">
+                                                    <Grid ColumnDefinitions="*,Auto,Auto" Margin="0,2">
+                                                        <TextBlock Grid.Column="0"
+                                                                   Text="{Binding Name}"
+                                                                   Classes.fieldError="{Binding HasNameError}"
+                                                                   ToolTip.Tip="{Binding NameError}"
+                                                                   VerticalAlignment="Center"
+                                                                   FontWeight="SemiBold"/>
+                                                        <TextBlock Grid.Column="1" Text="{Binding PreviewText}" VerticalAlignment="Center" Margin="6,0"
+                                                                   Foreground="{DynamicResource Brush.Text.Secondary}"
+                                                                   FontSize="{DynamicResource DetailFontSize}"/>
+                                                        <Button Grid.Column="2"
+                                                                Content="×"
+                                                                Command="{Binding $parent[Window].((vm:DslWorkbenchViewModel)DataContext).RemoveArrayVariableCommand}"
+                                                                CommandParameter="{Binding}"
+                                                                Width="26" Height="26" Padding="0"
+                                                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </ScrollViewer>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Symbol OHLCV Bindings -->
+                            <Border BorderBrush="{DynamicResource Brush.Border.Primary}"
+                                    BorderThickness="1"
+                                    CornerRadius="4"
+                                    Padding="10">
+                                <StackPanel Spacing="6">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="{l:Localize DslWorkbench_SymbolBindings_Header}"
+                                                   FontSize="{DynamicResource BaseFontSize}"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource Brush.Text.Primary}"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   VerticalAlignment="Center"/>
+                                        <controls:HelpTip Margin="{x:Static ui:HelpTipUiLayout.LabelGapMargin}"
+                                                          Text="{l:Localize DslWorkbench_Help_SymbolBindings}"/>
+                                    </StackPanel>
+                                    <Grid ColumnDefinitions="*,*" Margin="0,0,0,2">
+                                        <StackPanel Grid.Column="0" Spacing="2" Margin="0,0,6,0">
+                                            <TextBlock Text="{l:Localize DslWorkbench_Label_BindingVar}"
+                                                       FontSize="{DynamicResource HelperFontSize}"
+                                                       Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                                            <TextBox Text="{Binding NewBindingVariableName}"
+                                                     Classes.fieldError="{Binding HasNewBindingVariableNameError}"
+                                                     ToolTip.Tip="{Binding NewBindingVariableNameError}"
+                                                     Watermark="{l:Localize DslWorkbench_Watermark_Var}"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Spacing="2">
+                                            <TextBlock Text="{l:Localize DslWorkbench_Label_BindingSymbol}"
+                                                       FontSize="{DynamicResource HelperFontSize}"
+                                                       Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                                            <AutoCompleteBox AutomationProperties.AutomationId="DslWorkbench_BindingSymbolBox"
+                                                             MinWidth="0"
+                                                             Height="30"
+                                                             HorizontalAlignment="Stretch"
+                                                             Watermark="{l:Localize DslWorkbench_Watermark_Symbol}"
+                                                             Text="{Binding NewBindingSymbol, Mode=TwoWay}"
+                                                             ItemsSource="{Binding AvailableTickers}"
+                                                             FilterMode="StartsWith"
+                                                             KeyDown="BindingSymbolBox_KeyDown"
+                                                             SelectionChanged="BindingSymbolBox_SelectionChanged"
+                                                             Classes.fieldError="{Binding HasNewBindingSymbolError}"
+                                                             ToolTip.Tip="{Binding NewBindingSymbolError}">
+                                                <AutoCompleteBox.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" Margin="0,2">
+                                                            <TextBlock Text="{Binding}"
+                                                                       FontWeight="Bold"
+                                                                       Foreground="{DynamicResource Brush.Semantic.Success}"
+                                                                       VerticalAlignment="Center"/>
+                                                            <TextBlock Grid.Column="1" Text="{l:Localize AddTicker_SymbolSeparator}" Foreground="{DynamicResource Brush.Text.Tertiary}" VerticalAlignment="Center"/>
+                                                            <TextBlock Grid.Column="2" Text="{l:Localize AddTicker_SymbolDescription}" Foreground="{DynamicResource Brush.Text.Secondary}" VerticalAlignment="Center" FontSize="{DynamicResource HelperFontSize}"/>
+                                                            <Border Grid.Column="3" Background="{DynamicResource Brush.Background.Primary}" Padding="4,1" CornerRadius="2" Margin="6,0">
+                                                                <TextBlock Text="{l:Localize AddTicker_MarketLabel}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Tertiary}" FontWeight="Bold"/>
+                                                            </Border>
+                                                            <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="2">
+                                                                <Path Data="M21,7L9,19L3.5,13.5L4.91,12.09L9,16.17L19.59,5.59L21,7Z"
+                                                                      Fill="{DynamicResource Brush.Semantic.Success}" Width="10" Height="10" Stretch="Uniform" VerticalAlignment="Center"/>
+                                                                <TextBlock Text="{l:Localize AddTicker_ValidLabel}" Foreground="{DynamicResource Brush.Semantic.Success}" FontSize="{DynamicResource HelperFontSize}" VerticalAlignment="Center"/>
+                                                            </StackPanel>
+                                                        </Grid>
+                                                    </DataTemplate>
+                                                </AutoCompleteBox.ItemTemplate>
+                                            </AutoCompleteBox>
+                                        </StackPanel>
+                                    </Grid>
+                                    <Grid ColumnDefinitions="Auto,*,72,Auto">
+                                        <StackPanel Grid.Column="0" Spacing="2" Margin="0,0,6,0">
+                                            <TextBlock Text="{l:Localize DslWorkbench_Label_BindingTimeFrame}"
+                                                       FontSize="{DynamicResource HelperFontSize}"
+                                                       Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                                            <ComboBox ItemsSource="{Binding AvailableTimeFrames}"
+                                                      SelectedItem="{Binding NewBindingTimeFrame}"
+                                                      MinWidth="74"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Spacing="2" Margin="0,0,6,0">
+                                            <TextBlock Text="{l:Localize DslWorkbench_Label_BindingField}"
+                                                       FontSize="{DynamicResource HelperFontSize}"
+                                                       Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                                            <ComboBox ItemsSource="{Binding AvailableSymbolFields}"
+                                                      SelectedItem="{Binding NewBindingField}"
+                                                      HorizontalAlignment="Stretch"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2" Spacing="2" Margin="0,0,6,0">
+                                            <TextBlock Text="{l:Localize DslWorkbench_Label_BindingBars}"
+                                                       FontSize="{DynamicResource HelperFontSize}"
+                                                       Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                                            <TextBox AutomationProperties.AutomationId="DslWorkbench_BindingBarCountBox"
+                                                     Text="{Binding NewBindingBarCountText}"
+                                                     Classes.fieldError="{Binding HasNewBindingBarCountError}"
+                                                     ToolTip.Tip="{Binding NewBindingBarCountError}"
+                                                     Watermark="{x:Static vm:DslWorkbenchViewModel.DefaultBindingBarCountText}"/>
+                                        </StackPanel>
+                                        <Button Grid.Column="3"
+                                                Content="{l:Localize DslWorkbench_Btn_AddBinding}"
+                                                AutomationProperties.AutomationId="DslWorkbench_AddBindingButton"
+                                                Command="{Binding AddSymbolBindingCommand}"
+                                                Classes.pendingAdd="{Binding HasPendingSymbolBindingInput}"
+                                                Theme="{StaticResource SecondaryButtonStyle}"
+                                                Height="30" Padding="10,0" Margin="0"
+                                                VerticalAlignment="Bottom"
+                                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
+                                    </Grid>
+                                    <CheckBox Content="{l:Localize DslWorkbench_Checkbox_IncludePartialBar}"
+                                              AutomationProperties.AutomationId="DslWorkbench_IncludePartialBarCheckBox"
+                                              IsChecked="{Binding NewBindingIncludePartialBar}"
+                                              FontSize="{DynamicResource BaseFontSize}"/>
+                                    <TextBlock Text="{Binding PendingSymbolBindingHintText}"
+                                               IsVisible="{Binding HasPendingSymbolBindingInput}"
+                                               AutomationProperties.AutomationId="DslWorkbench_PendingBindingHint"
+                                               FontSize="{DynamicResource HelperFontSize}"
+                                               Foreground="{DynamicResource Brush.Semantic.Warning}"
+                                               TextWrapping="Wrap"/>
+                                    <Border MinHeight="64"
+                                            Background="{DynamicResource Brush.Background.Primary}"
+                                            BorderBrush="{DynamicResource Brush.Border.Primary}"
+                                            BorderThickness="1"
+                                            CornerRadius="4"
+                                            Padding="6,4"
+                                            AutomationProperties.AutomationId="DslWorkbench_RegisteredBindingsContainer">
+                                        <ScrollViewer MaxHeight="84"
+                                                      VerticalScrollBarVisibility="Auto"
+                                                      IsVisible="{Binding HasSymbolBindings}">
+                                                <ItemsControl ItemsSource="{Binding SymbolBindings}">
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate DataType="vm:DslSymbolBindingItem">
+                                                            <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,2">
+                                                                <TextBlock Grid.Column="0"
+                                                                           Text="{Binding VariableName}"
+                                                                           Classes.fieldError="{Binding HasVariableNameError}"
+                                                                           ToolTip.Tip="{Binding VariableNameError}"
+                                                                           FontWeight="SemiBold"
+                                                                           VerticalAlignment="Center"
+                                                                           Margin="0,0,8,0"/>
+                                                                <TextBlock Grid.Column="1"
+                                                                           Text="{Binding SummaryText}"
+                                                                           VerticalAlignment="Center"
+                                                                           TextTrimming="CharacterEllipsis"
+                                                                           FontSize="{DynamicResource DetailFontSize}"
+                                                                           Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                                                                <Button Grid.Column="2"
+                                                                        Content="×"
+                                                                        Command="{Binding $parent[Window].((vm:DslWorkbenchViewModel)DataContext).RemoveSymbolBindingCommand}"
+                                                                        CommandParameter="{Binding}"
+                                                                        Width="26" Height="26" Padding="0"
+                                                                        HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
+                                                            </Grid>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                            </ScrollViewer>
+                                    </Border>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <!-- Function Catalog Browser -->
+                    <Border Grid.Row="1"
+                            MinHeight="240"
+                            BorderBrush="{DynamicResource Brush.Border.Primary}"
+                            BorderThickness="1"
+                            CornerRadius="4"
+                            Padding="10">
+                        <Grid RowDefinitions="Auto,Auto,*,Auto">
+                            <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,6">
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
+                                    <TextBlock Text="{l:Localize DslWorkbench_Functions_Header}"
+                                               FontSize="{DynamicResource BaseFontSize}"
+                                               FontWeight="SemiBold"
+                                               Foreground="{DynamicResource Brush.Text.Primary}"
+                                               VerticalAlignment="Center"
+                                               TextTrimming="CharacterEllipsis"/>
+                                    <controls:HelpTip Margin="{x:Static ui:HelpTipUiLayout.LabelGapMargin}"
+                                                      Text="{l:Localize DslWorkbench_Help_Functions}"/>
+                                </StackPanel>
+                                <Button Grid.Column="1"
+                                        Content="{l:Localize DslWorkbench_Btn_InsertFunction}"
+                                        AutomationProperties.AutomationId="DslWorkbench_InsertFunctionButton"
+                                        Command="{Binding InsertFunctionCommand}"
+                                        CommandParameter="{Binding SelectedFunction}"
+                                        Theme="{StaticResource SecondaryButtonStyle}"
+                                        Height="28" Padding="10,0"
+                                        HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
+                            </Grid>
+                            <Grid Grid.Row="1" ColumnDefinitions="140,*" Margin="0,0,0,6">
+                                <ComboBox Grid.Column="0"
+                                          ItemsSource="{Binding AvailableFunctionCategories}"
+                                          SelectedItem="{Binding SelectedFunctionCategoryOption}"
+                                          AutomationProperties.AutomationId="DslWorkbench_FunctionCategoryCombo"
+                                          Margin="0,0,6,0"
+                                          HorizontalAlignment="Stretch"/>
+                                <TextBox Grid.Column="1"
+                                         Text="{Binding FunctionSearchText}"
+                                         AutomationProperties.AutomationId="DslWorkbench_FunctionSearchBox"
+                                         Watermark="{l:Localize DslWorkbench_Functions_SearchWatermark}"/>
+                            </Grid>
+                            <ListBox Grid.Row="2"
+                                     MinHeight="90"
+                                     Background="{DynamicResource Brush.Background.Primary}"
+                                     BorderBrush="{DynamicResource Brush.Border.Primary}"
+                                     BorderThickness="1"
+                                     ItemsSource="{Binding FilteredFunctions}"
+                                     SelectedItem="{Binding SelectedFunction}"
+                                     AutomationProperties.AutomationId="DslWorkbench_FunctionsList"
+                                     DoubleTapped="OnFunctionListDoubleTapped">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate DataType="calc:CalculatorFunctionInfo">
+                                        <Grid ColumnDefinitions="*,Auto">
+                                            <TextBlock Grid.Column="0"
+                                                       Text="{Binding Signature}"
+                                                       FontSize="{DynamicResource DetailFontSize}"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       VerticalAlignment="Center"/>
+                                            <Border Grid.Column="1"
+                                                    Background="{DynamicResource Brush.Background.Tertiary}"
+                                                    BorderBrush="{DynamicResource Brush.Border.Primary}"
+                                                    BorderThickness="1"
+                                                    CornerRadius="3"
+                                                    Padding="4,1"
+                                                    Margin="6,0,0,0"
+                                                    VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding ReturnKind, Converter={x:Static conv:EnumToLocalizedDisplayNameConverter.Instance}}"
+                                                           FontSize="{DynamicResource HelperFontSize}"
+                                                           Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                                            </Border>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                            <Border Grid.Row="3"
+                                    MinHeight="78"
+                                    Margin="0,6,0,0"
+                                    Background="{DynamicResource Brush.Background.Tertiary}"
+                                    BorderBrush="{DynamicResource Brush.Border.Primary}"
+                                    BorderThickness="1"
+                                    CornerRadius="4"
+                                    Padding="8,6"
+                                    AutomationProperties.AutomationId="DslWorkbench_FunctionDetailCard">
+                                    <StackPanel Spacing="4" IsVisible="{Binding HasSelectedFunction}">
+                                        <WrapPanel Orientation="Horizontal">
+                                            <TextBlock Text="{Binding SelectedFunctionSignature}"
+                                                       FontSize="{DynamicResource DetailFontSize}"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource Brush.Text.Primary}"
+                                                       Margin="0,0,6,2"/>
+                                            <Border Background="{DynamicResource Brush.Background.Primary}"
+                                                    BorderBrush="{DynamicResource Brush.Border.Primary}"
+                                                    BorderThickness="1"
+                                                    CornerRadius="3"
+                                                    Padding="5,1"
+                                                    Margin="0,0,6,2">
+                                                <TextBlock Text="{Binding SelectedFunctionReturnKindLabel}"
+                                                           FontSize="{DynamicResource HelperFontSize}"
+                                                           Foreground="{DynamicResource Brush.Accent.Primary}"/>
+                                            </Border>
+                                            <TextBlock Text="{Binding SelectedFunctionArgCountText}"
+                                                       FontSize="{DynamicResource HelperFontSize}"
+                                                       Foreground="{DynamicResource Brush.Text.Secondary}"
+                                                       VerticalAlignment="Center"
+                                                       Margin="0,0,6,2"/>
+                                            <TextBlock Text="{Binding SelectedFunctionCategoryLabel}"
+                                                       FontSize="{DynamicResource HelperFontSize}"
+                                                       Foreground="{DynamicResource Brush.Text.Tertiary}"
+                                                       VerticalAlignment="Center"
+                                                       Margin="0,0,0,2"/>
+                                        </WrapPanel>
+                                        <TextBlock Text="{Binding SelectedFunctionSummary}"
+                                                   AutomationProperties.AutomationId="DslWorkbench_FunctionSummaryText"
+                                                   FontSize="{DynamicResource HelperFontSize}"
+                                                   Foreground="{DynamicResource Brush.Text.Primary}"
+                                                   TextWrapping="Wrap"/>
+                                        <Grid ColumnDefinitions="Auto,*,Auto">
+                                            <TextBlock Grid.Column="0"
+                                                       Text="{l:Localize DslWorkbench_FuncDetail_ExamplePrefix}"
+                                                       FontSize="{DynamicResource HelperFontSize}"
+                                                       Foreground="{DynamicResource Brush.Text.Secondary}"
+                                                       VerticalAlignment="Center"
+                                                       Margin="0,0,4,0"/>
+                                            <TextBlock Grid.Column="1"
+                                                       Text="{Binding SelectedFunctionExample}"
+                                                       AutomationProperties.AutomationId="DslWorkbench_FunctionExampleText"
+                                                       FontFamily="{StaticResource Font_Mono}"
+                                                       FontSize="{DynamicResource HelperFontSize}"
+                                                       Foreground="{DynamicResource Brush.Text.Secondary}"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       ToolTip.Tip="{Binding SelectedFunctionExample}"
+                                                       VerticalAlignment="Center"/>
+                                            <Button Grid.Column="2"
+                                                    Content="{l:Localize DslWorkbench_Btn_UseExample}"
+                                                    AutomationProperties.AutomationId="DslWorkbench_InsertExampleButton"
+                                                    Command="{Binding InsertFunctionExampleCommand}"
+                                                    Theme="{StaticResource SecondaryButtonStyle}"
+                                                    Height="24" Padding="8,0" Margin="6,0,0,0"
+                                                    FontSize="{DynamicResource HelperFontSize}"
+                                                    HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
+                                        </Grid>
+                                    </StackPanel>
+                            </Border>
+                        </Grid>
+                    </Border>
+                </Grid>
+
+                <!-- Right Panel: Sequential Batch Expressions & Output Details -->
+                <Grid Grid.Column="1" RowDefinitions="*,220">
+                    <Border Grid.Row="0"
+                            BorderBrush="{DynamicResource Brush.Border.Primary}"
+                            BorderThickness="1"
+                            CornerRadius="4"
+                            Padding="12"
+                            Margin="0,0,0,10">
+                        <Grid RowDefinitions="Auto,Auto,*">
+                            <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto,Auto" Margin="0,0,0,6">
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
+                                    <TextBlock Text="{l:Localize DslWorkbench_Expressions_Header}"
+                                               FontSize="{DynamicResource BaseFontSize}"
+                                               FontWeight="SemiBold"
+                                               Foreground="{DynamicResource Brush.Text.Primary}"
+                                               VerticalAlignment="Center"
+                                               TextTrimming="CharacterEllipsis"/>
+                                    <controls:HelpTip Margin="{x:Static ui:HelpTipUiLayout.LabelGapMargin}"
+                                                      Text="{l:Localize DslWorkbench_Help_Expressions}"/>
+                                </StackPanel>
+                                <Button Grid.Column="1"
+                                        Content="{l:Localize DslWorkbench_Btn_AddExpression}"
+                                        AutomationProperties.AutomationId="DslWorkbench_AddExpressionButton"
+                                        Command="{Binding AddExpressionRowCommand}"
+                                        Theme="{StaticResource SecondaryButtonStyle}"
+                                        Height="28" Padding="10,0" Margin="0,0,6,0"
+                                        HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
+                                <Button Grid.Column="2"
+                                        Content="↑"
+                                        AutomationProperties.AutomationId="DslWorkbench_MoveUpButton"
+                                        Command="{Binding MoveExpressionUpCommand}"
+                                        CommandParameter="{Binding SelectedExpressionRow}"
+                                        Theme="{StaticResource SecondaryButtonStyle}"
+                                        Width="32" Height="28" Padding="0" Margin="0,0,6,0"
+                                        HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
+                                <Button Grid.Column="3"
+                                        Content="↓"
+                                        AutomationProperties.AutomationId="DslWorkbench_MoveDownButton"
+                                        Command="{Binding MoveExpressionDownCommand}"
+                                        CommandParameter="{Binding SelectedExpressionRow}"
+                                        Theme="{StaticResource SecondaryButtonStyle}"
+                                        Width="32" Height="28" Padding="0"
+                                        HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
+                            </Grid>
+
+                            <Grid Grid.Row="1" ColumnDefinitions="130,*,160,28" Margin="7,0,7,4">
+                                <TextBlock Grid.Column="0"
+                                           Text="{l:Localize DslWorkbench_ExprCol_Name}"
+                                           FontSize="{DynamicResource HelperFontSize}"
+                                           FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Brush.Text.Secondary}"
+                                           Margin="0,0,8,0"/>
+                                <TextBlock Grid.Column="1"
+                                           Text="{l:Localize DslWorkbench_ExprCol_Expression}"
+                                           FontSize="{DynamicResource HelperFontSize}"
+                                           FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Brush.Text.Secondary}"
+                                           Margin="0,0,8,0"/>
+                                <TextBlock Grid.Column="2"
+                                           Text="{l:Localize DslWorkbench_ExprCol_Result}"
+                                           FontSize="{DynamicResource HelperFontSize}"
+                                           FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                            </Grid>
+
+                            <Grid Grid.Row="2">
+                                <ListBox x:Name="ExpressionsList"
+                                     Background="{DynamicResource Brush.Background.Primary}"
+                                     BorderBrush="{DynamicResource Brush.Border.Primary}"
+                                     BorderThickness="1"
+                                     ItemsSource="{Binding ExpressionRows}"
+                                     SelectedItem="{Binding SelectedExpressionRow}"
+                                     AutomationProperties.AutomationId="DslWorkbench_ExpressionsList">
+                                <ListBox.Styles>
+                                    <Style Selector="ListBoxItem">
+                                        <Setter Property="Background" Value="Transparent"/>
+                                        <Setter Property="BorderBrush" Value="Transparent"/>
+                                        <Setter Property="BorderThickness" Value="0"/>
+                                        <Setter Property="Margin" Value="0"/>
+                                        <Setter Property="Padding" Value="6,2"/>
+                                    </Style>
+                                    <Style Selector="ListBoxItem /template/ ContentPresenter#PART_ContentPresenter">
+                                        <Setter Property="Background" Value="Transparent"/>
+                                        <Setter Property="BorderBrush" Value="Transparent"/>
+                                        <Setter Property="BorderThickness" Value="0"/>
+                                    </Style>
+                                    <Style Selector="ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+                                        <Setter Property="Background" Value="Transparent"/>
+                                        <Setter Property="BorderBrush" Value="Transparent"/>
+                                    </Style>
+                                    <Style Selector="ListBoxItem:pressed /template/ ContentPresenter#PART_ContentPresenter">
+                                        <Setter Property="Background" Value="Transparent"/>
+                                        <Setter Property="BorderBrush" Value="Transparent"/>
+                                    </Style>
+                                    <Style Selector="ListBoxItem:selected">
+                                        <Setter Property="Background" Value="Transparent"/>
+                                        <Setter Property="BorderBrush" Value="Transparent"/>
+                                    </Style>
+                                    <Style Selector="ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+                                        <Setter Property="Background" Value="Transparent"/>
+                                        <Setter Property="BorderBrush" Value="Transparent"/>
+                                    </Style>
+                                    <Style Selector="ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+                                        <Setter Property="Background" Value="Transparent"/>
+                                        <Setter Property="BorderBrush" Value="Transparent"/>
+                                    </Style>
+                                    <Style Selector="ListBoxItem:selected:focus /template/ ContentPresenter#PART_ContentPresenter">
+                                        <Setter Property="Background" Value="Transparent"/>
+                                        <Setter Property="BorderBrush" Value="Transparent"/>
+                                    </Style>
+                                    <Style Selector="ListBoxItem:selected:focus-within /template/ ContentPresenter#PART_ContentPresenter">
+                                        <Setter Property="Background" Value="Transparent"/>
+                                        <Setter Property="BorderBrush" Value="Transparent"/>
+                                    </Style>
+                                    <Style Selector="ListBoxItem:selected:focus:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+                                        <Setter Property="Background" Value="Transparent"/>
+                                        <Setter Property="BorderBrush" Value="Transparent"/>
+                                    </Style>
+                                </ListBox.Styles>
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate DataType="vm:DslExpressionRowItem">
+                                        <Grid ColumnDefinitions="130,*,160,Auto" Margin="0,4">
+                                            <TextBox Grid.Column="0"
+                                                     Text="{Binding Name}"
+                                                     Classes.fieldError="{Binding HasNameError}"
+                                                     ToolTip.Tip="{Binding NameError}"
+                                                     Margin="0,0,8,0"/>
+                                            <TextBox Grid.Column="1"
+                                                     Text="{Binding ExpressionText}"
+                                                     Classes.fieldError="{Binding HasExpressionError}"
+                                                     ToolTip.Tip="{Binding ExpressionError}"
+                                                     Margin="0,0,8,0"/>
+                                            <TextBlock Grid.Column="2"
+                                                       Text="{Binding ResultText}"
+                                                       Classes.fieldError="{Binding HasExpressionError}"
+                                                       ToolTip.Tip="{Binding DetailText}"
+                                                       VerticalAlignment="Center"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       Foreground="{DynamicResource Brush.Text.Primary}"/>
+                                            <Button Grid.Column="3"
+                                                    Content="×"
+                                                    Command="{Binding $parent[Window].((vm:DslWorkbenchViewModel)DataContext).RemoveExpressionRowCommand}"
+                                                    CommandParameter="{Binding}"
+                                                    Width="28" Height="28" Padding="0" Margin="6,0,0,0"
+                                                    HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                                </ListBox>
+                            </Grid>
+                        </Grid>
+                    </Border>
+
+                    <!-- Detail / Export Panel -->
+                    <Border Grid.Row="1"
+                            BorderBrush="{DynamicResource Brush.Border.Primary}"
+                            BorderThickness="1"
+                            CornerRadius="4"
+                            Padding="12">
+                        <Grid RowDefinitions="Auto,Auto,*">
+                            <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,6">
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
+                                    <TextBlock Text="{l:Localize DslWorkbench_ResultDetail_Header}"
+                                               FontSize="{DynamicResource BaseFontSize}"
+                                               FontWeight="SemiBold"
+                                               Foreground="{DynamicResource Brush.Text.Primary}"
+                                               VerticalAlignment="Center"
+                                               TextTrimming="CharacterEllipsis"/>
+                                    <controls:HelpTip Margin="{x:Static ui:HelpTipUiLayout.LabelGapMargin}"
+                                                      Text="{l:Localize DslWorkbench_Help_ResultDetail}"/>
+                                </StackPanel>
+                                <Button Grid.Column="1"
+                                        Content="{l:Localize DslWorkbench_Btn_ExportResults}"
+                                        AutomationProperties.AutomationId="DslWorkbench_ExportButton"
+                                        Command="{Binding ExportResultsCommand}"
+                                        Theme="{StaticResource SecondaryButtonStyle}"
+                                        Height="28" Padding="10,0"
+                                        HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
+                            </Grid>
+                            <StackPanel Grid.Row="1" Spacing="4" Margin="0,0,0,6">
+                                <Border IsVisible="{Binding HasSelectedArraySummary}"
+                                        AutomationProperties.AutomationId="DslWorkbench_ArraySummaryBar"
+                                        Background="{DynamicResource Brush.Background.Tertiary}"
+                                        BorderBrush="{DynamicResource Brush.Border.Primary}"
+                                        BorderThickness="1"
+                                        CornerRadius="4"
+                                        Padding="8,4">
+                                    <Grid ColumnDefinitions="*,*,*,*,*">
+                                        <StackPanel Grid.Column="0" Spacing="1">
+                                            <TextBlock Text="{l:Localize DslWorkbench_Summary_Count}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                                            <TextBlock Text="{Binding SelectedExpressionRow.SummaryCountText}" FontSize="{DynamicResource DetailFontSize}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text.Primary}"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Spacing="1">
+                                            <TextBlock Text="{l:Localize DslWorkbench_Summary_Min}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                                            <TextBlock Text="{Binding SelectedExpressionRow.SummaryMinText}" FontSize="{DynamicResource DetailFontSize}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text.Primary}"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2" Spacing="1">
+                                            <TextBlock Text="{l:Localize DslWorkbench_Summary_Max}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                                            <TextBlock Text="{Binding SelectedExpressionRow.SummaryMaxText}" FontSize="{DynamicResource DetailFontSize}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text.Primary}"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="3" Spacing="1">
+                                            <TextBlock Text="{l:Localize DslWorkbench_Summary_Mean}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                                            <TextBlock Text="{Binding SelectedExpressionRow.SummaryMeanText}" FontSize="{DynamicResource DetailFontSize}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text.Primary}"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="4" Spacing="1">
+                                            <TextBlock Text="{l:Localize DslWorkbench_Summary_Latest}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                                            <TextBlock Text="{Binding SelectedExpressionRow.SummaryLatestText}" FontSize="{DynamicResource DetailFontSize}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text.Primary}"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                                <TextBlock IsVisible="{Binding HasSelectedError}"
+                                           AutomationProperties.AutomationId="DslWorkbench_ErrorDetailHeader"
+                                           Text="{Binding SelectedExpressionRow.ErrorHeaderText}"
+                                           FontSize="{DynamicResource DetailFontSize}"
+                                           FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Brush.Semantic.Error}"/>
+                            </StackPanel>
+                            <Grid Grid.Row="2">
+                                <TextBox Text="{Binding SelectedExpressionRow.DetailText}"
+                                         IsVisible="{Binding HasSelectedResult}"
+                                         IsReadOnly="True"
+                                         AcceptsReturn="True"
+                                         TextWrapping="Wrap"
+                                         AutomationProperties.AutomationId="DslWorkbench_ResultDetailBox"/>
+                                <Border IsVisible="{Binding !HasSelectedResult}"
+                                        AutomationProperties.AutomationId="DslWorkbench_ResultDetailEmpty"
+                                        Background="{DynamicResource Brush.Background.Primary}"
+                                        BorderBrush="{DynamicResource Brush.Border.Primary}"
+                                        BorderThickness="1"
+                                        CornerRadius="4"
+                                        Padding="12"/>
+                            </Grid>
+                        </Grid>
+                    </Border>
+                </Grid>
+            </Grid>
+
+            <!-- Bottom Status & Actions Bar -->
+            <Border Grid.Row="2"
+                    Background="{DynamicResource Brush.Background.Tertiary}"
+                    BorderBrush="{DynamicResource Brush.Border.Primary}"
+                    BorderThickness="0,1,0,0"
+                    Padding="24,0">
+                <Grid ColumnDefinitions="*,Auto">
+                    <Grid Grid.Column="0" ColumnDefinitions="Auto,*" VerticalAlignment="Center">
+                        <TextBlock Grid.Column="0"
+                                   Text="{Binding StatusMessage}"
+                                   AutomationProperties.AutomationId="DslWorkbench_StatusText"
+                                   Foreground="{DynamicResource Brush.Text.Primary}"
+                                   FontSize="{DynamicResource HelperFontSize}"
+                                   VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis"
+                                   MaxWidth="440"
+                                   Margin="0,0,16,0"/>
+                        <TextBlock Grid.Column="1"
+                                   Text="{Binding ImportExportMessage}"
+                                   AutomationProperties.AutomationId="DslWorkbench_ImportExportStatusText"
+                                   Foreground="{DynamicResource Brush.Text.Secondary}"
+                                   FontSize="{DynamicResource HelperFontSize}"
+                                   VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis"/>
+                    </Grid>
+
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                        <Button Content="{l:Localize DslWorkbench_Btn_Run}"
+                                AutomationProperties.AutomationId="DslWorkbench_RunButton"
+                                Theme="{StaticResource PrimaryButtonStyle}"
+                                Width="96" Height="36"
+                                FontSize="{DynamicResource BaseFontSize}"
+                                Command="{Binding RunBatchCommand}"/>
+                        <Button Content="{l:Localize Btn_Cancel}"
+                                AutomationProperties.AutomationId="DslWorkbench_CancelButton"
+                                Theme="{StaticResource SecondaryButtonStyle}"
+                                Width="96" Height="36"
+                                FontSize="{DynamicResource BaseFontSize}"
+                                Command="{Binding CancelBatchCommand}"/>
+                        <Button Content="{l:Localize DslWorkbench_Btn_Close}"
+                                AutomationProperties.AutomationId="DslWorkbench_CloseButton"
+                                Theme="{StaticResource SecondaryButtonStyle}"
+                                Width="90" Height="36"
+                                FontSize="{DynamicResource BaseFontSize}"
+                                Command="{Binding CloseCommand}"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </Grid>
+    </Border>
+</Window>

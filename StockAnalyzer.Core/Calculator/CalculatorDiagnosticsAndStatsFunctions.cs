@@ -132,9 +132,21 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
         }
 
         double scale = args.Length >= 2 ? (double)args[1].Scalar : DslRobustStatisticsMath.DefaultMadScale;
-        Span<double> buf = stackalloc double[src.Length];
-        CalculatorMatrixFunctions.CopyToDouble(src, buf);
-        return CalculatorMatrixFunctions.NarrowScalarResult(DslRobustStatisticsMath.MadScaled(buf, scale), position, name);
+        int n = src.Length;
+        double[]? rented = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(n);
+        Span<double> buf = rented is null ? stackalloc double[n] : rented.AsSpan(0, n);
+        try
+        {
+            CalculatorMatrixFunctions.CopyToDouble(src, buf);
+            return CalculatorMatrixFunctions.NarrowScalarResult(
+                DslRobustStatisticsMath.MadScaled(buf, scale, arena.EffectiveMaxArrayLength),
+                position,
+                name);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     private static DslEvalOutcome EvalTrimmedOrWinsor(int position, string name, scoped ReadOnlySpan<DslValue> args, bool winsorize, in DslArrayArena arena)
@@ -151,12 +163,22 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
         }
 
         double alpha = (double)args[1].Scalar;
-        Span<double> buf = stackalloc double[src.Length];
-        CalculatorMatrixFunctions.CopyToDouble(src, buf);
-        MathResult<double> raw = winsorize
-            ? DslRobustStatisticsMath.WinsorMean(buf, alpha)
-            : DslRobustStatisticsMath.TrimmedMean(buf, alpha);
-        return CalculatorMatrixFunctions.NarrowScalarResult(raw, position, name);
+        int n = src.Length;
+        int maxLen = arena.EffectiveMaxArrayLength;
+        double[]? rented = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(n);
+        Span<double> buf = rented is null ? stackalloc double[n] : rented.AsSpan(0, n);
+        try
+        {
+            CalculatorMatrixFunctions.CopyToDouble(src, buf);
+            MathResult<double> raw = winsorize
+                ? DslRobustStatisticsMath.WinsorMean(buf, alpha, maxLen)
+                : DslRobustStatisticsMath.TrimmedMean(buf, alpha, maxLen);
+            return CalculatorMatrixFunctions.NarrowScalarResult(raw, position, name);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     private static DslEvalOutcome EvalIrlsLocation(
@@ -178,22 +200,32 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
         }
 
-        Span<double> buf = stackalloc double[src.Length];
-        CalculatorMatrixFunctions.CopyToDouble(src, buf);
-
-        MathResult<double> raw;
-        if (isBiweight)
+        int n = src.Length;
+        int maxLen = arena.EffectiveMaxArrayLength;
+        double[]? rented = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(n);
+        Span<double> buf = rented is null ? stackalloc double[n] : rented.AsSpan(0, n);
+        try
         {
-            double c = args.Length >= 2 ? (double)args[1].Scalar : DslRobustStatisticsMath.DefaultBiweightC;
-            raw = DslRobustStatisticsMath.BiweightLocation(buf, ref budget, c);
-        }
-        else
-        {
-            double k = args.Length >= 2 ? (double)args[1].Scalar : DslRobustStatisticsMath.DefaultHuberK;
-            raw = DslRobustStatisticsMath.HuberLocation(buf, ref budget, k);
-        }
+            CalculatorMatrixFunctions.CopyToDouble(src, buf);
 
-        return CalculatorMatrixFunctions.NarrowScalarResult(raw, position, name);
+            MathResult<double> raw;
+            if (isBiweight)
+            {
+                double c = args.Length >= 2 ? (double)args[1].Scalar : DslRobustStatisticsMath.DefaultBiweightC;
+                raw = DslRobustStatisticsMath.BiweightLocation(buf, ref budget, c, maxLen);
+            }
+            else
+            {
+                double k = args.Length >= 2 ? (double)args[1].Scalar : DslRobustStatisticsMath.DefaultHuberK;
+                raw = DslRobustStatisticsMath.HuberLocation(buf, ref budget, k, maxLen);
+            }
+
+            return CalculatorMatrixFunctions.NarrowScalarResult(raw, position, name);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     private static DslEvalOutcome EvalRobustSlope(int position, string name, scoped ReadOnlySpan<DslValue> args, bool isSiegel, in DslArrayArena arena)
@@ -246,9 +278,21 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
         }
 
-        Span<double> buf = stackalloc double[src.Length];
-        CalculatorMatrixFunctions.CopyToDouble(src, buf);
-        return CalculatorMatrixFunctions.NarrowScalarResult(DslTimeSeriesMath.Acf(buf, lag, ref budget), position, name);
+        int n = src.Length;
+        double[]? rented = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(n);
+        Span<double> buf = rented is null ? stackalloc double[n] : rented.AsSpan(0, n);
+        try
+        {
+            CalculatorMatrixFunctions.CopyToDouble(src, buf);
+            return CalculatorMatrixFunctions.NarrowScalarResult(
+                DslTimeSeriesMath.Acf(buf, lag, ref budget, arena.EffectiveMaxArrayLength),
+                position,
+                name);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     private static DslEvalOutcome EvalAcfSeries(
@@ -270,16 +314,25 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
         }
 
-        Span<double> buf = stackalloc double[src.Length];
-        CalculatorMatrixFunctions.CopyToDouble(src, buf);
-        Span<double> outBuf = stackalloc double[maxLag + 1];
-        MathErrorCode err = DslTimeSeriesMath.AcfSeries(buf, maxLag, outBuf, ref budget);
-        if (err != MathErrorCode.None)
+        int n = src.Length;
+        double[]? rented = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(n);
+        Span<double> buf = rented is null ? stackalloc double[n] : rented.AsSpan(0, n);
+        try
         {
-            return CalculatorMatrixFunctions.FailMath(err, position, name);
-        }
+            CalculatorMatrixFunctions.CopyToDouble(src, buf);
+            Span<double> outBuf = stackalloc double[maxLag + 1];
+            MathErrorCode err = DslTimeSeriesMath.AcfSeries(buf, maxLag, outBuf, ref budget, arena.EffectiveMaxArrayLength);
+            if (err != MathErrorCode.None)
+            {
+                return CalculatorMatrixFunctions.FailMath(err, position, name);
+            }
 
-        return CalculatorMatrixFunctions.NarrowArrayResult(outBuf, position, name, ref arena);
+            return CalculatorMatrixFunctions.NarrowArrayResult(outBuf, position, name, ref arena);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     private static DslEvalOutcome EvalPacfScalar(
@@ -301,9 +354,21 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
         }
 
-        Span<double> buf = stackalloc double[src.Length];
-        CalculatorMatrixFunctions.CopyToDouble(src, buf);
-        return CalculatorMatrixFunctions.NarrowScalarResult(DslTimeSeriesMath.Pacf(buf, lag, ref budget), position, name);
+        int n = src.Length;
+        double[]? rented = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(n);
+        Span<double> buf = rented is null ? stackalloc double[n] : rented.AsSpan(0, n);
+        try
+        {
+            CalculatorMatrixFunctions.CopyToDouble(src, buf);
+            return CalculatorMatrixFunctions.NarrowScalarResult(
+                DslTimeSeriesMath.Pacf(buf, lag, ref budget, arena.EffectiveMaxArrayLength),
+                position,
+                name);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     private static DslEvalOutcome EvalPacfSeries(
@@ -325,16 +390,25 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
         }
 
-        Span<double> buf = stackalloc double[src.Length];
-        CalculatorMatrixFunctions.CopyToDouble(src, buf);
-        Span<double> outBuf = stackalloc double[maxLag];
-        MathErrorCode err = DslTimeSeriesMath.PacfSeries(buf, maxLag, outBuf, ref budget);
-        if (err != MathErrorCode.None)
+        int n = src.Length;
+        double[]? rented = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(n);
+        Span<double> buf = rented is null ? stackalloc double[n] : rented.AsSpan(0, n);
+        try
         {
-            return CalculatorMatrixFunctions.FailMath(err, position, name);
-        }
+            CalculatorMatrixFunctions.CopyToDouble(src, buf);
+            Span<double> outBuf = stackalloc double[maxLag];
+            MathErrorCode err = DslTimeSeriesMath.PacfSeries(buf, maxLag, outBuf, ref budget, arena.EffectiveMaxArrayLength);
+            if (err != MathErrorCode.None)
+            {
+                return CalculatorMatrixFunctions.FailMath(err, position, name);
+            }
 
-        return CalculatorMatrixFunctions.NarrowArrayResult(outBuf, position, name, ref arena);
+            return CalculatorMatrixFunctions.NarrowArrayResult(outBuf, position, name, ref arena);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     private static DslEvalOutcome EvalPAdjust(int position, string name, scoped ReadOnlySpan<DslValue> args, ref DslArrayArena arena)
@@ -351,20 +425,29 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
         }
 
-        Span<decimal> adjusted = stackalloc decimal[pVals.Length];
-        MathErrorCode err = DslMultipleTestingMath.PAdjust(pVals, (MultipleTestingMethod)methodCode, adjusted);
-        if (err != MathErrorCode.None)
+        int m = pVals.Length;
+        decimal[]? rented = m <= MathBufferLimits.DecimalStackAllocThreshold ? null : LargeBufferPool<decimal>.Rent(m);
+        Span<decimal> adjusted = rented is null ? stackalloc decimal[m] : rented.AsSpan(0, m);
+        try
         {
-            return CalculatorMatrixFunctions.FailMath(err, position, name);
-        }
+            MathErrorCode err = DslMultipleTestingMath.PAdjust(pVals, (MultipleTestingMethod)methodCode, adjusted);
+            if (err != MathErrorCode.None)
+            {
+                return CalculatorMatrixFunctions.FailMath(err, position, name);
+            }
 
-        if (!arena.TryAllocate(pVals.Length, out DslArrayHandle handle, out Span<decimal> dst))
+            if (!arena.TryAllocate(m, out DslArrayHandle handle, out Span<decimal> dst))
+            {
+                return CalculatorMatrixFunctions.FailMath(MathErrorCode.BudgetExceeded, position, name);
+            }
+
+            adjusted.CopyTo(dst);
+            return DslEvalOutcome.OkArray(handle);
+        }
+        finally
         {
-            return CalculatorMatrixFunctions.FailMath(MathErrorCode.BudgetExceeded, position, name);
+            if (rented is not null) LargeBufferPool<decimal>.Return(rented);
         }
-
-        adjusted.CopyTo(dst);
-        return DslEvalOutcome.OkArray(handle);
     }
 
     private static DslEvalOutcome EvalResidualNorm(int position, string name, scoped ReadOnlySpan<DslValue> args, in DslArrayArena arena)
@@ -433,15 +516,24 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
         }
 
-        Span<double> buf = stackalloc double[src.Length];
-        CalculatorMatrixFunctions.CopyToDouble(src, buf);
-        MathErrorCode err = DslNumericalDiagnosticsMath.KahanSum(buf, out double sum, out double recovered);
-        if (err != MathErrorCode.None)
+        int n = src.Length;
+        double[]? rented = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(n);
+        Span<double> buf = rented is null ? stackalloc double[n] : rented.AsSpan(0, n);
+        try
         {
-            return CalculatorMatrixFunctions.FailMath(err, position, name);
-        }
+            CalculatorMatrixFunctions.CopyToDouble(src, buf);
+            MathErrorCode err = DslNumericalDiagnosticsMath.KahanSum(buf, out double sum, out double recovered, arena.EffectiveMaxArrayLength);
+            if (err != MathErrorCode.None)
+            {
+                return CalculatorMatrixFunctions.FailMath(err, position, name);
+            }
 
-        return CalculatorMatrixFunctions.NarrowScalarResult(MathResult<double>.Ok(returnError ? recovered : sum), position, name);
+            return CalculatorMatrixFunctions.NarrowScalarResult(MathResult<double>.Ok(returnError ? recovered : sum), position, name);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     private static DslEvalOutcome EvalCancellationBits(int position, string name, scoped ReadOnlySpan<DslValue> args)
@@ -534,7 +626,7 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
         }
 
         ReadOnlySpan<decimal> series = arena.GetSlice(args[0].Array);
-        MathResult<decimal> res = DslFiniteDifferenceMath.DiffLag(series, k, order);
+        MathResult<decimal> res = DslFiniteDifferenceMath.DiffLag(series, k, order, arena.EffectiveMaxArrayLength);
         return CalculatorArrayFunctions.ToEvalOutcome(CalculatorElementaryFunctions.FromMathResult(res, position, name));
     }
 
@@ -564,20 +656,28 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
         }
 
         int outLen = series.Length - (k * order);
-        Span<decimal> outBuf = stackalloc decimal[outLen];
-        MathErrorCode err = DslFiniteDifferenceMath.DiffLagSeries(series, k, order, outBuf, out int writtenLen);
-        if (err != MathErrorCode.None)
+        decimal[]? rented = outLen <= MathBufferLimits.DecimalStackAllocThreshold ? null : LargeBufferPool<decimal>.Rent(outLen);
+        Span<decimal> outBuf = rented is null ? stackalloc decimal[outLen] : rented.AsSpan(0, outLen);
+        try
         {
-            return CalculatorMatrixFunctions.FailMath(err, position, name);
-        }
+            MathErrorCode err = DslFiniteDifferenceMath.DiffLagSeries(series, k, order, outBuf, out int writtenLen, arena.EffectiveMaxArrayLength);
+            if (err != MathErrorCode.None)
+            {
+                return CalculatorMatrixFunctions.FailMath(err, position, name);
+            }
 
-        if (!arena.TryAllocate(writtenLen, out DslArrayHandle handle, out Span<decimal> dst))
+            if (!arena.TryAllocate(writtenLen, out DslArrayHandle handle, out Span<decimal> dst))
+            {
+                return CalculatorMatrixFunctions.FailMath(MathErrorCode.BudgetExceeded, position, name);
+            }
+
+            outBuf.Slice(0, writtenLen).CopyTo(dst);
+            return DslEvalOutcome.OkArray(handle);
+        }
+        finally
         {
-            return CalculatorMatrixFunctions.FailMath(MathErrorCode.BudgetExceeded, position, name);
+            if (rented is not null) LargeBufferPool<decimal>.Return(rented);
         }
-
-        outBuf.Slice(0, writtenLen).CopyTo(dst);
-        return DslEvalOutcome.OkArray(handle);
     }
 
     private static DslEvalOutcome EvalDiffPct(int position, string name, scoped ReadOnlySpan<DslValue> args, in DslArrayArena arena)
@@ -594,7 +694,7 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
         }
 
         ReadOnlySpan<decimal> series = arena.GetSlice(args[0].Array);
-        MathResult<decimal> res = DslFiniteDifferenceMath.DiffPct(series, k);
+        MathResult<decimal> res = DslFiniteDifferenceMath.DiffPct(series, k, arena.EffectiveMaxArrayLength);
         return CalculatorArrayFunctions.ToEvalOutcome(CalculatorElementaryFunctions.FromMathResult(res, position, name));
     }
 
@@ -611,7 +711,11 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
         }
 
-        if (!DslMathValidation.TryReadInt32InRange(args[4].Scalar, 1, DslFiniteDifferenceMath.MaxPdeSteps, out int nSteps))
+        bool isExpanded = arena.ExpansionMode == DslExpansionMode.ProfileExpanded;
+        int maxPdeSteps = isExpanded ? DslFiniteDifferenceMath.ExpandedMaxPdeSteps : DslFiniteDifferenceMath.MaxPdeSteps;
+        int maxGridPoints = isExpanded ? arena.EffectiveMaxArrayLength : DslFiniteDifferenceMath.MaxGridPoints;
+
+        if (!DslMathValidation.TryReadInt32InRange(args[4].Scalar, 1, maxPdeSteps, out int nSteps))
         {
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
         }
@@ -630,30 +734,49 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
 
         ReadOnlySpan<decimal> u0Src = arena.GetSlice(args[0].Array);
         int m = u0Src.Length;
-        if (m < DslFiniteDifferenceMath.MinGridPoints || m > DslFiniteDifferenceMath.MaxGridPoints)
+        if (m < DslFiniteDifferenceMath.MinGridPoints || m > maxGridPoints)
         {
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
         }
 
-        Span<double> u0Buf = stackalloc double[m];
-        Span<double> uOutBuf = stackalloc double[m];
-        CalculatorMatrixFunctions.CopyToDouble(u0Src, u0Buf);
-
-        MathErrorCode err = DslFiniteDifferenceMath.SolvePde1D(
-            u0Buf,
-            (double)args[1].Scalar,
-            (double)args[2].Scalar,
-            (double)args[3].Scalar,
-            nSteps,
-            (PdeScheme)schemeCode,
-            (PdeBoundaryCondition)bcCode,
-            uOutBuf,
-            ref budget);
-        if (err != MathErrorCode.None)
+        int needed = m * 2;
+        double[]? rented = needed <= MathBufferLimits.StackAllocThreshold
+            ? null
+            : LargeBufferPool<double>.Rent(needed);
+        Span<double> work = rented is null
+            ? stackalloc double[needed]
+            : rented.AsSpan(0, needed);
+        try
         {
-            return CalculatorMatrixFunctions.FailMath(err, position, name);
-        }
+            Span<double> u0Buf = work.Slice(0, m);
+            Span<double> uOutBuf = work.Slice(m, m);
+            CalculatorMatrixFunctions.CopyToDouble(u0Src, u0Buf);
 
-        return CalculatorMatrixFunctions.NarrowArrayResult(uOutBuf, position, name, ref arena);
+            MathErrorCode err = DslFiniteDifferenceMath.SolvePde1D(
+                u0Buf,
+                (double)args[1].Scalar,
+                (double)args[2].Scalar,
+                (double)args[3].Scalar,
+                nSteps,
+                (PdeScheme)schemeCode,
+                (PdeBoundaryCondition)bcCode,
+                uOutBuf,
+                ref budget,
+                maxGridPoints,
+                maxPdeSteps);
+            if (err != MathErrorCode.None)
+            {
+                return CalculatorMatrixFunctions.FailMath(err, position, name);
+            }
+
+            return CalculatorMatrixFunctions.NarrowArrayResult(uOutBuf, position, name, ref arena);
+        }
+        finally
+        {
+            if (rented is not null)
+            {
+                LargeBufferPool<double>.Return(rented);
+            }
+        }
     }
 }

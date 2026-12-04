@@ -40,7 +40,7 @@ internal static partial class CalculatorMatrixFunctions
                 return true;
 
             case "mat_transpose":
-                outcome = EvaluateTranspose(name, position, args, ref arena);
+                outcome = EvaluateTranspose(name, position, args, ref budget, ref arena);
                 return true;
 
             case "mat_mul":
@@ -137,13 +137,28 @@ internal static partial class CalculatorMatrixFunctions
     private static DslEvalOutcome FailArguments(int position, string name, string expected)
         => DslEvalOutcome.Fail(CalculatorErrorCode.DomainError, position, $"'{name}' expects {expected}.", name);
 
-    /// <summary>Reads an integer matrix dimension in <c>[1, 16]</c>; a non-integer or out-of-range value is a domain error of the caller.</summary>
-    private static bool TryReadDimension(DslValue arg, out int dimension)
+    internal static int GetMaxMatrixDim(in DslArrayArena arena)
+        => arena.ExpansionMode == DslExpansionMode.ProfileExpanded
+            ? arena.EffectiveMaxArrayLength
+            : DslLinearAlgebraMath.MaxMatrixDim;
+
+    internal static bool HasRemainingOpsFor(in DslExecutionBudget budget, long opCount)
+    {
+        long units = opCount <= 0L ? 1L : Math.Max(1L, opCount / DslExecutionBudget.CheapOperationsPerUnit);
+        return units <= budget.RemainingOps;
+    }
+
+    /// <summary>Reads an integer matrix dimension in <c>[1, maxDim]</c>; a non-integer or out-of-range value is a domain error of the caller.</summary>
+    private static bool TryReadDimension(DslValue arg, int maxDim, out int dimension)
     {
         dimension = 0;
         return !arg.IsArray &&
-               DslMathValidation.TryReadInt32InRange(arg.Scalar, 1, DslLinearAlgebraMath.MaxMatrixDim, out dimension);
+               DslMathValidation.TryReadInt32InRange(arg.Scalar, 1, maxDim, out dimension);
     }
+
+    /// <summary>Reads a legacy integer matrix dimension in <c>[1, 16]</c> for fixed-16 constrained optimization solvers.</summary>
+    private static bool TryReadLegacyDimension(DslValue arg, out int dimension)
+        => TryReadDimension(arg, DslLinearAlgebraMath.MaxMatrixDim, out dimension);
 
     // ---- Vectors ----
 
@@ -171,11 +186,30 @@ internal static partial class CalculatorMatrixFunctions
             return FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        Span<double> da = stackalloc double[a.Length];
-        Span<double> db = stackalloc double[b.Length];
-        CopyToDouble(a, da);
-        CopyToDouble(b, db);
-        return NarrowScalarResult(DslLinearAlgebraMath.VecDotGeneral(da, db, ref budget), position, name);
+        int n = a.Length;
+        long total = (long)n * 2L;
+        if (total > int.MaxValue)
+        {
+            return FailMath(MathErrorCode.DimensionMismatch, position, name);
+        }
+
+        double[]? rented = total <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent((int)total);
+        Span<double> work = rented is null ? stackalloc double[(int)total] : rented.AsSpan(0, (int)total);
+        try
+        {
+            Span<double> da = work.Slice(0, n);
+            Span<double> db = work.Slice(n, n);
+            CopyToDouble(a, da);
+            CopyToDouble(b, db);
+            return NarrowScalarResult(DslLinearAlgebraMath.VecDotGeneral(da, db, ref budget, arena.EffectiveMaxArrayLength), position, name);
+        }
+        finally
+        {
+            if (rented is not null)
+            {
+                LargeBufferPool<double>.Return(rented);
+            }
+        }
     }
 
     private static DslEvalOutcome EvaluateVecNorm(
@@ -195,18 +229,39 @@ internal static partial class CalculatorMatrixFunctions
             return FailMath(MathErrorCode.DomainError, position, name);
         }
 
-        Span<double> v = stackalloc double[source.Length];
-        CopyToDouble(source, v);
-        if (name == "vec_norm")
+        int n = source.Length;
+        bool isNormOnly = name == "vec_norm";
+        long total = isNormOnly ? n : (long)n * 2L;
+        if (total > int.MaxValue)
         {
-            return NarrowScalarResult(DslLinearAlgebraMath.VecNormGeneral(v), position, name);
+            return FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        Span<double> unit = stackalloc double[source.Length];
-        MathErrorCode err = DslLinearAlgebraMath.VecNormalizeGeneral(v, unit);
-        return err != MathErrorCode.None
-            ? FailMath(err, position, name)
-            : NarrowArrayResult(unit, position, name, ref arena);
+        double[]? rented = total <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent((int)total);
+        Span<double> work = rented is null ? stackalloc double[(int)total] : rented.AsSpan(0, (int)total);
+        try
+        {
+            Span<double> v = work.Slice(0, n);
+            CopyToDouble(source, v);
+            int maxLength = arena.EffectiveMaxArrayLength;
+            if (isNormOnly)
+            {
+                return NarrowScalarResult(DslLinearAlgebraMath.VecNormGeneral(v, maxLength), position, name);
+            }
+
+            Span<double> unit = work.Slice(n, n);
+            MathErrorCode err = DslLinearAlgebraMath.VecNormalizeGeneral(v, unit, maxLength);
+            return err != MathErrorCode.None
+                ? FailMath(err, position, name)
+                : NarrowArrayResult(unit, position, name, ref arena);
+        }
+        finally
+        {
+            if (rented is not null)
+            {
+                LargeBufferPool<double>.Return(rented);
+            }
+        }
     }
 
     private static DslEvalOutcome EvaluateCross3D(
@@ -244,26 +299,45 @@ internal static partial class CalculatorMatrixFunctions
         string name,
         int position,
         scoped ReadOnlySpan<DslValue> args,
+        ref DslExecutionBudget budget,
         ref DslArrayArena arena)
     {
-        if (!args[0].IsArray || !TryReadDimension(args[1], out int rows) || !TryReadDimension(args[2], out int cols))
+        int maxDim = GetMaxMatrixDim(in arena);
+        if (!args[0].IsArray || !TryReadDimension(args[1], maxDim, out int rows) || !TryReadDimension(args[2], maxDim, out int cols))
         {
             return FailMath(MathErrorCode.DomainError, position, name);
         }
 
         ReadOnlySpan<decimal> source = arena.GetSlice(args[0].Array);
-        if (source.Length != rows * cols)
+        long countLong = (long)rows * cols;
+        if (countLong > arena.EffectiveMaxArrayLength || source.Length != countLong)
         {
             return FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        Span<double> a = stackalloc double[source.Length];
-        Span<double> transposed = stackalloc double[source.Length];
-        CopyToDouble(source, a);
-        MathErrorCode err = DslLinearAlgebraMath.MatTranspose(a, rows, cols, transposed);
-        return err != MathErrorCode.None
-            ? FailMath(err, position, name)
-            : NarrowArrayResult(transposed, position, name, ref arena);
+        int count = (int)countLong;
+        long total = countLong * 2L;
+        if (total > int.MaxValue)
+        {
+            return FailMath(MathErrorCode.DimensionMismatch, position, name);
+        }
+
+        double[]? rented = total <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent((int)total);
+        Span<double> work = rented is null ? stackalloc double[(int)total] : rented.AsSpan(0, (int)total);
+        try
+        {
+            Span<double> a = work.Slice(0, count);
+            Span<double> transposed = work.Slice(count, count);
+            CopyToDouble(source, a);
+            MathErrorCode err = DslLargeLinearAlgebraMath.MatTranspose(a, rows, cols, transposed, ref budget, maxDim);
+            return err != MathErrorCode.None
+                ? FailMath(err, position, name)
+                : NarrowArrayResult(transposed, position, name, ref arena);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     private static DslEvalOutcome EvaluateMultiply(
@@ -273,29 +347,53 @@ internal static partial class CalculatorMatrixFunctions
         ref DslExecutionBudget budget,
         ref DslArrayArena arena)
     {
+        int maxDim = GetMaxMatrixDim(in arena);
         if (!args[0].IsArray || !args[3].IsArray ||
-            !TryReadDimension(args[1], out int rowsA) || !TryReadDimension(args[2], out int colsA) ||
-            !TryReadDimension(args[4], out int rowsB) || !TryReadDimension(args[5], out int colsB))
+            !TryReadDimension(args[1], maxDim, out int rowsA) || !TryReadDimension(args[2], maxDim, out int colsA) ||
+            !TryReadDimension(args[4], maxDim, out int rowsB) || !TryReadDimension(args[5], maxDim, out int colsB))
         {
             return FailMath(MathErrorCode.DomainError, position, name);
         }
 
         ReadOnlySpan<decimal> sourceA = arena.GetSlice(args[0].Array);
         ReadOnlySpan<decimal> sourceB = arena.GetSlice(args[3].Array);
-        if (colsA != rowsB || sourceA.Length != rowsA * colsA || sourceB.Length != rowsB * colsB)
+        long lenA = (long)rowsA * colsA;
+        long lenB = (long)rowsB * colsB;
+        long lenC = (long)rowsA * colsB;
+        if (colsA != rowsB ||
+            lenA > arena.EffectiveMaxArrayLength ||
+            lenB > arena.EffectiveMaxArrayLength ||
+            lenC > arena.EffectiveMaxArrayLength ||
+            sourceA.Length != lenA ||
+            sourceB.Length != lenB)
         {
             return FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        Span<double> a = stackalloc double[sourceA.Length];
-        Span<double> b = stackalloc double[sourceB.Length];
-        Span<double> product = stackalloc double[rowsA * colsB];
-        CopyToDouble(sourceA, a);
-        CopyToDouble(sourceB, b);
-        MathErrorCode err = DslLinearAlgebraMath.MatMul(a, rowsA, colsA, b, rowsB, colsB, product, ref budget);
-        return err != MathErrorCode.None
-            ? FailMath(err, position, name)
-            : NarrowArrayResult(product, position, name, ref arena);
+        long total = lenA + lenB + lenC;
+        if (total > int.MaxValue)
+        {
+            return FailMath(MathErrorCode.DimensionMismatch, position, name);
+        }
+
+        double[]? rented = total <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent((int)total);
+        Span<double> work = rented is null ? stackalloc double[(int)total] : rented.AsSpan(0, (int)total);
+        try
+        {
+            Span<double> a = work.Slice(0, (int)lenA);
+            Span<double> b = work.Slice((int)lenA, (int)lenB);
+            Span<double> product = work.Slice((int)(lenA + lenB), (int)lenC);
+            CopyToDouble(sourceA, a);
+            CopyToDouble(sourceB, b);
+            MathErrorCode err = DslLargeLinearAlgebraMath.MatMul(a, rowsA, colsA, b, rowsB, colsB, product, ref budget, maxDim);
+            return err != MathErrorCode.None
+                ? FailMath(err, position, name)
+                : NarrowArrayResult(product, position, name, ref arena);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     private static DslEvalOutcome EvaluateRotation2D(
@@ -330,20 +428,37 @@ internal static partial class CalculatorMatrixFunctions
         ref DslExecutionBudget budget,
         in DslArrayArena arena)
     {
-        if (!args[0].IsArray || !TryReadDimension(args[1], out int n))
+        int maxDim = GetMaxMatrixDim(in arena);
+        if (!args[0].IsArray || !TryReadDimension(args[1], maxDim, out int n))
         {
             return FailMath(MathErrorCode.DomainError, position, name);
         }
 
         ReadOnlySpan<decimal> source = arena.GetSlice(args[0].Array);
-        if (source.Length != n * n)
+        long nnLong = (long)n * n;
+        if (nnLong > arena.EffectiveMaxArrayLength || source.Length != nnLong)
         {
             return FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        Span<double> a = stackalloc double[source.Length];
-        CopyToDouble(source, a);
-        return NarrowScalarResult(DslLinearAlgebraMath.MatDet(a, n, ref budget), position, name);
+        int nn = (int)nnLong;
+        if (n > DslLinearAlgebraMath.MaxMatrixDim && !HasRemainingOpsFor(in budget, Math.Max(1L, ((long)n * n * n) / 3L)))
+        {
+            budget.TryConsumeOps(Math.Max(1L, ((long)n * n * n) / 3L));
+            return FailMath(MathErrorCode.BudgetExceeded, position, name);
+        }
+
+        double[]? rented = nn <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(nn);
+        Span<double> a = rented is null ? stackalloc double[nn] : rented.AsSpan(0, nn);
+        try
+        {
+            CopyToDouble(source, a);
+            return NarrowScalarResult(DslLargeLinearAlgebraMath.MatDet(a, n, ref budget, maxDim), position, name);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     /// <summary><c>mat_solve(A, n, b)</c>, <c>mat_inv(A, n)</c> and <c>mat_chol(A, n)</c>. <c>mat_chol</c> reports a non-positive-definite matrix as a domain error.</summary>
@@ -354,20 +469,26 @@ internal static partial class CalculatorMatrixFunctions
         ref DslExecutionBudget budget,
         ref DslArrayArena arena)
     {
+        int maxDim = GetMaxMatrixDim(in arena);
         bool isSolve = name == "mat_solve";
-        if (!args[0].IsArray || !TryReadDimension(args[1], out int n) || (isSolve && !args[2].IsArray))
+        if (!args[0].IsArray || !TryReadDimension(args[1], maxDim, out int n) || (isSolve && !args[2].IsArray))
         {
             return FailMath(MathErrorCode.DomainError, position, name);
         }
 
         ReadOnlySpan<decimal> source = arena.GetSlice(args[0].Array);
-        if (source.Length != n * n)
+        long nnLong = (long)n * n;
+        if (nnLong > arena.EffectiveMaxArrayLength || source.Length != nnLong)
         {
             return FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        Span<double> a = stackalloc double[source.Length];
-        CopyToDouble(source, a);
+        int nn = (int)nnLong;
+        if (n > DslLinearAlgebraMath.MaxMatrixDim && !HasRemainingOpsFor(in budget, Math.Max(1L, ((long)n * n * n) / 3L)))
+        {
+            budget.TryConsumeOps(Math.Max(1L, ((long)n * n * n) / 3L));
+            return FailMath(MathErrorCode.BudgetExceeded, position, name);
+        }
 
         if (isSolve)
         {
@@ -377,27 +498,61 @@ internal static partial class CalculatorMatrixFunctions
                 return FailMath(MathErrorCode.DimensionMismatch, position, name);
             }
 
-            Span<double> b = stackalloc double[n];
-            Span<double> x = stackalloc double[n];
-            CopyToDouble(rhs, b);
-            MathErrorCode solveErr = DslLinearAlgebraMath.MatSolve(a, n, b, x, ref budget);
-            return solveErr != MathErrorCode.None
-                ? FailMath(solveErr, position, name)
-                : NarrowArrayResult(x, position, name, ref arena);
+            long total = nnLong + (n * 2L);
+            if (total > int.MaxValue)
+            {
+                return FailMath(MathErrorCode.DimensionMismatch, position, name);
+            }
+
+            double[]? rentedSolve = total <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent((int)total);
+            Span<double> workSolve = rentedSolve is null ? stackalloc double[(int)total] : rentedSolve.AsSpan(0, (int)total);
+            try
+            {
+                Span<double> aSolve = workSolve.Slice(0, nn);
+                Span<double> b = workSolve.Slice(nn, n);
+                Span<double> x = workSolve.Slice(nn + n, n);
+                CopyToDouble(source, aSolve);
+                CopyToDouble(rhs, b);
+                MathErrorCode solveErr = DslLargeLinearAlgebraMath.MatSolve(aSolve, n, b, x, ref budget, maxDim);
+                return solveErr != MathErrorCode.None
+                    ? FailMath(solveErr, position, name)
+                    : NarrowArrayResult(x, position, name, ref arena);
+            }
+            finally
+            {
+                if (rentedSolve is not null) LargeBufferPool<double>.Return(rentedSolve);
+            }
         }
 
-        Span<double> result = stackalloc double[source.Length];
-        MathErrorCode err = name == "mat_inv"
-            ? DslLinearAlgebraMath.MatInv(a, n, result, ref budget)
-            : DslLinearAlgebraMath.MatChol(a, n, result, ref budget);
-        if (name == "mat_chol" && err == MathErrorCode.SingularMatrix)
+        long totalMat = nnLong * 2L;
+        if (totalMat > int.MaxValue)
         {
-            err = MathErrorCode.DomainError;
+            return FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        return err != MathErrorCode.None
-            ? FailMath(err, position, name)
-            : NarrowArrayResult(result, position, name, ref arena);
+        double[]? rented = totalMat <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent((int)totalMat);
+        Span<double> work = rented is null ? stackalloc double[(int)totalMat] : rented.AsSpan(0, (int)totalMat);
+        try
+        {
+            Span<double> a = work.Slice(0, nn);
+            Span<double> result = work.Slice(nn, nn);
+            CopyToDouble(source, a);
+            MathErrorCode err = name == "mat_inv"
+                ? DslLargeLinearAlgebraMath.MatInv(a, n, result, ref budget, maxDim)
+                : DslLargeLinearAlgebraMath.MatChol(a, n, result, ref budget, maxDim);
+            if (name == "mat_chol" && err == MathErrorCode.SingularMatrix)
+            {
+                err = MathErrorCode.DomainError;
+            }
+
+            return err != MathErrorCode.None
+                ? FailMath(err, position, name)
+                : NarrowArrayResult(result, position, name, ref arena);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     private static DslEvalOutcome EvaluateLeastSquares(
@@ -407,8 +562,9 @@ internal static partial class CalculatorMatrixFunctions
         ref DslExecutionBudget budget,
         ref DslArrayArena arena)
     {
+        int maxDim = GetMaxMatrixDim(in arena);
         if (!args[0].IsArray || !args[3].IsArray ||
-            !TryReadDimension(args[1], out int rows) || !TryReadDimension(args[2], out int cols) ||
+            !TryReadDimension(args[1], maxDim, out int rows) || !TryReadDimension(args[2], maxDim, out int cols) ||
             rows < cols)
         {
             return FailMath(MathErrorCode.DomainError, position, name);
@@ -416,20 +572,37 @@ internal static partial class CalculatorMatrixFunctions
 
         ReadOnlySpan<decimal> source = arena.GetSlice(args[0].Array);
         ReadOnlySpan<decimal> rhs = arena.GetSlice(args[3].Array);
-        if (source.Length != rows * cols || rhs.Length != rows)
+        long lenLong = (long)rows * cols;
+        if (lenLong > arena.EffectiveMaxArrayLength || source.Length != lenLong || rhs.Length != rows)
         {
             return FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        Span<double> a = stackalloc double[source.Length];
-        Span<double> b = stackalloc double[rows];
-        Span<double> x = stackalloc double[cols];
-        CopyToDouble(source, a);
-        CopyToDouble(rhs, b);
-        MathErrorCode err = DslLinearAlgebraMath.MatLstSq(a, rows, cols, b, x, out _, ref budget);
-        return err != MathErrorCode.None
-            ? FailMath(err, position, name)
-            : NarrowArrayResult(x, position, name, ref arena);
+        int len = (int)lenLong;
+        long total = lenLong + rows + cols;
+        if (total > int.MaxValue)
+        {
+            return FailMath(MathErrorCode.DimensionMismatch, position, name);
+        }
+
+        double[]? rented = total <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent((int)total);
+        Span<double> work = rented is null ? stackalloc double[(int)total] : rented.AsSpan(0, (int)total);
+        try
+        {
+            Span<double> a = work.Slice(0, len);
+            Span<double> b = work.Slice(len, rows);
+            Span<double> x = work.Slice(len + rows, cols);
+            CopyToDouble(source, a);
+            CopyToDouble(rhs, b);
+            MathErrorCode err = DslLargeLinearAlgebraMath.MatLstSq(a, rows, cols, b, x, out _, ref budget, maxDim);
+            return err != MathErrorCode.None
+                ? FailMath(err, position, name)
+                : NarrowArrayResult(x, position, name, ref arena);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     // ---- Decompositions ----
@@ -441,28 +614,48 @@ internal static partial class CalculatorMatrixFunctions
         ref DslExecutionBudget budget,
         ref DslArrayArena arena)
     {
-        if (!args[0].IsArray || !TryReadDimension(args[1], out int rows) || !TryReadDimension(args[2], out int cols) || rows < cols)
+        int maxDim = GetMaxMatrixDim(in arena);
+        if (!args[0].IsArray || !TryReadDimension(args[1], maxDim, out int rows) || !TryReadDimension(args[2], maxDim, out int cols) || rows < cols)
         {
             return FailMath(MathErrorCode.DomainError, position, name);
         }
 
         ReadOnlySpan<decimal> source = arena.GetSlice(args[0].Array);
-        if (source.Length != rows * cols)
+        long lenLong = (long)rows * cols;
+        long rLenLong = (long)cols * cols;
+        if (lenLong > arena.EffectiveMaxArrayLength || rLenLong > arena.EffectiveMaxArrayLength || source.Length != lenLong)
         {
             return FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        Span<double> a = stackalloc double[source.Length];
-        Span<double> q = stackalloc double[rows * cols];
-        Span<double> r = stackalloc double[cols * cols];
-        CopyToDouble(source, a);
-        MathErrorCode err = DslLinearAlgebraMath.MatQr(a, rows, cols, q, r, ref budget, fullQ: false);
-        if (err != MathErrorCode.None)
+        int len = (int)lenLong;
+        int rLen = (int)rLenLong;
+        long total = lenLong * 2L + rLenLong;
+        if (total > int.MaxValue)
         {
-            return FailMath(err, position, name);
+            return FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        return NarrowArrayResult(name == "mat_qr_q" ? q : r, position, name, ref arena);
+        double[]? rented = total <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent((int)total);
+        Span<double> work = rented is null ? stackalloc double[(int)total] : rented.AsSpan(0, (int)total);
+        try
+        {
+            Span<double> a = work.Slice(0, len);
+            Span<double> q = work.Slice(len, len);
+            Span<double> r = work.Slice(len * 2, rLen);
+            CopyToDouble(source, a);
+            MathErrorCode err = DslLargeLinearAlgebraMath.MatQr(a, rows, cols, q, r, ref budget, fullQ: false, maxDim);
+            if (err != MathErrorCode.None)
+            {
+                return FailMath(err, position, name);
+            }
+
+            return NarrowArrayResult(name == "mat_qr_q" ? q : r, position, name, ref arena);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     private static DslEvalOutcome EvaluateSymmetricEigen(
@@ -472,34 +665,58 @@ internal static partial class CalculatorMatrixFunctions
         ref DslExecutionBudget budget,
         ref DslArrayArena arena)
     {
-        if (!args[0].IsArray || !TryReadDimension(args[1], out int n))
+        int maxDim = GetMaxMatrixDim(in arena);
+        if (!args[0].IsArray || !TryReadDimension(args[1], maxDim, out int n))
         {
             return FailMath(MathErrorCode.DomainError, position, name);
         }
 
         ReadOnlySpan<decimal> source = arena.GetSlice(args[0].Array);
-        if (source.Length != n * n)
+        long nnLong = (long)n * n;
+        if (nnLong > arena.EffectiveMaxArrayLength || source.Length != nnLong)
         {
             return FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        Span<double> a = stackalloc double[source.Length];
-        Span<double> values = stackalloc double[n];
-        Span<double> vectors = stackalloc double[source.Length];
-        CopyToDouble(source, a);
-        MathErrorCode err = DslLinearAlgebraMath.MatEigenSym(a, n, values, vectors, ref budget);
-        if (err != MathErrorCode.None)
+        int nn = (int)nnLong;
+        if (n > DslLinearAlgebraMath.MaxMatrixDim && !HasRemainingOpsFor(in budget, Math.Max(1L, (long)n * n * n)))
         {
-            return FailMath(err, position, name);
+            budget.TryConsumeOps(Math.Max(1L, (long)n * n * n));
+            return FailMath(MathErrorCode.BudgetExceeded, position, name);
         }
 
-        if (name == "mat_eig_sym_vals")
+        long total = nnLong * 2L + n;
+        if (total > int.MaxValue)
         {
-            return NarrowArrayResult(values, position, name, ref arena);
+            return FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        CanonicalizeColumnSigns(vectors, n, n, default, 0);
-        return NarrowArrayResult(vectors, position, name, ref arena);
+        double[]? rented = total <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent((int)total);
+        Span<double> work = rented is null ? stackalloc double[(int)total] : rented.AsSpan(0, (int)total);
+        try
+        {
+            Span<double> a = work.Slice(0, nn);
+            Span<double> vectors = work.Slice(nn, nn);
+            Span<double> values = work.Slice(nn * 2, n);
+            CopyToDouble(source, a);
+            MathErrorCode err = DslLargeLinearAlgebraMath.MatEigenSym(a, n, values, vectors, ref budget, maxDim);
+            if (err != MathErrorCode.None)
+            {
+                return FailMath(err, position, name);
+            }
+
+            if (name == "mat_eig_sym_vals")
+            {
+                return NarrowArrayResult(values, position, name, ref arena);
+            }
+
+            CanonicalizeColumnSigns(vectors, n, n, default, 0);
+            return NarrowArrayResult(vectors, position, name, ref arena);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     private static DslEvalOutcome EvaluateSvd(
@@ -509,37 +726,74 @@ internal static partial class CalculatorMatrixFunctions
         ref DslExecutionBudget budget,
         ref DslArrayArena arena)
     {
-        if (!args[0].IsArray || !TryReadDimension(args[1], out int rows) || !TryReadDimension(args[2], out int cols))
+        int maxDim = GetMaxMatrixDim(in arena);
+        if (!args[0].IsArray || !TryReadDimension(args[1], maxDim, out int rows) || !TryReadDimension(args[2], maxDim, out int cols))
         {
             return FailMath(MathErrorCode.DomainError, position, name);
         }
 
         ReadOnlySpan<decimal> source = arena.GetSlice(args[0].Array);
-        if (source.Length != rows * cols)
+        int k = Math.Min(rows, cols);
+        long lenLong = (long)rows * cols;
+        long uLenLong = (long)rows * k;
+        long vtLenLong = (long)k * cols;
+        if (lenLong > arena.EffectiveMaxArrayLength ||
+            uLenLong > arena.EffectiveMaxArrayLength ||
+            vtLenLong > arena.EffectiveMaxArrayLength ||
+            source.Length != lenLong)
         {
             return FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        int k = Math.Min(rows, cols);
-        Span<double> a = stackalloc double[source.Length];
-        Span<double> u = stackalloc double[rows * k];
-        Span<double> s = stackalloc double[k];
-        Span<double> vt = stackalloc double[k * cols];
-        CopyToDouble(source, a);
-        MathErrorCode err = DslLinearAlgebraMath.MatSvd(a, rows, cols, u, s, vt, ref budget);
-        if (err != MathErrorCode.None)
+        int len = (int)lenLong;
+        int uLen = (int)uLenLong;
+        int vtLen = (int)vtLenLong;
+        if ((rows > DslLinearAlgebraMath.MaxMatrixDim || cols > DslLinearAlgebraMath.MaxMatrixDim))
         {
-            return FailMath(err, position, name);
+            int mSvd = Math.Max(rows, cols);
+            int nSvd = Math.Min(rows, cols);
+            long svdOps = Math.Max(1L, (long)mSvd * nSvd * nSvd);
+            if (!HasRemainingOpsFor(in budget, svdOps))
+            {
+                budget.TryConsumeOps(svdOps);
+                return FailMath(MathErrorCode.BudgetExceeded, position, name);
+            }
         }
 
-        if (name == "mat_svd_s")
+        long total = lenLong + uLenLong + k + vtLenLong;
+        if (total > int.MaxValue)
         {
-            return NarrowArrayResult(s, position, name, ref arena);
+            return FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        // Column j of U and row j of V^T flip together, so A = U diag(S) V^T keeps holding exactly.
-        CanonicalizeColumnSigns(u, rows, k, vt, cols);
-        return NarrowArrayResult(name == "mat_svd_u" ? u : vt, position, name, ref arena);
+        double[]? rented = total <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent((int)total);
+        Span<double> work = rented is null ? stackalloc double[(int)total] : rented.AsSpan(0, (int)total);
+        try
+        {
+            Span<double> a = work.Slice(0, len);
+            Span<double> u = work.Slice(len, uLen);
+            Span<double> s = work.Slice(len + uLen, k);
+            Span<double> vt = work.Slice(len + uLen + k, vtLen);
+            CopyToDouble(source, a);
+            MathErrorCode err = DslLargeLinearAlgebraMath.MatSvd(a, rows, cols, u, s, vt, ref budget, maxDim);
+            if (err != MathErrorCode.None)
+            {
+                return FailMath(err, position, name);
+            }
+
+            if (name == "mat_svd_s")
+            {
+                return NarrowArrayResult(s, position, name, ref arena);
+            }
+
+            // Column j of U and row j of V^T flip together, so A = U diag(S) V^T keeps holding exactly.
+            CanonicalizeColumnSigns(u, rows, k, vt, cols);
+            return NarrowArrayResult(name == "mat_svd_u" ? u : vt, position, name, ref arena);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     /// <summary>
@@ -591,45 +845,65 @@ internal static partial class CalculatorMatrixFunctions
         ref DslExecutionBudget budget,
         ref DslArrayArena arena)
     {
-        if (!args[0].IsArray || !TryReadDimension(args[1], out int n))
+        int maxDim = GetMaxMatrixDim(in arena);
+        if (!args[0].IsArray || !TryReadDimension(args[1], maxDim, out int n))
         {
             return FailMath(MathErrorCode.DomainError, position, name);
         }
 
         ReadOnlySpan<decimal> source = arena.GetSlice(args[0].Array);
-        if (source.Length != n * n)
+        long nnLong = (long)n * n;
+        if (nnLong > arena.EffectiveMaxArrayLength || source.Length != nnLong)
         {
             return FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        Span<double> a = stackalloc double[source.Length];
-        Span<double> l = stackalloc double[source.Length];
-        Span<double> u = stackalloc double[source.Length];
-        Span<int> perm = stackalloc int[n];
-        CopyToDouble(source, a);
-
-        MathErrorCode err = DslLinearAlgebraMath.MatLu(a, n, l, u, perm, out _, ref budget);
-        if (err != MathErrorCode.None)
+        int nn = (int)nnLong;
+        long totalD = nnLong * 3L;
+        if (totalD > int.MaxValue)
         {
-            return FailMath(err, position, name);
+            return FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        if (name == "mat_lu_p")
+        double[]? rentedD = totalD <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent((int)totalD);
+        int[]? rentedI = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<int>.Rent(n);
+        Span<double> work = rentedD is null ? stackalloc double[(int)totalD] : rentedD.AsSpan(0, (int)totalD);
+        Span<int> perm = rentedI is null ? stackalloc int[n] : rentedI.AsSpan(0, n);
+        try
         {
-            if (!arena.TryAllocate(n, out DslArrayHandle pHandle, out Span<decimal> pOut))
+            Span<double> a = work.Slice(0, nn);
+            Span<double> l = work.Slice(nn, nn);
+            Span<double> u = work.Slice(nn * 2, nn);
+            CopyToDouble(source, a);
+
+            MathErrorCode err = DslLargeLinearAlgebraMath.MatLu(a, n, l, u, perm, out _, ref budget, maxDim);
+            if (err != MathErrorCode.None)
             {
-                return FailMath(MathErrorCode.BudgetExceeded, position, name);
+                return FailMath(err, position, name);
             }
 
-            for (int i = 0; i < n; i++)
+            if (name == "mat_lu_p")
             {
-                pOut[i] = perm[i];
+                if (!arena.TryAllocate(n, out DslArrayHandle pHandle, out Span<decimal> pOut))
+                {
+                    return FailMath(MathErrorCode.BudgetExceeded, position, name);
+                }
+
+                for (int i = 0; i < n; i++)
+                {
+                    pOut[i] = perm[i];
+                }
+
+                return DslEvalOutcome.OkArray(pHandle);
             }
 
-            return DslEvalOutcome.OkArray(pHandle);
+            return NarrowArrayResult(name == "mat_lu_l" ? l : u, position, name, ref arena);
         }
-
-        return NarrowArrayResult(name == "mat_lu_l" ? l : u, position, name, ref arena);
+        finally
+        {
+            if (rentedD is not null) LargeBufferPool<double>.Return(rentedD);
+            if (rentedI is not null) LargeBufferPool<int>.Return(rentedI);
+        }
     }
 
     private static DslEvalOutcome EvaluateGeneralEigenvalues(
@@ -639,30 +913,48 @@ internal static partial class CalculatorMatrixFunctions
         ref DslExecutionBudget budget,
         ref DslArrayArena arena)
     {
-        if (!args[0].IsArray || !TryReadDimension(args[1], out int n))
+        int maxDim = GetMaxMatrixDim(in arena);
+        if (!args[0].IsArray || !TryReadDimension(args[1], maxDim, out int n))
         {
             return FailMath(MathErrorCode.DomainError, position, name);
         }
 
         ReadOnlySpan<decimal> source = arena.GetSlice(args[0].Array);
-        if (source.Length != n * n)
+        long nnLong = (long)n * n;
+        if (nnLong > arena.EffectiveMaxArrayLength || source.Length != nnLong)
         {
             return FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        Span<double> a = stackalloc double[source.Length];
-        Span<double> re = stackalloc double[n];
-        Span<double> im = stackalloc double[n];
-        CopyToDouble(source, a);
-
-        MathErrorCode err = DslLinearAlgebraMath.MatEigenGeneral(a, n, re, im, ref budget);
-        if (err != MathErrorCode.None)
+        int nn = (int)nnLong;
+        long total = nnLong + (n * 2L);
+        if (total > int.MaxValue)
         {
-            return FailMath(err, position, name);
+            return FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        DslLinearAlgebraMath.SortComplexPairsCanonical(re, im, n);
-        return NarrowArrayResult(name == "mat_eig_re" ? re : im, position, name, ref arena);
+        double[]? rented = total <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent((int)total);
+        Span<double> work = rented is null ? stackalloc double[(int)total] : rented.AsSpan(0, (int)total);
+        try
+        {
+            Span<double> a = work.Slice(0, nn);
+            Span<double> re = work.Slice(nn, n);
+            Span<double> im = work.Slice(nn + n, n);
+            CopyToDouble(source, a);
+
+            MathErrorCode err = DslLargeLinearAlgebraMath.MatEigenGeneral(a, n, re, im, ref budget, maxDim);
+            if (err != MathErrorCode.None)
+            {
+                return FailMath(err, position, name);
+            }
+
+            DslLinearAlgebraMath.SortComplexPairsCanonical(re, im, n);
+            return NarrowArrayResult(name == "mat_eig_re" ? re : im, position, name, ref arena);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     private static DslEvalOutcome EvaluatePseudoinverse(
@@ -672,7 +964,8 @@ internal static partial class CalculatorMatrixFunctions
         ref DslExecutionBudget budget,
         ref DslArrayArena arena)
     {
-        if (!args[0].IsArray || !TryReadDimension(args[1], out int rows) || !TryReadDimension(args[2], out int cols))
+        int maxDim = GetMaxMatrixDim(in arena);
+        if (!args[0].IsArray || !TryReadDimension(args[1], maxDim, out int rows) || !TryReadDimension(args[2], maxDim, out int cols))
         {
             return FailMath(MathErrorCode.DomainError, position, name);
         }
@@ -683,49 +976,75 @@ internal static partial class CalculatorMatrixFunctions
         }
 
         ReadOnlySpan<decimal> source = arena.GetSlice(args[0].Array);
-        if (source.Length != rows * cols)
+        long lenLong = (long)rows * cols;
+        int k = Math.Min(rows, cols);
+        long uLenLong = (long)rows * k;
+        long vtLenLong = (long)k * cols;
+        if (lenLong > arena.EffectiveMaxArrayLength || source.Length != lenLong)
         {
             return FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        int k = Math.Min(rows, cols);
-        Span<double> a = stackalloc double[source.Length];
-        Span<double> u = stackalloc double[rows * k];
-        Span<double> s = stackalloc double[k];
-        Span<double> vt = stackalloc double[k * cols];
-        CopyToDouble(source, a);
-
-        MathErrorCode err = DslLinearAlgebraMath.MatSvd(a, rows, cols, u, s, vt, ref budget);
-        if (err != MathErrorCode.None)
+        long total = (lenLong * 2L) + uLenLong + k + vtLenLong;
+        if (total > int.MaxValue)
         {
-            return FailMath(err, position, name);
+            return FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        double rcond = args.Length >= 4
-            ? (double)args[3].Scalar
-            : Math.Max(rows, cols) * MathConstants.MachineEpsilon;
-        double cutoff = rcond * s[0];
-
-        Span<double> pinv = stackalloc double[cols * rows];
-        pinv.Clear();
-        for (int j = 0; j < cols; j++)
+        int len = (int)lenLong;
+        int uLen = (int)uLenLong;
+        int vtLen = (int)vtLenLong;
+        double[]? rented = total <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent((int)total);
+        Span<double> work = rented is null ? stackalloc double[(int)total] : rented.AsSpan(0, (int)total);
+        try
         {
-            for (int i = 0; i < rows; i++)
+            Span<double> a = work.Slice(0, len);
+            Span<double> u = work.Slice(len, uLen);
+            Span<double> s = work.Slice(len + uLen, k);
+            Span<double> vt = work.Slice(len + uLen + k, vtLen);
+            Span<double> pinv = work.Slice(len + uLen + k + vtLen, len);
+            CopyToDouble(source, a);
+
+            MathErrorCode err = DslLargeLinearAlgebraMath.MatSvd(a, rows, cols, u, s, vt, ref budget, maxDim);
+            if (err != MathErrorCode.None)
             {
-                double sum = 0.0;
+                return FailMath(err, position, name);
+            }
+
+            if ((rows > DslLinearAlgebraMath.MaxMatrixDim || cols > DslLinearAlgebraMath.MaxMatrixDim) &&
+                !budget.TryConsumeOps((long)cols * rows * k))
+            {
+                return FailMath(MathErrorCode.BudgetExceeded, position, name);
+            }
+
+            double rcond = args.Length >= 4
+                ? (double)args[3].Scalar
+                : Math.Max(rows, cols) * MathConstants.MachineEpsilon;
+            double cutoff = rcond * s[0];
+
+            pinv.Clear();
+            for (int j = 0; j < cols; j++)
+            {
+                int pinvRow = j * rows;
                 for (int r = 0; r < k; r++)
                 {
                     if (s[r] > cutoff)
                     {
-                        sum += vt[r * cols + j] * (1.0 / s[r]) * u[i * k + r];
+                        double factor = vt[r * cols + j] / s[r];
+                        for (int i = 0; i < rows; i++)
+                        {
+                            pinv[pinvRow + i] += factor * u[i * k + r];
+                        }
                     }
                 }
-
-                pinv[j * rows + i] = sum;
             }
-        }
 
-        return NarrowArrayResult(pinv, position, name, ref arena);
+            return NarrowArrayResult(pinv, position, name, ref arena);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     private static DslEvalOutcome EvaluateMatrixRank(
@@ -735,7 +1054,8 @@ internal static partial class CalculatorMatrixFunctions
         ref DslExecutionBudget budget,
         in DslArrayArena arena)
     {
-        if (!args[0].IsArray || !TryReadDimension(args[1], out int rows) || !TryReadDimension(args[2], out int cols))
+        int maxDim = GetMaxMatrixDim(in arena);
+        if (!args[0].IsArray || !TryReadDimension(args[1], maxDim, out int rows) || !TryReadDimension(args[2], maxDim, out int cols))
         {
             return FailMath(MathErrorCode.DomainError, position, name);
         }
@@ -746,37 +1066,58 @@ internal static partial class CalculatorMatrixFunctions
         }
 
         ReadOnlySpan<decimal> source = arena.GetSlice(args[0].Array);
-        if (source.Length != rows * cols)
+        long lenLong = (long)rows * cols;
+        if (lenLong > arena.EffectiveMaxArrayLength || source.Length != lenLong)
         {
             return FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
         int k = Math.Min(rows, cols);
-        Span<double> a = stackalloc double[source.Length];
-        Span<double> u = stackalloc double[rows * k];
-        Span<double> s = stackalloc double[k];
-        Span<double> vt = stackalloc double[k * cols];
-        CopyToDouble(source, a);
-
-        MathErrorCode err = DslLinearAlgebraMath.MatSvd(a, rows, cols, u, s, vt, ref budget);
-        if (err != MathErrorCode.None)
+        long uLenLong = (long)rows * k;
+        long vtLenLong = (long)k * cols;
+        long total = lenLong + uLenLong + k + vtLenLong;
+        if (total > int.MaxValue)
         {
-            return FailMath(err, position, name);
+            return FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        double cutoff = args.Length >= 4
-            ? (double)args[3].Scalar
-            : Math.Max(rows, cols) * MathConstants.MachineEpsilon * s[0];
-        int rank = 0;
-        for (int r = 0; r < k; r++)
+        int len = (int)lenLong;
+        int uLen = (int)uLenLong;
+        int vtLen = (int)vtLenLong;
+        double[]? rented = total <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent((int)total);
+        Span<double> work = rented is null ? stackalloc double[(int)total] : rented.AsSpan(0, (int)total);
+        try
         {
-            if (s[r] > cutoff)
+            Span<double> a = work.Slice(0, len);
+            Span<double> u = work.Slice(len, uLen);
+            Span<double> s = work.Slice(len + uLen, k);
+            Span<double> vt = work.Slice(len + uLen + k, vtLen);
+            CopyToDouble(source, a);
+
+            MathErrorCode err = DslLargeLinearAlgebraMath.MatSvd(a, rows, cols, u, s, vt, ref budget, maxDim);
+            if (err != MathErrorCode.None)
             {
-                rank++;
+                return FailMath(err, position, name);
             }
-        }
 
-        return DslEvalOutcome.Ok(rank);
+            double cutoff = args.Length >= 4
+                ? (double)args[3].Scalar
+                : Math.Max(rows, cols) * MathConstants.MachineEpsilon * s[0];
+            int rank = 0;
+            for (int r = 0; r < k; r++)
+            {
+                if (s[r] > cutoff)
+                {
+                    rank++;
+                }
+            }
+
+            return DslEvalOutcome.Ok(rank);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     private static DslEvalOutcome EvaluateMatrixTrace(
@@ -785,13 +1126,17 @@ internal static partial class CalculatorMatrixFunctions
         scoped ReadOnlySpan<DslValue> args,
         in DslArrayArena arena)
     {
-        if (!args[0].IsArray || args[1].IsArray || !DslMathValidation.TryReadInt32InRange(args[1].Scalar, 1, MaxSquareArrayMatrixDim, out int n))
+        int maxTraceDim = arena.ExpansionMode == DslExpansionMode.ProfileExpanded
+            ? arena.EffectiveMaxArrayLength
+            : MaxSquareArrayMatrixDim;
+        if (!args[0].IsArray || args[1].IsArray || !DslMathValidation.TryReadInt32InRange(args[1].Scalar, 1, maxTraceDim, out int n))
         {
             return FailMath(MathErrorCode.DomainError, position, name);
         }
 
         ReadOnlySpan<decimal> source = arena.GetSlice(args[0].Array);
-        if (source.Length != n * n)
+        long nnLong = (long)n * n;
+        if (nnLong > arena.EffectiveMaxArrayLength || source.Length != nnLong)
         {
             return FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
@@ -819,7 +1164,8 @@ internal static partial class CalculatorMatrixFunctions
         ref DslExecutionBudget budget,
         in DslArrayArena arena)
     {
-        if (!args[0].IsArray || !TryReadDimension(args[1], out int rows) || !TryReadDimension(args[2], out int cols))
+        int maxDim = GetMaxMatrixDim(in arena);
+        if (!args[0].IsArray || !TryReadDimension(args[1], maxDim, out int rows) || !TryReadDimension(args[2], maxDim, out int cols))
         {
             return FailMath(MathErrorCode.DomainError, position, name);
         }
@@ -831,69 +1177,96 @@ internal static partial class CalculatorMatrixFunctions
         }
 
         ReadOnlySpan<decimal> source = arena.GetSlice(args[0].Array);
-        if (source.Length != rows * cols)
+        long lenLong = (long)rows * cols;
+        if (lenLong > arena.EffectiveMaxArrayLength || source.Length != lenLong)
         {
             return FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        Span<double> a = stackalloc double[source.Length];
-        CopyToDouble(source, a);
-        MathErrorCode finiteErr = DslLinearAlgebraMath.ValidateFinite(a);
-        if (finiteErr != MathErrorCode.None)
+        int len = (int)lenLong;
+        int k = Math.Min(rows, cols);
+        long svdExtra = kind == 3 ? ((long)rows * k) + k + ((long)k * cols) : 0L;
+        long total = lenLong + svdExtra;
+        if (total > int.MaxValue)
         {
-            return FailMath(finiteErr, position, name);
+            return FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        double norm;
-        switch (kind)
+        double[]? rented = total <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent((int)total);
+        Span<double> work = rented is null ? stackalloc double[(int)total] : rented.AsSpan(0, (int)total);
+        try
         {
-            case 0:
-                norm = DslLinearAlgebraMath.ComputeFrobeniusNorm(a, source.Length);
-                break;
-
-            case 1:
-                norm = DslLinearAlgebraMath.ComputeInfinityNorm(a, rows, cols);
-                break;
-
-            case 2:
-                norm = 0.0;
-                for (int j = 0; j < cols; j++)
-                {
-                    double colSum = 0.0;
-                    for (int i = 0; i < rows; i++)
-                    {
-                        colSum += Math.Abs(a[i * cols + j]);
-                    }
-
-                    if (colSum > norm)
-                    {
-                        norm = colSum;
-                    }
-                }
-
-                break;
-
-            default:
+            Span<double> a = work.Slice(0, len);
+            CopyToDouble(source, a);
+            MathErrorCode finiteErr = DslLinearAlgebraMath.ValidateFinite(a);
+            if (finiteErr != MathErrorCode.None)
             {
-                int k = Math.Min(rows, cols);
-                Span<double> u = stackalloc double[rows * k];
-                Span<double> s = stackalloc double[k];
-                Span<double> vt = stackalloc double[k * cols];
-                MathErrorCode svdErr = DslLinearAlgebraMath.MatSvd(a, rows, cols, u, s, vt, ref budget);
-                if (svdErr != MathErrorCode.None)
-                {
-                    return FailMath(svdErr, position, name);
-                }
-
-                norm = s[0];
-                break;
+                return FailMath(finiteErr, position, name);
             }
-        }
 
-        return NarrowScalarResult(
-            double.IsFinite(norm) ? MathResult<double>.Ok(norm) : MathResult<double>.Fail(MathErrorCode.ArithmeticOverflow),
-            position,
-            name);
+            if (len > DslLinearAlgebraMath.MaxMatrixDim * DslLinearAlgebraMath.MaxMatrixDim &&
+                kind != 3 &&
+                !budget.TryConsumeOps(lenLong))
+            {
+                return FailMath(MathErrorCode.BudgetExceeded, position, name);
+            }
+
+            double norm;
+            switch (kind)
+            {
+                case 0:
+                    norm = DslLinearAlgebraMath.ComputeFrobeniusNorm(a, len);
+                    break;
+
+                case 1:
+                    norm = DslLinearAlgebraMath.ComputeInfinityNorm(a, rows, cols);
+                    break;
+
+                case 2:
+                    norm = 0.0;
+                    for (int j = 0; j < cols; j++)
+                    {
+                        double colSum = 0.0;
+                        for (int i = 0; i < rows; i++)
+                        {
+                            colSum += Math.Abs(a[i * cols + j]);
+                        }
+
+                        if (colSum > norm)
+                        {
+                            norm = colSum;
+                        }
+                    }
+
+                    break;
+
+                default:
+                {
+                    int uLen = rows * k;
+                    int vtLen = k * cols;
+                    Span<double> u = work.Slice(len, uLen);
+                    Span<double> s = work.Slice(len + uLen, k);
+                    Span<double> vt = work.Slice(len + uLen + k, vtLen);
+                    MathErrorCode svdErr = DslLargeLinearAlgebraMath.MatSvd(a, rows, cols, u, s, vt, ref budget, maxDim);
+                    if (svdErr != MathErrorCode.None)
+                    {
+                        return FailMath(svdErr, position, name);
+                    }
+
+                    norm = s[0];
+                    break;
+                }
+            }
+
+            return NarrowScalarResult(
+                double.IsFinite(norm) ? MathResult<double>.Ok(norm) : MathResult<double>.Fail(MathErrorCode.ArithmeticOverflow),
+                position,
+                name);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     private static DslEvalOutcome EvaluateMatrixExp(
@@ -903,25 +1276,43 @@ internal static partial class CalculatorMatrixFunctions
         ref DslExecutionBudget budget,
         ref DslArrayArena arena)
     {
-        if (!args[0].IsArray || !TryReadDimension(args[1], out int n))
+        int maxDim = GetMaxMatrixDim(in arena);
+        if (!args[0].IsArray || !TryReadDimension(args[1], maxDim, out int n))
         {
             return FailMath(MathErrorCode.DomainError, position, name);
         }
 
         ReadOnlySpan<decimal> source = arena.GetSlice(args[0].Array);
-        if (source.Length != n * n)
+        long nnLong = (long)n * n;
+        if (nnLong > arena.EffectiveMaxArrayLength || source.Length != nnLong)
         {
             return FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        Span<double> a = stackalloc double[source.Length];
-        Span<double> res = stackalloc double[source.Length];
-        CopyToDouble(source, a);
+        int nn = (int)nnLong;
+        long total = nnLong * 2L;
+        if (total > int.MaxValue)
+        {
+            return FailMath(MathErrorCode.DimensionMismatch, position, name);
+        }
 
-        MathErrorCode err = DslLinearAlgebraMath.MatExpm(a, n, res, ref budget);
-        return err != MathErrorCode.None
-            ? FailMath(err, position, name)
-            : NarrowArrayResult(res, position, name, ref arena);
+        double[]? rented = total <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent((int)total);
+        Span<double> work = rented is null ? stackalloc double[(int)total] : rented.AsSpan(0, (int)total);
+        try
+        {
+            Span<double> a = work.Slice(0, nn);
+            Span<double> res = work.Slice(nn, nn);
+            CopyToDouble(source, a);
+
+            MathErrorCode err = DslLargeLinearAlgebraMath.MatExpm(a, n, res, ref budget, maxDim);
+            return err != MathErrorCode.None
+                ? FailMath(err, position, name)
+                : NarrowArrayResult(res, position, name, ref arena);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     private static DslEvalOutcome EvaluateKroneckerProduct(
@@ -930,31 +1321,33 @@ internal static partial class CalculatorMatrixFunctions
         scoped ReadOnlySpan<DslValue> args,
         ref DslArrayArena arena)
     {
+        int maxArrayLen = arena.EffectiveMaxArrayLength;
         if (!args[0].IsArray || !args[3].IsArray ||
             args[1].IsArray || args[2].IsArray || args[4].IsArray || args[5].IsArray ||
-            !DslMathValidation.TryReadInt32InRange(args[1].Scalar, 1, DslArrayArena.MaxArrayLength, out int rA) ||
-            !DslMathValidation.TryReadInt32InRange(args[2].Scalar, 1, DslArrayArena.MaxArrayLength, out int cA) ||
-            !DslMathValidation.TryReadInt32InRange(args[4].Scalar, 1, DslArrayArena.MaxArrayLength, out int rB) ||
-            !DslMathValidation.TryReadInt32InRange(args[5].Scalar, 1, DslArrayArena.MaxArrayLength, out int cB))
+            !DslMathValidation.TryReadInt32InRange(args[1].Scalar, 1, maxArrayLen, out int rA) ||
+            !DslMathValidation.TryReadInt32InRange(args[2].Scalar, 1, maxArrayLen, out int cA) ||
+            !DslMathValidation.TryReadInt32InRange(args[4].Scalar, 1, maxArrayLen, out int rB) ||
+            !DslMathValidation.TryReadInt32InRange(args[5].Scalar, 1, maxArrayLen, out int cB))
         {
             return FailMath(MathErrorCode.DomainError, position, name);
         }
 
         ReadOnlySpan<decimal> a = arena.GetSlice(args[0].Array);
         ReadOnlySpan<decimal> b = arena.GetSlice(args[3].Array);
-        if (a.Length != rA * cA || b.Length != rB * cB)
+        if (a.Length != (long)rA * cA || b.Length != (long)rB * cB)
         {
             return FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
         long outRows = (long)rA * rB;
         long outCols = (long)cA * cB;
-        if (outRows * outCols > DslArrayArena.MaxArrayLength)
+        long totalLong = outRows * outCols;
+        if (totalLong > maxArrayLen)
         {
             return FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        int total = (int)(outRows * outCols);
+        int total = (int)totalLong;
         if (!arena.TryAllocate(total, out DslArrayHandle handle, out Span<decimal> result))
         {
             return FailMath(MathErrorCode.BudgetExceeded, position, name);
@@ -997,7 +1390,7 @@ internal static partial class CalculatorMatrixFunctions
         ref DslExecutionBudget budget,
         ref DslArrayArena arena)
     {
-        if (!args[0].IsArray || !args[1].IsArray || !TryReadDimension(args[2], out int n) ||
+        if (!args[0].IsArray || !args[1].IsArray || !TryReadLegacyDimension(args[2], out int n) ||
             !args[3].IsArray || !args[4].IsArray || (args.Length >= 6 && args[5].IsArray))
         {
             return FailMath(MathErrorCode.DomainError, position, name);

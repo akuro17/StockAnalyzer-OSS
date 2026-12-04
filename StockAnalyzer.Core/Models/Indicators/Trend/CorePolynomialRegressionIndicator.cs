@@ -1,7 +1,9 @@
+using System.Threading;
 using StockAnalyzer.Core.Calculator;
 using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Models.Indicators.Advanced;
 using StockAnalyzer.Core.Models.Parameters;
+using StockAnalyzer.Core.Models.Settings;
 
 namespace StockAnalyzer.Core.Models.Indicators.Trend;
 
@@ -13,7 +15,7 @@ namespace StockAnalyzer.Core.Models.Indicators.Trend;
 /// of the parameters, like the other statistical indicators).
 /// </summary>
 [StockAnalyzerIndicator(IndicatorType.PolynomialRegression)]
-public class CorePolynomialRegressionIndicator : CoreIndicatorBase
+public class CorePolynomialRegressionIndicator : CoreIndicatorBase, IProfileAwareIndicator
 {
     public override bool IsOverlay => true;
 
@@ -36,7 +38,30 @@ public class CorePolynomialRegressionIndicator : CoreIndicatorBase
         }
     }
 
+    public void ConfigureUnchecked(CoreIndicatorParameterBase parameters)
+    {
+        if (parameters is CorePolynomialRegressionParameter p)
+        {
+            Period = p.Period;
+            Degree = p.Degree;
+            ForecastHorizon = p.ForecastHorizon;
+        }
+    }
+
+    public IIndicatorResult CalculateWithProfile(
+        IReadOnlyList<CoreCandleData> candles,
+        ResolvedPerformanceResources resources,
+        ICollection<string>? warnings = null,
+        CancellationToken cancellationToken = default)
+        => CalculateWithBudget(candles, CalculatorLimits.ResolveMaxExecutionOps(resources), cancellationToken);
+
     protected override IIndicatorResult CalculateCore(IReadOnlyList<CoreCandleData> candles)
+        => CalculateWithBudget(candles, CalculatorLimits.Default.MaxExecutionOps);
+
+    private IIndicatorResult CalculateWithBudget(
+        IReadOnlyList<CoreCandleData> candles,
+        int maxExecutionOps,
+        CancellationToken cancellationToken = default)
     {
         _values.Clear();
 
@@ -57,13 +82,15 @@ public class CorePolynomialRegressionIndicator : CoreIndicatorBase
             levels[i] = (double)prices.Values[i];
         }
 
+        int effectiveOps = maxExecutionOps > 0 ? maxExecutionOps : CalculatorLimits.Default.MaxExecutionOps;
         for (int i = 0; i < levels.Length; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             decimal? value = null;
             int first = i - Period + 1;
             if (first >= 0 && prices.IsComplete(first, i))
             {
-                var budget = DslExecutionBudget.Create(CalculatorLimits.Default.MaxExecutionOps);
+                var budget = DslExecutionBudget.Create(effectiveOps);
                 MathResult<double> result = DslRegressionMath.PolyProject(levels.AsSpan(first, Period), Degree, ForecastHorizon, ref budget);
                 if (result.IsOk)
                 {

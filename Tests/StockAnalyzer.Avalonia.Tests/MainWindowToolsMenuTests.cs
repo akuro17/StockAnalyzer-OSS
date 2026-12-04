@@ -40,7 +40,7 @@ public class MainWindowToolsMenuTests
 
         var expected = new[]
         {
-            "Menu_Screener", "Menu_Backtest", "Menu_IndicatorSettings",
+            "Menu_Screener", "Menu_Backtest", "Menu_IndicatorSettings", "Menu_DslWorkbench",
             "-",
             ToolsMenuUiConstants.ModelTraining, ToolsMenuUiConstants.ModelExecution,
             "-",
@@ -49,9 +49,12 @@ public class MainWindowToolsMenuTests
             "Menu_McpServer", "Menu_ThemeSettings", "DiagnosticLogs",
         };
 
-        Assert.Equal(13, children.Count);                                   // 10 items + 3 separators
+        Assert.Equal(14, children.Count);                                   // 11 items + 3 separators
         Assert.Equal(expected, children.Select(Identify));
-        Assert.Equal(new[] { 3, 6, 9 }, children.Select((c, i) => (c, i)).Where(t => t.c is Separator).Select(t => t.i));   // none first, last or adjacent
+        Assert.Equal(new[] { 4, 7, 10 }, children.Select((c, i) => (c, i)).Where(t => t.c is Separator).Select(t => t.i));   // none first, last or adjacent
+
+        Assert.Equal("DSL Workbench", LocalizationManager.Instance.Get("Menu_DslWorkbench"));
+        Assert.Equal("DSL Workbench", LocalizationManager.Instance.Get("DslWorkbench_Title"));
 
         // Add Ticker stays right after Tab Window and right before a separator.
         int addTicker = expected.ToList().IndexOf("Menu_AddTicker");

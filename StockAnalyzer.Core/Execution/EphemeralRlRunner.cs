@@ -41,8 +41,12 @@ internal sealed class EphemeralRlRunner : IEphemeralRlRunner
     private readonly TimeProvider _clock;
     private readonly RlEnvironmentProbe _environment;
 
-    public EphemeralRlRunner(RlLocalSourceFolders folders, TimeProvider? clock = null)
+    private readonly ITrainingResourceSettings? _resourceSettings;
+
+    /// <param name="resourceSettings">The user's training limits; only values below the legacy limits take effect. Null reads nothing.</param>
+    public EphemeralRlRunner(RlLocalSourceFolders folders, TimeProvider? clock = null, ITrainingResourceSettings? resourceSettings = null)
     {
+        _resourceSettings = resourceSettings;
         _folders = folders;
         _clock = clock ?? TimeProvider.System;
         _environment = new RlEnvironmentProbe(() =>
@@ -60,7 +64,7 @@ internal sealed class EphemeralRlRunner : IEphemeralRlRunner
     public async Task<RlTrainingResult> RunAsync(RlTrainingJob job, string jobDirectory, IProgress<RlTrainingProgress> progress, CancellationToken cancellationToken)
     {
         using var registry = new ModelGenerationRegistry(Path.Combine(jobDirectory, RegistryFolder));
-        var service = new RlTrainingService(registry, new TrainingJobGate(Path.Combine(jobDirectory, LockFolder)), dataRoot: jobDirectory)
+        var service = new RlTrainingService(registry, new TrainingJobGate(Path.Combine(jobDirectory, LockFolder)), _resourceSettings, dataRoot: jobDirectory)
         {
             LocalSourceFolders = _folders,
         };

@@ -67,10 +67,12 @@ public static class PerformanceProfileStartupReader
     /// Defensively strips any built-in identifiers from <c>customProfiles</c> and falls back cleanly on
     /// missing or malformed JSON.
     /// </summary>
+    /// <param name="backUpCorruptFile">False for a read-only host: an empty or corrupt file is then not copied beside itself (a write).</param>
     public static bool TryLoadStore(
         string profileConfigPath,
         out PerformanceProfileStoreDto store,
-        out string? loadError)
+        out string? loadError,
+        bool backUpCorruptFile = true)
     {
         store = new PerformanceProfileStoreDto();
         loadError = null;
@@ -85,7 +87,7 @@ public static class PerformanceProfileStartupReader
             string json = AtomicJsonFile.ReadAllText(profileConfigPath);
             if (string.IsNullOrWhiteSpace(json))
             {
-                string? backupPath = TryBackupCorruptFile(profileConfigPath);
+                string? backupPath = backUpCorruptFile ? TryBackupCorruptFile(profileConfigPath) : null;
                 loadError = backupPath is not null
                     ? $"Performance profile file is empty; backed up to '{backupPath}' and reverted to default preset."
                     : "Performance profile file is empty; reverted to default preset.";
@@ -95,7 +97,7 @@ public static class PerformanceProfileStartupReader
             var deserialized = JsonSerializer.Deserialize<PerformanceProfileStoreDto>(json, SerializerOptions);
             if (deserialized is null)
             {
-                string? backupPath = TryBackupCorruptFile(profileConfigPath);
+                string? backupPath = backUpCorruptFile ? TryBackupCorruptFile(profileConfigPath) : null;
                 loadError = backupPath is not null
                     ? $"Performance profile file deserialized as null; backed up to '{backupPath}' and reverted to default preset."
                     : "Performance profile file deserialized as null; reverted to default preset.";
@@ -125,7 +127,7 @@ public static class PerformanceProfileStartupReader
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or NotSupportedException)
         {
-            string? backupPath = ex is JsonException ? TryBackupCorruptFile(profileConfigPath) : null;
+            string? backupPath = backUpCorruptFile && ex is JsonException ? TryBackupCorruptFile(profileConfigPath) : null;
             loadError = backupPath is not null
                 ? $"Failed to load performance profile settings ({ex.Message}); backed up corrupt file to '{backupPath}'."
                 : $"Failed to load performance profile settings: {ex.Message}";

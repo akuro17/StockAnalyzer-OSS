@@ -153,7 +153,7 @@ public static class DeferredComputationRecalculator
                 interpolation.Recalculate(candles);
                 return true;
             case IRangeAnalysisDrawing rangeAnalysis:
-                rangeAnalysis.Recalculate(candles);
+                rangeAnalysis.Recalculate(candles, context.MaxDslExecutionOps);
                 return true;
             default:
                 return false;

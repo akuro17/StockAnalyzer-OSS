@@ -103,12 +103,13 @@ internal static partial class CalculatorHigherOrderFunctions
         int w;
         if (hasFill)
         {
-            if (!DslMathValidation.TryReadInt32InRange(windowDec, 1, DslArrayArena.MaxArrayLength, out w))
+            int maxWindow = arena.EffectiveMaxArrayLength;
+            if (!DslMathValidation.TryReadInt32InRange(windowDec, 1, maxWindow, out w))
             {
                 return DslEvalOutcome.Fail(
                     CalculatorErrorCode.DomainError,
                     call.NamePosition,
-                    $"'{call.Name}' requires integer window in [1, {DslArrayArena.MaxArrayLength}].",
+                    $"'{call.Name}' requires integer window in [1, {maxWindow}].",
                     call.Name);
             }
         }

@@ -1,6 +1,8 @@
+using System.Threading;
 using StockAnalyzer.Core.Calculator;
 using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Models.Parameters;
+using StockAnalyzer.Core.Models.Settings;
 
 namespace StockAnalyzer.Core.Models.Indicators.MovingAverages;
 
@@ -72,7 +74,7 @@ public class CoreWinsorizedMaIndicator : CoreWindowPriceAverageIndicatorBase
 /// and the result is narrowed once. Every bar gets a fresh execution budget. Unit: price.
 /// </summary>
 [StockAnalyzerIndicator(IndicatorType.HuberMA)]
-public class CoreHuberMaIndicator : CoreWindowPriceAverageIndicatorBase
+public class CoreHuberMaIndicator : CoreWindowPriceAverageIndicatorBase, IProfileAwareIndicator
 {
     public decimal TuningK { get; set; } = IndicatorDefaultConstants.HuberMaDefaultTuningK;
 
@@ -88,19 +90,52 @@ public class CoreHuberMaIndicator : CoreWindowPriceAverageIndicatorBase
         }
     }
 
+    public void ConfigureUnchecked(CoreIndicatorParameterBase parameters)
+    {
+        if (parameters is CoreHuberMaParameter p)
+        {
+            Period = p.Period;
+            TuningK = p.TuningK;
+        }
+    }
+
+    public IIndicatorResult CalculateWithProfile(
+        IReadOnlyList<CoreCandleData> candles,
+        ResolvedPerformanceResources resources,
+        ICollection<string>? warnings = null,
+        CancellationToken cancellationToken = default)
+        => CalculateWithBudget(candles, CalculatorLimits.ResolveMaxExecutionOps(resources), cancellationToken);
+
     protected override CoreWindowAverageParameterBase CreateParameters() => new CoreHuberMaParameter { Period = Period, TuningK = TuningK };
 
     protected override decimal? Compute(ReadOnlySpan<decimal> window)
-    {
-        Span<double> values = stackalloc double[window.Length];
-        for (int i = 0; i < window.Length; i++)
-        {
-            values[i] = (double)window[i];
-        }
+        => Compute(window, CalculatorLimits.Default.MaxExecutionOps);
 
-        var budget = DslExecutionBudget.Create(CalculatorLimits.Default.MaxExecutionOps);
-        MathResult<double> result = DslRobustStatisticsMath.HuberLocation(values, ref budget, (double)TuningK);
-        return result.IsOk ? IndicatorCalculationHelper.ToDecimalOrNull(result.Value) : null;
+    protected override decimal? Compute(ReadOnlySpan<decimal> window, int maxExecutionOps)
+    {
+        double[]? rented = window.Length > MathBufferLimits.StackAllocThreshold
+            ? LargeBufferPool<double>.Rent(window.Length)
+            : null;
+        try
+        {
+            Span<double> values = rented is null ? stackalloc double[window.Length] : rented.AsSpan(0, window.Length);
+            for (int i = 0; i < window.Length; i++)
+            {
+                values[i] = (double)window[i];
+            }
+
+            int effectiveOps = maxExecutionOps > 0 ? maxExecutionOps : CalculatorLimits.Default.MaxExecutionOps;
+            var budget = DslExecutionBudget.Create(effectiveOps);
+            MathResult<double> result = DslRobustStatisticsMath.HuberLocation(values, ref budget, (double)TuningK);
+            return result.IsOk ? IndicatorCalculationHelper.ToDecimalOrNull(result.Value) : null;
+        }
+        finally
+        {
+            if (rented is not null)
+            {
+                LargeBufferPool<double>.Return(rented, clearArray: false);
+            }
+        }
     }
 }
 
@@ -110,7 +145,7 @@ public class CoreHuberMaIndicator : CoreWindowPriceAverageIndicatorBase
 /// once. Every bar gets a fresh execution budget. Unit: price.
 /// </summary>
 [StockAnalyzerIndicator(IndicatorType.BiweightMA)]
-public class CoreBiweightMaIndicator : CoreWindowPriceAverageIndicatorBase
+public class CoreBiweightMaIndicator : CoreWindowPriceAverageIndicatorBase, IProfileAwareIndicator
 {
     public decimal TuningC { get; set; } = IndicatorDefaultConstants.BiweightMaDefaultTuningC;
 
@@ -126,19 +161,52 @@ public class CoreBiweightMaIndicator : CoreWindowPriceAverageIndicatorBase
         }
     }
 
+    public void ConfigureUnchecked(CoreIndicatorParameterBase parameters)
+    {
+        if (parameters is CoreBiweightMaParameter p)
+        {
+            Period = p.Period;
+            TuningC = p.TuningC;
+        }
+    }
+
+    public IIndicatorResult CalculateWithProfile(
+        IReadOnlyList<CoreCandleData> candles,
+        ResolvedPerformanceResources resources,
+        ICollection<string>? warnings = null,
+        CancellationToken cancellationToken = default)
+        => CalculateWithBudget(candles, CalculatorLimits.ResolveMaxExecutionOps(resources), cancellationToken);
+
     protected override CoreWindowAverageParameterBase CreateParameters() => new CoreBiweightMaParameter { Period = Period, TuningC = TuningC };
 
     protected override decimal? Compute(ReadOnlySpan<decimal> window)
-    {
-        Span<double> values = stackalloc double[window.Length];
-        for (int i = 0; i < window.Length; i++)
-        {
-            values[i] = (double)window[i];
-        }
+        => Compute(window, CalculatorLimits.Default.MaxExecutionOps);
 
-        var budget = DslExecutionBudget.Create(CalculatorLimits.Default.MaxExecutionOps);
-        MathResult<double> result = DslRobustStatisticsMath.BiweightLocation(values, ref budget, (double)TuningC);
-        return result.IsOk ? IndicatorCalculationHelper.ToDecimalOrNull(result.Value) : null;
+    protected override decimal? Compute(ReadOnlySpan<decimal> window, int maxExecutionOps)
+    {
+        double[]? rented = window.Length > MathBufferLimits.StackAllocThreshold
+            ? LargeBufferPool<double>.Rent(window.Length)
+            : null;
+        try
+        {
+            Span<double> values = rented is null ? stackalloc double[window.Length] : rented.AsSpan(0, window.Length);
+            for (int i = 0; i < window.Length; i++)
+            {
+                values[i] = (double)window[i];
+            }
+
+            int effectiveOps = maxExecutionOps > 0 ? maxExecutionOps : CalculatorLimits.Default.MaxExecutionOps;
+            var budget = DslExecutionBudget.Create(effectiveOps);
+            MathResult<double> result = DslRobustStatisticsMath.BiweightLocation(values, ref budget, (double)TuningC);
+            return result.IsOk ? IndicatorCalculationHelper.ToDecimalOrNull(result.Value) : null;
+        }
+        finally
+        {
+            if (rented is not null)
+            {
+                LargeBufferPool<double>.Return(rented, clearArray: false);
+            }
+        }
     }
 }
 

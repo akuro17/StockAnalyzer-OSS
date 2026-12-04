@@ -89,8 +89,11 @@ public sealed class PolynomialRegressionProjectionObject : RangeCurveObjectBase
     protected override bool IsBandVisible => ShowBand;
 
     protected override void ComputeRange(IReadOnlyList<CoreCandleData> candles, int firstIndex, int lastIndex)
+        => ComputeRange(candles, firstIndex, lastIndex, maxExecutionOps: null);
+
+    protected override void ComputeRange(IReadOnlyList<CoreCandleData> candles, int firstIndex, int lastIndex, int? maxExecutionOps)
     {
-        _fit = PolynomialRegressionProjectionValues.Calculate(candles, firstIndex, lastIndex, _degree, _forecastBars, _stdDevMultiplier);
+        _fit = PolynomialRegressionProjectionValues.Calculate(candles, firstIndex, lastIndex, _degree, _forecastBars, _stdDevMultiplier, maxExecutionOps);
         _hasCachedValues = false;
         SetCurve(
             _fit.IsOk ? _fit.Curve : RangeCurve.Empty,

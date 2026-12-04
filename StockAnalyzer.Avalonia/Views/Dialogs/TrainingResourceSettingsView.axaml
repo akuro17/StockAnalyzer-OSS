@@ -59,7 +59,7 @@
                                        Increment="1" FormatString="0" ClipValueToMinMax="True"
                                        Width="150" HorizontalAlignment="Left"
                                        AutomationProperties.AutomationId="TrainingResourceSettings_MaxTensorSize"/>
-                        <TextBlock Text="{l:Localize Settings_TrainingWizard_TensorHelp}" TextWrapping="Wrap"
+                        <TextBlock Text="{Binding TensorHelpText}" TextWrapping="Wrap"
                                    FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Tertiary}"/>
                     </StackPanel>
                 </Border>
@@ -75,6 +75,19 @@
                                        AutomationProperties.AutomationId="TrainingResourceSettings_MaxSamples"/>
                         <TextBlock Text="{l:Localize Settings_TrainingWizard_SamplesHelp}" TextWrapping="Wrap"
                                    FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Tertiary}"/>
+                        <StackPanel Spacing="4" IsVisible="{Binding HasSampleGuide}">
+                            <TextBlock Text="{Binding AutomaticSamplesText}" TextWrapping="Wrap"
+                                       FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Primary}"
+                                       AutomationProperties.AutomationId="TrainingResourceSettings_AutomaticSamples"/>
+                            <TextBlock Text="{Binding HardCapGuideText}" TextWrapping="Wrap"
+                                       FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}"
+                                       AutomationProperties.AutomationId="TrainingResourceSettings_HardCapGuide"/>
+                            <TextBlock Text="{Binding SampleEligibilityText}" TextWrapping="Wrap"
+                                       FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Tertiary}"
+                                       AutomationProperties.AutomationId="TrainingResourceSettings_Eligibility"/>
+                            <TextBlock Text="{l:Localize Settings_TrainingWizard_SamplesScope}" TextWrapping="Wrap"
+                                       FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Tertiary}"/>
+                        </StackPanel>
                     </StackPanel>
                 </Border>
             </StackPanel>

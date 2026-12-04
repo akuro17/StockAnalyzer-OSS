@@ -253,8 +253,11 @@ public sealed class WeightedRegressionTrendObject : RangeCurveObjectBase
     }
 
     protected override void ComputeRange(IReadOnlyList<CoreCandleData> candles, int firstIndex, int lastIndex)
+        => ComputeRange(candles, firstIndex, lastIndex, maxExecutionOps: null);
+
+    protected override void ComputeRange(IReadOnlyList<CoreCandleData> candles, int firstIndex, int lastIndex, int? maxExecutionOps)
     {
-        _fit = WeightedRegressionTrendValues.Calculate(candles, firstIndex, lastIndex, WeightingMode, _decayFactor, _stdDevMultiplier, ExtendRight);
+        _fit = WeightedRegressionTrendValues.Calculate(candles, firstIndex, lastIndex, WeightingMode, _decayFactor, _stdDevMultiplier, ExtendRight, maxExecutionOps);
         _hasCachedValues = false;
         SetCurve(
             _fit.IsOk ? _fit.Curve : RangeCurve.Empty,

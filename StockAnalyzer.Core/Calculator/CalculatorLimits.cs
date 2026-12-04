@@ -78,10 +78,17 @@ public sealed record CalculatorLimits
             MaxArenaElements = expandedArena,
             MaxExecutionOps = Math.Max(1, resources.DslMaxExecutionOps.Value),
             MaxNestingDepth = Math.Clamp(resources.DslMaxNestingDepth.Value, 1, DynamicResourceBoundsCalculator.MaxDslNestingDepthHardLimit),
-            MaxExpressionChars = Math.Max(Default.MaxExpressionChars, 16_384),
-            MaxTokens = Math.Max(Default.MaxTokens, 8_192)
+            MaxExpressionChars = (int)Math.Clamp((long)expandedArrayLen * 8L, 16_384L, 1_048_576L),
+            MaxTokens = (int)Math.Clamp((long)expandedArrayLen * 4L, 8_192L, 524_288L)
         };
     }
+
+    /// <summary>
+    /// Resolves the active per-evaluation execution operation budget from <paramref name="resources"/>,
+    /// falling back to <see cref="Default"/> when no performance profile is supplied.
+    /// </summary>
+    public static int ResolveMaxExecutionOps(ResolvedPerformanceResources? resources)
+        => resources is null ? Default.MaxExecutionOps : CreateFromResources(resources).MaxExecutionOps;
 
     /// <summary>
     /// Validates that every configured limit is within its allowed range for the active <see cref="ExpansionMode"/>.

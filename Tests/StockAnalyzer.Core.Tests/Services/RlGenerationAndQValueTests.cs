@@ -33,8 +33,8 @@ public sealed partial class RlGenerationAndQValueTests : IDisposable
     private const string Revision = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     private static readonly DateTime Start = new(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc);
     private static readonly TrainingResourceLimits Limits = new(TrainingResourceLimits.CurrentContractVersion,
-        TrainingResourceOverrides.MaximumChannels, TrainingResourceOverrides.MaximumTensorSizeMiB,
-        TrainingResourceOverrides.MaximumSamples, TrainingResourceOverrides.MaximumEvaluationFolds,
+        TrainingResourceOverrides.MaximumChannels, TrainingResourceOverrides.LegacyTensorSizeMiB,
+        TrainingResourceOverrides.LegacyCap, TrainingResourceOverrides.MaximumEvaluationFolds,
         TrainingResourceOverrides.MaximumFeatureLag, TrainingResourceOverrides.MaximumEnsembleMembers,
         TrainingResourceOverrides.MaximumRunDurationMinutes * 60);
     private string RegistryRoot => Path.Combine(_root, "registry");

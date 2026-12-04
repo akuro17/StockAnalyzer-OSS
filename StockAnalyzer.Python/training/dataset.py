@@ -175,8 +175,27 @@ def _env_int(name: str, default: int, max_value: int | None = None) -> int:
 
 
 MAX_COMPOSED_CHANNELS: int = _env_int("SA_MAX_COMPOSED_CHANNELS", 1024, max_value=1024)
-MAX_COMPOSED_TENSOR_SIZE_MB: int = _env_int("SA_MAX_COMPOSED_TENSOR_SIZE_MB", 256, max_value=256)
-MAX_COMPOSED_BATCH_SAMPLES: int = _env_int("SA_MAX_COMPOSED_BATCH_SAMPLES", 10_000, max_value=10_000)
+# The supervised bounds have one definition, resource_bounds.json (a C# parity test holds TrainingResourceOverrides to it): the legacy
+# values are the defaults; supervised training may name more. A tensor above the legacy value is accepted only under the managed
+# contract, where C# has sized it against the machine's memory.
+RESOURCE_BOUNDS_FILE: Path = Path(__file__).resolve().with_name("resource_bounds.json")
+RESOURCE_BOUNDS_SCHEMA_VERSION: int = 1
+_RESOURCE_BOUNDS = json.loads(RESOURCE_BOUNDS_FILE.read_text(encoding="utf-8"))
+if _RESOURCE_BOUNDS.get("schema_version") != RESOURCE_BOUNDS_SCHEMA_VERSION:
+    raise ValueError(f"{RESOURCE_BOUNDS_FILE.name}: schema_version must be {RESOURCE_BOUNDS_SCHEMA_VERSION}")
+LEGACY_TENSOR_SIZE_MB: int = int(_RESOURCE_BOUNDS["legacy_tensor_size_mib"])
+LEGACY_MAX_SAMPLES: int = int(_RESOURCE_BOUNDS["legacy_max_samples"])
+ABSOLUTE_MAX_SAMPLES: int = int(_RESOURCE_BOUNDS["absolute_max_samples"])
+ABSOLUTE_MAX_TENSOR_SIZE_MB: int = int(_RESOURCE_BOUNDS["absolute_max_tensor_size_mib"])
+
+
+def _max_tensor_size_mb() -> int:
+    return (ABSOLUTE_MAX_TENSOR_SIZE_MB if os.environ.get("SA_TRAINING_RESOURCE_CONTRACT_VERSION") is not None
+            else LEGACY_TENSOR_SIZE_MB)
+
+
+MAX_COMPOSED_TENSOR_SIZE_MB: int = _env_int("SA_MAX_COMPOSED_TENSOR_SIZE_MB", LEGACY_TENSOR_SIZE_MB, max_value=_max_tensor_size_mb())
+MAX_COMPOSED_BATCH_SAMPLES: int = _env_int("SA_MAX_COMPOSED_BATCH_SAMPLES", LEGACY_MAX_SAMPLES, max_value=ABSOLUTE_MAX_SAMPLES)
 
 
 def _resolve_composed_price(
@@ -2957,6 +2976,21 @@ def _run_selfcheck() -> None:
         MAX_COMPOSED_CHANNELS, MAX_COMPOSED_TENSOR_SIZE_MB, MAX_COMPOSED_BATCH_SAMPLES = (
             _orig_max_channels, _orig_max_tensor_mb, _orig_max_batch,
         )
+
+    # the shared bounds file is ordered: a legacy value never exceeds the absolute one
+    assert 0 < LEGACY_MAX_SAMPLES <= ABSOLUTE_MAX_SAMPLES
+    assert 0 < LEGACY_TENSOR_SIZE_MB <= ABSOLUTE_MAX_TENSOR_SIZE_MB
+
+    # the tensor ceiling is the legacy one without the managed contract and the absolute one with it
+    _orig_contract = os.environ.pop("SA_TRAINING_RESOURCE_CONTRACT_VERSION", None)
+    try:
+        assert _max_tensor_size_mb() == LEGACY_TENSOR_SIZE_MB
+        os.environ["SA_TRAINING_RESOURCE_CONTRACT_VERSION"] = "1"
+        assert _max_tensor_size_mb() == ABSOLUTE_MAX_TENSOR_SIZE_MB
+    finally:
+        os.environ.pop("SA_TRAINING_RESOURCE_CONTRACT_VERSION", None)
+        if _orig_contract is not None:
+            os.environ["SA_TRAINING_RESOURCE_CONTRACT_VERSION"] = _orig_contract
 
     _orig_env_probe = os.environ.get("SA_TEST_ENV_CAP")
     try:

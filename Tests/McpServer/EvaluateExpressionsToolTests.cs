@@ -1255,6 +1255,57 @@ public sealed class EvaluateExpressionsToolTests
     }
 
     [Fact]
+    public async Task SaEvaluateExpressions_StrictlyEnforcesStandardContractEvenWhenHighPerformanceProfileExists()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "eval-iso-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(tempDir, "Daily"));
+        Directory.CreateDirectory(Path.Combine(tempDir, "Config"));
+        try
+        {
+            // Persist High Performance (ExpandedDslEnabled = true) next to a real data root directory
+            string profilePath = Path.Combine(tempDir, "Config", StockAnalyzer.Core.Models.Settings.PerformanceProfile.ConfigFileName);
+            var writerService = StockAnalyzer.Core.Services.PerformanceProfileService.CreateFromConfigPath(profilePath);
+            await writerService.SelectProfileAsync(StockAnalyzer.Core.Models.Settings.PerformanceProfile.BuiltInHighPerformanceId);
+
+            using McpServerRuntime runtime = McpServerComposition.Create(
+                McpTestSupport.EmptyDataConfiguration(tempDir),
+                new LogSink(new StringWriter()));
+            await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+
+            // StandardContract JSON structure remains untouched (zero extra top-level fields)
+            using JsonDocument okResp = (await McpTestSupport.CallAsync(
+                runtime.Dispatcher,
+                "sa_evaluate_expressions",
+                """{"expressions":[{"name":"v","expression":"1+2"}]}"""))!;
+            Assert.False(McpTestSupport.IsError(okResp));
+            Assert.False(McpTestSupport.Structured(okResp).TryGetProperty("expansionMode", out _));
+
+            // 513-element input array is strictly rejected regardless of performance_profiles.json
+            string over512 = string.Join(",", Enumerable.Range(0, 513));
+            using JsonDocument overInput = (await McpTestSupport.CallAsync(
+                runtime.Dispatcher,
+                "sa_evaluate_expressions",
+                $$"""{"arrayVariables":{"a":[{{over512}}]},"expressions":[{"name":"s","expression":"sum(a)"}]}"""))!;
+            Assert.True(McpTestSupport.IsError(overInput));
+            Assert.Equal(ToolErrorCodes.LimitExceeded, McpTestSupport.ErrorCodeOf(overInput));
+
+            // Generated array > 512 is strictly rejected by StandardContract inside ExpressionCalculator
+            using JsonDocument overGen = (await McpTestSupport.CallAsync(
+                runtime.Dispatcher,
+                "sa_evaluate_expressions",
+                """{"expressions":[{"name":"s","expression":"sum(arange(0, 513))"}]}"""))!;
+            Assert.False(McpTestSupport.IsError(overGen));
+            JsonElement genResult = McpTestSupport.Structured(overGen).GetProperty("results")[0];
+            Assert.Equal("Error", genResult.GetProperty("status").GetString());
+            Assert.Equal("DOMAIN_ERROR", genResult.GetProperty("errorCode").GetString());
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
     public async Task V10ExtensionsAndNewFunctionsEvaluateEndToEnd()
     {
         McpMessageDispatcher dispatcher = await StartAsync();

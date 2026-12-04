@@ -58,7 +58,7 @@ public sealed partial class RlUiTests
         foreach (string language in new[] { "en", "ja" })
         foreach (double width in new[] { RlUiLayout.WindowWidth, RlUiLayout.MinimumWidth })
         {
-            LocalizationManager.Instance.Initialize(language);
+            using var shown = new StockAnalyzer.Avalonia.Tests.TestHelpers.UiLanguage(language);
             using var chart = Chart(new ImmediateData());
             using var vm = new RlTrainingDialogViewModel(new DelayedTraining(), new EmptyRegistry(), new UnavailableQ(), new FakeBacktestDefaultSettingsManager(), chart, new LocalizationService());
             await vm.InitializeAsync();

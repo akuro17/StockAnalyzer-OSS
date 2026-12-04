@@ -133,6 +133,9 @@ internal sealed class TrainingJobRecord
 
     public List<string> Messages { get; } = new();
 
+    /// <summary>True when the first message is a notice that the tail must keep.</summary>
+    public bool HasPinnedMessage { get; set; }
+
     public EphemeralArtifact? Artifact { get; set; }
 
     /// <summary>Cancels the background run; created with the job.</summary>

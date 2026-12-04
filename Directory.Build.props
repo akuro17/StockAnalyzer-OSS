@@ -13,6 +13,9 @@
     <NoWarn>$(NoWarn);SA0001</NoWarn>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <Deterministic>true</Deterministic>
+    <!-- C# Dev Kit injects its project-data targets into builds started from VS Code. The task of Dev Kit 11.12.6 needs a .NET 10 MSBuild,
+         while global.json pins the .NET 8 SDK (MSB4062). This switch keeps ordinary builds from running it. -->
+    <EnableProjectDataOnBuild>false</EnableProjectDataOnBuild>
     <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
     <PathMap Condition="'$(Configuration)' == 'Release'">$(MSBuildProjectDirectory)=/src</PathMap>
   </PropertyGroup>

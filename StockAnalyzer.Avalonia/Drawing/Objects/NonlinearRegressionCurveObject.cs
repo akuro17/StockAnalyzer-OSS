@@ -69,8 +69,11 @@ public sealed class NonlinearRegressionCurveObject : RangeCurveObjectBase
     }
 
     protected override void ComputeRange(IReadOnlyList<CoreCandleData> candles, int firstIndex, int lastIndex)
+        => ComputeRange(candles, firstIndex, lastIndex, maxExecutionOps: null);
+
+    protected override void ComputeRange(IReadOnlyList<CoreCandleData> candles, int firstIndex, int lastIndex, int? maxExecutionOps)
     {
-        _fit = NonlinearRegressionCurveValues.Calculate(candles, firstIndex, lastIndex, _modelType, _extendBars);
+        _fit = NonlinearRegressionCurveValues.Calculate(candles, firstIndex, lastIndex, _modelType, _extendBars, maxExecutionOps);
         _hasCachedValues = false;
         SetCurve(
             _fit.IsOk ? _fit.Curve : RangeCurve.Empty,

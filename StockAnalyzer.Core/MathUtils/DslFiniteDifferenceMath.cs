@@ -27,6 +27,7 @@ public static class DslFiniteDifferenceMath
     public const int MinGridPoints = 5;
     public const int MaxGridPoints = 128;
     public const int MaxPdeSteps = 500;
+    public const int ExpandedMaxPdeSteps = 10_000;
     public const double ExplicitCflMax = 0.5;
     public const double MinPdeSpacing = 1e-9;
     public const decimal MinPctBase = 1e-12m;
@@ -38,18 +39,34 @@ public static class DslFiniteDifferenceMath
 
     // ---- Discrete Lag & Percentage Differences (Causal Exact Decimal) ----
 
-    public static MathResult<decimal> DiffLag(scoped ReadOnlySpan<decimal> series, int k = 1, int order = 1)
+    public static MathResult<decimal> DiffLag(
+        scoped ReadOnlySpan<decimal> series,
+        int k = 1,
+        int order = 1,
+        int maxLength = DslArrayArena.MaxArrayLength)
     {
-        if (!TryValidateDiffLag(series.Length, k, order, out int outLen))
+        if (!TryValidateDiffLag(series.Length, k, order, maxLength, out int outLen))
         {
             return MathResult<decimal>.Fail(MathErrorCode.DomainError);
         }
 
-        Span<decimal> scratch = stackalloc decimal[series.Length];
-        MathErrorCode err = DiffLagCore(series, k, order, scratch, out outLen);
-        return err == MathErrorCode.None
-            ? MathResult<decimal>.Ok(DslElementaryMath.NormalizeZero(scratch[outLen - 1]))
-            : MathResult<decimal>.Fail(err);
+        decimal[]? rented = series.Length <= MathBufferLimits.DecimalStackAllocThreshold
+            ? null
+            : LargeBufferPool<decimal>.Rent(series.Length);
+        Span<decimal> scratch = rented is null
+            ? stackalloc decimal[series.Length]
+            : rented.AsSpan(0, series.Length);
+        try
+        {
+            MathErrorCode err = DiffLagCore(series, k, order, scratch, out outLen);
+            return err == MathErrorCode.None
+                ? MathResult<decimal>.Ok(DslElementaryMath.NormalizeZero(scratch[outLen - 1]))
+                : MathResult<decimal>.Fail(err);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<decimal>.Return(rented);
+        }
     }
 
     public static MathErrorCode DiffLagSeries(
@@ -57,9 +74,10 @@ public static class DslFiniteDifferenceMath
         int k,
         int order,
         scoped Span<decimal> resultOut,
-        out int resultLength)
+        out int resultLength,
+        int maxLength = DslArrayArena.MaxArrayLength)
     {
-        if (!TryValidateDiffLag(series.Length, k, order, out resultLength))
+        if (!TryValidateDiffLag(series.Length, k, order, maxLength, out resultLength))
         {
             resultLength = 0;
             return MathErrorCode.DomainError;
@@ -70,22 +88,37 @@ public static class DslFiniteDifferenceMath
             return MathErrorCode.DimensionMismatch;
         }
 
-        Span<decimal> scratch = stackalloc decimal[series.Length];
-        MathErrorCode err = DiffLagCore(series, k, order, scratch, out int len);
-        if (err != MathErrorCode.None)
+        decimal[]? rented = series.Length <= MathBufferLimits.DecimalStackAllocThreshold
+            ? null
+            : LargeBufferPool<decimal>.Rent(series.Length);
+        Span<decimal> scratch = rented is null
+            ? stackalloc decimal[series.Length]
+            : rented.AsSpan(0, series.Length);
+        try
         {
-            return err;
-        }
+            MathErrorCode err = DiffLagCore(series, k, order, scratch, out int len);
+            if (err != MathErrorCode.None)
+            {
+                return err;
+            }
 
-        scratch.Slice(0, len).CopyTo(resultOut);
-        resultLength = len;
-        return MathErrorCode.None;
+            scratch.Slice(0, len).CopyTo(resultOut);
+            resultLength = len;
+            return MathErrorCode.None;
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<decimal>.Return(rented);
+        }
     }
 
-    public static MathResult<decimal> DiffPct(scoped ReadOnlySpan<decimal> series, int k = 1)
+    public static MathResult<decimal> DiffPct(
+        scoped ReadOnlySpan<decimal> series,
+        int k = 1,
+        int maxLength = DslArrayArena.MaxArrayLength)
     {
         int n = series.Length;
-        if (n < 2 || n > DslArrayArena.MaxArrayLength || k < 1 || k > MaxLag || n <= k)
+        if (n < 2 || n > maxLength || k < 1 || k > MaxLag || n <= k)
         {
             return MathResult<decimal>.Fail(MathErrorCode.DomainError);
         }
@@ -107,10 +140,10 @@ public static class DslFiniteDifferenceMath
         }
     }
 
-    private static bool TryValidateDiffLag(int n, int k, int order, out int resultLen)
+    private static bool TryValidateDiffLag(int n, int k, int order, int maxLength, out int resultLen)
     {
         resultLen = 0;
-        if (n < 2 || n > DslArrayArena.MaxArrayLength || k < 1 || k > MaxLag || order < 1 || order > MaxDiffOrder)
+        if (n < 2 || n > maxLength || k < 1 || k > MaxLag || order < 1 || order > MaxDiffOrder)
         {
             return false;
         }
@@ -329,10 +362,12 @@ public static class DslFiniteDifferenceMath
         PdeScheme scheme,
         PdeBoundaryCondition bcType,
         scoped Span<double> uOut,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxGridPoints = MaxGridPoints,
+        int maxPdeSteps = MaxPdeSteps)
     {
         int m = u0.Length;
-        if (m < MinGridPoints || m > MaxGridPoints)
+        if (m < MinGridPoints || m > maxGridPoints)
         {
             return MathErrorCode.DomainError;
         }
@@ -342,7 +377,7 @@ public static class DslFiniteDifferenceMath
             return MathErrorCode.DimensionMismatch;
         }
 
-        if (nSteps < 1 || nSteps > MaxPdeSteps ||
+        if (nSteps < 1 || nSteps > maxPdeSteps ||
             !double.IsFinite(alpha) || alpha < 0.0 ||
             !double.IsFinite(dx) || dx <= MinPdeSpacing ||
             !double.IsFinite(dt) || dt <= MinPdeSpacing ||
@@ -371,40 +406,119 @@ public static class DslFiniteDifferenceMath
             return MathErrorCode.DomainError;
         }
 
-        Span<double> uCurr = stackalloc double[m];
-        Span<double> uNext = stackalloc double[m];
-        u0.CopyTo(uCurr);
-
-        double deltaLeft = bcType == PdeBoundaryCondition.LinearExtrapolation ? (u0[1] - u0[0]) : 0.0;
-        double deltaRight = bcType == PdeBoundaryCondition.LinearExtrapolation ? (u0[m - 1] - u0[m - 2]) : 0.0;
-
-        if (scheme == PdeScheme.ExplicitFtcs)
+        bool isExpanded = m > MaxGridPoints || nSteps > MaxPdeSteps;
+        if (isExpanded && !budget.TryConsumeOps((long)m * nSteps))
         {
+            return MathErrorCode.BudgetExceeded;
+        }
+
+        int scratchSlots = scheme == PdeScheme.ExplicitFtcs ? 2 : 8;
+        int needed = checked(m * scratchSlots);
+        double[]? rented = needed <= MathBufferLimits.StackAllocThreshold
+            ? null
+            : LargeBufferPool<double>.Rent(needed);
+        Span<double> scratch = rented is null
+            ? stackalloc double[needed]
+            : rented.AsSpan(0, needed);
+        try
+        {
+            Span<double> uCurr = scratch.Slice(0, m);
+            Span<double> uNext = scratch.Slice(m, m);
+            u0.CopyTo(uCurr);
+
+            double deltaLeft = bcType == PdeBoundaryCondition.LinearExtrapolation ? (u0[1] - u0[0]) : 0.0;
+            double deltaRight = bcType == PdeBoundaryCondition.LinearExtrapolation ? (u0[m - 1] - u0[m - 2]) : 0.0;
+
+            if (scheme == PdeScheme.ExplicitFtcs)
+            {
+                for (int step = 0; step < nSteps; step++)
+                {
+                    if (!budget.TryConsume(1)) return MathErrorCode.BudgetExceeded;
+
+                    for (int i = 1; i < m - 1; i++)
+                    {
+                        uNext[i] = uCurr[i] + (r * (uCurr[i + 1] - (2.0 * uCurr[i]) + uCurr[i - 1]));
+                        if (!double.IsFinite(uNext[i])) return MathErrorCode.NonFiniteResult;
+                    }
+
+                    if (bcType == PdeBoundaryCondition.DirichletFixed)
+                    {
+                        uNext[0] = u0[0];
+                        uNext[m - 1] = u0[m - 1];
+                    }
+                    else
+                    {
+                        // Second-order Ghost-Point Neumann (delta=0 for zero-flux, fixed initial slope for LinearExtrapolation).
+                        uNext[0] = uCurr[0] + (2.0 * r * ((uCurr[1] - uCurr[0]) - deltaLeft));
+                        uNext[m - 1] = uCurr[m - 1] + (2.0 * r * ((uCurr[m - 2] - uCurr[m - 1]) + deltaRight));
+                    }
+
+                    if (!double.IsFinite(uNext[0]) || !double.IsFinite(uNext[m - 1]))
+                    {
+                        return MathErrorCode.NonFiniteResult;
+                    }
+
+                    uNext.CopyTo(uCurr);
+                }
+
+                uCurr.CopyTo(uOut.Slice(0, m));
+                return MathErrorCode.None;
+            }
+
+            double theta = scheme == PdeScheme.ImplicitBtcs ? 1.0 : 0.5;
+            double rhsCoeff = (1.0 - theta) * r;
+            double lhsOffDiag = -theta * r;
+            double lhsDiag = 1.0 + (2.0 * theta * r);
+
+            Span<double> aSub = scratch.Slice(m * 2, m);
+            Span<double> bDiag = scratch.Slice(m * 3, m);
+            Span<double> cSup = scratch.Slice(m * 4, m);
+            Span<double> rhs = scratch.Slice(m * 5, m);
+            Span<double> cPrime = scratch.Slice(m * 6, m);
+            Span<double> dPrime = scratch.Slice(m * 7, m);
+
             for (int step = 0; step < nSteps; step++)
             {
                 if (!budget.TryConsume(1)) return MathErrorCode.BudgetExceeded;
 
                 for (int i = 1; i < m - 1; i++)
                 {
-                    uNext[i] = uCurr[i] + (r * (uCurr[i + 1] - (2.0 * uCurr[i]) + uCurr[i - 1]));
-                    if (!double.IsFinite(uNext[i])) return MathErrorCode.NonFiniteResult;
+                    aSub[i] = lhsOffDiag;
+                    bDiag[i] = lhsDiag;
+                    cSup[i] = lhsOffDiag;
+                    rhs[i] = uCurr[i] + (rhsCoeff * (uCurr[i + 1] - (2.0 * uCurr[i]) + uCurr[i - 1]));
                 }
 
                 if (bcType == PdeBoundaryCondition.DirichletFixed)
                 {
-                    uNext[0] = u0[0];
-                    uNext[m - 1] = u0[m - 1];
+                    bDiag[0] = 1.0;
+                    cSup[0] = 0.0;
+                    rhs[0] = u0[0];
+
+                    aSub[m - 1] = 0.0;
+                    bDiag[m - 1] = 1.0;
+                    rhs[m - 1] = u0[m - 1];
                 }
                 else
                 {
-                    // Second-order Ghost-Point Neumann (delta=0 for zero-flux, fixed initial slope for LinearExtrapolation).
-                    uNext[0] = uCurr[0] + (2.0 * r * ((uCurr[1] - uCurr[0]) - deltaLeft));
-                    uNext[m - 1] = uCurr[m - 1] + (2.0 * r * ((uCurr[m - 2] - uCurr[m - 1]) + deltaRight));
+                    // 2nd-order Ghost-Point Neumann (delta = 0 for NeumannZeroFlux; fixed initial slope for LinearExtrapolation).
+                    bDiag[0] = 1.0 + (2.0 * theta * r);
+                    cSup[0] = -2.0 * theta * r;
+                    rhs[0] = uCurr[0] + (2.0 * rhsCoeff * (uCurr[1] - uCurr[0])) - (2.0 * r * deltaLeft);
+
+                    aSub[m - 1] = -2.0 * theta * r;
+                    bDiag[m - 1] = 1.0 + (2.0 * theta * r);
+                    rhs[m - 1] = uCurr[m - 1] + (2.0 * rhsCoeff * (uCurr[m - 2] - uCurr[m - 1])) + (2.0 * r * deltaRight);
                 }
 
-                if (!double.IsFinite(uNext[0]) || !double.IsFinite(uNext[m - 1]))
+                if (!SolveTridiagonalThomas(aSub, bDiag, cSup, rhs, m, cPrime, dPrime, uNext))
                 {
-                    return MathErrorCode.NonFiniteResult;
+                    return MathErrorCode.SingularMatrix;
+                }
+
+                for (int i = 0; i < m; i++)
+                {
+                    if (!double.IsFinite(uNext[i])) return MathErrorCode.NonFiniteResult;
                 }
 
                 uNext.CopyTo(uCurr);
@@ -413,68 +527,13 @@ public static class DslFiniteDifferenceMath
             uCurr.CopyTo(uOut.Slice(0, m));
             return MathErrorCode.None;
         }
-
-        double theta = scheme == PdeScheme.ImplicitBtcs ? 1.0 : 0.5;
-        double rhsCoeff = (1.0 - theta) * r;
-        double lhsOffDiag = -theta * r;
-        double lhsDiag = 1.0 + (2.0 * theta * r);
-
-        Span<double> aSub = stackalloc double[m];
-        Span<double> bDiag = stackalloc double[m];
-        Span<double> cSup = stackalloc double[m];
-        Span<double> rhs = stackalloc double[m];
-        Span<double> cPrime = stackalloc double[m];
-        Span<double> dPrime = stackalloc double[m];
-
-        for (int step = 0; step < nSteps; step++)
+        finally
         {
-            if (!budget.TryConsume(1)) return MathErrorCode.BudgetExceeded;
-
-            for (int i = 1; i < m - 1; i++)
+            if (rented is not null)
             {
-                aSub[i] = lhsOffDiag;
-                bDiag[i] = lhsDiag;
-                cSup[i] = lhsOffDiag;
-                rhs[i] = uCurr[i] + (rhsCoeff * (uCurr[i + 1] - (2.0 * uCurr[i]) + uCurr[i - 1]));
+                LargeBufferPool<double>.Return(rented);
             }
-
-            if (bcType == PdeBoundaryCondition.DirichletFixed)
-            {
-                bDiag[0] = 1.0;
-                cSup[0] = 0.0;
-                rhs[0] = u0[0];
-
-                aSub[m - 1] = 0.0;
-                bDiag[m - 1] = 1.0;
-                rhs[m - 1] = u0[m - 1];
-            }
-            else
-            {
-                // 2nd-order Ghost-Point Neumann (delta = 0 for NeumannZeroFlux; fixed initial slope for LinearExtrapolation).
-                bDiag[0] = 1.0 + (2.0 * theta * r);
-                cSup[0] = -2.0 * theta * r;
-                rhs[0] = uCurr[0] + (2.0 * rhsCoeff * (uCurr[1] - uCurr[0])) - (2.0 * r * deltaLeft);
-
-                aSub[m - 1] = -2.0 * theta * r;
-                bDiag[m - 1] = 1.0 + (2.0 * theta * r);
-                rhs[m - 1] = uCurr[m - 1] + (2.0 * rhsCoeff * (uCurr[m - 2] - uCurr[m - 1])) + (2.0 * r * deltaRight);
-            }
-
-            if (!SolveTridiagonalThomas(aSub, bDiag, cSup, rhs, m, cPrime, dPrime, uNext))
-            {
-                return MathErrorCode.SingularMatrix;
-            }
-
-            for (int i = 0; i < m; i++)
-            {
-                if (!double.IsFinite(uNext[i])) return MathErrorCode.NonFiniteResult;
-            }
-
-            uNext.CopyTo(uCurr);
         }
-
-        uCurr.CopyTo(uOut.Slice(0, m));
-        return MathErrorCode.None;
     }
 
     private static bool SolveTridiagonalThomas(

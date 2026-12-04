@@ -306,7 +306,7 @@ internal static partial class CalculatorArrayFunctions
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
         }
 
-        if (!DslMathValidation.TryReadInt32InRange(windowArg.Scalar, 1, DslArrayArena.MaxArrayLength, out int window))
+        if (!DslMathValidation.TryReadInt32InRange(windowArg.Scalar, 1, arena.EffectiveMaxArrayLength, out int window))
         {
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
         }
@@ -347,7 +347,7 @@ internal static partial class CalculatorArrayFunctions
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DimensionMismatch, position, name);
         }
 
-        if (!DslMathValidation.TryReadInt32InRange(windowArg.Scalar, 2, DslArrayArena.MaxArrayLength, out int window))
+        if (!DslMathValidation.TryReadInt32InRange(windowArg.Scalar, 2, arena.EffectiveMaxArrayLength, out int window))
         {
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
         }
@@ -469,7 +469,7 @@ internal static partial class CalculatorArrayFunctions
         }
 
         int skipFirstInt = 0;
-        if (!DslMathValidation.TryReadInt32InRange(args[3].Scalar, 1, DslArrayArena.MaxArrayLength, out int openingBars) ||
+        if (!DslMathValidation.TryReadInt32InRange(args[3].Scalar, 1, arena.EffectiveMaxArrayLength, out int openingBars) ||
             !DslMathValidation.TryReadInt32InRange(args[4].Scalar, 0, 1, out int kind) ||
             (hasSkipFirst && !DslMathValidation.TryReadInt32InRange(args[6].Scalar, 0, 1, out skipFirstInt)))
         {
@@ -520,8 +520,9 @@ internal static partial class CalculatorArrayFunctions
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
         }
 
-        if (!DslMathValidation.TryReadInt32InRange(args[1].Scalar, 1, DslSwingAndWaveformMath.MaxCausalPivotHalfWindow, out int left) ||
-            !DslMathValidation.TryReadInt32InRange(args[2].Scalar, 1, DslSwingAndWaveformMath.MaxCausalPivotHalfWindow, out int right))
+        int maxHalfWindow = (arena.EffectiveMaxArrayLength - 1) / 2;
+        if (!DslMathValidation.TryReadInt32InRange(args[1].Scalar, 1, maxHalfWindow, out int left) ||
+            !DslMathValidation.TryReadInt32InRange(args[2].Scalar, 1, maxHalfWindow, out int right))
         {
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
         }
@@ -674,7 +675,7 @@ internal static partial class CalculatorArrayFunctions
 
         int[]? rentedIndices = n <= MathBufferLimits.StackAllocThreshold
             ? null
-            : ArrayPool<int>.Shared.Rent(n);
+            : LargeBufferPool<int>.Rent(n);
         Span<int> indices = rentedIndices is null
             ? stackalloc int[n]
             : rentedIndices.AsSpan(0, n);
@@ -709,7 +710,7 @@ internal static partial class CalculatorArrayFunctions
         {
             if (rentedIndices is not null)
             {
-                ArrayPool<int>.Shared.Return(rentedIndices, clearArray: false);
+                LargeBufferPool<int>.Return(rentedIndices, clearArray: false);
             }
         }
     }
@@ -908,7 +909,7 @@ internal static partial class CalculatorArrayFunctions
         int totalDoubles = n + m;
         double[]? rented = totalDoubles <= MathBufferLimits.StackAllocThreshold
             ? null
-            : ArrayPool<double>.Shared.Rent(totalDoubles);
+            : LargeBufferPool<double>.Rent(totalDoubles);
         Span<double> work = rented is null
             ? stackalloc double[totalDoubles]
             : rented.AsSpan(0, totalDoubles);
@@ -927,7 +928,7 @@ internal static partial class CalculatorArrayFunctions
         {
             if (rented is not null)
             {
-                ArrayPool<double>.Shared.Return(rented, clearArray: false);
+                LargeBufferPool<double>.Return(rented, clearArray: false);
             }
         }
     }
@@ -984,7 +985,7 @@ internal static partial class CalculatorArrayFunctions
 
         int[]? rentedIndices = k <= MathBufferLimits.StackAllocThreshold
             ? null
-            : ArrayPool<int>.Shared.Rent(k);
+            : LargeBufferPool<int>.Rent(k);
         Span<int> validatedIndices = k == 0
             ? Span<int>.Empty
             : (rentedIndices is null ? stackalloc int[k] : rentedIndices.AsSpan(0, k));
@@ -1024,7 +1025,7 @@ internal static partial class CalculatorArrayFunctions
         {
             if (rentedIndices is not null)
             {
-                ArrayPool<int>.Shared.Return(rentedIndices, clearArray: false);
+                LargeBufferPool<int>.Return(rentedIndices, clearArray: false);
             }
         }
     }

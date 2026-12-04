@@ -112,9 +112,9 @@ public static class DynamicResourceBoundsCalculator
         // 4. DSL array and arena limits derived from Array.MaxLength, working memory, and stack-safe recursion depth
         long decimalElementsHardMax = Math.Clamp(workingHardMax / sizeof(decimal), DslArrayArena.MaxArrayLength, Array.MaxLength);
         long dslArrayStdMin = Math.Min(64L, decimalElementsHardMax);
-        var dslArrayBand = new SettingBand(1, decimalElementsHardMax, dslArrayStdMin, Math.Clamp(65_536L, dslArrayStdMin, decimalElementsHardMax));
+        var dslArrayBand = new SettingBand(1, decimalElementsHardMax, dslArrayStdMin, Math.Clamp(524_288L, dslArrayStdMin, decimalElementsHardMax));
         long dslArenaStdMin = Math.Min(512L, decimalElementsHardMax);
-        var dslArenaBand = new SettingBand(1, decimalElementsHardMax, dslArenaStdMin, Math.Clamp(1_048_576L, dslArenaStdMin, decimalElementsHardMax));
+        var dslArenaBand = new SettingBand(1, decimalElementsHardMax, dslArenaStdMin, Math.Clamp(4_194_304L, dslArenaStdMin, decimalElementsHardMax));
         var dslOpsBand = new SettingBand(1, int.MaxValue, 1_000, 10_000_000L);
         var dslDepthBand = new SettingBand(1, MaxDslNestingDepthHardLimit, 4, MaxDslNestingDepthHardLimit);
 
@@ -209,6 +209,8 @@ public static class DynamicResourceBoundsCalculator
         }, bounds);
 
         // High Performance preset: multi-core workstation with opt-in expanded DSL budgets
+        long highPerfArena = Math.Clamp(bounds.WorkingMemoryBytesBand.HardMax / (8L * sizeof(decimal)), 262_144L, 4_194_304L);
+        long highPerfArray = Math.Clamp(highPerfArena / 4L, 65_536L, 524_288L);
         var highParams = ClampParameters(new PerformanceProfileParameters
         {
             AutoScaleParallelism = true,
@@ -217,10 +219,10 @@ public static class DynamicResourceBoundsCalculator
             MaxWorkingMemoryBudgetBytes = AlignToWholeMiB((long)(totalBytes * 0.70)),
             MaxGpuResourceSizeBytes = AlignToWholeMiB(bounds.GpuResourceBytesBand.StandardMax),
             ExpandedDslEnabled = true,
-            DslMaxExecutionOps = CalculatorLimits.MaxAllowedExecutionOps,
+            DslMaxExecutionOps = 10_000_000,
             DslMaxNestingDepth = CalculatorLimits.MaxAllowedNestingDepth,
-            DslMaxArenaElements = 262_144,
-            DslMaxArrayLength = 16_384,
+            DslMaxArenaElements = (int)highPerfArena,
+            DslMaxArrayLength = (int)highPerfArray,
             HeavyIndicatorSoftWarningPeriod = 10_000,
             MaxIndicatorPeriod = 100_000,
             AsyncOffloadThresholdElements = 2_048
@@ -237,10 +239,10 @@ public static class DynamicResourceBoundsCalculator
             MaxWorkingMemoryBudgetBytes = AlignToWholeMiB(bounds.WorkingMemoryBytesBand.StandardMax),
             MaxGpuResourceSizeBytes = AlignToWholeMiB(bounds.GpuResourceBytesBand.StandardMax),
             ExpandedDslEnabled = highCapabilityHost,
-            DslMaxExecutionOps = highCapabilityHost ? CalculatorLimits.MaxAllowedExecutionOps : 100_000,
+            DslMaxExecutionOps = highCapabilityHost ? 5_000_000 : 100_000,
             DslMaxNestingDepth = highCapabilityHost ? CalculatorLimits.MaxAllowedNestingDepth : 32,
-            DslMaxArenaElements = highCapabilityHost ? 131_072 : DslArrayArena.MaxAllowedArenaElements,
-            DslMaxArrayLength = highCapabilityHost ? 8_192 : DslArrayArena.MaxArrayLength,
+            DslMaxArenaElements = highCapabilityHost ? 2_097_152 : DslArrayArena.MaxAllowedArenaElements,
+            DslMaxArrayLength = highCapabilityHost ? 262_144 : DslArrayArena.MaxArrayLength,
             HeavyIndicatorSoftWarningPeriod = highCapabilityHost ? 4_000 : 1_000,
             MaxIndicatorPeriod = highCapabilityHost ? 50_000 : 5_000,
             AsyncOffloadThresholdElements = highCapabilityHost ? 2_048 : 1_024

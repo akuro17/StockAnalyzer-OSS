@@ -116,8 +116,11 @@ public sealed class BootstrapConfidenceBandObject : RangeAnalysisObjectBase
     protected override string? OverlayText => _overlayText;
 
     protected override void ComputeRange(IReadOnlyList<CoreCandleData> candles, int firstIndex, int lastIndex)
+        => ComputeRange(candles, firstIndex, lastIndex, maxExecutionOps: null);
+
+    protected override void ComputeRange(IReadOnlyList<CoreCandleData> candles, int firstIndex, int lastIndex, int? maxExecutionOps)
     {
-        _band = BootstrapConfidenceBandValues.Calculate(candles, firstIndex, lastIndex, _statKind, _confidenceLevel, _resamples, _blockLength, BlockMode);
+        _band = BootstrapConfidenceBandValues.Calculate(candles, firstIndex, lastIndex, _statKind, _confidenceLevel, _resamples, _blockLength, BlockMode, maxExecutionOps);
         _overlayText = BootstrapConfidenceBandValues.Label(_band);
         _hasCachedValues = false;
     }

@@ -57,6 +57,7 @@ public interface IDialogService
         StockAnalyzer.Avalonia.ViewModels.TickerList.TickerGroupNode parentNode);
     Task ShowScreenerDialogAsync();
     Task ShowBacktestWindowAsync();
+    Task ShowDslWorkbenchAsync(string? initialSymbol = null) => Task.CompletedTask;
     Task ShowTrainingWizardDialogAsync();
     Task ShowRlTrainingDialogAsync(ChartViewModel chart) => Task.CompletedTask;
     Task ShowPortfolioRlDialogAsync() => Task.CompletedTask;

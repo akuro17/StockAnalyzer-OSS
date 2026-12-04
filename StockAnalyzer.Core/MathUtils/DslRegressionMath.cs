@@ -45,7 +45,10 @@ public static partial class DslRegressionMath
         return MathErrorCode.None;
     }
 
-    public static MathResult<decimal> WeightedMean(ReadOnlySpan<decimal> weights, ReadOnlySpan<decimal> values)
+    public static MathResult<decimal> WeightedMean(
+        ReadOnlySpan<decimal> weights,
+        ReadOnlySpan<decimal> values,
+        int maxObservations = MaxObservations)
     {
         if (weights.Length != values.Length)
         {
@@ -53,7 +56,7 @@ public static partial class DslRegressionMath
         }
 
         int n = weights.Length;
-        if (n < 1 || n > MaxObservations)
+        if (n < 1 || n > maxObservations)
         {
             return MathResult<decimal>.Fail(MathErrorCode.DomainError);
         }
@@ -84,9 +87,12 @@ public static partial class DslRegressionMath
         }
     }
 
-    public static MathResult<decimal> WeightedVariance(ReadOnlySpan<decimal> weights, ReadOnlySpan<decimal> values)
+    public static MathResult<decimal> WeightedVariance(
+        ReadOnlySpan<decimal> weights,
+        ReadOnlySpan<decimal> values,
+        int maxObservations = MaxObservations)
     {
-        MathResult<decimal> meanRes = WeightedMean(weights, values);
+        MathResult<decimal> meanRes = WeightedMean(weights, values, maxObservations);
         if (!meanRes.IsOk)
         {
             return meanRes;
@@ -128,9 +134,11 @@ public static partial class DslRegressionMath
         scoped ReadOnlySpan<double> mu,
         scoped ReadOnlySpan<double> covInv,
         int p,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxDim = DslLinearAlgebraMath.MaxMatrixDim)
     {
-        if (!DslLinearAlgebraMath.IsValidDim(p) || x.Length != p || mu.Length != p || covInv.Length != p * p)
+        long ppLong = (long)p * p;
+        if (p < 1 || p > maxDim || ppLong > int.MaxValue || x.Length != p || mu.Length != p || covInv.Length != ppLong)
         {
             return MathResult<double>.Fail(MathErrorCode.DimensionMismatch);
         }
@@ -142,7 +150,14 @@ public static partial class DslRegressionMath
             return MathResult<double>.Fail(MathErrorCode.NonFiniteResult);
         }
 
-        if (!budget.TryConsume(Math.Max(1, p * p)))
+        if (p <= DslLinearAlgebraMath.MaxMatrixDim)
+        {
+            if (!budget.TryConsume(Math.Max(1, p * p)))
+            {
+                return MathResult<double>.Fail(MathErrorCode.BudgetExceeded);
+            }
+        }
+        else if (!budget.TryConsumeOps(ppLong))
         {
             return MathResult<double>.Fail(MathErrorCode.BudgetExceeded);
         }
@@ -160,62 +175,79 @@ public static partial class DslRegressionMath
             }
         }
 
-        Span<double> sym = stackalloc double[p * p];
-        for (int i = 0; i < p; i++)
+        int pp = (int)ppLong;
+        long total = (ppLong * 2L) + p;
+        if (total > int.MaxValue)
         {
-            sym[i * p + i] = covInv[i * p + i];
-            for (int j = i + 1; j < p; j++)
+            return MathResult<double>.Fail(MathErrorCode.DimensionMismatch);
+        }
+
+        double[]? rented = total <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent((int)total);
+        Span<double> work = rented is null ? stackalloc double[(int)total] : rented.AsSpan(0, (int)total);
+        try
+        {
+            Span<double> sym = work.Slice(0, pp);
+            Span<double> chol = work.Slice(pp, pp);
+            Span<double> diff = work.Slice(pp * 2, p);
+
+            for (int i = 0; i < p; i++)
             {
-                double symVal = 0.5 * (covInv[i * p + j] + covInv[j * p + i]);
-                sym[i * p + j] = symVal;
-                sym[j * p + i] = symVal;
-            }
-        }
-
-        Span<double> chol = stackalloc double[p * p];
-        MathErrorCode cholErr = DslLinearAlgebraMath.MatChol(sym, p, chol, ref budget);
-        if (cholErr != MathErrorCode.None)
-        {
-            return MathResult<double>.Fail(
-                cholErr == MathErrorCode.SingularMatrix ? MathErrorCode.DomainError : cholErr);
-        }
-
-        Span<double> diff = stackalloc double[p];
-        double normSq = 0.0;
-        for (int i = 0; i < p; i++)
-        {
-            double d = x[i] - mu[i];
-            diff[i] = d;
-            normSq += d * d;
-        }
-
-        double quad = 0.0;
-        for (int i = 0; i < p; i++)
-        {
-            double rowDot = 0.0;
-            for (int j = 0; j < p; j++)
-            {
-                rowDot += sym[i * p + j] * diff[j];
+                sym[i * p + i] = covInv[i * p + i];
+                for (int j = i + 1; j < p; j++)
+                {
+                    double symVal = 0.5 * (covInv[i * p + j] + covInv[j * p + i]);
+                    sym[i * p + j] = symVal;
+                    sym[j * p + i] = symVal;
+                }
             }
 
-            quad += diff[i] * rowDot;
-        }
+            MathErrorCode cholErr = DslLargeLinearAlgebraMath.MatChol(sym, p, chol, ref budget, maxDim);
+            if (cholErr != MathErrorCode.None)
+            {
+                return MathResult<double>.Fail(
+                    cholErr == MathErrorCode.SingularMatrix ? MathErrorCode.DomainError : cholErr);
+            }
 
-        if (!double.IsFinite(quad))
+            double normSq = 0.0;
+            for (int i = 0; i < p; i++)
+            {
+                double d = x[i] - mu[i];
+                diff[i] = d;
+                normSq += d * d;
+            }
+
+            double quad = 0.0;
+            for (int i = 0; i < p; i++)
+            {
+                double rowDot = 0.0;
+                for (int j = 0; j < p; j++)
+                {
+                    rowDot += sym[i * p + j] * diff[j];
+                }
+
+                quad += diff[i] * rowDot;
+            }
+
+            if (!double.IsFinite(quad))
+            {
+                return MathResult<double>.Fail(MathErrorCode.ArithmeticOverflow);
+            }
+
+            double negTol = DslLinearAlgebraMath.PivotTolerance * normInf * Math.Max(1.0, normSq);
+            if (quad < -negTol)
+            {
+                return MathResult<double>.Fail(MathErrorCode.DomainError);
+            }
+
+            double dist = Math.Sqrt(Math.Max(0.0, quad));
+            return double.IsFinite(dist)
+                ? MathResult<double>.Ok(dist == 0.0 ? 0.0 : dist)
+                : MathResult<double>.Fail(MathErrorCode.ArithmeticOverflow);
+        }
+        finally
         {
-            return MathResult<double>.Fail(MathErrorCode.ArithmeticOverflow);
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
         }
-
-        double negTol = DslLinearAlgebraMath.PivotTolerance * normInf * Math.Max(1.0, normSq);
-        if (quad < -negTol)
-        {
-            return MathResult<double>.Fail(MathErrorCode.DomainError);
-        }
-
-        double dist = Math.Sqrt(Math.Max(0.0, quad));
-        return double.IsFinite(dist)
-            ? MathResult<double>.Ok(dist == 0.0 ? 0.0 : dist)
-            : MathResult<double>.Fail(MathErrorCode.ArithmeticOverflow);
     }
 
     // ---- OLS & Ridge Regression (Centered + Column-Scaled Householder QR) ----
@@ -231,10 +263,12 @@ public static partial class DslRegressionMath
         int nCols,
         scoped ReadOnlySpan<double> y,
         scoped Span<double> betaOut,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxObservations = MaxObservations,
+        int maxFeatures = MaxFeatures)
     {
-        if (nCols < 1 || nCols > MaxFeatures || nRows > MaxObservations ||
-            x.Length != nRows * nCols || y.Length != nRows || betaOut.Length < nCols + 1)
+        if (nCols < 1 || nCols > maxFeatures || nRows > maxObservations ||
+            x.Length != (long)nRows * nCols || y.Length != nRows || betaOut.Length < nCols + 1)
         {
             return MathErrorCode.DimensionMismatch;
         }
@@ -258,10 +292,12 @@ public static partial class DslRegressionMath
         scoped ReadOnlySpan<double> y,
         double lambda,
         scoped Span<double> betaOut,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxObservations = MaxObservations,
+        int maxFeatures = MaxFeatures)
     {
-        if (nCols < 1 || nCols > MaxFeatures || nRows > MaxObservations ||
-            x.Length != nRows * nCols || y.Length != nRows || betaOut.Length < nCols + 1)
+        if (nCols < 1 || nCols > maxFeatures || nRows > maxObservations ||
+            x.Length != (long)nRows * nCols || y.Length != nRows || betaOut.Length < nCols + 1)
         {
             return MathErrorCode.DimensionMismatch;
         }
@@ -279,10 +315,10 @@ public static partial class DslRegressionMath
         return FitLinearCore(x, nRows, nCols, y, ridgeLambda: lambda, isRidge: true, betaOut, ref budget);
     }
 
-    public static MathResult<decimal> OlsPredict(ReadOnlySpan<decimal> xNew, ReadOnlySpan<decimal> beta)
+    public static MathResult<decimal> OlsPredict(ReadOnlySpan<decimal> xNew, ReadOnlySpan<decimal> beta, int maxFeatures = MaxFeatures)
     {
         int p = xNew.Length;
-        if (p < 1 || p > MaxFeatures || beta.Length != p + 1)
+        if (p < 1 || p > maxFeatures || beta.Length != p + 1)
         {
             return MathResult<decimal>.Fail(MathErrorCode.DimensionMismatch);
         }
@@ -319,68 +355,33 @@ public static partial class DslRegressionMath
             return MathErrorCode.NonFiniteResult;
         }
 
-        int totalRows = isRidge ? nRows + nCols : nRows;
-        int opCost = Math.Max(1, totalRows * nCols * nCols / 4);
-        if (!budget.TryConsume(opCost))
+        long totalRowsLong = isRidge ? (long)nRows + nCols : nRows;
+        long matrixLenLong = totalRowsLong * nCols;
+        long neededLong = matrixLenLong + totalRowsLong + (nCols * 3L);
+        if (neededLong > int.MaxValue)
+        {
+            return MathErrorCode.DimensionMismatch;
+        }
+
+        long opCostLong = Math.Max(1L, matrixLenLong * nCols / 4L);
+        if (nCols <= MaxFeatures)
+        {
+            if (opCostLong > budget.RemainingOps || !budget.TryConsume((int)opCostLong))
+            {
+                return MathErrorCode.BudgetExceeded;
+            }
+        }
+        else if (!budget.TryConsumeOps(matrixLenLong * nCols))
         {
             return MathErrorCode.BudgetExceeded;
         }
 
-        Span<double> xMean = stackalloc double[nCols];
-        Span<double> xScale = stackalloc double[nCols];
-        double ySum = 0.0;
-        for (int i = 0; i < nRows; i++)
-        {
-            ySum += y[i];
-            int rowBase = i * nCols;
-            for (int j = 0; j < nCols; j++)
-            {
-                xMean[j] += x[rowBase + j];
-            }
-        }
-
-        double yMean = ySum / nRows;
-        for (int j = 0; j < nCols; j++)
-        {
-            xMean[j] /= nRows;
-        }
-
-        for (int i = 0; i < nRows; i++)
-        {
-            int rowBase = i * nCols;
-            for (int j = 0; j < nCols; j++)
-            {
-                double d = x[rowBase + j] - xMean[j];
-                xScale[j] += d * d;
-            }
-        }
-
-        for (int j = 0; j < nCols; j++)
-        {
-            double popDev = Math.Sqrt(xScale[j] / nRows);
-            double flatThreshold = Math.Max(
-                ComparisonSeriesDefaults.FlatWindowDeviationEpsilon,
-                WindowMoments.SeriesRelativeFlatEpsilon * Math.Abs(xMean[j]));
-            if (!double.IsFinite(popDev) || popDev < flatThreshold)
-            {
-                if (!isRidge)
-                {
-                    return MathErrorCode.SingularMatrix;
-                }
-
-                xScale[j] = 0.0;
-            }
-            else
-            {
-                xScale[j] = popDev;
-            }
-        }
-
-        int matrixLen = totalRows * nCols;
-        int needed = matrixLen + totalRows;
+        int totalRows = (int)totalRowsLong;
+        int matrixLen = (int)matrixLenLong;
+        int needed = (int)neededLong;
         double[]? rented = needed <= MathBufferLimits.StackAllocThreshold
             ? null
-            : ArrayPool<double>.Shared.Rent(needed);
+            : LargeBufferPool<double>.Rent(needed);
         Span<double> work = rented is null
             ? stackalloc double[needed]
             : rented.AsSpan(0, needed);
@@ -389,8 +390,61 @@ public static partial class DslRegressionMath
         {
             Span<double> mat = work.Slice(0, matrixLen);
             Span<double> rhs = work.Slice(matrixLen, totalRows);
+            Span<double> xMean = work.Slice(matrixLen + totalRows, nCols);
+            Span<double> xScale = work.Slice(matrixLen + totalRows + nCols, nCols);
+            Span<double> scaledSlopes = work.Slice(matrixLen + totalRows + (nCols * 2), nCols);
             mat.Clear();
             rhs.Clear();
+            xMean.Clear();
+            xScale.Clear();
+
+            double ySum = 0.0;
+            for (int i = 0; i < nRows; i++)
+            {
+                ySum += y[i];
+                int rowBase = i * nCols;
+                for (int j = 0; j < nCols; j++)
+                {
+                    xMean[j] += x[rowBase + j];
+                }
+            }
+
+            double yMean = ySum / nRows;
+            for (int j = 0; j < nCols; j++)
+            {
+                xMean[j] /= nRows;
+            }
+
+            for (int i = 0; i < nRows; i++)
+            {
+                int rowBase = i * nCols;
+                for (int j = 0; j < nCols; j++)
+                {
+                    double d = x[rowBase + j] - xMean[j];
+                    xScale[j] += d * d;
+                }
+            }
+
+            for (int j = 0; j < nCols; j++)
+            {
+                double popDev = Math.Sqrt(xScale[j] / nRows);
+                double flatThreshold = Math.Max(
+                    ComparisonSeriesDefaults.FlatWindowDeviationEpsilon,
+                    WindowMoments.SeriesRelativeFlatEpsilon * Math.Abs(xMean[j]));
+                if (!double.IsFinite(popDev) || popDev < flatThreshold)
+                {
+                    if (!isRidge)
+                    {
+                        return MathErrorCode.SingularMatrix;
+                    }
+
+                    xScale[j] = 0.0;
+                }
+                else
+                {
+                    xScale[j] = popDev;
+                }
+            }
 
             for (int i = 0; i < nRows; i++)
             {
@@ -419,7 +473,6 @@ public static partial class DslRegressionMath
                 return MathErrorCode.SingularMatrix;
             }
 
-            Span<double> scaledSlopes = stackalloc double[nCols];
             SmallMatrixMath.SolveUpperTriangular(mat, nCols, rhs, scaledSlopes);
 
             double intercept = yMean;
@@ -447,7 +500,7 @@ public static partial class DslRegressionMath
         {
             if (rented is not null)
             {
-                ArrayPool<double>.Shared.Return(rented);
+                LargeBufferPool<double>.Return(rented);
             }
         }
     }
@@ -462,10 +515,11 @@ public static partial class DslRegressionMath
         scoped ReadOnlySpan<double> series,
         int degree,
         int horizon,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxObservations = MaxObservations)
     {
         int n = series.Length;
-        if (degree < 1 || degree > MaxPolyDegree || horizon < 0 || horizon > MaxPolyHorizon || n < degree + 2 || n > MaxObservations)
+        if (degree < 1 || degree > MaxPolyDegree || horizon < 0 || horizon > MaxPolyHorizon || n < degree + 2 || n > maxObservations)
         {
             return MathResult<double>.Fail(MathErrorCode.DomainError);
         }
@@ -476,17 +530,24 @@ public static partial class DslRegressionMath
         }
 
         int cols = degree + 1;
-        int opCost = Math.Max(1, n * cols);
-        if (!budget.TryConsume(opCost))
+        long opCostLong = Math.Max(1L, (long)n * cols);
+        if (opCostLong > budget.RemainingOps || !budget.TryConsume((int)opCostLong))
         {
             return MathResult<double>.Fail(MathErrorCode.BudgetExceeded);
         }
 
-        int matrixLen = n * cols;
-        int needed = matrixLen + n;
+        long matrixLenLong = (long)n * cols;
+        long neededLong = matrixLenLong + n;
+        if (neededLong > int.MaxValue)
+        {
+            return MathResult<double>.Fail(MathErrorCode.DimensionMismatch);
+        }
+
+        int matrixLen = (int)matrixLenLong;
+        int needed = (int)neededLong;
         double[]? rented = needed <= MathBufferLimits.StackAllocThreshold
             ? null
-            : ArrayPool<double>.Shared.Rent(needed);
+            : LargeBufferPool<double>.Rent(needed);
         Span<double> work = rented is null
             ? stackalloc double[needed]
             : rented.AsSpan(0, needed);
@@ -534,7 +595,7 @@ public static partial class DslRegressionMath
         {
             if (rented is not null)
             {
-                ArrayPool<double>.Shared.Return(rented);
+                LargeBufferPool<double>.Return(rented);
             }
         }
     }
@@ -552,10 +613,14 @@ public static partial class DslRegressionMath
         int nCols,
         int k,
         scoped Span<double> zOut,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxObservations = MaxObservations,
+        int maxFeatures = MaxFeatures)
     {
-        if (nCols < 1 || nCols > MaxFeatures || nRows > MaxObservations ||
-            k < 1 || k > nCols || x.Length != nRows * nCols || zOut.Length < nRows * k)
+        long nnColsLong = (long)nCols * nCols;
+        if (nCols < 1 || nCols > maxFeatures || nRows > maxObservations ||
+            k < 1 || k > nCols || x.Length != (long)nRows * nCols || zOut.Length < (long)nRows * k ||
+            nnColsLong > int.MaxValue)
         {
             return MathErrorCode.DimensionMismatch;
         }
@@ -570,106 +635,132 @@ public static partial class DslRegressionMath
             return MathErrorCode.NonFiniteResult;
         }
 
-        int opCost = Math.Max(1, nRows * nCols * nCols / 4);
-        if (!budget.TryConsume(opCost))
+        long opCostLong = Math.Max(1L, (long)nRows * nCols * nCols / 4L);
+        if (nCols <= MaxFeatures)
+        {
+            if (opCostLong > budget.RemainingOps || !budget.TryConsume((int)opCostLong))
+            {
+                return MathErrorCode.BudgetExceeded;
+            }
+        }
+        else if (!budget.TryConsumeOps((long)nRows * nCols * nCols))
         {
             return MathErrorCode.BudgetExceeded;
         }
 
-        Span<double> means = stackalloc double[nCols];
-        for (int i = 0; i < nRows; i++)
+        int nnCols = (int)nnColsLong;
+        long totalLong = (nnColsLong * 2L) + (nCols * 2L);
+        if (totalLong > int.MaxValue)
         {
-            int rowBase = i * nCols;
-            for (int j = 0; j < nCols; j++)
-            {
-                means[j] += x[rowBase + j];
-            }
+            return MathErrorCode.DimensionMismatch;
         }
 
-        for (int j = 0; j < nCols; j++)
+        int total = (int)totalLong;
+        double[]? rented = total <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(total);
+        Span<double> work = rented is null ? stackalloc double[total] : rented.AsSpan(0, total);
+        try
         {
-            means[j] /= nRows;
-        }
+            Span<double> cov = work.Slice(0, nnCols);
+            Span<double> evecs = work.Slice(nnCols, nnCols);
+            Span<double> means = work.Slice(nnCols * 2, nCols);
+            Span<double> evals = work.Slice((nnCols * 2) + nCols, nCols);
+            means.Clear();
+            cov.Clear();
 
-        Span<double> cov = stackalloc double[nCols * nCols];
-        cov.Clear();
-        double invNMinus1 = 1.0 / (nRows - 1);
-        for (int i = 0; i < nRows; i++)
-        {
-            int rowBase = i * nCols;
-            for (int c1 = 0; c1 < nCols; c1++)
+            for (int i = 0; i < nRows; i++)
             {
-                double d1 = x[rowBase + c1] - means[c1];
-                for (int c2 = c1; c2 < nCols; c2++)
-                {
-                    cov[c1 * nCols + c2] += d1 * (x[rowBase + c2] - means[c2]);
-                }
-            }
-        }
-
-        for (int c1 = 0; c1 < nCols; c1++)
-        {
-            for (int c2 = c1; c2 < nCols; c2++)
-            {
-                double val = cov[c1 * nCols + c2] * invNMinus1;
-                cov[c1 * nCols + c2] = val;
-                cov[c2 * nCols + c1] = val;
-            }
-        }
-
-        Span<double> evals = stackalloc double[nCols];
-        Span<double> evecs = stackalloc double[nCols * nCols];
-        MathErrorCode eigErr = DslLinearAlgebraMath.MatEigenSym(cov, nCols, evals, evecs, ref budget);
-        if (eigErr != MathErrorCode.None)
-        {
-            return eigErr;
-        }
-
-        // Deterministic eigenvector sign convention: largest-magnitude loading per component is positive.
-        for (int comp = 0; comp < k; comp++)
-        {
-            int maxRow = 0;
-            double maxAbs = Math.Abs(evecs[comp]);
-            for (int r = 1; r < nCols; r++)
-            {
-                double cand = Math.Abs(evecs[r * nCols + comp]);
-                if (cand > maxAbs * (1.0 + 1e-12))
-                {
-                    maxAbs = cand;
-                    maxRow = r;
-                }
-            }
-
-            if (evecs[maxRow * nCols + comp] < 0.0)
-            {
-                for (int r = 0; r < nCols; r++)
-                {
-                    evecs[r * nCols + comp] = -evecs[r * nCols + comp];
-                }
-            }
-        }
-
-        for (int i = 0; i < nRows; i++)
-        {
-            int rowBase = i * nCols;
-            int outBase = i * k;
-            for (int comp = 0; comp < k; comp++)
-            {
-                double sum = 0.0;
+                int rowBase = i * nCols;
                 for (int j = 0; j < nCols; j++)
                 {
-                    sum += (x[rowBase + j] - means[j]) * evecs[j * nCols + comp];
+                    means[j] += x[rowBase + j];
                 }
-
-                if (!double.IsFinite(sum))
-                {
-                    return MathErrorCode.ArithmeticOverflow;
-                }
-
-                zOut[outBase + comp] = sum == 0.0 ? 0.0 : sum;
             }
-        }
 
-        return MathErrorCode.None;
+            for (int j = 0; j < nCols; j++)
+            {
+                means[j] /= nRows;
+            }
+
+            double invNMinus1 = 1.0 / (nRows - 1);
+            for (int i = 0; i < nRows; i++)
+            {
+                int rowBase = i * nCols;
+                for (int c1 = 0; c1 < nCols; c1++)
+                {
+                    double d1 = x[rowBase + c1] - means[c1];
+                    for (int c2 = c1; c2 < nCols; c2++)
+                    {
+                        cov[c1 * nCols + c2] += d1 * (x[rowBase + c2] - means[c2]);
+                    }
+                }
+            }
+
+            for (int c1 = 0; c1 < nCols; c1++)
+            {
+                for (int c2 = c1; c2 < nCols; c2++)
+                {
+                    double val = cov[c1 * nCols + c2] * invNMinus1;
+                    cov[c1 * nCols + c2] = val;
+                    cov[c2 * nCols + c1] = val;
+                }
+            }
+
+            MathErrorCode eigErr = DslLargeLinearAlgebraMath.MatEigenSym(cov, nCols, evals, evecs, ref budget, maxFeatures);
+            if (eigErr != MathErrorCode.None)
+            {
+                return eigErr;
+            }
+
+            // Deterministic eigenvector sign convention: largest-magnitude loading per component is positive.
+            for (int comp = 0; comp < k; comp++)
+            {
+                int maxRow = 0;
+                double maxAbs = Math.Abs(evecs[comp]);
+                for (int r = 1; r < nCols; r++)
+                {
+                    double cand = Math.Abs(evecs[r * nCols + comp]);
+                    if (cand > maxAbs * (1.0 + 1e-12))
+                    {
+                        maxAbs = cand;
+                        maxRow = r;
+                    }
+                }
+
+                if (evecs[maxRow * nCols + comp] < 0.0)
+                {
+                    for (int r = 0; r < nCols; r++)
+                    {
+                        evecs[r * nCols + comp] = -evecs[r * nCols + comp];
+                    }
+                }
+            }
+
+            for (int i = 0; i < nRows; i++)
+            {
+                int rowBase = i * nCols;
+                int outBase = i * k;
+                for (int comp = 0; comp < k; comp++)
+                {
+                    double sum = 0.0;
+                    for (int j = 0; j < nCols; j++)
+                    {
+                        sum += (x[rowBase + j] - means[j]) * evecs[j * nCols + comp];
+                    }
+
+                    if (!double.IsFinite(sum))
+                    {
+                        return MathErrorCode.ArithmeticOverflow;
+                    }
+
+                    zOut[outBase + comp] = sum == 0.0 ? 0.0 : sum;
+                }
+            }
+
+            return MathErrorCode.None;
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 }

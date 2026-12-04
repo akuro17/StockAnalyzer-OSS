@@ -324,7 +324,6 @@ public sealed class DerivedSeriesTests : IDisposable
     [Theory]
     [InlineData("Ichimoku")]
     [InlineData("Stoch")]
-    [InlineData("ADX")]
     public async Task AnIndicatorWithoutAMainSeriesNeedsTheSeriesNamed(string type)
     {
         // These types list no series that is their main one, so "the main series" would be a guess: the refusal names the series to choose from.
@@ -334,6 +333,18 @@ public sealed class DerivedSeriesTests : IDisposable
         Assert.Equal(ToolErrorCodes.InvalidOutputSeries, McpTestSupport.ErrorCodeOf(response));
         Assert.Equal("derived[0].left.outputSeriesName", McpTestSupport.Structured(response).GetProperty("param").GetString());
         Assert.Contains("Name one of", McpTestSupport.Structured(response).GetProperty("hint").GetString());
+    }
+
+    [Fact]
+    public async Task ADerivedSeriesOnAdxWithoutASeriesNameUsesTheAdxValues()
+    {
+        const string adx = """{"id":"x","type":"ADX","parameters":{"Period":3}}""";
+        using var response = await CallAsync(await StartAsync(), $"[{adx}]", $"[{Derived("d", "Add", Ref("x"), Constant("1"))}]", AllBars);
+
+        decimal?[] main = Series(response, "x", "ADX");
+        Assert.Contains(main, v => v is not null);
+        Assert.NotEqual(Series(response, "x", "PlusDI"), main);
+        Assert.Equal(main.Select(v => v + 1).ToArray(), Main(response, "d"));
     }
 
     [Fact]

@@ -247,12 +247,12 @@ public static class FourierTransform
             m <<= 1;
         }
 
-        double[] cosTable = ArrayPool<double>.Shared.Rent(n);
-        double[] sinTable = ArrayPool<double>.Shared.Rent(n);
-        double[] aRe = ArrayPool<double>.Shared.Rent(m);
-        double[] aIm = ArrayPool<double>.Shared.Rent(m);
-        double[] bRe = ArrayPool<double>.Shared.Rent(m);
-        double[] bIm = ArrayPool<double>.Shared.Rent(m);
+        double[] cosTable = LargeBufferPool<double>.Rent(n);
+        double[] sinTable = LargeBufferPool<double>.Rent(n);
+        double[] aRe = LargeBufferPool<double>.Rent(m);
+        double[] aIm = LargeBufferPool<double>.Rent(m);
+        double[] bRe = LargeBufferPool<double>.Rent(m);
+        double[] bIm = LargeBufferPool<double>.Rent(m);
 
         try
         {
@@ -310,12 +310,12 @@ public static class FourierTransform
         }
         finally
         {
-            ArrayPool<double>.Shared.Return(cosTable);
-            ArrayPool<double>.Shared.Return(sinTable);
-            ArrayPool<double>.Shared.Return(aRe);
-            ArrayPool<double>.Shared.Return(aIm);
-            ArrayPool<double>.Shared.Return(bRe);
-            ArrayPool<double>.Shared.Return(bIm);
+            LargeBufferPool<double>.Return(cosTable);
+            LargeBufferPool<double>.Return(sinTable);
+            LargeBufferPool<double>.Return(aRe);
+            LargeBufferPool<double>.Return(aIm);
+            LargeBufferPool<double>.Return(bRe);
+            LargeBufferPool<double>.Return(bIm);
         }
     }
 

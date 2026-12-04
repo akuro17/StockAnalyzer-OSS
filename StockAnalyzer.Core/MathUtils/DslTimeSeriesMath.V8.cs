@@ -25,10 +25,11 @@ public static partial class DslTimeSeriesMath
         double initP,
         scoped Span<double> xOut,
         ref DslExecutionBudget budget,
-        bool initialIsPosterior = false)
+        bool initialIsPosterior = false,
+        int maxLength = DslArrayArena.MaxArrayLength)
     {
         int n = series.Length;
-        if (n < 1 || n > DslArrayArena.MaxArrayLength || xOut.Length < n)
+        if (n < 1 || n > maxLength || xOut.Length < n)
         {
             return n == 0 ? MathErrorCode.DomainError : MathErrorCode.DimensionMismatch;
         }
@@ -163,7 +164,8 @@ public static partial class DslTimeSeriesMath
         scoped ReadOnlySpan<double> x,
         scoped ReadOnlySpan<double> y,
         scoped Span<double> resultOut,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxLength = DslArrayArena.MaxArrayLength)
     {
         if (x.Length != y.Length)
         {
@@ -171,7 +173,7 @@ public static partial class DslTimeSeriesMath
         }
 
         int n = x.Length;
-        if (resultOut.Length < 3 || n < MinJohansenLength || n > DslArrayArena.MaxArrayLength)
+        if (resultOut.Length < 3 || n < MinJohansenLength || n > maxLength)
         {
             return MathErrorCode.DomainError;
         }
@@ -188,74 +190,89 @@ public static partial class DslTimeSeriesMath
         }
 
         int dLen = n - 1;
-        Span<double> diffBuf = stackalloc double[dLen];
-        for (int i = 0; i < dLen; i++)
+        long totalWorkLong = (long)dLen + (2L * n);
+        if (totalWorkLong > int.MaxValue)
         {
-            diffBuf[i] = x[i + 1] - x[i];
+            return MathErrorCode.DimensionMismatch;
         }
 
-        if (!WindowMoments.TryCompute(diffBuf, FlatWindowRule.Series, out WindowMoments mdx))
+        double[]? rentedWork = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent((int)totalWorkLong);
+        Span<double> work = rentedWork is null ? stackalloc double[(int)totalWorkLong] : rentedWork.AsSpan(0, (int)totalWorkLong);
+        try
         {
-            return MathErrorCode.NonFiniteResult;
-        }
+            Span<double> diffBuf = work.Slice(0, dLen);
+            for (int i = 0; i < dLen; i++)
+            {
+                diffBuf[i] = x[i + 1] - x[i];
+            }
 
-        for (int i = 0; i < dLen; i++)
-        {
-            diffBuf[i] = y[i + 1] - y[i];
-        }
-
-        if (!WindowMoments.TryCompute(diffBuf, FlatWindowRule.Series, out WindowMoments mdy))
-        {
-            return MathErrorCode.NonFiniteResult;
-        }
-
-        if (mdx.IsFlat || mdy.IsFlat)
-        {
-            return MathErrorCode.DivisionByZero;
-        }
-
-        int cost = Math.Max(1, n / DslExecutionBudget.CheapOperationsPerUnit);
-        if (!budget.TryConsume(cost))
-        {
-            return MathErrorCode.BudgetExceeded;
-        }
-
-        // Standardize by strictly positive population standard deviations so JohansenMomentRidge (1e-10)
-        // never dominates small-scale inputs while leaving JohansenMath.ComputeWindow unmodified.
-        double sigmaX = Math.Sqrt(Math.Max(0.0, mx.PopulationVariance));
-        double sigmaY = Math.Sqrt(Math.Max(0.0, my.PopulationVariance));
-        if (!(sigmaX > 0.0) || !(sigmaY > 0.0) || !double.IsFinite(sigmaX) || !double.IsFinite(sigmaY))
-        {
-            return MathErrorCode.DivisionByZero;
-        }
-
-        double invX = 1.0 / sigmaX;
-        double invY = 1.0 / sigmaY;
-        Span<double> xScaled = stackalloc double[n];
-        Span<double> yScaled = stackalloc double[n];
-        for (int i = 0; i < n; i++)
-        {
-            double sx = x[i] * invX;
-            double sy = y[i] * invY;
-            if (!double.IsFinite(sx) || !double.IsFinite(sy))
+            if (!WindowMoments.TryCompute(diffBuf, FlatWindowRule.Series, out WindowMoments mdx))
             {
                 return MathErrorCode.NonFiniteResult;
             }
 
-            xScaled[i] = sx;
-            yScaled[i] = sy;
-        }
+            for (int i = 0; i < dLen; i++)
+            {
+                diffBuf[i] = y[i + 1] - y[i];
+            }
 
-        JohansenMath.ComputeWindow(xScaled, yScaled, out double traceStat, out double maxEigenStat, out double spreadZScore);
-        if (!double.IsFinite(traceStat) || !double.IsFinite(maxEigenStat) || !double.IsFinite(spreadZScore))
+            if (!WindowMoments.TryCompute(diffBuf, FlatWindowRule.Series, out WindowMoments mdy))
+            {
+                return MathErrorCode.NonFiniteResult;
+            }
+
+            if (mdx.IsFlat || mdy.IsFlat)
+            {
+                return MathErrorCode.DivisionByZero;
+            }
+
+            int cost = Math.Max(1, n / DslExecutionBudget.CheapOperationsPerUnit);
+            if (!budget.TryConsume(cost))
+            {
+                return MathErrorCode.BudgetExceeded;
+            }
+
+            // Standardize by strictly positive population standard deviations so JohansenMomentRidge (1e-10)
+            // never dominates small-scale inputs while leaving JohansenMath.ComputeWindow unmodified.
+            double sigmaX = Math.Sqrt(Math.Max(0.0, mx.PopulationVariance));
+            double sigmaY = Math.Sqrt(Math.Max(0.0, my.PopulationVariance));
+            if (!(sigmaX > 0.0) || !(sigmaY > 0.0) || !double.IsFinite(sigmaX) || !double.IsFinite(sigmaY))
+            {
+                return MathErrorCode.DivisionByZero;
+            }
+
+            double invX = 1.0 / sigmaX;
+            double invY = 1.0 / sigmaY;
+            Span<double> xScaled = work.Slice(dLen, n);
+            Span<double> yScaled = work.Slice(dLen + n, n);
+            for (int i = 0; i < n; i++)
+            {
+                double sx = x[i] * invX;
+                double sy = y[i] * invY;
+                if (!double.IsFinite(sx) || !double.IsFinite(sy))
+                {
+                    return MathErrorCode.NonFiniteResult;
+                }
+
+                xScaled[i] = sx;
+                yScaled[i] = sy;
+            }
+
+            JohansenMath.ComputeWindow(xScaled, yScaled, out double traceStat, out double maxEigenStat, out double spreadZScore);
+            if (!double.IsFinite(traceStat) || !double.IsFinite(maxEigenStat) || !double.IsFinite(spreadZScore))
+            {
+                return MathErrorCode.SingularMatrix;
+            }
+
+            resultOut[0] = traceStat == 0.0 ? 0.0 : traceStat;
+            resultOut[1] = maxEigenStat == 0.0 ? 0.0 : maxEigenStat;
+            resultOut[2] = spreadZScore == 0.0 ? 0.0 : spreadZScore;
+            return MathErrorCode.None;
+        }
+        finally
         {
-            return MathErrorCode.SingularMatrix;
+            if (rentedWork is not null) LargeBufferPool<double>.Return(rentedWork);
         }
-
-        resultOut[0] = traceStat == 0.0 ? 0.0 : traceStat;
-        resultOut[1] = maxEigenStat == 0.0 ? 0.0 : maxEigenStat;
-        resultOut[2] = spreadZScore == 0.0 ? 0.0 : spreadZScore;
-        return MathErrorCode.None;
     }
 
     /// <summary>
@@ -269,7 +286,8 @@ public static partial class DslTimeSeriesMath
         int d,
         int q,
         scoped Span<double> resultOut,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxLength = DslArrayArena.MaxArrayLength)
     {
         if (!ArimaMath.IsValidOrderSpec(p, d, q) || p + q < 1 || resultOut.Length < p + q + 2)
         {
@@ -279,14 +297,14 @@ public static partial class DslTimeSeriesMath
         int nDiff = series.Length - d;
         double[]? rentedDiff = nDiff <= MathBufferLimits.StackAllocThreshold
             ? null
-            : System.Buffers.ArrayPool<double>.Shared.Rent(Math.Max(1, nDiff));
+            : LargeBufferPool<double>.Rent(Math.Max(1, nDiff));
         Span<double> diff = nDiff <= 0
             ? Span<double>.Empty
             : (rentedDiff is null ? stackalloc double[nDiff] : rentedDiff.AsSpan(0, nDiff));
 
         try
         {
-            MathErrorCode prepErr = TryPrepareDifferencedArimaWindow(series, p, d, q, horizon: 0, diff, ref budget);
+            MathErrorCode prepErr = TryPrepareDifferencedArimaWindow(series, p, d, q, horizon: 0, diff, ref budget, maxLength);
             if (prepErr != MathErrorCode.None)
             {
                 return prepErr;
@@ -319,7 +337,7 @@ public static partial class DslTimeSeriesMath
         {
             if (rentedDiff is not null)
             {
-                System.Buffers.ArrayPool<double>.Shared.Return(rentedDiff, clearArray: false);
+                LargeBufferPool<double>.Return(rentedDiff, clearArray: false);
             }
         }
     }
@@ -335,7 +353,8 @@ public static partial class DslTimeSeriesMath
         int q,
         int horizon,
         scoped Span<double> resultOut,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxLength = DslArrayArena.MaxArrayLength)
     {
         if (!ArimaMath.IsValidOrderSpec(p, d, q) || p + q < 1 ||
             horizon < 1 || horizon > MaxArimaForecastHorizon ||
@@ -348,14 +367,14 @@ public static partial class DslTimeSeriesMath
         int nDiff = w - d;
         double[]? rentedDiff = nDiff <= MathBufferLimits.StackAllocThreshold
             ? null
-            : System.Buffers.ArrayPool<double>.Shared.Rent(Math.Max(1, nDiff));
+            : LargeBufferPool<double>.Rent(Math.Max(1, nDiff));
         Span<double> diff = nDiff <= 0
             ? Span<double>.Empty
             : (rentedDiff is null ? stackalloc double[nDiff] : rentedDiff.AsSpan(0, nDiff));
 
         try
         {
-            MathErrorCode prepErr = TryPrepareDifferencedArimaWindow(series, p, d, q, horizon, diff, ref budget);
+            MathErrorCode prepErr = TryPrepareDifferencedArimaWindow(series, p, d, q, horizon, diff, ref budget, maxLength);
             if (prepErr != MathErrorCode.None)
             {
                 return prepErr;
@@ -385,7 +404,7 @@ public static partial class DslTimeSeriesMath
         {
             if (rentedDiff is not null)
             {
-                System.Buffers.ArrayPool<double>.Shared.Return(rentedDiff, clearArray: false);
+                LargeBufferPool<double>.Return(rentedDiff, clearArray: false);
             }
         }
     }
@@ -397,11 +416,12 @@ public static partial class DslTimeSeriesMath
         int q,
         int horizon,
         scoped Span<double> diffOut,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxLength)
     {
         int w = series.Length;
         int minWindow = ArimaMath.ComputeMinimumStabilizedWindow(p, d, q);
-        if (w < minWindow || w > DslArrayArena.MaxArrayLength)
+        if (w < minWindow || w > maxLength)
         {
             return MathErrorCode.DomainError;
         }

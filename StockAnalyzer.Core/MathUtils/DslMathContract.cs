@@ -530,6 +530,8 @@ public ref struct DslExecutionBudget
             _cancellationToken = cancellationToken,
         };
 
+    public readonly void ThrowIfCancellationRequested() => _cancellationToken.ThrowIfCancellationRequested();
+
     /// <summary>
     /// Consumes at least one operation unit; returns <c>false</c> and records
     /// <see cref="MathErrorCode.BudgetExceeded"/> when the budget drops below zero.
@@ -546,6 +548,24 @@ public ref struct DslExecutionBudget
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Overflow-safe budget consumption for linear/quadratic operation counts scaled by <see cref="CheapOperationsPerUnit"/>.
+    /// Rejects requests exceeding <see cref="RemainingOps"/> without integer truncation overflow.
+    /// </summary>
+    internal bool TryConsumeOps(long opCount)
+    {
+        _cancellationToken.ThrowIfCancellationRequested();
+        long units = opCount <= 0L ? 1L : Math.Max(1L, opCount / CheapOperationsPerUnit);
+        if (units > RemainingOps)
+        {
+            LastError = MathErrorCode.BudgetExceeded;
+            RemainingOps = -1;
+            return false;
+        }
+
+        return TryConsume((int)units);
     }
 
     /// <summary>

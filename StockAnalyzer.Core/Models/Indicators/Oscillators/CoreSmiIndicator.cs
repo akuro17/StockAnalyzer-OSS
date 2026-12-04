@@ -17,6 +17,10 @@ public class CoreSmiIndicator : CoreIndicatorBase
 
     public override string Name => $"SMI ({Period}, {Smooth1}, {Smooth2})";
 
+    // Bars the first main value needs: the high/low window and the two smoothings, which each share one bar with the stage before.
+    // It must be exact: a larger count would make a bar's value depend on how many bars follow it. The signal line warms up on its own.
+    private int MinimumBarsForMainSeries => Period + Smooth1 + Smooth2 - 2;
+
     public override void Configure(CoreIndicatorParameterBase parameters)
     {
         if (parameters is CoreSmiParameter p)
@@ -35,8 +39,7 @@ public class CoreSmiIndicator : CoreIndicatorBase
 
         if (candles == null || candles.Count == 0) return CreateAutomaticResult();
 
-        int requiredCandles = Period + Smooth1 + Smooth2;
-        if (candles.Count < requiredCandles)
+        if (candles.Count < MinimumBarsForMainSeries)
         {
             for (int i = 0; i < candles.Count; i++)
             {
@@ -110,8 +113,7 @@ public class CoreSmiIndicator : CoreIndicatorBase
 
         if (series == null || series.Count == 0) return CreateAutomaticResult();
 
-        int requiredCandles = Period + Smooth1 + Smooth2;
-        if (series.Count < requiredCandles)
+        if (series.Count < MinimumBarsForMainSeries)
         {
             for (int i = 0; i < series.Count; i++)
             {

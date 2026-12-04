@@ -373,7 +373,7 @@ public sealed class ScreenerGuiMcpEquivalenceTests : IDisposable
         return new ScreenerIndicatorSideConfig { IndicatorType = type, OutputName = FirstOutputSeries(type), Parameters = parameters };
     }
 
-    /// <summary>The series the registration screen and the MCP binder pick when none is named: the first one of the catalog (Ratiocator: Signal, CointegrationSpread: ZScore, ...).</summary>
+    /// <summary>The series the registration screen and the MCP binder pick when none is named: the first one of the catalog (Ratiocator: Ratiocator, CointegrationSpread: CointegrationSpread, i.e. the main series).</summary>
     private static string FirstOutputSeries(IndicatorType type)
         => new ScreenerCatalogProvider().GetOutputSeriesNames(type, IndicatorFactory.Default).FirstOrDefault() ?? IndicatorResult.MainSeriesName;
 

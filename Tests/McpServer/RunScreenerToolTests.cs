@@ -167,6 +167,32 @@ public sealed class RunScreenerToolTests : IDisposable
         Assert.Contains("MSFT", Matched(response));
     }
 
+    [Theory]
+    [InlineData("", IndicatorResult.MainSeriesName)]
+    [InlineData(""","outputSeriesName":"ADX" """, IndicatorResult.MainSeriesName)]
+    [InlineData(""","outputSeriesName":"PlusDI" """, "PlusDI")]
+    public async Task AnAdxSideWithoutASeriesNameReadsAdx_AndPlusDiStaysPlusDi(string seriesJson, string seriesRead)
+    {
+        string tree = $$$"""{"left":{"indicator":"ADX","parameters":{"Period":9}{{{seriesJson}}}},"comparison":"GreaterThan","right":-1}""";
+        using var response = await RunAsync(await StartAsync(), tree, ""","includeMatchedValues":true""");
+
+        var provider = new ServiceCollection().AddStockAnalyzerReadOnlyCore(Configuration()).BuildServiceProvider();
+        _providers.Add(provider);
+        var candles = await provider.GetRequiredService<IReadOnlyStockAnalyzerGateway>().GetCandlesAsync("MSFT", TimeFrame.D1, 10000);
+        decimal Read(string outputName) => ScreenerValueExtractor.Default.ExtractValueNullable(
+            new ScreenerIndicatorSideConfig
+            {
+                IndicatorType = IndicatorType.ADX,
+                OutputName = outputName,
+                Parameters = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase) { ["Period"] = 9 },
+            },
+            candles)!.Value;
+
+        Assert.NotEqual(Read(IndicatorResult.MainSeriesName), Read("PlusDI"));
+        JsonElement value = McpTestSupport.Structured(response).GetProperty("matchedValues").GetProperty("MSFT").GetProperty("L0");
+        Assert.Equal(Read(seriesRead), value.GetProperty("left").GetDecimal());
+    }
+
     [Fact]
     public async Task ASingleComparisonEqualsTheSameComparisonInsideAnAndGroup()
     {

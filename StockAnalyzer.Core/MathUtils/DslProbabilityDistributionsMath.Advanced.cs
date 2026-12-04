@@ -1594,13 +1594,14 @@ public static partial class DslProbabilityDistributionsMath
 
     /// <summary>
     /// Multivariate normal log-density <c>-0.5 * (k*ln(2*pi) + ln|cov| + (x - mu)^T cov^-1 (x - mu))</c>
-    /// for <c>1 &lt;= k &lt;= 16</c> using <see cref="DslLinearAlgebraMath.MatChol"/> for symmetry and SPD validation.
+    /// for <c>1 &lt;= k &lt;= maxDim</c> using Cholesky decomposition for symmetry and SPD validation.
     /// </summary>
     public static MathResult<decimal> MvNormLogPdf(
         scoped ReadOnlySpan<double> x,
         scoped ReadOnlySpan<double> mu,
         scoped ReadOnlySpan<double> cov,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxDim = DslLinearAlgebraMath.MaxMatrixDim)
     {
         int k = x.Length;
         if (k == 0)
@@ -1608,7 +1609,8 @@ public static partial class DslProbabilityDistributionsMath
             return MathResult<decimal>.Fail(MathErrorCode.DomainError);
         }
 
-        if (k > DslLinearAlgebraMath.MaxMatrixDim || mu.Length != k || cov.Length != k * k)
+        long kkLong = (long)k * k;
+        if (k > maxDim || kkLong > int.MaxValue || mu.Length != k || cov.Length != kkLong)
         {
             return MathResult<decimal>.Fail(MathErrorCode.DimensionMismatch);
         }
@@ -1620,44 +1622,60 @@ public static partial class DslProbabilityDistributionsMath
             return MathResult<decimal>.Fail(MathErrorCode.NonFiniteResult);
         }
 
-        Span<double> chol = stackalloc double[k * k];
-        MathErrorCode cholErr = DslLinearAlgebraMath.MatChol(cov, k, chol, ref budget);
-        if (cholErr == MathErrorCode.BudgetExceeded || cholErr == MathErrorCode.NonFiniteResult)
+        int kk = (int)kkLong;
+        long total = kkLong + k;
+        if (total > int.MaxValue)
         {
-            return MathResult<decimal>.Fail(cholErr);
+            return MathResult<decimal>.Fail(MathErrorCode.DimensionMismatch);
         }
 
-        if (cholErr != MathErrorCode.None)
+        double[]? rented = total <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent((int)total);
+        Span<double> work = rented is null ? stackalloc double[(int)total] : rented.AsSpan(0, (int)total);
+        try
         {
-            return MathResult<decimal>.Fail(MathErrorCode.DomainError);
-        }
+            Span<double> chol = work.Slice(0, kk);
+            Span<double> z = work.Slice(kk, k);
+            MathErrorCode cholErr = DslLargeLinearAlgebraMath.MatChol(cov, k, chol, ref budget, maxDim);
+            if (cholErr == MathErrorCode.BudgetExceeded || cholErr == MathErrorCode.NonFiniteResult)
+            {
+                return MathResult<decimal>.Fail(cholErr);
+            }
 
-        Span<double> z = stackalloc double[k];
-        double logDetHalf = 0.0;
-        double quad = 0.0;
-        for (int i = 0; i < k; i++)
-        {
-            double diag = chol[i * k + i];
-            if (!(diag > 0.0) || !double.IsFinite(diag))
+            if (cholErr != MathErrorCode.None)
             {
                 return MathResult<decimal>.Fail(MathErrorCode.DomainError);
             }
 
-            logDetHalf += Math.Log(diag);
-            double sum = x[i] - mu[i];
-            int rowOff = i * k;
-            for (int j = 0; j < i; j++)
+            double logDetHalf = 0.0;
+            double quad = 0.0;
+            for (int i = 0; i < k; i++)
             {
-                sum -= chol[rowOff + j] * z[j];
+                double diag = chol[i * k + i];
+                if (!(diag > 0.0) || !double.IsFinite(diag))
+                {
+                    return MathResult<decimal>.Fail(MathErrorCode.DomainError);
+                }
+
+                logDetHalf += Math.Log(diag);
+                double sum = x[i] - mu[i];
+                int rowOff = i * k;
+                for (int j = 0; j < i; j++)
+                {
+                    sum -= chol[rowOff + j] * z[j];
+                }
+
+                double zi = sum / diag;
+                z[i] = zi;
+                quad += zi * zi;
             }
 
-            double zi = sum / diag;
-            z[i] = zi;
-            quad += zi * zi;
+            double logPdf = -0.5 * ((k * Math.Log(MathConstants.TwoPi)) + (2.0 * logDetHalf) + quad);
+            return DslElementaryMath.NarrowDouble(logPdf);
         }
-
-        double logPdf = -0.5 * ((k * Math.Log(MathConstants.TwoPi)) + (2.0 * logDetHalf) + quad);
-        return DslElementaryMath.NarrowDouble(logPdf);
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     /// <summary>

@@ -174,6 +174,22 @@ public sealed class ExecutionToolsTests : IDisposable
 
     private static readonly string[] ExecutionToolNames = { "sa_start_training", "sa_get_training_status", "sa_cancel_training", "sa_run_onnx_prediction", "sa_start_rl_training", "sa_start_portfolio_rl_training", "sa_get_rl_playback", "sa_get_model_attention", "sa_list_training_jobs" };
 
+    // ---- training limits: only a host that passes a source reads the user's files --------------------------------------------------
+
+    [Fact]
+    public void WithoutALimitSource_TheCompositionHoldsNothingThatReadsTheUsersTrainingFiles()
+    {
+        using McpServerRuntime without = McpServerComposition.Create(Configuration(), new LogSink(new StringWriter()), enableExecution: true);
+        var source = new FixedTrainingLimitSource(new StockAnalyzer.Core.Services.TrainingLimitSnapshot(new TrainingResourceOverrides(), null, null, 1, 1));
+        using McpServerRuntime withOne = McpServerComposition.Create(Configuration(), new LogSink(new StringWriter()), enableExecution: true,
+            executionGateway: _gateway, trainingLimitSource: source);
+
+        Assert.Null(without.Services.GetService<StockAnalyzer.Core.Services.ITrainingLimitSource>());
+        Assert.Null(without.Services.GetService<StockAnalyzer.Core.Services.ITrainingResourceSettings>());
+        Assert.Null(without.Services.GetService<StockAnalyzer.Core.Services.IPerformanceProfileService>());
+        Assert.Same(source, withOne.Services.GetService<StockAnalyzer.Core.Services.ITrainingLimitSource>());
+    }
+
     // ---- AT-4.1 / AT-4.3: offered only on request, with honest annotations --------------------------------------------------------
 
     [Fact]
@@ -460,6 +476,7 @@ public sealed class ExecutionToolsTests : IDisposable
         { "invalid-pascal-case", "hyperparameters" },
         { "busy", null },
         { "python", null },
+        { "python-configured", null },
         { "path-too-long", null },
     };
 
@@ -474,6 +491,7 @@ public sealed class ExecutionToolsTests : IDisposable
             "invalid-pascal-case" => new ExecutionRequestInvalidException("Hyperparameters are wrong.", "Hyperparameters", new ArgumentException("x")),
             "busy" => new ExecutionBusyException(),
             "path-too-long" => new ExecutionPathTooLongException(263),
+            "python-configured" => new PythonEnvironmentMissingException(configuredPath: true),
             _ => new PythonEnvironmentMissingException(),
         };
 
@@ -481,13 +499,21 @@ public sealed class ExecutionToolsTests : IDisposable
 
         JsonElement error = McpTestSupport.Structured(response);
         Assert.True(McpTestSupport.IsError(response));
-        string expectedCode = refusal switch { "busy" => "EXECUTION_BUSY", "python" => "PYTHON_ENV_MISSING", "path-too-long" => "SANDBOX_PATH_TOO_LONG", _ => "INVALID_ARGUMENT" };
+        string expectedCode = refusal switch { "busy" => "EXECUTION_BUSY", "python" or "python-configured" => "PYTHON_ENV_MISSING", "path-too-long" => "SANDBOX_PATH_TOO_LONG", _ => "INVALID_ARGUMENT" };
         Assert.Equal(expectedCode, McpTestSupport.ErrorCodeOf(response));
         Assert.Equal(parameter, error.TryGetProperty("param", out JsonElement param) ? param.GetString() : null);
         if (refusal == "python")
         {
-            // AT-4.2b: the hint is the fixed sentence and no path.
-            Assert.Equal("Start StockAnalyzer once to install the embedded Python.", error.GetProperty("hint").GetString());
+            // AT-4.2b: the hint is the fixed sentence and no path. Outside Windows there is no embedded Python to install.
+            Assert.Equal(
+                OperatingSystem.IsWindows() ? "Start StockAnalyzer once to install the embedded Python." : ExecutionToolSupport.NonWindowsPythonHint,
+                error.GetProperty("hint").GetString());
+            Assert.DoesNotContain(":\\", error.ToString());
+        }
+
+        if (refusal == "python-configured")
+        {
+            Assert.Equal(ExecutionToolSupport.ConfiguredPythonHint, error.GetProperty("hint").GetString());
             Assert.DoesNotContain(":\\", error.ToString());
         }
 

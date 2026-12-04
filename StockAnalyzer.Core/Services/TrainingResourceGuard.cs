@@ -12,6 +12,8 @@ public static class TrainingResourceGuard
     private const long TensorShareDivisor = 8L;
     private const long EcoMaxTensorSizeMiB = 128L;
     private const long LowMemoryBudgetThresholdMiB = 2048L;
+    private const string TensorEnvironmentVariable = "SA_MAX_COMPOSED_TENSOR_SIZE_MB";
+    private const string SamplesEnvironmentVariable = "SA_MAX_COMPOSED_BATCH_SAMPLES";
 
     public static void Validate(TrainingJobConfig config, TrainingResourceOverrides limits)
         => Validate(config, Resolve(limits));
@@ -23,7 +25,7 @@ public static class TrainingResourceGuard
     /// Resolves training resource limits using strict 3-tier precedence:
     /// Tier 1 (explicit <see cref="TrainingResourceOverrides"/> / process env vars) &gt;
     /// Tier 2 (<see cref="ResolvedPerformanceResources"/> active profile memory budget) &gt;
-    /// Tier 3 (static <see cref="TrainingResourceOverrides"/> maximums).
+    /// Tier 3 (the legacy values of <see cref="TrainingResourceOverrides"/>, which this method never exceeds).
     /// </summary>
     public static TrainingResourceLimits Resolve(
         TrainingResourceOverrides limits,
@@ -34,7 +36,7 @@ public static class TrainingResourceGuard
         int maxChannels = EffectiveLimit(limits.MaxChannels, "SA_MAX_COMPOSED_CHANNELS",
             TrainingResourceOverrides.MaximumChannels);
 
-        int profileTensorFallback = TrainingResourceOverrides.MaximumTensorSizeMiB;
+        int profileTensorFallback = TrainingResourceOverrides.LegacyTensorSizeMiB;
         if (profileResources is not null &&
             profileResources.MaxWorkingMemoryBudgetBytes.Source != EffectiveResourceSource.LegacyFallback)
         {
@@ -45,13 +47,15 @@ public static class TrainingResourceGuard
             {
                 scaledMiB = Math.Min(scaledMiB, EcoMaxTensorSizeMiB);
             }
-            profileTensorFallback = (int)Math.Clamp(scaledMiB, TrainingResourceOverrides.Minimum, TrainingResourceOverrides.MaximumTensorSizeMiB);
+            profileTensorFallback = (int)Math.Clamp(scaledMiB, TrainingResourceOverrides.Minimum, TrainingResourceOverrides.LegacyTensorSizeMiB);
         }
 
-        int maxMiB = EffectiveLimit(limits.MaxTensorSizeMiB, "SA_MAX_COMPOSED_TENSOR_SIZE_MB",
-            TrainingResourceOverrides.MaximumTensorSizeMiB, profileTensorFallback);
-        int maxSamples = EffectiveLimit(limits.MaxSamples, "SA_MAX_COMPOSED_BATCH_SAMPLES",
-            TrainingResourceOverrides.MaximumSamples);
+        // This overload never raises a limit: RL, previews and hosts without a limit source stay at the legacy values even when a
+        // setting or the environment names more. Supervised training raises them through TrainingCapPolicy (ResolveForJob).
+        int maxMiB = Math.Min(EffectiveLimit(limits.MaxTensorSizeMiB, TensorEnvironmentVariable,
+            TrainingResourceOverrides.LegacyTensorSizeMiB, profileTensorFallback), TrainingResourceOverrides.LegacyTensorSizeMiB);
+        int maxSamples = Math.Min(EffectiveLimit(limits.MaxSamples, SamplesEnvironmentVariable,
+            TrainingResourceOverrides.LegacyCap), TrainingResourceOverrides.LegacyCap);
         var resolved = new TrainingResourceLimits(TrainingResourceLimits.CurrentContractVersion,
             maxChannels, maxMiB, maxSamples, TrainingResourceOverrides.MaximumEvaluationFolds,
             TrainingResourceOverrides.MaximumFeatureLag, TrainingResourceOverrides.MaximumEnsembleMembers,
@@ -59,6 +63,48 @@ public static class TrainingResourceGuard
         resolved.Validate();
         return resolved;
     }
+
+    /// <summary>
+    /// The limits of one supervised training run. Without a snapshot the result is that of <see cref="Resolve(TrainingResourceOverrides, ResolvedPerformanceResources?)"/>;
+    /// with one, <see cref="TrainingCapPolicy"/> may raise the sample and tensor limits. The application and the MCP sandbox both call this.
+    /// </summary>
+    public static TrainingJobLimits ResolveForJob(TrainingJobConfig config, TrainingLimitSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        config.Validate();
+        return PreviewForJob(config, snapshot);
+    }
+
+    /// <summary>
+    /// The same decision without validating the configuration: the wizard shows the limit of input that is not finished yet. A run always uses
+    /// <see cref="ResolveForJob"/>.
+    /// </summary>
+    public static TrainingJobLimits PreviewForJob(TrainingJobConfig config, TrainingLimitSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(snapshot);
+        TrainingResourceLimits today = Resolve(snapshot.Overrides, snapshot.ProfileResources);
+        TrainingCapDecision decision = TrainingCapPolicy.Decide(new TrainingCapRequest(
+            config.Framework,
+            config.WindowSize,
+            config.ExpandedFeatureChannelCount(),
+            config.FixedZScore,
+            TrainingCapPolicy.IsMeasuredShape(config),
+            snapshot.Overrides.MaxSamples,
+            snapshot.Overrides.MaxTensorSizeMiB,
+            ReadEnvironment(SamplesEnvironmentVariable, TrainingResourceOverrides.AbsoluteMaximumSamples),
+            ReadEnvironment(TensorEnvironmentVariable, TrainingResourceOverrides.AbsoluteMaximumTensorSizeMiB),
+            today.MaxTensorSizeMiB,
+            snapshot.BudgetBytes,
+            snapshot.HardBudgetBytes));
+        TrainingResourceLimits limits = today with { MaxSamples = decision.MaxSamples, MaxTensorSizeMiB = decision.MaxTensorSizeMiB };
+        limits.Validate();
+        return new TrainingJobLimits(limits, decision);
+    }
+
+    private static int? ReadEnvironment(string name, int maximum)
+        => int.TryParse(Environment.GetEnvironmentVariable(name), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)
+            && value >= TrainingResourceOverrides.Minimum && value <= maximum ? value : null;
 
     public static void Validate(TrainingJobConfig config, TrainingResourceLimits limits)
     {

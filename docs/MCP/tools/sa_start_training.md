@@ -6,6 +6,8 @@
 
 Starts one supervised training job (the Training Wizard's path) on stored daily bars and returns at once with a jobId; poll sa_get_training_status until the state is final. The model is written to a temporary folder that is removed when the server stops: nothing is saved under Data and nothing is registered. Fixed by the server: daily bars, OHLCV min-max features, a fresh model, no ensemble. Frameworks, architectures and hyperparameters (names, defaults, ranges) are listed in sa_get_capabilities under execution. Only a limited number of jobs run at once (EXECUTION_BUSY). A server whose temporary folder path is too long for the trainer is refused before anything is created (SANDBOX_PATH_TOO_LONG).
 
+The sample and tensor limits follow the same rules as the Training Wizard, from the saved training limits and the performance profile read once at start-up (never written; restart after a change). Without a saved or environment value the sample limit is 10000, or up to 40000 for a measured shape (at most 5 input channels, window at most 60, LightGBM or lstm, default or smaller model size, no fixed z-score or CPCV). When the limits carry a warning (for example a value that was lowered, or a risk of running out of memory), the first line of the job's messages starts with "Training limits" and names the effective limits and the warnings; without a warning there is no such line. A settings file that cannot be read refuses the job.
+
 ## Arguments (`inputSchema`)
 
 | Argument | Type | Req | Constraints / Default | Description |

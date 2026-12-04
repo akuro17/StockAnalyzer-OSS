@@ -231,6 +231,7 @@
                         <MenuItem Header="{l:Localize Menu_Screener}" AutomationProperties.AutomationId="Menu_Screener" Command="{Binding OpenScreenerCommand}"/>
                         <MenuItem Header="{l:Localize Menu_Backtest}" AutomationProperties.AutomationId="Menu_Backtest" Command="{Binding OpenBacktestWindowCommand}"/>
                         <MenuItem Header="{l:Localize Menu_IndicatorSettings}" AutomationProperties.AutomationId="Menu_IndicatorSettings" Command="{Binding OpenSettingsCommand}"/>
+                        <MenuItem Header="{l:Localize Menu_DslWorkbench}" AutomationProperties.AutomationId="Menu_DslWorkbench" Command="{Binding OpenDslWorkbenchCommand}"/>
                         <Separator/>
                         <MenuItem Header="{l:Localize Menu_ModelTraining}" AutomationProperties.AutomationId="{x:Static rlui:ToolsMenuUiConstants.ModelTraining}">
                             <MenuItem Header="{l:Localize Menu_TrainingWizard}" AutomationProperties.AutomationId="Menu_TrainingWizard" Command="{Binding OpenTrainingWizardCommand}"/>

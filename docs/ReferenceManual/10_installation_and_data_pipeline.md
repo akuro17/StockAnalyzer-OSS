@@ -216,3 +216,25 @@ How each step treats an invalid bar:
 | Backtest tools | Refuse to run when a stored bar of the symbol is invalid: the error `INVALID_ARGUMENT` names the symbol, the first invalid bar and its violation codes. The message advises checking `sa_get_symbol_coverage` and re-fetching the symbol's history. No automatic repair is made. |
 
 Check `invalidBarCount` with `sa_get_symbol_coverage` before you run a backtest on a symbol.
+
+---
+
+## 7. Python interpreters
+
+`Python:PythonPath` (document 01) names a Python interpreter in `appsettings.json`; the MCP server reads the `appsettings.json` in its own folder. The features do not treat it the same way:
+
+| Feature | Interpreter when `PythonPath` is set and usable | `PythonPath` set but the file is missing | `PythonPath` not set |
+|---|---|---|---|
+| Application: data update and other Python scripts | the configured file | ignored without a message: the same interpreter as when it is not set, except that the installation of the embedded Python is not offered | Windows: the embedded Python; macOS and Linux: `python3` |
+| Application: supervised training | the configured file | the same fallback; the run fails when the resulting file does not exist | Windows: the embedded Python; macOS and Linux: the run fails |
+| Application: Python server (named pipe) | the configured file | error | Windows: the embedded Python, installed if needed; macOS and Linux: error |
+| MCP server: supervised training (`sa_start_training`) | the configured file; it must be a full path without surrounding spaces or quotes | refused with `PYTHON_ENV_MISSING` | the embedded Python; refused when there is none (always on macOS and Linux) |
+| Reinforcement learning (application and MCP server) | not used | not used | always the virtual environment `StockAnalyzer.Python/.venv` |
+
+The interpreter needs the packages of the feature that runs it. Which Python runtime the application's in-process Python loads when `PythonPath` is set, and training on a real macOS or Linux machine, have not been verified.
+
+---
+
+## 8. Folders the MCP server needs
+
+The MCP server never creates anything in the data folder. It needs all of these before it starts: the folders `Data/Daily/`, `Data/Weekly/`, `Data/Monthly/` and `Data/Metadata/`, and the ticker list (section 2). When one of them is missing, the data tools return empty results (no symbol is listed), and the server names the missing settings in a message on standard error: `The data folder is incomplete (...)`. Create the missing items and restart the server.

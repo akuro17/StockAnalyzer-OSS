@@ -294,8 +294,13 @@ public sealed class ExecutionPathTooLongException(int requiredChars)
     public int RequiredChars { get; } = requiredChars;
 }
 
-/// <summary>No Python interpreter is installed (the gateway never installs one).</summary>
-public sealed class PythonEnvironmentMissingException() : InvalidOperationException("The Python interpreter is not installed.");
+/// <summary>No Python interpreter can be used (the gateway never installs one).</summary>
+public sealed class PythonEnvironmentMissingException(bool configuredPath = false)
+    : InvalidOperationException(configuredPath ? "The configured Python interpreter cannot be used." : "The Python interpreter is not installed.")
+{
+    /// <summary>True when the interpreter set in the settings is the one that cannot be used.</summary>
+    public bool ConfiguredPath { get; } = configuredPath;
+}
 
 /// <summary>
 /// The managed Python environment of reinforcement learning (the application's own <c>.venv</c>, not the embedded interpreter) does not exist, or its

@@ -76,13 +76,41 @@ public sealed class PerformanceProfileService : IPerformanceProfileService
     {
     }
 
+    /// <summary>
+    /// Creates a profile service instance bound to an explicit <paramref name="configFilePath"/>
+    /// for headless/read-only hosts without touching the default application config path.
+    /// </summary>
+    public static PerformanceProfileService CreateFromConfigPath(
+        string configFilePath,
+        ILogger<PerformanceProfileService>? logger = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(configFilePath);
+        return new PerformanceProfileService(
+            configFilePath: configFilePath,
+            snapshot: null,
+            startupGpuOverrideBytes: null,
+            legacyRenderingOptions: null,
+            legacyInfrastructureOptions: null,
+            logger: logger);
+    }
+
+    /// <summary>
+    /// The same instance for a read-only host: loading writes nothing, so an empty or corrupt file is not copied beside itself.
+    /// </summary>
+    public static PerformanceProfileService CreateForReadOnlyHost(string configFilePath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(configFilePath);
+        return new PerformanceProfileService(configFilePath: configFilePath, backUpCorruptFile: false);
+    }
+
     internal PerformanceProfileService(
         string? configFilePath,
         HardwareCapabilitySnapshot? snapshot = null,
         long? startupGpuOverrideBytes = null,
         IOptions<RenderingSettings>? legacyRenderingOptions = null,
         IOptions<InfrastructureSettings>? legacyInfrastructureOptions = null,
-        ILogger<PerformanceProfileService>? logger = null)
+        ILogger<PerformanceProfileService>? logger = null,
+        bool backUpCorruptFile = true)
     {
         _configFilePath = string.IsNullOrWhiteSpace(configFilePath)
             ? PathDiscovery.ResolveConfigPathWithoutCreating(PerformanceProfile.ConfigFileName)
@@ -104,7 +132,7 @@ public sealed class PerformanceProfileService : IPerformanceProfileService
             _builtInCatalog[PerformanceProfile.BuiltInAutoId]
         };
 
-        if (PerformanceProfileStartupReader.TryLoadStore(_configFilePath, out var store, out var loadError))
+        if (PerformanceProfileStartupReader.TryLoadStore(_configFilePath, out var store, out var loadError, backUpCorruptFile))
         {
             _hasExplicitPersistedProfile = true;
             _customProfiles = store.CustomProfiles.Select(NormalizeCustomProfile).ToList();

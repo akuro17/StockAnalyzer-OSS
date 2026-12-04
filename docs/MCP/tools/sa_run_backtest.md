@@ -28,6 +28,7 @@ Other facts a client needs:
 - profitFactor swings widely when lossTrades is very small; read it together with lossTrades, winRate and payoffRatio.
 - Only the Legacy execution model is available through MCP; the Backtest window also offers StrictEvidence and YFinanceApproximate.
 - For calendar-year walk-forward windows use the windows.list form of sa_run_walk_forward_analysis.
+- When an indicator side omits `outputSeriesName`, the first series of the type's `outputSeriesNames` that does not look ahead is used. For most indicators that is the main series. It is not for `GranvilleBuySignal`, `GranvilleSellSignal`, `MarketStructureBos`, `MarketStructureChoch`, `MurreyMath`, `PointAndFigure` and `Renko`: name the series for these.
 
 ## Arguments (`inputSchema`)
 

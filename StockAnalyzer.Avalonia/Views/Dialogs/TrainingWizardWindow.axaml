@@ -208,6 +208,15 @@
                                     <TextBlock Text="{Binding SampleLimitWarningDisplay}" IsVisible="{Binding HasSampleLimitWarning}" TextWrapping="Wrap"
                                                FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Semantic.Warning}"
                                                AutomationProperties.AutomationId="TrainingWizard_SampleLimitWarning"/>
+                                    <TextBlock Text="{Binding JobSampleLimitDisplay}" IsVisible="{Binding HasJobSampleLimit}" TextWrapping="Wrap"
+                                               FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}"
+                                               AutomationProperties.AutomationId="TrainingWizard_JobSampleLimit"/>
+                                    <TextBlock Text="{Binding JobEligibilityText}" IsVisible="{Binding HasJobEligibilityNote}" TextWrapping="Wrap"
+                                               FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Tertiary}"
+                                               AutomationProperties.AutomationId="TrainingWizard_SampleLimitEligibility"/>
+                                    <TextBlock Text="{Binding JobLimitNoticeDisplay}" IsVisible="{Binding HasJobLimitNotice}" TextWrapping="Wrap"
+                                               FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Semantic.Warning}"
+                                               AutomationProperties.AutomationId="TrainingWizard_SampleLimitNotice"/>
                                     <StackPanel Spacing="6">
                                         <TextBlock Text="{l:Localize TrainingWizard_Timeframe}" Classes="fieldLabel"/>
                                         <ComboBox ItemsSource="{Binding AvailableTimeframes}"

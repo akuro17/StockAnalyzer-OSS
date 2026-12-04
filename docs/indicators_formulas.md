@@ -2377,6 +2377,11 @@ definition:
     clauses:
     - fact: 'When `0.5 * Range == 0m` (smoothed range is zero), outputs the neutral midpoint `0m` (`CoreSmiIndicator`).'
     - fact: 'Following the original Blau definition, `100m * (Diff / (0.5m * Range))` is not clamped to `[-100, 100]` (retains EMA overshoot).'
+  - subject: Warm-up (`CoreSmiIndicator`, 0-based bar index)
+    clauses:
+    - fact: 'First SMI value at index `Period + Smooth1 + Smooth2 - 3` (19 with the defaults 14, 5, 3).'
+    - fact: 'A series shorter than `Period + Smooth1 + Smooth2 - 2` bars (20 with the defaults) has no value; a longer series is not held back further, so the value of a bar does not depend on how many bars follow it.'
+    - fact: 'Signal line = EMA of SMI over `SignalPeriod`; first value at index `Period + Smooth1 + Smooth2 + SignalPeriod - 4` (23 with the defaults, `SignalPeriod` 5). `SignalPeriod` is not part of the minimum series length.'
 ```
 
 ### 🧮 Formulas (Blau)

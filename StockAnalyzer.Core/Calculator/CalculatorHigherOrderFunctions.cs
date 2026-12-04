@@ -232,7 +232,10 @@ internal static partial class CalculatorHigherOrderFunctions
             case "mc_integrate":
             case "mc_integrate_se":
             {
-                if (!DslMathValidation.TryReadInt32InRange(scalars[2], DslMonteCarloMath.MinSamples, DslMonteCarloMath.MaxSamples, out int nSamples) ||
+                int maxSamples = limits.ExpansionMode == DslExpansionMode.ProfileExpanded
+                    ? DslMonteCarloMath.ExpandedMaxSamples
+                    : DslMonteCarloMath.MaxSamples;
+                if (!DslMathValidation.TryReadInt32InRange(scalars[2], DslMonteCarloMath.MinSamples, maxSamples, out int nSamples) ||
                     !DslMathValidation.TryReadUInt64Seed(scalars[3], out ulong seed))
                 {
                     return CalculatorElementaryFunctions.FromMathError(MathErrorCode.DomainError, call.NamePosition, call.Name);
@@ -252,7 +255,8 @@ internal static partial class CalculatorHigherOrderFunctions
                     seed,
                     (MonteCarloMode)modeCode,
                     ref budget,
-                    requireStandardError: call.Name == "mc_integrate_se");
+                    requireStandardError: call.Name == "mc_integrate_se",
+                    maxSamples: maxSamples);
                 rawResult = mcRes.IsOk
                     ? MathResult<double>.Ok(call.Name == "mc_integrate_se" ? mcRes.Value.StandardError : mcRes.Value.Value)
                     : MathResult<double>.Fail(mcRes.Error);
@@ -650,6 +654,22 @@ internal static partial class CalculatorHigherOrderFunctions
             tol = (double)tolDecimal;
         }
 
+        if (!TryEvaluateMaxIterArg(
+                args.Count >= 5 ? args[4] : null,
+                in scope,
+                limits,
+                ref budget,
+                in boundScope,
+                ref arena,
+                call.Name,
+                call.NamePosition,
+                out int maxIter,
+                out int maxAllowedIter,
+                out DslEvalOutcome maxIterFailure))
+        {
+            return maxIterFailure;
+        }
+
         Span<double> x0 = stackalloc double[DslOptimizationMath.MaxOptDimensions];
         Span<double> xOut = stackalloc double[DslOptimizationMath.MaxOptDimensions];
         CalculatorMatrixFunctions.CopyToDouble(arena.GetSlice(x0Outcome.Value.Array), x0.Slice(0, dim));
@@ -657,14 +677,56 @@ internal static partial class CalculatorHigherOrderFunctions
         DslEvalScope functorScope = scope with { ArenaSnapshot = arena.CreateSnapshot() };
         var objective = new AstNdScalarFunction(args[0], varNames, in functorScope, limits, in boundScope);
         MathErrorCode err = call.Name == "opt_bfgs"
-            ? DslOptimizationMath.OptBfgs(objective, x0.Slice(0, dim), tol, xOut.Slice(0, dim), ref budget)
-            : DslOptimizationMath.OptNelderMead(objective, x0.Slice(0, dim), tol, xOut.Slice(0, dim), ref budget);
+            ? DslOptimizationMath.OptBfgs(objective, x0.Slice(0, dim), tol, xOut.Slice(0, dim), ref budget, maxIter, maxAllowedIter)
+            : DslOptimizationMath.OptNelderMead(objective, x0.Slice(0, dim), tol, xOut.Slice(0, dim), ref budget, maxIter, maxAllowedIter);
         if (err != MathErrorCode.None)
         {
             return CalculatorArrayFunctions.ToEvalOutcome(FunctorFailureBridge.ToOutcome(err, ref budget, call.NamePosition, call.Name));
         }
 
         return CalculatorMatrixFunctions.NarrowArrayResult(xOut.Slice(0, dim), call.NamePosition, call.Name, ref arena);
+    }
+
+    private static bool TryEvaluateMaxIterArg(
+        CalcNode? maxIterNode,
+        in DslEvalScope scope,
+        CalculatorLimits limits,
+        ref DslExecutionBudget budget,
+        in BoundVariableScope boundScope,
+        ref DslArrayArena arena,
+        string functionName,
+        int position,
+        out int maxIter,
+        out int maxAllowedIter,
+        out DslEvalOutcome failure)
+    {
+        maxAllowedIter = limits.ExpansionMode == DslExpansionMode.ProfileExpanded
+            ? DslOptimizationMath.ExpandedMaxNdIterations
+            : DslOptimizationMath.MaxNdIterations;
+        maxIter = DslOptimizationMath.MaxNdIterations;
+        failure = default;
+
+        if (maxIterNode is null)
+        {
+            return true;
+        }
+
+        if (!TryEvaluateScalarArg(maxIterNode, in scope, limits, ref budget, in boundScope, ref arena, functionName, out decimal maxIterDecimal, out CalculatorOutcome maxIterErr))
+        {
+            failure = CalculatorArrayFunctions.ToEvalOutcome(maxIterErr);
+            return false;
+        }
+
+        if (!DslMathValidation.TryReadInt32InRange(maxIterDecimal, 1, maxAllowedIter, out maxIter))
+        {
+            failure = DslEvalOutcome.Fail(
+                CalculatorErrorCode.DomainError,
+                position,
+                $"Function '{functionName}' maxIter must be an integer in [1, {maxAllowedIter}].");
+            return false;
+        }
+
+        return true;
     }
 
     /// <summary>Reads a literal array of pairwise distinct, finite identifiers (optionally also distinct from <paramref name="reservedName"/>).</summary>
@@ -791,7 +853,10 @@ internal static partial class CalculatorHigherOrderFunctions
             }
         }
 
-        if (!DslMathValidation.TryReadInt32InRange(tail[0], DslMonteCarloMath.MinSamples, DslMonteCarloMath.MaxSamples, out int nSamples) ||
+        int maxSamples = limits.ExpansionMode == DslExpansionMode.ProfileExpanded
+            ? DslMonteCarloMath.ExpandedMaxSamples
+            : DslMonteCarloMath.MaxSamples;
+        if (!DslMathValidation.TryReadInt32InRange(tail[0], DslMonteCarloMath.MinSamples, maxSamples, out int nSamples) ||
             !DslMathValidation.TryReadUInt64Seed(tail[1], out ulong seed))
         {
             return CalculatorElementaryFunctions.FromMathError(MathErrorCode.DomainError, call.NamePosition, call.Name);
@@ -818,7 +883,8 @@ internal static partial class CalculatorHigherOrderFunctions
             seed,
             (MonteCarloMode)modeCode,
             ref budget,
-            requireStandardError: call.Name == "mc_integrate_nd_se");
+            requireStandardError: call.Name == "mc_integrate_nd_se",
+            maxSamples: maxSamples);
         if (!mcRes.IsOk)
         {
             return FunctorFailureBridge.ToOutcome(mcRes.Error, ref budget, call.NamePosition, call.Name);
@@ -941,12 +1007,13 @@ internal static partial class CalculatorHigherOrderFunctions
             return DslEvalOutcome.Ok(isProduct ? 1m : 0m);
         }
 
-        if ((long)end - start + 1L > DslArrayArena.MaxArrayLength)
+        int maxIterations = arena.EffectiveMaxArrayLength;
+        if ((long)end - start + 1L > maxIterations)
         {
             return DslEvalOutcome.Fail(
                 CalculatorErrorCode.DomainError,
                 call.NamePosition,
-                $"'{call.Name}' iteration count exceeds {DslArrayArena.MaxArrayLength}.",
+                $"'{call.Name}' iteration count exceeds {maxIterations}.",
                 call.Name);
         }
 
@@ -1541,6 +1608,22 @@ internal static partial class CalculatorHigherOrderFunctions
             tol = (double)tolDec;
         }
 
+        if (!TryEvaluateMaxIterArg(
+                args.Count >= 7 ? args[6] : null,
+                in scope,
+                limits,
+                ref budget,
+                in boundScope,
+                ref arena,
+                call.Name,
+                call.NamePosition,
+                out int maxIter,
+                out int maxAllowedIter,
+                out DslEvalOutcome maxIterFailure))
+        {
+            return maxIterFailure;
+        }
+
         Span<double> x0 = stackalloc double[dim];
         Span<double> lb = stackalloc double[dim];
         Span<double> ub = stackalloc double[dim];
@@ -1551,7 +1634,7 @@ internal static partial class CalculatorHigherOrderFunctions
 
         DslEvalScope functorScope = scope with { ArenaSnapshot = arena.CreateSnapshot() };
         var objective = new AstNdScalarFunction(args[0], varNames, in functorScope, limits, in boundScope);
-        MathErrorCode err = DslOptimizationMath.OptLbfgsb(objective, x0, lb, ub, tol, xRes, ref budget);
+        MathErrorCode err = DslOptimizationMath.OptLbfgsb(objective, x0, lb, ub, tol, xRes, ref budget, maxIter, maxAllowedIter);
         if (err != MathErrorCode.None)
         {
             return CalculatorArrayFunctions.ToEvalOutcome(FunctorFailureBridge.ToOutcome(err, ref budget, call.NamePosition, call.Name));

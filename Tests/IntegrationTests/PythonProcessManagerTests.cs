@@ -12,7 +12,7 @@ namespace StockAnalyzer.Core.Tests.Services
         public async Task TestPingAsync()
         {
             // Arrange
-            var settings = new StockAnalyzer.Avalonia.Services.MockStockAnalyzerSettings();
+            var settings = new StockAnalyzer.Core.Tests.TestHelpers.PythonIpcTestSettingsBase();
             await using var service = new PythonService(settings);
             
             // Act
@@ -29,7 +29,7 @@ namespace StockAnalyzer.Core.Tests.Services
         public async Task TestSendCandlesAsync()
         {
             // Arrange
-            var settings = new StockAnalyzer.Avalonia.Services.MockStockAnalyzerSettings();
+            var settings = new StockAnalyzer.Core.Tests.TestHelpers.PythonIpcTestSettingsBase();
             await using var service = new PythonService(settings);
             await service.InitializeExternalProcessAsync();
 

@@ -3322,7 +3322,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                 // RangeSplineObject this made HitTest() (which early-returns false when
                 // its extracted points are empty) fail, so the restored object couldn't
                 // even be selected -- let alone dragged or deleted -- until touched.
-                RecalculateRestoredDeferredComputationObjects(vm.ObjectManager, candles, vm.IndicatorResults, vm.Indicators, vm.Symbol);
+                RecalculateRestoredDeferredComputationObjects(vm.ObjectManager, candles, vm.IndicatorResults, vm.Indicators, vm.Symbol, vm.GetConfiguredDslExecutionOps());
                 vm.RequestRender(RenderReason.DataChanged);
 
                 if (vm.Candles.Count > 0)
@@ -3376,11 +3376,17 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     /// RangeSplineObject / FixedRangeVolumeProfileObject / KalmanFilterProjectionObject /
     /// HarmonicPatternObject / AutoElliottWaveObject / GeometricPatternObject).
     /// </summary>
-    private static void RecalculateRestoredDeferredComputationObjects(Drawing.ChartObjectManager objectManager, IReadOnlyList<CoreCandleData> candles, IReadOnlyDictionary<string, IIndicatorResult>? indicatorResults = null, IReadOnlyList<CoreIndicatorSettings>? indicatorSettings = null, string symbol = "")
+    private int? GetConfiguredDslExecutionOps()
+    {
+        var resources = _performanceProfileService?.ResolveEffectiveResources();
+        return resources is null ? null : Core.Calculator.CalculatorLimits.ResolveMaxExecutionOps(resources);
+    }
+
+    private static void RecalculateRestoredDeferredComputationObjects(Drawing.ChartObjectManager objectManager, IReadOnlyList<CoreCandleData> candles, IReadOnlyDictionary<string, IIndicatorResult>? indicatorResults = null, IReadOnlyList<CoreIndicatorSettings>? indicatorSettings = null, string symbol = "", int? maxDslExecutionOps = null)
     {
         if (candles.Count == 0) return;
 
-        var context = new Drawing.DrawingCalculationContext(candles, indicatorResults, indicatorSettings, symbol);
+        var context = new Drawing.DrawingCalculationContext(candles, indicatorResults, indicatorSettings, symbol, maxDslExecutionOps);
         foreach (var obj in objectManager.Objects)
         {
             Drawing.DeferredComputationRecalculator.TryRecalculate(obj, context);
@@ -3830,9 +3836,10 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             }
         }
 
+        int? maxDslOps = GetConfiguredDslExecutionOps();
         if (!shouldOffload)
         {
-            var context = new Drawing.DrawingCalculationContext(candles, indicatorResults, indicatorSettings, symbol);
+            var context = new Drawing.DrawingCalculationContext(candles, indicatorResults, indicatorSettings, symbol, maxDslOps);
             foreach (var obj in objects)
             {
                 Drawing.DeferredComputationRecalculator.TryRecalculate(obj, context);
@@ -3849,7 +3856,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         Task.Run(() =>
         {
             if (ct.IsCancellationRequested || _isDisposed) return;
-            var context = new Drawing.DrawingCalculationContext(candleSnapshot, indicatorResults, settingsSnapshot, symbol);
+            var context = new Drawing.DrawingCalculationContext(candleSnapshot, indicatorResults, settingsSnapshot, symbol, maxDslOps);
             foreach (var obj in objectSnapshot)
             {
                 if (ct.IsCancellationRequested || _isDisposed || generation != Volatile.Read(ref _deferredRecalcGeneration))
@@ -3874,9 +3881,10 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
     private void ScheduleSingleObjectRecalculation(Drawing.IChartObject obj, IReadOnlyList<CoreCandleData> candles, TimeSpan timeframeSpan)
     {
+        int? maxDslOps = GetConfiguredDslExecutionOps();
         if (!ShouldOffloadDeferredObject(obj, candles.Count, GetAsyncOffloadThreshold()))
         {
-            if (TryRecalculateSingleObject(obj, candles, timeframeSpan))
+            if (TryRecalculateSingleObject(obj, candles, timeframeSpan, maxDslOps))
             {
                 RequestRender(RenderReason.DataChanged);
             }
@@ -3894,7 +3902,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                 return;
             }
 
-            if (TryRecalculateSingleObject(obj, candleSnapshot, timeframeSpan)
+            if (TryRecalculateSingleObject(obj, candleSnapshot, timeframeSpan, maxDslOps)
                 && !ct.IsCancellationRequested
                 && !_isDisposed
                 && generation == Volatile.Read(ref _deferredRecalcGeneration))
@@ -3953,7 +3961,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             Drawing.InterpolationCurveObjectBase or
             Drawing.IRangeAnalysisDrawing;
 
-    private static bool TryRecalculateSingleObject(Drawing.IChartObject obj, IReadOnlyList<CoreCandleData> candles, TimeSpan timeframeSpan)
+    private static bool TryRecalculateSingleObject(Drawing.IChartObject obj, IReadOnlyList<CoreCandleData> candles, TimeSpan timeframeSpan, int? maxDslOps = null)
     {
         switch (obj)
         {
@@ -4006,7 +4014,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             case Drawing.DistributionRangeObject:
             case Drawing.InterpolationCurveObjectBase:
             case Drawing.IRangeAnalysisDrawing:
-                Drawing.DeferredComputationRecalculator.TryRecalculate(obj, candles);
+                Drawing.DeferredComputationRecalculator.TryRecalculate(obj, new Drawing.DrawingCalculationContext(candles, MaxDslExecutionOps: maxDslOps));
                 return true;
             default:
                 return false;

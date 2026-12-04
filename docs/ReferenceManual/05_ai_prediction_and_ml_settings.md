@@ -93,24 +93,26 @@ Defines an ensemble of multiple trained ONNX model generations combining their c
 | **Managing Class** | `StockAnalyzer.Core.Services.TrainingResourceSettings` (`ITrainingResourceSettings`) |
 | **Schema Version** | `1` (`schema_version = 1` required) |
 
-Protects system memory and prevents OOM crashes during model training in the Training Wizard.
+Optional limits for training runs (Settings > Training Wizard). A limit that is absent or `null` is not set by this file: the matching environment variable is used, and without it the default. The MCP server reads this file only with `--enable-execution`, once at start-up, and never writes it; restart the server after a change. Reinforcement learning applies only values below 10000 samples and 256 MiB.
 
 ### Schema Specification
 
-| Property | Type | Default | Description |
-|---|---|---|---|
-| `schema_version` | `integer` | `1` | Schema version identifier (strictly enforced; unexpected version aborts load). |
-| `max_channels` | `integer` | `64` | Maximum combined input feature channels allowed for dataset generation. |
-| `max_tensor_size_mib` | `integer` | `1024` | Maximum memory footprint in MiB allocated to training batch tensors. |
-| `max_samples` | `integer` | `100000` | Maximum historical time-series samples included in training dataset. |
+| Property | Type | Range | When not set | Description |
+|---|---|---|---|---|
+| `schema_version` | `integer` | `1` | required | Schema version identifier; another value makes the load fail. |
+| `max_channels` | `integer` or `null` | `1`..`1024` | `SA_MAX_COMPOSED_CHANNELS`, else `1024` | Most expanded input feature channels. |
+| `max_tensor_size_mib` | `integer` or `null` | `1`..`1048576` | `SA_MAX_COMPOSED_TENSOR_SIZE_MB`, else `256`, or less when the active performance profile gives a smaller memory budget; a supervised run with more than `10000` samples gets what they need | Most memory of one input window and of the training population, in MiB. |
+| `max_samples` | `integer` or `null` | `1`..`1048576` | `SA_MAX_COMPOSED_BATCH_SAMPLES`, else the automatic value: `10000`, or up to `40000` for supervised training of a measured shape | Most samples of a training dataset. A value above what the machine can hold is lowered when a run starts. |
+
+A value outside its range makes the whole file fail to load. An older version of the application cannot load values above `256` MiB or `10000` samples and then refuses to start training.
 
 ### Reference Example
 ```json
 {
   "schema_version": 1,
   "max_channels": 64,
-  "max_tensor_size_mib": 1024,
-  "max_samples": 100000
+  "max_tensor_size_mib": 128,
+  "max_samples": 5000
 }
 ```
 

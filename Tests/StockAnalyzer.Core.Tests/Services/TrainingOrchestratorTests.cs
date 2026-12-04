@@ -803,6 +803,130 @@ namespace StockAnalyzer.Core.Tests.Services
 
         // --- fixtures ------------------------------------------------------
 
+        /// <summary>A second run waits for the training coordinator, says so, and neither a cancel nor the first run's end leaves it blocked.</summary>
+        [Fact]
+        public async Task ASecondRun_WaitsForTheTrainingCoordinator_AndCancellingItLeavesTheCoordinatorUsable()
+        {
+            using var inner = new ResourceBudgetCoordinator(explicitCeilingBytes: 256L * 1024 * 1024);
+            var orchestrator = new TrainingOrchestrator(new FakePythonService(WriteFakeInterpreter(SuccessBatch)), s_indicatorChannelExporter,
+                trainingBudgetCoordinator: new TrainingBudgetCoordinator(inner));
+            Assert.True(inner.TryAcquire(inner.EffectiveCeilingBytes, out IDisposable? first));
+
+            var waiting = new SyncProgress<TrainingProgress>();
+            using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            Task<TrainingRunResult> second = orchestrator.StartTrainingAsync(ValidConfig(), waiting, cancel.Token);
+            Assert.False(second.IsCompleted);
+            Assert.Contains(waiting.Updates, r => r.Stage == TrainingOrchestrator.WaitingForTrainingStage);
+
+            cancel.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => second.WaitAsync(TimeSpan.FromSeconds(60)));
+
+            first!.Dispose();
+            TrainingRunResult third = await orchestrator.StartTrainingAsync(ValidConfig()).WaitAsync(TimeSpan.FromSeconds(60));
+            Assert.True(third.Success);
+            Assert.Equal(0, inner.CurrentReservedBytes);
+        }
+
+        /// <summary>A wait for the shared coordinator is a wait for other work, so it is not reported as waiting for another training job.</summary>
+        [Fact]
+        public async Task AWaitForTheSharedCoordinator_IsNotReportedAsAWaitForAnotherTraining()
+        {
+            using var shared = new ResourceBudgetCoordinator(explicitCeilingBytes: 256L * 1024 * 1024);
+            using var training = new ResourceBudgetCoordinator(explicitCeilingBytes: 256L * 1024 * 1024);
+            var orchestrator = new TrainingOrchestrator(new FakePythonService(WriteFakeInterpreter(SuccessBatch)), s_indicatorChannelExporter,
+                resourceBudgetCoordinator: shared, trainingBudgetCoordinator: new TrainingBudgetCoordinator(training));
+            Assert.True(shared.TryAcquire(shared.EffectiveCeilingBytes, out IDisposable? other));
+
+            var updates = new SyncProgress<TrainingProgress>();
+            using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            Task<TrainingRunResult> run = orchestrator.StartTrainingAsync(ValidConfig(), updates, cancel.Token);
+            Assert.False(run.IsCompleted);
+            Assert.DoesNotContain(updates.Updates, r => r.Stage == TrainingOrchestrator.WaitingForTrainingStage);
+
+            other!.Dispose();
+            Assert.True((await run.WaitAsync(TimeSpan.FromSeconds(60))).Success);
+            Assert.DoesNotContain(updates.Updates, r => r.Stage == TrainingOrchestrator.StartingStage);
+        }
+
+        [Fact]
+        public async Task AnAdmittedRun_ReplacesTheWaitingStageBeforeTheTrainerReports()
+        {
+            using var inner = new ResourceBudgetCoordinator(explicitCeilingBytes: 256L * 1024 * 1024);
+            var orchestrator = new TrainingOrchestrator(new FakePythonService(WriteFakeInterpreter(SuccessBatch)), s_indicatorChannelExporter,
+                trainingBudgetCoordinator: new TrainingBudgetCoordinator(inner));
+            Assert.True(inner.TryAcquire(inner.EffectiveCeilingBytes, out IDisposable? first));
+            var updates = new SyncProgress<TrainingProgress>();
+
+            Task<TrainingRunResult> run = orchestrator.StartTrainingAsync(ValidConfig(), updates);
+            Assert.False(run.IsCompleted);
+            first!.Dispose();
+            Assert.True((await run.WaitAsync(TimeSpan.FromSeconds(60))).Success);
+
+            string?[] stages = updates.Updates.Select(r => r.Stage).ToArray();
+            Assert.Equal(TrainingOrchestrator.WaitingForTrainingStage, stages[0]);
+            Assert.Equal(TrainingOrchestrator.StartingStage, stages[1]);
+            Assert.Single(stages, TrainingOrchestrator.StartingStage);
+        }
+
+        /// <summary>A progress consumer that throws must not keep the reservation, whether the run is still queued or already admitted.</summary>
+        [Theory]
+        [InlineData(TrainingOrchestrator.WaitingForTrainingStage)]
+        [InlineData(TrainingOrchestrator.StartingStage)]
+        public async Task AProgressReportThatThrows_KeepsNoReservation(string failingStage)
+        {
+            using var inner = new ResourceBudgetCoordinator(explicitCeilingBytes: 256L * 1024 * 1024);
+            var orchestrator = new TrainingOrchestrator(new FakePythonService(WriteFakeInterpreter(SuccessBatch)), s_indicatorChannelExporter,
+                trainingBudgetCoordinator: new TrainingBudgetCoordinator(inner));
+            Assert.True(inner.TryAcquire(inner.EffectiveCeilingBytes, out IDisposable? first));
+            var progress = new SyncProgress<TrainingProgress>(update =>
+            {
+                if (update.Stage == failingStage) throw new NotSupportedException("consumer failed");
+            });
+
+            Task<TrainingRunResult> run = orchestrator.StartTrainingAsync(ValidConfig(), progress);
+            first!.Dispose();
+            await Assert.ThrowsAsync<NotSupportedException>(() => run.WaitAsync(TimeSpan.FromSeconds(60)));
+
+            Assert.Equal(0, inner.CurrentReservedBytes);
+        }
+
+        /// <summary>Neither a run that times out nor one that throws keeps the training reservation.</summary>
+        [Fact]
+        public async Task ARunThatTimesOutOrThrows_LeavesTheNextRunAdmitted()
+        {
+            using var inner = new ResourceBudgetCoordinator(explicitCeilingBytes: 256L * 1024 * 1024);
+            var shared = new TrainingBudgetCoordinator(inner);
+            var slow = new TrainingOrchestrator(new FakePythonService(WriteFakeInterpreter(LoopingBatch)), s_indicatorChannelExporter,
+                maxRunDurationSeconds: 3, trainingBudgetCoordinator: shared);
+            var next = new TrainingOrchestrator(new FakePythonService(WriteFakeInterpreter(SuccessBatch)), s_indicatorChannelExporter,
+                trainingBudgetCoordinator: shared);
+
+            // Cancelled at the end: a failed assertion must not leave the endless run holding its process and its job gate for the next test.
+            using var abandon = new CancellationTokenSource();
+            Task<TrainingRunResult> timingOut = slow.StartTrainingAsync(ValidConfig(), ct: abandon.Token);
+            try
+            {
+                var updates = new SyncProgress<TrainingProgress>();
+                // Another configuration: the job gate refuses a second run of the same one instead of queueing it.
+                Task<TrainingRunResult> queued = next.StartTrainingAsync(ValidConfig() with { Horizon = 6 }, updates, abandon.Token);
+                Assert.Contains(updates.Updates, r => r.Stage == TrainingOrchestrator.WaitingForTrainingStage);
+                await Assert.ThrowsAsync<TimeoutException>(() => timingOut.WaitAsync(TimeSpan.FromSeconds(60)));
+                Assert.True((await queued.WaitAsync(TimeSpan.FromSeconds(60))).Success);
+            }
+            finally
+            {
+                abandon.Cancel();
+                await timingOut.ContinueWith(static _ => { }, TaskScheduler.Default).WaitAsync(TimeSpan.FromSeconds(60));
+            }
+
+            var broken = new TrainingOrchestrator(new FakePythonService(Path.Combine(_workDir, "missing_interpreter.exe")), s_indicatorChannelExporter,
+                trainingBudgetCoordinator: shared);
+            // The interpreter does not exist, so the process cannot start.
+            await Assert.ThrowsAsync<System.ComponentModel.Win32Exception>(() => broken.StartTrainingAsync(ValidConfig()).WaitAsync(TimeSpan.FromSeconds(60)));
+            Assert.Equal(0, inner.CurrentReservedBytes);
+            Assert.True((await next.StartTrainingAsync(ValidConfig()).WaitAsync(TimeSpan.FromSeconds(60))).Success);
+        }
+
         private static TrainingJobConfig ValidConfig() => new()
         {
             Symbols = new[] { "TESTSYM" },

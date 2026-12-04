@@ -17,6 +17,7 @@ public sealed class TrainingResourceSettingsViewModel : ViewModelBase,
     private readonly ITrainingResourceSettings _settings;
     private readonly IPerformanceProfileService? _performanceProfileService;
     private readonly IDispatcherService? _dispatcher;
+    private readonly ITrainingLimitSource? _limitSource;
     private readonly object _owner = new();
     private bool _ownsPreview;
     private bool _initializing;
@@ -37,8 +38,10 @@ public sealed class TrainingResourceSettingsViewModel : ViewModelBase,
     public TrainingResourceSettingsViewModel(
         ITrainingResourceSettings settings,
         IPerformanceProfileService? performanceProfileService,
-        IDispatcherService? dispatcher = null)
+        IDispatcherService? dispatcher = null,
+        ITrainingLimitSource? limitSource = null)
     {
+        _limitSource = limitSource;
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _performanceProfileService = performanceProfileService;
         _dispatcher = dispatcher;
@@ -58,8 +61,17 @@ public sealed class TrainingResourceSettingsViewModel : ViewModelBase,
     public string IconKey => "SettingsAdvIcon";
     public int Minimum => TrainingResourceOverrides.Minimum;
     public int MaximumChannels => TrainingResourceOverrides.MaximumChannels;
-    public int MaximumTensorSizeMiB => TrainingResourceOverrides.MaximumTensorSizeMiB;
-    public int MaximumSamples => TrainingResourceOverrides.MaximumSamples;
+    // The input bounds are the absolute ones: a value above what this PC can hold is lowered when a run starts, never by the control.
+    public int MaximumTensorSizeMiB => TrainingResourceOverrides.AbsoluteMaximumTensorSizeMiB;
+    public int MaximumSamples => TrainingResourceOverrides.AbsoluteMaximumSamples;
+
+    public string TensorHelpText => TrainingSufficiencyDisplay.TensorHelp();
+    public string SampleEligibilityText => TrainingSufficiencyDisplay.Eligibility();
+
+    /// <summary>False without a limit source: the page then shows no figure of this PC.</summary>
+    public bool HasSampleGuide => _limitSource is not null;
+    public string AutomaticSamplesText => Guide() is { } guide ? TrainingSufficiencyDisplay.AutomaticSamples(guide) : string.Empty;
+    public string HardCapGuideText => Guide() is { } guide ? TrainingSufficiencyDisplay.HardCapGuide(guide) : string.Empty;
     public bool IsEditable => _ownsPreview && !_isSaveInProgress;
     public bool HasOwnershipWarning => !_ownsPreview;
     public bool IsSaveInProgress => _isSaveInProgress;
@@ -124,7 +136,7 @@ public sealed class TrainingResourceSettingsViewModel : ViewModelBase,
         set
         {
             if (!IsEditable || !SetProperty(ref _tensorEnabled, value)) return;
-            if (value && TensorValue is null) TensorValue = MaximumTensorSizeMiB;
+            if (value && TensorValue is null) TensorValue = TrainingResourceOverrides.LegacyTensorSizeMiB;
             RefreshPreview();
             NotifyInheritanceChanged();
         }
@@ -136,7 +148,7 @@ public sealed class TrainingResourceSettingsViewModel : ViewModelBase,
         set
         {
             if (!IsEditable || !SetProperty(ref _samplesEnabled, value)) return;
-            if (value && SamplesValue is null) SamplesValue = MaximumSamples;
+            if (value && SamplesValue is null) SamplesValue = TrainingResourceOverrides.LegacyCap;
             RefreshPreview();
             NotifyInheritanceChanged();
         }
@@ -171,6 +183,7 @@ public sealed class TrainingResourceSettingsViewModel : ViewModelBase,
 
     public void Activate()
     {
+        NotifySampleGuide();        // the performance settings may have changed since the page was shown last
         if (_ownsPreview || !_settings.TryAcquirePreview(_owner)) return;
         _ownsPreview = true;
         InitializeFrom(_settings.SavedSnapshot);
@@ -185,8 +198,8 @@ public sealed class TrainingResourceSettingsViewModel : ViewModelBase,
         _tensorEnabled = value.MaxTensorSizeMiB.HasValue;
         _samplesEnabled = value.MaxSamples.HasValue;
         _channelsValue = value.MaxChannels ?? MaximumChannels;
-        _tensorValue = value.MaxTensorSizeMiB ?? MaximumTensorSizeMiB;
-        _samplesValue = value.MaxSamples ?? MaximumSamples;
+        _tensorValue = value.MaxTensorSizeMiB ?? TrainingResourceOverrides.LegacyTensorSizeMiB;
+        _samplesValue = value.MaxSamples ?? TrainingResourceOverrides.LegacyCap;
         _initializing = false;
         ValidationMessage = _settings.LoadError;
         OnPropertyChanged(nameof(ChannelsEnabled));
@@ -300,11 +313,32 @@ public sealed class TrainingResourceSettingsViewModel : ViewModelBase,
     {
         if (_dispatcher is not null && !_dispatcher.CheckAccess())
         {
-            _dispatcher.Post(NotifyInheritanceChanged);
+            _dispatcher.Post(OnProfileChanged);
             return;
         }
 
+        OnProfileChanged();
+    }
+
+    private void OnProfileChanged()
+    {
         NotifyInheritanceChanged();
+        NotifySampleGuide();
+    }
+
+    private TrainingCapGuide? Guide()
+    {
+        if (_limitSource is null) return null;
+        TrainingLimitSnapshot snapshot = _limitSource.Capture();
+        return TrainingCapPolicy.ReferenceGuide(snapshot.BudgetBytes, snapshot.HardBudgetBytes);
+    }
+
+    private void NotifySampleGuide()
+    {
+        OnPropertyChanged(nameof(AutomaticSamplesText));
+        OnPropertyChanged(nameof(HardCapGuideText));
+        OnPropertyChanged(nameof(TensorHelpText));          // re-read on activation, so a language changed on another page applies
+        OnPropertyChanged(nameof(SampleEligibilityText));
     }
 
     private void NotifyInheritanceChanged()

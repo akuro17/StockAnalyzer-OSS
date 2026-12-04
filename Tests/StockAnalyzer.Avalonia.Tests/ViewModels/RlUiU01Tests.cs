@@ -182,7 +182,7 @@ public sealed partial class RlUiTests
     [InlineData("en", true, true)] [InlineData("ja", true, true)]
     public async Task U01_ActualWindowGroupsEmptyVisibilityFontsAndLocaleHaveValidBindings(string language, bool dark, bool largeFont)
     {
-        LocalizationManager.Instance.Initialize(language);
+        using var shown = new StockAnalyzer.Avalonia.Tests.TestHelpers.UiLanguage(language);
         var fonts = new FontSettingsManager(); double size = largeFont ? 24d : FontDefaults.Base;
         fonts.SetBaseFontSize(size); fonts.SetDetailFontSize(size); fonts.SetHelperFontSize(size); fonts.SetTooltipFontSize(size);
         using var chart = Chart(new ImmediateData());

@@ -15,9 +15,10 @@ public static partial class DslTimeSeriesMath
     public static MathResult<double> Acf(
         scoped ReadOnlySpan<double> series,
         int lag,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxLength = DslArrayArena.MaxArrayLength)
     {
-        if (!TryValidateSeries(series, MaxAcfLag, out int maxAllowed, out WindowMoments moments, out MathErrorCode err))
+        if (!TryValidateSeries(series, MaxAcfLag, maxLength, out int maxAllowed, out WindowMoments moments, out MathErrorCode err))
         {
             return MathResult<double>.Fail(err);
         }
@@ -27,7 +28,14 @@ public static partial class DslTimeSeriesMath
             return MathResult<double>.Fail(MathErrorCode.DomainError);
         }
 
-        if (!budget.TryConsume(1))
+        if (series.Length > DslArrayArena.MaxArrayLength)
+        {
+            if (!budget.TryConsumeOps(series.Length))
+            {
+                return MathResult<double>.Fail(MathErrorCode.BudgetExceeded);
+            }
+        }
+        else if (!budget.TryConsume(1))
         {
             return MathResult<double>.Fail(MathErrorCode.BudgetExceeded);
         }
@@ -47,9 +55,10 @@ public static partial class DslTimeSeriesMath
         scoped ReadOnlySpan<double> series,
         int maxLag,
         scoped Span<double> rOut,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxLength = DslArrayArena.MaxArrayLength)
     {
-        if (!TryValidateSeries(series, MaxAcfLag, out int maxAllowed, out WindowMoments moments, out MathErrorCode err))
+        if (!TryValidateSeries(series, MaxAcfLag, maxLength, out int maxAllowed, out WindowMoments moments, out MathErrorCode err))
         {
             return err;
         }
@@ -64,10 +73,16 @@ public static partial class DslTimeSeriesMath
             return MathErrorCode.DimensionMismatch;
         }
 
+        if (series.Length > DslArrayArena.MaxArrayLength &&
+            !budget.TryConsumeOps((long)series.Length * Math.Max(1, maxLag)))
+        {
+            return MathErrorCode.BudgetExceeded;
+        }
+
         rOut[0] = 1.0;
         for (int k = 1; k <= maxLag; k++)
         {
-            if (!budget.TryConsume(1))
+            if (series.Length <= DslArrayArena.MaxArrayLength && !budget.TryConsume(1))
             {
                 return MathErrorCode.BudgetExceeded;
             }
@@ -87,9 +102,10 @@ public static partial class DslTimeSeriesMath
     public static MathResult<double> Pacf(
         scoped ReadOnlySpan<double> series,
         int lag,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxLength = DslArrayArena.MaxArrayLength)
     {
-        if (!TryValidateSeries(series, MaxPacfLag, out int maxAllowed, out _, out MathErrorCode err))
+        if (!TryValidateSeries(series, MaxPacfLag, maxLength, out int maxAllowed, out _, out MathErrorCode err))
         {
             return MathResult<double>.Fail(err);
         }
@@ -100,7 +116,7 @@ public static partial class DslTimeSeriesMath
         }
 
         Span<double> phiOut = stackalloc double[lag];
-        MathErrorCode pacfErr = PacfSeries(series, lag, phiOut, ref budget);
+        MathErrorCode pacfErr = PacfSeries(series, lag, phiOut, ref budget, maxLength);
         return pacfErr == MathErrorCode.None
             ? MathResult<double>.Ok(phiOut[lag - 1])
             : MathResult<double>.Fail(pacfErr);
@@ -115,9 +131,10 @@ public static partial class DslTimeSeriesMath
         scoped ReadOnlySpan<double> series,
         int maxLag,
         scoped Span<double> phiOut,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxLength = DslArrayArena.MaxArrayLength)
     {
-        if (!TryValidateSeries(series, MaxPacfLag, out int maxAllowed, out WindowMoments moments, out MathErrorCode err))
+        if (!TryValidateSeries(series, MaxPacfLag, maxLength, out int maxAllowed, out WindowMoments moments, out MathErrorCode err))
         {
             return err;
         }
@@ -132,11 +149,17 @@ public static partial class DslTimeSeriesMath
             return MathErrorCode.DimensionMismatch;
         }
 
+        if (series.Length > DslArrayArena.MaxArrayLength &&
+            !budget.TryConsumeOps((long)series.Length * maxLag))
+        {
+            return MathErrorCode.BudgetExceeded;
+        }
+
         Span<double> acf = stackalloc double[maxLag + 1];
         acf[0] = 1.0;
         for (int k = 1; k <= maxLag; k++)
         {
-            if (!budget.TryConsume(1))
+            if (series.Length <= DslArrayArena.MaxArrayLength && !budget.TryConsume(1))
             {
                 return MathErrorCode.BudgetExceeded;
             }
@@ -200,6 +223,7 @@ public static partial class DslTimeSeriesMath
     private static bool TryValidateSeries(
         scoped ReadOnlySpan<double> series,
         int absoluteMaxLag,
+        int maxLength,
         out int maxAllowedLag,
         out WindowMoments moments,
         out MathErrorCode error)
@@ -208,7 +232,7 @@ public static partial class DslTimeSeriesMath
         moments = default;
 
         int n = series.Length;
-        if (n < 3 || n > DslArrayArena.MaxArrayLength)
+        if (n < 3 || n > maxLength)
         {
             error = MathErrorCode.DomainError;
             return false;

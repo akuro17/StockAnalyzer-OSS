@@ -417,8 +417,8 @@ public sealed class CalculatorContractTests
             ("c_pow_im", 4, 4, "c_pow_im(zRe, zIm, wRe, wIm)", false),
             ("opt_brent", 4, 5, "opt_brent(expr, var, a, b[, tol])", false),
             ("opt_golden", 4, 5, "opt_golden(expr, var, a, b[, tol])", false),
-            ("opt_nelder_mead", 3, 4, "opt_nelder_mead(expr, vars, x0[, tol])", false),
-            ("opt_bfgs", 3, 4, "opt_bfgs(expr, vars, x0[, tol])", false),
+            ("opt_nelder_mead", 3, 5, "opt_nelder_mead(expr, vars, x0[, tol, maxIter])", false),
+            ("opt_bfgs", 3, 5, "opt_bfgs(expr, vars, x0[, tol, maxIter])", false),
             ("cov_s", 2, 2, "cov_s(x, y)", false),
             ("cov_p", 2, 2, "cov_p(x, y)", false),
             ("corr_pearson", 2, 2, "corr_pearson(x, y)", false),
@@ -462,10 +462,12 @@ public sealed class CalculatorContractTests
             ("dft_mag", 1, 1, "dft_mag(series)", false),
         };
 
-        // V1-V5 prefix of 437 entries remains frozen in order; DSL v6 appended 287 entries (total 724); DSL v7 appended 16 (total 740); DSL v8 appended 20 (total 760); DSL v9 appended 23 (total 783); DSL v10 appended 2 (total 785); DSL v11 appended 9 indicator-bridge functions ind_sma/ind_ema/ind_rsi/ind_macd/ind_bb/ind_atr/ind_adx/ind_stoch/ind_obv (total 794).
+        // V1-V5 prefix of 437 entries remains frozen in order; DSL v6 appended 287 entries (total 724); DSL v7 appended 16 (total 740); DSL v8 appended 20 (total 760); DSL v9 appended 23 (total 783); DSL v10 appended 2 (total 785); DSL v11 appended 9 indicator-bridge functions (total 794); scalable matrix covariance/correlation appended 2 entries (total 796).
         Assert.Equal(437, expected.Length);
-        Assert.Equal(794, ExpressionCalculator.Functions.Count);
-        Assert.Equal(794, ExpressionCalculator.Functions.Select(f => f.Name).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(796, ExpressionCalculator.Functions.Count);
+        Assert.Equal(796, ExpressionCalculator.Functions.Select(f => f.Name).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal("mat_cov_cols", ExpressionCalculator.Functions[794].Name);
+        Assert.Equal("mat_corr_cols", ExpressionCalculator.Functions[795].Name);
         foreach (CalculatorFunctionInfo fn in ExpressionCalculator.Functions.Skip(532))
         {
             Assert.False(string.IsNullOrWhiteSpace(fn.Signature));

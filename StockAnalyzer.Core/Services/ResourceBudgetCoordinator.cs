@@ -227,8 +227,11 @@ public sealed class ResourceBudgetCoordinator : IResourceBudgetCoordinator, IDis
                 PerformanceProfileStartupReader.StartupCapabilitySnapshot ?? HardwareCapabilitySnapshot.CaptureCurrent())[PerformanceProfile.BuiltInStandardId]
                 .Parameters.MaxWorkingMemoryBudgetBytes;
 
-        return Math.Max(1L, (long)(workingBudget * BudgetUtilizationRatio));
+        return CeilingFor(workingBudget);
     }
+
+    /// <summary>The ceiling a coordinator derives from a working-memory budget.</summary>
+    public static long CeilingFor(long workingBudgetBytes) => Math.Max(1L, (long)(workingBudgetBytes * BudgetUtilizationRatio));
 
     public void Dispose()
     {

@@ -13,7 +13,8 @@ public readonly record struct DrawingCalculationContext(
     IReadOnlyList<CoreCandleData>? Candles,
     IReadOnlyDictionary<string, IIndicatorResult>? IndicatorResults = null,
     IReadOnlyList<CoreIndicatorSettings>? IndicatorSettings = null,
-    string Symbol = "")
+    string Symbol = "",
+    int? MaxDslExecutionOps = null)
 {
     public static readonly DrawingCalculationContext Empty = new(null, null, null, string.Empty);
 

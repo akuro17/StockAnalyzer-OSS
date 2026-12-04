@@ -14,7 +14,7 @@ using Xunit;
 namespace StockAnalyzer.Avalonia.Tests.Views.Backtest;
 
 [Collection("LocalizationSharedState")]
-public class BacktestResultsViewPaginationTests
+public class BacktestResultsViewPaginationTests : IDisposable
 {
     private static readonly DateTime Start = new(2026, 1, 5, 0, 0, 0, DateTimeKind.Utc);
 
@@ -22,6 +22,8 @@ public class BacktestResultsViewPaginationTests
     {
         LocalizationManager.Instance.Initialize("ja");
     }
+
+    public void Dispose() => LocalizationManager.Instance.Initialize("en");
 
     private static (BacktestResult Result, BacktestReport Report) MakeRunWithTrades(params BacktestTrade[] trades)
     {

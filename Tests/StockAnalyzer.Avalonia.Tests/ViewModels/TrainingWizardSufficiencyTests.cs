@@ -57,13 +57,22 @@ public sealed class TrainingWizardSufficiencyTests : IDisposable
             SymbolBars = (_, _, _, _) => infos(),
         };
 
-    private static TrainingWizardViewModel Wizard(FakeStoredPeriodAdvisor advisor, ITrainingResourceSettings? settings = null, string[]? tickers = null)
+    /// <summary>The Standard profile of a 32 GiB machine, injected: no hardware of the test machine is read.</summary>
+    private static ITrainingLimitSource FixedLimits(TrainingResourceOverrides overrides, string? loadError = null)
+    {
+        static long Aligned(double gib) => (long)(gib * 1024) * TrainingResourceOverrides.MiB;
+        return new StockAnalyzer.TestSupport.FixedTrainingLimitSource(
+            new TrainingLimitSnapshot(overrides, loadError, null, Aligned(32 * 0.40), Aligned(32 * 0.85)), new FakeResourceSettings(overrides, loadError));
+    }
+
+    private static TrainingWizardViewModel Wizard(FakeStoredPeriodAdvisor advisor, ITrainingResourceSettings? settings = null, string[]? tickers = null,
+        ITrainingLimitSource? limits = null)
     {
         var market = new Mock<IMarketDataProvider>();
         market.Setup(p => p.GetAvailableTickersAsync()).ReturnsAsync((tickers ?? new[] { "AAA" }).ToList());
         var store = StockAnalyzer.Avalonia.Tests.TestHelpers.FakeTickerStateStore.FromProfiles(Array.Empty<StockAnalyzer.Core.Models.Watchlist.WatchlistProfile>());
         return new TrainingWizardViewModel(orchestrator: Mock.Of<ITrainingOrchestrator>(), marketDataProvider: market.Object, periodAdvisor: advisor,
-            clock: TimeProvider.System, resourceSettings: settings, tickerStore: store);
+            clock: TimeProvider.System, resourceSettings: settings, tickerStore: store, trainingLimitSource: limits);
     }
 
     private static async Task Until(Func<bool> condition, string what = "the condition")
@@ -338,5 +347,116 @@ public sealed class TrainingWizardSufficiencyTests : IDisposable
         }
         LocalizationManager.Instance.Initialize("en");
         await Task.CompletedTask;
+    }
+
+    [Fact]
+    public void WithALimitSource_AMeasuredShapeShowsItsAutomaticValue_AndNothingElse()
+    {
+        using var wizard = Wizard(Advisor(() => Tickers(1)), limits: FixedLimits(new TrainingResourceOverrides()));
+        wizard.SelectedFramework = TrainingFramework.PyTorch;
+
+        Assert.Equal($"Training sample limit for these settings: {N0(40_000)} (automatic value for this shape: {N0(40_000)}).", wizard.JobSampleLimitDisplay);
+        Assert.False(wizard.HasJobEligibilityNote);
+        Assert.False(wizard.HasJobLimitNotice);
+    }
+
+    [Fact]
+    public void ASettingOutsideTheMeasuredShapeBringsTheLimitBackTo10000_AndSaysWhy_AsSoonAsItIsEdited()
+    {
+        using var wizard = Wizard(Advisor(() => Tickers(1)), limits: FixedLimits(new TrainingResourceOverrides()));
+        wizard.SelectedFramework = TrainingFramework.PyTorch;
+        string raised = wizard.JobSampleLimitDisplay;
+        string lowered = $"Training sample limit for these settings: {N0(10_000)} (automatic value for this shape: {N0(10_000)}).";
+
+        wizard.AddHyperparameterCommand.Execute(null);
+        wizard.Hyperparameters[0].Key = "hidden";
+        wizard.Hyperparameters[0].Value = "128";
+        Assert.Equal(lowered, wizard.JobSampleLimitDisplay);
+        Assert.True(wizard.HasJobEligibilityNote);
+
+        wizard.RemoveHyperparameterCommand.Execute(wizard.Hyperparameters[0]);
+        Assert.Equal(raised, wizard.JobSampleLimitDisplay);
+        Assert.False(wizard.HasJobEligibilityNote);
+
+        wizard.UseCpcv = true;
+        Assert.Equal(lowered, wizard.JobSampleLimitDisplay);
+        wizard.UseCpcv = false;
+        wizard.WindowSize = 61;
+        Assert.Equal(lowered, wizard.JobSampleLimitDisplay);
+        wizard.WindowSize = 0;
+        Assert.False(wizard.HasJobSampleLimit);
+    }
+
+    [Fact]
+    public void AHandRaisedLimitShowsTheNoticesOfItsDecision()
+    {
+        using var raised = Wizard(Advisor(() => Tickers(1)), limits: FixedLimits(new TrainingResourceOverrides(MaxSamples: 50_000)));
+        raised.SelectedFramework = TrainingFramework.PyTorch;
+        using var clamped = Wizard(Advisor(() => Tickers(1)), limits: FixedLimits(new TrainingResourceOverrides(MaxSamples: 1_000_000)));
+        clamped.SelectedFramework = TrainingFramework.PyTorch;
+
+        Assert.Contains("Training can fail for lack of memory.", raised.JobLimitNoticeDisplay);
+        Assert.Contains($"A limit above {N0(40_000)} is outside the measured range.", raised.JobLimitNoticeDisplay);
+        Assert.DoesNotContain("was not measured.", raised.JobLimitNoticeDisplay);
+        Assert.Contains($"the run uses {N0(867_499)} (the saved setting is not changed).", clamped.JobLimitNoticeDisplay);
+    }
+
+    [Fact]
+    public async Task TheSampleWarningUsesTheLimitOfTheJob_AndNamesTheLargestValueAUserCanSet()
+    {
+        using var automatic = Wizard(Advisor(() => Tickers(24)), limits: FixedLimits(new TrainingResourceOverrides()));
+        automatic.SelectedFramework = TrainingFramework.PyTorch;
+        await Until(() => automatic.HasSampleLimitWarning, "the warning of the automatic limit");
+        using var lowered = Wizard(Advisor(() => Tickers(1)), limits: FixedLimits(new TrainingResourceOverrides(MaxSamples: 1_900)));
+        lowered.SelectedFramework = TrainingFramework.PyTorch;
+        await Until(() => lowered.HasSampleLimitWarning, "the warning of a lowered limit");
+
+        Assert.Contains($"the limit is {N0(40_000)}", automatic.SampleLimitWarningDisplay);
+        Assert.Contains($"(at most {N0(867_499)})", lowered.SampleLimitWarningDisplay);
+    }
+
+    [Fact]
+    public void ALimitAlreadyAtItsMaximumIsNotAdvisedToBeRaised()
+    {
+        var result = TrainingDataSufficiency.Evaluate(Tickers(1), Required, 60, 5, 0, 5, false, 1_900);
+        var snapshot = new SufficiencySnapshot(result, Required, 60, 5, 5, 64, 1_900, null, MaximumSampleCap: 1_900);
+
+        Assert.EndsWith("Lower Window and Horizon.", TrainingSufficiencyDisplay.SampleLimitWarning(snapshot));
+        string tensorHeld = TrainingSufficiencyDisplay.SampleLimitWarning(snapshot with { TensorLimited = true });
+        Assert.EndsWith("raise it or lower Window and Horizon.", tensorHeld);
+        Assert.Contains("\"" + LocalizationManager.Instance["Settings_TrainingWizard_MaxTensorSize"] + "\" holds the limit there", tensorHeld);
+    }
+
+    [Fact]
+    public void ATensorTooSmallForTheLowestLimit_IsNotReportedAsAFit()
+    {
+        // 1 MiB / 1,200 bytes = 873 samples: the limit stops at its floor of 10,000, which does not fit.
+        using var wizard = Wizard(Advisor(() => Tickers(1)), limits: FixedLimits(new TrainingResourceOverrides(MaxTensorSizeMiB: 1)));
+        wizard.SelectedFramework = TrainingFramework.PyTorch;
+
+        Assert.Contains(LocalizationManager.Instance["Settings_TrainingWizard_MaxTensorSize"], wizard.JobLimitNoticeDisplay);
+        Assert.Contains("still does not fit", wizard.JobLimitNoticeDisplay);
+        Assert.DoesNotContain("To fit", wizard.JobLimitNoticeDisplay);
+    }
+
+    [Fact]
+    public void ATensorThatHoldsTheLoweredLimit_IsReportedAsAFit()
+    {
+        using var wizard = Wizard(Advisor(() => Tickers(1)), limits: FixedLimits(new TrainingResourceOverrides(MaxTensorSizeMiB: 20, MaxSamples: 100_000)));
+        wizard.SelectedFramework = TrainingFramework.PyTorch;
+
+        Assert.Contains("To fit", wizard.JobLimitNoticeDisplay);
+        Assert.Contains(LocalizationManager.Instance["Settings_TrainingWizard_MaxTensorSize"], wizard.JobLimitNoticeDisplay);
+        Assert.DoesNotContain("still does not fit", wizard.JobLimitNoticeDisplay);
+    }
+
+    [Fact]
+    public void SettingsThatCannotBeLoadedShowNoJobLimit_AndTheWaitingStageIsLocalised()
+    {
+        using var wizard = Wizard(Advisor(() => Tickers(1)), limits: FixedLimits(new TrainingResourceOverrides(), "unreadable"));
+        Assert.False(wizard.HasJobSampleLimit);
+
+        wizard.CurrentStage = TrainingOrchestrator.WaitingForTrainingStage;
+        Assert.Equal("Waiting for another training job to finish", wizard.CurrentStageDisplay);
     }
 }

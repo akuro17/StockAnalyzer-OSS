@@ -94,7 +94,7 @@ public static class NonlinearRegressionCurveValues
     public static string StatusText(NonlinearRegressionFit fit) => RangeFitText.StatusText(fit.Status, MinBars);
 
     /// <summary>The fit of the bars <paramref name="firstIndex"/> .. <paramref name="lastIndex"/> of <paramref name="candles"/> (oldest first; the closes are used).</summary>
-    public static NonlinearRegressionFit Calculate(IReadOnlyList<CoreCandleData> candles, int firstIndex, int lastIndex, NonlinearRegressionModel model, int extendBars)
+    public static NonlinearRegressionFit Calculate(IReadOnlyList<CoreCandleData> candles, int firstIndex, int lastIndex, NonlinearRegressionModel model, int extendBars, int? maxExecutionOps = null)
     {
         if (candles == null || firstIndex < 0 || lastIndex >= candles.Count || firstIndex > lastIndex)
         {
@@ -120,7 +120,7 @@ public static class NonlinearRegressionCurveValues
 
         var fitted = new double[n];
         var mapped = new double[n];
-        if (!NonlinearCurveFitMath.TryFit(model, x, y, fitted, mapped, out NonlinearCurveFit fit, out _, out double rSquared))
+        if (!NonlinearCurveFitMath.TryFit(model, x, y, fitted, mapped, out NonlinearCurveFit fit, out _, out double rSquared, maxExecutionOps))
         {
             return Failed(RangeFitStatus.FitFailed, rangeBars, n, model, extend);
         }

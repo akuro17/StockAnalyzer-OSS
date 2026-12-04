@@ -43,10 +43,12 @@ public sealed class SandboxedExecutionGateway : ISandboxedExecutionGateway, IDis
     private readonly IModelGenerationRegistry _modelRegistry;
     private readonly IEphemeralPortfolioRlRunner? _portfolioRunner;
     private readonly TrainingJobRegistry _jobs = new();
+    private readonly ITrainingLimitSource? _limitSource;
     private bool _disposed;
 
     /// <param name="marketData">The configured market-data folders the reinforcement-learning runs read from; null leaves reinforcement learning out.</param>
     /// <param name="portfolioSettings">The already validated "RlPortfolio" settings the portfolio runs use; null keeps the defaults.</param>
+    /// <param name="limitSource">The same limit source as the orchestrator's; null keeps the legacy training limits and reads no user file.</param>
     public SandboxedExecutionGateway(
         ITrainingOrchestrator orchestrator,
         IPythonExecutableResolver resolver,
@@ -55,10 +57,11 @@ public sealed class SandboxedExecutionGateway : ISandboxedExecutionGateway, IDis
         MarketDataSettings? marketData = null,
         EphemeralExecutionPolicy? policy = null,
         IModelGenerationRegistry? modelRegistry = null,
-        RlPortfolioSettings? portfolioSettings = null)
+        RlPortfolioSettings? portfolioSettings = null,
+        ITrainingLimitSource? limitSource = null)
         : this(orchestrator, resolver, settings, logger, EphemeralSandbox.Root, TimeSpan.FromSeconds(ExecutionLimits.CancelGraceSeconds),
-            SourceFoldersOf(marketData, out var folders) ? new EphemeralRlRunner(folders) : null, policy, modelRegistry,
-            new EphemeralPortfolioRlRunner(portfolioSettings, folders))
+            SourceFoldersOf(marketData, out var folders) ? new EphemeralRlRunner(folders, resourceSettings: limitSource?.ResourceSettings) : null, policy, modelRegistry,
+            new EphemeralPortfolioRlRunner(portfolioSettings, folders), limitSource)
     {
     }
 
@@ -82,7 +85,8 @@ public sealed class SandboxedExecutionGateway : ISandboxedExecutionGateway, IDis
         IEphemeralRlRunner? rlRunner = null,
         EphemeralExecutionPolicy? policy = null,
         IModelGenerationRegistry? modelRegistry = null,
-        IEphemeralPortfolioRlRunner? portfolioRunner = null)
+        IEphemeralPortfolioRlRunner? portfolioRunner = null,
+        ITrainingLimitSource? limitSource = null)
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
         ArgumentNullException.ThrowIfNull(resolver);
@@ -97,6 +101,7 @@ public sealed class SandboxedExecutionGateway : ISandboxedExecutionGateway, IDis
         _policy = policy ?? EphemeralExecutionPolicy.McpFixed;
         _modelRegistry = modelRegistry ?? new ReadOnlyModelGenerationRegistry();
         _portfolioRunner = portfolioRunner ?? new EphemeralPortfolioRlRunner();
+        _limitSource = limitSource;
         int cleaned = _store.CleanOrphanSessions(DateTime.UtcNow);
         _logger.LogInformation("Sandboxed execution enabled; {Cleaned} abandoned session(s) removed.", cleaned);
     }
@@ -109,10 +114,10 @@ public sealed class SandboxedExecutionGateway : ISandboxedExecutionGateway, IDis
 
         ValidateRequest(request);
         string firstJobId = TrainingRunId.New(DateTimeOffset.UtcNow);
-        ValidateConfig(request.ToJobConfig(firstJobId, _store.JobDirectory(firstJobId)));
+        TrainingJobLimits? limits = ValidateConfig(request.ToJobConfig(firstJobId, _store.JobDirectory(firstJobId)));
         if (!_resolver.TryResolve(out _))
         {
-            throw new PythonEnvironmentMissingException();
+            throw new PythonEnvironmentMissingException(_resolver.UsesConfiguredPath);
         }
 
         RequireJobPathsFit(firstJobId, ExecutionLimits.SupervisedLongestRelativePathChars);
@@ -136,6 +141,18 @@ public sealed class SandboxedExecutionGateway : ISandboxedExecutionGateway, IDis
         }
 
         TrainingJobConfig config = request.ToJobConfig(jobId, _store.JobDirectory(jobId));
+        if (limits is { Decision.Notices: not TrainingCapNotices.None })
+        {
+            string notice = LimitNotice(limits);
+            _logger.LogWarning("Training job {JobId}: {Notice}", jobId, notice);
+            lock (_jobs.Gate)
+            {
+                // Before the run starts, so it is the first message and stays when later ones push the tail.
+                job.HasPinnedMessage = true;
+                AddMessage(job, notice);
+            }
+        }
+
         Task<TrainingRunResult> training = _orchestrator.StartTrainingAsync(config, new InlineProgress(update => OnProgress(job, update)), job.Cancellation.Token);
         if (training.IsFaulted && training.Exception!.GetBaseException() is TrainingJobBusyException or ArgumentException or InvalidOperationException or FileNotFoundException)
         {
@@ -143,7 +160,8 @@ public sealed class SandboxedExecutionGateway : ISandboxedExecutionGateway, IDis
             Exception refusal = training.Exception!.GetBaseException();
             _jobs.Forget(job);
             _store.TryDeleteJobDirectory(jobId);
-            throw Refusal(refusal);
+            // A missing file is not necessarily the interpreter (the trainer script can be missing), so the configured path is blamed only if it is unusable now.
+            throw Refusal(refusal, _resolver.UsesConfiguredPath && !_resolver.TryResolve(out _));
         }
 
         _logger.LogInformation("Training job {JobId} started.", jobId);
@@ -603,11 +621,26 @@ public sealed class SandboxedExecutionGateway : ISandboxedExecutionGateway, IDis
     }
 
     // The application's own rules; both kinds of failure they raise become one exception type (the caller maps it to INVALID_ARGUMENT).
-    private static void ValidateConfig(TrainingJobConfig config)
+    // Null when no limit source is wired (the legacy limits).
+    private TrainingJobLimits? ValidateConfig(TrainingJobConfig config)
     {
         try
         {
-            TrainingResourceGuard.Validate(config, new TrainingResourceOverrides());
+            if (_limitSource is null)
+            {
+                TrainingResourceGuard.Validate(config, new TrainingResourceOverrides());
+                return null;
+            }
+
+            TrainingLimitSnapshot snapshot = _limitSource.Capture();
+            if (snapshot.LoadError is { } loadError)
+            {
+                throw new InvalidOperationException(loadError);
+            }
+
+            TrainingJobLimits limits = TrainingResourceGuard.ResolveForJob(config, snapshot);
+            TrainingResourceGuard.Validate(config, limits.Limits);
+            return limits;
         }
         catch (ArgumentException error)
         {
@@ -619,13 +652,43 @@ public sealed class SandboxedExecutionGateway : ISandboxedExecutionGateway, IDis
         }
     }
 
+    // One line within ExecutionLimits.MaxStatusMessageChars; it names no path.
+    private static string LimitNotice(TrainingJobLimits limits)
+    {
+        TrainingCapNotices notices = limits.Decision.Notices;
+        var parts = new List<string>();
+        foreach ((TrainingCapNotices flag, string text) in LimitNoticeTexts)
+        {
+            if (notices.HasFlag(flag))
+            {
+                parts.Add(text);
+            }
+        }
+
+        return string.Create(CultureInfo.InvariantCulture,
+            $"Training limits {limits.Limits.MaxSamples} samples, {limits.Limits.MaxTensorSizeMiB} MiB: {string.Join("; ", parts)}.");
+    }
+
+    private static readonly (TrainingCapNotices Flag, string Text)[] LimitNoticeTexts =
+    {
+        (TrainingCapNotices.ClampedToHardCap, "capped by memory"),
+        (TrainingCapNotices.TensorReducedToHardBudget, "tensor capped"),
+        (TrainingCapNotices.ReducedForTensor, "lowered to fit tensor"),
+        (TrainingCapNotices.SampleFloorAboveTensor, "tensor too small"),
+        (TrainingCapNotices.ExceedsProfileBudget, "over profile budget"),
+        (TrainingCapNotices.MayRunOutOfMemory, "may run out of memory"),
+        (TrainingCapNotices.UnmeasuredConfiguration, "unmeasured shape"),
+        (TrainingCapNotices.BeyondMeasuredRange,
+            string.Create(CultureInfo.InvariantCulture, $"beyond measured range, {TrainingResourceOverrides.MaximumRunDurationMinutes} min stop")),
+    };
+
     private static ExecutionRequestInvalidException Invalid(string message, string parameterName)
         => new(message, parameterName, new ArgumentException(message, parameterName));
 
-    private static Exception Refusal(Exception error) => error switch
+    private static Exception Refusal(Exception error, bool configuredInterpreterMissing) => error switch
     {
         TrainingJobBusyException => new ExecutionBusyException(),
-        FileNotFoundException => new PythonEnvironmentMissingException(),
+        FileNotFoundException => new PythonEnvironmentMissingException(configuredInterpreterMissing),
         ArgumentException argument => new ExecutionRequestInvalidException(argument.Message, argument.ParamName, argument),
         InvalidOperationException operation => new ExecutionRequestInvalidException(operation.Message, null, operation),
         _ => error,
@@ -1371,7 +1434,8 @@ public sealed class SandboxedExecutionGateway : ISandboxedExecutionGateway, IDis
         job.Messages.Add(Cut(message, ExecutionLimits.MaxStatusMessageChars));
         while (job.Messages.Count > _settings.StatusTailMessages)
         {
-            job.Messages.RemoveAt(0);
+            // A pinned first line stays; the list still holds at most StatusTailMessages entries.
+            job.Messages.RemoveAt(job.HasPinnedMessage ? Math.Min(1, job.Messages.Count - 1) : 0);
         }
     }
 

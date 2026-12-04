@@ -15,7 +15,8 @@ internal static partial class CalculatorFinanceFunctions
         int position,
         scoped ReadOnlySpan<decimal> args,
         ref DslExecutionBudget budget,
-        out CalculatorOutcome outcome)
+        out CalculatorOutcome outcome,
+        DslExpansionMode expansionMode = DslExpansionMode.StandardContract)
     {
         switch (name)
         {
@@ -226,7 +227,7 @@ internal static partial class CalculatorFinanceFunctions
                 return true;
 
             default:
-                return TryEvaluateExtended(name, position, args, ref budget, out outcome);
+                return TryEvaluateExtended(name, position, args, ref budget, out outcome, expansionMode);
         }
     }
 
@@ -317,12 +318,21 @@ internal static partial class CalculatorFinanceFunctions
         double rf = args.Length >= 2 ? (double)args[1].Scalar : 0.0;
         double periodsPerYear = args.Length >= 3 ? (double)args[2].Scalar : 1.0;
 
-        Span<double> retBuf = stackalloc double[retDec.Length];
-        CalculatorMatrixFunctions.CopyToDouble(retDec, retBuf);
-        return CalculatorMatrixFunctions.NarrowScalarResult(
-            DslFinanceMath.SharpeRatio(retBuf, rf, periodsPerYear),
-            position,
-            name);
+        int n = retDec.Length;
+        double[]? rented = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(n);
+        Span<double> retBuf = rented is null ? stackalloc double[n] : rented.AsSpan(0, n);
+        try
+        {
+            CalculatorMatrixFunctions.CopyToDouble(retDec, retBuf);
+            return CalculatorMatrixFunctions.NarrowScalarResult(
+                DslFinanceMath.SharpeRatio(retBuf, rf, periodsPerYear),
+                position,
+                name);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     private static DslEvalOutcome EvaluateSortinoRatio(

@@ -28,6 +28,10 @@ Finds the symbols whose latest bar meets a condition, with the application's own
 | `storeResult` | `boolean` | No | - | Store all matched symbols in memory and return resultId for downstream tools. Default false. |
 | `includeMatchedSymbols` | `boolean` | No | - | Include matchedSymbols (and ranking) in the response. Default true; false requires storeResult true and cannot be combined with includeMatchedValues. |
 
+## Omitted `outputSeriesName`
+
+When an indicator side omits `outputSeriesName`, the first series of the type's `outputSeriesNames` that does not look ahead is used. For most indicators that is the main series. It is not for `GranvilleBuySignal`, `GranvilleSellSignal`, `MarketStructureBos`, `MarketStructureChoch`, `MurreyMath`, `PointAndFigure` and `Renko`: name the series for these.
+
 ## Example Call
 
 ```json

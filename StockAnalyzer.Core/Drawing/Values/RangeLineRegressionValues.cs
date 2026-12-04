@@ -248,7 +248,8 @@ public static class WeightedRegressionTrendValues
         WeightedRegressionMode mode,
         double decayFactor,
         decimal stdDevMultiplier,
-        bool extendRight)
+        bool extendRight,
+        int? maxExecutionOps = null)
     {
         if (candles == null || firstIndex < 0 || lastIndex >= candles.Count || firstIndex > lastIndex)
         {
@@ -277,7 +278,8 @@ public static class WeightedRegressionTrendValues
         }
 
         var beta = new double[2];
-        var budget = DslExecutionBudget.Create(CalculatorLimits.Default.MaxExecutionOps);
+        int effectiveOps = maxExecutionOps is > 0 ? maxExecutionOps.Value : CalculatorLimits.Default.MaxExecutionOps;
+        var budget = DslExecutionBudget.Create(effectiveOps);
         if (DslRegressionMath.WlsFit(x, n, 1, y, w, beta, ref budget) != MathErrorCode.None)
         {
             return RangeLineSupport.Failed(RangeFitStatus.FitFailed, rangeBars, n, multiplier);

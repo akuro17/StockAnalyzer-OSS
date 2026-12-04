@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using StockAnalyzer.Avalonia.Services;
 using StockAnalyzer.Avalonia.Models;
 using StockAnalyzer.Avalonia.ViewModels.Dialogs;
 using StockAnalyzer.Core.Models.Settings;
@@ -13,6 +14,7 @@ using Xunit;
 
 namespace StockAnalyzer.Avalonia.Tests.ViewModels;
 
+[Collection("LocalizationSharedState")]
 public sealed class TrainingResourceSettingsViewModelTests : IDisposable
 {
     private readonly string _directory = Path.Combine(Path.GetTempPath(), "sa_training_page_" + Guid.NewGuid().ToString("N"));
@@ -40,9 +42,9 @@ public sealed class TrainingResourceSettingsViewModelTests : IDisposable
         Assert.Equal(7, service.Snapshot.MaxChannels);
         page.ChannelsValue = 1;
         page.TensorEnabled = true;
-        page.TensorValue = TrainingResourceOverrides.MaximumTensorSizeMiB;
+        page.TensorValue = TrainingResourceOverrides.LegacyTensorSizeMiB;
         page.SamplesEnabled = true;
-        page.SamplesValue = TrainingResourceOverrides.MaximumSamples;
+        page.SamplesValue = TrainingResourceOverrides.LegacyCap;
         Assert.True(await page.TrySaveChangesAsync());
         Assert.False(page.IsModified);
         Assert.Equal(new TrainingResourceOverrides(1, 256, 10_000), service.SavedSnapshot);
@@ -52,6 +54,47 @@ public sealed class TrainingResourceSettingsViewModelTests : IDisposable
         Assert.True(page.IsModified);
         page.RevertChanges();
         Assert.Equal(service.SavedSnapshot, service.Snapshot);
+    }
+
+    [Fact]
+    public async Task EnablingAnItemPrefillsTheLegacyValue_AndAValueAboveItIsSaved()
+    {
+        var service = new TrainingResourceSettings(PathName);
+        using var page = new TrainingResourceSettingsViewModel(service);
+        page.TensorEnabled = true;
+        page.SamplesEnabled = true;
+        Assert.Equal((TrainingResourceOverrides.LegacyTensorSizeMiB, TrainingResourceOverrides.LegacyCap), ((int)page.TensorValue!, (int)page.SamplesValue!));
+
+        page.SamplesValue = 50_000;
+        page.TensorValue = 1_024;
+        Assert.True(await page.TrySaveChangesAsync());
+        Assert.Equal(new TrainingResourceOverrides(MaxTensorSizeMiB: 1_024, MaxSamples: 50_000), service.SavedSnapshot);
+        Assert.False(page.HasSampleGuide);
+        Assert.Empty(page.AutomaticSamplesText);
+    }
+
+    [Theory]
+    [InlineData(4, "Automatic value on this PC: about 10,000 (for 60 bars x 5 features; memory budget ")]
+    [InlineData(32, "Automatic value on this PC: 40,000 (limited by the ceiling of the automatic value;")]
+    public void TheSampleGuideFollowsTheMemoryOfTheMachine(int gib, string expectedStart)
+    {
+        string language = LocalizationManager.Instance.CurrentLanguage;
+        LocalizationManager.Instance.Initialize("en");
+        try
+        {
+            var service = new TrainingResourceSettings(PathName);
+            var profile = new PerformanceProfileService(Path.Combine(_directory, PerformanceProfile.ConfigFileName),
+                new HardwareCapabilitySnapshot(8, gib * 1024L * 1024 * 1024, true));
+            using var page = new TrainingResourceSettingsViewModel(service, profile, null, new ProfileTrainingLimitSource(service, profile));
+
+            Assert.True(page.HasSampleGuide);
+            Assert.StartsWith(expectedStart, page.AutomaticSamplesText);
+            Assert.StartsWith("Safe upper limit for the reference shape (60 bars x 5 features): about ", page.HardCapGuideText);
+        }
+        finally
+        {
+            LocalizationManager.Instance.Initialize(language);
+        }
     }
 
     [Fact]

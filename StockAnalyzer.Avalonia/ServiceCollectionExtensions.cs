@@ -48,6 +48,16 @@ public static class ServiceCollectionExtensions
                 sp.GetService<Microsoft.Extensions.Options.IOptions<Core.Models.Settings.InfrastructureSettings>>(),
                 sp.GetService<ILogger<Core.Services.PerformanceProfileService>>()));
         services.AddSingleton<Core.Services.IResourceBudgetCoordinator, Core.Services.ResourceBudgetCoordinator>();
+        // Supervised training: its limits follow the machine and the saved settings, and it is admitted by a coordinator of its own.
+        services.AddSingleton<Core.Services.ITrainingLimitSource, Core.Services.ProfileTrainingLimitSource>();
+        services.AddSingleton(sp => new Core.Services.TrainingBudgetCoordinator(
+            new Core.Services.ResourceBudgetCoordinator(sp.GetRequiredService<Core.Services.IPerformanceProfileService>())));
+        services.AddSingleton<Core.Services.IDslExecutionService>(sp =>
+            new Core.Services.DslExecutionService(
+                sp.GetService<Core.Services.IPerformanceProfileService>(),
+                sp.GetService<Core.Services.IDataService>(),
+                sp.GetService<Core.Services.IResourceBudgetCoordinator>()));
+        services.AddSingleton<Core.Services.IDslWorkbenchFileService, Core.Services.DslWorkbenchFileService>();
         services.AddSingleton<Core.Services.Notes.INotesSettingsManager, NotesSettingsManager>();
         services.AddSingleton<Core.Services.Tickers.ITickersSettingsManager, TickersSettingsManager>();
         services.AddSingleton<Core.Services.IChartSettingsManager, Core.Services.ChartSettingsManager>();
@@ -445,6 +455,7 @@ public static class ServiceCollectionExtensions
         services.AddTransient<StockAnalyzer.Avalonia.ViewModels.Dialogs.McpServerSettingsViewModel>();
         services.AddTransient<StockAnalyzer.Avalonia.ViewModels.Dialogs.ChartGeneralSettingsViewModel>();
         services.AddTransient<StockAnalyzer.Avalonia.ViewModels.Dialogs.SettingsViewModel>();
+        services.AddTransient<StockAnalyzer.Avalonia.ViewModels.DslWorkbenchViewModel>();
         services.AddSingleton<StockAnalyzer.Avalonia.ViewModels.Dialogs.PlaceholderSettingsViewModel>();
         services.AddTransient<StockAnalyzer.Avalonia.ViewModels.Dialogs.AddTickerViewModel>();
         services.AddTransient<StockAnalyzer.Avalonia.ViewModels.Dialogs.DrawingSettingsViewModel>();

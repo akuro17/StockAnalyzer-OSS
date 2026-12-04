@@ -55,14 +55,16 @@ public static class NonlinearCurveFitMath
         double[] mapped,
         out NonlinearCurveFit fit,
         out double fittedLast,
-        out double rSquared)
+        out double rSquared,
+        int? maxExecutionOps = null)
     {
         fit = default;
         fittedLast = double.NaN;
         rSquared = double.NaN;
         int n = y.Length;
         Span<double> result = stackalloc double[FitResultLength];
-        var budget = DslExecutionBudget.Create(CalculatorLimits.Default.MaxExecutionOps);
+        int effectiveOps = maxExecutionOps is > 0 ? maxExecutionOps.Value : CalculatorLimits.Default.MaxExecutionOps;
+        var budget = DslExecutionBudget.Create(effectiveOps);
 
         switch (model)
         {

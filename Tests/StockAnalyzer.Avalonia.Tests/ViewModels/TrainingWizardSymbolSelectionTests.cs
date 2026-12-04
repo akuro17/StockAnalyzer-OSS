@@ -131,6 +131,10 @@ public sealed class TrainingWizardRealStoreIntegrationTests
 {
     private static readonly string[] AllSymbols = { "AAA", "BBB", "CCC", "DDD", "EEE" };
 
+    // The real ticker store names its rows in the current language and these tests find rows by their English names, so the language
+    // another class left behind must not matter.
+    public TrainingWizardRealStoreIntegrationTests() => LocalizationManager.Instance.Initialize("en");
+
     private static WatchlistProfile Profile(string name, bool portfolio, params string[] tickers)
         => new(Guid.NewGuid(), name, IndicatorColor.Gray, portfolio, tickers.Select(t => new WatchlistItem(t, DateTimeOffset.UtcNow)).ToList());
 

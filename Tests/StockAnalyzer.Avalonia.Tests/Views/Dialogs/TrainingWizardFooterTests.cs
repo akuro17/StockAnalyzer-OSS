@@ -130,7 +130,7 @@ public sealed class TrainingWizardFooterTests
         foreach (double width in new[] { 1180d, 1000d })
         foreach (bool afterRun in new[] { false, true })
         {
-            LocalizationManager.Instance.Initialize(language);
+            using var shown = new StockAnalyzer.Avalonia.Tests.TestHelpers.UiLanguage(language);
             var vm = new TrainingWizardViewModel();
             var window = new TrainingWizardWindow { DataContext = vm, Width = width };
             try

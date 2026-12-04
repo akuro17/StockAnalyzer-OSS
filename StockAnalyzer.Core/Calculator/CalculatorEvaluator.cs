@@ -788,22 +788,7 @@ internal static class CalculatorEvaluator
             return indicatorOutcome;
         }
 
-        if (hasArrayArg && arena.ExpansionMode == DslExpansionMode.ProfileExpanded)
-        {
-            for (int i = 0; i < rawArgs.Length; i++)
-            {
-                if (rawArgs[i].IsArray && rawArgs[i].Array.Length > DslArrayArena.MaxArrayLength)
-                {
-                    return DslEvalOutcome.Fail(
-                        CalculatorErrorCode.DimensionMismatch,
-                        call.NamePosition,
-                        $"Function '{call.Name}' supports arrays up to {DslArrayArena.MaxArrayLength} elements (received {rawArgs[i].Array.Length}).",
-                        call.Name);
-                }
-            }
-        }
-
-        if (CalculatorMatrixDataFunctions.TryEvaluate(call.Name, call.NamePosition, rawArgs, ref arena, out DslEvalOutcome matrixDataOutcome))
+        if (CalculatorMatrixDataFunctions.TryEvaluate(call.Name, call.NamePosition, rawArgs, ref budget, ref arena, out DslEvalOutcome matrixDataOutcome))
         {
             return matrixDataOutcome;
         }
@@ -1281,7 +1266,7 @@ internal static class CalculatorEvaluator
                         return matrixOutcome;
                     }
 
-                    if (CalculatorFinanceFunctions.TryEvaluate(name, position, args, ref budget, out CalculatorOutcome financeOutcome))
+                    if (CalculatorFinanceFunctions.TryEvaluate(name, position, args, ref budget, out CalculatorOutcome financeOutcome, limits.ExpansionMode))
                     {
                         return financeOutcome;
                     }

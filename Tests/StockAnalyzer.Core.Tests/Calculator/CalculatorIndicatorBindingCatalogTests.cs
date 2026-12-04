@@ -45,10 +45,10 @@ public sealed class CalculatorIndicatorBindingCatalogTests
         Assert.DoesNotContain(frozenNames, name => name.StartsWith(DslIndicatorBinding.FunctionPrefix, StringComparison.Ordinal));
         Assert.All(DslIndicatorBindingCatalog.Rows, row => Assert.DoesNotContain(row.FunctionName, frozenNames));
 
-        // After the frozen prefix the registered functions are exactly the catalogue's, in row order.
+        // After the frozen prefix the registered indicator-bridge functions match the catalogue in row order.
         Assert.Equal(
             DslIndicatorBindingCatalog.FunctionInfos.Select(f => f.Name),
-            functions.Skip(FrozenFunctionCount).Select(f => f.Name));
+            functions.Skip(FrozenFunctionCount).Take(DslIndicatorBindingCatalog.FunctionInfos.Count).Select(f => f.Name));
     }
 
     [Theory]

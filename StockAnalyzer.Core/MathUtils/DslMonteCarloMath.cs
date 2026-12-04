@@ -21,6 +21,7 @@ public static class DslMonteCarloMath
     public const int MaxDimensions = 8;
     public const int MinSamples = 64;
     public const int MaxSamples = 2_048;
+    public const int ExpandedMaxSamples = 1_048_576;
     public const int RqmcReplicates = 8;
     public const double MaxIntervalWidth = 1e12;
 
@@ -67,13 +68,14 @@ public static class DslMonteCarloMath
         ulong seed,
         MonteCarloMode mode,
         ref DslExecutionBudget budget,
-        bool requireStandardError = false)
+        bool requireStandardError = false,
+        int maxSamples = MaxSamples)
         where TFunc : struct, IScalarFunction
     {
         Span<double> lower = [a];
         Span<double> upper = [b];
         var adapter = new ScalarToNdAdapter<TFunc>(f);
-        return McIntegrateNd(adapter, lower, upper, nSamples, seed, mode, ref budget, requireStandardError);
+        return McIntegrateNd(adapter, lower, upper, nSamples, seed, mode, ref budget, requireStandardError, maxSamples);
     }
 
     public static MathResult<McIntegrateResult> McIntegrateNd<TFunc>(
@@ -84,7 +86,8 @@ public static class DslMonteCarloMath
         ulong seed,
         MonteCarloMode mode,
         ref DslExecutionBudget budget,
-        bool requireStandardError = false)
+        bool requireStandardError = false,
+        int maxSamples = MaxSamples)
         where TFunc : struct, INdScalarFunction
     {
         int dim = f.Dimension;
@@ -94,7 +97,7 @@ public static class DslMonteCarloMath
         }
 
         if (dim < 1 || dim > MaxDimensions ||
-            nSamples < MinSamples || nSamples > MaxSamples ||
+            nSamples < MinSamples || nSamples > maxSamples ||
             (byte)mode > (byte)MonteCarloMode.QuasiHalton)
         {
             return MathResult<McIntegrateResult>.Fail(MathErrorCode.DomainError);

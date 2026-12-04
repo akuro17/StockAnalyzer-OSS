@@ -20,6 +20,7 @@ using StockAnalyzer.Core.Services.ReinforcementLearning;
 using StockAnalyzer.Core.Tests.Services;
 using Xunit;
 using Xunit.Sdk;
+using StockAnalyzer.TestSupport;
 
 namespace StockAnalyzer.Core.Tests.Execution;
 
@@ -544,6 +545,43 @@ public sealed class SandboxedExecutionGatewayTests : IDisposable
         await Assert.ThrowsAnyAsync<Exception>(() => gateway.StartTrainingAsync(Request(), CancellationToken.None));
     }
 
+    /// <summary>The configured interpreter is blamed only when it is unusable at that moment, not for every missing file (a missing trainer script is one).</summary>
+    [Theory]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, true)]
+    [InlineData(false, false, false)]
+    public async Task Refusal_AMissingFileBlamesTheConfiguredInterpreterOnlyWhenItIsGone(bool configured, bool goneAfterTheCheck, bool expectedConfiguredPath)
+    {
+        var python = new VanishingPython(configured);
+        var orchestrator = new ScriptedOrchestrator
+        {
+            Run = (_, _, _) =>
+            {
+                python.Present = !goneAfterTheCheck;
+                return Task.FromException<TrainingRunResult>(new FileNotFoundException("missing"));
+            },
+        };
+        SandboxedExecutionGateway gateway = Create(orchestrator, python: python);
+
+        var thrown = await Assert.ThrowsAsync<PythonEnvironmentMissingException>(() => gateway.StartTrainingAsync(Request(), CancellationToken.None));
+
+        Assert.Equal(expectedConfiguredPath, thrown.ConfiguredPath);
+        Assert.Empty(JobFolders());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Refusal_NoInterpreterSaysWhetherTheConfiguredOneWasMeant(bool configured)
+    {
+        SandboxedExecutionGateway gateway = Create(new ScriptedOrchestrator(), python: new VanishingPython(configured) { Present = false });
+
+        var thrown = await Assert.ThrowsAsync<PythonEnvironmentMissingException>(() => gateway.StartTrainingAsync(Request(), CancellationToken.None));
+
+        Assert.Equal(configured, thrown.ConfiguredPath);
+        Assert.Empty(JobFolders());
+    }
+
     // ---- decision 3-A: the path budget is checked before anything is created -----------------------------------------------------
 
     [Fact]
@@ -903,6 +941,53 @@ public sealed class SandboxedExecutionGatewayTests : IDisposable
         Assert.False(configured.Feasible);                             // the settings reach the runner
     }
 
+    [Theory]
+    [InlineData(20)]
+    [InlineData(1)]
+    public async Task ALimitNotice_StaysTheFirstMessageWhileTheTailMoves(int tail)
+    {
+        const long gib = 1024L * 1024 * 1024;
+        var source = new FixedTrainingLimitSource(new TrainingLimitSnapshot(new TrainingResourceOverrides(MaxSamples: 100_000), null, null, 8 * gib, 27 * gib));
+        var done = new TaskCompletionSource<TrainingRunResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var orchestrator = new ScriptedOrchestrator
+        {
+            Run = (_, progress, _) =>
+            {
+                for (int i = 0; i < 40; i++) progress?.Report(new TrainingProgress { Stage = "stage" + i });
+                return done.Task;
+            },
+        };
+        var gateway = new SandboxedExecutionGateway(orchestrator, new FixedPython(true), new SandboxedExecutionSettings { StatusTailMessages = tail },
+            null, _root, ShortGrace, limitSource: source);
+        _gateways.Add(gateway);
+
+        TrainingJobTicket ticket = await gateway.StartTrainingAsync(Request(), CancellationToken.None);
+        IReadOnlyList<string> messages = gateway.GetStatus(ticket.JobId).Messages;
+
+        Assert.Equal(tail, messages.Count);
+        Assert.StartsWith("Training limits 100000 samples", messages[0]);
+        Assert.Contains("beyond measured range", messages[0]);
+        Assert.DoesNotContain(":\\", messages[0]);
+        if (tail > 1) Assert.Equal("Stage: stage39", messages[^1]);
+        done.SetException(new InvalidOperationException("end of test"));
+    }
+
+    [Fact]
+    public async Task ASettingsLoadError_RefusesTheRequestBeforeAnyJobExists()
+    {
+        var source = new FixedTrainingLimitSource(new TrainingLimitSnapshot(new TrainingResourceOverrides(),
+            ReadOnlyFileTrainingLimitSource.SettingsLoadErrorMessage, null, 1, 1));
+        var orchestrator = new ScriptedOrchestrator();
+        var gateway = new SandboxedExecutionGateway(orchestrator, new FixedPython(true), new SandboxedExecutionSettings(), null, _root, ShortGrace,
+            limitSource: source);
+        _gateways.Add(gateway);
+
+        var error = await Assert.ThrowsAsync<ExecutionRequestInvalidException>(() => gateway.StartTrainingAsync(Request(), CancellationToken.None));
+
+        Assert.Equal(ReadOnlyFileTrainingLimitSource.SettingsLoadErrorMessage, error.Message);
+        Assert.Empty(orchestrator.Configs);
+    }
+
     private static string GoodModel => Path.Combine(AppContext.BaseDirectory, "Assets", "trend_predictor_goodmeta.onnx");
 
     private static EphemeralTrainingRequest Request() => new()
@@ -1061,6 +1146,20 @@ public sealed class SandboxedExecutionGatewayTests : IDisposable
             }
 
             return Run(config, progress, ct);
+        }
+    }
+
+    /// <summary>An interpreter that can disappear between two looks.</summary>
+    private sealed class VanishingPython(bool configured) : IPythonExecutableResolver
+    {
+        public bool Present { get; set; } = true;
+
+        public bool UsesConfiguredPath => configured;
+
+        public bool TryResolve(out string executablePath)
+        {
+            executablePath = Present ? "python.exe" : string.Empty;
+            return Present;
         }
     }
 

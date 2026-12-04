@@ -216,7 +216,8 @@ public static class BootstrapConfidenceBandValues
         decimal confidenceLevel,
         int resamples,
         int blockLength,
-        BootstrapBlockMode blockMode)
+        BootstrapBlockMode blockMode,
+        int? maxExecutionOps = null)
     {
         if (candles == null || firstIndex < 0 || lastIndex >= candles.Count || firstIndex > lastIndex)
         {
@@ -267,7 +268,8 @@ public static class BootstrapConfidenceBandValues
         }
 
         // One budget per recalculation (1 operation per resample; the default limit of the calculator is far above the 1000 resamples maximum).
-        DslExecutionBudget budget = DslExecutionBudget.Create(CalculatorLimits.Default.MaxExecutionOps);
+        int effectiveOps = maxExecutionOps is > 0 ? maxExecutionOps.Value : CalculatorLimits.Default.MaxExecutionOps;
+        DslExecutionBudget budget = DslExecutionBudget.Create(effectiveOps);
         double alpha = (double)(1m - confidence);
         MathResult<BootstrapResult> result = DslResamplingMath.BootConfidenceInterval(series, kind, count, block, alpha, Seed, blockMode, ref budget);
         if (!result.IsOk)

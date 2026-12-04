@@ -909,6 +909,12 @@ public partial class MainWindowViewModel : ViewModelBase,
     }
 
     [RelayCommand]
+    private async Task OpenDslWorkbenchAsync()
+    {
+        await _dialogService.ShowDslWorkbenchAsync(ChartViewModel?.Symbol);
+    }
+
+    [RelayCommand]
     private async Task OpenThemeSettingsAsync()
     {
         await _dialogService.ShowSettingsDialogAsync(SettingsConstants.Keys.Theme);

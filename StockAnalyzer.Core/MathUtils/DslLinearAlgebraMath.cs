@@ -182,14 +182,15 @@ public static partial class DslLinearAlgebraMath
     public static MathResult<double> VecDotGeneral(
         scoped ReadOnlySpan<double> a,
         scoped ReadOnlySpan<double> b,
-        ref DslExecutionBudget budget)
+        ref DslExecutionBudget budget,
+        int maxLength = DslArrayArena.MaxArrayLength)
     {
         if (a.Length == 0 || b.Length == 0)
         {
             return MathResult<double>.Fail(MathErrorCode.DomainError);
         }
 
-        if (a.Length != b.Length || a.Length > DslArrayArena.MaxArrayLength)
+        if (a.Length != b.Length || a.Length > maxLength)
         {
             return MathResult<double>.Fail(MathErrorCode.DimensionMismatch);
         }
@@ -222,15 +223,17 @@ public static partial class DslLinearAlgebraMath
             : MathResult<double>.Fail(MathErrorCode.ArithmeticOverflow);
     }
 
-    /// <summary>Euclidean norm for DSL 1D arrays of length <c>1..512</c> (scaled to avoid intermediate overflow).</summary>
-    public static MathResult<double> VecNormGeneral(scoped ReadOnlySpan<double> v)
+    /// <summary>Euclidean norm for DSL 1D arrays up to <paramref name="maxLength"/> (scaled to avoid intermediate overflow).</summary>
+    public static MathResult<double> VecNormGeneral(
+        scoped ReadOnlySpan<double> v,
+        int maxLength = DslArrayArena.MaxArrayLength)
     {
         if (v.Length == 0)
         {
             return MathResult<double>.Fail(MathErrorCode.DomainError);
         }
 
-        if (v.Length > DslArrayArena.MaxArrayLength)
+        if (v.Length > maxLength)
         {
             return MathResult<double>.Fail(MathErrorCode.DimensionMismatch);
         }
@@ -248,22 +251,25 @@ public static partial class DslLinearAlgebraMath
     }
 
     /// <summary>
-    /// Unit-length copy of a DSL 1D array of length <c>1..512</c>.
+    /// Unit-length copy of a DSL 1D array up to <paramref name="maxLength"/>.
     /// A norm <c>&lt;= </c><see cref="ZeroNormEpsilon"/> -> <see cref="MathErrorCode.DivisionByZero"/>.
     /// </summary>
-    public static MathErrorCode VecNormalizeGeneral(scoped ReadOnlySpan<double> v, scoped Span<double> normalized)
+    public static MathErrorCode VecNormalizeGeneral(
+        scoped ReadOnlySpan<double> v,
+        scoped Span<double> normalized,
+        int maxLength = DslArrayArena.MaxArrayLength)
     {
         if (v.Length == 0)
         {
             return MathErrorCode.DomainError;
         }
 
-        if (v.Length > DslArrayArena.MaxArrayLength || normalized.Length < v.Length)
+        if (v.Length > maxLength || normalized.Length < v.Length)
         {
             return MathErrorCode.DimensionMismatch;
         }
 
-        MathResult<double> normRes = VecNormGeneral(v);
+        MathResult<double> normRes = VecNormGeneral(v, maxLength);
         if (!normRes.IsOk)
         {
             return normRes.Error;

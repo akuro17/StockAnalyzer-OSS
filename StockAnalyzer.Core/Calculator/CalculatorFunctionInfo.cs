@@ -9,4 +9,8 @@ public sealed record CalculatorFunctionInfo(
     int MaxArguments,
     string Signature,
     bool IsVariadic = false,
-    bool IsStatisticalVariadic = false);
+    bool IsStatisticalVariadic = false)
+{
+    /// <summary>Return value kind resolved from <see cref="ExpressionCalculator.GetFunctionReturnKind"/>.</summary>
+    public DslFunctionReturnKind ReturnKind => ExpressionCalculator.GetFunctionReturnKind(Name);
+}

@@ -486,16 +486,27 @@ public static class DslQuantAndInfoMath
     // ---- Spectral ----
 
     /// <summary>Goertzel amplitude of the trailing <paramref name="period"/> samples at that period (<see cref="GoertzelMath"/>, price-native amplitude).</summary>
-    public static MathResult<double> Goertzel(scoped ReadOnlySpan<double> series, int period)
+    public static MathResult<double> Goertzel(
+        scoped ReadOnlySpan<double> series,
+        int period,
+        int maxPeriod = DslArrayArena.MaxArrayLength)
     {
-        if (period < GoertzelMath.MinTargetPeriod || period > DslArrayArena.MaxArrayLength || series.Length < period)
+        if (period < GoertzelMath.MinTargetPeriod || period > maxPeriod || series.Length < period)
         {
             return MathResult<double>.Fail(MathErrorCode.DomainError);
         }
 
-        Span<double> amplitude = stackalloc double[period];
-        GoertzelMath.CalculateRollingAmplitude(series.Slice(series.Length - period, period), period, amplitude);
-        return Finite(amplitude[period - 1]);
+        double[]? rented = period <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent(period);
+        Span<double> amplitude = rented is null ? stackalloc double[period] : rented.AsSpan(0, period);
+        try
+        {
+            GoertzelMath.CalculateRollingAmplitude(series.Slice(series.Length - period, period), period, amplitude);
+            return Finite(amplitude[period - 1]);
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     /// <summary>
@@ -516,7 +527,7 @@ public static class DslQuantAndInfoMath
             return MathErrorCode.DimensionMismatch;
         }
 
-        if (!budget.TryConsume((int)Math.Max(1L, (long)n * bins / DslExecutionBudget.CheapOperationsPerUnit)))
+        if (!budget.TryConsumeOps((long)n * bins))
         {
             return MathErrorCode.BudgetExceeded;
         }
@@ -528,28 +539,43 @@ public static class DslQuantAndInfoMath
         }
 
         mean /= n;
-        Span<double> centered = stackalloc double[n];
-        Span<double> real = stackalloc double[n];
-        Span<double> imaginary = stackalloc double[n];
-        for (int i = 0; i < n; i++)
+        long totalLong = (long)n * 3L;
+        if (totalLong > int.MaxValue)
         {
-            centered[i] = series[i] - mean;
+            return MathErrorCode.DimensionMismatch;
         }
 
-        FourierTransform.Forward(centered, real, imaginary);
-        for (int k = 0; k < bins; k++)
+        double[]? rented = n <= MathBufferLimits.StackAllocThreshold ? null : LargeBufferPool<double>.Rent((int)totalLong);
+        Span<double> work = rented is null ? stackalloc double[n * 3] : rented.AsSpan(0, n * 3);
+        try
         {
-            double scale = k == 0 || (n % 2 == 0 && k == n / 2) ? 1.0 : 2.0;
-            double value = scale / n * Math.Sqrt((real[k] * real[k]) + (imaginary[k] * imaginary[k]));
-            if (!double.IsFinite(value))
+            Span<double> centered = work.Slice(0, n);
+            Span<double> real = work.Slice(n, n);
+            Span<double> imaginary = work.Slice(n * 2, n);
+            for (int i = 0; i < n; i++)
             {
-                return MathErrorCode.NonFiniteResult;
+                centered[i] = series[i] - mean;
             }
 
-            amplitudes[k] = value;
-        }
+            FourierTransform.Forward(centered, real, imaginary);
+            for (int k = 0; k < bins; k++)
+            {
+                double scale = k == 0 || (n % 2 == 0 && k == n / 2) ? 1.0 : 2.0;
+                double value = scale / n * Math.Sqrt((real[k] * real[k]) + (imaginary[k] * imaginary[k]));
+                if (!double.IsFinite(value))
+                {
+                    return MathErrorCode.NonFiniteResult;
+                }
 
-        return MathErrorCode.None;
+                amplitudes[k] = value;
+            }
+
+            return MathErrorCode.None;
+        }
+        finally
+        {
+            if (rented is not null) LargeBufferPool<double>.Return(rented);
+        }
     }
 
     // ---- Shared helpers ----

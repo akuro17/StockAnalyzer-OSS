@@ -1219,6 +1219,32 @@ public partial class DialogService : IDialogService
         }
     }
 
+    public async Task ShowDslWorkbenchAsync(string? initialSymbol = null)
+    {
+        if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime)
+        {
+            await global::Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (_serviceProvider == null) return;
+
+                try
+                {
+                    var vm = _serviceProvider.GetRequiredService<ViewModels.DslWorkbenchViewModel>();
+                    vm.InitializeInitialSymbol(initialSymbol);
+                    var workbenchWindow = new Views.DslWorkbenchWindow { DataContext = vm };
+                    workbenchWindow.Show();
+                }
+                catch (Exception ex)
+                {
+                    _ = ShowAlertAsync(
+                        LocalizationManager.Instance["Dialog_Error"] ?? "Error",
+                        $"Failed to initialize DSL Workbench window: {ex.Message}"
+                    );
+                }
+            });
+        }
+    }
+
     public async Task ShowTrainingWizardDialogAsync()
     {
         if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)

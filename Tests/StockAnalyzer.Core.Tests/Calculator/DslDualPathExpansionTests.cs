@@ -127,16 +127,28 @@ public class DslDualPathExpansionTests
             series[i] = 50m + i * 0.1m;
         }
 
-        // Fixed-512 diagnostic kernel (acf uses stackalloc assuming <= 512) must fail with DimensionMismatch cleanly.
+        // T2 unlocked 1D diagnostics (acf on 1,200 elements), T3 unlocked N>16 linear algebra
+        // (mat_cond on 25x25 executes cleanly without StackOverflowException, reporting SingularMatrix for rank-deficient arange),
+        // and T4 unlocked binomial steps up to ExpandedMaxBinomialSteps (300 succeeds; >16,384 fails safely with DomainError).
         var results = ExpressionCalculator.EvaluateBatch(
             new Dictionary<string, decimal>(),
             new Dictionary<string, IReadOnlyList<decimal>> { ["series"] = series },
-            new[] { new ExpressionCalculator.CalculatorBatchItem("acf_over", "acf(series, 5)") },
+            new[]
+            {
+                new ExpressionCalculator.CalculatorBatchItem("acf_ok", "acf(series, 5)"),
+                new ExpressionCalculator.CalculatorBatchItem("mat_singular", "mat_cond(arange(0, 625), 25, 25)"),
+                new ExpressionCalculator.CalculatorBatchItem("t4_ok", "binomial_option_price(100, 100, 1, 0.05, 0.2, 1, 0, 300)"),
+                new ExpressionCalculator.CalculatorBatchItem("t4_over", "binomial_option_price(100, 100, 1, 0.05, 0.2, 1, 0, 20000)"),
+            },
             expandedLimits);
 
-        Assert.Single(results);
-        Assert.False(results[0].IsOk);
-        Assert.Equal(CalculatorErrorCode.DimensionMismatch, results[0].Error!.Code);
+        Assert.Equal(4, results.Count);
+        Assert.True(results[0].IsOk, results[0].Error?.Message);
+        Assert.False(results[1].IsOk);
+        Assert.Equal(CalculatorErrorCode.SingularMatrix, results[1].Error!.Code);
+        Assert.True(results[2].IsOk, results[2].Error?.Message);
+        Assert.False(results[3].IsOk);
+        Assert.Equal(CalculatorErrorCode.DomainError, results[3].Error!.Code);
 
         using var cts = new CancellationTokenSource();
         cts.Cancel();
@@ -183,5 +195,60 @@ public class DslDualPathExpansionTests
             limits);
         Assert.Single(results);
         Assert.False(results[0].IsOk);
+    }
+
+    [Fact]
+    public void HighPerformancePreset_Supports500x500ScaleWithoutSoftWarnings_AndIndicatorsInheritExecutionBudget()
+    {
+        var snapshot = new HardwareCapabilitySnapshot(16, 32L * 1024L * 1024L * 1024L, Is64BitProcess: true);
+        var bounds = DynamicResourceBoundsCalculator.CreateBounds(snapshot);
+        var catalog = DynamicResourceBoundsCalculator.CreateBuiltInCatalog(snapshot);
+        var highPerf = catalog[PerformanceProfile.BuiltInHighPerformanceId].Parameters;
+
+        Assert.True(highPerf.ExpandedDslEnabled);
+        Assert.True(highPerf.DslMaxArrayLength >= 250_000);
+        Assert.True(highPerf.DslMaxArenaElements >= 1_000_000);
+        Assert.True(highPerf.DslMaxExecutionOps >= 10_000_000);
+
+        var validation = DynamicResourceBoundsCalculator.ValidateParameters(highPerf, bounds);
+        Assert.True(validation.IsValid);
+        Assert.DoesNotContain(validation.SoftWarnings, w => w.ParameterName.StartsWith("Dsl", StringComparison.Ordinal));
+
+        var resources = CreateDslBudget(expandedDslEnabled: true, dslMaxArrayLength: highPerf.DslMaxArrayLength, dslMaxArenaElements: highPerf.DslMaxArenaElements, dslMaxOps: highPerf.DslMaxExecutionOps, dslMaxDepth: highPerf.DslMaxNestingDepth);
+        Assert.Equal(highPerf.DslMaxExecutionOps, CalculatorLimits.ResolveMaxExecutionOps(resources));
+        Assert.Equal(CalculatorLimits.Default.MaxExecutionOps, CalculatorLimits.ResolveMaxExecutionOps(null));
+
+        // Verify profile-aware indicators calculate cleanly under resolved profile resources
+        var candles = new List<StockAnalyzer.Core.Models.CoreCandleData>(60);
+        var t0 = new DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        for (int i = 0; i < 60; i++)
+        {
+            decimal c = 100m + i * 0.5m;
+            candles.Add(new StockAnalyzer.Core.Models.CoreCandleData(t0.AddDays(i), c - 0.1m, c + 0.3m, c - 0.3m, c, 10_000L));
+        }
+
+        var poly = new StockAnalyzer.Core.Models.Indicators.Trend.CorePolynomialRegressionIndicator { Period = 20, Degree = 2, ForecastHorizon = 1 };
+        var polyBaseline = poly.Calculate(candles);
+        var polyProfile = ((StockAnalyzer.Core.Models.Indicators.IProfileAwareIndicator)poly).CalculateWithProfile(candles, resources);
+        Assert.True(polyProfile.IsSuccessful);
+        Assert.Equal(polyBaseline.MainValues[^1], polyProfile.MainValues[^1]);
+
+        var nonlinear = new StockAnalyzer.Core.Models.Indicators.Trend.CoreNonlinearRegressionIndicator { Period = 20, ModelType = StockAnalyzer.Core.Models.Parameters.NonlinearRegressionModel.Exponential };
+        var nlBaseline = nonlinear.Calculate(candles);
+        var nlProfile = ((StockAnalyzer.Core.Models.Indicators.IProfileAwareIndicator)nonlinear).CalculateWithProfile(candles, resources);
+        Assert.True(nlProfile.IsSuccessful);
+        Assert.Equal(nlBaseline.MainValues[^1], nlProfile.MainValues[^1]);
+
+        var huber = new StockAnalyzer.Core.Models.Indicators.MovingAverages.CoreHuberMaIndicator { Period = 20 };
+        var huberBaseline = huber.Calculate(candles);
+        var huberProfile = ((StockAnalyzer.Core.Models.Indicators.IProfileAwareIndicator)huber).CalculateWithProfile(candles, resources);
+        Assert.True(huberProfile.IsSuccessful);
+        Assert.Equal(huberBaseline.MainValues[^1], huberProfile.MainValues[^1]);
+
+        // Verify drawing value calculators respect injected maxExecutionOps
+        var constrainedPolyFit = StockAnalyzer.Core.Drawing.Values.PolynomialRegressionProjectionValues.Calculate(candles, 0, 59, 2, 5, 1.5m, maxExecutionOps: 1);
+        Assert.False(constrainedPolyFit.IsOk);
+        var expandedPolyFit = StockAnalyzer.Core.Drawing.Values.PolynomialRegressionProjectionValues.Calculate(candles, 0, 59, 2, 5, 1.5m, maxExecutionOps: highPerf.DslMaxExecutionOps);
+        Assert.True(expandedPolyFit.IsOk);
     }
 }

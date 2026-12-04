@@ -137,12 +137,13 @@ internal static partial class CalculatorArrayFunctions
             return DslEvalOutcome.Fail(CalculatorErrorCode.DomainError, position, "arr_shift requires (array, k, fill).", name);
         }
 
-        if (!DslMathValidation.TryReadInt32InRange(shiftArg.Scalar, -DslArrayArena.MaxArrayLength, DslArrayArena.MaxArrayLength, out int shift))
+        int maxShift = arena.EffectiveMaxArrayLength;
+        if (!DslMathValidation.TryReadInt32InRange(shiftArg.Scalar, -maxShift, maxShift, out int shift))
         {
             return DslEvalOutcome.Fail(
                 CalculatorErrorCode.DomainError,
                 position,
-                string.Create(CultureInfo.InvariantCulture, $"Shift k must be an integer in [-{DslArrayArena.MaxArrayLength}, {DslArrayArena.MaxArrayLength}] in 'arr_shift'."),
+                string.Create(CultureInfo.InvariantCulture, $"Shift k must be an integer in [-{maxShift}, {maxShift}] in 'arr_shift'."),
                 name);
         }
 
