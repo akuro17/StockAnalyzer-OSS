@@ -140,14 +140,7 @@ public class CoreYangZhangVolatilityIndicator : CoreIndicatorBase
             double yzVar = Math.Max(0.0, varO + k * varC + (1.0 - k) * varRS);
             double yz = Math.Sqrt(yzVar) * 100.0;
 
-            if (double.IsNaN(yz) || double.IsInfinity(yz))
-            {
-                _values.Add(null);
-            }
-            else
-            {
-                _values.Add((decimal)yz);
-            }
+            _values.Add(IndicatorCalculationHelper.ToDecimalOrNull(yz));
         }
 
         return IndicatorResult.Success(_values);

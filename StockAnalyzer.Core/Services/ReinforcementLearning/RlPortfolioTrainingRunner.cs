@@ -35,7 +35,7 @@ public sealed record RlPortfolioTrainingResult(Guid RunId, string Directory, str
 
 public sealed class RlPortfolioTrainingRunner
 {
-    private const string TrainerScript = "training/train_rl_portfolio.py";
+    internal const string TrainerScript = "training/train_rl_portfolio.py";
     private readonly TrainingJobGate _gate;
     private readonly string? _dataRoot;
     private readonly string? _baseDataRoot;

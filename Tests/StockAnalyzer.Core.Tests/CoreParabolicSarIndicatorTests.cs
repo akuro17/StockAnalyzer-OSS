@@ -1,6 +1,7 @@
 using Xunit;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Indicators.Trend;
+using StockAnalyzer.Core.Models.Parameters;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -49,5 +50,60 @@ public class CoreParabolicSarIndicatorTests
         var indicator = new CoreParabolicSarIndicator();
         indicator.Calculate(new List<CoreCandleData>());
         Assert.Empty(indicator.Values);
+    }
+
+    [Fact]
+    public void Calculate_WithSingleBar_ReturnsSingleNull()
+    {
+        var indicator = new CoreParabolicSarIndicator();
+        var candles = CreateTestCandles(new[] { (10m, 12m, 9m, 11m) });
+
+        var result = indicator.Calculate(candles);
+
+        Assert.True(result.IsSuccessful);
+        Assert.Equal(new decimal?[] { null }, indicator.Values);
+        Assert.Equal(new decimal?[] { null }, result.GetSeries("IsUpTrend"));
+    }
+
+    [Fact]
+    public void ParameterValidate_RejectsAccelerationStartGreaterThanAccelerationMax()
+    {
+        var parameters = new CoreParabolicSarParameter
+        {
+            AccelerationStart = 0.25m,
+            AccelerationStep = 0.02m,
+            AccelerationMax = 0.20m,
+        };
+
+        var ex = Assert.Throws<ArgumentOutOfRangeException>(() => parameters.Validate());
+        Assert.Equal(nameof(CoreParabolicSarParameter.AccelerationStart), ex.ParamName);
+    }
+
+    [Fact]
+    public void ParameterValidate_AcceptsAccelerationStartEqualToAccelerationMax()
+    {
+        var parameters = new CoreParabolicSarParameter
+        {
+            AccelerationStart = 0.20m,
+            AccelerationStep = 0.02m,
+            AccelerationMax = 0.20m,
+        };
+
+        parameters.Validate();
+
+        var indicator = new CoreParabolicSarIndicator();
+        indicator.Configure(parameters);
+        var candles = CreateTestCandles(new[]
+        {
+            (10m, 12m, 9m, 11m),
+            (11m, 13m, 10m, 12m),
+            (12m, 14m, 11m, 13m),
+        });
+
+        var result = indicator.Calculate(candles);
+        Assert.True(result.IsSuccessful);
+        Assert.Equal(3, indicator.Values.Count);
+        Assert.NotNull(indicator.Values[1]);
+        Assert.NotNull(indicator.Values[2]);
     }
 }

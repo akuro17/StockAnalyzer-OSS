@@ -72,4 +72,22 @@ public class CoreAlmaIndicatorTests
         Assert.Equal(8, result.MainValues.Count);
         Assert.True(result.MainValues.All(v => v == null));
     }
+
+    [Theory]
+    [InlineData(double.NaN, 6.0)]
+    [InlineData(0.85, double.NaN)]
+    [InlineData(0.85, double.PositiveInfinity)]
+    [InlineData(1e30, 6.0)]
+    [InlineData(0.85, 1e25)]
+    public void Calculate_WithNonFiniteOrOverflowDoubleParameters_ReturnsAllNullsWithoutThrowing(double offset, double sigma)
+    {
+        var candles = GenerateCandleData(12, 100, 1);
+        var indicator = new CoreAlmaIndicator { Period = 5, Offset = offset, Sigma = sigma };
+
+        var result = indicator.Calculate(candles);
+
+        Assert.True(result.IsSuccessful);
+        Assert.Equal(12, result.MainValues.Count);
+        Assert.All(result.MainValues, Assert.Null);
+    }
 }

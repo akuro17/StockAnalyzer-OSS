@@ -95,7 +95,7 @@ namespace StockAnalyzer.Core.Models.Indicators.Advanced
                     else
                     {
                         double dist = DtwMath.Calculate(w1Norm, w2Norm, WarpingRadius);
-                        _values.Add(double.IsNaN(dist) ? null : (decimal)dist);
+                        _values.Add(IndicatorCalculationHelper.ToDecimalOrNull(dist));
                     }
                 }
 

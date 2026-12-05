@@ -4,7 +4,7 @@
 
 ## Contract & Constraints
 
-Runs one read-only analysis tool on this server and stores its exact result in the discussion as a numbered context, so every participant discusses identical, hashed data. Use it for numbers instead of typing them from memory; other participants fetch the context with sa_discussion_get_analysis, and a post can refer to it with contextIds. The same tool, arguments and result are stored once (reused true). Execution tools, image tools and discussion tools are refused, and a result larger than maxContextBytes is refused, never cut. The call takes the single tool turn like any analysis and may take as long as a heavy tool; other participants can still read and post meanwhile.
+Runs one read-only analysis tool on this server and stores its exact result in the discussion as a numbered context, so every participant discusses identical, hashed data. Use it for numbers instead of typing them from memory; other participants fetch the context with sa_discussion_get_analysis, and a post can refer to it with contextIds. The same tool, arguments and result are stored once (reused true). Execution tools, image tools, discussion tools and the note tools of --enable-notes-write are refused, and a result larger than maxContextBytes is refused, never cut. The call takes the single tool turn like any analysis and may take as long as a heavy tool; other participants can still read and post meanwhile.
 
 ## Arguments (`inputSchema`)
 

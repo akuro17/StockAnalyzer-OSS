@@ -60,7 +60,8 @@ public sealed class McpLimits
     public int QueueWaitSeconds { get; set; } = 60;
 
     /// <summary>
-    /// How many light read-only tool calls (not heavy, not execution) may run at the same time. A heavy or execution tool waits until none runs and then runs alone.
+    /// How many light tool calls (not heavy, not execution) may run at the same time: the read-only tools and the note write tools. A heavy or execution tool waits until none runs and then runs alone.
+    /// SQLite lets one note write commit at a time, in no fixed order; conflicting changes are caught by <c>expectedRevision</c>.
     /// 1 makes every call strictly one at a time (the behaviour before this limit existed). Standard value: 2 (owner decision U-01, 2026-11-16).
     /// </summary>
     public int MaxConcurrentReadOnlyCalls { get; set; } = 2;

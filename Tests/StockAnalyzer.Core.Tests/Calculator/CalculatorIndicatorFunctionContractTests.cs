@@ -68,6 +68,7 @@ public sealed class CalculatorIndicatorFunctionContractTests
             args.Add(role switch
             {
                 DslIndicatorInputRole.Series => "c",
+                DslIndicatorInputRole.Open => "o",
                 DslIndicatorInputRole.High => "h",
                 DslIndicatorInputRole.Low => "l",
                 DslIndicatorInputRole.Close => "c",

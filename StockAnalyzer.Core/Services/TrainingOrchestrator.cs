@@ -27,7 +27,7 @@ namespace StockAnalyzer.Core.Services;
 /// </summary>
 public sealed class TrainingOrchestrator : ITrainingOrchestrator
 {
-    private const string OrchestratorScriptRelativePath = "training/run_training.py";
+    internal const string OrchestratorScriptRelativePath = "training/run_training.py";
 
     /// <summary>The stage reported while another supervised training holds the memory this run needs.</summary>
     public const string WaitingForTrainingStage = "Waiting for the other training job";

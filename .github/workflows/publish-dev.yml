@@ -60,6 +60,46 @@ jobs:
         $mcpName = if ('${{ matrix.rid }}' -like 'win-*') { 'StockAnalyzer.McpServer.exe' } else { 'StockAnalyzer.McpServer' }
         if (-not (Test-Path (Join-Path ./publish $mcpName))) { Write-Error "$mcpName is missing from ./publish"; exit 1 }
 
+    - name: Verify Python sources in publish output
+      shell: pwsh
+      run: |
+        $publish = (Resolve-Path ./publish).Path
+        $tracked = @(git ls-files StockAnalyzer.Python | Where-Object { $_ -notlike 'StockAnalyzer.Python/tests/*' -and $_ -notlike 'StockAnalyzer.Python/training/artifacts/*' })
+        if ($tracked.Count -eq 0) { Write-Error 'No Python sources were listed.'; exit 1 }
+        # The files the application names and the modules supervised training loads first. A checkout that lost them must fail here,
+        # which the tracked list alone cannot show.
+        $named = @(
+          'data_provider.py'
+          'requirements.txt'
+          'update_pipeline.py'
+          'training/checkpoints.py'
+          'training/contracts/IndicatorType.cs'
+          'training/dataset.py'
+          'training/ensemble.py'
+          'training/fixed_scaler.py'
+          'training/metrics.py'
+          'training/onnx_meta.py'
+          'training/rl_checkpoint.py'
+          'training/rl_dependencies.py'
+          'training/rl_ppo_guard.py'
+          'training/run_training.py'
+          'training/train_lightgbm.py'
+          'training/train_pytorch.py'
+          'training/train_rl.py'
+          'training/train_rl_portfolio.py'
+          'training/train_rl_ppo.py'
+          'training/train_tensorflow.py'
+          'training/trainer_flags.py'
+        ) | ForEach-Object { "StockAnalyzer.Python/$_" }
+        $required = @(@($tracked) + @($named) | Sort-Object -Unique)
+        $missing = @($required | Where-Object { -not (Test-Path -LiteralPath (Join-Path $publish $_) -PathType Leaf) })
+        if ($missing.Count -gt 0) { Write-Error "Missing from ./publish: $($missing -join ', ')"; exit 1 }
+        $forbidden = @(Get-ChildItem -LiteralPath $publish -Recurse -Force |
+          ForEach-Object { [System.IO.Path]::GetRelativePath($publish, $_.FullName).Replace('\', '/') } |
+          Where-Object { $_ -match '(^|/)(__pycache__|venv|\.venv[^/]*)(/|$)' -or $_ -match '\.pyc$' -or $_ -match '^StockAnalyzer\.Python/(tests|training/artifacts)(/|$)' })
+        if ($forbidden.Count -gt 0) { Write-Error "Forbidden in ./publish: $(($forbidden | Select-Object -First 20) -join ', ')"; exit 1 }
+        Write-Host "Verified $($required.Count) Python files in publish directory."
+
     - name: Ensure Reference Manual in publish output
       run: |
         $dest = "./publish/docs/ReferenceManual"

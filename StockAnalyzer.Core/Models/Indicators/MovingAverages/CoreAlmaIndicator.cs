@@ -29,7 +29,18 @@ public class CoreAlmaIndicator : CoreIndicatorBase
         _values.Clear();
         if (candles == null || candles.Count == 0) return IndicatorResult.Success(_values);
 
-        if (candles.Count < Period || Period <= 0 || Sigma <= 0)
+        decimal? offsetDec = IndicatorCalculationHelper.ToDecimalOrNull(Offset);
+        decimal? sigmaDec = IndicatorCalculationHelper.ToDecimalOrNull(Sigma);
+        if (candles.Count < Period || Period <= 0 || !offsetDec.HasValue || !sigmaDec.HasValue || sigmaDec.Value <= 0m)
+        {
+            _values.AddRange(Enumerable.Repeat<decimal?>(null, candles.Count));
+            return IndicatorResult.Success(_values);
+        }
+
+        decimal m = offsetDec.Value * (Period - 1);
+        decimal s = (decimal)Period / sigmaDec.Value;
+        decimal twoSS = 2m * s * s;
+        if (twoSS == 0m)
         {
             _values.AddRange(Enumerable.Repeat<decimal?>(null, candles.Count));
             return IndicatorResult.Success(_values);
@@ -42,18 +53,14 @@ public class CoreAlmaIndicator : CoreIndicatorBase
 
         var priceSeries = PriceDataHelper.ExtractPriceSeries(candles, PriceSource);
 
-        decimal m = (decimal)Offset * (Period - 1);
-        decimal s = (decimal)Period / (decimal)Sigma;
-
         decimal[] weights = new decimal[Period];
         decimal weightSum = 0m;
-        decimal twoSS = 2m * s * s;
 
         for (int j = 0; j < Period; j++)
         {
             decimal diff = j - m;
             double exponent = (double)(-(diff * diff) / twoSS);
-            weights[j] = (decimal)Math.Exp(exponent);
+            weights[j] = IndicatorCalculationHelper.ToDecimalOrNull(Math.Exp(exponent)) ?? 0m;
             weightSum += weights[j];
         }
 

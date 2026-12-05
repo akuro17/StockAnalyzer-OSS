@@ -1718,6 +1718,7 @@
   "Note_SearchSuggestion_Watermark": "銘柄 / リスト / タグ / ハッシュタグ",
   "Note_SearchText_Watermark": "検索...",
   "Note_NewNoteButton": "+ 新規Note",
+  "Notes_SaveConflict": "このノートは、この編集欄の外で変更されました。入力した文章をコピーしてから編集欄を閉じ、ノートを開き直してください。",
   "Note_ComposeBody_Watermark": "この銘柄について気になることは？(https:// のリンクは自動的に検出されます)",
   "Note_RelatedTicker_Watermark": "関連銘柄",
   "Note_AttachImageButton": "添付",

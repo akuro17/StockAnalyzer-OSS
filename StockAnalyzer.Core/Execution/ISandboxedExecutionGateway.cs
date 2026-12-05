@@ -16,6 +16,7 @@ public interface ISandboxedExecutionGateway
     /// <exception cref="ExecutionRequestInvalidException">A rule of the application (the request, <c>TrainingJobConfig.Validate</c>, <c>TrainingResourceGuard</c>) refuses the request. No job is created.</exception>
     /// <exception cref="ExecutionBusyException">The allowed number of running jobs is reached, or the same job is already running. No job is created.</exception>
     /// <exception cref="PythonEnvironmentMissingException">No interpreter is installed. No job is created.</exception>
+    /// <exception cref="TrainingScriptsMissingException">The trainer script is not installed. No job is created.</exception>
     /// <exception cref="ExecutionPathTooLongException">The job folder is too deep for the trainer's longest file path. No job and no folder is created.</exception>
     Task<TrainingJobTicket> StartTrainingAsync(EphemeralTrainingRequest request, CancellationToken cancellationToken);
 
@@ -27,6 +28,7 @@ public interface ISandboxedExecutionGateway
     /// <exception cref="InsufficientStoredDataException">The stored data cannot give the period. No job is created.</exception>
     /// <exception cref="ExecutionBusyException">The allowed number of running jobs is reached. No job is created.</exception>
     /// <exception cref="RlEnvironmentMissingException">The managed RL environment is not installed. No job is created.</exception>
+    /// <exception cref="TrainingScriptsMissingException">The trainer script is not installed. No job is created.</exception>
     /// <exception cref="ExecutionPathTooLongException">The job folder is too deep for the run's longest file path. No job and no folder is created.</exception>
     Task<TrainingJobTicket> StartRlTrainingAsync(EphemeralRlRequest request, CancellationToken cancellationToken);
 
@@ -38,6 +40,7 @@ public interface ISandboxedExecutionGateway
     /// <exception cref="InsufficientStoredDataException">The stored data cannot give the period. No job is created.</exception>
     /// <exception cref="ExecutionBusyException">The allowed number of running jobs is reached. No job is created.</exception>
     /// <exception cref="RlEnvironmentMissingException">The managed RL environment is not installed. No job is created.</exception>
+    /// <exception cref="TrainingScriptsMissingException">The trainer script is not installed. No job is created.</exception>
     /// <exception cref="ExecutionPathTooLongException">The job folder is too deep for the run's longest file path. No job and no folder is created.</exception>
     Task<TrainingJobTicket> StartPortfolioRlTrainingAsync(EphemeralPortfolioRlRequest request, CancellationToken cancellationToken);
 

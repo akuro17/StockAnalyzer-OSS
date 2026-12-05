@@ -94,6 +94,42 @@ public class NoteEditorViewModelTests
         return (editor, noteRepository);
     }
 
+    // The derived fields come from the shared NoteDerivedFields: same values as the editor produced on its own, for a create and an edit.
+    [Fact]
+    public async Task SaveAsync_WithInlineImageHashtagAndUrl_StoresTheDerivedFieldsOfTheTypedText()
+    {
+        var tempDir = CreateIsolatedTempDirectory();
+        try
+        {
+            var (editor, noteRepository) = await CreateEditorAsync(tempDir);
+            var localId = Guid.NewGuid();
+            editor.Body = "see https://example.com/report #Earnings ";
+            editor.InsertImagePlaceholder(editor.Body.Length, localId);
+            editor.AddPendingAttachment(CreateTestPngBytes(), "chart.png", localId);
+            editor.CatalystDate = new DateTime(2026, 12, 18, 15, 30, 0);
+
+            await editor.SaveCommand.ExecuteAsync(null);
+
+            var created = await noteRepository.GetByIdAsync(editor.SavedNote!.Id);
+            Assert.Equal(new[] { "earnings" }, created!.Hashtags);
+            Assert.Equal(new[] { "https://example.com/report" }, created.LinkUrls);
+            Assert.Equal(new DateTime(2026, 12, 18), created.CatalystDate);
+            Assert.Contains(NoteImageTokenExtractor.Build(Assert.Single(created.AttachmentIds)), created.Body);
+
+            editor.Body += " #Outlook https://example.com/next";
+            await editor.SaveCommand.ExecuteAsync(null);
+
+            var edited = await noteRepository.GetByIdAsync(created.Id);
+            Assert.Equal(new[] { "earnings", "outlook" }, edited!.Hashtags);
+            Assert.Equal(new[] { "https://example.com/report", "https://example.com/next" }, edited.LinkUrls);
+            Assert.Equal(new DateTime(2026, 12, 18), edited.CatalystDate);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { /* best-effort cleanup */ }
+        }
+    }
+
     [Fact]
     public async Task SaveAsync_CreatesNewNote_WithHashtagsExtractedAndCacheUpdated()
     {

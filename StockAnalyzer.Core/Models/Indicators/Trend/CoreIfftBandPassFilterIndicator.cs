@@ -54,7 +54,7 @@ public class CoreIfftBandPassFilterIndicator : CoreIndicatorBase
 
         for (int i = 0; i < n; i++)
         {
-            _values.Add(double.IsNaN(trend[i]) ? (decimal?)null : (decimal)trend[i]);
+            _values.Add(IndicatorCalculationHelper.ToDecimalOrNull(trend[i]));
         }
 
         return IndicatorResult.Success(_values);

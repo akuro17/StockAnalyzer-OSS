@@ -45,10 +45,56 @@ public sealed class CalculatorIndicatorBindingCatalogTests
         Assert.DoesNotContain(frozenNames, name => name.StartsWith(DslIndicatorBinding.FunctionPrefix, StringComparison.Ordinal));
         Assert.All(DslIndicatorBindingCatalog.Rows, row => Assert.DoesNotContain(row.FunctionName, frozenNames));
 
-        // After the frozen prefix the registered indicator-bridge functions match the catalogue in row order.
+        // Two-partition catalog registration: Wave-1 at [785..793], mat_cov_cols/mat_corr_cols pinned at [794..795], Extended at [796..].
+        Assert.Equal(9, DslIndicatorBindingCatalog.Wave1FunctionInfos.Count);
         Assert.Equal(
-            DslIndicatorBindingCatalog.FunctionInfos.Select(f => f.Name),
-            functions.Skip(FrozenFunctionCount).Take(DslIndicatorBindingCatalog.FunctionInfos.Count).Select(f => f.Name));
+            DslIndicatorBindingCatalog.Wave1FunctionInfos,
+            functions.Skip(FrozenFunctionCount).Take(DslIndicatorBindingCatalog.Wave1FunctionInfos.Count).ToArray());
+        Assert.Equal("mat_cov_cols", functions[794].Name);
+        Assert.Equal("mat_corr_cols", functions[795].Name);
+        Assert.Equal(
+            DslIndicatorBindingCatalog.ExtendedFunctionInfos,
+            functions.Skip(796).Take(DslIndicatorBindingCatalog.ExtendedFunctionInfos.Count).ToArray());
+        Assert.Equal(
+            DslIndicatorBindingCatalog.FunctionInfos,
+            DslIndicatorBindingCatalog.Wave1FunctionInfos.Concat(DslIndicatorBindingCatalog.ExtendedFunctionInfos).ToArray());
+        Assert.Equal(
+            DslIndicatorBindingCatalog.Rows.Select(r => r.FunctionName),
+            DslIndicatorBindingCatalog.FunctionInfos.Select(f => f.Name));
+        Assert.Equal(796 + DslIndicatorBindingCatalog.ExtendedFunctionInfos.Count, functions.Count);
+    }
+
+    [Fact]
+    public void DslIndicatorUnitDefinesAllExpectedUnits()
+    {
+        DslIndicatorUnit[] expected =
+        {
+            DslIndicatorUnit.SameAsInput,
+            DslIndicatorUnit.Percent0To100,
+            DslIndicatorUnit.PriceNative,
+            DslIndicatorUnit.VolumeCount,
+            DslIndicatorUnit.Percent,
+            DslIndicatorUnit.PercentMinus100To0,
+            DslIndicatorUnit.IndexPoints,
+            DslIndicatorUnit.BooleanFlag,
+            DslIndicatorUnit.SignalFlag,
+        };
+
+        Assert.All(expected, unit => Assert.True(Enum.IsDefined(unit), $"{unit} is not defined."));
+        Assert.Equal(expected.Length, Enum.GetValues<DslIndicatorUnit>().Length);
+    }
+
+    [Fact]
+    public void DslIndicatorCostClassesMatchBudgetArithmeticAtMaxArrayLength()
+    {
+        Assert.Equal(8, DslIndicatorCostClasses.OpsPerBar(DslIndicatorCostClass.Light));
+        Assert.Equal(64, DslIndicatorCostClasses.OpsPerBar(DslIndicatorCostClass.Medium));
+        Assert.Equal(256, DslIndicatorCostClasses.OpsPerBar(DslIndicatorCostClass.Heavy));
+        Assert.Equal(512, DslIndicatorCostClasses.OpsPerBar(DslIndicatorCostClass.VeryHeavy));
+
+        Assert.Equal(4_096, (DslArrayArena.MaxArrayLength * DslIndicatorCostClasses.OpsPerBar(DslIndicatorCostClass.Heavy)) / DslExecutionBudget.CheapOperationsPerUnit);
+        Assert.Equal(8_192, (DslArrayArena.MaxArrayLength * DslIndicatorCostClasses.OpsPerBar(DslIndicatorCostClass.VeryHeavy)) / DslExecutionBudget.CheapOperationsPerUnit);
+        Assert.Equal("open", DslIndicatorBinding.InputArgumentName(DslIndicatorInputRole.Open));
     }
 
     [Theory]
@@ -67,22 +113,35 @@ public sealed class CalculatorIndicatorBindingCatalogTests
     public void OutputsResolveFromARealRunStartWithMainAndAreCausal(string id)
     {
         DslIndicatorBinding row = CalculatorIndicatorTestSupport.Row(id);
-        Assert.Equal(IndicatorResult.MainSeriesName, row.Outputs[0].SeriesName);
         Assert.Equal(row.Outputs.Count, row.Outputs.Select(o => o.SeriesName).Distinct(StringComparer.Ordinal).Count());
 
         // The declared names are the engine's result series names (not the display aliases of the MCP catalogue): every one must resolve
-        // from a real run and carry at least one value.
-        IndicatorTestBars bars = CalculatorIndicatorTestSupport.Generate();
+        // from a real run and carry at least one value. Multi-output engines expose Main as index 0 unless they do not populate Main (e.g., MovingAverageCross).
+        // Use 300 bars so long-period engines with Period=250 (e.g. Garch11, Egarch) produce non-null values on default Screener parameters.
+        IndicatorTestBars bars = CalculatorIndicatorTestSupport.Generate(300);
         CoreCandleData[] candles = CalculatorIndicatorTestSupport.RealCandles(bars, CalculatorIndicatorTestSupport.StandardTimestamp);
         ICoreIndicator indicator = IndicatorFactory.Default.Create(row.Type, CalculatorIndicatorTestSupport.DirectParameters(row, Array.Empty<decimal>()))!;
         IIndicatorResult result = indicator.Calculate(candles);
         Assert.True(result.IsSuccessful, result.ErrorMessage);
+        if (result.HasSeries(IndicatorResult.MainSeriesName) && result.MainValues.Count > 0)
+        {
+            Assert.Equal(IndicatorResult.MainSeriesName, row.Outputs[0].SeriesName);
+        }
         foreach (DslIndicatorOutput output in row.Outputs)
         {
             Assert.True(
                 IndicatorOutputSeriesResolver.TryResolveSeries(result, row.Type, output.SeriesName, PriceType.Close, out IReadOnlyList<decimal?> series),
                 $"{row.FunctionName}: '{output.SeriesName}' is not a series of {row.Type} (series: {string.Join(", ", result.SeriesNames)}).");
-            Assert.Equal(candles.Length, series.Count);
+            if (row.AllowProjectedFutureTail)
+            {
+                Assert.True(
+                    series.Count >= candles.Length,
+                    $"{row.FunctionName}: '{output.SeriesName}' returned fewer than {candles.Length} values ({series.Count}).");
+            }
+            else
+            {
+                Assert.Equal(candles.Length, series.Count);
+            }
             Assert.Contains(series, value => value.HasValue);
             Assert.Equal(BacktestIndicatorViolationReason.None, BacktestIndicatorEligibility.Check(row.Type, output.SeriesName));
             Assert.True(Enum.IsDefined(output.Unit));

@@ -80,7 +80,7 @@ namespace StockAnalyzer.Core.Models.Indicators.MovingAverages
 
                 double alphaVal = Math.Exp(W * (dimen - 1));
                 alphaVal = Math.Max(0.01, Math.Min(alphaVal, 1.0));
-                decimal alpha = (decimal)alphaVal;
+                decimal alpha = IndicatorCalculationHelper.ToDecimalOrNull(alphaVal) ?? 0.01m;
 
                 if (!priceSeries[i].HasValue)
                 {
@@ -177,7 +177,7 @@ namespace StockAnalyzer.Core.Models.Indicators.MovingAverages
 
                 double alphaVal = Math.Exp(W * (dimen - 1));
                 alphaVal = Math.Max(0.01, Math.Min(alphaVal, 1.0));
-                decimal alpha = (decimal)alphaVal;
+                decimal alpha = IndicatorCalculationHelper.ToDecimalOrNull(alphaVal) ?? 0.01m;
 
                 decimal currentPrice = series[i]!.Value;
                 if (frama == null)

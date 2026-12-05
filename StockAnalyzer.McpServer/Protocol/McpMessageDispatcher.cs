@@ -282,7 +282,7 @@ internal sealed class McpMessageDispatcher
                 // A tool that starts work (execution) or changes in-memory state is not read-only, and a repeated call is not the same call.
                 bool readOnly = registered.Tool.IsReadOnly;
                 writer.WriteBoolean("readOnlyHint", readOnly);
-                writer.WriteBoolean("destructiveHint", false);
+                writer.WriteBoolean("destructiveHint", registered.Tool.IsDestructive);
                 writer.WriteBoolean("idempotentHint", readOnly);
                 writer.WriteBoolean("openWorldHint", false);
                 writer.WriteEndObject();

@@ -17,6 +17,17 @@ public class NoteDatabaseConnectionManagerTests
         return tempDir;
     }
 
+    // F-M2: a manager given no folder takes the one every other reader and writer uses, so the redirect of a test process covers it.
+    // Nothing is opened here: if the redirect were missing, the path would be the real database.
+    [Fact]
+    public void WithoutADirectory_UsesTheDefaultNotesLocation_WhichATestProcessRedirects()
+    {
+        var manager = new NoteDatabaseConnectionManager();
+
+        Assert.Equal(NotesDatabaseLocation.Default().DatabasePath, manager.DatabasePath);
+        Assert.StartsWith(Path.GetTempPath(), manager.DatabasePath, StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public async Task OpenConnectionAsync_CreatesDatabaseFile_InOverriddenDirectory()
     {

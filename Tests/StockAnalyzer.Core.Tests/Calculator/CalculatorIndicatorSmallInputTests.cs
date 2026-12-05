@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Linq;
 using StockAnalyzer.Core.Calculator;
 using StockAnalyzer.Core.MathUtils;
+using StockAnalyzer.Core.Models;
 using static StockAnalyzer.Core.Tests.Calculator.CalculatorIndicatorTestSupport;
 using Xunit;
 
@@ -98,5 +99,41 @@ public sealed class CalculatorIndicatorSmallInputTests
     public void SeriesLengthIsClassifiedByTheDocumentedRule(int seriesCount, int barCount, string expected)
     {
         Assert.Equal(expected, DslIndicatorBridge.ClassifySeriesLength(seriesCount, barCount).ToString());
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(0.5)]
+    public void NatrOneBarInputReturnsFillViaExactSeriesLength(decimal fill)
+    {
+        DslIndicatorBinding natr = CalculatorIndicatorTestSupport.Row("natr");
+        IndicatorTestBars oneBar = CalculatorIndicatorTestSupport.Prefix(CalculatorIndicatorTestSupport.Generate(), 1);
+        CoreCandleData[] candles = CalculatorIndicatorTestSupport.RealCandles(oneBar, CalculatorIndicatorTestSupport.StandardTimestamp);
+
+        IReadOnlyList<decimal?> direct = CalculatorIndicatorTestSupport.DirectSeries(natr, 0, Array.Empty<decimal>(), candles);
+        Assert.Single(direct);
+        Assert.Null(direct[0]);
+        Assert.Equal(DslIndicatorBridge.SeriesLengthResolution.Exact, DslIndicatorBridge.ClassifySeriesLength(direct.Count, oneBar.Count));
+
+        decimal[] result = CalculatorIndicatorTestSupport.RunBridge(natr, oneBar, Array.Empty<decimal>(), 0, fill);
+        Assert.Equal(new[] { fill }, result);
+    }
+
+    [Fact]
+    public void NatrOfficialMaskMarksAOneBarInputAsWarmUp()
+    {
+        var arrays = new Dictionary<string, IReadOnlyList<decimal>>(StringComparer.Ordinal)
+        {
+            ["h"] = new[] { 101m },
+            ["l"] = new[] { 99m },
+            ["c"] = new[] { 100m },
+        };
+        var items = new[] { new ExpressionCalculator.CalculatorBatchItem("r", "arr_zip_sub(ind_natr(h, l, c, 0, 14), ind_natr(h, l, c, 1, 14))") };
+
+        ExpressionCalculator.CalculatorBatchResult result = ExpressionCalculator.EvaluateBatch(NoScalars, arrays, items, CalculatorLimits.Default)[0];
+
+        Assert.True(result.IsOk, $"{result.Error?.Code}: {result.Error?.Message}");
+        Assert.Equal(new[] { -1m }, result.ArrayValues!.ToArray());
     }
 }

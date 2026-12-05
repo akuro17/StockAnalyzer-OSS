@@ -5,6 +5,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using CommunityToolkit.Mvvm.Messaging;
+using StockAnalyzer.Avalonia.Common;
 using StockAnalyzer.Avalonia.Services;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Notes;
@@ -72,6 +74,7 @@ public partial class NoteTrashViewModel : ViewModelBase, IDisposable
     private readonly INotesSettingsManager _notesSettingsManager;
     private readonly IDispatcherService? _dispatcherService;
     private readonly PropertyChangedEventHandler _notesSettingsChangedHandler;
+    private readonly IMessenger _messenger;
     private bool _isDisposed;
 
     /// <summary>Font size/foreground color for every piece of text this dialog renders (Settings &gt;
@@ -110,8 +113,10 @@ public partial class NoteTrashViewModel : ViewModelBase, IDisposable
         TickerMetadataNotesCacheSynchronizer cacheSynchronizer,
         OrphanedAttachmentScanResultHolder orphanedAttachmentHolder,
         INotesSettingsManager notesSettingsManager,
-        IDispatcherService? dispatcherService = null)
+        IDispatcherService? dispatcherService = null,
+        IMessenger? messenger = null)
     {
+        _messenger = messenger ?? WeakReferenceMessenger.Default;
         _noteRepository = noteRepository;
         _cacheSynchronizer = cacheSynchronizer;
         _notesSettingsManager = notesSettingsManager;
@@ -143,6 +148,8 @@ public partial class NoteTrashViewModel : ViewModelBase, IDisposable
             _ = RefreshAsync();
         };
         _notesSettingsManager.PropertyChanged += _notesSettingsChangedHandler;
+        // Another process can move a Note to the trash while this dialog is open.
+        _messenger.Register<NoteTrashViewModel, NotesChangedExternallyMessage>(this, static (recipient, message) => _ = recipient.RefreshAsync());
 
         _ = RefreshAsync();
     }
@@ -156,6 +163,7 @@ public partial class NoteTrashViewModel : ViewModelBase, IDisposable
         _isDisposed = true;
 
         _notesSettingsManager.PropertyChanged -= _notesSettingsChangedHandler;
+        _messenger.Unregister<NotesChangedExternallyMessage>(this);
 
         GC.SuppressFinalize(this);
     }

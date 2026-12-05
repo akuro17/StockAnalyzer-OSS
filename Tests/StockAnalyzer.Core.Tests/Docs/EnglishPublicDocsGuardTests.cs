@@ -177,6 +177,7 @@ public sealed class EnglishPublicDocsGuardTests
     [InlineData("docs/MCP/tools/sa_get_ticker_metadata.md")]
     [InlineData("docs/MCP/tools/sa_get_symbol_coverage.md")]
     [InlineData("docs/MCP/tools/sa_run_screener.md")]
+    [InlineData("docs/MCP/tools/sa_evaluate_expressions.md")]
     public void EditedMcpToolDocuments_StayAscii(string relativePath)
     {
         string text = File.ReadAllText(Path.Combine(RepositoryRoot.Value, relativePath.Replace('/', Path.DirectorySeparatorChar)));

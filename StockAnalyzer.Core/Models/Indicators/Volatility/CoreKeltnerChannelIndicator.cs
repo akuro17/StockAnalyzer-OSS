@@ -69,7 +69,7 @@ public class CoreKeltnerChannelIndicator : CoreIndicatorBase
         for (int i = 0; i < candles.Count; i++)
         {
             decimal? ema = emas[i];
-            decimal? atrV = atr.Values[i];
+            decimal? atrV = i < atr.Values.Count ? atr.Values[i] : null;
             if (!ema.HasValue || !atrV.HasValue)
             {
                 _values.Add(null);

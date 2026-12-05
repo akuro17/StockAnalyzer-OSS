@@ -322,4 +322,20 @@ public class CoreClothoidIndicatorTests
             Assert.InRange(sampleSize[i]!.Value, 1.0m, (decimal)period);
         }
     }
+
+    [Fact]
+    public void ClothoidOscillator_SingleBarAndExtremeSlope_DoesNotThrowOverflow()
+    {
+        var oneBar = CreateCandles(100m);
+        var osc1 = new CoreClothoidOscillatorIndicator { Period = 6, SignalPeriod = 3 };
+        var res1 = osc1.Calculate(oneBar);
+        Assert.True(res1.IsSuccessful);
+        Assert.Equal(new decimal?[] { null }, res1.GetSeries(IndicatorResult.MainSeriesName));
+
+        var extreme = CreateCandles(1m, 1m, 1m, 1m, 1m, 1e-12m, 1e12m, 1e-12m);
+        var osc2 = new CoreClothoidOscillatorIndicator { Period = 4, SignalPeriod = 1 };
+        var res2 = osc2.Calculate(extreme);
+        Assert.True(res2.IsSuccessful);
+        Assert.Equal(extreme.Count, res2.GetSeries(IndicatorResult.MainSeriesName).Count);
+    }
 }

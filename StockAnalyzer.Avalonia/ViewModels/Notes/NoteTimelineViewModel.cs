@@ -1023,9 +1023,11 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         INotesSettingsManager notesSettingsManager,
         IExternalFileOpener? fileOpener = null,
         ILogger<NoteTimelineViewModel>? logger = null,
-        StockAnalyzer.Core.Common.IDataStorageState? dataStorageState = null)
+        StockAnalyzer.Core.Common.IDataStorageState? dataStorageState = null,
+        IMessenger? messenger = null)
     {
         _storageGate = new StockAnalyzer.Avalonia.Services.StorageFeatureGate(dataStorageState);
+        _messenger = messenger ?? WeakReferenceMessenger.Default;
         _noteRepository = noteRepository;
         _schemaInitializer = schemaInitializer;
         _cacheSynchronizer = cacheSynchronizer;
@@ -1050,6 +1052,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         // another RefreshAsync.
         _notesSettingsManager.PropertyChanged += OnNotesSettingsManagerPropertyChanged;
         LocalizationManager.Instance.LocaleChanged += OnLocaleChangedForButtonToolTips;
+        _messenger.Register<NoteTimelineViewModel, NotesChangedExternallyMessage>(this, static (recipient, _) => recipient.OnNotesChangedExternally());
 
         // Default selection = "All Tickers" (fix request #2): no ticker-scope constraint.
         _selectedScopeNode = _tickerStateStore.Groups.FirstOrDefault(n => n is AllTickersNode);
@@ -1824,8 +1827,8 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
 
     private async Task HandleTogglePinnedRequestedAsync(NoteTimelineItemViewModel item)
     {
-        var updated = item.Note with { IsPinned = !item.Note.IsPinned };
-        await _noteRepository.UpdateAsync(updated).ConfigureAwait(false);
+        // Only the pin: the card may be older than the stored Note, whose content must not be written back from it.
+        await _noteRepository.SetPinnedAsync(item.Note.Id, !item.Note.IsPinned).ConfigureAwait(false);
         await RefreshAsync().ConfigureAwait(false);
     }
 
@@ -2018,10 +2021,25 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         _ = RefreshAsync();
     }
 
+    private readonly IMessenger _messenger;
+
+    // Another process wrote Notes: reload the list and an open detail page. An open editor is left alone - its Save detects the change.
+    private void OnNotesChangedExternally()
+    {
+        if (_isDisposed) return;
+        _ = RefreshAsync();
+        if (SelectedDetailItem is not null)
+        {
+            DetailThreadLoadTask = LoadDetailThreadAsync(SelectedDetailItem.Note);
+        }
+    }
+
     public void Dispose()
     {
         if (_isDisposed) return;
         _isDisposed = true;
+
+        _messenger.Unregister<NotesChangedExternallyMessage>(this);
 
         if (_notesSettingsManager != null)
         {

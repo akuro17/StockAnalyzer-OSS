@@ -9,6 +9,8 @@ internal enum DslIndicatorInputRole
     /// <summary>One price series; the engine reads only its price source (Close), so it is mapped to a flat candle.</summary>
     Series,
 
+    Open,
+
     High,
 
     Low,
@@ -19,6 +21,16 @@ internal enum DslIndicatorInputRole
     Volume,
 }
 
+/// <summary>How the bridge configures <see cref="Models.Indicators.CoreIndicatorBase.PriceSource"/> and any <c>PriceSource</c> parameter property.</summary>
+internal enum DslIndicatorPriceSourceMode
+{
+    /// <summary>Forces <see cref="DslIndicatorBridge.BridgePriceSource"/> (<see cref="PriceType.Close"/>), overriding global defaults.</summary>
+    ForceClose,
+
+    /// <summary>Preserves the engine/prototype default <see cref="PriceType"/> (for example <see cref="PriceType.Typical"/> on RollingVWAP/VWAP).</summary>
+    PreserveEngineDefault,
+}
+
 /// <summary>The numeric kind of one DSL parameter of an <c>ind_*</c> function.</summary>
 internal enum DslIndicatorParameterKind
 {
@@ -27,6 +39,15 @@ internal enum DslIndicatorParameterKind
 
     /// <summary>The parameter property is a <see cref="decimal"/>.</summary>
     Decimal,
+
+    /// <summary>The scalar must be strictly <c>0</c> or <c>1</c>; the parameter property is a <see cref="bool"/>.</summary>
+    Bool,
+
+    /// <summary>The scalar must be integral and defined in the property's enum type; the parameter property is that enum.</summary>
+    Enum,
+
+    /// <summary>The scalar must convert to a finite <see cref="double"/>; the parameter property is a <see cref="double"/>.</summary>
+    Double,
 }
 
 /// <summary>Unit of one output series, defined for the DSL documentation only (the MCP catalogue keeps reporting no unit).</summary>
@@ -43,6 +64,21 @@ internal enum DslIndicatorUnit
 
     /// <summary>A volume count (shares or contracts).</summary>
     VolumeCount,
+
+    /// <summary>Unbounded percentage points (for example Rate of Change or Normalized ATR).</summary>
+    Percent,
+
+    /// <summary>Oscillator bounded to -100..0 (percent points, such as Williams %R).</summary>
+    PercentMinus100To0,
+
+    /// <summary>Unbounded oscillator index points (for example Commodity Channel Index).</summary>
+    IndexPoints,
+
+    /// <summary>Binary pattern/condition flag (<c>0</c> or <c>1</c>).</summary>
+    BooleanFlag,
+
+    /// <summary>Signed directional signal flag (<c>-1</c>, <c>0</c>, or <c>+1</c>).</summary>
+    SignalFlag,
 }
 
 /// <summary>Execution-budget class of a row. The ops per bar of each class are owned by <see cref="DslIndicatorCostClasses"/>.</summary>
@@ -53,6 +89,12 @@ internal enum DslIndicatorCostClass
 
     /// <summary>A window scan per bar.</summary>
     Medium,
+
+    /// <summary>Heavy rolling spectral, SSA, or statistical pass per bar (256 ops/bar; at N=512 consumes 4,096 of 10,000 units).</summary>
+    Heavy = 256,
+
+    /// <summary>Very heavy iterative/MLE pass per bar (512 ops/bar; at N=512 consumes 8,192 of 10,000 units).</summary>
+    VeryHeavy = 512,
 }
 
 /// <summary>The one definition of the ops-per-bar of each <see cref="DslIndicatorCostClass"/>.</summary>
@@ -60,24 +102,32 @@ internal static class DslIndicatorCostClasses
 {
     internal const int LightOpsPerBar = 8;
     internal const int MediumOpsPerBar = 64;
+    internal const int HeavyOpsPerBar = 256;
+    internal const int VeryHeavyOpsPerBar = 512;
 
     internal static int OpsPerBar(DslIndicatorCostClass costClass) => costClass switch
     {
         DslIndicatorCostClass.Light => LightOpsPerBar,
         DslIndicatorCostClass.Medium => MediumOpsPerBar,
+        DslIndicatorCostClass.Heavy => HeavyOpsPerBar,
+        DslIndicatorCostClass.VeryHeavy => VeryHeavyOpsPerBar,
         _ => throw new ArgumentOutOfRangeException(nameof(costClass), costClass, "Unknown cost class."),
     };
 }
 
 /// <summary>A parameter property of the indicator's parameter object that the DSL exposes (positional, optional trailing).</summary>
-internal readonly record struct DslIndicatorParameter(string PropertyName, DslIndicatorParameterKind Kind);
+internal readonly record struct DslIndicatorParameter(
+    string PropertyName,
+    DslIndicatorParameterKind Kind,
+    decimal? MinOverride = null,
+    decimal? MaxOverride = null);
 
 /// <summary>
-/// An ordering rule between two parameters of a row, as data: the value at <see cref="LessIndex"/> must be strictly smaller than the
-/// value at <see cref="GreaterIndex"/> (indices into <see cref="DslIndicatorBinding.Parameters"/>). It is evaluated on the parameter
-/// values AFTER the defaults have completed the omitted trailing parameters.
+/// An ordering rule between two parameters of a row, as data: the value at <see cref="LessIndex"/> must be smaller than (or equal to, when
+/// <see cref="AllowEqual"/> is true) the value at <see cref="GreaterIndex"/> (indices into <see cref="DslIndicatorBinding.Parameters"/>).
+/// It is evaluated on the parameter values AFTER the defaults have completed the omitted trailing parameters.
 /// </summary>
-internal readonly record struct DslIndicatorParameterOrder(int LessIndex, int GreaterIndex);
+internal readonly record struct DslIndicatorParameterOrder(int LessIndex, int GreaterIndex, bool AllowEqual = false);
 
 /// <summary>One selectable output series of a row: the engine series name and its unit.</summary>
 internal readonly record struct DslIndicatorOutput(string SeriesName, DslIndicatorUnit Unit);
@@ -103,13 +153,22 @@ internal sealed record DslIndicatorBinding(
     /// <summary>Name of the optional output selector argument of a row with two or more outputs.</summary>
     internal const string OutputArgumentName = "out";
 
-    /// <summary>An optional strict ordering between two parameters (MACD: short period below long period); null when the row has none.</summary>
+    /// <summary>An optional ordering constraint between two parameters (for example MACD short &lt; long); null when the row has none.</summary>
     public DslIndicatorParameterOrder? OrderConstraint { get; init; }
+
+    /// <summary>How the bridge sets <c>PriceSource</c>; defaults to <see cref="DslIndicatorPriceSourceMode.ForceClose"/>.</summary>
+    public DslIndicatorPriceSourceMode PriceSourceMode { get; init; } = DslIndicatorPriceSourceMode.ForceClose;
+
+    /// <summary>True when causal leading spans (such as Ichimoku SenkouSpanA/B) extend past the last bar; the bridge reads only <c>[0..n-1]</c>.</summary>
+    public bool AllowProjectedFutureTail { get; init; }
 
     public string FunctionName => FunctionPrefix + Id;
 
     /// <summary>True when the row reads one price series (each bar becomes a flat candle).</summary>
     public bool HasSeriesInput { get; } = Inputs.Contains(DslIndicatorInputRole.Series);
+
+    /// <summary>True when the row reads the open price array.</summary>
+    public bool HasOpenInput { get; } = Inputs.Contains(DslIndicatorInputRole.Open);
 
     /// <summary>True when the row reads the volume array.</summary>
     public bool HasVolumeInput { get; } = Inputs.Contains(DslIndicatorInputRole.Volume);
@@ -117,6 +176,13 @@ internal sealed record DslIndicatorBinding(
     /// <summary>True when the row reads High, Low and Close: every bar must then satisfy <c>High &gt;= Low</c> and <c>Low &lt;= Close &lt;= High</c>.</summary>
     public bool HasHighLowCloseInputs { get; } =
         Inputs.Contains(DslIndicatorInputRole.High) && Inputs.Contains(DslIndicatorInputRole.Low) && Inputs.Contains(DslIndicatorInputRole.Close);
+
+    /// <summary>True when the row reads Open, High, Low and Close: every bar must satisfy <see cref="CandleData.IsValid"/>.</summary>
+    public bool HasOpenHighLowCloseInputs { get; } =
+        Inputs.Contains(DslIndicatorInputRole.Open)
+        && Inputs.Contains(DslIndicatorInputRole.High)
+        && Inputs.Contains(DslIndicatorInputRole.Low)
+        && Inputs.Contains(DslIndicatorInputRole.Close);
 
     /// <summary>True when the row has two or more outputs and therefore accepts the trailing <c>out</c> selector.</summary>
     public bool HasOutputSelector => Outputs.Count >= 2;
@@ -171,6 +237,7 @@ internal sealed record DslIndicatorBinding(
     internal static string InputArgumentName(DslIndicatorInputRole role) => role switch
     {
         DslIndicatorInputRole.Series => "series",
+        DslIndicatorInputRole.Open => "open",
         DslIndicatorInputRole.High => "high",
         DslIndicatorInputRole.Low => "low",
         DslIndicatorInputRole.Close => "close",

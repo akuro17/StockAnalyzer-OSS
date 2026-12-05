@@ -344,6 +344,17 @@ public partial class App : Application, IDisposable, IThemeVariantDispatcher
                         // Best-effort background conversion; must never crash or block startup.
                         Microsoft.Extensions.Logging.LoggerExtensions.LogWarning(logger, ex, "Notes cache backfill failed.");
                     }
+
+                    // Notes written by another process (MCP). Started after the conversion above so the two never write the cache at once;
+                    // the market data provider the cache is written through was wired right after the container was built.
+                    try
+                    {
+                        Services.GetRequiredService<ExternalNoteChangeMonitor>().Start();
+                    }
+                    catch (Exception ex)
+                    {
+                        Microsoft.Extensions.Logging.LoggerExtensions.LogWarning(logger, ex, "The external note change monitor could not start.");
+                    }
                 });
             }
 

@@ -47,6 +47,9 @@ internal static class ExecutionToolSupport
     /// <summary>The only hint of PYTHON_ENV_MISSING for reinforcement learning: it uses the application's managed training environment, not the embedded Python, and a command would carry a path.</summary>
     public const string RlEnvironmentHint = "Set up the application's training Python environment (the one the RL window uses), then retry.";
 
+    /// <summary>The only hint of PYTHON_ENV_MISSING for missing trainer scripts, on every platform and for every kind of training. It names no path.</summary>
+    public const string TrainerFilesHint = "This installation lacks the trainer files. Install a release that contains them, or add the training scripts of the same version, then retry.";
+
     /// <summary>The only hint of SANDBOX_PATH_TOO_LONG: the cause is the temporary folder of the server process, which only the client's launch settings change (no path is named).</summary>
     public const string PathTooLongHint = "Set the TEMP and TMP environment variables of the server process to a short folder, then restart the server.";
 
@@ -73,6 +76,8 @@ internal static class ExecutionToolSupport
                 ToolErrorCodes.PythonEnvMissing, "The embedded Python interpreter is not installed.", hint: PythonEnvironmentHint),
             PythonEnvironmentMissingException => new ToolException(
                 ToolErrorCodes.PythonEnvMissing, "No Python interpreter is configured.", hint: NonWindowsPythonHint),
+            TrainingScriptsMissingException missing => new ToolException(
+                ToolErrorCodes.PythonEnvMissing, missing.Message, hint: TrainerFilesHint),
             RlEnvironmentMissingException rl => new ToolException(
                 ToolErrorCodes.PythonEnvMissing,
                 rl.MissingModule is null

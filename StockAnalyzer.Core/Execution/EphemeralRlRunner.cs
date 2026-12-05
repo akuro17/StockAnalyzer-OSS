@@ -44,14 +44,16 @@ internal sealed class EphemeralRlRunner : IEphemeralRlRunner
     private readonly ITrainingResourceSettings? _resourceSettings;
 
     /// <param name="resourceSettings">The user's training limits; only values below the legacy limits take effect. Null reads nothing.</param>
-    public EphemeralRlRunner(RlLocalSourceFolders folders, TimeProvider? clock = null, ITrainingResourceSettings? resourceSettings = null)
+    /// <param name="resolveInterpreter">Locates the trainer script and its interpreter; only a test replaces <see cref="RlWorkerProcess.ResolveInterpreter"/>.</param>
+    public EphemeralRlRunner(RlLocalSourceFolders folders, TimeProvider? clock = null, ITrainingResourceSettings? resourceSettings = null,
+        Func<string, (string Script, string PythonRoot, string Python)>? resolveInterpreter = null)
     {
         _resourceSettings = resourceSettings;
         _folders = folders;
         _clock = clock ?? TimeProvider.System;
         _environment = new RlEnvironmentProbe(() =>
         {
-            var (_, pythonRoot, python) = RlWorkerProcess.ResolveInterpreter(RlFiles.TrainerScript);
+            var (_, pythonRoot, python) = (resolveInterpreter ?? RlWorkerProcess.ResolveInterpreter)(RlFiles.TrainerScript);
             return (python, pythonRoot);
         });
     }

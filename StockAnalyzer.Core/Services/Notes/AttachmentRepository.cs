@@ -213,6 +213,51 @@ public sealed class AttachmentRepository
         return orphaned;
     }
 
+    /// <summary>
+    /// Removes the attachments among <paramref name="attachmentIds"/> that no Note (trashed ones included) refers to: the file first,
+    /// then the row. Used when a Note could not be saved after its images already were. Referenced ids are left alone.
+    /// </summary>
+    public async Task DeleteIfUnreferencedAsync(IReadOnlyList<Guid> attachmentIds, CancellationToken ct = default)
+    {
+        if (attachmentIds.Count == 0)
+        {
+            return;
+        }
+
+        var referenced = await GetAllAttachmentIdsReferencedByNotesAsync(ct).ConfigureAwait(false);
+        foreach (var id in attachmentIds)
+        {
+            if (referenced.Contains(id))
+            {
+                continue;
+            }
+
+            var attachment = await GetByIdAsync(id, ct).ConfigureAwait(false);
+            if (attachment is null)
+            {
+                continue;
+            }
+
+            if (TryGetFilePath(attachment, out var filePath))
+            {
+                try
+                {
+                    File.Delete(filePath);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _logger?.LogWarning(ex, "Failed to delete unreferenced attachment {AttachmentId}; continuing.", id);
+                }
+            }
+
+            using var connection = await _connectionManager.OpenConnectionAsync(ct).ConfigureAwait(false);
+            using var command = connection.CreateCommand();
+            command.CommandText = "DELETE FROM Attachments WHERE Id = $id;";
+            command.Parameters.AddWithValue("$id", id.ToString());
+            await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+    }
+
     private async Task InsertAttachmentRowAsync(Attachment attachment, CancellationToken ct)
     {
         using var connection = await _connectionManager.OpenConnectionAsync(ct).ConfigureAwait(false);

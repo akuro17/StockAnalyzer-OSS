@@ -84,5 +84,47 @@ namespace StockAnalyzer.Core.Tests
             indicator.Calculate(new List<CoreCandleData>());
             Assert.Empty(indicator.Values);
         }
+
+        [Fact]
+        public void Calculate_WithPeriodOne_ReturnsInputValuesIncludingSingleBar()
+        {
+            var singleBar = CreateTestCandles(new[] { 42.5m });
+            var multiBar = CreateTestCandles(new[] { 10m, 12m, 11m, 15m });
+
+            var hmaSingle = new CoreHmaIndicator { Period = 1 };
+            var hmaMulti = new CoreHmaIndicator { Period = 1 };
+
+            Assert.True(hmaSingle.Calculate(singleBar).IsSuccessful);
+            Assert.True(hmaMulti.Calculate(multiBar).IsSuccessful);
+            Assert.Equal(new decimal?[] { 42.5m }, hmaSingle.Values);
+            Assert.Equal(new decimal?[] { 10m, 12m, 11m, 15m }, hmaMulti.Values);
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(-3)]
+        public void Calculate_WithNonPositivePeriod_ReturnsAllNulls(int period)
+        {
+            var indicator = new CoreHmaIndicator { Period = period };
+            var candles = CreateTestCandles(new[] { 10m, 11m, 12m });
+
+            var result = indicator.Calculate(candles);
+
+            Assert.True(result.IsSuccessful);
+            Assert.Equal(3, indicator.Values.Count);
+            Assert.All(indicator.Values, Assert.Null);
+        }
+
+        [Fact]
+        public void Calculate_WithSingleBarAndPeriodGreaterThanOne_ReturnsSingleNull()
+        {
+            var indicator = new CoreHmaIndicator { Period = 4 };
+            var candles = CreateTestCandles(new[] { 100m });
+
+            var result = indicator.Calculate(candles);
+
+            Assert.True(result.IsSuccessful);
+            Assert.Equal(new decimal?[] { null }, indicator.Values);
+        }
     }
 }

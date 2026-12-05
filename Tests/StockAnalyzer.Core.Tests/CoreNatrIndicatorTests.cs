@@ -72,5 +72,52 @@ namespace StockAnalyzer.Core.Tests
 
             Assert.Null(result[indexToReplace]);
         }
+
+        [Fact]
+        public void Calculate_WithSingleBar_ReturnsSingleNullWithoutThrowing()
+        {
+            var indicator = new CoreNatrIndicator { Period = 14 };
+            var singleBar = new List<CoreCandleData> { _testData[0] };
+
+            var result = indicator.Calculate(singleBar);
+
+            Assert.True(result.IsSuccessful);
+            Assert.Single(indicator.Values);
+            Assert.Null(indicator.Values[0]);
+        }
+
+        [Fact]
+        public void Calculate_WithSingleBarAndZeroClose_ReturnsSingleNullWithoutThrowing()
+        {
+            var indicator = new CoreNatrIndicator { Period = 1 };
+            var zeroCloseBar = new List<CoreCandleData>
+            {
+                new CoreCandleData(new System.DateTime(2023, 1, 1), 0m, 10m, 0m, 0m, 1000L),
+            };
+
+            var result = indicator.Calculate(zeroCloseBar);
+
+            Assert.True(result.IsSuccessful);
+            Assert.Single(indicator.Values);
+            Assert.Null(indicator.Values[0]);
+        }
+
+        [Fact]
+        public void Calculate_FirstBarRemainsNullForOneAndTwoBars_PreservingAsOfInvariance()
+        {
+            var oneBar = _testData.Take(1).ToList();
+            var twoBars = _testData.Take(2).ToList();
+
+            var natr1 = new CoreNatrIndicator { Period = 1 };
+            var natr2 = new CoreNatrIndicator { Period = 1 };
+            natr1.Calculate(oneBar);
+            natr2.Calculate(twoBars);
+
+            Assert.Single(natr1.Values);
+            Assert.Equal(2, natr2.Values.Count);
+            Assert.Null(natr1.Values[0]);
+            Assert.Null(natr2.Values[0]);
+            Assert.NotNull(natr2.Values[1]);
+        }
     }
 }

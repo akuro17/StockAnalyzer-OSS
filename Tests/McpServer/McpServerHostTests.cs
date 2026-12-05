@@ -4,6 +4,7 @@ using System.IO.Pipes;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using StockAnalyzer.Core.Common;
 using StockAnalyzer.McpServer;
 using StockAnalyzer.McpServer.Limits;
 using StockAnalyzer.McpServer.Tools;
@@ -471,7 +472,15 @@ public sealed class McpServerHostTests
         }
     }
 
-    internal static Process StartServer(params string[] arguments)
+    internal static Process StartServer(params string[] arguments) => Start(null, arguments);
+
+    /// <summary>
+    /// <see cref="StartServer"/> with the child's whole Data folder redirected to <paramref name="dataRoot"/>, so it can reach no file of the
+    /// user. The variables are set for the child only; the test process keeps its own environment.
+    /// </summary>
+    internal static Process StartIsolatedServer(string dataRoot, params string[] arguments) => Start(dataRoot, arguments);
+
+    private static Process Start(string? isolatedDataRoot, string[] arguments)
     {
         var startInfo = new ProcessStartInfo("dotnet")
         {
@@ -488,6 +497,12 @@ public sealed class McpServerHostTests
         foreach (string argument in arguments)
         {
             startInfo.ArgumentList.Add(argument);
+        }
+
+        if (isolatedDataRoot is not null)
+        {
+            startInfo.Environment[PathDiscovery.UiTestEnabledEnvironmentVariable] = "1";
+            startInfo.Environment[PathDiscovery.UiTestDataRootEnvironmentVariable] = isolatedDataRoot;
         }
 
         Process process = Process.Start(startInfo)!;

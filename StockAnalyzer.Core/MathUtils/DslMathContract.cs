@@ -463,6 +463,53 @@ public static class DslMathValidation
         value = (int)raw;
         return true;
     }
+
+    public static bool TryReadStrictBool(decimal raw, out bool value)
+    {
+        if (raw == 0m)
+        {
+            value = false;
+            return true;
+        }
+
+        if (raw == 1m)
+        {
+            value = true;
+            return true;
+        }
+
+        value = false;
+        return false;
+    }
+
+    public static bool TryReadEnumInt(decimal raw, Type enumType, out int value)
+    {
+        ArgumentNullException.ThrowIfNull(enumType);
+        if (!enumType.IsEnum
+            || Enum.GetUnderlyingType(enumType) != typeof(int)
+            || !TryReadInt32InRange(raw, int.MinValue, int.MaxValue, out int candidate)
+            || !Enum.IsDefined(enumType, candidate))
+        {
+            value = 0;
+            return false;
+        }
+
+        value = candidate;
+        return true;
+    }
+
+    public static bool TryReadFiniteDoubleInRange(decimal raw, double minInclusive, double maxInclusive, out double value)
+    {
+        double converted = (double)raw;
+        if (!double.IsFinite(converted) || converted < minInclusive || converted > maxInclusive)
+        {
+            value = 0.0;
+            return false;
+        }
+
+        value = converted;
+        return true;
+    }
 }
 
 /// <summary>

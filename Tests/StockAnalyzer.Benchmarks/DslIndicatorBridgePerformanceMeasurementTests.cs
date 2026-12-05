@@ -45,10 +45,12 @@ namespace StockAnalyzer.Benchmarks
             var high = new decimal[BarCount];
             var low = new decimal[BarCount];
             var volume = new decimal[BarCount];
+            var opens = new decimal[BarCount];
             decimal price = StartPrice;
             for (int i = 0; i < BarCount; i++)
             {
                 decimal open = price;
+                opens[i] = open;
                 price = Math.Max(1m, price + (rng.Next(-StepRangeCents, StepRangeCents + 1) * CentSize));
                 close[i] = price;
                 high[i] = Math.Max(open, price) + HalfRange;
@@ -59,6 +61,7 @@ namespace StockAnalyzer.Benchmarks
             return new Dictionary<string, IReadOnlyList<decimal>>(StringComparer.Ordinal)
             {
                 ["series"] = close,
+                ["open"] = opens,
                 ["close"] = close,
                 ["high"] = high,
                 ["low"] = low,

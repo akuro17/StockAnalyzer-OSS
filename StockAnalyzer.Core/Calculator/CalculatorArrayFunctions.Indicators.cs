@@ -109,7 +109,18 @@ internal static partial class CalculatorArrayFunctions
             return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
         }
 
-        if (row.HasHighLowCloseInputs
+        if (row.HasOpenHighLowCloseInputs)
+        {
+            if (!DslIndicatorBridge.AreValidOpenHighLowClose(
+                    arena.GetSlice(args[IndexOfRole(row, DslIndicatorInputRole.Open)].Array),
+                    arena.GetSlice(args[IndexOfRole(row, DslIndicatorInputRole.High)].Array),
+                    arena.GetSlice(args[IndexOfRole(row, DslIndicatorInputRole.Low)].Array),
+                    arena.GetSlice(args[IndexOfRole(row, DslIndicatorInputRole.Close)].Array)))
+            {
+                return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
+            }
+        }
+        else if (row.HasHighLowCloseInputs
             && !DslIndicatorBridge.AreValidHighLowClose(
                 arena.GetSlice(args[IndexOfRole(row, DslIndicatorInputRole.High)].Array),
                 arena.GetSlice(args[IndexOfRole(row, DslIndicatorInputRole.Low)].Array),
@@ -136,7 +147,8 @@ internal static partial class CalculatorArrayFunctions
             SliceOfRole(row, args, in arena, DslIndicatorInputRole.High),
             SliceOfRole(row, args, in arena, DslIndicatorInputRole.Low),
             SliceOfRole(row, args, in arena, DslIndicatorInputRole.Close),
-            SliceOfRole(row, args, in arena, DslIndicatorInputRole.Volume));
+            SliceOfRole(row, args, in arena, DslIndicatorInputRole.Volume),
+            SliceOfRole(row, args, in arena, DslIndicatorInputRole.Open));
         MathErrorCode error = DslIndicatorBridge.Run(row, in inputs, parameterValues, outputIndex, args[inputCount].Scalar, output);
         return error == MathErrorCode.None
             ? DslEvalOutcome.OkArray(handle)

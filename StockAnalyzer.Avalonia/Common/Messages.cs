@@ -349,6 +349,13 @@ public class NotesReadMoreThresholdChangedMessage
 }
 
 /// <summary>
+/// Published on the UI thread by <see cref="Services.ExternalNoteChangeMonitor"/> when another process wrote Notes, so open Note views reload.
+/// </summary>
+public sealed class NotesChangedExternallyMessage
+{
+}
+
+/// <summary>
 /// Published when the active ticker group or user-checked ticker subset changes.
 /// Subscribed by ScatterPlotViewModel to synchronously update scatter and heatmap data.
 /// </summary>

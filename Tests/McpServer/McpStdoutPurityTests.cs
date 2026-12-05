@@ -1,6 +1,12 @@
 using System.Diagnostics;
+using System.IO;
 using System.Text;
 using System.Text.Json;
+using StockAnalyzer.Core.Common;
+using StockAnalyzer.Core.Models.Notes;
+using StockAnalyzer.Core.Services.Notes;
+using StockAnalyzer.McpServer.CommandLine;
+using StockAnalyzer.TestSupport;
 
 namespace StockAnalyzer.Tests.McpServer;
 
@@ -8,7 +14,8 @@ namespace StockAnalyzer.Tests.McpServer;
 /// Run 9: stdout purity over the whole catalogue, in a real child process. A session calls every tool (successes and refusals), the resources
 /// and a hostile symbol, and sends a malformed line and an unknown method; stdout must then hold exactly one JSON-RPC object per request that
 /// needs an answer and nothing else (no log text, no BOM, no partial line), while the log goes to stderr. The calls are chosen to give the same
-/// protocol shape on any machine: they use a symbol that is not stored, so the result depends on the user's data only for the listings.
+/// protocol shape on any machine: they use a symbol that is not stored. Every child here runs on a temporary data root, so no session reads the
+/// user's files (sa_search_notes and sa_list_upcoming_catalysts would otherwise open the user's notes.db).
 /// </summary>
 public sealed class McpStdoutPurityTests
 {
@@ -108,7 +115,9 @@ public sealed class McpStdoutPurityTests
         const int ParseErrorAnswers = 1;
         Assert.All(Tools, tool => Assert.Contains(requests, request => request.Line.Contains($"\"name\":\"{tool}\"", StringComparison.Ordinal)));
 
-        using Process process = McpServerHostTests.StartServer();
+        string dataRoot = TestDataIsolationBootstrap.NewTempDirectory("McpPurityData");
+        Directory.CreateDirectory(dataRoot);
+        using Process process = McpServerHostTests.StartIsolatedServer(dataRoot);
         try
         {
             using var cancellation = new CancellationTokenSource(SessionTimeout);
@@ -149,11 +158,8 @@ public sealed class McpStdoutPurityTests
             string[]? listedTools = null;
             foreach (string line in lines)
             {
-                Assert.DoesNotContain('\r', line);
-                using JsonDocument document = JsonDocument.Parse(line);
+                using JsonDocument document = ParseCleanLine(line);
                 JsonElement root = document.RootElement;
-                Assert.Equal("2.0", root.GetProperty("jsonrpc").GetString());
-                Assert.True(root.TryGetProperty("result", out _) ^ root.TryGetProperty("error", out _), "exactly one of result and error: " + line);
                 JsonElement id = root.GetProperty("id");
                 if (id.ValueKind == JsonValueKind.Number)
                 {
@@ -179,10 +185,124 @@ public sealed class McpStdoutPurityTests
         }
         finally
         {
-            if (!process.HasExited)
+            Stop(process);
+            Directory.Delete(dataRoot, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// The note tools write notes.db, so their session sends one request at a time on a temporary data root, and no write leaves the test
+    /// before the child answered with a note that exists only there. A failed proof fails the test.
+    /// </summary>
+    [Fact]
+    public async Task ChildProcess_TheNoteToolsAnswerWithOneCleanJsonLine_AndWriteTheTemporaryDatabaseOnly()
+    {
+        string dataRoot = TestDataIsolationBootstrap.NewTempDirectory("McpNotePurityData");
+        try
+        {
+            var connections = new NoteDatabaseConnectionManager(notesDirectoryOverride: Path.Combine(dataRoot, PathDiscovery.NotesFolderName), pooling: false);
+            await new NoteSchemaInitializer(connections).InitializeAsync();
+            var notes = new NoteRepository(connections);
+            var canary = new Note(Guid.NewGuid(), "canary " + Guid.NewGuid(), DateTime.Now, DateTime.Now);
+            await notes.CreateAsync(canary);
+            var id = Guid.NewGuid();
+
+            using Process process = McpServerHostTests.StartIsolatedServer(dataRoot, McpCommandLine.EnableNotesWriteToken);
+            try
             {
-                process.Kill(entireProcessTree: true);
+                using var cancellation = new CancellationTokenSource(SessionTimeout);
+                var lines = new List<string>();
+                int requestId = 0;
+
+                async Task<JsonDocument> SendAsync(string line)
+                {
+                    await process.StandardInput.WriteLineAsync(line);
+                    string? answer = await process.StandardOutput.ReadLineAsync(cancellation.Token);
+                    Assert.NotNull(answer);
+                    lines.Add(answer!);
+                    return ParseCleanLine(answer!);
+                }
+
+                async Task<JsonElement> CallAsync(string tool, object arguments, string? errorCode = null)
+                {
+                    int sent = ++requestId;
+                    using JsonDocument response = await SendAsync(McpTestSupport.CallMessage(sent, tool, JsonSerializer.Serialize(arguments)));
+                    Assert.Equal(sent, response.RootElement.GetProperty("id").GetInt32());
+                    Assert.True(McpTestSupport.IsError(response) == (errorCode is not null), $"{tool}: {McpTestSupport.Structured(response)}");
+                    if (errorCode is not null)
+                    {
+                        Assert.Equal(errorCode, McpTestSupport.ErrorCodeOf(response));
+                    }
+
+                    return McpTestSupport.Structured(response).Clone();
+                }
+
+                using (await SendAsync(McpTestSupport.InitializeMessage))
+                {
+                }
+
+                await process.StandardInput.WriteLineAsync("""{"jsonrpc":"2.0","method":"notifications/initialized"}""");
+
+                // The proof: only a child that reads the temporary folder can return this note. Nothing below runs unless it does.
+                JsonElement proof = await CallAsync("sa_get_note", new { noteId = canary.Id });
+                Assert.Equal(canary.Body, proof.GetProperty("note").GetProperty("body").GetString());
+
+                string revision = (await CallAsync("sa_create_note", new { noteId = id, body = "purity #tag" })).GetProperty("revision").GetString()!;
+                await CallAsync("sa_get_note", new { noteId = id });
+                string updated = (await CallAsync("sa_update_note", new { noteId = id, expectedRevision = revision, body = "purity updated" })).GetProperty("revision").GetString()!;
+                await CallAsync("sa_create_note", new { noteId = id, body = "purity #tag" }, "CONFLICT");
+                await CallAsync("sa_update_note", new { noteId = id, expectedRevision = revision, body = "stale" }, "CONFLICT");
+                await CallAsync("sa_update_note", new { noteId = canary.Id, expectedRevision = "r", body = "y" }, "FORBIDDEN_OPERATION");
+                await CallAsync("sa_create_note", new { body = "x", catalystDate = "..\\..\\Windows" }, "INVALID_ARGUMENT");
+                await CallAsync("sa_get_note", new { noteId = "../x" }, "INVALID_ARGUMENT");
+                using (JsonDocument broken = await SendAsync("{not json"))
+                {
+                    Assert.Equal(-32700, broken.RootElement.GetProperty("error").GetProperty("code").GetInt32());
+                }
+
+                await CallAsync("sa_delete_note", new { noteId = id, expectedRevision = updated });
+                await CallAsync("sa_get_note", new { noteId = id }, "NOTE_NOT_FOUND");
+
+                process.StandardInput.Close();
+                Assert.True(process.WaitForExit((int)SessionTimeout.TotalMilliseconds), "the server must exit when stdin closes");
+                Assert.Equal(0, process.ExitCode);
+                Assert.Null(await process.StandardOutput.ReadLineAsync(cancellation.Token));
+                Assert.Contains("Started", await McpServerHostTests.ErrorOutputAsync(process).WaitAsync(cancellation.Token));
+                Assert.DoesNotContain(lines, line => line.Contains("Started", StringComparison.Ordinal));
+
+                Assert.True((await notes.GetByIdAsync(id))!.IsDeleted); // the writes went to the temporary database
+                Assert.Equal(canary.Body, (await notes.GetByIdAsync(canary.Id))!.Body);
+            }
+            finally
+            {
+                Stop(process);
             }
         }
+        finally
+        {
+            Directory.Delete(dataRoot, recursive: true);
+        }
+    }
+
+    /// <summary>One line of stdout: a single JSON-RPC answer, nothing else.</summary>
+    private static JsonDocument ParseCleanLine(string line)
+    {
+        Assert.DoesNotContain('\r', line);
+        JsonDocument document = JsonDocument.Parse(line);
+        JsonElement root = document.RootElement;
+        Assert.Equal("2.0", root.GetProperty("jsonrpc").GetString());
+        Assert.True(root.TryGetProperty("result", out _) ^ root.TryGetProperty("error", out _), "exactly one of result and error: " + line);
+        return document;
+    }
+
+    /// <summary>Ends the child and waits, so that it holds no file of its data folder any more.</summary>
+    private static void Stop(Process process)
+    {
+        if (!process.HasExited)
+        {
+            process.Kill(entireProcessTree: true);
+        }
+
+        process.WaitForExit();
     }
 }

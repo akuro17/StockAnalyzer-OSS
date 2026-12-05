@@ -10,7 +10,7 @@ using StockAnalyzer.McpServer.Tools;
 namespace StockAnalyzer.McpServer.Execution;
 
 /// <summary>
-/// Runs tool calls under a reader/writer turn. A light read-only call (neither heavy nor execution) takes one of
+/// Runs tool calls under a reader/writer turn. A light call (neither heavy nor execution: a read, or a note write) takes one of
 /// <see cref="McpLimits.MaxConcurrentReadOnlyCalls"/> shared slots; a heavy or execution call takes the exclusive turn first and then every shared slot,
 /// so it runs alone (with one slot the executor is strictly one call at a time). A later call waits up to <see cref="McpLimits.QueueWaitSeconds"/> for its
 /// turn, then fails with SERVER_BUSY. Every call has a time limit and can be cancelled by the client. The turn is released when the tool's own
@@ -421,7 +421,7 @@ internal sealed class ToolExecutor
             return Fail(outcome, new ToolException(
                 ToolErrorCodes.ExecutionTimeout,
                 $"The tool did not finish within {timeoutSeconds} seconds.",
-                hint: "Request less data or a narrower window."), effectiveFormat, effectiveMaxTokens);
+                hint: registered.Tool.TimeoutHint ?? "Request less data or a narrower window."), effectiveFormat, effectiveMaxTokens);
         }
         catch (ToolException error)
         {

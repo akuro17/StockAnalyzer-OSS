@@ -188,5 +188,45 @@ namespace StockAnalyzer.Core.Tests
                 Assert.Equal(ema.Values[i], keltner.Values[i]);
             }
         }
+
+        [Fact]
+        public void Calculate_WithSingleBar_ReturnsSingleNullWithoutThrowing()
+        {
+            var candles = CreateTestCandles(1);
+            var indicator = new CoreKeltnerChannelIndicator { EmaPeriod = 20, AtrPeriod = 10, Multiplier = 2.0m };
+
+            var result = indicator.Calculate(candles);
+
+            Assert.True(result.IsSuccessful);
+            Assert.Single(indicator.Values);
+            Assert.Single(indicator.UpperBand);
+            Assert.Single(indicator.LowerBand);
+            Assert.Null(indicator.Values[0]);
+            Assert.Null(indicator.UpperBand[0]);
+            Assert.Null(indicator.LowerBand[0]);
+        }
+
+        [Fact]
+        public void Calculate_FirstBarRemainsNullForOneAndTwoBars_PreservingAsOfInvariance()
+        {
+            var oneBar = CreateTestCandles(1);
+            var twoBars = CreateTestCandles(2);
+
+            var keltner1 = new CoreKeltnerChannelIndicator { EmaPeriod = 1, AtrPeriod = 1, Multiplier = 2.0m };
+            var keltner2 = new CoreKeltnerChannelIndicator { EmaPeriod = 1, AtrPeriod = 1, Multiplier = 2.0m };
+
+            Assert.True(keltner1.Calculate(oneBar).IsSuccessful);
+            Assert.True(keltner2.Calculate(twoBars).IsSuccessful);
+
+            Assert.Single(keltner1.Values);
+            Assert.Equal(2, keltner2.Values.Count);
+            Assert.Null(keltner1.Values[0]);
+            Assert.Null(keltner1.UpperBand[0]);
+            Assert.Null(keltner1.LowerBand[0]);
+            Assert.Null(keltner2.Values[0]);
+            Assert.NotNull(keltner2.Values[1]);
+            Assert.NotNull(keltner2.UpperBand[1]);
+            Assert.NotNull(keltner2.LowerBand[1]);
+        }
     }
 }

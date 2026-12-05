@@ -44,6 +44,7 @@ public sealed class SandboxedExecutionGateway : ISandboxedExecutionGateway, IDis
     private readonly IEphemeralPortfolioRlRunner? _portfolioRunner;
     private readonly TrainingJobRegistry _jobs = new();
     private readonly ITrainingLimitSource? _limitSource;
+    private readonly Func<bool> _trainerScriptAvailable;
     private bool _disposed;
 
     /// <param name="marketData">The configured market-data folders the reinforcement-learning runs read from; null leaves reinforcement learning out.</param>
@@ -75,6 +76,7 @@ public sealed class SandboxedExecutionGateway : ISandboxedExecutionGateway, IDis
     /// <param name="sandboxRoot">The sandbox root; only a test uses another folder.</param>
     /// <param name="cancelGrace">How long a cancelled job may take to stop before it is reported as cancelled anyway.</param>
     /// <param name="rlRunner">The reinforcement-learning side; null leaves reinforcement learning out.</param>
+    /// <param name="trainerScriptAvailable">Whether the supervised trainer script is installed, asked at every start; only a test replaces it.</param>
     internal SandboxedExecutionGateway(
         ITrainingOrchestrator orchestrator,
         IPythonExecutableResolver resolver,
@@ -86,7 +88,8 @@ public sealed class SandboxedExecutionGateway : ISandboxedExecutionGateway, IDis
         EphemeralExecutionPolicy? policy = null,
         IModelGenerationRegistry? modelRegistry = null,
         IEphemeralPortfolioRlRunner? portfolioRunner = null,
-        ITrainingLimitSource? limitSource = null)
+        ITrainingLimitSource? limitSource = null,
+        Func<bool>? trainerScriptAvailable = null)
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
         ArgumentNullException.ThrowIfNull(resolver);
@@ -102,6 +105,7 @@ public sealed class SandboxedExecutionGateway : ISandboxedExecutionGateway, IDis
         _modelRegistry = modelRegistry ?? new ReadOnlyModelGenerationRegistry();
         _portfolioRunner = portfolioRunner ?? new EphemeralPortfolioRlRunner();
         _limitSource = limitSource;
+        _trainerScriptAvailable = trainerScriptAvailable ?? IsTrainerScriptInstalled;
         int cleaned = _store.CleanOrphanSessions(DateTime.UtcNow);
         _logger.LogInformation("Sandboxed execution enabled; {Cleaned} abandoned session(s) removed.", cleaned);
     }
@@ -118,6 +122,12 @@ public sealed class SandboxedExecutionGateway : ISandboxedExecutionGateway, IDis
         if (!_resolver.TryResolve(out _))
         {
             throw new PythonEnvironmentMissingException(_resolver.UsesConfiguredPath);
+        }
+
+        // Asked here so that a missing script is not read as a missing interpreter by the refusal below.
+        if (!_trainerScriptAvailable())
+        {
+            throw new TrainingScriptsMissingException();
         }
 
         RequireJobPathsFit(firstJobId, ExecutionLimits.SupervisedLongestRelativePathChars);
@@ -177,11 +187,7 @@ public sealed class SandboxedExecutionGateway : ISandboxedExecutionGateway, IDis
         IEphemeralRlRunner runner = _rlRunner ?? throw new NotSupportedException("Reinforcement learning is not configured for this gateway.");
 
         RlTrainingJob rlJob = await BuildRlJobAsync(request, runner, cancellationToken).ConfigureAwait(false);
-        RlEnvironmentStatus environment = await runner.CheckEnvironmentAsync(cancellationToken).ConfigureAwait(false);
-        if (!environment.Available)
-        {
-            throw new RlEnvironmentMissingException(environment.MissingModule);
-        }
+        RequireRlEnvironment(await runner.CheckEnvironmentAsync(cancellationToken).ConfigureAwait(false));
 
         string jobId = TrainingRunId.New(DateTimeOffset.UtcNow);
         RequireJobPathsFit(jobId, ExecutionLimits.RlLongestRelativePathChars);
@@ -258,11 +264,7 @@ public sealed class SandboxedExecutionGateway : ISandboxedExecutionGateway, IDis
             throw Invalid("The maximum asset weight percent must be between 1 and 100.", nameof(request.MaxAssetWeightPercent));
         }
 
-        RlEnvironmentStatus environment = await runner.CheckEnvironmentAsync(cancellationToken).ConfigureAwait(false);
-        if (!environment.Available)
-        {
-            throw new RlEnvironmentMissingException(environment.MissingModule);
-        }
+        RequireRlEnvironment(await runner.CheckEnvironmentAsync(cancellationToken).ConfigureAwait(false));
 
         DateOnly? start = request.StartDate;
         DateOnly end = request.EndDateExclusive ?? DateOnly.FromDateTime(DateTime.UtcNow);
@@ -519,6 +521,35 @@ public sealed class SandboxedExecutionGateway : ISandboxedExecutionGateway, IDis
     }
 
     // ---- request checks (only what the application's own rules do not already say) -----------------------------------
+
+    // The locator reports an absent file and an absent folder alike as FileNotFoundException.
+    private static bool IsTrainerScriptInstalled()
+    {
+        try
+        {
+            PythonScriptLocator.Resolve(TrainingOrchestrator.OrchestratorScriptRelativePath);
+            return true;
+        }
+        catch (FileNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    private static void RequireRlEnvironment(RlEnvironmentStatus environment)
+    {
+        if (environment.Available)
+        {
+            return;
+        }
+
+        if (environment.ScriptsMissing)
+        {
+            throw new TrainingScriptsMissingException();
+        }
+
+        throw new RlEnvironmentMissingException(environment.MissingModule);
+    }
 
     /// <summary>
     /// Refuses, before anything is created, a job whose longest file would need a path of <see cref="ExecutionLimits.PathCharsLimit"/> characters or more. A job

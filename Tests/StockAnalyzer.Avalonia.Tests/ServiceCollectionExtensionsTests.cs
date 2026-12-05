@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Configuration;
 using StockAnalyzer.Core.Models.Indicators;
 using Xunit;
@@ -7,6 +8,79 @@ namespace StockAnalyzer.Avalonia.Tests;
 
 public class ServiceCollectionExtensionsTests
 {
+    // L-7: the poll interval of the settings file reaches the monitor through the application's own registrations.
+    [Fact]
+    public async System.Threading.Tasks.Task AddCommonServices_GivesTheNoteMonitorTheConfiguredPollInterval()
+    {
+        string notes = StockAnalyzer.TestSupport.TestDataIsolationBootstrap.NewTempDirectory("MonitorPollNotes");
+        try
+        {
+            var configuration = new ConfigurationBuilder()
+                .AddInMemoryCollection(new System.Collections.Generic.Dictionary<string, string?> { ["NotesExternalSync:PollSeconds"] = "17" })
+                .Build();
+            var services = new ServiceCollection();
+            services.AddCommonServices(configuration);
+            // The default notes database is the one in the Data folder; the monitor must not get it here.
+            services.Replace(ServiceDescriptor.Singleton(
+                new StockAnalyzer.Core.Services.Notes.NoteDatabaseConnectionManager(notesDirectoryOverride: notes, pooling: false)));
+            await using var provider = services.BuildServiceProvider();
+
+            var monitor = provider.GetRequiredService<StockAnalyzer.Avalonia.Services.ExternalNoteChangeMonitor>();
+
+            Assert.Equal(System.TimeSpan.FromSeconds(17), monitor.PollInterval);
+        }
+        finally
+        {
+            System.IO.Directory.Delete(notes, recursive: true);
+        }
+    }
+
+    // F-L2: a value that is not an integer is treated like one outside the band, so the monitor still starts.
+    [Theory]
+    [InlineData("abc")]
+    [InlineData("5.5")]
+    [InlineData("99999999999")]
+    public async System.Threading.Tasks.Task AddCommonServices_GivesTheNoteMonitorTheDefaultInterval_WhenThePollSecondsIsNotAnInteger(string configured)
+    {
+        string notes = StockAnalyzer.TestSupport.TestDataIsolationBootstrap.NewTempDirectory("MonitorPollNotes");
+        try
+        {
+            var configuration = new ConfigurationBuilder()
+                .AddInMemoryCollection(new System.Collections.Generic.Dictionary<string, string?> { ["NotesExternalSync:PollSeconds"] = configured })
+                .Build();
+            var logger = new StockAnalyzer.Core.Tests.Services.CapturingLogger<StockAnalyzer.Avalonia.Services.ExternalNoteChangeMonitor>();
+            var services = new ServiceCollection();
+            services.AddCommonServices(configuration);
+            // The default notes database is the one in the Data folder; the monitor must not get it here.
+            services.Replace(ServiceDescriptor.Singleton(
+                new StockAnalyzer.Core.Services.Notes.NoteDatabaseConnectionManager(notesDirectoryOverride: notes, pooling: false)));
+            services.AddSingleton<Microsoft.Extensions.Logging.ILogger<StockAnalyzer.Avalonia.Services.ExternalNoteChangeMonitor>>(logger);
+            await using var provider = services.BuildServiceProvider();
+
+            var monitor = provider.GetRequiredService<StockAnalyzer.Avalonia.Services.ExternalNoteChangeMonitor>();
+
+            Assert.Equal(System.TimeSpan.FromSeconds(StockAnalyzer.Core.Models.Settings.NotesExternalSyncSettings.DefaultPollSeconds), monitor.PollInterval);
+            Assert.Single(logger.Entries, entry => entry.Level == Microsoft.Extensions.Logging.LogLevel.Warning);
+        }
+        finally
+        {
+            System.IO.Directory.Delete(notes, recursive: true);
+        }
+    }
+
+    // F-M2: the application's own registration must not reach the real notes.db from a test process.
+    [Fact]
+    public async System.Threading.Tasks.Task AddCommonServices_InATestProcess_PutsTheNotesDatabaseBelowTheTemporaryFolder()
+    {
+        var services = new ServiceCollection();
+        services.AddCommonServices(new ConfigurationBuilder().Build());
+        await using var provider = services.BuildServiceProvider();
+
+        var manager = provider.GetRequiredService<StockAnalyzer.Core.Services.Notes.NoteDatabaseConnectionManager>();
+
+        Assert.StartsWith(System.IO.Path.GetTempPath(), manager.DatabasePath, System.StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public void AddCommonServices_RegistersIIndicatorFactory()
     {

@@ -10,10 +10,13 @@ using StockAnalyzer.Core.Services;
 
 namespace StockAnalyzer.Core.Execution;
 
-/// <summary>What the managed reinforcement-learning environment answered: usable, or not (and which Python module could not be imported, when the interpreter said so).</summary>
-internal sealed record RlEnvironmentStatus(bool Available, string? MissingModule = null)
+/// <summary>What the managed reinforcement-learning environment answered: usable, or not (and which Python module could not be imported, when the interpreter said so; <see cref="ScriptsMissing"/> when the trainer script itself is not installed).</summary>
+internal sealed record RlEnvironmentStatus(bool Available, string? MissingModule = null, bool ScriptsMissing = false)
 {
     public static RlEnvironmentStatus Usable { get; } = new(true);
+
+    /// <summary>The trainer script is not part of this installation, so no environment was asked.</summary>
+    public static RlEnvironmentStatus MissingScripts { get; } = new(false, null, true);
 
     public static RlEnvironmentStatus Unusable(string? missingModule = null) => new(false, missingModule);
 }
@@ -65,7 +68,7 @@ internal sealed class RlEnvironmentProbe
         }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
         {
-            return RlEnvironmentStatus.Unusable(); // the Python sources themselves cannot be found: there is no environment to speak of
+            return RlEnvironmentStatus.MissingScripts; // the Python sources themselves cannot be found: there is no environment to speak of
         }
 
         if (!File.Exists(location.python))

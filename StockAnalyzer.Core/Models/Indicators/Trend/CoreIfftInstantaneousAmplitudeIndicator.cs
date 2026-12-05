@@ -54,7 +54,7 @@ public class CoreIfftInstantaneousAmplitudeIndicator : CoreIndicatorBase
 
         for (int i = 0; i < n; i++)
         {
-            _values.Add(double.IsNaN(envelope[i]) ? (decimal?)null : (decimal)envelope[i]);
+            _values.Add(IndicatorCalculationHelper.ToDecimalOrNull(envelope[i]));
         }
 
         return IndicatorResult.Success(_values);

@@ -102,6 +102,8 @@ public sealed class ToolInfrastructureTests
             "SANDBOX_PATH_TOO_LONG",
             // Added with the arithmetic-failure handling of the backtest tools (owner decision D-8 = C, 2026-11-04).
             "BACKTEST_ARITHMETIC_OVERFLOW",
+            // Added with the note tools (--enable-notes-write).
+            "NOTE_NOT_FOUND", "CONFLICT",
             // Added with the discussion board (--enable-discussion), appended at the end in this order.
             "DISCUSSION_NOT_FOUND", "DISCUSSION_CLOSED", "PARTICIPANT_NOT_JOINED", "NOT_YOUR_TURN", "RATE_LIMITED", "HUB_RESET", "HUB_UNAVAILABLE",
         };
@@ -360,6 +362,7 @@ public sealed class ToolInfrastructureTests
         using var response = (await McpTestSupport.CallAsync(dispatcher, "sa_slow"))!;
 
         Assert.Equal("EXECUTION_TIMEOUT", McpTestSupport.ErrorCodeOf(response));
+        Assert.Equal("Request less data or a narrower window.", McpTestSupport.Structured(response).GetProperty("hint").GetString());
     }
 
     [Fact]

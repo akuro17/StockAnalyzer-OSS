@@ -34,14 +34,7 @@ public sealed class NoteRepository
     public async Task CreateAsync(Note note, CancellationToken ct = default)
     {
         using var connection = await _connectionManager.OpenConnectionAsync(ct).ConfigureAwait(false);
-        using var command = connection.CreateCommand();
-        command.CommandText = """
-            INSERT INTO Notes (Id, Body, CreatedAt, UpdatedAt, ChartAnchorDate, ChartTimeframe, RelatedTicker, HashtagsJson, AttachmentIdsJson, LinkUrlsJson, IsPinned, IsDeleted, QuotedNoteId, ParentNoteId, CatalystDate)
-            VALUES ($id, $body, $createdAt, $updatedAt, $chartAnchorDate, $chartTimeframe, $relatedTicker, $hashtagsJson, $attachmentIdsJson, $linkUrlsJson, $isPinned, $isDeleted, $quotedNoteId, $parentNoteId, $catalystDate);
-            """;
-        BindNoteParameters(command, note);
-
-        await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        await InsertNoteAsync(connection, null, note, ct).ConfigureAwait(false);
         _logger?.LogDebug("Created Note {NoteId} for ticker {RelatedTicker}.", note.Id, note.RelatedTicker ?? "(none)");
     }
 
@@ -59,6 +52,98 @@ public sealed class NoteRepository
         }
 
         return MapNote(reader);
+    }
+
+    /// <summary>The one INSERT of a Note row (shared with the external write service, which runs it inside its own transaction).</summary>
+    internal static async Task InsertNoteAsync(SqliteConnection connection, SqliteTransaction? transaction, Note note, CancellationToken ct)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            INSERT INTO Notes (Id, Body, CreatedAt, UpdatedAt, ChartAnchorDate, ChartTimeframe, RelatedTicker, HashtagsJson, AttachmentIdsJson, LinkUrlsJson, IsPinned, IsDeleted, QuotedNoteId, ParentNoteId, CatalystDate)
+            VALUES ($id, $body, $createdAt, $updatedAt, $chartAnchorDate, $chartTimeframe, $relatedTicker, $hashtagsJson, $attachmentIdsJson, $linkUrlsJson, $isPinned, $isDeleted, $quotedNoteId, $parentNoteId, $catalystDate);
+            """;
+        BindNoteParameters(command, note);
+        await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>The row with <paramref name="id"/> as stored, trashed or not, read on the caller's connection and transaction.</summary>
+    internal static async Task<Note?> ReadByIdAsync(SqliteConnection connection, SqliteTransaction? transaction, Guid id, CancellationToken ct)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "SELECT * FROM Notes WHERE Id = $id;";
+        command.Parameters.AddWithValue("$id", id.ToString());
+
+        using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        return await reader.ReadAsync(ct).ConfigureAwait(false) ? MapNote(reader) : null;
+    }
+
+    /// <summary>
+    /// True when <paramref name="stored"/> is not in the trash and still holds the content an editor started from. The pin state and
+    /// <see cref="Note.UpdatedAt"/> are not compared: pinning is not an edit of the content.
+    /// </summary>
+    public static bool HasSameContent(Note stored, Note baseline) =>
+        !stored.IsDeleted
+        && string.Equals(stored.Body, baseline.Body, StringComparison.Ordinal)
+        && string.Equals(stored.RelatedTicker, baseline.RelatedTicker, StringComparison.Ordinal)
+        && stored.ChartAnchorDate == baseline.ChartAnchorDate
+        && stored.ChartTimeframe == baseline.ChartTimeframe
+        && stored.CatalystDate?.Date == baseline.CatalystDate?.Date
+        && stored.AttachmentIds.SequenceEqual(baseline.AttachmentIds);
+
+    /// <summary>
+    /// <see cref="UpdateAsync"/> that writes only while the stored row still has the content of <paramref name="baseline"/>, checked and
+    /// written in one immediate transaction. <see cref="Note.IsPinned"/> is never written, so a pin set meanwhile survives.
+    /// </summary>
+    /// <returns>The row as now stored, or null when the row is missing or was changed (nothing is written).</returns>
+    public async Task<Note?> UpdateIfUnchangedAsync(Note note, Note baseline, CancellationToken ct = default)
+    {
+        using var connection = await _connectionManager.OpenConnectionAsync(ct).ConfigureAwait(false);
+        using var transaction = connection.BeginTransaction(deferred: false);
+
+        var stored = await ReadByIdAsync(connection, transaction, note.Id, ct).ConfigureAwait(false);
+        if (stored is null || !HasSameContent(stored, baseline))
+        {
+            return null;
+        }
+
+        await UpdateNoteKeepingPinAsync(connection, transaction, note, DateTime.Now, ct).ConfigureAwait(false);
+        var updated = await ReadByIdAsync(connection, transaction, note.Id, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        transaction.Commit();
+
+        _logger?.LogDebug("Updated Note {NoteId}.", note.Id);
+        return updated;
+    }
+
+    /// <summary>The UPDATE of <see cref="UpdateAsync"/> without the pin column (shared with the external write service).</summary>
+    internal static async Task UpdateNoteKeepingPinAsync(SqliteConnection connection, SqliteTransaction transaction, Note note, DateTime updatedAt, CancellationToken ct)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = UpdateStatement(includePin: false);
+        BindUpdateParameters(command, note, updatedAt);
+        await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Changes only the pin state (and <see cref="Note.UpdatedAt"/>), so a stale copy of the Note cannot overwrite its content.</summary>
+    public async Task SetPinnedAsync(Guid id, bool isPinned, CancellationToken ct = default)
+    {
+        using var connection = await _connectionManager.OpenConnectionAsync(ct).ConfigureAwait(false);
+        using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE Notes SET IsPinned = $isPinned, UpdatedAt = $updatedAt WHERE Id = $id;";
+        command.Parameters.AddWithValue("$isPinned", isPinned ? 1 : 0);
+        command.Parameters.AddWithValue("$updatedAt", SerializeDateTime(DateTime.Now));
+        command.Parameters.AddWithValue("$id", id.ToString());
+
+        var rowsAffected = await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        if (rowsAffected == 0)
+        {
+            throw new InvalidOperationException($"Note {id} was not found and could not be updated.");
+        }
+
+        _logger?.LogDebug("Set Note {NoteId} IsPinned={IsPinned}.", id, isPinned);
     }
 
     /// <summary>Batched form of <see cref="GetByIdAsync"/> - fetches every Note whose Id is in
@@ -254,34 +339,9 @@ public sealed class NoteRepository
     {
         using var connection = await _connectionManager.OpenConnectionAsync(ct).ConfigureAwait(false);
         using var command = connection.CreateCommand();
-        command.CommandText = """
-            UPDATE Notes SET
-                Body = $body,
-                UpdatedAt = $updatedAt,
-                ChartAnchorDate = $chartAnchorDate,
-                ChartTimeframe = $chartTimeframe,
-                RelatedTicker = $relatedTicker,
-                HashtagsJson = $hashtagsJson,
-                AttachmentIdsJson = $attachmentIdsJson,
-                LinkUrlsJson = $linkUrlsJson,
-                IsPinned = $isPinned,
-                IsDeleted = $isDeleted,
-                CatalystDate = $catalystDate
-            WHERE Id = $id;
-            """;
+        command.CommandText = UpdateStatement(includePin: true);
 
-        command.Parameters.AddWithValue("$id", note.Id.ToString());
-        command.Parameters.AddWithValue("$body", note.Body);
-        command.Parameters.AddWithValue("$updatedAt", SerializeDateTime(DateTime.Now));
-        command.Parameters.AddWithValue("$chartAnchorDate", (object?)(note.ChartAnchorDate is { } anchor ? SerializeDateTime(anchor) : null) ?? DBNull.Value);
-        command.Parameters.AddWithValue("$chartTimeframe", (object?)(note.ChartTimeframe.HasValue ? (int)note.ChartTimeframe.Value : null) ?? DBNull.Value);
-        command.Parameters.AddWithValue("$relatedTicker", (object?)note.RelatedTicker ?? DBNull.Value);
-        command.Parameters.AddWithValue("$hashtagsJson", JsonSerializer.Serialize(note.Hashtags));
-        command.Parameters.AddWithValue("$attachmentIdsJson", JsonSerializer.Serialize(note.AttachmentIds.Select(a => a.ToString())));
-        command.Parameters.AddWithValue("$linkUrlsJson", JsonSerializer.Serialize(note.LinkUrls));
-        command.Parameters.AddWithValue("$isPinned", note.IsPinned ? 1 : 0);
-        command.Parameters.AddWithValue("$isDeleted", note.IsDeleted ? 1 : 0);
-        command.Parameters.AddWithValue("$catalystDate", (object?)(note.CatalystDate is { } catalyst ? SerializeDateTime(catalyst.Date) : null) ?? DBNull.Value);
+        BindUpdateParameters(command, note, DateTime.Now);
 
         var rowsAffected = await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         if (rowsAffected == 0)
@@ -301,18 +361,24 @@ public sealed class NoteRepository
     private async Task SetIsDeletedAsync(Guid id, bool isDeleted, CancellationToken ct)
     {
         using var connection = await _connectionManager.OpenConnectionAsync(ct).ConfigureAwait(false);
-        using var command = connection.CreateCommand();
-        command.CommandText = "UPDATE Notes SET IsDeleted = $isDeleted WHERE Id = $id;";
-        command.Parameters.AddWithValue("$isDeleted", isDeleted ? 1 : 0);
-        command.Parameters.AddWithValue("$id", id.ToString());
-
-        var rowsAffected = await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        var rowsAffected = await SetIsDeletedAsync(connection, null, id, isDeleted, ct).ConfigureAwait(false);
         if (rowsAffected == 0)
         {
             throw new InvalidOperationException($"Note {id} was not found.");
         }
 
         _logger?.LogDebug("Set Note {NoteId} IsDeleted={IsDeleted}.", id, isDeleted);
+    }
+
+    /// <summary>The soft delete / restore statement (shared with the external write service); returns the affected row count.</summary>
+    internal static async Task<int> SetIsDeletedAsync(SqliteConnection connection, SqliteTransaction? transaction, Guid id, bool isDeleted, CancellationToken ct)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "UPDATE Notes SET IsDeleted = $isDeleted WHERE Id = $id;";
+        command.Parameters.AddWithValue("$isDeleted", isDeleted ? 1 : 0);
+        command.Parameters.AddWithValue("$id", id.ToString());
+        return await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -411,7 +477,30 @@ public sealed class NoteRepository
         deleteNoteCommand.Transaction = transaction;
         deleteNoteCommand.CommandText = "DELETE FROM Notes WHERE Id = $id;";
         deleteNoteCommand.Parameters.AddWithValue("$id", noteId.ToString());
-        return await deleteNoteCommand.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        var rowsAffected = await deleteNoteCommand.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+
+        await ScrubExternalChangesAsync(connection, transaction, noteId, ct).ConfigureAwait(false);
+        return rowsAffected;
+    }
+
+    /// <summary>
+    /// A permanently deleted Note must not survive in the external-change journal: its stored copies are erased and its finished rows
+    /// removed. A pending row stays (without the copy) so the ticker's Notes cache is still recalculated. A finished create row stays
+    /// without client and tickers: it is what keeps an external writer from creating the deleted id again. Safe to repeat, so the
+    /// applier calls it too when it finishes the rows of a Note that no longer exists.
+    /// </summary>
+    internal static async Task ScrubExternalChangesAsync(SqliteConnection connection, SqliteTransaction transaction, Guid noteId, CancellationToken ct)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            UPDATE NoteExternalChanges SET RowBeforeJson = NULL WHERE NoteId = $id;
+            DELETE FROM NoteExternalChanges WHERE NoteId = $id AND IsApplied = 1 AND Operation <> $create;
+            UPDATE NoteExternalChanges SET ClientName = NULL, TickerBefore = NULL, TickerAfter = NULL WHERE NoteId = $id AND IsApplied = 1;
+            """;
+        command.Parameters.AddWithValue("$id", noteId.ToString());
+        command.Parameters.AddWithValue("$create", NoteExternalWriteService.CreateOperation);
+        await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
     private static async Task<List<Guid>> GetAttachmentIdsForNoteAsync(SqliteConnection connection, SqliteTransaction transaction, Guid noteId, CancellationToken ct)
@@ -503,6 +592,39 @@ public sealed class NoteRepository
         await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
+    /// <summary>The one UPDATE of a Note row. <see cref="Note.CreatedAt"/> and the reply and quote links are never written.</summary>
+    private static string UpdateStatement(bool includePin) => $"""
+        UPDATE Notes SET
+            Body = $body,
+            UpdatedAt = $updatedAt,
+            ChartAnchorDate = $chartAnchorDate,
+            ChartTimeframe = $chartTimeframe,
+            RelatedTicker = $relatedTicker,
+            HashtagsJson = $hashtagsJson,
+            AttachmentIdsJson = $attachmentIdsJson,
+            LinkUrlsJson = $linkUrlsJson,
+            {(includePin ? "IsPinned = $isPinned," : string.Empty)}
+            IsDeleted = $isDeleted,
+            CatalystDate = $catalystDate
+        WHERE Id = $id;
+        """;
+
+    private static void BindUpdateParameters(SqliteCommand command, Note note, DateTime updatedAt)
+    {
+        command.Parameters.AddWithValue("$id", note.Id.ToString());
+        command.Parameters.AddWithValue("$body", note.Body);
+        command.Parameters.AddWithValue("$updatedAt", SerializeDateTime(updatedAt));
+        command.Parameters.AddWithValue("$chartAnchorDate", (object?)(note.ChartAnchorDate is { } anchor ? SerializeDateTime(anchor) : null) ?? DBNull.Value);
+        command.Parameters.AddWithValue("$chartTimeframe", (object?)(note.ChartTimeframe.HasValue ? (int)note.ChartTimeframe.Value : null) ?? DBNull.Value);
+        command.Parameters.AddWithValue("$relatedTicker", (object?)note.RelatedTicker ?? DBNull.Value);
+        command.Parameters.AddWithValue("$hashtagsJson", JsonSerializer.Serialize(note.Hashtags));
+        command.Parameters.AddWithValue("$attachmentIdsJson", JsonSerializer.Serialize(note.AttachmentIds.Select(a => a.ToString())));
+        command.Parameters.AddWithValue("$linkUrlsJson", JsonSerializer.Serialize(note.LinkUrls));
+        command.Parameters.AddWithValue("$isPinned", note.IsPinned ? 1 : 0);
+        command.Parameters.AddWithValue("$isDeleted", note.IsDeleted ? 1 : 0);
+        command.Parameters.AddWithValue("$catalystDate", (object?)(note.CatalystDate is { } catalyst ? SerializeDateTime(catalyst.Date) : null) ?? DBNull.Value);
+    }
+
     private static void BindNoteParameters(SqliteCommand command, Note note)
     {
         command.Parameters.AddWithValue("$id", note.Id.ToString());
@@ -579,8 +701,14 @@ public sealed class NoteRepository
 
     // Round-trip ("o") format preserves DateTimeKind.Local's offset, per spec section 3's
     // requirement that CreatedAt/UpdatedAt/ChartAnchorDate stay in local time (no UTC mixing).
-    private static string SerializeDateTime(DateTime value) => value.ToString("o", CultureInfo.InvariantCulture);
+    internal static string SerializeDateTime(DateTime value) => value.ToString("o", CultureInfo.InvariantCulture);
 
     private static DateTime DeserializeDateTime(string value) =>
         DateTime.Parse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+}
+
+/// <summary>The opaque concurrency token of a stored Note: compare it ordinally, never parse it back into a date.</summary>
+public static class NoteRevision
+{
+    public static string Of(Note note) => NoteRepository.SerializeDateTime(note.UpdatedAt);
 }

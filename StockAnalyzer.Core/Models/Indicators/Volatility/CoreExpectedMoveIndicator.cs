@@ -30,7 +30,11 @@ public class CoreExpectedMoveIndicator : CoreIndicatorBase
         }
 
         var atrIndicator = new CoreAtrIndicator { Period = Period };
-        atrIndicator.Calculate(candles);
+        var atrResult = atrIndicator.Calculate(candles);
+        if (!atrResult.IsSuccessful)
+        {
+            return atrResult;
+        }
 
         foreach (var atrValue in atrIndicator.Values)
         {

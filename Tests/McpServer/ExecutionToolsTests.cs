@@ -747,6 +747,33 @@ public sealed class ExecutionToolsTests : IDisposable
         Assert.Empty(_gateway.RlRequests);
     }
 
+    // ---- a package without the trainer scripts ------------------------------------------------------------------------------------------
+
+    /// <summary>A slash that starts a path (not one between two words) followed by a folder and another slash.</summary>
+    private const string RootedUnixPath = @"(?<![\w.\-])/[\w.\-]+/";
+
+    [Theory]
+    [InlineData("sa_start_training", """{"symbols":["AAA"],"framework":"LightGBM","architecture":"gbdt","windowSize":10,"horizon":1}""")]
+    [InlineData("sa_start_rl_training", """{"symbol":"AAA"}""")]
+    [InlineData("sa_start_portfolio_rl_training", """{"symbols":["aaa","bbb.x"],"symbolHoldout":false}""")]
+    public async Task Start_MissingTrainerScriptsAreReportedWithTheirOwnMessageAndHintAndNoPath(string tool, string arguments)
+    {
+        _gateway.Start = _ => throw new TrainingScriptsMissingException();
+        _gateway.StartRl = _ => throw new TrainingScriptsMissingException();
+        _gateway.StartPortfolioRl = _ => throw new TrainingScriptsMissingException();
+
+        using JsonDocument response = await CallAsync(await StartAsync(), tool, arguments);
+
+        JsonElement error = McpTestSupport.Structured(response);
+        Assert.True(McpTestSupport.IsError(response));
+        Assert.Equal("PYTHON_ENV_MISSING", McpTestSupport.ErrorCodeOf(response));
+        Assert.Equal("The training scripts are missing from this installation.", error.GetProperty("message").GetString());
+        Assert.Equal(ExecutionToolSupport.TrainerFilesHint, error.GetProperty("hint").GetString());
+        Assert.False(error.TryGetProperty("param", out _), error.ToString());
+        Assert.DoesNotContain(":\\", error.GetRawText());
+        Assert.DoesNotMatch(RootedUnixPath, error.GetRawText());
+    }
+
     // ---- sa_start_portfolio_rl_training & sa_check_portfolio_rl_preflight -----------------------------------------------------------------
 
     private static TrainingJobStatus PortfolioRlStatus(

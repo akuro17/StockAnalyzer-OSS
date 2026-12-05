@@ -24,7 +24,7 @@ public static class McpLimitsContract
 {
     /// <summary>
     /// Exactly one heavy or execution tool call executes at a time, and then no other call takes the turn (a calculation that is already running cannot be interrupted); not configurable.
-    /// Light read-only calls may share the turn up to <see cref="McpLimits.MaxConcurrentReadOnlyCalls"/>.
+    /// Light read-only calls and note writes may share the turn up to <see cref="McpLimits.MaxConcurrentReadOnlyCalls"/>.
     /// </summary>
     public const int MaxConcurrentToolCalls = 1;
 

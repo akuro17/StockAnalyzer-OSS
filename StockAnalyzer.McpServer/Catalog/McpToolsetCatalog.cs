@@ -5,7 +5,7 @@ namespace StockAnalyzer.McpServer.Catalog;
 
 /// <summary>
 /// Closed partition of the 48 read-only MCP tools into opt-in CLI <c>--toolset</c> profiles.
-/// Execution tools (<c>--enable-execution</c>) and discussion tools (<c>--enable-discussion</c>) remain governed by their own flags.
+/// Execution tools (<c>--enable-execution</c>), discussion tools (<c>--enable-discussion</c>) and note write tools (<c>--enable-notes-write</c>) remain governed by their own flags.
 /// </summary>
 internal static class McpToolsetCatalog
 {
@@ -115,7 +115,7 @@ internal static class McpToolsetCatalog
         var filtered = new List<IMcpTool>();
         foreach (IMcpTool tool in tools)
         {
-            if (tool.IsExecution || IsDiscussionTool(tool) || allowedReadOnly.Contains(tool.Name))
+            if (tool.IsExecution || IsDiscussionTool(tool) || tool is INotesWriteTool || allowedReadOnly.Contains(tool.Name))
             {
                 filtered.Add(tool);
             }
@@ -135,6 +135,12 @@ internal static class McpToolsetCatalog
         if (IsDiscussionTool(tool))
         {
             return DiscussionProfile;
+        }
+
+        // Not in the table of profiles: the table partitions the read-only tools that --toolset selects, and these follow their own flag.
+        if (tool is INotesWriteTool)
+        {
+            return PortfolioProfile;
         }
 
         foreach ((string profile, IReadOnlySet<string> names) in ToolsByProfile)

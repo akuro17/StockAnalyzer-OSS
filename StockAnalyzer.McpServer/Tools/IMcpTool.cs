@@ -40,6 +40,9 @@ internal interface IMcpTool
     /// </summary>
     bool IsReadOnly => !IsExecution;
 
+    /// <summary>True for a tool that can replace or remove something that was there; written to the <c>destructiveHint</c> annotation. Default false.</summary>
+    bool IsDestructive => false;
+
     /// <summary>
     /// An optional compact JSON object string illustrating valid, copy-pasteable arguments for this tool. Default is null.
     /// When non-null, must be a single-line minified JSON object containing all required properties and valid ranges.
@@ -59,7 +62,21 @@ internal interface IMcpTool
     /// </summary>
     string? CompactUsageHint => null;
 
+    /// <summary>
+    /// The hint of this tool's <c>EXECUTION_TIMEOUT</c> error. A tool that writes says here how to learn whether the write happened.
+    /// Default is null (the hint for a read: ask for less data).
+    /// </summary>
+    string? TimeoutHint => null;
+
     Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken);
+}
+
+/// <summary>
+/// The note tools offered only with <c>--enable-notes-write</c>. They are governed by that flag alone: <c>--toolset</c> keeps them and an
+/// analysis cannot attach them to a discussion.
+/// </summary>
+internal interface INotesWriteTool : IMcpTool
+{
 }
 
 /// <summary>

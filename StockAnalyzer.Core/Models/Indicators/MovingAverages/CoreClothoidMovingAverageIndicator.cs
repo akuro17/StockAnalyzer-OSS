@@ -81,13 +81,19 @@ public class CoreClothoidMovingAverageIndicator : CoreIndicatorBase
                 sumRaw += rawWeights[j];
             }
 
-            if (sumRaw > 1e-12)
+            bool kernelValid = sumRaw > 1e-12;
+            if (kernelValid)
             {
                 decimal sumDec = 0.0m;
                 int lastPositiveIndex = -1;
                 for (int j = 0; j < period; j++)
                 {
-                    decimal wDec = (decimal)(rawWeights[j] / sumRaw);
+                    if (IndicatorCalculationHelper.ToDecimalOrNull(rawWeights[j] / sumRaw) is not { } wDec)
+                    {
+                        kernelValid = false;
+                        break;
+                    }
+
                     normWeights[j] = wDec;
                     sumDec += wDec;
                     if (wDec > 0.0m)
@@ -96,14 +102,18 @@ public class CoreClothoidMovingAverageIndicator : CoreIndicatorBase
                     }
                 }
 
-                // Minor residual correction to guarantee sum equals exactly 1.0m
-                decimal diff = 1.0m - sumDec;
-                if (lastPositiveIndex >= 0)
+                if (kernelValid)
                 {
-                    normWeights[lastPositiveIndex] += diff;
+                    // Minor residual correction to guarantee sum equals exactly 1.0m
+                    decimal diff = 1.0m - sumDec;
+                    if (lastPositiveIndex >= 0)
+                    {
+                        normWeights[lastPositiveIndex] += diff;
+                    }
                 }
             }
-            else
+
+            if (!kernelValid)
             {
                 // Degenerate kernel: all weights are near-zero or zero.
                 // Do NOT silently fall back to SMA. Return null values across all bars.

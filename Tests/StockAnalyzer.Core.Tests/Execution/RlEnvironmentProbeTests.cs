@@ -104,6 +104,7 @@ public sealed class RlEnvironmentProbeTests : IDisposable
         RlEnvironmentStatus status = await Probe(process, Path.Combine(_folder, "no", InterpreterStubFileName)).CheckAsync(CancellationToken.None);
 
         Assert.False(status.Available);
+        Assert.False(status.ScriptsMissing); // an absent interpreter is never read as an absent script
         Assert.Null(status.MissingModule);
         Assert.Equal(0, process.Calls);
     }
@@ -119,7 +120,24 @@ public sealed class RlEnvironmentProbeTests : IDisposable
         RlEnvironmentStatus status = await probe.CheckAsync(CancellationToken.None);
 
         Assert.False(status.Available);
+        Assert.True(status.ScriptsMissing);
         Assert.Equal(0, process.Calls);
+    }
+
+    [Fact]
+    public async Task AScriptThatDisappearsAfterASuccessIsReportedBecauseTheSourcesAreLocatedOnEveryCall()
+    {
+        var process = new ScriptedProcess().Returns(Imported);
+        bool present = true;
+        var probe = new RlEnvironmentProbe(() => present ? (_python, _folder) : throw new FileNotFoundException("gone"), process.RunAsync);
+
+        Assert.True((await probe.CheckAsync(CancellationToken.None)).Available);
+        present = false;
+        RlEnvironmentStatus status = await probe.CheckAsync(CancellationToken.None);
+
+        Assert.False(status.Available);
+        Assert.True(status.ScriptsMissing);
+        Assert.Equal(1, process.Calls);
     }
 
     [Fact]

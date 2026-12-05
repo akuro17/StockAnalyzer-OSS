@@ -4124,6 +4124,8 @@ definition:
     value: 'bool TryResolve(out string executablePath), never an exception; bool UsesConfiguredPath (default false) is true when the interpreter named by the settings is the only candidate. EmbeddedPythonExecutableResolver locates the embedded interpreter. ConfiguredPythonExecutableResolver(IOptions<PythonSettings>, fallback) uses Python:PythonPath when it is not blank (a full path of an existing file without surrounding spaces, otherwise false and no fallback) and the fallback while it is blank. The sandbox registration uses it.'
   - subject: PythonEnvironmentMissingException(bool configuredPath = false)
     value: 'ConfiguredPath distinguishes a set Python path that cannot be used from a missing embedded interpreter.'
+  - subject: TrainingScriptsMissingException()
+    value: 'InvalidOperationException thrown by the three start methods of ISandboxedExecutionGateway when the trainer script the start needs is not installed; no job is created. sa_ai_integration_0007 owns the client-facing form (PYTHON_ENV_MISSING).'
   - subject: IndicatorOutputSeriesResolver type-name main alias
     value: 'For the 37 types whose main values equal none of their series properties, the type name is listed first among the output series names and normalizes to Main; a stored series name keeps selecting the series it named.'
 ```
@@ -8970,7 +8972,10 @@ definition:
     constraints: 'Single-pass checked decimal calculation without double conversion; returns Count=0 and null extrema/mean on null or empty inputs, and sets MeanOverflowed=true (Mean=null) when checked summation or division overflows decimal.'
   - subject: '`DslFunctionMetadataCatalog`, `DslFunctionCategory`, `DslFunctionReturnKind` & Return Kind Lookup'
     signature: 'DslFunctionMetadataCatalog.Entries, DslFunctionMetadataCatalog.TryGetMetadata(string? functionName, out DslFunctionMetadata metadata), static ExpressionCalculator.GetFunctionReturnKind(string functionName), CalculatorFunctionInfo.ReturnKind'
-    constraints: 'Provides SSoT metadata bijection covering every entry in ExpressionCalculator.Functions (with ReturnKind delegating to ExpressionCalculator.GetFunctionReturnKind / CalculatorArrayFunctions.ReturnsArray and "if_gt"/"if_ge"/"if_eq" classified as ScalarOrArray).'
+    constraints: 'Provides SSoT metadata bijection covering every entry in ExpressionCalculator.Functions (1051 entries; with ReturnKind delegating to ExpressionCalculator.GetFunctionReturnKind / CalculatorArrayFunctions.ReturnsArray and "if_gt"/"if_ge"/"if_eq" classified as ScalarOrArray).'
+  - subject: '`DslIndicatorBindingCatalog` 2-Partition Registration (Wave-1..Wave-7B, 264 / 290 Target Indicators) & `CoreNatrIndicator` 1-Bar Guard'
+    signature: 'DslIndicatorBindingCatalog.Wave1FunctionInfos ([785..793], 9 rows), DslIndicatorBindingCatalog.ExtendedFunctionInfos ([796..1050], 255 rows), DslIndicatorInputRole, DslIndicatorPriceSourceMode, DslIndicatorParameterKind, DslIndicatorUnit, DslIndicatorCostClass'
+    constraints: 'Keeps Wave1FunctionInfos frozen at [785..793] and mat_cov_cols/mat_corr_cols pinned at [794..795] while appending Wave-2..Wave-7B (255 rows covering W2A/2B, W3-1..W7B-4) at [796..1050] (1051 total DSL functions; 264 bridged single-ticker date-free indicators out of 290 registered). Extends DslIndicatorInputRole with Open (CandleData.IsValid pre-check), DslIndicatorPriceSourceMode (ForceClose vs PreserveEngineDefault), DslIndicatorParameterKind (Int, Decimal, Bool, Enum, Double), DslIndicatorUnit (Percent, PercentMinus100To0, IndexPoints, BooleanFlag, SignalFlag), and DslIndicatorCostClass (Light=8, Medium=64, Heavy=256, VeryHeavy=512). Auxiliary high-arity settings follow <= 8-argument curation pinned to Screener defaults, documented in docs/MCP/tools/sa_evaluate_expressions.md. CoreNatrIndicator guards i >= atr.Values.Count so N = 1 yields [null] (resolved as [fill] via SeriesLengthResolution.Exact) without affecting N >= 2.'
   - subject: '`IDialogService.ShowDslWorkbenchAsync`'
     signature: 'Task ShowDslWorkbenchAsync(string? initialSymbol = null)'
     constraints: 'Opens DslWorkbenchWindow modelessly and calls DslWorkbenchViewModel.InitializeInitialSymbol(initialSymbol) with optional default null preserving caller compatibility.'
@@ -8981,6 +8986,59 @@ verification:
 - 'Tests/StockAnalyzer.Core.Tests/Calculator/DslScalableT4Tests.cs'
 - 'Tests/StockAnalyzer.Core.Tests/Calculator/DslArraySummaryTests.cs'
 - 'Tests/StockAnalyzer.Core.Tests/Calculator/DslFunctionMetadataCatalogTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Calculator/CalculatorIndicatorBindingCatalogTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Calculator/CalculatorIndicatorBridgeTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Calculator/CalculatorIndicatorPreCheckTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Calculator/CalculatorIndicatorBoundaryTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Calculator/CalculatorIndicatorGoldenTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Calculator/CalculatorIndicatorSmallInputTests.cs'
 - 'Tests/StockAnalyzer.Core.Tests/Services/DslExecutionServiceTests.cs'
 - 'Tests/StockAnalyzer.Avalonia.Tests/ViewModels/DslWorkbenchViewModelTests.cs'
+```
+
+## 41. Ticker Note External Write Path
+
+```yaml
+id: api_specification_0231
+kind: api
+scope: 41. Ticker Note External Write Path
+definition:
+  items:
+  - subject: '`INoteExternalWriteService` / `NoteExternalWriteService` (`StockAnalyzer.Core.Services.Notes`)'
+    signature: 'CreateAsync(NoteCreateRequest, string? clientName, ct), UpdateAsync(NoteUpdateRequest, string? clientName, ct), SoftDeleteAsync(Guid id, string expectedRevision, string? clientName, ct) -> NoteWriteResult(NoteWriteStatus Status, Note? Note); IsExternallyCreatedAsync(Guid id, ct) -> bool'
+    inputs: 'NoteCreateRequest(NoteId?, Body, RelatedTicker?, CatalystDate?, ChartAnchorDate?, ChartTimeframe?); NoteUpdateRequest(NoteId, ExpectedRevision, Body?, RelatedTicker?, CatalystDate?, ChartAnchorDate?, ChartTimeframe?, ClearFields); NoteClearFields names; NoteWriteSettings(AllowModifyAppNotes = false), section AiIntegration:NotesWrite'
+    outputs: 'NoteWriteStatus: Created, AlreadyExists, Updated, Unchanged, Deleted, AlreadyDeleted (Note set); NotFound, InTrash, Conflict, Forbidden, ImageTokenViolation, SchemaNotReady, Busy, Unavailable (Note null)'
+    errors: 'writes return a status for a locked database (Busy), a constraint violation (Conflict) and I/O, access, format or JSON faults (Unavailable); no exception message or path leaves the service; IsExternallyCreatedAsync throws DataUnavailableException when the database cannot be read and answers false when it is absent or older than schema 4'
+    preconditions: 'the database exists and PRAGMA user_version equals the current version (4), otherwise SchemaNotReady and nothing is created'
+    postconditions: 'a successful change and its journal row are committed together; cancellation is observed only before the commit; DefaultTimeout is ConnectionBusyTimeoutMs / 1000, for the opening too; user_version is first read on a read-only connection, so a refused database is not switched to WAL, and read again inside the write transaction (SchemaNotReady and nothing written when it changed meanwhile); CreateAsync with a caller noteId that no note has but a create row names is Conflict and writes nothing'
+  - subject: 'Notes schema version 4 (`NoteSchemaInitializer`)'
+    value: 'adds table NoteExternalChanges(Seq, NoteId, Operation create|update|delete, ClientName, ChangedAt, TickerBefore, TickerAfter, RowBeforeJson, IsApplied) with indexes on NoteId and on pending Seq; Notes and Attachments are unchanged; RowBeforeJson holds the replaced note for update and delete'
+  - subject: '`NoteRepository` additions and `NoteRevision`'
+    signature: 'static bool HasSameContent(Note stored, Note baseline); Task<Note?> UpdateIfUnchangedAsync(Note note, Note baseline, ct); Task SetPinnedAsync(Guid id, bool isPinned, ct); static string NoteRevision.Of(Note note)'
+    constraints: 'HasSameContent compares body, related ticker, chart anchor date, chart time frame, catalyst date (date only) and attachment ids of a note that is not trashed; pin state and UpdatedAt are not compared; UpdateIfUnchangedAsync returns null without writing on a difference and never writes IsPinned; NoteRevision is the UpdatedAt text in round-trip format, compared ordinally; UpdateAsync is unchanged; permanent delete also shapes the journal (next item)'
+  - subject: 'Journal of a permanently deleted note'
+    value: 'permanent delete, and ExternalNoteChangeApplier when it finishes rows of a note that no longer exists, clear RowBeforeJson of the id, delete its applied update and delete rows, and clear ClientName, TickerBefore and TickerAfter of its applied rows; the create row that stays retires the id; pending rows keep ClientName and their tickers until applied'
+  - subject: '`NoteDatabaseConnectionManager` constructor'
+    signature: '(ILogger<NoteDatabaseConnectionManager>? logger = null, string? notesDirectoryOverride = null, IDataStorageState? dataStorageState = null, bool pooling = true, int? defaultTimeoutSeconds = null)'
+    value: 'pooling and defaultTimeoutSeconds change the connection string only when given; without notesDirectoryOverride the folder is that of NotesDatabaseLocation.Default(), created only while the storage is writable'
+  - subject: '`NoteDerivedFields.Apply(Note)`'
+    value: 'the one rule for derived values of a saved note (hashtags and links from the body, catalyst date cut to the date); used by the editor and the external writer'
+  - subject: '`AttachmentRepository.DeleteIfUnreferencedAsync(IReadOnlyList<Guid>, ct)`'
+    value: 'removes file and row of each listed attachment that no note, trashed ones included, refers to'
+  - subject: '`NotesDatabaseLocation`'
+    signature: 'record(DatabasePath); static FromDirectory(string), Default(); static DefaultDirectoryOverride (test isolation only)'
+  - subject: '`ExternalNoteChangeApplier`'
+    signature: 'ctor(NoteDatabaseConnectionManager, TickerMetadataNotesCacheSynchronizer, logger?, maxApplyAttempts = DefaultMaxApplyAttempts [12]); Task<long> ApplyPendingAsync(ct)'
+    outputs: highest pending Seq read, 0 when nothing is pending
+    constraints: 'maxApplyAttempts below MinApplyAttempts (2) throws ArgumentOutOfRangeException; singleton (attempt counts are per instance); a change that needs a cache write takes two passes; the last pass of a row only verifies; nothing is judged while no market data provider is set; reads of the active notes per pass: none when no ticker needs a check, one shared by all checks, and one more per ticker written (a write never uses the copy of the checks, because an edit in the application leaves no journal row)'
+  - subject: 'Cache by canonical ticker'
+    signature: 'TickerMetadataNotesCacheSynchronizer.IsNotesCacheCurrentForKeyAsync(string key, ct), RecalculateNotesCacheForKeyAsync(string key, ct); static UserStrategyMetadataRepository.CanStoreNotes(string? ticker)'
+    value: 'one selection rule for every cache path (RecalculateNotesCacheAsync, RecalculateAllNotesCachesAsync and the two ForKey methods): the latest CreatedAt among the active notes of every spelling of the canonical ticker; the conversion of all caches writes under the spelling of the selected note'
+  - subject: 'Registration'
+    value: 'AddStockAnalyzerNoteWriting() adds NotesDatabaseLocation, NoteWriteSettings and INoteExternalWriteService with TryAdd; of these, AddStockAnalyzerReadOnlyCore adds only NotesDatabaseLocation and the read-only note source'
+verification:
+- 'Tests/StockAnalyzer.Core.Tests/Services/Notes/NoteExternalWriteServiceTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Services/Notes/ExternalNoteChangeApplierTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Services/Notes/NotesCacheForKeyTests.cs'
+- 'Tests/ReadOnly/NotesDatabaseLocationCompositionTests.cs'
 ```

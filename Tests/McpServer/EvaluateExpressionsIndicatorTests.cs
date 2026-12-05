@@ -109,4 +109,123 @@ public sealed class EvaluateExpressionsIndicatorTests
         Assert.True(McpTestSupport.IsError(response));
         Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(response));
     }
+
+    [Fact]
+    public async Task Wave2APureSeriesIndicatorsEvaluateEndToEnd()
+    {
+        McpMessageDispatcher dispatcher = await StartAsync();
+        using JsonDocument response = await CallAsync(dispatcher, """
+        {
+          "arrayVariables": {
+            "px": [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34]
+          },
+          "expressions": [
+            { "name": "wmaDefault", "expression": "ind_wma(px, -1)" },
+            { "name": "wma3", "expression": "ind_wma(px, -1, 3)" },
+            { "name": "dema3", "expression": "ind_dema(px, -1, 3)" },
+            { "name": "tema3", "expression": "ind_tema(px, -1, 3)" },
+            { "name": "rocDefault", "expression": "ind_roc(px, -1)" },
+            { "name": "roc3", "expression": "ind_roc(px, -1, 3)" },
+            { "name": "rocBad", "expression": "ind_roc(px, -1, 1001)" }
+          ]
+        }
+        """);
+
+        Assert.False(McpTestSupport.IsError(response));
+        JsonElement root = McpTestSupport.Structured(response);
+        Assert.Equal(11, root.GetProperty("calculatorVersion").GetInt32());
+        Assert.Equal(6, root.GetProperty("okCount").GetInt32());
+        Assert.Equal(1, root.GetProperty("errorCount").GetInt32());
+
+        JsonElement results = root.GetProperty("results");
+        decimal[] wmaDefault = Values(results[0]);
+        Assert.Equal(25, wmaDefault.Length);
+        Assert.Equal(-1m, wmaDefault[18]);
+        Assert.NotEqual(-1m, wmaDefault[19]);
+
+        decimal[] wma3 = Values(results[1]);
+        Assert.Equal(-1m, wma3[0]);
+        Assert.Equal(-1m, wma3[1]);
+        // (1*10 + 2*11 + 3*12) / 6 = 68 / 6
+        Assert.Equal(68m / 6m, wma3[2]);
+
+        decimal[] dema3 = Values(results[2]);
+        Assert.Equal(-1m, dema3[3]);
+        Assert.NotEqual(-1m, dema3[4]);
+
+        decimal[] tema3 = Values(results[3]);
+        Assert.Equal(-1m, tema3[5]);
+        Assert.NotEqual(-1m, tema3[6]);
+
+        decimal[] rocDefault = Values(results[4]);
+        Assert.Equal(-1m, rocDefault[11]);
+        Assert.Equal(((22m - 10m) / 10m) * 100m, rocDefault[12]);
+
+        decimal[] roc3 = Values(results[5]);
+        Assert.Equal(-1m, roc3[2]);
+        Assert.Equal(((13m - 10m) / 10m) * 100m, roc3[3]);
+
+        Assert.Equal("DOMAIN_ERROR", results[6].GetProperty("errorCode").GetString());
+    }
+
+    [Fact]
+    public async Task Wave2BMomentumOscillatorsAndNatrEvaluateEndToEnd()
+    {
+        McpMessageDispatcher dispatcher = await StartAsync();
+        using JsonDocument response = await CallAsync(dispatcher, """
+        {
+          "arrayVariables": {
+            "hi": [11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30],
+            "lo": [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28],
+            "cl": [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29],
+            "badHi": [9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30],
+            "badLo": [11, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]
+          },
+          "expressions": [
+            { "name": "momDefault", "expression": "ind_mom(cl, -1)" },
+            { "name": "mom3", "expression": "ind_mom(cl, -1, 3)" },
+            { "name": "cciDefault", "expression": "ind_cci(hi, lo, cl, -1)" },
+            { "name": "willrDefault", "expression": "ind_willr(hi, lo, cl, -1)" },
+            { "name": "natrDefault", "expression": "ind_natr(hi, lo, cl, -1)" },
+            { "name": "natr3", "expression": "ind_natr(hi, lo, cl, -1, 3)" },
+            { "name": "badHlc", "expression": "ind_cci(badHi, badLo, cl, -1, 3)" }
+          ]
+        }
+        """);
+
+        Assert.False(McpTestSupport.IsError(response));
+        JsonElement root = McpTestSupport.Structured(response);
+        Assert.Equal(11, root.GetProperty("calculatorVersion").GetInt32());
+        Assert.Equal(6, root.GetProperty("okCount").GetInt32());
+        Assert.Equal(1, root.GetProperty("errorCount").GetInt32());
+
+        JsonElement results = root.GetProperty("results");
+        decimal[] momDefault = Values(results[0]);
+        Assert.Equal(-1m, momDefault[9]);
+        Assert.Equal(10m, momDefault[10]);
+
+        decimal[] mom3 = Values(results[1]);
+        Assert.Equal(-1m, mom3[2]);
+        Assert.Equal(3m, mom3[3]);
+
+        // Screener/engine default period = 20 for CCI (first valid at index 19) and 14 for Williams %R (first valid at index 13).
+        decimal[] cciDefault = Values(results[2]);
+        Assert.Equal(-1m, cciDefault[18]);
+        Assert.NotEqual(-1m, cciDefault[19]);
+
+        decimal[] willrDefault = Values(results[3]);
+        Assert.Equal(-1m, willrDefault[12]);
+        Assert.NotEqual(-1m, willrDefault[13]);
+
+        // NATR Screener default period = 14 (first valid at index 14).
+        decimal[] natrDefault = Values(results[4]);
+        Assert.Equal(-1m, natrDefault[13]);
+        Assert.True(natrDefault[14] > 0m);
+
+        decimal[] natr3 = Values(results[5]);
+        Assert.Equal(-1m, natr3[2]);
+        Assert.True(natr3[3] > 0m);
+
+        Assert.Equal("DOMAIN_ERROR", results[6].GetProperty("errorCode").GetString());
+    }
 }

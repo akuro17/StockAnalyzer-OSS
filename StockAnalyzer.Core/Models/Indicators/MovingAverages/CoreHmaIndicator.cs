@@ -24,8 +24,14 @@ public class CoreHmaIndicator : CoreIndicatorBase
         _values.Clear();
         if (series == null || series.Count == 0) return IndicatorResult.Success(_values);
 
-        int halfPeriod = Period / 2;
-        int sqrtPeriod = (int)Math.Sqrt(Period);
+        if (Period <= 0)
+        {
+            _values.AddRange(Enumerable.Repeat<decimal?>(null, series.Count));
+            return IndicatorResult.Success(_values);
+        }
+
+        int halfPeriod = Math.Max(1, Period / 2);
+        int sqrtPeriod = Math.Max(1, (int)Math.Sqrt(Period));
 
         var wma1 = CalculateWma(series, halfPeriod);
         var wma2 = CalculateWma(series, Period);

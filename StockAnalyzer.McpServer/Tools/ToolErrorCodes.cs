@@ -33,6 +33,10 @@ internal static class ToolErrorCodes
     public const string PythonEnvMissing = "PYTHON_ENV_MISSING";
     public const string SandboxPathTooLong = "SANDBOX_PATH_TOO_LONG";
 
+    // Codes of the note tools (offered only with --enable-notes-write).
+    public const string NoteNotFound = "NOTE_NOT_FOUND";
+    public const string Conflict = "CONFLICT";
+
     // Codes of the discussion board (offered only with --enable-discussion). The one definition of the spelling is Core's DiscussionErrorCodes.
     public const string DiscussionNotFound = DiscussionErrorCodes.DiscussionNotFound;
     public const string DiscussionClosed = DiscussionErrorCodes.DiscussionClosed;
@@ -50,7 +54,7 @@ internal static class ToolErrorCodes
         InvalidArgument, SymbolNotFound, UnsupportedTimeFrame, UnknownIndicator, InvalidIndicatorParameter, InvalidOutputSeries,
         ConditionLimitExceeded, LimitExceeded, InsufficientMarketData, TemplateNotFound, TemplateMigrationPending, ExecutionTimeout,
         ServerBusy, ForbiddenOperation, DataUnavailable, GroupNotFound, InternalError, ExecutionBusy, JobNotFound, ArtifactNotFound, PythonEnvMissing,
-        SandboxPathTooLong, BacktestArithmeticOverflow,
+        SandboxPathTooLong, BacktestArithmeticOverflow, NoteNotFound, Conflict,
         DiscussionNotFound, DiscussionClosed, ParticipantNotJoined, NotYourTurn, RateLimited, HubReset, HubUnavailable,
     };
 }

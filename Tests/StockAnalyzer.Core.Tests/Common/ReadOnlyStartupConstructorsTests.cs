@@ -55,6 +55,21 @@ public class ReadOnlyStartupConstructorsTests
         }
     }
 
+    // The default notes folder is the one below the data root, and the redirect of the test process comes back after a swap.
+    [Fact]
+    public void ASwappedBaseDirectory_MovesTheDefaultNotesFolderIntoIt_AndTheRedirectComesBack()
+    {
+        var redirected = NotesDatabaseLocation.Default();
+        using var fixture = ReadOnlyDataRootFixture.Create(readOnly: false);
+        using (fixture.UseAsBaseDirectory())
+        {
+            Assert.Equal(NotesDatabaseLocation.FromDirectory(Path.Combine(fixture.DataRoot, "Notes")), NotesDatabaseLocation.Default());
+        }
+
+        Assert.Equal(redirected, NotesDatabaseLocation.Default());
+        Assert.StartsWith(Path.GetTempPath(), redirected.DatabasePath, StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public void NoteDatabase_WithAnExplicitDirectoryAndNoState_IsUnchanged()
     {

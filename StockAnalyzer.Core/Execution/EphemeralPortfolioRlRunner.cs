@@ -47,13 +47,15 @@ internal sealed class EphemeralPortfolioRlRunner : IEphemeralPortfolioRlRunner
     private readonly RlEnvironmentProbe _environment;
 
     /// <param name="folders">The market-data folders the panel is read from; null keeps the fixed <c>Data/Daily</c> and <c>Data/Metadata</c>.</param>
-    public EphemeralPortfolioRlRunner(RlPortfolioSettings? settings = null, RlLocalSourceFolders? folders = null)
+    /// <param name="resolveInterpreter">Locates the trainer script and its interpreter; only a test replaces <see cref="RlWorkerProcess.ResolveInterpreter"/>.</param>
+    public EphemeralPortfolioRlRunner(RlPortfolioSettings? settings = null, RlLocalSourceFolders? folders = null,
+        Func<string, (string Script, string PythonRoot, string Python)>? resolveInterpreter = null)
     {
         _settings = settings ?? new RlPortfolioSettings();
         _folders = folders;
         _environment = new RlEnvironmentProbe(() =>
         {
-            var (_, pythonRoot, python) = RlWorkerProcess.ResolveInterpreter("training/train_rl_portfolio.py");
+            var (_, pythonRoot, python) = (resolveInterpreter ?? RlWorkerProcess.ResolveInterpreter)(RlPortfolioTrainingRunner.TrainerScript);
             return (python, pythonRoot);
         });
     }

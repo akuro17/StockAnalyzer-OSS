@@ -45,5 +45,6 @@ public class CoreParabolicSarParameter : CoreIndicatorParameterBase
         if (AccelerationStart <= 0) throw new ArgumentOutOfRangeException(nameof(AccelerationStart));
         if (AccelerationStep <= 0) throw new ArgumentOutOfRangeException(nameof(AccelerationStep));
         if (AccelerationMax <= 0) throw new ArgumentOutOfRangeException(nameof(AccelerationMax));
+        if (AccelerationStart > AccelerationMax) throw new ArgumentOutOfRangeException(nameof(AccelerationStart), "AccelerationStart must be less than or equal to AccelerationMax.");
     }
 }

@@ -582,6 +582,50 @@ public sealed class SandboxedExecutionGatewayTests : IDisposable
         Assert.Empty(JobFolders());
     }
 
+    // ---- a package without the trainer scripts --------------------------------------------------------------------------------
+
+    private SandboxedExecutionGateway CreateWithoutTrainerScript(ITrainingOrchestrator orchestrator, IPythonExecutableResolver python, IEphemeralPortfolioRlRunner? portfolioRunner = null)
+    {
+        var gateway = new SandboxedExecutionGateway(orchestrator, python, new SandboxedExecutionSettings(), null, _root, ShortGrace,
+            portfolioRunner: portfolioRunner, trainerScriptAvailable: () => false);
+        _gateways.Add(gateway);
+        return gateway;
+    }
+
+    [Fact]
+    public async Task Refusal_AMissingTrainerScriptIsNotBlamedOnTheInterpreterAndCreatesNoJob()
+    {
+        var orchestrator = new ScriptedOrchestrator { Run = (config, _, _) => Success(config) };
+        SandboxedExecutionGateway gateway = CreateWithoutTrainerScript(orchestrator, new FixedPython(true));
+
+        await Assert.ThrowsAsync<TrainingScriptsMissingException>(() => gateway.StartTrainingAsync(Request(), CancellationToken.None));
+
+        Assert.Empty(orchestrator.Configs);
+        Assert.Empty(JobFolders());
+        Assert.Empty(gateway.ListJobs());
+    }
+
+    [Fact]
+    public async Task Refusal_TheInterpreterIsReportedBeforeAMissingTrainerScript()
+    {
+        SandboxedExecutionGateway gateway = CreateWithoutTrainerScript(new ScriptedOrchestrator(), new FixedPython(false));
+
+        await Assert.ThrowsAsync<PythonEnvironmentMissingException>(() => gateway.StartTrainingAsync(Request(), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Refusal_APortfolioStartWithoutItsTrainerScriptSaysScriptsMissing()
+    {
+        var runner = new EphemeralPortfolioRlRunner(resolveInterpreter: _ => throw new FileNotFoundException("not installed"));
+        SandboxedExecutionGateway gateway = CreateWithoutTrainerScript(new ScriptedOrchestrator(), new FixedPython(true), runner);
+
+        await Assert.ThrowsAsync<TrainingScriptsMissingException>(() => gateway.StartPortfolioRlTrainingAsync(
+            new EphemeralPortfolioRlRequest { Symbols = PortfolioSymbols }, CancellationToken.None));
+
+        Assert.Empty(JobFolders());
+        Assert.Empty(gateway.ListJobs());
+    }
+
     // ---- decision 3-A: the path budget is checked before anything is created -----------------------------------------------------
 
     [Fact]

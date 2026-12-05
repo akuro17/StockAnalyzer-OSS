@@ -16,13 +16,15 @@ internal readonly ref struct DslIndicatorInputs
         ReadOnlySpan<decimal> high,
         ReadOnlySpan<decimal> low,
         ReadOnlySpan<decimal> close,
-        ReadOnlySpan<decimal> volume)
+        ReadOnlySpan<decimal> volume,
+        ReadOnlySpan<decimal> open = default)
     {
         Series = series;
         High = high;
         Low = low;
         Close = close;
         Volume = volume;
+        Open = open;
     }
 
     internal ReadOnlySpan<decimal> Series { get; }
@@ -34,6 +36,8 @@ internal readonly ref struct DslIndicatorInputs
     internal ReadOnlySpan<decimal> Close { get; }
 
     internal ReadOnlySpan<decimal> Volume { get; }
+
+    internal ReadOnlySpan<decimal> Open { get; }
 }
 
 /// <summary>
@@ -108,18 +112,42 @@ internal static class DslIndicatorBridge
             {
                 DslIndicatorParameter parameter = row.Parameters[i];
                 PropertyInfo? property = parameterType!.GetProperty(parameter.PropertyName, BindingFlags.Public | BindingFlags.Instance);
-                Type expectedClrType = parameter.Kind == DslIndicatorParameterKind.Int ? typeof(int) : typeof(decimal);
-                if (property is null || !property.CanWrite || property.PropertyType != expectedClrType)
+                bool typeMatches = property is not null && parameter.Kind switch
                 {
-                    return new CompiledBinding { Error = $"{parameterType.Name}.{parameter.PropertyName} is missing, read-only or not {expectedClrType.Name}." };
+                    DslIndicatorParameterKind.Int => property.PropertyType == typeof(int),
+                    DslIndicatorParameterKind.Decimal => property.PropertyType == typeof(decimal),
+                    DslIndicatorParameterKind.Bool => property.PropertyType == typeof(bool),
+                    DslIndicatorParameterKind.Double => property.PropertyType == typeof(double),
+                    DslIndicatorParameterKind.Enum => property.PropertyType.IsEnum && Enum.GetUnderlyingType(property.PropertyType) == typeof(int),
+                    _ => false,
+                };
+                if (property is null || !property.CanWrite || !typeMatches)
+                {
+                    return new CompiledBinding { Error = $"{parameterType.Name}.{parameter.PropertyName} is missing, read-only or incompatible with {parameter.Kind}." };
                 }
 
                 properties[i] = property;
-                defaults[i] = Convert.ToDecimal(property.GetValue(prototype), CultureInfo.InvariantCulture);
+                object? rawDefault = property.GetValue(prototype);
+                defaults[i] = parameter.Kind switch
+                {
+                    DslIndicatorParameterKind.Bool => (bool)rawDefault! ? 1m : 0m,
+                    DslIndicatorParameterKind.Enum => Convert.ToDecimal((int)rawDefault!, CultureInfo.InvariantCulture),
+                    _ => Convert.ToDecimal(rawDefault, CultureInfo.InvariantCulture),
+                };
                 if (property.GetCustomAttribute<CoreParameterRangeAttribute>() is { } range)
                 {
                     minimums[i] = Convert.ToDecimal(range.Minimum, CultureInfo.InvariantCulture);
                     maximums[i] = Convert.ToDecimal(range.Maximum, CultureInfo.InvariantCulture);
+                }
+
+                if (parameter.MinOverride is { } minOverride)
+                {
+                    minimums[i] = minimums[i] is { } existingMin ? Math.Max(existingMin, minOverride) : minOverride;
+                }
+
+                if (parameter.MaxOverride is { } maxOverride)
+                {
+                    maximums[i] = maximums[i] is { } existingMax ? Math.Min(existingMax, maxOverride) : maxOverride;
                 }
             }
 
@@ -169,7 +197,16 @@ internal static class DslIndicatorBridge
         for (int i = 0; i < values.Length; i++)
         {
             decimal value = values[i];
-            if (row.Parameters[i].Kind == DslIndicatorParameterKind.Int && !DslMathValidation.TryReadInt32InRange(value, int.MinValue, int.MaxValue, out _))
+            bool validKind = row.Parameters[i].Kind switch
+            {
+                DslIndicatorParameterKind.Int => DslMathValidation.TryReadInt32InRange(value, int.MinValue, int.MaxValue, out _),
+                DslIndicatorParameterKind.Decimal => true,
+                DslIndicatorParameterKind.Bool => DslMathValidation.TryReadStrictBool(value, out _),
+                DslIndicatorParameterKind.Enum => DslMathValidation.TryReadEnumInt(value, compiled.ParameterProperties[i].PropertyType, out _),
+                DslIndicatorParameterKind.Double => DslMathValidation.TryReadFiniteDoubleInRange(value, double.NegativeInfinity, double.PositiveInfinity, out _),
+                _ => false,
+            };
+            if (!validKind)
             {
                 return false;
             }
@@ -203,7 +240,7 @@ internal static class DslIndicatorBridge
 
         decimal less = order.LessIndex < suppliedValues.Length ? suppliedValues[order.LessIndex] : compiled.DefaultParameterValues[order.LessIndex];
         decimal greater = order.GreaterIndex < suppliedValues.Length ? suppliedValues[order.GreaterIndex] : compiled.DefaultParameterValues[order.GreaterIndex];
-        return less < greater;
+        return order.AllowEqual ? less <= greater : less < greater;
     }
 
     /// <summary>
@@ -216,6 +253,27 @@ internal static class DslIndicatorBridge
         for (int i = 0; i < close.Length; i++)
         {
             if (!new CandleData(SyntheticTimestampOrigin, close[i], high[i], low[i], close[i], 0L).IsValid())
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// True when every bar <c>(open, high, low, close, volume = 0)</c> passes <see cref="CandleData.IsValid"/>, which means
+    /// <c>high &gt;= low</c>, <c>low &lt;= open &lt;= high</c>, and <c>low &lt;= close &lt;= high</c>.
+    /// </summary>
+    internal static bool AreValidOpenHighLowClose(
+        ReadOnlySpan<decimal> open,
+        ReadOnlySpan<decimal> high,
+        ReadOnlySpan<decimal> low,
+        ReadOnlySpan<decimal> close)
+    {
+        for (int i = 0; i < close.Length; i++)
+        {
+            if (!new CandleData(SyntheticTimestampOrigin, open[i], high[i], low[i], close[i], 0L).IsValid())
             {
                 return false;
             }
@@ -263,6 +321,7 @@ internal static class DslIndicatorBridge
         CoreCandleData[] candles = BuildCandles(row, in inputs, n);
 
         IIndicatorResult result;
+        PriceType resolvedPriceSource = BridgePriceSource;
         try
         {
             CoreIndicatorParameterBase? parameters = BuildParameters(row, compiled, parameterValues);
@@ -274,7 +333,14 @@ internal static class DslIndicatorBridge
 
             if (indicator is CoreIndicatorBase engine)
             {
-                engine.PriceSource = BridgePriceSource;
+                if (row.PriceSourceMode == DslIndicatorPriceSourceMode.ForceClose)
+                {
+                    engine.PriceSource = BridgePriceSource;
+                }
+                else
+                {
+                    resolvedPriceSource = engine.PriceSource;
+                }
             }
 
             result = indicator.Calculate(candles);
@@ -285,12 +351,12 @@ internal static class DslIndicatorBridge
         }
 
         if (!result.IsSuccessful
-            || !IndicatorOutputSeriesResolver.TryResolveSeries(result, row.Type, row.Outputs[outputIndex].SeriesName, BridgePriceSource, out IReadOnlyList<decimal?> series))
+            || !IndicatorOutputSeriesResolver.TryResolveSeries(result, row.Type, row.Outputs[outputIndex].SeriesName, resolvedPriceSource, out IReadOnlyList<decimal?> series))
         {
             return MathErrorCode.DomainError;
         }
 
-        SeriesLengthResolution resolution = ClassifySeriesLength(series.Count, n);
+        SeriesLengthResolution resolution = ClassifySeriesLength(series.Count, n, row.AllowProjectedFutureTail);
         if (resolution == SeriesLengthResolution.Mismatch)
         {
             return MathErrorCode.DimensionMismatch;
@@ -313,7 +379,7 @@ internal static class DslIndicatorBridge
     /// <summary>How a resolved engine series of <c>seriesCount</c> values relates to the <c>barCount</c> input bars.</summary>
     internal enum SeriesLengthResolution
     {
-        /// <summary>One value per bar: used as is.</summary>
+        /// <summary>One value per bar (or a forward-plotted causal cloud truncated to input length): used as is.</summary>
         Exact,
 
         /// <summary>One input bar and an empty series (engines return an empty series below 2 bars): the single output is the fill.</summary>
@@ -323,10 +389,10 @@ internal static class DslIndicatorBridge
         Mismatch,
     }
 
-    /// <summary>The length rule of <see cref="Run"/>: the empty series of a 1-bar input is the only length difference that is absorbed.</summary>
-    internal static SeriesLengthResolution ClassifySeriesLength(int seriesCount, int barCount)
+    /// <summary>The length rule of <see cref="Run"/>: the empty series of a 1-bar input is absorbed, and only explicitly marked projected spans may exceed <c>barCount</c>.</summary>
+    internal static SeriesLengthResolution ClassifySeriesLength(int seriesCount, int barCount, bool allowProjectedFutureTail = false)
     {
-        if (seriesCount == barCount)
+        if (seriesCount == barCount || (allowProjectedFutureTail && seriesCount > barCount))
         {
             return SeriesLengthResolution.Exact;
         }
@@ -344,34 +410,47 @@ internal static class DslIndicatorBridge
         CoreIndicatorParameterBase parameters = compiled.Prototype.Clone();
         for (int i = 0; i < parameterValues.Length; i++)
         {
-            // Each branch is boxed on its own: a plain conditional of int and decimal would promote the int to decimal.
-            object boxed = row.Parameters[i].Kind == DslIndicatorParameterKind.Int
-                ? (object)(int)parameterValues[i]
-                : (object)parameterValues[i];
+            // Each branch is boxed on its own so value types are not implicitly promoted.
+            object boxed = row.Parameters[i].Kind switch
+            {
+                DslIndicatorParameterKind.Int => (int)parameterValues[i],
+                DslIndicatorParameterKind.Decimal => parameterValues[i],
+                DslIndicatorParameterKind.Bool => parameterValues[i] != 0m,
+                DslIndicatorParameterKind.Double => (double)parameterValues[i],
+                DslIndicatorParameterKind.Enum => Enum.ToObject(compiled.ParameterProperties[i].PropertyType, (int)parameterValues[i]),
+                _ => throw new ArgumentOutOfRangeException(nameof(row), row.Parameters[i].Kind, "Unknown parameter kind."),
+            };
             compiled.ParameterProperties[i].SetValue(parameters, boxed);
         }
 
-        compiled.PriceSourceProperty?.SetValue(parameters, BridgePriceSource);
+        if (row.PriceSourceMode == DslIndicatorPriceSourceMode.ForceClose)
+        {
+            compiled.PriceSourceProperty?.SetValue(parameters, BridgePriceSource);
+        }
+
         parameters.Validate();
         return parameters;
     }
 
     /// <summary>
-    /// Candle mapping: a <see cref="DslIndicatorInputRole.Series"/> row gets flat candles (open = high = low = close = value); a high/low/close
-    /// row gets <c>open = close</c>; volume is the volume array or 0. Bar <c>i</c> is stamped <c>SyntheticTimestampOrigin + i days</c>.
+    /// Candle mapping: a <see cref="DslIndicatorInputRole.Series"/> row gets flat candles (open = high = low = close = value); an OHLC/HLC
+    /// row gets <c>open</c> from <see cref="DslIndicatorInputs.Open"/> when declared (otherwise <c>close</c>); volume is the volume array or 0.
+    /// Bar <c>i</c> is stamped <c>SyntheticTimestampOrigin + i days</c>.
     /// </summary>
     private static CoreCandleData[] BuildCandles(DslIndicatorBinding row, in DslIndicatorInputs inputs, int n)
     {
         bool hasSeries = row.HasSeriesInput;
+        bool hasOpen = row.HasOpenInput;
         bool hasVolume = row.HasVolumeInput;
         var candles = new CoreCandleData[n];
         for (int i = 0; i < n; i++)
         {
-            decimal close = hasSeries ? inputs.Series[i] : inputs.Close[i];
-            decimal high = hasSeries ? close : inputs.High[i];
-            decimal low = hasSeries ? close : inputs.Low[i];
+            decimal close = hasSeries ? inputs.Series[i] : (inputs.Close.IsEmpty ? 0m : inputs.Close[i]);
+            decimal open = hasSeries ? close : (hasOpen ? inputs.Open[i] : close);
+            decimal high = hasSeries || inputs.High.IsEmpty ? close : inputs.High[i];
+            decimal low = hasSeries || inputs.Low.IsEmpty ? close : inputs.Low[i];
             long volume = hasVolume ? (long)inputs.Volume[i] : 0L;
-            candles[i] = new CoreCandleData(SyntheticTimestampOrigin.AddDays(i), close, high, low, close, volume);
+            candles[i] = new CoreCandleData(SyntheticTimestampOrigin.AddDays(i), open, high, low, close, volume);
         }
 
         return candles;

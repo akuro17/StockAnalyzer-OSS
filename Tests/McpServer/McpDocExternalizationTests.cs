@@ -13,14 +13,15 @@ namespace StockAnalyzer.Tests.McpServer;
 /// </summary>
 public sealed class McpDocExternalizationTests
 {
-    private static async Task<(string ResponseJson, JsonElement Tools)> ListToolsAsync(bool enableExecution, bool enableDiscussion)
+    private static async Task<(string ResponseJson, JsonElement Tools)> ListToolsAsync(bool enableExecution, bool enableDiscussion, bool enableNotesWrite = false)
     {
         string emptyRoot = Path.Combine(Path.GetTempPath(), "sa_doc_ext_" + Guid.NewGuid().ToString("N"));
         using var runtime = McpServerComposition.Create(
             McpTestSupport.EmptyDataConfiguration(emptyRoot),
             new LogSink(TextWriter.Null),
             enableExecution: enableExecution,
-            enableDiscussion: enableDiscussion);
+            enableDiscussion: enableDiscussion,
+            enableNotesWrite: enableNotesWrite);
         await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
         string json = (await runtime.Dispatcher.DispatchAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""", CancellationToken.None))!;
         using JsonDocument doc = JsonDocument.Parse(json);
@@ -30,7 +31,7 @@ public sealed class McpDocExternalizationTests
     [Fact]
     public async Task EveryToolHasNonEmptyExternalDocInRepositoryAndBuildOutputAndIsListedInReadme()
     {
-        (_, JsonElement tools) = await ListToolsAsync(enableExecution: true, enableDiscussion: true);
+        (_, JsonElement tools) = await ListToolsAsync(enableExecution: true, enableDiscussion: true, enableNotesWrite: true);
         string repoMcpDir = Path.Combine(TestRepositoryRoot.Find(), "docs", "MCP");
         string outputMcpDir = Path.Combine(AppContext.BaseDirectory, "docs", "MCP");
 
@@ -78,7 +79,7 @@ public sealed class McpDocExternalizationTests
 
         Assert.True(defaultDescriptionBytes < 18_000, $"Expected default tool descriptions under 18,000 bytes, got {defaultDescriptionBytes} bytes.");
 
-        (_, JsonElement allTools) = await ListToolsAsync(enableExecution: true, enableDiscussion: true);
+        (_, JsonElement allTools) = await ListToolsAsync(enableExecution: true, enableDiscussion: true, enableNotesWrite: true);
         foreach (JsonElement tool in allTools.EnumerateArray())
         {
             string name = tool.GetProperty("name").GetString()!;

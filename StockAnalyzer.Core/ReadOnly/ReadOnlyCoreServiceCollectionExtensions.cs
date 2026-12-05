@@ -117,9 +117,10 @@ public static class ReadOnlyCoreServiceCollectionExtensions
         // The saved chart drawings are read as the repository reads them, without creating the folder, a backup or a .corrupted copy.
         services.AddSingleton<IReadOnlyDrawingDocumentSource>(_ => FileReadOnlyDrawingDocumentSource.ForApplicationData());
 
-        // The Ticker Notes database is opened read-only and never created.
-        services.AddSingleton<IReadOnlyNoteSource>(_ => new SqliteReadOnlyNoteSource(
-            Path.Combine(PathDiscovery.ResolveDataRootWithoutCreating(), PathDiscovery.NotesFolderName, Services.Notes.NoteDatabaseConnectionManager.DatabaseFileName)));
+        // The Ticker Notes database is opened read-only and never created. Its location is one registration, shared with the opt-in writer.
+        services.TryAddSingleton(_ => Services.Notes.NotesDatabaseLocation.Default());
+        services.AddSingleton<IReadOnlyNoteSource>(sp => new SqliteReadOnlyNoteSource(
+            sp.GetRequiredService<Services.Notes.NotesDatabaseLocation>().DatabasePath));
         // The backtest path of the Backtest window: preparation (reads stored bars), engine, report generator, evaluation. All pure in-memory
         // code (the engine and the report use memory streams only); exporters, run history and the configuration managers are not registered.
         services.AddSingleton<ITimeFrameManager>(sp => TimeFrameManager.CreateConfigured(

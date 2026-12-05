@@ -12,6 +12,7 @@ using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Templates;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services;
+using StockAnalyzer.Core.Services.Notes;
 using StockAnalyzer.Core.Services.ReinforcementLearning;
 using StockAnalyzer.McpServer.Catalog;
 using StockAnalyzer.McpServer.Execution;
@@ -126,6 +127,9 @@ internal static class McpServerComposition
     /// <param name="compactDefaults">When true (<c>--compact-defaults</c>), allowlisted tools default to compact/rounded outputs when callers omit formatting parameters.</param>
     /// <param name="trainingLimitSource">The user settings and machine behind the supervised training limits (with <paramref name="enableExecution"/>); null reads no user file and keeps the legacy limits.</param>
     /// <param name="progressiveDiscovery">When true (<c>--progressive-discovery</c>), <c>tools/list</c> exposes only <c>sa_search_tools</c> and <c>sa_invoke_tool</c> (plus <c>sa_invoke_action</c> when non-read-only tools are active) while keeping all active tools callable on demand.</param>
+    /// <param name="enableNotesWrite">Offer the note tools (<c>--enable-notes-write</c>); without it the writer is neither registered nor built and its settings are never read.</param>
+    /// <param name="noteWriteService">Only for tests: the writer the note tools use instead of the real one.</param>
+    /// <param name="notesDirectory">Only for tests and hosts that keep the notes elsewhere: the folder of notes.db for both the reader and the writer.</param>
     public static McpServerRuntime Create(
         IConfiguration configuration,
         LogSink log,
@@ -148,7 +152,10 @@ internal static class McpServerComposition
         McpResponseFormat responseFormat = McpResponseFormat.Dual,
         bool compactDefaults = false,
         bool progressiveDiscovery = false,
-        ITrainingLimitSource? trainingLimitSource = null)
+        ITrainingLimitSource? trainingLimitSource = null,
+        bool enableNotesWrite = false,
+        INoteExternalWriteService? noteWriteService = null,
+        string? notesDirectory = null)
     {
         McpLimits limits = configuration.GetSection(McpLimits.SectionName).Get<McpLimits>() ?? new McpLimits();
         McpLimitsContract.Validate(limits);
@@ -190,6 +197,34 @@ internal static class McpServerComposition
             }
 
             collection.AddStockAnalyzerDiscussion(configuration, log.Info, log.Error, McpDisclaimerConstants.ResearchNotAdvice);
+        }
+
+        if (notesDirectory is not null)
+        {
+            // One registration: the reader and the writer move together.
+            collection.Replace(ServiceDescriptor.Singleton(NotesDatabaseLocation.FromDirectory(notesDirectory)));
+        }
+
+        if (enableNotesWrite)
+        {
+            try
+            {
+                collection.AddSingleton(configuration.GetSection(NoteWriteSettings.SectionName).Get<NoteWriteSettings>() ?? new NoteWriteSettings());
+            }
+            catch (InvalidOperationException error)
+            {
+                // The binder throws this for a value it cannot convert; the host reports it like every other configuration error.
+                throw new NotesWriteSettingsException(
+                    $"{NoteWriteSettings.SectionName}:{nameof(NoteWriteSettings.AllowModifyAppNotes)} must be true or false.", error);
+            }
+
+            collection.AddSingleton<ILogger<NoteExternalWriteService>>(new LogSinkLogger<NoteExternalWriteService>(log));
+            if (noteWriteService is not null)
+            {
+                collection.AddSingleton(noteWriteService);
+            }
+
+            collection.AddStockAnalyzerNoteWriting();
         }
 
         // The portfolio preflight reads the same configured market-data folders as the other tools (not only the fixed Data folders).
@@ -382,6 +417,17 @@ internal static class McpServerComposition
                 tools.Add(new DiscussionCloseTool(board, identity));
                 tools.Add(new DiscussionAttachAnalysisTool(board, identity, () => registryOfTools!, progressiveDiscovery));
                 tools.Add(new DiscussionGetAnalysisTool(board, identity));
+            }
+
+            if (enableNotesWrite)
+            {
+                identity ??= new ClientIdentity(); // the journal records which client wrote
+                var noteSourceForTools = services.GetRequiredService<IReadOnlyNoteSource>();
+                var writer = services.GetRequiredService<INoteExternalWriteService>();
+                tools.Add(new GetNoteTool(noteSourceForTools, writer));
+                tools.Add(new CreateNoteTool(writer, symbols, identity));
+                tools.Add(new UpdateNoteTool(writer, symbols, identity));
+                tools.Add(new DeleteNoteTool(writer, identity));
             }
 
             List<IMcpTool> activeTools = McpToolsetCatalog.Filter(tools, toolsets);

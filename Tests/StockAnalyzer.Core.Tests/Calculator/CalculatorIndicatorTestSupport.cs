@@ -40,6 +40,161 @@ internal static class CalculatorIndicatorTestSupport
         ["KPeriod"] = 9m,
         ["DPeriod"] = 4m,
         ["Smooth"] = 2m,
+        ["Displacement"] = 3m,
+        ["Fast"] = 3m,
+        ["Slow"] = 20m,
+        ["Q"] = 0.05m,
+        ["R"] = 0.25m,
+        ["Constant"] = 0.3m,
+        ["VolumeFactor"] = 0.5m,
+        ["Alpha"] = 0.2m,
+        ["SmoothPeriod"] = 7m,
+        ["CmoPeriod"] = 7m,
+        ["TimeFrameMultiplier"] = 3m,
+        ["Lag"] = 2m,
+        ["RsiPeriod"] = 5m,
+        ["StreakPeriod"] = 3m,
+        ["PercentRankPeriod"] = 20m,
+        ["LongRocPeriod"] = 10m,
+        ["ShortRocPeriod"] = 7m,
+        ["WmaPeriod"] = 6m,
+        ["SmoothingPeriod"] = 4m,
+        ["FastPeriod"] = 4m,
+        ["SlowPeriod"] = 13m,
+        ["CyclePeriod"] = 6m,
+        ["Deviation"] = 0.05m,
+        ["EmaPeriod"] = 9m,
+        ["MacdFastPeriod"] = 5m,
+        ["MacdSlowPeriod"] = 13m,
+        ["MacdSignalPeriod"] = 4m,
+        ["StochPeriod"] = 9m,
+        ["TuningC"] = 3.5m,
+        ["TuningK"] = 1.5m,
+        ["AggregationHorizon"] = 3m,
+        ["FastLimit"] = 0.4m,
+        ["SlowLimit"] = 0.08m,
+        ["DefaultPeriod"] = 16m,
+        ["MinPeriod"] = 8m,
+        ["MaxPeriod"] = 40m,
+        ["SmoothBeta"] = 0.2m,
+        ["DeltaLimit"] = 4.0m,
+        ["RocPeriod"] = 5m,
+        ["Period1"] = 4m,
+        ["Period2"] = 8m,
+        ["Period3"] = 16m,
+        ["AdxrPeriod"] = 7m,
+        ["HighPeriod"] = 7m,
+        ["ConfirmationPeriod"] = 2m,
+        ["Multiplier"] = 2.0m,
+        ["AtrPeriod"] = 7m,
+        ["Smooth1"] = 4m,
+        ["Smooth2"] = 2m,
+        ["TenkanSample"] = 5m,
+        ["KijunSample"] = 13m,
+        ["SenkouBSample"] = 26m,
+        ["AccelerationStart"] = 0.03m,
+        ["AccelerationStep"] = 0.03m,
+        ["AccelerationMax"] = 0.3m,
+        ["ScaleMultiplier"] = 5.0m,
+        ["ConsecutiveExtremaPeriods"] = 3m,
+        ["LookbackPeriod"] = 7m,
+        ["Tolerance"] = 0.5m,
+        ["Annualize"] = 1m,
+        ["PeriodsPerYear"] = 52m,
+        ["Offset"] = 0.5m,
+        ["Sigma"] = 4.0m,
+        ["Degree"] = 2m,
+        ["DecayAlpha"] = 0.8m,
+        ["Phase"] = 50m,
+        ["MaType"] = 2m,
+        ["UseLogReturn"] = 0m,
+        ["IsPopulation"] = 0m,
+        ["ConfidenceLevel"] = 0.90m,
+        ["TargetReturn"] = 0.001m,
+        ["AsPercent"] = 0m,
+        ["AnnualRiskFreeRate"] = 0.03m,
+        ["DetrendMode"] = 0m,
+        ["UpperQuantile"] = 0.80m,
+        ["LowerQuantile"] = 0.20m,
+        ["AnchorIndex"] = 10m,
+        ["PivotType"] = 3m,
+        ["SizingMode"] = 0m,
+        ["ManualSize"] = 2.0m,
+        ["ReversalBoxes"] = 2m,
+        ["ReversalBricks"] = 3m,
+        ["NumberOfLines"] = 2m,
+        ["MinimumMove"] = 0.5m,
+        ["WindowSize"] = 20m,
+        ["NumHarmonics"] = 3m,
+        ["TargetPeriod"] = 10m,
+        ["BandWidthBins"] = 1m,
+        ["LeadSineShiftDegrees"] = 90m,
+        ["EmbeddingDimension"] = 8m,
+        ["NumComponents"] = 3m,
+        ["AutoRank"] = 1m,
+        ["RankMethod"] = 0m,
+        ["DeltaPair"] = 0.35m,
+        ["SigmaMode"] = 1m,
+        ["ThresholdHigh"] = 15m,
+        ["ThresholdLow"] = 5m,
+        ["MinLag"] = 4m,
+        ["MaxLag"] = 15m,
+        ["CalculationMode"] = 1m,
+        ["StabilityWindow"] = 12m,
+        ["StabilityThreshold"] = 20.0m,
+        ["DetrendMethod"] = 1m,
+        ["LagOrder"] = 2m,
+        ["UseLogPrice"] = 0m,
+        ["BinCount"] = 8m,
+        ["SampleEntropyDimension"] = 1m,
+        ["ToleranceMultiplier"] = 0.25m,
+        ["NeweyWestLag"] = 4m,
+        ["VarianceRatioLag"] = 4m,
+        ["UseReturns"] = 1m,
+        ["BaselinePeriod"] = 15m,
+        ["NullMean"] = 0.01m,
+        ["WarpingRadius"] = 2m,
+        ["P"] = 2m,
+        ["D"] = 0m,
+        ["AutoOrderSelection"] = 0m,
+        ["OrderRefitInterval"] = 10m,
+        ["HazardLambda"] = 50m,
+        ["MaxRunLength"] = 40m,
+        ["WarmupPeriod"] = 25m,
+        ["CusumDrift"] = 0.4m,
+        ["CusumThreshold"] = 3.0m,
+        ["RefitInterval"] = 10m,
+        ["MaxIterations"] = 200m,
+        ["MaxSigmaRatio"] = 25m,
+        ["EnableGjrLeverage"] = 1m,
+        ["EstimationWindow"] = 20m,
+        ["BaseEstimator"] = 1m,
+        ["States"] = 3m,
+        ["ModelType"] = 1m,
+        ["ForecastHorizon"] = 2m,
+        ["BandMultiplier"] = 1.5m,
+        ["UseSiegelMedian"] = 1m,
+        ["Roc1"] = 5m,
+        ["Roc2"] = 7m,
+        ["Roc3"] = 9m,
+        ["Roc4"] = 11m,
+        ["MaPeriod"] = 15m,
+        ["SlopePeriod"] = 3m,
+        ["DeviationThreshold"] = 5.0m,
+        ["RowCount"] = 20m,
+        ["ZigZagThresholdPercent"] = 2.0m,
+        ["MinSwingAtrMultiplier"] = 0.5m,
+        ["MinStepUpPercent"] = 0.2m,
+        ["MinPoleMovePercent"] = 4.0m,
+        ["MinLegSwingPercent"] = 1.5m,
+        ["MinLegAtrMultiplier"] = 0.25m,
+        ["DisplacementAtrMultiplier"] = 1.20m,
+        ["MaxSweepLookbackBars"] = 3m,
+        ["ObSignalMode"] = 1m,
+        ["BreakerSignalMode"] = 1m,
+        ["FvgMinAtrMultiplier"] = 0.50m,
+        ["FvgSignalMode"] = 1m,
+        ["IfvgSignalMode"] = 1m,
     };
 
     internal static IEnumerable<object[]> RowOutputs()
@@ -93,7 +248,7 @@ internal static class CalculatorIndicatorTestSupport
         decimal[] volume = (decimal[])bars.Volume.Clone();
         for (int i = startIndex; i < bars.Count; i++)
         {
-            decimal level = (i % 2 == 0) ? 900m : 3m;
+            decimal level = (i % 2 == 0) ? 300m : 100m;
             open[i] = level;
             close[i] = level + 1m;
             high[i] = level + 5m;
@@ -115,14 +270,18 @@ internal static class CalculatorIndicatorTestSupport
         int outputIndex,
         decimal fill)
     {
-        bool hasSeries = row.Inputs.Contains(DslIndicatorInputRole.Series);
-        bool hasVolume = row.Inputs.Contains(DslIndicatorInputRole.Volume);
+        bool hasSeries = row.HasSeriesInput;
+        bool hasHighLowClose = row.HasHighLowCloseInputs;
+        bool hasClose = row.Inputs.Contains(DslIndicatorInputRole.Close);
+        bool hasOpen = row.HasOpenInput;
+        bool hasVolume = row.HasVolumeInput;
         var inputs = new DslIndicatorInputs(
             hasSeries ? bars.Close : ReadOnlySpan<decimal>.Empty,
-            !hasSeries ? bars.High : ReadOnlySpan<decimal>.Empty,
-            !hasSeries ? bars.Low : ReadOnlySpan<decimal>.Empty,
-            !hasSeries ? bars.Close : ReadOnlySpan<decimal>.Empty,
-            hasVolume ? bars.Volume : ReadOnlySpan<decimal>.Empty);
+            hasHighLowClose ? bars.High : ReadOnlySpan<decimal>.Empty,
+            hasHighLowClose ? bars.Low : ReadOnlySpan<decimal>.Empty,
+            hasClose ? bars.Close : ReadOnlySpan<decimal>.Empty,
+            hasVolume ? bars.Volume : ReadOnlySpan<decimal>.Empty,
+            hasOpen ? bars.Open : ReadOnlySpan<decimal>.Empty);
         var output = new decimal[bars.Count];
         MathErrorCode error = DslIndicatorBridge.Run(row, in inputs, parameterValues, outputIndex, fill, output);
         Assert.Equal(MathErrorCode.None, error);
@@ -130,11 +289,43 @@ internal static class CalculatorIndicatorTestSupport
     }
 
     internal static decimal[] OverridesOf(DslIndicatorBinding row)
-        => row.Parameters.Select(parameter =>
+    {
+        DslIndicatorBridge.CompiledBinding compiled = DslIndicatorBridge.GetCompiled(row);
+        var values = new decimal[row.Parameters.Count];
+        for (int i = 0; i < row.Parameters.Count; i++)
         {
-            Assert.True(OverrideValues.TryGetValue(parameter.PropertyName, out decimal value), $"No override value for {parameter.PropertyName}.");
-            return value;
-        }).ToArray();
+            string propertyName = row.Parameters[i].PropertyName;
+            Assert.True(OverrideValues.TryGetValue(propertyName, out decimal value), $"No override value for {propertyName}.");
+            if (compiled.Minimums[i] is decimal min && value < min)
+            {
+                value = min;
+            }
+            if (compiled.Maximums[i] is decimal max && value > max)
+            {
+                value = max;
+            }
+            values[i] = value;
+        }
+
+        if (row.Id == "entropy")
+        {
+            // PermutationEntropy (d=4, 4!=24) requires Period >= 27; keep Period < BoundaryBarCount (60) and distinct from default (30, 3).
+            values[0] = 28m;
+            values[2] = 4m;
+        }
+        else if (row.Id == "arima")
+        {
+            // OverrideValues["Q"] is 0.05m for KalmanFilter; use valid integer ARIMA(2,0,1) with Period=16 (>= P+D+Q+2 even at P=5, D=2, or Q=5).
+            return new decimal[] { 2m, 0m, 1m, 16m, 0m, 10m };
+        }
+        else if (row.Id == "egarch")
+        {
+            // Keep Q=2 distinct from default Q=1 (OverrideValues["Q"] is 0.05m for KalmanFilter).
+            values[3] = 2m;
+        }
+
+        return values;
+    }
 
     /// <summary>A fresh default parameter object (the Screener's default settings) with the given leading parameter values applied.</summary>
     internal static CoreIndicatorParameterBase? DirectParameters(DslIndicatorBinding row, decimal[] values)
@@ -144,7 +335,16 @@ internal static class CalculatorIndicatorTestSupport
         for (int i = 0; i < values.Length; i++)
         {
             System.Reflection.PropertyInfo property = parameters!.GetType().GetProperty(row.Parameters[i].PropertyName)!;
-            property.SetValue(parameters, row.Parameters[i].Kind == DslIndicatorParameterKind.Int ? (object)(int)values[i] : (object)values[i]);
+            object boxed = row.Parameters[i].Kind switch
+            {
+                DslIndicatorParameterKind.Int => (int)values[i],
+                DslIndicatorParameterKind.Decimal => values[i],
+                DslIndicatorParameterKind.Bool => values[i] != 0m,
+                DslIndicatorParameterKind.Double => (double)values[i],
+                DslIndicatorParameterKind.Enum => Enum.ToObject(property.PropertyType, (int)values[i]),
+                _ => throw new ArgumentOutOfRangeException(nameof(row), row.Parameters[i].Kind, "Unknown parameter kind."),
+            };
+            property.SetValue(parameters, boxed);
         }
 
         return parameters;
@@ -176,15 +376,41 @@ internal static class CalculatorIndicatorTestSupport
         return time;
     }
 
+    private static readonly HashSet<string> FixedMedianSeriesRows = new(StringComparer.Ordinal)
+    {
+        "mesa",
+        "fft_cycle",
+        "fft_trend_filter",
+        "fourier_transform",
+        "adaptive_rsi",
+    };
+
     /// <summary>Direct engine call on the Screener default parameters (plus the given overrides); the requested series with nulls kept.</summary>
     internal static IReadOnlyList<decimal?> DirectSeries(DslIndicatorBinding row, int outputIndex, decimal[] parameterValues, CoreCandleData[] candles)
     {
+        CoreCandleData[] effectiveCandles = FixedMedianSeriesRows.Contains(row.Id)
+            ? candles.Select(static c => new CoreCandleData(c.Timestamp, c.Close, c.Close, c.Close, c.Close, c.Volume)).ToArray()
+            : candles;
+
         CoreIndicatorParameterBase? parameters = DirectParameters(row, parameterValues);
         ICoreIndicator indicator = IndicatorFactory.Default.Create(row.Type, parameters)!;
-        IIndicatorResult result = indicator.Calculate(candles);
+        PriceType resolvedPriceSource = DslIndicatorBridge.BridgePriceSource;
+        if (indicator is CoreIndicatorBase engine)
+        {
+            if (row.PriceSourceMode == DslIndicatorPriceSourceMode.ForceClose)
+            {
+                engine.PriceSource = DslIndicatorBridge.BridgePriceSource;
+            }
+            else
+            {
+                resolvedPriceSource = engine.PriceSource;
+            }
+        }
+
+        IIndicatorResult result = indicator.Calculate(effectiveCandles);
         Assert.True(result.IsSuccessful, result.ErrorMessage);
         Assert.True(
-            IndicatorOutputSeriesResolver.TryResolveSeries(result, row.Type, row.Outputs[outputIndex].SeriesName, PriceType.Close, out IReadOnlyList<decimal?> series),
+            IndicatorOutputSeriesResolver.TryResolveSeries(result, row.Type, row.Outputs[outputIndex].SeriesName, resolvedPriceSource, out IReadOnlyList<decimal?> series),
             $"{row.FunctionName} output '{row.Outputs[outputIndex].SeriesName}' is missing.");
         return series;
     }

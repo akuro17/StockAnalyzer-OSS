@@ -110,7 +110,7 @@ public class CoreIfftInstantaneousPhaseIndicator : CoreIndicatorBase
 
         for (int i = 0; i < n; i++)
         {
-            if (double.IsNaN(phase[i]))
+            if (!double.IsFinite(phase[i]))
             {
                 _values.Add(null);
                 SineWave.Add(null);
@@ -124,9 +124,9 @@ public class CoreIfftInstantaneousPhaseIndicator : CoreIndicatorBase
                 deg += FullTurnDeg;
             }
 
-            _values.Add((decimal)deg);
-            SineWave.Add((decimal)Math.Sin(phase[i]));
-            LeadSine.Add((decimal)Math.Sin(phase[i] + LeadSineShiftDegrees * MathConstants.DegToRad));
+            _values.Add(IndicatorCalculationHelper.ToDecimalOrNull(deg));
+            SineWave.Add(IndicatorCalculationHelper.ToDecimalOrNull(Math.Sin(phase[i])));
+            LeadSine.Add(IndicatorCalculationHelper.ToDecimalOrNull(Math.Sin(phase[i] + LeadSineShiftDegrees * MathConstants.DegToRad)));
         }
 
         var stabilityWindow = new Queue<double>();
@@ -136,7 +136,7 @@ public class CoreIfftInstantaneousPhaseIndicator : CoreIndicatorBase
         for (int i = 0; i < n; i++)
         {
             double? deltaDeg = null;
-            if (i > 0 && !double.IsNaN(phase[i]) && !double.IsNaN(phase[i - 1]))
+            if (i > 0 && double.IsFinite(phase[i]) && double.IsFinite(phase[i - 1]))
             {
                 double d = phase[i] - phase[i - 1];
                 while (d <= -Math.PI) d += MathConstants.TwoPi;
@@ -144,10 +144,10 @@ public class CoreIfftInstantaneousPhaseIndicator : CoreIndicatorBase
                 deltaDeg = d * MathConstants.RadToDeg;
             }
 
-            PhaseDelta.Add(deltaDeg.HasValue ? (decimal)deltaDeg.Value : (decimal?)null);
+            PhaseDelta.Add(deltaDeg.HasValue ? IndicatorCalculationHelper.ToDecimalOrNull(deltaDeg.Value) : null);
             LocalPeriod.Add(deltaDeg.HasValue && deltaDeg.Value > 0.0
-                ? (decimal)(FullTurnDeg / deltaDeg.Value)
-                : (decimal?)null);
+                ? IndicatorCalculationHelper.ToDecimalOrNull(FullTurnDeg / deltaDeg.Value)
+                : null);
 
             if (deltaDeg.HasValue)
             {
@@ -172,7 +172,7 @@ public class CoreIfftInstantaneousPhaseIndicator : CoreIndicatorBase
             {
                 double mean = stabilitySum / WindowSize;
                 double variance = Math.Max(0.0, (stabilitySumSq / WindowSize) - (mean * mean));
-                PhaseStability.Add((decimal)Math.Sqrt(variance));
+                PhaseStability.Add(IndicatorCalculationHelper.ToDecimalOrNull(Math.Sqrt(variance)));
             }
             else
             {

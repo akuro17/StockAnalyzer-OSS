@@ -357,5 +357,16 @@ namespace StockAnalyzer.Core.Tests
                     $"i={i}: PhaseStability {indicator.PhaseStability[i]} should be near 0 for a clean pure sine");
             }
         }
+
+        [Fact]
+        public void NullableDecimalConversion_AppendTo_MapsNonFiniteAndOverflowToNull()
+        {
+            var destination = new List<decimal?>();
+            NullableDecimalConversion.AppendTo(
+                new[] { 1.5, double.NaN, double.PositiveInfinity, double.NegativeInfinity, 1e30, -1e30, -2.25 },
+                destination);
+
+            Assert.Equal(new decimal?[] { 1.5m, null, null, null, null, null, -2.25m }, destination);
+        }
     }
 }

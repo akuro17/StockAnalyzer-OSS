@@ -49,6 +49,13 @@ public partial class NoteEditorViewModel : ViewModelBase
     private Guid? _quotedNoteId;
     private Guid? _parentNoteId;
 
+    // The stored Note this editor's text started from; saving an edit is refused once the stored Note no longer matches it.
+    private Note? _baseline;
+
+    /// <summary>Why the last Save wrote nothing: the Note was changed outside this editor. Null otherwise.</summary>
+    [ObservableProperty]
+    private string? _saveConflictMessage;
+
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(SaveCommand))]
     private string _body = string.Empty;
@@ -138,6 +145,8 @@ public partial class NoteEditorViewModel : ViewModelBase
         _existingAttachmentIds = note.AttachmentIds;
         _quotedNoteId = note.QuotedNoteId;
         _parentNoteId = note.ParentNoteId;
+        _baseline = note;
+        SaveConflictMessage = null;
 
         Body = note.Body;
         RelatedTicker = note.RelatedTicker;
@@ -163,6 +172,8 @@ public partial class NoteEditorViewModel : ViewModelBase
         _existingAttachmentIds = ImmutableArray<Guid>.Empty;
         _quotedNoteId = quotedNoteId;
         _parentNoteId = parentNoteId;
+        _baseline = null;
+        SaveConflictMessage = null;
 
         Body = string.Empty;
         RelatedTicker = null;
@@ -226,6 +237,8 @@ public partial class NoteEditorViewModel : ViewModelBase
     /// 8 - there is no separate manual URL input), saves any pending image attachments (skipping -
     /// not failing on - any that don't pass validation), then creates or updates the Note, and
     /// finally recalculates the TickerMetadata.Notes cache for the affected ticker(s) (spec section 4.4).
+    /// An edit of a Note that was changed outside this editor writes nothing: <see cref="SaveConflictMessage"/> says why,
+    /// <see cref="SavedNote"/> stays as it was and the typed text and staged images are kept.
     /// </summary>
     [RelayCommand(CanExecute = nameof(CanSave), AllowConcurrentExecutions = false)]
     private async Task SaveAsync()
@@ -235,8 +248,21 @@ public partial class NoteEditorViewModel : ViewModelBase
             return;
         }
 
-        var hashtags = HashtagExtractor.Extract(Body);
-        var linkUrls = UrlExtractor.Extract(Body);
+        SaveConflictMessage = null;
+        if (_editingNoteId is { } editedId)
+        {
+            // Looked at before the images are saved; the write below checks again inside its own transaction.
+            var stored = await _noteRepository.GetByIdAsync(editedId);
+            if (stored is null || !NoteRepository.HasSameContent(stored, _baseline!))
+            {
+                ReportSaveConflict();
+                return;
+            }
+        }
+
+        // Derived from the text as typed, before the pending image tokens are rewritten below.
+        var derived = NoteDerivedFields.Apply(new Note(Guid.Empty, Body, default, default) { CatalystDate = CatalystDate });
+        var originalBody = Body;
         var newlySavedAttachmentIds = await SavePendingAttachmentsAsync();
         var now = DateTime.Now;
         var previousRelatedTicker = _originalRelatedTicker;
@@ -249,15 +275,33 @@ public partial class NoteEditorViewModel : ViewModelBase
                 ChartAnchorDate = ChartAnchorDate,
                 ChartTimeframe = ChartTimeframe,
                 RelatedTicker = RelatedTicker,
-                Hashtags = hashtags,
+                Hashtags = derived.Hashtags,
                 AttachmentIds = _existingAttachmentIds.AddRange(newlySavedAttachmentIds),
-                LinkUrls = linkUrls,
+                LinkUrls = derived.LinkUrls,
                 IsPinned = IsPinned,
                 QuotedNoteId = _quotedNoteId,
                 ParentNoteId = _parentNoteId,
-                CatalystDate = CatalystDate?.Date,
+                CatalystDate = derived.CatalystDate,
             };
-            await _noteRepository.UpdateAsync(noteToSave);
+            Note? written;
+            try
+            {
+                written = await _noteRepository.UpdateIfUnchangedAsync(noteToSave, _baseline!);
+            }
+            catch
+            {
+                await DiscardNewAttachmentsAsync(originalBody, newlySavedAttachmentIds);
+                throw;
+            }
+
+            if (written is null)
+            {
+                await DiscardNewAttachmentsAsync(originalBody, newlySavedAttachmentIds);
+                ReportSaveConflict();
+                return;
+            }
+
+            noteToSave = written; // carries the stored pin state, which an edit never writes
         }
         else
         {
@@ -266,13 +310,13 @@ public partial class NoteEditorViewModel : ViewModelBase
                 ChartAnchorDate = ChartAnchorDate,
                 ChartTimeframe = ChartTimeframe,
                 RelatedTicker = RelatedTicker,
-                Hashtags = hashtags,
+                Hashtags = derived.Hashtags,
                 AttachmentIds = newlySavedAttachmentIds,
-                LinkUrls = linkUrls,
+                LinkUrls = derived.LinkUrls,
                 IsPinned = IsPinned,
                 QuotedNoteId = _quotedNoteId,
                 ParentNoteId = _parentNoteId,
-                CatalystDate = CatalystDate?.Date,
+                CatalystDate = derived.CatalystDate,
             };
             await _noteRepository.CreateAsync(noteToSave);
         }
@@ -280,6 +324,7 @@ public partial class NoteEditorViewModel : ViewModelBase
         await RecalculateCacheForAffectedTickersAsync(previousRelatedTicker, noteToSave.RelatedTicker);
 
         SavedNote = noteToSave;
+        _baseline = noteToSave;
         _editingNoteId = noteToSave.Id;
         _originalCreatedAt = noteToSave.CreatedAt;
         _originalRelatedTicker = noteToSave.RelatedTicker;
@@ -289,6 +334,25 @@ public partial class NoteEditorViewModel : ViewModelBase
         PendingAttachments.Clear();
 
         _logger?.LogDebug("Saved Note {NoteId} (ticker: {Ticker}).", noteToSave.Id, noteToSave.RelatedTicker ?? "(none)");
+    }
+
+    private void ReportSaveConflict()
+        => SaveConflictMessage = Services.LocalizationManager.Instance["Notes_SaveConflict"];
+
+    /// <summary>After an edit that was not written: the staged images stay staged, their tokens return to the text, and what was already
+    /// stored for them is removed.</summary>
+    private async Task DiscardNewAttachmentsAsync(string originalBody, ImmutableArray<Guid> newlySavedAttachmentIds)
+    {
+        Body = originalBody;
+        try
+        {
+            await _attachmentRepository.DeleteIfUnreferencedAsync(newlySavedAttachmentIds);
+        }
+        catch (Exception ex)
+        {
+            // The orphan scan of the next start reports what stayed; the reason the save failed must not be replaced by this one.
+            _logger?.LogWarning(ex, "Attachments of an unsaved Note edit could not be removed.");
+        }
     }
 
     private async Task<ImmutableArray<Guid>> SavePendingAttachmentsAsync()

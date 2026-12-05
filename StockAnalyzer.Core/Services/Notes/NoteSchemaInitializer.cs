@@ -13,7 +13,7 @@ namespace StockAnalyzer.Core.Services.Notes;
 /// </summary>
 public sealed class NoteSchemaInitializer
 {
-    private const long CurrentSchemaVersion = 3;
+    internal const long CurrentSchemaVersion = 4;
     private static readonly SemaphoreSlim _initLock = new(1, 1);
 
     private readonly NoteDatabaseConnectionManager _connectionManager;
@@ -87,6 +87,13 @@ public sealed class NoteSchemaInitializer
                     await ExecuteAsync(connection, transaction, CreateNotesCatalystDateIndexSql, ct).ConfigureAwait(false);
                 }
 
+                if (currentVersion < 4)
+                {
+                    await ExecuteAsync(connection, transaction, CreateExternalChangesTableSql, ct).ConfigureAwait(false);
+                    await ExecuteAsync(connection, transaction, CreateExternalChangesNoteIdIndexSql, ct).ConfigureAwait(false);
+                    await ExecuteAsync(connection, transaction, CreateExternalChangesPendingIndexSql, ct).ConfigureAwait(false);
+                }
+
                 await SetUserVersionAsync(connection, transaction, CurrentSchemaVersion, ct).ConfigureAwait(false);
 
                 transaction.Commit();
@@ -104,7 +111,7 @@ public sealed class NoteSchemaInitializer
         }
     }
 
-    private static async Task<long> GetUserVersionAsync(SqliteConnection connection, SqliteTransaction? transaction = null, CancellationToken ct = default)
+    internal static async Task<long> GetUserVersionAsync(SqliteConnection connection, SqliteTransaction? transaction = null, CancellationToken ct = default)
     {
         using var command = connection.CreateCommand();
         if (transaction != null)
@@ -189,4 +196,25 @@ public sealed class NoteSchemaInitializer
 
     private const string CreateNotesCatalystDateIndexSql =
         "CREATE INDEX IF NOT EXISTS IX_Notes_CatalystDate ON Notes(CatalystDate);";
+
+    // The journal of writes made outside the GUI process (see NoteExternalWriteService / ExternalNoteChangeApplier).
+    private const string CreateExternalChangesTableSql = """
+        CREATE TABLE IF NOT EXISTS NoteExternalChanges (
+            Seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            NoteId TEXT NOT NULL,
+            Operation TEXT NOT NULL CHECK (Operation IN ('create','update','delete')),
+            ClientName TEXT NULL,
+            ChangedAt TEXT NOT NULL,
+            TickerBefore TEXT NULL,
+            TickerAfter TEXT NULL,
+            RowBeforeJson TEXT NULL,
+            IsApplied INTEGER NOT NULL DEFAULT 0
+        );
+        """;
+
+    private const string CreateExternalChangesNoteIdIndexSql =
+        "CREATE INDEX IF NOT EXISTS IX_NoteExternalChanges_NoteId ON NoteExternalChanges(NoteId);";
+
+    private const string CreateExternalChangesPendingIndexSql =
+        "CREATE INDEX IF NOT EXISTS IX_NoteExternalChanges_Pending ON NoteExternalChanges(Seq) WHERE IsApplied = 0;";
 }

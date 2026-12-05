@@ -300,7 +300,8 @@ public static class NoteTimelineTestFixture
         IDispatcherService? dispatcherService = null,
         FakeTickerStateStore? tickerStateStore = null,
         INotesSettingsManager? notesSettingsManager = null,
-        StockAnalyzer.Core.Common.IDataStorageState? dataStorageState = null)
+        StockAnalyzer.Core.Common.IDataStorageState? dataStorageState = null,
+        CommunityToolkit.Mvvm.Messaging.IMessenger? messenger = null)
     {
         var connectionManager = new NoteDatabaseConnectionManager(NullLogger<NoteDatabaseConnectionManager>.Instance, tempDir);
         var schemaInitializer = new NoteSchemaInitializer(connectionManager, NullLogger<NoteSchemaInitializer>.Instance);
@@ -321,7 +322,7 @@ public static class NoteTimelineTestFixture
         var timeline = new NoteTimelineViewModel(
             noteRepository, schemaInitializer, cacheSynchronizer, EditorFactory, dialogService,
             resolvedWatchlistManager, resolvedMarketDataProvider, attachmentRepository, resolvedDispatcherService, resolvedTickerStateStore,
-            new OrphanedAttachmentScanResultHolder(), resolvedNotesSettingsManager, dataStorageState: dataStorageState);
+            new OrphanedAttachmentScanResultHolder(), resolvedNotesSettingsManager, dataStorageState: dataStorageState, messenger: messenger);
         return (timeline, noteRepository, dialogService);
     }
 }

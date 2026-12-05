@@ -27,7 +27,7 @@ namespace StockAnalyzer.Core.Models.Indicators.Volatility
 
             for (int i = 0; i < candles.Count; i++)
             {
-                if (!atr.Values[i].HasValue || candles[i].Close == 0) { _values.Add(null); continue; }
+                if (i >= atr.Values.Count || !atr.Values[i].HasValue || candles[i].Close == 0) { _values.Add(null); continue; }
                 _values.Add(atr.Values[i]!.Value / candles[i].Close * 100);
             }
 

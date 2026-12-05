@@ -110,6 +110,12 @@ public class UserStrategyMetadataRepository
         return true;
     }
 
+    /// <summary>
+    /// True when strategy data (the Notes cache included) can be stored for <paramref name="ticker"/>. False means every strategy
+    /// call for it returns without doing anything (reserved characters, a trailing dot, a Windows device name).
+    /// </summary>
+    public static bool CanStoreNotes(string? ticker) => TryNormalizePlainStrategyKey(ticker, out _, out _);
+
     private static string? ResolveSignalBundlesFilePath(string dir, string canonicalKey, string fileStem)
     {
         string primary = Path.Combine(dir, $"{fileStem}.signals.json");

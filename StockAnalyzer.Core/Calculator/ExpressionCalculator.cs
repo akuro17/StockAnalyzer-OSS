@@ -848,14 +848,16 @@ public static class ExpressionCalculator
         new("arr_interp_at", 2, 3, "arr_interp_at(indices, src[, fill])"),
         new("vp_value_area", 3, 4, "vp_value_area(prices, volumes, nBins[, ratio])"),
     }
-    // DSL v11: indicator-bridge functions (ind_*), appended after the frozen v1..v10 entries; the rows are data in DslIndicatorBindingCatalog.
-    .Concat(DslIndicatorBindingCatalog.FunctionInfos)
-    // DSL scalable matrix covariance/correlation extensions appended after frozen v1..v11 entries.
+    // DSL v11: Wave-1 indicator-bridge functions (ind_*), frozen at indices 785..793 before mat_cov_cols/mat_corr_cols.
+    .Concat(DslIndicatorBindingCatalog.Wave1FunctionInfos)
+    // DSL scalable matrix covariance/correlation extensions pinned at indices 794..795.
     .Concat(new CalculatorFunctionInfo[]
     {
         new("mat_cov_cols", 3, 4, "mat_cov_cols(X, rows, cols[, ddof])"),
         new("mat_corr_cols", 3, 3, "mat_corr_cols(X, rows, cols)"),
     })
+    // DSL indicator-bridge extended functions (append-only from index 796).
+    .Concat(DslIndicatorBindingCatalog.ExtendedFunctionInfos)
     .ToArray();
 
     /// <summary>Input item for sequential batch evaluation in <see cref="EvaluateBatch"/>.</summary>

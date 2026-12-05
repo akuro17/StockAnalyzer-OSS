@@ -34,6 +34,14 @@ namespace StockAnalyzer.Core.Tests.Services
                 () => PythonScriptLocator.Resolve("this_script_does_not_exist_12345.py"));
         }
 
+        [Fact]
+        public void Resolve_ScriptInAMissingFolder_ThrowsFileNotFoundException()
+        {
+            // The callers that report "the training scripts are missing" catch this type: an absent folder must not surface as DirectoryNotFoundException.
+            Assert.Throws<FileNotFoundException>(
+                () => PythonScriptLocator.Resolve("no_such_folder_12345/x.py"));
+        }
+
         [Theory]
         [InlineData(null)]
         [InlineData("")]

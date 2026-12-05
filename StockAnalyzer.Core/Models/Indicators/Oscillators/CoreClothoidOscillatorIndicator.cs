@@ -112,9 +112,10 @@ public class CoreClothoidOscillatorIndicator : CoreIndicatorBase
                 if (ClothoidMath.SolveCubicWlsKinematics(window, DecayAlpha, out double v, out double a, out double jerk))
                 {
                     double c = ClothoidMath.CalculateCurvatureRateFromKinematics(v, a, jerk);
-                    RawCurvatureRate.Add((decimal)c);
-                    double scaledC = Math.Clamp(c * 100.0, -100.0, 100.0);
-                    _values.Add((decimal)scaledC);
+                    RawCurvatureRate.Add(IndicatorCalculationHelper.ToDecimalOrNull(c));
+                    _values.Add(double.IsFinite(c)
+                        ? IndicatorCalculationHelper.ToDecimalOrNull(Math.Clamp(c * 100.0, -100.0, 100.0))
+                        : null);
                 }
                 else
                 {

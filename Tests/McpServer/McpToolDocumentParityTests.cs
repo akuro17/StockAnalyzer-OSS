@@ -18,14 +18,15 @@ public sealed class McpToolDocumentParityTests
     internal static IReadOnlyList<string> DocumentedToolNames(string markdown)
         => Heading.Matches(markdown).Select(m => m.Groups[1].Value).ToList();
 
-    private static async Task<IReadOnlyList<string>> ListedToolNamesAsync(bool enableExecution, bool enableDiscussion = false)
+    private static async Task<IReadOnlyList<string>> ListedToolNamesAsync(bool enableExecution, bool enableDiscussion = false, bool enableNotesWrite = false)
     {
         string emptyRoot = Path.Combine(Path.GetTempPath(), "sa_tool_names_" + Guid.NewGuid().ToString("N"));
         using var runtime = McpServerComposition.Create(
             McpTestSupport.EmptyDataConfiguration(emptyRoot),
             new LogSink(TextWriter.Null),
             enableExecution: enableExecution,
-            enableDiscussion: enableDiscussion);
+            enableDiscussion: enableDiscussion,
+            enableNotesWrite: enableNotesWrite);
         await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
         string json = await runtime.Dispatcher.DispatchAsync("""{"jsonrpc":"2.0","id":1,"method":"tools/list"}""", CancellationToken.None);
         using JsonDocument document = JsonDocument.Parse(json);
@@ -39,7 +40,7 @@ public sealed class McpToolDocumentParityTests
         string path = Path.Combine(TestRepositoryRoot.Find(), "docs", "MCP_SERVER_COMMAND_REFERENCE.md");
         Assert.True(File.Exists(path), $"Documentation file not found: {path}");
         IReadOnlyList<string> documented = DocumentedToolNames(File.ReadAllText(path));
-        IReadOnlyList<string> listed = await ListedToolNamesAsync(enableExecution: true, enableDiscussion: true);
+        IReadOnlyList<string> listed = await ListedToolNamesAsync(enableExecution: true, enableDiscussion: true, enableNotesWrite: true);
 
         Assert.Equal(documented.Count, documented.Distinct(StringComparer.Ordinal).Count());
         Assert.Empty(listed.Except(documented, StringComparer.Ordinal));
@@ -70,6 +71,18 @@ public sealed class McpToolDocumentParityTests
                 "sa_discussion_attach_analysis", "sa_discussion_close", "sa_discussion_create", "sa_discussion_get_analysis", "sa_discussion_join",
                 "sa_discussion_leave", "sa_discussion_post", "sa_discussion_read", "sa_discussion_status",
             },
+            with.Except(without, StringComparer.Ordinal).OrderBy(name => name, StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task TheNoteToolsAreTheOnlyDifferenceTheirFlagMakes()
+    {
+        IReadOnlyList<string> without = await ListedToolNamesAsync(enableExecution: false);
+        IReadOnlyList<string> with = await ListedToolNamesAsync(enableExecution: false, enableNotesWrite: true);
+
+        Assert.Empty(without.Except(with, StringComparer.Ordinal));
+        Assert.Equal(
+            new[] { "sa_create_note", "sa_delete_note", "sa_get_note", "sa_update_note" },
             with.Except(without, StringComparer.Ordinal).OrderBy(name => name, StringComparer.Ordinal));
     }
 

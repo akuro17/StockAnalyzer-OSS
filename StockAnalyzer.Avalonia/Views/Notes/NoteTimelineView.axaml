@@ -173,6 +173,11 @@
                             <ScrollViewer MaxHeight="160" Theme="{StaticResource SidebarScrollViewerTheme}"
                                           AllowAutoHide="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                                 <StackPanel Spacing="8">
+                                    <!-- Save refused because the Note changed elsewhere. First in this area, so it is seen without scrolling. -->
+                                    <TextBlock Text="{Binding SaveConflictMessage}" TextWrapping="Wrap"
+                                               IsVisible="{Binding SaveConflictMessage, Converter={x:Static ObjectConverters.IsNotNull}}"
+                                               Foreground="{DynamicResource Brush.Semantic.Error}" FontSize="{DynamicResource HelperFontSize}"/>
+
                                     <ItemsControl ItemsSource="{Binding PendingAttachments}"
                                                   IsVisible="{Binding PendingAttachments.Count, Converter={x:Static conv:NumericalConverters.IsGreaterThanZero}}">
                                         <ItemsControl.ItemsPanel>

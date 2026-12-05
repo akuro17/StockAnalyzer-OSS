@@ -44,30 +44,43 @@ public sealed class NoteDatabaseConnectionManager
 
     /// <param name="logger">Optional logger; falls back to <see cref="NullLogger{T}"/>.</param>
     /// <param name="notesDirectoryOverride">
-    /// Optional explicit directory for the database file, bypassing <see cref="PathDiscovery"/>.
-    /// Intended for test isolation so tests never touch the production Data\Notes folder.
+    /// Optional explicit directory for the database file, used instead of the folder of <see cref="NotesDatabaseLocation.Default"/>.
     /// </param>
     /// <param name="dataStorageState">
     /// Optional; when the data folder is read-only the manager is built <em>unavailable</em>: no folder is created, and every <see cref="OpenConnectionAsync"/> refuses with
     /// <see cref="DataStorageReadOnlyException"/> (the notes feature is switched off, the application still starts). Null means writable.
     /// </param>
-    public NoteDatabaseConnectionManager(ILogger<NoteDatabaseConnectionManager>? logger = null, string? notesDirectoryOverride = null, IDataStorageState? dataStorageState = null)
+    /// <param name="pooling">False for a writer that must not keep a database handle open between calls.</param>
+    /// <param name="defaultTimeoutSeconds">How long a statement, the ones run while opening included, is repeated on a locked database;
+    /// null keeps the library default.</param>
+    public NoteDatabaseConnectionManager(ILogger<NoteDatabaseConnectionManager>? logger = null, string? notesDirectoryOverride = null, IDataStorageState? dataStorageState = null, bool pooling = true, int? defaultTimeoutSeconds = null)
     {
         _logger = logger ?? NullLogger<NoteDatabaseConnectionManager>.Instance;
         _dataStorageState = dataStorageState;
 
-        var notesDirectory = notesDirectoryOverride ?? PathDiscovery.ResolveDataPath(null, PathDiscovery.NotesDataPath);
+        var notesDirectory = notesDirectoryOverride ?? NotesDatabaseLocation.DefaultDirectory();
         if (IsAvailable)
         {
             Directory.CreateDirectory(notesDirectory);
         }
 
         DatabasePath = Path.Combine(notesDirectory, DatabaseFileName);
-        _connectionString = new SqliteConnectionStringBuilder
+        var builder = new SqliteConnectionStringBuilder
         {
             DataSource = DatabasePath,
             Mode = SqliteOpenMode.ReadWriteCreate,
-        }.ToString();
+        };
+        if (!pooling)
+        {
+            builder.Pooling = false; // set only when asked, so the default connection string stays as it was
+        }
+
+        if (defaultTimeoutSeconds is { } seconds)
+        {
+            builder.DefaultTimeout = seconds;
+        }
+
+        _connectionString = builder.ToString();
 
         _logger.LogDebug("NoteDatabaseConnectionManager initialized with database path: {DatabasePath}", DatabasePath);
     }

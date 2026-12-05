@@ -52,9 +52,10 @@ public sealed record EphemeralFixedValues(
 }
 
 /// <summary>
-/// What a client may choose for one sandboxed supervised training run. Everything else is fixed by the gateway: daily bars, the OHLCV
-/// min-max features, a fresh model, no ensemble, no fixed z-score, no calibration, no CPCV. Ranges are checked by
-/// <see cref="TrainingJobConfig.Validate"/> and <c>TrainingResourceGuard</c>, not here.
+/// What a client may choose for one sandboxed supervised training run. Under <see cref="EphemeralExecutionPolicy.McpFixed"/> the daily bars,
+/// the OHLCV min-max features, a fresh model and no ensemble are fixed; the fixed z-score (with its optional clip sigma), the calibration and
+/// CPCV are off by default and may be asked for. Ranges are checked by <see cref="TrainingJobConfig.Validate"/> and
+/// <c>TrainingResourceGuard</c>, not here.
 /// </summary>
 public sealed record EphemeralTrainingRequest
 {
@@ -301,6 +302,10 @@ public sealed class PythonEnvironmentMissingException(bool configuredPath = fals
     /// <summary>True when the interpreter set in the settings is the one that cannot be used.</summary>
     public bool ConfiguredPath { get; } = configuredPath;
 }
+
+/// <summary>The trainer scripts are not part of this installation, whatever the interpreter settings are. No job is created.</summary>
+public sealed class TrainingScriptsMissingException()
+    : InvalidOperationException("The training scripts are missing from this installation.");
 
 /// <summary>
 /// The managed Python environment of reinforcement learning (the application's own <c>.venv</c>, not the embedded interpreter) does not exist, or its

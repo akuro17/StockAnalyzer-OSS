@@ -179,6 +179,18 @@ public sealed class RlSandboxedExecutionTests : IDisposable
         Assert.False(Directory.Exists(_root));
     }
 
+    [Fact]
+    public async Task AMissingTrainerScriptIsNotReadAsAMissingEnvironmentAndCreatesNoJobAndNoFolder()
+    {
+        var runner = new ScriptedRunner { Proposal = Found(), ScriptsMissing = true };
+        SandboxedExecutionGateway gateway = Create(runner);
+
+        await Assert.ThrowsAsync<TrainingScriptsMissingException>(() => gateway.StartRlTrainingAsync(Request(), CancellationToken.None));
+
+        Assert.Empty(runner.Jobs);
+        Assert.False(Directory.Exists(_root));
+    }
+
     // ---- decision 3-A: the path budget of a reinforcement-learning job ------------------------------------------------------------------
 
     [Fact]
@@ -617,6 +629,8 @@ public sealed class RlSandboxedExecutionTests : IDisposable
 
         public bool EnvironmentAvailable { get; set; } = true;
 
+        public bool ScriptsMissing { get; set; }
+
         public int? ProposedBars { get; private set; }
 
         public DateOnly? ProposedBound { get; private set; }
@@ -662,7 +676,7 @@ public sealed class RlSandboxedExecutionTests : IDisposable
         public string? MissingModule { get; set; }
 
         public Task<RlEnvironmentStatus> CheckEnvironmentAsync(CancellationToken cancellationToken)
-            => Task.FromResult(EnvironmentAvailable ? RlEnvironmentStatus.Usable : RlEnvironmentStatus.Unusable(MissingModule));
+            => Task.FromResult(ScriptsMissing ? RlEnvironmentStatus.MissingScripts : EnvironmentAvailable ? RlEnvironmentStatus.Usable : RlEnvironmentStatus.Unusable(MissingModule));
 
         public Task<StoredPeriodProposal> ProposePeriodAsync(string symbol, int requiredBars, DateOnly? endBoundInclusive, CancellationToken cancellationToken)
         {

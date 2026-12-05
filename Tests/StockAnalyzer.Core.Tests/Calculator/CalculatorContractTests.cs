@@ -462,10 +462,10 @@ public sealed class CalculatorContractTests
             ("dft_mag", 1, 1, "dft_mag(series)", false),
         };
 
-        // V1-V5 prefix of 437 entries remains frozen in order; DSL v6 appended 287 entries (total 724); DSL v7 appended 16 (total 740); DSL v8 appended 20 (total 760); DSL v9 appended 23 (total 783); DSL v10 appended 2 (total 785); DSL v11 appended 9 indicator-bridge functions (total 794); scalable matrix covariance/correlation appended 2 entries (total 796).
+        // W6-5 (6): AdaptiveRSI..SSASqueeze; W6-6 (6): ADFStationarity..LjungBoxQ; W6-7 (7): KlDivergence..StructuralDtw; W6-8 (6): ARIMA..HiddenMarkovModel; W6-9 (6): NonlinearRegression..VolumeProfileLevels; W7A-1..W7A-4 (43): candles; W7B-1 (6): GranvilleBuy/Sell & MarketStructure*; W7B-2 (5): Formations & ElliottWaves; W7B-3 (5): Harmonics & SMC Pt1; W7B-4 (4): SMC Zones (982..1050; total 1051).
         Assert.Equal(437, expected.Length);
-        Assert.Equal(796, ExpressionCalculator.Functions.Count);
-        Assert.Equal(796, ExpressionCalculator.Functions.Select(f => f.Name).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(1051, ExpressionCalculator.Functions.Count);
+        Assert.Equal(1051, ExpressionCalculator.Functions.Select(f => f.Name).Distinct(StringComparer.Ordinal).Count());
         Assert.Equal("mat_cov_cols", ExpressionCalculator.Functions[794].Name);
         Assert.Equal("mat_corr_cols", ExpressionCalculator.Functions[795].Name);
         foreach (CalculatorFunctionInfo fn in ExpressionCalculator.Functions.Skip(532))

@@ -1718,6 +1718,7 @@
   "Note_SearchSuggestion_Watermark": "Ticker / List / Tag / Hashtag",
   "Note_SearchText_Watermark": "Search...",
   "Note_NewNoteButton": "+ New Note",
+  "Notes_SaveConflict": "This note was changed outside this editor. Copy your text, close the editor, and open the note again.",
   "Note_ComposeBody_Watermark": "What's on your mind about this ticker? (https:// links are picked up automatically)",
   "Note_RelatedTicker_Watermark": "Related ticker",
   "Note_AttachImageButton": "Attach",

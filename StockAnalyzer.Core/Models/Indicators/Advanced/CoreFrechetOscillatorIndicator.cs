@@ -99,14 +99,7 @@ public class CoreFrechetOscillatorIndicator : CoreIndicatorBase
                 else
                 {
                     double dist = FrechetMath.CalculateDiscreteFrechetDistance(w1Norm, w2Norm);
-                    if (double.IsNaN(dist))
-                    {
-                        _values.Add(null);
-                    }
-                    else
-                    {
-                        _values.Add((decimal)dist);
-                    }
+                    _values.Add(IndicatorCalculationHelper.ToDecimalOrNull(dist));
                 }
             }
 

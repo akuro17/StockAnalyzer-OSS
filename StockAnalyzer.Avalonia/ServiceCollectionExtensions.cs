@@ -328,6 +328,9 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<Core.Services.Notes.AttachmentRepository>();
         services.AddSingleton<Core.Services.UserStrategyMetadataRepository>(_ => Core.Services.UserStrategyMetadataRepository.Instance);
         services.AddSingleton<Core.Services.Notes.TickerMetadataNotesCacheSynchronizer>();
+        services.AddSingleton<Core.Services.Notes.ExternalNoteChangeApplier>();
+        services.Configure<Core.Models.Settings.NotesExternalSyncSettings>(configuration.GetSection(Core.Models.Settings.NotesExternalSyncSettings.SectionName));
+        services.AddSingleton<Services.ExternalNoteChangeMonitor>();
         services.AddSingleton<Core.Services.Notes.NotesCacheFormatMarker>();
         services.AddSingleton<Core.Services.Notes.NotesCacheFormatMigration>();
         services.AddSingleton<Core.Services.Notes.OrphanedAttachmentCleanupService>();

@@ -4,6 +4,7 @@ using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using StockAnalyzer.Core.Common;
+using StockAnalyzer.Core.Services.Notes;
 
 namespace StockAnalyzer.TestSupport;
 
@@ -20,6 +21,8 @@ namespace StockAnalyzer.TestSupport;
 /// <see cref="UseAsBaseDirectory"/> swaps the PROCESS-WIDE application base directory (what <c>AppDomain.CurrentDomain.BaseDirectory</c>
 /// reports), because that is where <c>PathDiscovery</c> looks for <c>Data</c>. A test that uses it must run in a collection with
 /// parallelization disabled. <see cref="Dispose"/> restores the ACL BEFORE deleting, otherwise the folder could never be removed.
+/// While the base directory is swapped, the notes redirect of <c>TestDataIsolationBootstrap</c> is lifted, so the notes folder follows
+/// <c>Data</c> below <see cref="Root"/> like every other folder; it is restored with the base directory.
 /// This one file is compiled into every test assembly that needs it (linked from the test projects).
 /// </para>
 /// </summary>
@@ -31,6 +34,7 @@ internal sealed class ReadOnlyDataRootFixture : IDisposable
 
     private readonly bool _readOnly;
     private object? _previousBaseDirectory;
+    private string? _previousNotesDirectoryOverride;
     private bool _baseDirectorySwapped;
     private bool _disposed;
 
@@ -79,6 +83,7 @@ internal sealed class ReadOnlyDataRootFixture : IDisposable
         }
 
         _previousBaseDirectory = AppContext.GetData(BaseDirectoryDataKey);
+        _previousNotesDirectoryOverride = NotesDatabaseLocation.DefaultDirectoryOverride;
         AppContext.SetData(BaseDirectoryDataKey, Root + Path.DirectorySeparatorChar);
         _baseDirectorySwapped = true;
 
@@ -87,6 +92,9 @@ internal sealed class ReadOnlyDataRootFixture : IDisposable
             RestoreBaseDirectory();
             throw new InvalidOperationException("The application base directory could not be swapped; the measurement would not describe the fixture.");
         }
+
+        // Only after the swap is proven: without the redirect the default folder is the one below the base directory.
+        NotesDatabaseLocation.DefaultDirectoryOverride = null;
 
         return new BaseDirectoryScope(this);
     }
@@ -122,6 +130,8 @@ internal sealed class ReadOnlyDataRootFixture : IDisposable
             return;
         }
 
+        // The redirect first, so there is no moment with the real base directory and no redirect.
+        NotesDatabaseLocation.DefaultDirectoryOverride = _previousNotesDirectoryOverride;
         AppContext.SetData(BaseDirectoryDataKey, _previousBaseDirectory);
         _baseDirectorySwapped = false;
     }
