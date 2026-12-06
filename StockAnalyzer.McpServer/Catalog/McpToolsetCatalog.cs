@@ -115,7 +115,7 @@ internal static class McpToolsetCatalog
         var filtered = new List<IMcpTool>();
         foreach (IMcpTool tool in tools)
         {
-            if (tool.IsExecution || IsDiscussionTool(tool) || tool is INotesWriteTool || allowedReadOnly.Contains(tool.Name))
+            if (tool.IsExecution || IsDiscussionTool(tool) || tool is IUserDataWriteTool || allowedReadOnly.Contains(tool.Name))
             {
                 filtered.Add(tool);
             }
@@ -138,7 +138,7 @@ internal static class McpToolsetCatalog
         }
 
         // Not in the table of profiles: the table partitions the read-only tools that --toolset selects, and these follow their own flag.
-        if (tool is INotesWriteTool)
+        if (tool is IUserDataWriteTool)
         {
             return PortfolioProfile;
         }

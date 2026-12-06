@@ -42,13 +42,14 @@ try
         enableExecution: commandLine.EnableExecution,
         enableDiscussion: commandLine.EnableDiscussion,
         enableNotesWrite: commandLine.EnableNotesWrite,
+        enablePortfolioWrite: commandLine.EnablePortfolioWrite,
         toolsets: commandLine.Toolsets,
         responseFormat: commandLine.ResponseFormat,
         compactDefaults: commandLine.CompactDefaults,
         progressiveDiscovery: commandLine.ProgressiveDiscovery,
         trainingLimitSource: commandLine.EnableExecution ? StockAnalyzer.Core.Services.ReadOnlyFileTrainingLimitSource.ForApplicationData() : null);
 }
-catch (Exception error) when (error is McpLimitsException or ExecutionLimitsException or DiscussionLimitsException or NotesWriteSettingsException)
+catch (Exception error) when (error is McpLimitsException or ExecutionLimitsException or DiscussionLimitsException or NotesWriteSettingsException or PortfolioWriteSettingsException)
 {
     log.Error($"Invalid configuration: {error.Message}");
     return McpCommandLine.ExitInvalidConfiguration;

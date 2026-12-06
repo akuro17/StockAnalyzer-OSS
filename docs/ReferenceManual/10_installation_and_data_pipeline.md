@@ -9,9 +9,10 @@ This chapter describes what a release package contains, how the ticker list and 
 | Item | In the package? | Consequence |
 |---|---|---|
 | Application, MCP server and the Python scripts under `StockAnalyzer.Python/` | Yes | The scripts of section 3 are available next to the application. |
-| `StockAnalyzer.Python/tickers.json` (the ticker list) | **No** | The open-source repository does not contain it, so a package built from it does not either. See section 2. |
-| Market data: `Data/Daily/`, `Data/Weekly/`, `Data/Monthly/` and `Data/Metadata/` Parquet files | **No** | Without these files no symbol has bars. Create them with the scripts of section 3, or copy the `Data/` folder of a previous installation. |
-| User settings, templates, notes, drawings, portfolios (`Data/Config/`, `Data/Templates/`, ...) | **No** | The application creates them when it needs them. Copy the `Data/` folder of a previous installation to keep them. |
+| `StockAnalyzer.Python/tickers.json` (the ticker list) | **Yes** | Fresh packages and builds seed it from `StockAnalyzer.Python/tickers.example.json` with `["^GSPC"]` (S&P 500). See section 2. |
+| Empty `Data/` folder layout (`Data/Daily/`, `Data/Weekly/`, `Data/Monthly/`, `Data/Metadata/`, `Data/Config/`, `Data/Templates/`, ...) | **Yes** | Created by build, publish, and release packaging (plus `Data/Drawings/` default icons) so headless tools see a complete folder tree before the GUI runs. |
+| Market data Parquet files (`Data/Daily/*.parquet`, `Data/Weekly/*.parquet`, `Data/Monthly/*.parquet`, `Data/Metadata/*.meta.parquet`) | **No** | Without these files no symbol has bars yet. Create them with the scripts of section 3 (or GUI Sync), or copy the `Data/` folder of a previous installation. |
+| User settings, templates, notes, drawings, portfolios | **No** | Files inside `Data/` are created when the application needs them. Copy the `Data/` folder of a previous installation to keep them. |
 
 When you replace an installation by a new package, copy these two items from the old installation before you start the new one:
 
@@ -41,9 +42,10 @@ When the application reads the list it applies these rules in this order:
 
 ### Missing file
 
-- If the file does not exist when the application creates its market data provider and the data storage is writable, **the application creates the file with an empty list (`[]`)**. An empty list shows no symbols, even when Parquet files exist in `Data/Daily/`.
-- The directory scan of `Data/Daily/` (every `*.parquet` file name becomes a symbol) is used only when the list file does not exist or cannot be read at the time the list is requested.
-- `update_daily.py` reads the same file (`tickers.json` in the same folder as the script). If the file does not exist, `update_daily.py` uses a built-in list of five symbols (`AAPL`, `MSFT`, `GOOGL`, `AMZN`, `NVDA`). Use `--ticker` to update a specific symbol (section 3).
+- Fresh builds, release packages, and the open-source repository seed `StockAnalyzer.Python/tickers.json` from `StockAnalyzer.Python/tickers.example.json` with `["^GSPC"]`.
+- If the file does not exist when the application creates its market data provider and the data storage is writable, **the application creates the file with `["^GSPC"]`**.
+- The directory scan of `Data/Daily/` (every `*.parquet` file name becomes a symbol) is used only when the list file does not exist or cannot be read at the time `GetAvailableTickersAsync` is called.
+- `update_daily.py` reads the same file (`tickers.json` in the same folder as the script). If the file does not exist, `update_daily.py` falls back to `["^GSPC"]`. Use `--ticker` to update a specific symbol (section 3).
 
 ---
 
@@ -237,4 +239,4 @@ The interpreter needs the packages of the feature that runs it. Which Python run
 
 ## 8. Folders the MCP server needs
 
-The MCP server never creates anything in the data folder. It needs all of these before it starts: the folders `Data/Daily/`, `Data/Weekly/`, `Data/Monthly/` and `Data/Metadata/`, and the ticker list (section 2). When one of them is missing, the data tools return empty results (no symbol is listed), and the server names the missing settings in a message on standard error: `The data folder is incomplete (...)`. Create the missing items and restart the server.
+The MCP server never creates anything in the data folder. It needs all of these before it starts: the folders `Data/Daily/`, `Data/Weekly/`, `Data/Monthly/` and `Data/Metadata/`, and `StockAnalyzer.Python/tickers.json` (section 2). Fresh release packages and source builds pre-create the `Data/` directory layout and seed `tickers.json` with `["^GSPC"]`, so a fresh install is ready for the MCP server without launching the GUI first. If you point `MarketDataSettings` at a custom folder where one of those items is missing, data tools return empty results (no symbol is listed) and the server logs `The data folder is incomplete (...)` to standard error; create the missing items and restart the server.

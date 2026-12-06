@@ -61,7 +61,6 @@ public static class IndicatorTimeframePolicy
         if (type is IndicatorType.Price or IndicatorType.AnchoredVWAP
             || BlockIndicatorTypes.Contains(type)
             || BacktestIndicatorEligibility.NonCausalIndicatorTypes.Contains(type)
-            || ScreenerIndicatorEligibility.IsTwoTickerType(type)
             || ScreenerIndicatorEligibility.IsUniverseBreadthType(type))
         {
             return IndicatorTimeframeSupport.NotApplicable;
@@ -128,4 +127,7 @@ public static class IndicatorTimeframeMessages
 
     /// <summary>The chart's own frame is not one of the frames the data layer serves (<c>DataServiceTimeFrames.Supported</c>): higher-frame bars cannot be built from it.</summary>
     public const string UnsupportedChartFrame = "Indicator timeframe is supported on Daily, Weekly and Monthly charts only.";
+
+    /// <summary>A cross-ticker indicator on a higher timeframe requires un-forward-filled raw daily comparison candles.</summary>
+    public const string MissingRawSecondaryCandles = "Raw daily comparison candles are required for higher-timeframe calculation.";
 }

@@ -356,6 +356,13 @@ public sealed class NotesChangedExternallyMessage
 }
 
 /// <summary>
+/// Published on the UI thread by <see cref="Services.ExternalPortfolioChangeMonitor"/> when another process wrote portfolio transactions, so open portfolio views reload.
+/// </summary>
+public sealed class PortfolioChangedExternallyMessage
+{
+}
+
+/// <summary>
 /// Published when the active ticker group or user-checked ticker subset changes.
 /// Subscribed by ScatterPlotViewModel to synchronously update scatter and heatmap data.
 /// </summary>

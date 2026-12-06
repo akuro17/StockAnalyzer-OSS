@@ -18,7 +18,7 @@ public sealed class McpToolDocumentParityTests
     internal static IReadOnlyList<string> DocumentedToolNames(string markdown)
         => Heading.Matches(markdown).Select(m => m.Groups[1].Value).ToList();
 
-    private static async Task<IReadOnlyList<string>> ListedToolNamesAsync(bool enableExecution, bool enableDiscussion = false, bool enableNotesWrite = false)
+    private static async Task<IReadOnlyList<string>> ListedToolNamesAsync(bool enableExecution, bool enableDiscussion = false, bool enableNotesWrite = false, bool enablePortfolioWrite = false)
     {
         string emptyRoot = Path.Combine(Path.GetTempPath(), "sa_tool_names_" + Guid.NewGuid().ToString("N"));
         using var runtime = McpServerComposition.Create(
@@ -26,7 +26,8 @@ public sealed class McpToolDocumentParityTests
             new LogSink(TextWriter.Null),
             enableExecution: enableExecution,
             enableDiscussion: enableDiscussion,
-            enableNotesWrite: enableNotesWrite);
+            enableNotesWrite: enableNotesWrite,
+            enablePortfolioWrite: enablePortfolioWrite);
         await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
         string json = await runtime.Dispatcher.DispatchAsync("""{"jsonrpc":"2.0","id":1,"method":"tools/list"}""", CancellationToken.None);
         using JsonDocument document = JsonDocument.Parse(json);
@@ -40,7 +41,7 @@ public sealed class McpToolDocumentParityTests
         string path = Path.Combine(TestRepositoryRoot.Find(), "docs", "MCP_SERVER_COMMAND_REFERENCE.md");
         Assert.True(File.Exists(path), $"Documentation file not found: {path}");
         IReadOnlyList<string> documented = DocumentedToolNames(File.ReadAllText(path));
-        IReadOnlyList<string> listed = await ListedToolNamesAsync(enableExecution: true, enableDiscussion: true, enableNotesWrite: true);
+        IReadOnlyList<string> listed = await ListedToolNamesAsync(enableExecution: true, enableDiscussion: true, enableNotesWrite: true, enablePortfolioWrite: true);
 
         Assert.Equal(documented.Count, documented.Distinct(StringComparer.Ordinal).Count());
         Assert.Empty(listed.Except(documented, StringComparer.Ordinal));
@@ -83,6 +84,18 @@ public sealed class McpToolDocumentParityTests
         Assert.Empty(without.Except(with, StringComparer.Ordinal));
         Assert.Equal(
             new[] { "sa_create_note", "sa_delete_note", "sa_get_note", "sa_update_note" },
+            with.Except(without, StringComparer.Ordinal).OrderBy(name => name, StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task ThePortfolioToolsAreTheOnlyDifferenceTheirFlagMakes()
+    {
+        IReadOnlyList<string> without = await ListedToolNamesAsync(enableExecution: false);
+        IReadOnlyList<string> with = await ListedToolNamesAsync(enableExecution: false, enablePortfolioWrite: true);
+
+        Assert.Empty(without.Except(with, StringComparer.Ordinal));
+        Assert.Equal(
+            new[] { "sa_add_portfolio_transaction", "sa_delete_portfolio_transaction", "sa_get_portfolio_transaction", "sa_update_portfolio_transaction" },
             with.Except(without, StringComparer.Ordinal).OrderBy(name => name, StringComparer.Ordinal));
     }
 

@@ -89,7 +89,11 @@ public partial class App : Application, IDisposable, IThemeVariantDispatcher
                     // The status is fixed for this run (a permission fix is picked up by restarting).
                     var dataStorage = StockAnalyzer.Core.Common.DataStorageProbe.Evaluate(
                         StockAnalyzer.Core.Common.PathDiscovery.ResolveDataRootWithoutCreating());
-                    if (!dataStorage.IsWritable)
+                    if (dataStorage.IsWritable)
+                    {
+                        StockAnalyzer.Core.Common.DataDirectoryLayout.EnsureAllDirectories(dataStorage.DataRoot);
+                    }
+                    else
                     {
                         Serilog.Log.Warning(
                             "The Data folder is not writable ({Reason}); starting in read-only mode. Folder: {DataRoot}. {Detail}",
@@ -354,6 +358,15 @@ public partial class App : Application, IDisposable, IThemeVariantDispatcher
                     catch (Exception ex)
                     {
                         Microsoft.Extensions.Logging.LoggerExtensions.LogWarning(logger, ex, "The external note change monitor could not start.");
+                    }
+
+                    try
+                    {
+                        Services.GetRequiredService<ExternalPortfolioChangeMonitor>().Start();
+                    }
+                    catch (Exception ex)
+                    {
+                        Microsoft.Extensions.Logging.LoggerExtensions.LogWarning(logger, ex, "The external portfolio change monitor could not start.");
                     }
                 });
             }

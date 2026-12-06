@@ -16,7 +16,7 @@ using StockAnalyzer.Core.Services.Screener;
 namespace StockAnalyzer.Core.ReadOnly;
 
 /// <inheritdoc />
-public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway, ICancellableIndicatorCalculation, ITimeFrameAwareIndicatorCalculation
+public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway, ICancellableIndicatorCalculation, ITimeFrameAwareIndicatorCalculation, ICrossTickerTimeFrameCalculation
 {
     private readonly IReadOnlyMarketDataSource _marketData;
     private readonly IDataService _dataService;
@@ -325,6 +325,23 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
             : _pipeline is ICancellableIndicatorCalculation cancellable
                 ? cancellable.CalculateIndicatorsAsync(candles, settings, secondaryCandlesBySymbol, cancellationToken)
                 : _pipeline.CalculateIndicatorsAsync(candles, settings, secondaryCandlesBySymbol));
+
+    /// <inheritdoc />
+    public Task<Dictionary<string, IIndicatorResult>> CalculateIndicatorsAsync(
+        IReadOnlyList<CoreCandleData> candles,
+        IEnumerable<CoreIndicatorSettings> settings,
+        IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData?>>? secondaryCandlesBySymbol,
+        IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData>>? rawSecondaryCandlesBySymbol,
+        TimeFrame timeFrame,
+        DateOnly? endDate = null,
+        CancellationToken cancellationToken = default)
+        => Task.Run(() => _pipeline is ICrossTickerTimeFrameCalculation crossTicker
+            ? crossTicker.CalculateIndicatorsAsync(candles, settings, secondaryCandlesBySymbol, rawSecondaryCandlesBySymbol, timeFrame, endDate, cancellationToken)
+            : _pipeline is ITimeFrameAwareIndicatorCalculation tfAware
+                ? tfAware.CalculateIndicatorsAsync(candles, settings, secondaryCandlesBySymbol, timeFrame, endDate, cancellationToken)
+                : _pipeline is ICancellableIndicatorCalculation cancellable
+                    ? cancellable.CalculateIndicatorsAsync(candles, settings, secondaryCandlesBySymbol, cancellationToken)
+                    : _pipeline.CalculateIndicatorsAsync(candles, settings, secondaryCandlesBySymbol));
 
     public ReverseWatchCurveData? CalculateReverseWatch(
         IReadOnlyList<CoreCandleData> candles,

@@ -37,6 +37,9 @@ internal static class ToolErrorCodes
     public const string NoteNotFound = "NOTE_NOT_FOUND";
     public const string Conflict = "CONFLICT";
 
+    // Codes of the portfolio write tools (offered only with --enable-portfolio-write).
+    public const string TransactionNotFound = "TRANSACTION_NOT_FOUND";
+
     // Codes of the discussion board (offered only with --enable-discussion). The one definition of the spelling is Core's DiscussionErrorCodes.
     public const string DiscussionNotFound = DiscussionErrorCodes.DiscussionNotFound;
     public const string DiscussionClosed = DiscussionErrorCodes.DiscussionClosed;
@@ -54,7 +57,7 @@ internal static class ToolErrorCodes
         InvalidArgument, SymbolNotFound, UnsupportedTimeFrame, UnknownIndicator, InvalidIndicatorParameter, InvalidOutputSeries,
         ConditionLimitExceeded, LimitExceeded, InsufficientMarketData, TemplateNotFound, TemplateMigrationPending, ExecutionTimeout,
         ServerBusy, ForbiddenOperation, DataUnavailable, GroupNotFound, InternalError, ExecutionBusy, JobNotFound, ArtifactNotFound, PythonEnvMissing,
-        SandboxPathTooLong, BacktestArithmeticOverflow, NoteNotFound, Conflict,
+        SandboxPathTooLong, BacktestArithmeticOverflow, NoteNotFound, Conflict, TransactionNotFound,
         DiscussionNotFound, DiscussionClosed, ParticipantNotJoined, NotYourTurn, RateLimited, HubReset, HubUnavailable,
     };
 }

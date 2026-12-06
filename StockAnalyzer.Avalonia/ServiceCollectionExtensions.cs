@@ -1,6 +1,7 @@
 using System;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Serilog;
 using StockAnalyzer.Avalonia.Common;
@@ -312,7 +313,16 @@ public static class ServiceCollectionExtensions
             sp.GetRequiredService<Core.ReadOnly.IReadOnlyWorkspaceSource>()));
         services.AddSingleton<Core.Services.Analysis.IMarketBreadthSeriesProvider, Core.Services.Analysis.MarketBreadthSeriesProvider>();
         services.AddSingleton<Core.Services.SignalOrchestrator>();
-        services.AddSingleton<Core.Interfaces.IUserPortfolioRepository, Core.Services.UserPortfolioRepository>();
+        services.TryAddSingleton(_ => Core.Services.PortfoliosLocation.Default());
+        services.AddSingleton<Core.Services.UserPortfolioRepository>(sp => new Core.Services.UserPortfolioRepository(
+            sp.GetRequiredService<Core.Services.DuckDBConnectionManager>(),
+            customPath: null,
+            logger: sp.GetService<ILogger<Core.Services.UserPortfolioRepository>>(),
+            dataStorageState: sp.GetService<Core.Common.IDataStorageState>()));
+        services.AddSingleton<Core.Interfaces.IUserPortfolioRepository>(sp => sp.GetRequiredService<Core.Services.UserPortfolioRepository>());
+        services.AddSingleton<Core.Interfaces.IPortfolioLedgerStore>(sp => sp.GetRequiredService<Core.Services.UserPortfolioRepository>());
+        services.Configure<Core.Models.Settings.PortfoliosExternalSyncSettings>(configuration.GetSection(Core.Models.Settings.PortfoliosExternalSyncSettings.SectionName));
+        services.AddSingleton<Services.ExternalPortfolioChangeMonitor>();
         services.AddSingleton<Core.Interfaces.IPortfolioManager, Core.Services.PortfolioManager>();
         services.AddSingleton<Core.Interfaces.IWatchlistManager, Core.Services.WatchlistManager>();
 

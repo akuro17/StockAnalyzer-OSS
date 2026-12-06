@@ -170,10 +170,29 @@ public sealed class IndicatorTimeframeTests
     [InlineData(IndicatorType.EMA)]
     [InlineData(IndicatorType.MACD)]
     [InlineData(IndicatorType.OBV)]
-    public void Resolve_OrdinaryIndicators_AreSupported(IndicatorType type)
+    [InlineData(IndicatorType.Correlation)]
+    [InlineData(IndicatorType.CrossTickerDtw)]
+    [InlineData(IndicatorType.PairRatio)]
+    [InlineData(IndicatorType.RollingBeta)]
+    public void Resolve_OrdinaryAndTwoTickerIndicators_AreSupported(IndicatorType type)
     {
         Assert.Equal(IndicatorTimeframeSupport.Supported, IndicatorTimeframePolicy.Resolve(type));
         Assert.True(IndicatorTimeframePolicy.SupportsIndicatorTimeframe(type));
+    }
+
+    [Fact]
+    public void Resolve_EveryTwoTickerType_IsSupported()
+    {
+        var twoTickerTypes = Enum.GetValues<IndicatorType>()
+            .Where(StockAnalyzer.Core.Services.Screener.ScreenerIndicatorEligibility.IsTwoTickerType)
+            .ToArray();
+
+        Assert.Equal(18, twoTickerTypes.Length);
+        foreach (var type in twoTickerTypes)
+        {
+            Assert.Equal(IndicatorTimeframeSupport.Supported, IndicatorTimeframePolicy.Resolve(type));
+            Assert.True(IndicatorTimeframePolicy.SupportsIndicatorTimeframe(type), type.ToString());
+        }
     }
 
     [Fact]
@@ -202,13 +221,11 @@ public sealed class IndicatorTimeframeTests
     }
 
     [Theory]
-    [InlineData(IndicatorType.Correlation)]
-    [InlineData(IndicatorType.CrossTickerDtw)]
     [InlineData(IndicatorType.MarketBreadth)]
     [InlineData(IndicatorType.ZigZag)]
     [InlineData(IndicatorType.AnchoredVWAP)]
     [InlineData(IndicatorType.Price)]
-    public void Resolve_CrossTickerBreadthNonCausalAnchoredAndPrice_AreNotApplicable(IndicatorType type)
+    public void Resolve_BreadthNonCausalAnchoredAndPrice_AreNotApplicable(IndicatorType type)
     {
         Assert.Equal(IndicatorTimeframeSupport.NotApplicable, IndicatorTimeframePolicy.Resolve(type));
         Assert.False(IndicatorTimeframePolicy.SupportsIndicatorTimeframe(type));

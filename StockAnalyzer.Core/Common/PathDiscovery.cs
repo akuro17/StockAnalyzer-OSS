@@ -24,9 +24,19 @@ public static class PathDiscovery
     public const string UiTestEnabledEnvironmentVariable = "SA_UI_TESTS_ENABLED";
     public const string UiTestDataRootEnvironmentVariable = "SA_UI_TEST_DATA_ROOT";
     private const string SolutionFileName = "StockAnalyzer.sln";
-    private const string ModelsFolderName = "Models";
-    private const string ModelGenerationsFolderName = "Generations";
-    private const string TrainingWizardArtifactsFolderName = "TW";
+    internal const string ConfigFolderName = "Config";
+    internal const string BacktestFolderName = "Backtest";
+    internal const string BacktestReportsFolderName = "Reports";
+    internal const string IndicatorDefaultsFolderName = "IndicatorDefaults";
+    internal const string SourceIndicatorsFolderName = "SourceIndicators";
+    internal const string DynamicPeriodDriversFolderName = "DynamicPeriodDrivers";
+    internal const string TemplatesFolderName = "Templates";
+    internal const string ExperimentsFolderName = "Experiments";
+    internal const string AttachmentsFolderName = "Attachments";
+    public const string DrawingIconFolderName = "Icon";
+    internal const string ModelsFolderName = "Models";
+    internal const string ModelGenerationsFolderName = "Generations";
+    internal const string TrainingWizardArtifactsFolderName = "TW";
     // Fallback only: used when the configured path has no filename component.
     // PredictionSettings.Validate() rejects an empty ModelPath, so production never hits this.
     private const string DefaultPredictionModelFileName = "trend_predictor.onnx";
@@ -75,7 +85,7 @@ public static class PathDiscovery
     /// Under UI automation (<see cref="UiTestEnabledEnvironmentVariable"/> = 1) a creation failure is still thrown, because an
     /// isolated run must never continue on a path that is not its own.
     /// </summary>
-    private static string EnsureDirectory(string preferredDir)
+    internal static string EnsureDirectory(string preferredDir)
     {
         try
         {
@@ -280,19 +290,19 @@ public static class PathDiscovery
 
     /// <summary>Read-only counterpart of <see cref="ResolveTemplatesDirectory"/>: the same folder when it exists, never creates it (the caller checks <see cref="Directory.Exists(string?)"/>).</summary>
     public static string ResolveTemplatesDirectoryWithoutCreating(StockAnalyzer.Core.Models.Templates.TemplateType type, string? baseDirectory = null)
-        => Path.Combine(ResolveDataPathWithoutCreating(null, "Data", baseDirectory: baseDirectory), "Templates", type.ToString());
+        => Path.Combine(ResolveDataPathWithoutCreating(null, DataFolderName, baseDirectory: baseDirectory), TemplatesFolderName, type.ToString());
 
     /// <summary>Read-only counterpart of <see cref="ResolveSourceIndicatorsPath"/>: same result when the folder exists, never creates it.</summary>
     public static string ResolveSourceIndicatorsPathWithoutCreating(string fileName)
-        => Path.Combine(ResolveDataPathWithoutCreating(null, "Data"), "SourceIndicators", SanitizeFileName(fileName));
+        => Path.Combine(ResolveDataPathWithoutCreating(null, DataFolderName), SourceIndicatorsFolderName, SanitizeFileName(fileName));
 
     /// <summary>Read-only counterpart of <see cref="ResolveDynamicPeriodDriversPath"/>: same result when the folder exists, never creates it.</summary>
     public static string ResolveDynamicPeriodDriversPathWithoutCreating(string fileName)
-        => Path.Combine(ResolveDataPathWithoutCreating(null, "Data"), "DynamicPeriodDrivers", SanitizeFileName(fileName));
+        => Path.Combine(ResolveDataPathWithoutCreating(null, DataFolderName), DynamicPeriodDriversFolderName, SanitizeFileName(fileName));
 
     /// <summary>Read-only counterpart of <see cref="ResolveConfigPath"/>: same result when the folder exists, never creates it.</summary>
     public static string ResolveConfigPathWithoutCreating(string fileName)
-        => Path.Combine(ResolveDataPathWithoutCreating(null, "Data"), "Config", SanitizeFileName(fileName));
+        => Path.Combine(ResolveDataPathWithoutCreating(null, DataFolderName), ConfigFolderName, SanitizeFileName(fileName));
 
     internal static string ResolveUiTestDataPath(string isolatedRoot, string requestedPath)
     {
@@ -365,15 +375,15 @@ public static class PathDiscovery
     public static string ResolveConfigPath(string fileName)
     {
         fileName = SanitizeFileName(fileName);
-        var dataDir = ResolveDataPath(null, "Data");
-        var configDir = EnsureDirectory(Path.Combine(dataDir, "Config"));
+        var dataDir = ResolveDataPath(null, DataFolderName);
+        var configDir = EnsureDirectory(Path.Combine(dataDir, ConfigFolderName));
         return Path.Combine(configDir, fileName);
     }
 
     public static string ResolvePortfolioPath(string fileName)
     {
         fileName = SanitizeFileName(fileName);
-        var dataDir = ResolveDataPath(null, "Data");
+        var dataDir = ResolveDataPath(null, DataFolderName);
         var portfolioDir = EnsureDirectory(Path.Combine(dataDir, PortfoliosFolderName));
         return Path.Combine(portfolioDir, fileName);
     }
@@ -381,24 +391,24 @@ public static class PathDiscovery
     public static string ResolveBacktestReportSettingsPath(string fileName)
     {
         fileName = SanitizeFileName(fileName);
-        var dataDir = ResolveDataPath(null, "Data");
-        var backtestDir = EnsureDirectory(Path.Combine(dataDir, "Backtest"));
+        var dataDir = ResolveDataPath(null, DataFolderName);
+        var backtestDir = EnsureDirectory(Path.Combine(dataDir, BacktestFolderName));
         return Path.Combine(backtestDir, fileName);
     }
 
     public static string ResolveBacktestDefaultSettingsPath(string fileName)
     {
         fileName = SanitizeFileName(fileName);
-        var dataDir = ResolveDataPath(null, "Data");
-        var backtestDir = EnsureDirectory(Path.Combine(dataDir, "Backtest"));
+        var dataDir = ResolveDataPath(null, DataFolderName);
+        var backtestDir = EnsureDirectory(Path.Combine(dataDir, BacktestFolderName));
         return Path.Combine(backtestDir, fileName);
     }
 
     public static string ResolveBacktestReportExportPath(string fileName)
     {
         fileName = SanitizeFileName(fileName);
-        var dataDir = ResolveDataPath(null, "Data");
-        var reportsSubDir = Path.Combine("Backtest", "Reports");
+        var dataDir = ResolveDataPath(null, DataFolderName);
+        var reportsSubDir = Path.Combine(BacktestFolderName, BacktestReportsFolderName);
         var reportsDir = EnsureDirectory(Path.Combine(dataDir, reportsSubDir));
         return Path.Combine(reportsDir, fileName);
     }
@@ -406,31 +416,31 @@ public static class PathDiscovery
     public static string ResolveIndicatorDefaultsPath(string fileName)
     {
         fileName = SanitizeFileName(fileName);
-        var dataDir = ResolveDataPath(null, "Data");
-        var defaultsDir = EnsureDirectory(Path.Combine(dataDir, "IndicatorDefaults"));
+        var dataDir = ResolveDataPath(null, DataFolderName);
+        var defaultsDir = EnsureDirectory(Path.Combine(dataDir, IndicatorDefaultsFolderName));
         return Path.Combine(defaultsDir, fileName);
     }
 
     public static string ResolveSourceIndicatorsPath(string fileName)
     {
         fileName = SanitizeFileName(fileName);
-        var dataDir = ResolveDataPath(null, "Data");
-        var sourceDir = EnsureDirectory(Path.Combine(dataDir, "SourceIndicators"));
+        var dataDir = ResolveDataPath(null, DataFolderName);
+        var sourceDir = EnsureDirectory(Path.Combine(dataDir, SourceIndicatorsFolderName));
         return Path.Combine(sourceDir, fileName);
     }
 
     public static string ResolveDynamicPeriodDriversPath(string fileName)
     {
         fileName = SanitizeFileName(fileName);
-        var dataDir = ResolveDataPath(null, "Data");
-        var driverDir = EnsureDirectory(Path.Combine(dataDir, "DynamicPeriodDrivers"));
+        var dataDir = ResolveDataPath(null, DataFolderName);
+        var driverDir = EnsureDirectory(Path.Combine(dataDir, DynamicPeriodDriversFolderName));
         return Path.Combine(driverDir, fileName);
     }
 
     public static string ResolveTemplatesDirectory(StockAnalyzer.Core.Models.Templates.TemplateType? type = null)
     {
-        var dataDir = ResolveDataPath(null, "Data");
-        var subDir = type.HasValue ? Path.Combine("Templates", type.Value.ToString()) : "Templates";
+        var dataDir = ResolveDataPath(null, DataFolderName);
+        var subDir = type.HasValue ? Path.Combine(TemplatesFolderName, type.Value.ToString()) : TemplatesFolderName;
         return EnsureDirectory(Path.Combine(dataDir, subDir));
     }
 
@@ -450,8 +460,8 @@ public static class PathDiscovery
     public static string ResolveExperimentsDirectory(string runId)
     {
         var sanitizedRunId = SanitizeFileName(runId);
-        var dataDir = ResolveDataPath(null, "Data");
-        var subDir = Path.Combine("Experiments", sanitizedRunId);
+        var dataDir = ResolveDataPath(null, DataFolderName);
+        var subDir = Path.Combine(ExperimentsFolderName, sanitizedRunId);
         return EnsureDirectory(Path.Combine(dataDir, subDir));
     }
 

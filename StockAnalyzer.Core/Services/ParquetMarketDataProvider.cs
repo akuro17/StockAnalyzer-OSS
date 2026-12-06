@@ -165,7 +165,7 @@ public class ParquetMarketDataProvider : IMarketDataProvider
 
         if (!string.IsNullOrEmpty(settings.Value.TickerListPath))
         {
-            _tickerListPath = Common.PathDiscovery.ResolveFilePath(settings.Value.TickerListPath, "StockAnalyzer.Python/tickers.json");
+            _tickerListPath = Common.PathDiscovery.ResolveFilePath(settings.Value.TickerListPath, MarketDataSettings.DefaultTickerListPath);
         }
 
         // Ensure default tickers.json exists
@@ -178,7 +178,7 @@ public class ParquetMarketDataProvider : IMarketDataProvider
                 {
                     Directory.CreateDirectory(parentDir);
                 }
-                var defaultTickers = new List<string>();
+                var defaultTickers = Common.TickerListDefaults.CreateDefaultList();
                 // Shared atomic writer: UTF-8 without BOM, tmp + move. The file is shared with the Python pipeline (same path as before).
                 Common.AtomicJsonFile.Save(_tickerListPath, defaultTickers, new JsonSerializerOptions { WriteIndented = true });
                 _logger.LogInformation("Created default master ticker list at {Path}", _tickerListPath);
@@ -453,7 +453,7 @@ public class ParquetMarketDataProvider : IMarketDataProvider
                 else
                 {
                     // Fallback to defaults if file missing
-                    list = new List<string> { "AAPL", "MSFT", "GOOGL", "AMZN", "NVDA" };
+                    list = Common.TickerListDefaults.CreateDefaultList();
                     _logger.LogInformation("Master ticker list not found. Initialized with defaults.");
                 }
 

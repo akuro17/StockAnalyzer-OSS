@@ -4,6 +4,7 @@ Detailed per-tool reference specifications extracted from `StockAnalyzer.McpServ
 
 | Tool | Mode | File | Summary |
 |---|---|---|---|
+| `sa_add_portfolio_transaction` | Write (`--enable-portfolio-write`) | [tools/sa_add_portfolio_transaction.md](tools/sa_add_portfolio_transaction.md) | Adds one transaction to the portfolio ledger; pass transactionId for idempotent retries. |
 | `sa_analyze_cycles` | Read-Only | [tools/sa_analyze_cycles.md](tools/sa_analyze_cycles.md) | Analyzes cyclical price components and dominant frequencies using pure Fast Fourier Transform (FFT) spectrum analysis. |
 | `sa_analyze_market_structure` | Read-Only | [tools/sa_analyze_market_structure.md](tools/sa_analyze_market_structure.md) | Analyzes market structure swings and causal trend continuation/reversal shifts (BOS/CHoCH) based on confirmed pivot points. |
 | `sa_analyze_portfolio_risk` | Read-Only | [tools/sa_analyze_portfolio_risk.md](tools/sa_analyze_portfolio_risk.md) | Historical risk of the user's saved portfolio over the last lookbackBars daily bars: value at risk and conditional value at risk of the portfolio's one-bar return at confidenceL... |
@@ -22,6 +23,7 @@ Detailed per-tool reference specifications extracted from `StockAnalyzer.McpServ
 | `sa_check_rl_playback_preflight` | Read-Only | [tools/sa_check_rl_playback_preflight.md](tools/sa_check_rl_playback_preflight.md) | Checks whether a registered reinforcement learning model can be replayed on a symbol's stored daily bars, and reports the valid anchor date range ([earliestAnchorDate, latestAnc... |
 | `sa_create_note` | Write (`--enable-notes-write`) | [tools/sa_create_note.md](tools/sa_create_note.md) | Creates one Ticker Note; pass your own noteId so a retry cannot create a duplicate. |
 | `sa_delete_note` | Write (`--enable-notes-write`) | [tools/sa_delete_note.md](tools/sa_delete_note.md) | Moves one Ticker Note to the trash (restorable in the application). |
+| `sa_delete_portfolio_transaction` | Write (`--enable-portfolio-write`) | [tools/sa_delete_portfolio_transaction.md](tools/sa_delete_portfolio_transaction.md) | Deletes one portfolio transaction when expectedRevision matches and the resulting ledger stays valid. |
 | `sa_detect_candle_patterns` | Read-Only | [tools/sa_detect_candle_patterns.md](tools/sa_detect_candle_patterns.md) | Detects classical single and multi-candle price action patterns (e.g. |
 | `sa_detect_chart_patterns` | Read-Only | [tools/sa_detect_chart_patterns.md](tools/sa_detect_chart_patterns.md) | Detects macro chart patterns (Geometric formations, Harmonic patterns, Elliott waves, and DTW Waveform matching) on historical candles, strictly filtered by confirmation date: n... |
 | `sa_detect_divergences` | Read-Only | [tools/sa_detect_divergences.md](tools/sa_detect_divergences.md) | Detects technical divergences between price swings and an indicator (e.g. |
@@ -46,6 +48,7 @@ Detailed per-tool reference specifications extracted from `StockAnalyzer.McpServ
 | `sa_get_model_explanation` | Read-Only | [tools/sa_get_model_explanation.md](tools/sa_get_model_explanation.md) | Loads offline explanation (Shapley values, partial dependence) and temperature calibration for a registered model generation. |
 | `sa_get_note` | Read-Only (`--enable-notes-write`) | [tools/sa_get_note.md](tools/sa_get_note.md) | Returns one Ticker Note with the revision an update or delete requires. |
 | `sa_get_portfolio_summary` | Read-Only | [tools/sa_get_portfolio_summary.md](tools/sa_get_portfolio_summary.md) | Returns the user's saved portfolio valued by the application's own valuation: total value, unrealized and realized profit, cash and its ratio, every open position with its lates... |
+| `sa_get_portfolio_transaction` | Read-Only (`--enable-portfolio-write`) | [tools/sa_get_portfolio_transaction.md](tools/sa_get_portfolio_transaction.md) | Returns one portfolio transaction with the revision an update or delete requires. |
 | `sa_get_rl_playback` | Execution (`--enable-execution`) | [tools/sa_get_rl_playback.md](tools/sa_get_rl_playback.md) | Replays a registered reinforcement learning model over the stored daily bars of a symbol to evaluate action values (Q-values for Hold, Buy, Sell with discount factor 0.99), the ... |
 | `sa_get_seasonality` | Read-Only | [tools/sa_get_seasonality.md](tools/sa_get_seasonality.md) | Extracts the historical calendar seasonality matrix and monthly fractional return statistics for a symbol. |
 | `sa_get_settings` | Read-Only | [tools/sa_get_settings.md](tools/sa_get_settings.md) | Returns selected StockAnalyzer settings that shape what the tools accept: the default symbol, screener and backtest condition limits, the zigzag threshold (percent) and the pred... |
@@ -76,6 +79,7 @@ Detailed per-tool reference specifications extracted from `StockAnalyzer.McpServ
 | `sa_start_rl_training` | Execution (`--enable-execution`) | [tools/sa_start_rl_training.md](tools/sa_start_rl_training.md) | Starts one reinforcement-learning smoke run (the trial run of the RL window: one seed, 1024 transitions, the Backtest window's factory costs) on the stored daily bars of one sym... |
 | `sa_start_training` | Execution (`--enable-execution`) | [tools/sa_start_training.md](tools/sa_start_training.md) | Starts one supervised training job (the Training Wizard's path) on stored daily bars and returns at once with a jobId; poll sa_get_training_status until the state is final. |
 | `sa_update_note` | Write (`--enable-notes-write`) | [tools/sa_update_note.md](tools/sa_update_note.md) | Updates one Ticker Note when its revision is the expected one. |
+| `sa_update_portfolio_transaction` | Write (`--enable-portfolio-write`) | [tools/sa_update_portfolio_transaction.md](tools/sa_update_portfolio_transaction.md) | Updates one portfolio transaction when expectedRevision matches (type and ticker are immutable). |
 | `sa_validate_condition_tree` | Read-Only | [tools/sa_validate_condition_tree.md](tools/sa_validate_condition_tree.md) | Validates a screener conditionTree or backtest conditions without reading market data. |
 
 ## Recommended Token-Saving Operational Configuration

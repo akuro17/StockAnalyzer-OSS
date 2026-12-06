@@ -1,6 +1,7 @@
 using System.Text.Json;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Indicators;
+using StockAnalyzer.Core.Models.Parameters;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services;
@@ -177,12 +178,24 @@ internal sealed class GetActiveWorkspaceTool : IMcpTool
     {
         var result = new List<CoreIndicatorSettings>();
         var added = new HashSet<string>(StringComparer.Ordinal);
+        var noted = new HashSet<string>(StringComparer.Ordinal);
 
         bool TryAdd(CoreIndicatorSettings settings, HashSet<string> path)
         {
             if (added.Contains(settings.Id))
             {
                 return true;
+            }
+
+            if (settings.ParameterObject is ICrossTickerParameter cross
+                && string.IsNullOrWhiteSpace(cross.ComparisonSymbol))
+            {
+                if (noted.Add(settings.Id))
+                {
+                    notes.Add($"Indicator '{settings.Id}' ({settings.TypeEnum}) is not in the request: its ComparisonSymbol is empty, which sa_calculate_indicators requires.");
+                }
+
+                return false;
             }
 
             if (!IsCalculable(settings) || !path.Add(settings.Id))
@@ -211,7 +224,7 @@ internal sealed class GetActiveWorkspaceTool : IMcpTool
 
         foreach (CoreIndicatorSettings settings in workspaceIndicators.Where(s => s.IsEnabled))
         {
-            if (!TryAdd(settings, new HashSet<string>(StringComparer.Ordinal)))
+            if (!TryAdd(settings, new HashSet<string>(StringComparer.Ordinal)) && !noted.Contains(settings.Id))
             {
                 notes.Add($"Indicator '{settings.Id}' ({settings.TypeEnum}) is not in the request: it, or an indicator it reads, cannot be calculated or was not found.");
             }

@@ -49,7 +49,7 @@ public sealed class AttachmentRepository
     {
         _connectionManager = connectionManager;
         _logger = logger ?? NullLogger<AttachmentRepository>.Instance;
-        _attachmentsDirectory = Path.Combine(Path.GetDirectoryName(connectionManager.DatabasePath)!, "Attachments");
+        _attachmentsDirectory = Path.Combine(Path.GetDirectoryName(connectionManager.DatabasePath)!, PathDiscovery.AttachmentsFolderName);
         // An unavailable manager (read-only data folder) means the notes feature is off for this run: no folder is created.
         if (connectionManager.IsAvailable)
         {

@@ -384,11 +384,21 @@ public sealed class ActiveWorkspaceToolTests : IDisposable
     }
 
     [Fact]
-    public async Task PivotAndTwoSymbolIndicators_NeverCarryAnOwnFrame_AndThePivotKeepsItsSourcePeriodParameter()
+    public async Task PivotKeepsSourcePeriod_NamedCrossTickerCarriesOwnFrame_AndBlankCrossTickerIsOmittedWithNote()
     {
         CoreIndicatorSettings pivot = Indicator(IndicatorType.ClassicPivotPoints, shape: p => Set(p, "SourcePeriod", PivotSourcePeriod.Week));
-        CoreIndicatorSettings correlation = WithTimeframe(Indicator(IndicatorType.Correlation), IndicatorTimeframe.Weekly);
-        await SaveWorkspaceAsync("Daily", pivot, correlation);
+        CoreIndicatorSettings namedCorrelation = WithTimeframe(
+            Indicator(IndicatorType.Correlation, shape: p =>
+            {
+                Set(p, "Period", 5);
+                Set(p, "ComparisonSymbol", "MSFT");
+            }),
+            IndicatorTimeframe.Weekly);
+        CoreIndicatorSettings blankCorrelation = WithTimeframe(
+            Indicator(IndicatorType.Correlation, shape: p => Set(p, "Period", 5)),
+            IndicatorTimeframe.Weekly);
+
+        await SaveWorkspaceAsync("Daily", pivot, namedCorrelation, blankCorrelation);
         McpMessageDispatcher dispatcher = await StartAsync();
 
         using JsonDocument response = await CallAsync(dispatcher, "sa_get_active_workspace");
@@ -397,10 +407,19 @@ public sealed class ActiveWorkspaceToolTests : IDisposable
         JsonElement pivotEntry = RequestEntry(result, pivot.Id);
         Assert.False(pivotEntry.TryGetProperty("timeFrame", out _));
         Assert.Equal("Week", pivotEntry.GetProperty("parameters").GetProperty("SourcePeriod").GetString());
-        foreach (JsonElement entry in result.GetProperty("request").GetProperty("indicators").EnumerateArray())
-        {
-            Assert.False(entry.TryGetProperty("timeFrame", out _), entry.GetRawText());
-        }
+
+        JsonElement namedEntry = RequestEntry(result, namedCorrelation.Id);
+        Assert.Equal("W1", namedEntry.GetProperty("timeFrame").GetString());
+        Assert.Equal("MSFT", namedEntry.GetProperty("parameters").GetProperty("ComparisonSymbol").GetString());
+
+        string[] requestIds = result.GetProperty("request").GetProperty("indicators").EnumerateArray().Select(i => i.GetProperty("id").GetString()!).ToArray();
+        Assert.DoesNotContain(blankCorrelation.Id, requestIds);
+        Assert.Contains(result.GetProperty("activeIndicators").EnumerateArray(), i => i.GetProperty("id").GetString() == blankCorrelation.Id && i.GetProperty("isCalculable").GetBoolean());
+        Assert.Contains(result.GetProperty("notes").EnumerateArray(), n => n.GetString()!.Contains(blankCorrelation.Id) && n.GetString()!.Contains("ComparisonSymbol"));
+
+        using JsonDocument calculated = await CallAsync(dispatcher, "sa_calculate_indicators", result.GetProperty("request").GetRawText());
+        Assert.False(McpTestSupport.IsError(calculated), McpTestSupport.Structured(calculated).GetRawText());
+        Assert.Equal("W1", McpTestSupport.Structured(calculated).GetProperty("results").GetProperty(namedCorrelation.Id).GetProperty("timeFrame").GetString());
     }
 
     [Fact]

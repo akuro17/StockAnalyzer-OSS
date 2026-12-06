@@ -72,10 +72,24 @@ internal interface IMcpTool
 }
 
 /// <summary>
-/// The note tools offered only with <c>--enable-notes-write</c>. They are governed by that flag alone: <c>--toolset</c> keeps them and an
-/// analysis cannot attach them to a discussion.
+/// User-data write tools enabled by dedicated write flags (<c>--enable-notes-write</c>, <c>--enable-portfolio-write</c>).
+/// They are governed by their opt-in flag alone: <c>--toolset</c> keeps them and an analysis cannot attach them to a discussion.
 /// </summary>
-internal interface INotesWriteTool : IMcpTool
+internal interface IUserDataWriteTool : IMcpTool
+{
+}
+
+/// <summary>
+/// The note tools offered only with <c>--enable-notes-write</c>.
+/// </summary>
+internal interface INotesWriteTool : IUserDataWriteTool
+{
+}
+
+/// <summary>
+/// The portfolio transaction tools offered only with <c>--enable-portfolio-write</c>.
+/// </summary>
+internal interface IPortfolioWriteTool : IUserDataWriteTool
 {
 }
 

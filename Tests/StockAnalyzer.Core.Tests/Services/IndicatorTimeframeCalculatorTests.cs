@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Linq;
 using System.Threading;
@@ -9,6 +10,7 @@ using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Parameters;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Analysis;
+using StockAnalyzer.Core.Services.Backtest.Engine;
 using Xunit;
 
 namespace StockAnalyzer.Core.Tests.Services;
@@ -557,5 +559,353 @@ public sealed class IndicatorTimeframeCalculatorTests
         var participants = IndicatorTimeframePlan.CollectChainParticipants(new[] { up, down, driven, free });
 
         Assert.Equal(new[] { "down", "driven", "driver", "up" }, participants.OrderBy(x => x, StringComparer.Ordinal).ToArray());
+    }
+
+    // ---- cross-ticker MTF ------------------------------------------------------------------------------------------
+
+    private static List<CoreCandleData> SecondaryDailyCandles(int count = DailyCount, decimal offset = 50m)
+    {
+        var list = new List<CoreCandleData>(count);
+        var date = FirstMonday;
+        for (int i = 0; i < count; i++)
+        {
+            while (date.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
+            {
+                date = date.AddDays(1);
+            }
+
+            decimal close = offset + (i * 11 % 19) + (i * 0.13m);
+            list.Add(new CoreCandleData(date, close - 0.4m, close + 0.9m, close - 0.8m, close, 2000 + i * 3));
+            date = date.AddDays(1);
+        }
+
+        return list;
+    }
+
+    private static CoreIndicatorSettings CorrelationSetting(string id, string comparisonSymbol, int period, IndicatorTimeframe timeframe)
+    {
+        var setting = new CoreIndicatorSettings
+        {
+            Id = id,
+            TypeEnum = IndicatorType.Correlation,
+            ParameterObject = new CoreCorrelationParameter
+            {
+                Period = period,
+                ComparisonSymbol = comparisonSymbol
+            },
+            IsEnabled = true
+        };
+        setting.Timeframe = timeframe;
+        return setting;
+    }
+
+    private static CoreIndicatorSettings PairRatioSetting(string id, string comparisonSymbol, IndicatorTimeframe timeframe)
+    {
+        var setting = new CoreIndicatorSettings
+        {
+            Id = id,
+            TypeEnum = IndicatorType.PairRatio,
+            ParameterObject = new CorePairRatioParameter
+            {
+                ComparisonSymbol = comparisonSymbol
+            },
+            IsEnabled = true
+        };
+        setting.Timeframe = timeframe;
+        return setting;
+    }
+
+    [Theory]
+    [InlineData(IndicatorTimeframe.Weekly, TimeFrame.W1)]
+    [InlineData(IndicatorTimeframe.Monthly, TimeFrame.MN1)]
+    public async Task CrossTicker_CorrelationAndPairRatio_OnHigherFrame_MatchDirectHigherFrameCalculation(
+        IndicatorTimeframe timeframe,
+        TimeFrame targetFrame)
+    {
+        var primary = DailyCandles();
+        var secondary = SecondaryDailyCandles();
+        var rawMap = new Dictionary<string, IReadOnlyList<CoreCandleData>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["BENCH"] = secondary
+        };
+
+        var corr = CorrelationSetting("c", "BENCH", period: 5, timeframe);
+        var ratio = PairRatioSetting("r", "BENCH", timeframe);
+
+        var mtfResult = await Service.CalculateIndicatorsAsync(
+            primary,
+            new[] { corr, ratio },
+            secondaryCandlesBySymbol: null,
+            rawSecondaryCandlesBySymbol: rawMap,
+            TimeFrame.D1,
+            endDate: null,
+            CancellationToken.None);
+
+        Assert.True(mtfResult["c"].IsSuccessful, mtfResult["c"].ErrorMessage);
+        Assert.True(mtfResult["r"].IsSuccessful, mtfResult["r"].ErrorMessage);
+        Assert.IsType<TimeframeAlignedIndicatorResult>(mtfResult["c"]);
+        Assert.IsType<TimeframeAlignedIndicatorResult>(mtfResult["r"]);
+        Assert.Contains(mtfResult["c"].MainValues, v => v.HasValue);
+        Assert.Contains(mtfResult["r"].MainValues, v => v.HasValue);
+
+        var primaryAgg = TimeFrameAggregator.AggregateToPeriodStart(primary, targetFrame).Skip(1).ToList();
+        var secondaryAgg = TimeFrameAggregator.AggregateToPeriodStart(secondary, targetFrame).Skip(1).ToList();
+        var secMap = new Dictionary<string, IReadOnlyList<CoreCandleData>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["BENCH"] = secondaryAgg
+        };
+        var direct = await Service.CalculateIndicatorsAsync(
+            primaryAgg,
+            new[] { CorrelationSetting("c", "BENCH", 5, IndicatorTimeframe.SameAsChart), PairRatioSetting("r", "BENCH", IndicatorTimeframe.SameAsChart) },
+            secMap,
+            targetFrame,
+            CancellationToken.None);
+
+        Assert.True(direct["c"].IsSuccessful, direct["c"].ErrorMessage);
+        Assert.True(direct["r"].IsSuccessful, direct["r"].ErrorMessage);
+        Assert.Equal(primary.Count, mtfResult["c"].MainValues.Count);
+        Assert.Equal(primary.Count, mtfResult["r"].MainValues.Count);
+
+        var cache = new IndicatorTimeframeFrameCache(primary);
+        var own = cache.Get(targetFrame)!;
+        var expectedRatio = TimeframeAlignment.Align(cache.ChartBars, own.Bars, direct["r"].MainValues.ToImmutableArray());
+        AssertSeriesEqual(expectedRatio, mtfResult["r"].MainValues);
+        var expectedCorr = TimeframeAlignment.Align(cache.ChartBars, own.Bars, direct["c"].MainValues.ToImmutableArray());
+        AssertSeriesEqual(expectedCorr, mtfResult["c"].MainValues);
+    }
+
+    [Fact]
+    public async Task CrossTicker_Weekly_IgnoresForwardFilledSecondaryMap_AndPreservesMissingPeriodAsNull()
+    {
+        var primary = DailyCandles();
+        // Omit group 5 completely from raw secondary data (days 25..29) and omit Monday of group 4 (day 20)
+        // so group 4 starts on Tuesday while primary starts on Monday.
+        var fullSecondary = SecondaryDailyCandles();
+        var rawSecondary = fullSecondary.Where((_, idx) => idx != 20 && (idx < 25 || idx >= 30)).ToList();
+
+        // Poison the legacy forward-filled D1 map with synthetic prices for all dates including group 5.
+        var poisonedForwardFilled = fullSecondary
+            .Select(c => c with { Close = 9999m })
+            .ToList();
+
+        var secondaryMap = new Dictionary<string, IReadOnlyList<CoreCandleData>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["BENCH"] = poisonedForwardFilled
+        };
+        var rawMap = new Dictionary<string, IReadOnlyList<CoreCandleData>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["BENCH"] = rawSecondary
+        };
+
+        var ratio = PairRatioSetting("r", "BENCH", IndicatorTimeframe.Weekly);
+        var result = await Service.CalculateIndicatorsAsync(
+            primary,
+            new[] { ratio },
+            secondaryMap,
+            rawMap,
+            TimeFrame.D1,
+            endDate: null,
+            CancellationToken.None);
+
+        Assert.True(result["r"].IsSuccessful, result["r"].ErrorMessage);
+        var values = result["r"].MainValues;
+
+        // Group 4 (Monday holiday on secondary) still matches by PeriodStart on group 5 daily bars (closed period = 4).
+        int group5FirstBar = 25;
+        decimal expectedGroup4Ratio = primary[24].Close / fullSecondary[24].Close;
+        Assert.Equal(expectedGroup4Ratio, values[group5FirstBar]);
+
+        // Group 5 (missing week in rawSecondary) must NOT be forward-filled: closed period = 5 on group 6 daily bars is null.
+        int group6FirstBar = 30;
+        for (int i = group6FirstBar; i < group6FirstBar + DaysPerGroup; i++)
+        {
+            Assert.Null(values[i]);
+        }
+    }
+
+    [Fact]
+    public async Task CrossTicker_Aligned_MissingRawMapOrMissingKey_FailsWithContractMessage_WhileEmptyListEmitsAllNulls()
+    {
+        var primary = DailyCandles(60);
+        var ratio = PairRatioSetting("r", "BENCH", IndicatorTimeframe.Weekly);
+
+        var nullMapResult = await Service.CalculateIndicatorsAsync(
+            primary,
+            new[] { ratio },
+            secondaryCandlesBySymbol: null,
+            rawSecondaryCandlesBySymbol: null,
+            TimeFrame.D1,
+            endDate: null,
+            CancellationToken.None);
+
+        Assert.False(nullMapResult["r"].IsSuccessful);
+        Assert.Equal(IndicatorTimeframeMessages.MissingRawSecondaryCandles, nullMapResult["r"].ErrorMessage);
+
+        var missingKeyMap = new Dictionary<string, IReadOnlyList<CoreCandleData>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["OTHER"] = SecondaryDailyCandles(60)
+        };
+        var missingKeyResult = await Service.CalculateIndicatorsAsync(
+            primary,
+            new[] { PairRatioSetting("r", "BENCH", IndicatorTimeframe.Weekly) },
+            secondaryCandlesBySymbol: null,
+            rawSecondaryCandlesBySymbol: missingKeyMap,
+            TimeFrame.D1,
+            endDate: null,
+            CancellationToken.None);
+
+        Assert.False(missingKeyResult["r"].IsSuccessful);
+        Assert.Equal(IndicatorTimeframeMessages.MissingRawSecondaryCandles, missingKeyResult["r"].ErrorMessage);
+
+        var emptyListMap = new Dictionary<string, IReadOnlyList<CoreCandleData>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["BENCH"] = Array.Empty<CoreCandleData>()
+        };
+        var emptyListResult = await Service.CalculateIndicatorsAsync(
+            primary,
+            new[] { PairRatioSetting("r", "BENCH", IndicatorTimeframe.Weekly) },
+            secondaryCandlesBySymbol: null,
+            rawSecondaryCandlesBySymbol: emptyListMap,
+            TimeFrame.D1,
+            endDate: null,
+            CancellationToken.None);
+
+        Assert.True(emptyListResult["r"].IsSuccessful, emptyListResult["r"].ErrorMessage);
+        Assert.Equal(primary.Count, emptyListResult["r"].MainValues.Count);
+        Assert.All(emptyListResult["r"].MainValues, v => Assert.Null(v));
+    }
+
+    [Fact]
+    public async Task CrossTicker_BlankComparisonSymbol_OptionalUsesPrimaryVolume_RequiredEmitsAllNulls_WithoutRawMap()
+    {
+        var primary = DailyCandles();
+        var corr = CorrelationSetting("corr", string.Empty, period: 5, IndicatorTimeframe.Weekly);
+        var crossCorr = new CoreIndicatorSettings
+        {
+            Id = "ccf",
+            TypeEnum = IndicatorType.CrossCorrelation,
+            ParameterObject = new CoreCrossCorrelationParameter { Period = 5, ComparisonSymbol = string.Empty, EnableDynamicLag = false, Lag = 0 },
+            IsEnabled = true
+        };
+        crossCorr.Timeframe = IndicatorTimeframe.Weekly;
+        var rankCorr = new CoreIndicatorSettings
+        {
+            Id = "rc",
+            TypeEnum = IndicatorType.RankCorrelation,
+            ParameterObject = new CoreRankCorrelationParameter { Period = 5, ComparisonSymbol = string.Empty },
+            IsEnabled = true
+        };
+        rankCorr.Timeframe = IndicatorTimeframe.Weekly;
+        var pairRatio = PairRatioSetting("pr", string.Empty, IndicatorTimeframe.Weekly);
+
+        var result = await Service.CalculateIndicatorsAsync(
+            primary,
+            new[] { corr, crossCorr, rankCorr, pairRatio },
+            secondaryCandlesBySymbol: null,
+            rawSecondaryCandlesBySymbol: null,
+            TimeFrame.D1,
+            endDate: null,
+            CancellationToken.None);
+
+        Assert.True(result["corr"].IsSuccessful, result["corr"].ErrorMessage);
+        Assert.Contains(result["corr"].MainValues, v => v.HasValue);
+
+        Assert.True(result["ccf"].IsSuccessful, result["ccf"].ErrorMessage);
+        Assert.Contains(result["ccf"].MainValues, v => v.HasValue);
+
+        Assert.True(result["rc"].IsSuccessful, result["rc"].ErrorMessage);
+        Assert.Contains(result["rc"].MainValues, v => v.HasValue);
+
+        Assert.True(result["pr"].IsSuccessful, result["pr"].ErrorMessage);
+        Assert.Equal(primary.Count, result["pr"].MainValues.Count);
+        Assert.All(result["pr"].MainValues, v => Assert.Null(v));
+    }
+
+    [Fact]
+    public async Task CrossTicker_SelfComparison_WeeklyPairRatio_EqualsOneWhereDefined()
+    {
+        var primary = DailyCandles(60);
+        var rawMap = new Dictionary<string, IReadOnlyList<CoreCandleData>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["SELF"] = primary
+        };
+        var ratio = PairRatioSetting("r", "SELF", IndicatorTimeframe.Weekly);
+
+        var result = await Service.CalculateIndicatorsAsync(
+            primary,
+            new[] { ratio },
+            secondaryCandlesBySymbol: null,
+            rawSecondaryCandlesBySymbol: rawMap,
+            TimeFrame.D1,
+            endDate: null,
+            CancellationToken.None);
+
+        Assert.True(result["r"].IsSuccessful, result["r"].ErrorMessage);
+        Assert.Contains(result["r"].MainValues, v => v.HasValue);
+        Assert.All(result["r"].MainValues.Where(v => v.HasValue), v => Assert.Equal(1m, v!.Value));
+    }
+
+    [Fact]
+    public async Task CrossTicker_RawSecondaryWithFutureDates_IsCausallyCutAtPrimaryEndDate()
+    {
+        var fullPrimary = DailyCandles(100);
+        var truncatedPrimary = fullPrimary.Take(60).ToList();
+        var fullSecondary = SecondaryDailyCandles(100);
+        var truncatedSecondary = fullSecondary.Take(60).ToList();
+
+        var ratioFuture = PairRatioSetting("r", "BENCH", IndicatorTimeframe.Weekly);
+        var ratioCut = PairRatioSetting("r", "BENCH", IndicatorTimeframe.Weekly);
+
+        var withFutureResult = await Service.CalculateIndicatorsAsync(
+            truncatedPrimary,
+            new[] { ratioFuture },
+            secondaryCandlesBySymbol: null,
+            rawSecondaryCandlesBySymbol: new Dictionary<string, IReadOnlyList<CoreCandleData>>(StringComparer.OrdinalIgnoreCase) { ["BENCH"] = fullSecondary },
+            TimeFrame.D1,
+            endDate: null,
+            CancellationToken.None);
+
+        var cutResult = await Service.CalculateIndicatorsAsync(
+            truncatedPrimary,
+            new[] { ratioCut },
+            secondaryCandlesBySymbol: null,
+            rawSecondaryCandlesBySymbol: new Dictionary<string, IReadOnlyList<CoreCandleData>>(StringComparer.OrdinalIgnoreCase) { ["BENCH"] = truncatedSecondary },
+            TimeFrame.D1,
+            endDate: null,
+            CancellationToken.None);
+
+        Assert.True(withFutureResult["r"].IsSuccessful, withFutureResult["r"].ErrorMessage);
+        Assert.True(cutResult["r"].IsSuccessful, cutResult["r"].ErrorMessage);
+        AssertSeriesEqual(cutResult["r"].MainValues, withFutureResult["r"].MainValues);
+    }
+
+    [Fact]
+    public async Task LegacyInterfaces_NonCrossTickerMtfAndSameAsChartCrossTicker_RemainUnchanged()
+    {
+        var primary = DailyCandles(80);
+        var secondary = SecondaryDailyCandles(80);
+        var secMap = new Dictionary<string, IReadOnlyList<CoreCandleData>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["BENCH"] = secondary
+        };
+
+        IAnalysisPipelineService legacyPipeline = Service;
+        ITimeFrameAwareIndicatorCalculation tfAware = Service;
+
+        var legacyResult = await legacyPipeline.CalculateIndicatorsAsync(
+            primary,
+            new[] { Sma("s", 3, IndicatorTimeframe.Weekly), PairRatioSetting("r", "BENCH", IndicatorTimeframe.SameAsChart) },
+            secMap);
+        Assert.True(legacyResult["s"].IsSuccessful, legacyResult["s"].ErrorMessage);
+        Assert.True(legacyResult["r"].IsSuccessful, legacyResult["r"].ErrorMessage);
+
+        var tfResult = await tfAware.CalculateIndicatorsAsync(
+            primary,
+            new[] { Sma("s", 3, IndicatorTimeframe.Weekly), PairRatioSetting("r", "BENCH", IndicatorTimeframe.SameAsChart) },
+            secMap,
+            TimeFrame.D1,
+            CancellationToken.None);
+        AssertSeriesEqual(legacyResult["s"].MainValues, tfResult["s"].MainValues);
+        AssertSeriesEqual(legacyResult["r"].MainValues, tfResult["r"].MainValues);
     }
 }

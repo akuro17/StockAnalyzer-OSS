@@ -1,6 +1,9 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
+using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.Parameters;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.McpServer.Catalog;
@@ -126,19 +129,21 @@ internal sealed class CalculateIndicatorsBatchTool : IMcpTool
         // One bind of the indicators and of the derived series, only to refuse a malformed request (and to find the comparison symbols) before any symbol is read.
         var callWarnings = new List<string>();
         (List<RequestedIndicator> probeRequests, _) = _indicators.PlanIndicators(arguments, indicators, timeFrame);
-        List<string> comparisonSymbols = await _indicators.ResolveComparisonSymbolsAsync(probeRequests, string.Empty, allowUnregistered, callWarnings, cancellationToken).ConfigureAwait(false);
+        _ = await _indicators.ResolveComparisonSymbolsAsync(probeRequests, string.Empty, allowUnregistered, callWarnings, cancellationToken).ConfigureAwait(false);
+        List<string> callFrameComparisonSymbols = CalculateIndicatorsTool.CollectComparisonSymbols(
+            probeRequests.Where(r => r.OwnTimeFrame is null));
 
         // The comparison symbols are read once per window end for the whole call (U-04). The call's own window end is read now; a completeBarsOnly cut of another end is read when a symbol needs it.
         var caches = new Dictionary<(bool HasEnd, DateOnly End), CachedComparisonDataService>();
         Func<DateOnly?, IDataService>? comparisonData = null;
-        if (comparisonSymbols.Count > 0)
+        if (callFrameComparisonSymbols.Count > 0)
         {
             IDataService ServiceFor(DateOnly? end)
             {
                 var key = (end.HasValue, end ?? default);
                 if (!caches.TryGetValue(key, out CachedComparisonDataService? cache))
                 {
-                    cache = new CachedComparisonDataService(_indicators.CreateComparisonDataService(end), timeFrame, lookback, comparisonSymbols);
+                    cache = new CachedComparisonDataService(_indicators.CreateComparisonDataService(end), timeFrame, lookback, callFrameComparisonSymbols);
                     caches[key] = cache;
                 }
 
@@ -149,12 +154,22 @@ internal sealed class CalculateIndicatorsBatchTool : IMcpTool
             await ((CachedComparisonDataService)ServiceFor(endDate)).PreloadAsync().ConfigureAwait(false);
         }
 
+        // Isolated batch cache for OwnTimeFrame comparison symbols (keyed by canonical symbol, own timeframe, and daily window cutoff)
+        // so higher-timeframe loads never collide with CachedComparisonDataService's call-timeframe cache.
+        Func<string, TimeFrame, DateOnly, CancellationToken, Task<IReadOnlyList<CandleData>>>? loadOwnFrameComparisonAsync = null;
+        if (probeRequests.Any(r => r.OwnTimeFrame is not null && r.Settings.ParameterObject is ICrossTickerParameter))
+        {
+            var ownFrameCache = new ConcurrentDictionary<(string Symbol, TimeFrame Frame, DateOnly Cutoff), Task<IReadOnlyList<CandleData>>>();
+            loadOwnFrameComparisonAsync = (compSym, ownFrame, cutoff, ct) =>
+                LoadOwnFrameComparisonCachedAsync(ownFrameCache, compSym, ownFrame, cutoff, ct);
+        }
+
         var items = new List<Item>(requested.Count);
         foreach (string requestedSymbol in requested)
         {
             cancellationToken.ThrowIfCancellationRequested();
             items.Add(await EvaluateSymbolAsync(
-                requestedSymbol, arguments, indicators, timeFrame, lookback, endDate, completeBarsOnly, allowUnregistered, comparisonData, cancellationToken).ConfigureAwait(false));
+                requestedSymbol, arguments, indicators, timeFrame, lookback, endDate, completeBarsOnly, allowUnregistered, comparisonData, loadOwnFrameComparisonAsync, cancellationToken).ConfigureAwait(false));
         }
 
         int succeeded = items.Count(item => item.Evaluation is not null);
@@ -223,6 +238,7 @@ internal sealed class CalculateIndicatorsBatchTool : IMcpTool
         bool? completeBarsOnly,
         bool allowUnregistered,
         Func<DateOnly?, IDataService>? comparisonData,
+        Func<string, TimeFrame, DateOnly, CancellationToken, Task<IReadOnlyList<CandleData>>>? loadOwnFrameComparisonAsync,
         CancellationToken cancellationToken)
     {
         var warnings = new List<string>();
@@ -237,12 +253,34 @@ internal sealed class CalculateIndicatorsBatchTool : IMcpTool
             (List<RequestedIndicator> requests, IReadOnlyList<DerivedSeriesRequest> derived) = _indicators.PlanIndicators(arguments, indicators, timeFrame);
             List<string> comparisonSymbols = await _indicators.ResolveComparisonSymbolsAsync(requests, resolved.Symbol, allowUnregistered, new List<string>(), cancellationToken).ConfigureAwait(false);
             IndicatorEvaluation evaluation = await _indicators.EvaluateAsync(
-                resolved.Symbol, timeFrame, lookback, endDate, completeBarsOnly, requests, derived, comparisonSymbols, warnings, comparisonData, cancellationToken).ConfigureAwait(false);
+                resolved.Symbol, timeFrame, lookback, endDate, completeBarsOnly, requests, derived, comparisonSymbols, warnings, comparisonData, cancellationToken, loadOwnFrameComparisonAsync).ConfigureAwait(false);
             return new Item(resolved.Symbol, evaluation, warnings, null, null);
         }
         catch (ToolException error) when (error.Code is ToolErrorCodes.SymbolNotFound or ToolErrorCodes.InsufficientMarketData)
         {
             return new Item(requestedSymbol, null, warnings, error.Code, _sanitizer.Sanitize(error.Message));
+        }
+    }
+
+    private async Task<IReadOnlyList<CandleData>> LoadOwnFrameComparisonCachedAsync(
+        ConcurrentDictionary<(string Symbol, TimeFrame Frame, DateOnly Cutoff), Task<IReadOnlyList<CandleData>>> cache,
+        string symbol,
+        TimeFrame frame,
+        DateOnly cutoff,
+        CancellationToken cancellationToken)
+    {
+        var key = (SymbolHelper.NormalizeSymbol(symbol), frame, cutoff);
+        Task<IReadOnlyList<CandleData>> loading = cache.GetOrAdd(
+            key,
+            _ => _indicators.LoadUpToAsync(symbol, frame, cutoff, cancellationToken));
+        try
+        {
+            return await loading.ConfigureAwait(false);
+        }
+        catch
+        {
+            cache.TryRemove(new KeyValuePair<(string Symbol, TimeFrame Frame, DateOnly Cutoff), Task<IReadOnlyList<CandleData>>>(key, loading));
+            throw;
         }
     }
 

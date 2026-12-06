@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Data.Common;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -9,14 +10,26 @@ using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Factories;
 using StockAnalyzer.Core.Interfaces;
 using StockAnalyzer.Core.Models.Portfolio;
+using StockAnalyzer.Core.ReadOnly;
 
 namespace StockAnalyzer.Core.Services;
 
-public sealed class UserPortfolioRepository : IUserPortfolioRepository, IDisposable
+internal sealed class PortfolioLockTimeoutException : IOException
 {
+    public PortfolioLockTimeoutException(string message) : base(message) { }
+}
+
+public sealed class UserPortfolioRepository : IUserPortfolioRepository, IPortfolioLedgerStore, IDisposable
+{
+    internal const string SaveOperation = "PortfolioSave";
+    internal const string UpdateOperation = "PortfolioUpdate";
+
+    private readonly string _portfolioDir;
+    private readonly string _dataRootDir;
     private readonly string _positionsPath;
     private readonly string _transactionsPath;
     private readonly string _cashPath;
@@ -24,12 +37,21 @@ public sealed class UserPortfolioRepository : IUserPortfolioRepository, IDisposa
     private readonly DuckDBConnectionManager _dbManager;
     private readonly bool _ownsDbManager;
     private readonly ILogger<UserPortfolioRepository> _logger;
+    private readonly IDataStorageState? _dataStorageState;
     private readonly SemaphoreSlim _ioLock = new(1, 1);
     private Exception? _lastLoadFailure;   // set by a load that found the files but could not read them; guarded by _ioLock
     private bool _disposed;
 
-    public UserPortfolioRepository(string? customPath = null, ILogger<UserPortfolioRepository>? logger = null)
-        : this(new DuckDBConnectionManager(), customPath, logger)
+    internal string PortfolioDirectory => _portfolioDir;
+    internal string LockFilePath => Path.Combine(_dataRootDir, PortfolioStorageLimits.LockFileName);
+    internal string ProtocolMarkerPath => Path.Combine(_dataRootDir, PortfolioStorageLimits.ProtocolMarkerFileName);
+    internal TimeSpan LockTimeout { get; init; } = PortfolioStorageLimits.ApplicationLockTimeout;
+
+    public UserPortfolioRepository(
+        string? customPath = null,
+        ILogger<UserPortfolioRepository>? logger = null,
+        IDataStorageState? dataStorageState = null)
+        : this(new DuckDBConnectionManager(), customPath, logger, dataStorageState)
     {
         _ownsDbManager = true;
     }
@@ -37,11 +59,13 @@ public sealed class UserPortfolioRepository : IUserPortfolioRepository, IDisposa
     public UserPortfolioRepository(
         DuckDBConnectionManager dbManager,
         string? customPath = null,
-        ILogger<UserPortfolioRepository>? logger = null)
+        ILogger<UserPortfolioRepository>? logger = null,
+        IDataStorageState? dataStorageState = null)
     {
         _logger = logger ?? NullLogger<UserPortfolioRepository>.Instance;
         _dbManager = dbManager;
         _ownsDbManager = false;
+        _dataStorageState = dataStorageState;
 
         string portfolioDir;
         if (!string.IsNullOrEmpty(customPath))
@@ -60,18 +84,19 @@ public sealed class UserPortfolioRepository : IUserPortfolioRepository, IDisposa
             {
                 Directory.CreateDirectory(portfolioDir);
             }
-            _positionsPath = Path.Combine(portfolioDir, PositionsFileName);
-            _transactionsPath = Path.Combine(portfolioDir, TransactionsFileName);
-            _cashPath = Path.Combine(portfolioDir, CashFileName);
-            _cashBalancesPath = Path.Combine(portfolioDir, CashBalancesFileName);
         }
         else
         {
-            _positionsPath = Common.PathDiscovery.ResolvePortfolioPath(PositionsFileName);
-            _transactionsPath = Common.PathDiscovery.ResolvePortfolioPath(TransactionsFileName);
-            _cashPath = Common.PathDiscovery.ResolvePortfolioPath(CashFileName);
-            _cashBalancesPath = Common.PathDiscovery.ResolvePortfolioPath(CashBalancesFileName);
+            portfolioDir = Common.PathDiscovery.EnsureDirectory(PortfoliosLocation.DefaultDirectory());
         }
+
+        _portfolioDir = portfolioDir;
+        _dataRootDir = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(portfolioDir))
+            ?? throw new InvalidOperationException("Portfolio directory must have a parent data root.");
+        _positionsPath = Path.Combine(portfolioDir, PositionsFileName);
+        _transactionsPath = Path.Combine(portfolioDir, TransactionsFileName);
+        _cashPath = Path.Combine(portfolioDir, CashFileName);
+        _cashBalancesPath = Path.Combine(portfolioDir, CashBalancesFileName);
     }
 
     public async ValueTask<Portfolio> LoadPortfolioAsync(CancellationToken ct = default)
@@ -81,45 +106,73 @@ public sealed class UserPortfolioRepository : IUserPortfolioRepository, IDisposa
         await _ioLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            // A save that died in the middle of the file swap is undone first, so the four files are read as one consistent state.
+            IDisposable? fileLock = null;
+            bool storageWritable = DataStorageGuard.IsWritable(_dataStorageState);
             try
             {
-                RecoverIncompleteSwap();
+                var acquired = await TryAcquireFileLockAsync(LockTimeout, allowReadOnlyBypass: true, ct).ConfigureAwait(false);
+                fileLock = acquired.Lease;
+                storageWritable = storageWritable && acquired.StorageWritable;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Failed to restore the portfolio files after an unfinished save.");
+                // Lock timeout or acquisition failure: do NOT run swap recovery (another process may own the store) and block Save (F8).
+                _logger.LogWarning(ex, "Failed to acquire the portfolio ledger lock during load.");
+                _lastLoadFailure = ex;
+                return PortfolioFactory.Empty;
             }
 
-            _lastLoadFailure = null;
-            var coreFiles = new[] { _positionsPath, _transactionsPath, _cashPath };
-            if (coreFiles.Any(File.Exists) && !coreFiles.All(File.Exists))
+            using (fileLock)
             {
-                // Some of the three core files are there and some are not: the store is damaged, which is not the same as nothing stored.
-                var missing = string.Join(", ", coreFiles.Where(path => !File.Exists(path)).Select(path => Path.GetFileName(path)));
-                _lastLoadFailure = new FileNotFoundException($"The stored portfolio is incomplete; missing: {missing}.");
-                _logger.LogWarning(_lastLoadFailure, "The stored portfolio is incomplete.");
-            }
-            else if (coreFiles.All(File.Exists))
-            {
-                try
+                // A save that died in the middle of the file swap is undone first, so the four files are read as one consistent state.
+                if (storageWritable)
                 {
-                    var portfolio = await LoadPortfolioFromParquetAsync(ct).ConfigureAwait(false);
-                    if (portfolio != null)
+                    try
                     {
-                        return portfolio;
+                        RecoverIncompleteSwap();
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "Failed to restore the portfolio files after an unfinished save.");
+                    }
+
+                    await EnsureProtocolMarkerBestEffortAsync().ConfigureAwait(false);
+                }
+
+                _lastLoadFailure = null;
+                var coreFiles = new[] { _positionsPath, _transactionsPath, _cashPath };
+                if (coreFiles.Any(File.Exists) && !coreFiles.All(File.Exists))
+                {
+                    // Some of the three core files are there and some are not: the store is damaged, which is not the same as nothing stored.
+                    var missing = string.Join(", ", coreFiles.Where(path => !File.Exists(path)).Select(path => Path.GetFileName(path)));
+                    _lastLoadFailure = new FileNotFoundException($"The stored portfolio is incomplete; missing: {missing}.");
+                    _logger.LogWarning(_lastLoadFailure, "The stored portfolio is incomplete.");
+                }
+                else if (coreFiles.All(File.Exists))
+                {
+                    try
+                    {
+                        var portfolio = await LoadPortfolioFromParquetAsync(ct).ConfigureAwait(false);
+                        if (portfolio != null)
+                        {
+                            return portfolio;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "Failed to load portfolio from Parquet.");
+                        // The files exist but could not be read: the empty result below is "unreadable", not "nothing stored", so a save must not build on it.
+                        // This includes a cancelled read: its empty result is just as unusable as a base for a save, and the next load lifts the block.
+                        _lastLoadFailure = ex;
                     }
                 }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "Failed to load portfolio from Parquet.");
-                    // The files exist but could not be read: the empty result below is "unreadable", not "nothing stored", so a save must not build on it.
-                    // This includes a cancelled read: its empty result is just as unusable as a base for a save, and the next load lifts the block.
-                    _lastLoadFailure = ex;
-                }
-            }
 
-            return PortfolioFactory.Empty;
+                return PortfolioFactory.Empty;
+            }
         }
         finally
         {
@@ -133,6 +186,7 @@ public sealed class UserPortfolioRepository : IUserPortfolioRepository, IDisposa
         if (portfolio == null) throw new ArgumentNullException(nameof(portfolio));
 
         ct.ThrowIfCancellationRequested();
+        DataStorageGuard.ThrowIfReadOnly(_dataStorageState, SaveOperation);
 
         await _ioLock.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -144,12 +198,208 @@ public sealed class UserPortfolioRepository : IUserPortfolioRepository, IDisposa
                     _lastLoadFailure);
             }
 
+            using var fileLock = await AcquireFileLockOrThrowAsync(LockTimeout, ct).ConfigureAwait(false);
+            await EnsureProtocolMarkerAsync().ConfigureAwait(false);
             await SavePortfolioInternalAsync(portfolio, ct).ConfigureAwait(false);
         }
         finally
         {
             _ioLock.Release();
         }
+    }
+
+    public async Task<LedgerUpdateResult> UpdateHistoryAsync(
+        Func<IReadOnlyList<Transaction>, IReadOnlyList<Transaction>?> change,
+        decimal initialCash,
+        CancellationToken ct = default)
+    {
+        if (_disposed) throw new ObjectDisposedException(nameof(UserPortfolioRepository));
+        ArgumentNullException.ThrowIfNull(change);
+
+        ct.ThrowIfCancellationRequested();
+        DataStorageGuard.ThrowIfReadOnly(_dataStorageState, UpdateOperation);
+
+        await _ioLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            using var fileLock = await AcquireFileLockOrThrowAsync(LockTimeout, ct).ConfigureAwait(false);
+            await EnsureProtocolMarkerAsync().ConfigureAwait(false);
+
+            RecoverIncompleteSwap();
+            Portfolio currentPortfolio = await ReadStoredPortfolioForMutationAsync(ct).ConfigureAwait(false);
+
+            IReadOnlyList<Transaction>? nextHistory = change(currentPortfolio.History);
+            if (nextHistory is null)
+            {
+                return new LedgerUpdateResult(false, currentPortfolio);
+            }
+
+            Portfolio rebuilt = new PortfolioManager().RebuildPortfolio(initialCash, nextHistory, PortfolioAccountingDefaults.CostBasis);
+            await WriteAndSwapPortfolioAsync(rebuilt, ct).ConfigureAwait(false);
+            _lastLoadFailure = null;
+            return new LedgerUpdateResult(true, rebuilt);
+        }
+        finally
+        {
+            _ioLock.Release();
+        }
+    }
+
+    private async Task<Portfolio> ReadStoredPortfolioForMutationAsync(CancellationToken ct)
+    {
+        try
+        {
+            return await ReadPortfolioForMutationAsync(_dbManager, _portfolioDir, ct).ConfigureAwait(false) ?? PortfolioFactory.Empty;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _lastLoadFailure = (ex as DataUnavailableException)?.InnerException ?? ex;
+            throw;
+        }
+    }
+
+    internal static async Task<Portfolio?> ReadPortfolioForMutationAsync(
+        DuckDBConnectionManager dbManager,
+        string portfolioDirectory,
+        CancellationToken ct)
+    {
+        string positionsPath = Path.Combine(portfolioDirectory, PositionsFileName);
+        string transactionsPath = Path.Combine(portfolioDirectory, TransactionsFileName);
+        string cashPath = Path.Combine(portfolioDirectory, CashFileName);
+        string cashBalancesPath = Path.Combine(portfolioDirectory, CashBalancesFileName);
+
+        var coreFiles = new[] { positionsPath, transactionsPath, cashPath };
+        if (!coreFiles.Any(File.Exists))
+        {
+            return null;
+        }
+
+        if (!coreFiles.All(File.Exists))
+        {
+            var missing = string.Join(", ", coreFiles.Where(path => !File.Exists(path)).Select(path => Path.GetFileName(path)));
+            var incomplete = new FileNotFoundException($"The stored portfolio is incomplete; missing: {missing}.");
+            throw new DataUnavailableException("The stored portfolio is incomplete.", incomplete);
+        }
+
+        try
+        {
+            return await LoadFromParquetFilesAsync(dbManager, positionsPath, transactionsPath, cashPath, cashBalancesPath, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            throw new DataUnavailableException("The stored portfolio cannot be read.", ex);
+        }
+    }
+
+    internal static string GetDataRootDirectory(string portfolioDirectory)
+        => Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(portfolioDirectory))
+            ?? throw new InvalidOperationException("Portfolio directory must have a parent data root.");
+
+    private async Task<IDisposable> AcquireFileLockOrThrowAsync(TimeSpan timeout, CancellationToken ct)
+    {
+        try
+        {
+            var acquired = await TryAcquireStoreLockAsync(_dataRootDir, timeout, allowReadOnlyBypass: false, createDataRootIfMissing: true, _dataStorageState, ct).ConfigureAwait(false);
+            return acquired.Lease ?? throw new IOException("Could not acquire the portfolio ledger lock.");
+        }
+        catch (PortfolioLockTimeoutException ex)
+        {
+            throw new IOException(ex.Message, ex);
+        }
+    }
+
+    private Task<(IDisposable? Lease, bool StorageWritable)> TryAcquireFileLockAsync(
+        TimeSpan timeout,
+        bool allowReadOnlyBypass,
+        CancellationToken ct)
+        => TryAcquireStoreLockAsync(_dataRootDir, timeout, allowReadOnlyBypass, createDataRootIfMissing: true, _dataStorageState, ct);
+
+    internal static async Task<(IDisposable? Lease, bool StorageWritable)> TryAcquireStoreLockAsync(
+        string dataRootDir,
+        TimeSpan timeout,
+        bool allowReadOnlyBypass,
+        bool createDataRootIfMissing,
+        IDataStorageState? dataStorageState,
+        CancellationToken ct)
+    {
+        if (allowReadOnlyBypass && !DataStorageGuard.IsWritable(dataStorageState))
+        {
+            return (null, false);
+        }
+
+        if (createDataRootIfMissing)
+        {
+            try
+            {
+                Directory.CreateDirectory(dataRootDir);
+            }
+            catch (Exception ex) when (allowReadOnlyBypass && ex is UnauthorizedAccessException or DirectoryNotFoundException or IOException)
+            {
+                return (null, false);
+            }
+        }
+        else if (!Directory.Exists(dataRootDir))
+        {
+            return (null, false);
+        }
+
+        string lockFilePath = Path.Combine(dataRootDir, PortfolioStorageLimits.LockFileName);
+        var elapsed = Stopwatch.StartNew();
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                if (SchedulerFileLease.TryAcquire(lockFilePath) is { } lease)
+                {
+                    return (lease, true);
+                }
+            }
+            catch (Exception ex) when (allowReadOnlyBypass && ex is UnauthorizedAccessException or DirectoryNotFoundException)
+            {
+                return (null, false);
+            }
+
+            if (elapsed.Elapsed >= timeout)
+            {
+                throw new PortfolioLockTimeoutException($"Timed out after {timeout.TotalMilliseconds:0} ms waiting for the portfolio ledger lock.");
+            }
+
+            await Task.Delay(PortfolioStorageLimits.LockRetryInterval, ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task EnsureProtocolMarkerBestEffortAsync()
+    {
+        try
+        {
+            await EnsureProtocolMarkerAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            _logger.LogDebug(ex, "Could not write the portfolio protocol marker.");
+        }
+    }
+
+    private async Task EnsureProtocolMarkerAsync()
+    {
+        if (File.Exists(ProtocolMarkerPath))
+        {
+            return;
+        }
+
+        await AtomicJsonFile.SaveAsync(
+            ProtocolMarkerPath,
+            new PortfolioProtocolMarker(PortfolioStorageLimits.ProtocolVersion),
+            preserveBackup: true).ConfigureAwait(false);
     }
 
     internal const string SwapMarkerFileName = "portfolio.swap";
@@ -159,6 +409,7 @@ public sealed class UserPortfolioRepository : IUserPortfolioRepository, IDisposa
     internal const string TransactionsFileName = "transactions.parquet";
     internal const string CashFileName = "cash.parquet";
     internal const string CashBalancesFileName = "cash_balances.parquet";
+    public const string ExternalChangesFileName = "external_changes.json";
     private const string BackupSuffix = ".bak";
 
     // Every stored amount, quantity, price and rate is DECIMAL(precision, scale); the SQL type text is built from these two numbers only.
@@ -201,19 +452,15 @@ public sealed class UserPortfolioRepository : IUserPortfolioRepository, IDisposa
     internal static decimal ReadStoredDecimal(object value) =>
         Math.Round(Convert.ToDecimal(value, CultureInfo.InvariantCulture), DecimalScale, MidpointRounding.AwayFromZero);
 
-    private string SwapMarkerPath => Path.Combine(Path.GetDirectoryName(_positionsPath)!, SwapMarkerFileName);
-
-    /// <summary>
-    /// Replaces the four portfolio files with their freshly written temporary files so that a reader sees either all four old or all four new.
-    /// A marker file (the commit point) lists which targets existed before; each existing target is replaced with its old content kept as <c>.bak</c>.
-    /// If a replacement fails, or the process dies, <see cref="RecoverIncompleteSwap"/> puts the old content back. The marker is deleted only after the
-    /// last replacement, then the backups are removed (best effort: backups without a marker are never used).
-    /// </summary>
-    private void SwapInTemporaryFiles(IReadOnlyList<(string Temp, string Target)> pairs)
+    private static void SwapInTemporaryFiles(
+        string portfolioDirectory,
+        IReadOnlyList<(string Temp, string Target)> pairs,
+        ILogger logger)
     {
+        string swapMarkerPath = Path.Combine(portfolioDirectory, SwapMarkerFileName);
         // A plain write is enough for the marker: it is written before the first replacement, so a marker cut off by a crash belongs to a swap that has
         // changed nothing yet, and recovery ignores cut or unknown lines (Load_MarkerCutOffAtAnyLength_KeepsThePreviousStateAndRemovesTheMarker).
-        File.WriteAllLines(SwapMarkerPath, pairs.Select(p => (File.Exists(p.Target) ? "1|" : "0|") + Path.GetFileName(p.Target)));
+        File.WriteAllLines(swapMarkerPath, pairs.Select(p => (File.Exists(p.Target) ? "1|" : "0|") + Path.GetFileName(p.Target)));
         try
         {
             foreach (var (temp, target) in pairs)
@@ -230,44 +477,54 @@ public sealed class UserPortfolioRepository : IUserPortfolioRepository, IDisposa
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Swapping the portfolio files failed; restoring the previous state.");
+            logger.LogError(ex, "Swapping the portfolio files failed; restoring the previous state.");
             try
             {
-                RecoverIncompleteSwap();
+                RecoverIncompleteSwapInDirectory(portfolioDirectory, logger);
             }
             catch (Exception recoveryException)
             {
                 // The marker is still there, so the next load or save repeats the recovery.
-                _logger.LogError(recoveryException, "Restoring the previous portfolio state failed; it will be retried on the next load or save.");
+                logger.LogError(recoveryException, "Restoring the previous portfolio state failed; it will be retried on the next load or save.");
             }
 
             throw;
         }
 
-        File.Delete(SwapMarkerPath);
+        File.Delete(swapMarkerPath);
         foreach (var (_, target) in pairs)
         {
             try { File.Delete(target + BackupSuffix); }
-            catch (Exception ex) { _logger.LogWarning(ex, "Could not delete the portfolio backup {BackupFile}.", Path.GetFileName(target) + BackupSuffix); }
+            catch (Exception ex) { logger.LogWarning(ex, "Could not delete the portfolio backup {BackupFile}.", Path.GetFileName(target) + BackupSuffix); }
         }
     }
 
+    private void RecoverIncompleteSwap()
+        => RecoverIncompleteSwapInDirectory(_portfolioDir, _logger);
+
     /// <summary>
     /// Undoes a swap that did not finish: with a marker present every listed target that existed before gets its <c>.bak</c> back, every target that did not
-    /// exist before is deleted, then the marker goes. Backups left without a marker belong to a swap that did finish and are deleted. Only the four known
-    /// file names are ever touched; a marker line naming anything else is ignored.
+    /// exist before is deleted, then the marker goes. Backups left without a marker belong to a swap that did finish and are deleted. Only the known
+    /// target file names are ever touched; a marker line naming anything else is ignored.
     /// </summary>
-    private void RecoverIncompleteSwap()
+    internal static void RecoverIncompleteSwapInDirectory(string directory, ILogger logger)
     {
-        string directory = Path.GetDirectoryName(_positionsPath)!;
         if (!Directory.Exists(directory)) return;   // nothing was ever saved here
 
-        var targets = new[] { _positionsPath, _transactionsPath, _cashPath, _cashBalancesPath }
+        string swapMarkerPath = Path.Combine(directory, SwapMarkerFileName);
+        var targets = new[]
+            {
+                Path.Combine(directory, PositionsFileName),
+                Path.Combine(directory, TransactionsFileName),
+                Path.Combine(directory, CashFileName),
+                Path.Combine(directory, CashBalancesFileName),
+                Path.Combine(directory, ExternalChangesFileName),
+            }
             .ToDictionary(path => Path.GetFileName(path), path => path, StringComparer.OrdinalIgnoreCase);
 
-        if (File.Exists(SwapMarkerPath))
+        if (File.Exists(swapMarkerPath))
         {
-            foreach (string line in File.ReadAllLines(SwapMarkerPath))
+            foreach (string line in File.ReadAllLines(swapMarkerPath))
             {
                 int separator = line.IndexOf('|');
                 if (separator != 1 || !targets.TryGetValue(line[(separator + 1)..], out string? target)) continue;
@@ -283,14 +540,14 @@ public sealed class UserPortfolioRepository : IUserPortfolioRepository, IDisposa
                 }
             }
 
-            File.Delete(SwapMarkerPath);
-            _logger.LogInformation("Restored the previous portfolio files after an unfinished save ({Directory}).", Path.GetFileName(directory));
+            File.Delete(swapMarkerPath);
+            logger.LogInformation("Restored the previous portfolio files after an unfinished save ({Directory}).", Path.GetFileName(directory));
         }
 
         foreach (string target in targets.Values)
         {
             try { File.Delete(target + BackupSuffix); }
-            catch (Exception ex) { _logger.LogWarning(ex, "Could not delete the portfolio backup {BackupFile}.", Path.GetFileName(target) + BackupSuffix); }
+            catch (Exception ex) { logger.LogWarning(ex, "Could not delete the portfolio backup {BackupFile}.", Path.GetFileName(target) + BackupSuffix); }
         }
     }
 
@@ -363,18 +620,37 @@ public sealed class UserPortfolioRepository : IUserPortfolioRepository, IDisposa
     private async Task SavePortfolioInternalAsync(Portfolio portfolio, CancellationToken ct)
     {
         RecoverIncompleteSwap();
-        _logger.LogInformation("Saving portfolio. Positions path: {PositionsPath}, Transactions path: {TransactionsPath}, Cash path: {CashPath}, CashBalances path: {CashBalancesPath}", _positionsPath, _transactionsPath, _cashPath, _cashBalancesPath);
-        var positionsDir = Path.GetDirectoryName(_positionsPath);
-        if (!string.IsNullOrEmpty(positionsDir) && !Directory.Exists(positionsDir))
+        await WriteAndSwapPortfolioAsync(portfolio, ct).ConfigureAwait(false);
+    }
+
+    private Task WriteAndSwapPortfolioAsync(Portfolio portfolio, CancellationToken ct)
+        => WriteAndSwapPortfolioInDirectoryAsync(_dbManager, _portfolioDir, portfolio, _logger, extraSwapMember: null, beforeSwapAsync: null, ct);
+
+    internal static async Task WriteAndSwapPortfolioInDirectoryAsync(
+        DuckDBConnectionManager dbManager,
+        string portfolioDirectory,
+        Portfolio portfolio,
+        ILogger logger,
+        (string TempPath, string TargetPath)? extraSwapMember,
+        Func<CancellationToken, Task>? beforeSwapAsync,
+        CancellationToken ct)
+    {
+        string positionsPath = Path.Combine(portfolioDirectory, PositionsFileName);
+        string transactionsPath = Path.Combine(portfolioDirectory, TransactionsFileName);
+        string cashPath = Path.Combine(portfolioDirectory, CashFileName);
+        string cashBalancesPath = Path.Combine(portfolioDirectory, CashBalancesFileName);
+
+        logger.LogInformation("Saving portfolio. Positions path: {PositionsPath}, Transactions path: {TransactionsPath}, Cash path: {CashPath}, CashBalances path: {CashBalancesPath}", positionsPath, transactionsPath, cashPath, cashBalancesPath);
+        if (!string.IsNullOrEmpty(portfolioDirectory) && !Directory.Exists(portfolioDirectory))
         {
-            _logger.LogInformation("Creating directory: {Dir}", positionsDir);
-            Directory.CreateDirectory(positionsDir);
+            logger.LogInformation("Creating directory: {Dir}", portfolioDirectory);
+            Directory.CreateDirectory(portfolioDirectory);
         }
 
-        var tempPositions = _positionsPath + ".tmp";
-        var tempTransactions = _transactionsPath + ".tmp";
-        var tempCash = _cashPath + ".tmp";
-        var tempCashBalances = _cashBalancesPath + ".tmp";
+        var tempPositions = positionsPath + ".tmp";
+        var tempTransactions = transactionsPath + ".tmp";
+        var tempCash = cashPath + ".tmp";
+        var tempCashBalances = cashBalancesPath + ".tmp";
 
         // Cleanup leftovers
         try { if (File.Exists(tempPositions)) File.Delete(tempPositions); } catch { }
@@ -384,9 +660,9 @@ public sealed class UserPortfolioRepository : IUserPortfolioRepository, IDisposa
 
         try
         {
-            using (await _dbManager.AcquireLockAsync("SavePortfolio", ct).ConfigureAwait(false))
+            using (await dbManager.AcquireLockAsync("SavePortfolio", ct).ConfigureAwait(false))
             {
-                var connection = _dbManager.GetConnection();
+                var connection = dbManager.GetConnection();
                 if (connection is not DbConnection dbConnection)
                 {
                     throw new InvalidOperationException("Connection must be a DbConnection to support async operations.");
@@ -552,21 +828,36 @@ public sealed class UserPortfolioRepository : IUserPortfolioRepository, IDisposa
                 throw new InvalidOperationException("Failed to save one or more Parquet files correctly.");
             }
 
-            SwapInTemporaryFiles(new[]
+            if (beforeSwapAsync is not null)
             {
-                (tempPositions, _positionsPath),
-                (tempTransactions, _transactionsPath),
-                (tempCash, _cashPath),
-                (tempCashBalances, _cashBalancesPath),
-            });
+                await beforeSwapAsync(ct).ConfigureAwait(false);
+            }
+
+            var pairs = new List<(string Temp, string Target)>(5)
+            {
+                (tempPositions, positionsPath),
+                (tempTransactions, transactionsPath),
+                (tempCash, cashPath),
+                (tempCashBalances, cashBalancesPath),
+            };
+            if (extraSwapMember is { } extra)
+            {
+                pairs.Add(extra);
+            }
+
+            SwapInTemporaryFiles(portfolioDirectory, pairs, logger);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Exception thrown in SavePortfolioInternalAsync");
+            logger.LogError(ex, "Exception thrown in SavePortfolioInternalAsync");
             try { if (File.Exists(tempPositions)) File.Delete(tempPositions); } catch { }
             try { if (File.Exists(tempTransactions)) File.Delete(tempTransactions); } catch { }
             try { if (File.Exists(tempCash)) File.Delete(tempCash); } catch { }
             try { if (File.Exists(tempCashBalances)) File.Delete(tempCashBalances); } catch { }
+            if (extraSwapMember is { } extra)
+            {
+                try { if (File.Exists(extra.TempPath)) File.Delete(extra.TempPath); } catch { }
+            }
             throw;
         }
     }

@@ -81,6 +81,76 @@ public class ServiceCollectionExtensionsTests
         Assert.StartsWith(System.IO.Path.GetTempPath(), manager.DatabasePath, System.StringComparison.OrdinalIgnoreCase);
     }
 
+    // Run 1: the application's own registration must not reach the real Data/Portfolios from a test process.
+    [Fact]
+    public async System.Threading.Tasks.Task AddCommonServices_InATestProcess_PutsThePortfolioStoreBelowTheTemporaryFolder()
+    {
+        var services = new ServiceCollection();
+        services.AddCommonServices(new ConfigurationBuilder().Build());
+        await using var provider = services.BuildServiceProvider();
+
+        var repository = Assert.IsType<StockAnalyzer.Core.Services.UserPortfolioRepository>(
+            provider.GetRequiredService<StockAnalyzer.Core.Interfaces.IUserPortfolioRepository>());
+
+        Assert.StartsWith(System.IO.Path.GetTempPath(), repository.PortfolioDirectory, System.StringComparison.OrdinalIgnoreCase);
+    }
+
+    // Run 2: IUserPortfolioRepository and IPortfolioLedgerStore resolve to the same singleton, and PortfolioSummaryViewModel receives it.
+    [Fact]
+    public async System.Threading.Tasks.Task AddCommonServices_RegistersSameSingletonForRepositoryAndLedgerStore_AndInjectsIntoViewModel()
+    {
+        var services = new ServiceCollection();
+        services.AddCommonServices(new ConfigurationBuilder().Build());
+        services.AddViewModels();
+        await using var provider = services.BuildServiceProvider();
+
+        var repo = provider.GetRequiredService<StockAnalyzer.Core.Interfaces.IUserPortfolioRepository>();
+        var store = provider.GetRequiredService<StockAnalyzer.Core.Interfaces.IPortfolioLedgerStore>();
+        var vm = provider.GetRequiredService<StockAnalyzer.Avalonia.ViewModels.PortfolioSummaryViewModel>();
+
+        Assert.Same(repo, store);
+        const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var injected = typeof(StockAnalyzer.Avalonia.ViewModels.PortfolioSummaryViewModel).GetField("_ledgerStore", fields)!.GetValue(vm);
+        Assert.Same(store, injected);
+    }
+
+    // Run 5 (D-13): PortfoliosExternalSync:PollSeconds reaches ExternalPortfolioChangeMonitor and rejects non-integers with a warning.
+    [Fact]
+    public async System.Threading.Tasks.Task AddCommonServices_GivesThePortfolioMonitorTheConfiguredPollInterval()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new System.Collections.Generic.Dictionary<string, string?> { ["PortfoliosExternalSync:PollSeconds"] = "17" })
+            .Build();
+        var services = new ServiceCollection();
+        services.AddCommonServices(configuration);
+        await using var provider = services.BuildServiceProvider();
+
+        var monitor = provider.GetRequiredService<StockAnalyzer.Avalonia.Services.ExternalPortfolioChangeMonitor>();
+
+        Assert.Equal(System.TimeSpan.FromSeconds(17), monitor.PollInterval);
+    }
+
+    [Theory]
+    [InlineData("abc")]
+    [InlineData("5.5")]
+    [InlineData("99999999999")]
+    public async System.Threading.Tasks.Task AddCommonServices_GivesThePortfolioMonitorTheDefaultInterval_WhenThePollSecondsIsNotAnInteger(string configured)
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new System.Collections.Generic.Dictionary<string, string?> { ["PortfoliosExternalSync:PollSeconds"] = configured })
+            .Build();
+        var logger = new StockAnalyzer.Core.Tests.Services.CapturingLogger<StockAnalyzer.Avalonia.Services.ExternalPortfolioChangeMonitor>();
+        var services = new ServiceCollection();
+        services.AddCommonServices(configuration);
+        services.AddSingleton<Microsoft.Extensions.Logging.ILogger<StockAnalyzer.Avalonia.Services.ExternalPortfolioChangeMonitor>>(logger);
+        await using var provider = services.BuildServiceProvider();
+
+        var monitor = provider.GetRequiredService<StockAnalyzer.Avalonia.Services.ExternalPortfolioChangeMonitor>();
+
+        Assert.Equal(System.TimeSpan.FromSeconds(StockAnalyzer.Core.Models.Settings.PortfoliosExternalSyncSettings.DefaultPollSeconds), monitor.PollInterval);
+        Assert.Single(logger.Entries, entry => entry.Level == Microsoft.Extensions.Logging.LogLevel.Warning);
+    }
+
     [Fact]
     public void AddCommonServices_RegistersIIndicatorFactory()
     {

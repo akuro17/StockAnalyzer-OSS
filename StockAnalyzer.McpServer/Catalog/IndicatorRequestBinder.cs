@@ -1,6 +1,5 @@
 using System.Text.Json;
 using StockAnalyzer.Core.Models;
-using StockAnalyzer.Core.Models.Parameters;
 using StockAnalyzer.McpServer.Tools;
 
 namespace StockAnalyzer.McpServer.Catalog;
@@ -63,14 +62,6 @@ internal sealed class IndicatorRequestBinder
             CoreIndicatorSettings settings = _binder.Bind(entry, parameters, priceSource, path);
             IndicatorParameterRules.RequireUniverseGroupId(entry.Type, settings.ParameterObject, path);
             (TimeFrame? written, TimeFrame? own) = ReadTimeFrame(item, callFrame, path);
-            if (own is not null && settings.ParameterObject is ICrossTickerParameter)
-            {
-                throw new ToolException(
-                    ToolErrorCodes.InvalidArgument,
-                    $"{entry.Type} compares two symbols, whose bars are matched on the call's time frame, so it cannot have its own {TimeFrameKey}.",
-                    $"{path}.{TimeFrameKey}",
-                    $"Omit {TimeFrameKey} on this indicator (it then uses the call's {callFrame}).");
-            }
 
             requests.Add(new RequestedIndicator(
                 index,

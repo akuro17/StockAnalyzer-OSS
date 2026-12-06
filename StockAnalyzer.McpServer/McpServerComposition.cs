@@ -7,6 +7,7 @@ using Microsoft.Extensions.Options;
 using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Discussion;
 using StockAnalyzer.Core.Execution;
+using StockAnalyzer.Core.Interfaces;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Templates;
@@ -130,6 +131,9 @@ internal static class McpServerComposition
     /// <param name="enableNotesWrite">Offer the note tools (<c>--enable-notes-write</c>); without it the writer is neither registered nor built and its settings are never read.</param>
     /// <param name="noteWriteService">Only for tests: the writer the note tools use instead of the real one.</param>
     /// <param name="notesDirectory">Only for tests and hosts that keep the notes elsewhere: the folder of notes.db for both the reader and the writer.</param>
+    /// <param name="enablePortfolioWrite">Offer the portfolio transaction write tools (<c>--enable-portfolio-write</c>); without it the writer is neither registered nor built and its settings are never read.</param>
+    /// <param name="portfolioWriteService">Only for tests: the writer the portfolio tools use instead of the real one.</param>
+    /// <param name="portfoliosDirectory">Only for tests and hosts that keep the portfolio files elsewhere: the folder of Portfolios for both the reader and the writer.</param>
     public static McpServerRuntime Create(
         IConfiguration configuration,
         LogSink log,
@@ -155,7 +159,10 @@ internal static class McpServerComposition
         ITrainingLimitSource? trainingLimitSource = null,
         bool enableNotesWrite = false,
         INoteExternalWriteService? noteWriteService = null,
-        string? notesDirectory = null)
+        string? notesDirectory = null,
+        bool enablePortfolioWrite = false,
+        IPortfolioExternalWriteService? portfolioWriteService = null,
+        string? portfoliosDirectory = null)
     {
         McpLimits limits = configuration.GetSection(McpLimits.SectionName).Get<McpLimits>() ?? new McpLimits();
         McpLimitsContract.Validate(limits);
@@ -225,6 +232,33 @@ internal static class McpServerComposition
             }
 
             collection.AddStockAnalyzerNoteWriting();
+        }
+
+        if (portfoliosDirectory is not null)
+        {
+            // One registration: the reader and the writer move together.
+            collection.Replace(ServiceDescriptor.Singleton(PortfoliosLocation.FromDirectory(portfoliosDirectory)));
+        }
+
+        if (enablePortfolioWrite)
+        {
+            try
+            {
+                collection.AddSingleton(configuration.GetSection(PortfolioWriteSettings.SectionName).Get<PortfolioWriteSettings>() ?? new PortfolioWriteSettings());
+            }
+            catch (InvalidOperationException error)
+            {
+                throw new PortfolioWriteSettingsException(
+                    $"{PortfolioWriteSettings.SectionName}:{nameof(PortfolioWriteSettings.AllowModifyAppTransactions)} must be true or false.", error);
+            }
+
+            collection.AddSingleton<ILogger<PortfolioExternalWriteService>>(new LogSinkLogger<PortfolioExternalWriteService>(log));
+            if (portfolioWriteService is not null)
+            {
+                collection.AddSingleton(portfolioWriteService);
+            }
+
+            collection.AddStockAnalyzerPortfolioWriting();
         }
 
         // The portfolio preflight reads the same configured market-data folders as the other tools (not only the fixed Data folders).
@@ -428,6 +462,17 @@ internal static class McpServerComposition
                 tools.Add(new CreateNoteTool(writer, symbols, identity));
                 tools.Add(new UpdateNoteTool(writer, symbols, identity));
                 tools.Add(new DeleteNoteTool(writer, identity));
+            }
+
+            if (enablePortfolioWrite)
+            {
+                identity ??= new ClientIdentity();
+                var portfolioWriter = services.GetRequiredService<IPortfolioExternalWriteService>();
+                var portfolioWriteSettings = services.GetRequiredService<PortfolioWriteSettings>();
+                tools.Add(new GetPortfolioTransactionTool(portfolioWriter, portfolioWriteSettings));
+                tools.Add(new AddPortfolioTransactionTool(portfolioWriter, identity));
+                tools.Add(new UpdatePortfolioTransactionTool(portfolioWriter, identity));
+                tools.Add(new DeletePortfolioTransactionTool(portfolioWriter, identity));
             }
 
             List<IMcpTool> activeTools = McpToolsetCatalog.Filter(tools, toolsets);

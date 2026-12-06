@@ -107,4 +107,21 @@ public sealed class UserPortfolioRepositoryTransactionRoundTripTests : IDisposab
 
         Assert.Empty((await repository.LoadPortfolioAsync()).History);
     }
+
+    // F14 (Run 4 first step): a non-zero offset instant is stored as its UTC value (microseconds) and read back as the exact same instant.
+    [Fact]
+    public async Task SaveAndLoad_NonZeroOffsetExecutedAt_IsStoredAsUtcMicrosecondsAndReadBackAsSameInstant()
+    {
+        var nonZeroOffset = new DateTimeOffset(2026, 6, 1, 18, 30, 5, 123, TimeSpan.FromHours(9))
+            .AddTicks(4560); // 123.456 ms -> 123456 microseconds
+        var tx = MinimalTransaction(nonZeroOffset, Guid.NewGuid());
+
+        using var repository = new UserPortfolioRepository(Path.Combine(_root, "portfolio.json"));
+        await repository.SavePortfolioAsync(new Portfolio(10000m, new Dictionary<string, Position>(), new[] { tx }));
+
+        var loaded = Assert.Single((await repository.LoadPortfolioAsync()).History);
+        Assert.Equal(TimeSpan.Zero, loaded.ExecutedAt.Offset);
+        Assert.Equal(nonZeroOffset.ToUniversalTime(), loaded.ExecutedAt);
+        Assert.Equal(new DateTimeOffset(2026, 6, 1, 9, 30, 5, 123, TimeSpan.Zero).AddTicks(4560), loaded.ExecutedAt);
+    }
 }

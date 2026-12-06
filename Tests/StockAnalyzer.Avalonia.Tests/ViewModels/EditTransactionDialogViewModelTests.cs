@@ -431,4 +431,12 @@ public class EditTransactionDialogViewModelTests
         Assert.NotEqual(vm1.Result.Id, vm2.Result!.Id);
         Assert.Null(vm1.Result.RelatedTransactionId);
     }
+
+    [Fact]
+    public void Currencies_ReadsSharedSupportedCurrenciesFromPortfolioTransactionRules()
+    {
+        var vm = new EditTransactionDialogViewModel(_mockMarketDataProvider.Object, _dispatcherService, _mockLocalizationService.Object);
+
+        Assert.Same(PortfolioTransactionRules.SupportedCurrencies, vm.Currencies);
+    }
 }

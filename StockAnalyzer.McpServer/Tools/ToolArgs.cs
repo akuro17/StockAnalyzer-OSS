@@ -46,6 +46,21 @@ internal static class ToolArgs
         return null;
     }
 
+    public static decimal? Decimal(JsonElement arguments, string name)
+    {
+        if (!HasNonNullProperty(arguments, name, out JsonElement value))
+        {
+            return null;
+        }
+
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetDecimal(out decimal number))
+        {
+            throw new ToolException(ToolErrorCodes.InvalidArgument, $"Argument '{name}' must be a valid decimal number.", name);
+        }
+
+        return number;
+    }
+
     public static bool? Boolean(JsonElement arguments, string name)
         => HasNonNullProperty(arguments, name, out JsonElement value) ? value.GetBoolean() : null;
 

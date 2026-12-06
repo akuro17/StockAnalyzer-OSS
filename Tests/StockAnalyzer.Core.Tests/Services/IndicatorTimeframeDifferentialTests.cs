@@ -281,4 +281,159 @@ public sealed class IndicatorTimeframeDifferentialTests
         Assert.True(TimeFrame.D1 < TimeFrame.W1 && TimeFrame.W1 < TimeFrame.MN1);
         Assert.Equal(ascending, Enum.GetValues<TimeFrame>());
     }
+
+    // ---- cross-ticker oracle ---------------------------------------------------------------------------------------
+
+    private static List<CoreCandleData> SecondaryDailyCandles(int count = DailyCount)
+    {
+        var list = new List<CoreCandleData>(count);
+        var date = FirstMonday;
+        for (int i = 0; i < count; i++)
+        {
+            while (date.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
+            {
+                date = date.AddDays(1);
+            }
+
+            decimal close = 80m + (i * 11 % 19) + (i * 0.17m) + ((i % 4) * 0.29m);
+            list.Add(new CoreCandleData(date, close - 0.4m, close + 1.1m + (i % 2), close - 0.9m - (i % 3), close, 1500 + (i * 17 % 89)));
+            date = date.AddDays(1);
+        }
+
+        return list;
+    }
+
+    private static (int[] GroupOfBar, List<CoreCandleData> PeriodStartGroups) GroupWithPeriodStart(IReadOnlyList<CoreCandleData> daily, bool weekly)
+    {
+        static (int, int) KeyOf(DateTime d, bool weekly) => weekly ? (ISOWeek.GetYear(d), ISOWeek.GetWeekOfYear(d)) : (d.Year, d.Month);
+        static DateTime PeriodStartOf(DateTime d, bool weekly)
+        {
+            if (weekly)
+            {
+                int diff = ((int)d.DayOfWeek - (int)DayOfWeek.Monday + 7) % 7;
+                return d.Date.AddDays(-diff);
+            }
+
+            return new DateTime(d.Year, d.Month, 1, 0, 0, 0, d.Kind);
+        }
+
+        var groupOfBar = new int[daily.Count];
+        var groups = new List<CoreCandleData>();
+        (int, int)? current = null;
+        for (int i = 0; i < daily.Count; i++)
+        {
+            var c = daily[i];
+            var key = KeyOf(c.Timestamp, weekly);
+            if (current != key)
+            {
+                groups.Add(c with { Timestamp = PeriodStartOf(c.Timestamp, weekly) });
+                current = key;
+            }
+            else
+            {
+                var g = groups[^1];
+                groups[^1] = g with { High = Math.Max(g.High, c.High), Low = Math.Min(g.Low, c.Low), Close = c.Close, Volume = g.Volume + c.Volume };
+            }
+
+            groupOfBar[i] = groups.Count - 1;
+        }
+
+        return (groupOfBar, groups);
+    }
+
+    private static CoreIndicatorSettings CrossTickerSetting(IndicatorType type, int period, string comparisonSymbol, IndicatorTimeframe timeframe)
+    {
+        CoreIndicatorParameterBase parameter = type switch
+        {
+            IndicatorType.Correlation => new CoreCorrelationParameter { Period = period, ComparisonSymbol = comparisonSymbol },
+            IndicatorType.RollingBeta => new CoreRollingBetaParameter { Period = period, ComparisonSymbol = comparisonSymbol },
+            _ => throw new ArgumentOutOfRangeException(nameof(type))
+        };
+
+        var setting = new CoreIndicatorSettings
+        {
+            Id = "x",
+            TypeEnum = type,
+            IsEnabled = true,
+            ParameterObject = parameter
+        };
+        setting.Timeframe = timeframe;
+        return setting;
+    }
+
+    private static async Task<Dictionary<string, decimal?[]>> CrossTickerOracleAsync(
+        IReadOnlyList<CoreCandleData> dailyPrimary,
+        IReadOnlyList<CoreCandleData> dailySecondary,
+        bool weekly,
+        Func<CoreIndicatorSettings> make)
+    {
+        var (groupOfBarA, groupsA) = GroupWithPeriodStart(dailyPrimary, weekly);
+        var (_, groupsB) = GroupWithPeriodStart(dailySecondary, weekly);
+        var closedA = groupsA.Skip(1).ToList();
+        var closedB = groupsB.Skip(1).ToList();
+
+        var secondaryMap = new Dictionary<string, IReadOnlyList<CoreCandleData>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["BENCH"] = closedB
+        };
+
+        var reference = (await Service.CalculateIndicatorsAsync(
+            closedA,
+            new[] { make() },
+            secondaryMap,
+            weekly ? TimeFrame.W1 : TimeFrame.MN1,
+            CancellationToken.None))["x"];
+        Assert.True(reference.IsSuccessful, reference.ErrorMessage);
+
+        var expected = new Dictionary<string, decimal?[]>(StringComparer.OrdinalIgnoreCase);
+        foreach (string name in reference.SeriesNamesList)
+        {
+            var series = reference.GetSeries(name);
+            var values = new decimal?[dailyPrimary.Count];
+            for (int i = 0; i < dailyPrimary.Count; i++)
+            {
+                int k = groupOfBarA[i] - 2;
+                values[i] = k >= 0 && k < closedA.Count && k < series.Count ? series[k] : null;
+            }
+
+            expected[name] = values;
+        }
+
+        return expected;
+    }
+
+    [Theory]
+    [InlineData(IndicatorType.Correlation, IndicatorTimeframe.Weekly, true)]
+    [InlineData(IndicatorType.Correlation, IndicatorTimeframe.Monthly, false)]
+    [InlineData(IndicatorType.RollingBeta, IndicatorTimeframe.Weekly, true)]
+    [InlineData(IndicatorType.RollingBeta, IndicatorTimeframe.Monthly, false)]
+    public async Task CrossTickerHigherFrame_EqualsTheHandBuiltOracle_ForEveryNamedSeries(
+        IndicatorType type,
+        IndicatorTimeframe timeframe,
+        bool weekly)
+    {
+        var dailyPrimary = DailyCandles();
+        var dailySecondary = SecondaryDailyCandles();
+        var expected = await CrossTickerOracleAsync(
+            dailyPrimary,
+            dailySecondary,
+            weekly,
+            () => CrossTickerSetting(type, period: 5, "BENCH", IndicatorTimeframe.SameAsChart));
+
+        var rawMap = new Dictionary<string, IReadOnlyList<CoreCandleData>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["BENCH"] = dailySecondary
+        };
+
+        var result = (await Service.CalculateIndicatorsAsync(
+            dailyPrimary,
+            new[] { CrossTickerSetting(type, period: 5, "BENCH", timeframe) },
+            secondaryCandlesBySymbol: null,
+            rawSecondaryCandlesBySymbol: rawMap,
+            TimeFrame.D1,
+            endDate: null,
+            CancellationToken.None))["x"];
+
+        AssertEqualsOracle(result, expected);
+    }
 }

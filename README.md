@@ -131,7 +131,7 @@ Verify initial application startup:
 
 ## Workspace Layout
 
-On the first launch, the app creates a `Data/` directory to store your workspace files:
+Fresh builds, release packages, and the first launch prepare the `Data/` directory tree (and seed `StockAnalyzer.Python/tickers.json` with `["^GSPC"]`) to store your workspace files:
 
 ```text
 Data/
@@ -152,6 +152,7 @@ Data/
 │   └── Attachments/      # Chart image attachments for notes
 ├── Portfolios/           # Portfolio positions, cash balances, and trade records
 ├── PredictionMonitoring/ # ML model prediction telemetry and health monitoring
+├── Screening/            # Latest screening snapshot data
 ├── SourceIndicators/     # Custom source indicator pipeline definitions
 ├── Templates/            # Centralized templates (Indicators, Screeners, Columns, etc.)
 ├── TrainingArtifacts/    # Training outputs: TW/ (Training Wizard models and checkpoints), RL/, RLPortfolio/

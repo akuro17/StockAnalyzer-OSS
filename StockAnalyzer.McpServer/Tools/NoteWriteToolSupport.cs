@@ -1,5 +1,5 @@
-using System.Text;
 using System.Text.Json;
+using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services.Notes;
@@ -65,21 +65,7 @@ internal static class NoteWriteToolSupport
         static ToolException NotText() => new(ToolErrorCodes.InvalidArgument, $"Argument '{BodyArgument}' contains U+0000 or an unpaired surrogate.", BodyArgument);
     }
 
-    private static bool IsStorableText(string text)
-    {
-        ReadOnlySpan<char> rest = text;
-        while (!rest.IsEmpty)
-        {
-            if (Rune.DecodeFromUtf16(rest, out Rune rune, out int consumed) != System.Buffers.OperationStatus.Done || rune.Value == 0)
-            {
-                return false;
-            }
-
-            rest = rest[consumed..];
-        }
-
-        return true;
-    }
+    private static bool IsStorableText(string text) => StorableTextValidator.IsStorableText(text);
 
     /// <summary>The canonical symbol of the ticker list, or null when the argument is left out.</summary>
     public static async Task<string?> RelatedTickerAsync(JsonElement arguments, SymbolResolver symbols, CancellationToken cancellationToken)

@@ -7,7 +7,11 @@ scope: StockAnalyzer API Specification
 definition:
   items:
   - subject: Version
-    value: v4.4.3
+    value: v4.5.0
+  - subject: Versioning Policy
+    value: 'SemVer specification versioning: bump minor (x.Y.0) for new sections, indicators, or public APIs; bump patch (x.y.Z) for wording clarifications or fixes without API additions.'
+  - subject: DSL Built-in Functions
+    value: '1051 total (787 native + 264 ind_* bridge; CalculatorVersion 11; see api_specification_0230)'
   - subject: Target
     value: Core Library Indicators, Pipeline, and Infrastructure
 ```
@@ -4050,13 +4054,17 @@ definition:
     clauses:
     - fact: 'The reference date of MonthToDate, YearToDate and OneYear is taken from the stored data, never from the clock: the newest bar date (`Timestamp.Date` of the last bar) over all held symbols that have data; no series with data gives `DateTime.MinValue` and every symbol returns a start price of 0 (return NaN). It is computed once per call and is common to all symbols (owner decision D-12 A, 2026-11-13).'
     - fact: 'Boundary date from the reference date: MonthToDate = the first day of its month, YearToDate = 1 January of its year, OneYear = the same day one year earlier. The start price of a symbol is the close of the newest bar of that symbol strictly BEFORE the boundary date (a symbol whose data ends before the boundary uses its own last close). OneDay (previous bar) and FiveDays (five bars back) do not depend on the date. Before this change the boundary came from `DateTime.Now`, so the result changed with the day the code ran. If the symbol has no bar strictly before the boundary date (its first bar is on or after it), MonthToDate, YearToDate and OneYear give a start price of 0 (return NaN); OneDay and FiveDays still use the first bar when the series is shorter than 2 or 6 bars (owner decision D-1 B, 2026-11-15). Tests: `PortfolioPerformanceReferenceDateTests`.'
+  - subject: IPortfolioLedgerStore
+    value: Atomic cross-process read-modify-rebuild-write contract (`UpdateHistoryAsync(change, initialCash, ct) -> LedgerUpdateResult(Written, Portfolio)`). Implemented by `UserPortfolioRepository` and forwarded as the same singleton instance in Avalonia DI (`AddViewModels`).
   - subject: IUserPortfolioRepository
     value: Persistence abstraction.
   - subject: UserPortfolioRepository
     clauses:
-    - fact: Thread-safe through one `SemaphoreSlim` per instance.
-    - fact: Stores the portfolio as four parquet files (`positions`, `transactions`, `cash`, `cash_balances`) in a `Portfolios` folder; they are written through DuckDB `COPY` and read together as one state.
+    - fact: Thread-safe per instance (`SemaphoreSlim` `_ioLock`) and cross-process via exclusive file handle lease (`SchedulerFileLease.TryAcquire`, `FileShare.None`) on `<dataRoot>/portfolio.lock` (50 ms poll; `ApplicationLockTimeout = 30,000 ms`; read-only storage bypasses the file lock for `LoadPortfolioAsync` while preserving existing read-only behavior).
+    - fact: Stores the portfolio as four parquet files (`positions`, `transactions`, `cash`, `cash_balances` optional legacy compat) in `<dataRoot>/Portfolios` (`PortfoliosLocation`), written together under `<dataRoot>/Portfolios/portfolio.swap`; when `external_changes.json` is listed in `portfolio.swap` (external writer's 5th swap member), recovery restores/removes it alongside the 4 parquets, whereas recovering an application save leaves `external_changes.json` untouched.
+    - fact: Writes `<dataRoot>/portfolio.protocol.json` (`{"protocol":1}`) atomically via `AtomicJsonFile` inside the lock during writable `LoadPortfolioAsync`/`SavePortfolioAsync`/`UpdateHistoryAsync` when missing (external writer never writes it).
     - fact: Transaction rows are inserted with the DuckDB appender; optional values use explicit nulls.
+    - fact: 'UTC timestamp contract: writer appends `ExecutedAt.UtcDateTime` and reader restores `new DateTimeOffset(reader.GetDateTime(0), TimeSpan.Zero)` truncated to microseconds (`PortfolioTransactionRules.TruncateToMicrosecondsUtc`).'
     - fact: 'Every numeric column of the four files (cash, cash balance, quantity, average cost, price, fee, cash amount, target price, stop loss, commission, applied rate) is stored as `DECIMAL(28,10)`; earlier versions stored `DOUBLE`. The precision and the scale are the constants `DecimalPrecision` = 28 and `DecimalScale` = 10 of `UserPortfolioRepository`.'
     - fact: 'Write rule (storage layer only; the calculation side keeps full `decimal` precision): `ToStoredDecimal` rounds to ten decimals with `Math.Round(value, 10, MidpointRounding.AwayFromZero)` and throws `OverflowException` when the rounded magnitude is 10^18 or more (integer part limited to 18 digits). The rule runs in C# before the DuckDB parameter path and before the appender; a failing save changes none of the four files.'
     - fact: 'Read rule: `ReadStoredDecimal` applies `Convert.ToDecimal(value, CultureInfo.InvariantCulture)` and rounds to ten decimals. A `DECIMAL` value is unchanged. A legacy `DOUBLE` value is converted to 15 significant digits first, so a legacy file reads exactly as it will after its first save; the first save in the new format converts all four files. Known effect: a legacy value below 1 keeps fewer significant digits (`0.006666666666666667` reads as `0.0066666667`). A version that predates this change reads the `DECIMAL` files unchanged.'
@@ -4512,7 +4520,7 @@ definition:
     signature: 'static class in StockAnalyzer.Core.Models.Indicators'
     clauses:
     - fact: 'IsApplicable(ChartType) is true for time-based chart types that accept indicators.'
-    - fact: 'Resolve(IndicatorType, CoreIndicatorParameterBase?) returns Supported, SelfHandled (the two Pivot Points) or NotApplicable (Price, AnchoredVWAP, the block-chart indicators, BacktestIndicatorEligibility.NonCausalIndicatorTypes, two-ticker and universe-breadth types); SupportsIndicatorTimeframe is Resolve == Supported.'
+    - fact: 'Resolve(IndicatorType, CoreIndicatorParameterBase?) returns Supported (including all 18 ICrossTickerIndicator two-ticker types), SelfHandled (the two Pivot Points) or NotApplicable (Price, AnchoredVWAP, the block-chart indicators, BacktestIndicatorEligibility.NonCausalIndicatorTypes, and universe-breadth types); SupportsIndicatorTimeframe is Resolve == Supported.'
     - fact: 'HasOwnChainInput(settings) is true when SourceIndicatorId or DynamicPeriodIndicatorId is set; IsReferencedByOther(settings, all) is true when another indicator of the list reads it; ForceSameAsChart(settings) is the one reset used by the user defaults and the registered Source Indicator and Dynamic Period Driver lists.'
   - subject: IndicatorTimeframePlan.Classify(setting, chartFrame, chainParticipants)
     inputs: 'CoreIndicatorSettings, the chart TimeFrame, the ids from IndicatorTimeframePlan.CollectChainParticipants over the complete list'
@@ -4521,28 +4529,37 @@ definition:
     - fact: 'Order of the rules is policy, Same as Chart, chain, chart frame outside DataServiceTimeFrames.Supported, finer than the chart, equal to the chart, chart W1 with effective MN1, then Aligned.'
     - fact: 'IsRefused is true for FinerThanChart, SelfHandledFiner, MonthlyRequiresDailyChart and UnsupportedChartFrame; RefusalMessage(chartFrame) is the fixed English text of the failure.'
     errors:
-    - 'IndicatorResult.Failure with IndicatorTimeframeMessages.FinerThanChart(effective, chart), MonthlyRequiresDailyChart or UnsupportedChartFrame; InsufficientAggregatedBars when at most one period remains after the leading one is dropped.'
-  - subject: AnalysisPipelineService (synchronous, asynchronous, chained, and diagnostics branches)
+    - 'IndicatorResult.Failure with IndicatorTimeframeMessages.FinerThanChart(effective, chart), MonthlyRequiresDailyChart or UnsupportedChartFrame; InsufficientAggregatedBars when at most one period remains after the leading one is dropped; MissingRawSecondaryCandles when an Aligned cross-ticker indicator with non-blank ComparisonSymbol receives null rawSecondaryCandlesBySymbol or lacks the symbol key.'
+  - subject: ICrossTickerTimeFrameCalculation
+    signature: 'interface in StockAnalyzer.Core.Services.Analysis (CalculateIndicatorsAsync accepting secondaryCandlesBySymbol, rawSecondaryCandlesBySymbol, timeFrame, endDate, cancellationToken)'
+    clauses:
+    - fact: 'Additive capability implemented by AnalysisPipelineService and forwarded by ReadOnlyStockAnalyzerGateway without altering IAnalysisPipelineService, ICancellableIndicatorCalculation, ITimeFrameAwareIndicatorCalculation, or IReadOnlyStockAnalyzerGateway.'
+  - subject: AnalysisPipelineService (synchronous, asynchronous, chained, diagnostics, and cross-ticker MTF branches)
     preconditions:
     - 'NeedsPlan(setting) is true (a Timeframe other than SameAsChart, or a parameter object that is ISelfTimeframeParameter); otherwise the unchanged path runs and nothing is allocated.'
-    - 'When IPerformanceProfileService is active, CreateIndicatorForSetting falls back to IProfileAwareIndicator.ConfigureUnchecked on static range rejection across SameAsChart, Aligned multi-timeframe (IndicatorTimeframeCalculator.CalculateAsync), and chained paths (CalculateChainedIndicatorAsync / CalculateSeriesWithProfile), acquiring FIFO reservations from optional IResourceBudgetCoordinator (0.80 * MaxWorkingMemoryBudgetBytes ceiling) without blocking async ThreadPool workers, while logging non-blocking soft warnings and aggregating runtime slow warnings (>= 500 ms) via CalculateIndicatorsWithDiagnosticsAsync and IndicatorWorkloadEstimator.'
+    - 'When IPerformanceProfileService is active, CreateIndicatorForSetting falls back to IProfileAwareIndicator.ConfigureUnchecked on static range rejection across SameAsChart, Aligned multi-timeframe (IndicatorTimeframeCalculator.CalculateAsync), and chained paths (CalculateChainedIndicatorAsync / CalculateSeriesWithProfile), acquiring FIFO reservations from optional IResourceBudgetCoordinator (0.80 * MaxWorkingMemoryBudgetBytes ceiling) without blocking async ThreadPool workers, while logging non-blocking soft warnings and aggregating runtime slow warnings (>= 500 ms) via CalculateIndicatorsWithDiagnosticsAsync (6-arg and additive 7-arg rawSecondaryCandlesBySymbol overloads) and IndicatorWorkloadEstimator.'
     postconditions:
     - 'An Aligned indicator is calculated on the completed higher-frame bars (leading period dropped) and every named series is carried onto the chart bars with TimeframeAlignment.Align, so the value at a chart bar is that of the last closed period; the result is TimeframeAlignedIndicatorResult (CustomData and SignalProvider null; a series longer than the bars, such as the Ichimoku projection, is cut).'
+    - 'For Aligned cross-ticker indicators with non-blank ComparisonSymbol, IndicatorTimeframeFrameCache.GetSecondary causally cuts raw daily comparison bars at primaryEndDate.Date, aggregates via TimeFrameAggregator.AggregateToPeriodStart without forward-fill, drops the leading period, and injects the result (or empty array when <= 1 period exists) via the additive 8-arg IndicatorTimeframeCalculator.CalculateAsync, overriding any D1 secondaryCandlesBySymbol entry and matching by PeriodStart (PriceDataHelper.ExtractDateAlignedPriceSeries).'
   - subject: Persistence and normalisation
     clauses:
     - fact: 'DefaultCoreIndicatorSettings.AutoHeal resets Timeframe to SameAsChart for an undefined value, a type the setting does not apply to, or an indicator that reads another indicator; WorkspaceSettingsNormalizer resets the indicators that are read (one Cosmetic warning per reset, with its reason); IndicatorUserDefaultService and IndicatorListStore always store and return SameAsChart.'
   - subject: GetActiveWorkspaceTool (sa_get_active_workspace)
     clauses:
-    - fact: 'request.indicators[].timeFrame is written for Aligned indicators only; an indicator with IsRefused on the workspace frame is left out of request with a note and stays in activeIndicators.'
+    - fact: 'request.indicators[].timeFrame is written for Aligned indicators (including named cross-ticker indicators); an indicator with IsRefused on the workspace frame or an enabled cross-ticker indicator with an empty ComparisonSymbol is left out of request with a note and stays in activeIndicators.'
 related_ids: [api_specification_0100]
 source:
 - StockAnalyzer.Core/Models/IndicatorTimeframe.cs
 - StockAnalyzer.Core/Models/Indicators/IndicatorTimeframePolicy.cs
+- StockAnalyzer.Core/Services/Analysis/ICrossTickerTimeFrameCalculation.cs
 - StockAnalyzer.Core/Services/Analysis/IndicatorTimeframePlan.cs
 - StockAnalyzer.Core/Services/Analysis/IndicatorTimeframeCalculator.cs
+- StockAnalyzer.Core/Services/Analysis/AnalysisPipelineService.cs
+- StockAnalyzer.Core/ReadOnly/ReadOnlyStockAnalyzerGateway.cs
 verification:
 - Tests/StockAnalyzer.Core.Tests/Services/IndicatorTimeframeCalculatorTests.cs
 - Tests/StockAnalyzer.Core.Tests/Services/IndicatorTimeframeDifferentialTests.cs
+- Tests/StockAnalyzer.Avalonia.Tests/ViewModels/ChartViewModelIndicatorTimeframeTests.cs
 ```
 
 ### Source Indicator Infrastructure
@@ -8337,7 +8354,9 @@ definition:
     - subject: StoredPeriodLimits / StoredPeriodTiming (StockAnalyzer.Core.Models.Settings)
       value: 'Symbol cap (hard band [1, 20000], standard 10,000: every symbol of a large ticker table fits; owner decision 2026-10-14) and the debounce (400 ms). Code contracts, not settings. Measured on the real Data/Daily files copied under distinct names (median of three, warm cache): one connection per file 8 to 9 ms per file (7,086 files 63.6 s); one shared connection about 1.3 ms per file (200 files 0.27 s, 1,000 files 1.48 s, 3,000 files 4.50 s, 7,086 files 9.24 s). The work runs in the background and any input change cancels it; a symbol without a stored file costs a file-name probe only.'
     - subject: MarketDataSettings default folders (StockAnalyzer.Core.Models)
-      value: 'DefaultWeeklyDataPath = "Data/Weekly" and DefaultMonthlyDataPath = "Data/Monthly" join DefaultDailyDataPath and DefaultMetadataDataPath as the default-path constants; the WeeklyDataPath / MonthlyDataPath property initializers use them (values unchanged), and the Training Wizard family of the proposal resolves its folder from them.'
+      value: 'DefaultWeeklyDataPath = "Data/Weekly" and DefaultMonthlyDataPath = "Data/Monthly" join DefaultDailyDataPath and DefaultMetadataDataPath as the default-path constants; the WeeklyDataPath / MonthlyDataPath property initializers use them (values unchanged), and the Training Wizard family of the proposal resolves its folder from them. DefaultTickerListPath = "StockAnalyzer.Python/tickers.json" and SmartScreenerSettings.DefaultScreeningDataPath = "Data/Screening/latest_screening_data.json" provide SSoT path defaults.'
+    - subject: Fresh-install Data layout and default ticker list (StockAnalyzer.Core.Common / FreshInstallLayout.targets)
+      value: 'DataDirectoryLayout defines the 37 persistent relative directories under Data/ and EnsureAllDirectories (invoked in App.axaml.cs only when dataStorage.IsWritable is true; StockAnalyzer.McpServer and read-only startup perform zero directory creation). TickerListDefaults holds the shared immutable default ticker list ["^GSPC"] used by ParquetMarketDataProvider and update_daily.py when tickers.json is missing or empty. StockAnalyzer.Core/FreshInstallLayout.targets provisions all 37 Data/ folders and seeds tickers.json from StockAnalyzer.Python/tickers.example.json in build and publish outputs.'
     - subject: RlLocalParquetSession (StockAnalyzer.Core.Services.ReinforcementLearning, internal)
       value: 'One open in-memory DuckDB connection (threads and memory limit as in the single-file reader) with ReadDates(path, endExclusive, ct) and ReadMetadata(path); RlLocalParquetReader.ReadDates opens one session per call, so its behaviour is unchanged. A file that fails throws from that call only; the session stays usable. Not thread-safe. RlLocalParquetReader.CurrencyKey / QuoteTypeKey / ExchangeTimezoneKey / EquityQuoteType / MetadataFileSuffix (internal constants) name the three metadata columns, the equity quote type and the metadata file suffix for the new readers; ReadMetadata(DuckDBConnection, path) is the one definition of the metadata read.'
   - subject: Definitions
@@ -8975,7 +8994,7 @@ definition:
     constraints: 'Provides SSoT metadata bijection covering every entry in ExpressionCalculator.Functions (1051 entries; with ReturnKind delegating to ExpressionCalculator.GetFunctionReturnKind / CalculatorArrayFunctions.ReturnsArray and "if_gt"/"if_ge"/"if_eq" classified as ScalarOrArray).'
   - subject: '`DslIndicatorBindingCatalog` 2-Partition Registration (Wave-1..Wave-7B, 264 / 290 Target Indicators) & `CoreNatrIndicator` 1-Bar Guard'
     signature: 'DslIndicatorBindingCatalog.Wave1FunctionInfos ([785..793], 9 rows), DslIndicatorBindingCatalog.ExtendedFunctionInfos ([796..1050], 255 rows), DslIndicatorInputRole, DslIndicatorPriceSourceMode, DslIndicatorParameterKind, DslIndicatorUnit, DslIndicatorCostClass'
-    constraints: 'Keeps Wave1FunctionInfos frozen at [785..793] and mat_cov_cols/mat_corr_cols pinned at [794..795] while appending Wave-2..Wave-7B (255 rows covering W2A/2B, W3-1..W7B-4) at [796..1050] (1051 total DSL functions; 264 bridged single-ticker date-free indicators out of 290 registered). Extends DslIndicatorInputRole with Open (CandleData.IsValid pre-check), DslIndicatorPriceSourceMode (ForceClose vs PreserveEngineDefault), DslIndicatorParameterKind (Int, Decimal, Bool, Enum, Double), DslIndicatorUnit (Percent, PercentMinus100To0, IndexPoints, BooleanFlag, SignalFlag), and DslIndicatorCostClass (Light=8, Medium=64, Heavy=256, VeryHeavy=512). Auxiliary high-arity settings follow <= 8-argument curation pinned to Screener defaults, documented in docs/MCP/tools/sa_evaluate_expressions.md. CoreNatrIndicator guards i >= atr.Values.Count so N = 1 yields [null] (resolved as [fill] via SeriesLengthResolution.Exact) without affecting N >= 2.'
+    constraints: 'Disjoint ExpressionCalculator.Functions index partition: [0..784] (785 frozen v1..v10) + [785..793] (9 Wave1FunctionInfos ind_*) + [794..795] (2 mat_cov_cols/mat_corr_cols) + [796..1050] (255 ExtendedFunctionInfos Wave-2..Wave-7B ind_*, covering W2A/2B and W3-1..W7B-4) = 1051 total DSL functions (787 native + 264 bridged single-ticker date-free indicators out of 290 registered; all 1051 functions callable via sa_evaluate_expressions and DslWorkbench; intermediate Wave-2A/2B milestone [0..803] was 804 prior to Wave-3..Wave-7B adding 247 entries at [804..1050]). Extends DslIndicatorInputRole with Open (CandleData.IsValid pre-check), DslIndicatorPriceSourceMode (ForceClose vs PreserveEngineDefault), DslIndicatorParameterKind (Int, Decimal, Bool, Enum, Double), DslIndicatorUnit (Percent, PercentMinus100To0, IndexPoints, BooleanFlag, SignalFlag), and DslIndicatorCostClass (Light=8, Medium=64, Heavy=256, VeryHeavy=512). Auxiliary high-arity settings follow <= 8-argument curation pinned to Screener defaults, documented in docs/MCP/tools/sa_evaluate_expressions.md. CoreNatrIndicator guards i >= atr.Values.Count so N = 1 yields [null] (resolved as [fill] via SeriesLengthResolution.Exact) without affecting N >= 2.'
   - subject: '`IDialogService.ShowDslWorkbenchAsync`'
     signature: 'Task ShowDslWorkbenchAsync(string? initialSymbol = null)'
     constraints: 'Opens DslWorkbenchWindow modelessly and calls DslWorkbenchViewModel.InitializeInitialSymbol(initialSymbol) with optional default null preserving caller compatibility.'
@@ -9041,4 +9060,38 @@ verification:
 - 'Tests/StockAnalyzer.Core.Tests/Services/Notes/ExternalNoteChangeApplierTests.cs'
 - 'Tests/StockAnalyzer.Core.Tests/Services/Notes/NotesCacheForKeyTests.cs'
 - 'Tests/ReadOnly/NotesDatabaseLocationCompositionTests.cs'
+```
+
+## 42. Portfolio External Write Path
+
+```yaml
+id: api_specification_0232
+kind: api
+scope: 42. Portfolio External Write Path
+definition:
+  items:
+  - subject: '`IPortfolioExternalWriteService` / `PortfolioExternalWriteService` (`StockAnalyzer.Core.Services`)'
+    signature: 'AddAsync(PortfolioAddRequest, string? clientName, ct), UpdateAsync(PortfolioUpdateRequest, string? clientName, ct), DeleteAsync(Guid id, string expectedRevision, string? clientName, ct) -> PortfolioWriteResult(PortfolioWriteStatus Status, Guid Id, string? Revision, string? ErrorField = null, string? ErrorMessage = null); GetAsync(Guid id, ct) -> PortfolioGetResult(PortfolioWriteStatus Status, PortfolioReadItem? Item)'
+    inputs: 'PortfolioAddRequest(Id?, Type, ExecutedAt, Ticker?, Currency, Quantity?, PricePerUnit?, Fee?, CashAmount?, ExchangeRateToUsd?, Notes?, TargetPrice?, StopLoss?); PortfolioUpdateRequest(Id, ExpectedRevision, ExecutedAt?, Currency?, Quantity?, PricePerUnit?, Fee?, CashAmount?, ExchangeRateToUsd?, Notes?, TargetPrice?, StopLoss?, ClearFields); PortfolioClearFields (Notes, TargetPrice, StopLoss, All); PortfolioWriteSettings(AllowModifyAppTransactions = false), section AiIntegration:PortfolioWrite'
+    outputs: 'PortfolioWriteStatus: Added, AlreadyExists, Updated, Unchanged, Deleted, AlreadyDeleted, Found, NotFound, Conflict, Forbidden, LedgerInvalid, InvalidArgument, SymbolNotFound, NotReady, Busy, Unavailable; PortfolioReadItem(Transaction Row, string Revision, bool CreatedExternally)'
+    preconditions: '<dataRoot>/portfolio.protocol.json exists with {"protocol":1}, otherwise NotReady without creating Portfolios/ or touching parquet files; lock Wait uses ExternalLockTimeout (5,000 ms -> Busy)'
+    postconditions: 'Successful mutations rebuild with PortfolioManager.RebuildPortfolio(0m, nextHistory, PortfolioAccountingDefaults.CostBasis), take a pre-swap backup via PortfolioBackupManager (D-10), write external_changes.json as the 5th swap target, and prune to latest 20 numeric backups on commit (deleting partial backup on copy or post-swap failure). Add with retired MCP-deleted id returns Conflict; same values and MCP-created id returns AlreadyExists. Type and ticker are immutable on Update (D-11).'
+  - subject: '`PortfolioTransactionRules` (`StockAnalyzer.Core.Services`)'
+    signature: 'SupportedCurrencies (USD, JPY, EUR), SupportedTransactionTypes, TryParseExecutedAtWithOffset(text, out executedAt), TruncateToMicrosecondsUtc(value), RoundStored(value), BuildTransaction(...), ValidateNotes(notes), NormalizeAndValidate(PortfolioTransactionInput, DateTimeOffset nowUtc)'
+    constraints: 'Single SSoT for currency list, timestamp offset parsing (yyyy-MM-ddTHH:mm:ss[.f{1,7}](Z|+hh:mm|-hh:mm), non-future), 10-decimal rounding (ToStoredDecimal), StorableTextValidator check on Notes, Invariant I1 (PricePerUnit == Price.Amount, Fee == Commission.Amount), and cross-field trade vs cash-flow rules. Shared between EditTransactionDialogViewModel and PortfolioExternalWriteService.'
+  - subject: '`PortfolioRevision` and `PortfolioExternalChangeJournal`'
+    signature: 'PortfolioRevision.Of(Transaction) -> lowercase hex SHA-256 of canonical UTF-8 JSON array; PortfolioRevision.HasSameValues(left, right) -> excludes id and relatedTransactionId'
+    value: 'Portfolios/external_changes.json schema v1 {"version":1,"entries":[{"seq":long,"transactionId":guid,"operation":"add"|"update"|"delete","clientName":string|null,"changedAtUtc":string,"before":row|null}]}; entries stay even if the application later removes rows (D-14), deciding MCP ownership (createdExternally) and retired ids.'
+  - subject: 'Spelling Resolution & Unregistered Exit Exception'
+    constraints: 'Ticker validated with TickerSymbol.TryCanonicalizeNonSynthetic (canonical lowercase/dot -> uppercase/hyphen; synthetic formulas rejected); open same-side positions with matching canonical symbol win spelling (multiple spellings -> Conflict "ambiguous ticker spelling"), else latest history spelling, else canonical. Unregistered ticker is rejected with SymbolNotFound EXCEPT ExitLong/ExitShort exiting an open position on that side (D-6; SymbolResolver itself is unchanged).'
+  - subject: '`PortfoliosLocation` & `PortfolioBackupManager`'
+    signature: 'PortfoliosLocation(PortfolioDirectory): FromDirectory(string), Default(), DefaultDirectoryOverride; PortfolioBackups/<n:D8>_<yyyyMMddTHHmmssfffZ>/ retaining top 20 numeric n'
+  - subject: 'Registration'
+    value: 'AddStockAnalyzerPortfolioWriting() registers PortfoliosLocation, PortfolioWriteSettings, and IPortfolioExternalWriteService with TryAdd; ReadOnlyCore registers only PortfoliosLocation and FileReadOnlyPortfolioSource.'
+verification:
+- 'Tests/StockAnalyzer.Core.Tests/Models/PortfolioTransactionRulesTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Services/PortfolioExternalWriteServiceTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Services/PortfolioExternalWriteBackupTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Services/UserPortfolioRepositoryLockAndLedgerStoreTests.cs'
+- 'Tests/ReadOnly/PortfoliosLocationCompositionTests.cs'
 ```

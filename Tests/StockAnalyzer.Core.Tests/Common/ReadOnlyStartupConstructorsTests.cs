@@ -88,6 +88,57 @@ public class ReadOnlyStartupConstructorsTests
         }
     }
 
+    // ---- portfolios location ------------------------------------------------------------------------------------
+
+    [Fact]
+    public void PortfoliosLocation_DefaultInATestProcess_IsBelowTempAndCreatesNothing()
+    {
+        var location = PortfoliosLocation.Default();
+
+        Assert.StartsWith(Path.GetTempPath(), location.PortfolioDirectory, StringComparison.OrdinalIgnoreCase);
+        Assert.False(Directory.Exists(location.PortfolioDirectory));
+    }
+
+    [Fact]
+    public void ASwappedBaseDirectory_MovesTheDefaultPortfoliosFolderIntoIt_AndTheRedirectComesBack()
+    {
+        var redirected = PortfoliosLocation.Default();
+        using var fixture = ReadOnlyDataRootFixture.Create(readOnly: false);
+        using (fixture.UseAsBaseDirectory())
+        {
+            Assert.Equal(PortfoliosLocation.FromDirectory(Path.Combine(fixture.DataRoot, "Portfolios")), PortfoliosLocation.Default());
+        }
+
+        Assert.Equal(redirected, PortfoliosLocation.Default());
+        Assert.StartsWith(Path.GetTempPath(), redirected.PortfolioDirectory, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void UserPortfolioRepository_ReadOnly_StartsWithoutThrowing_AndCreatesNoFolder()
+    {
+        using var fixture = ReadOnlyDataRootFixture.Create();
+        using (fixture.UseAsBaseDirectory())
+        {
+            using var repository = new UserPortfolioRepository();
+
+            Assert.Equal(Path.Combine(fixture.DataRoot, "Portfolios"), repository.PortfolioDirectory);
+            Assert.Empty(Directory.GetFileSystemEntries(fixture.Root));
+        }
+    }
+
+    [Fact]
+    public void UserPortfolioRepository_Writable_CreatesPortfoliosFolderBelowDataRoot()
+    {
+        using var fixture = ReadOnlyDataRootFixture.Create(readOnly: false);
+        using (fixture.UseAsBaseDirectory())
+        {
+            using var repository = new UserPortfolioRepository();
+
+            Assert.Equal(Path.Combine(fixture.DataRoot, "Portfolios"), repository.PortfolioDirectory);
+            Assert.True(Directory.Exists(repository.PortfolioDirectory));
+        }
+    }
+
     // ---- market data provider -----------------------------------------------------------------------------------
 
     private static ParquetMarketDataProvider NewProvider(IDataStorageState? state) =>

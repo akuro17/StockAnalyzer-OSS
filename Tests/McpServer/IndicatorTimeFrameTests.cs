@@ -67,6 +67,24 @@ public sealed class IndicatorTimeFrameTests : IDisposable
         return world;
     }
 
+    private World WorldWithComparison(Func<int, decimal, decimal> mutateComparison)
+    {
+        var world = new World(ZigZag(), mutate: null, mutateComparison: mutateComparison);
+        _extra.Add(world);
+        return world;
+    }
+
+    private World WorldWithCustomComparison(
+        string comparisonSymbol,
+        IReadOnlyList<(DateTime Date, decimal Close)> comparisonBars,
+        bool registerTicker,
+        string? maxSecondarySymbols = null)
+    {
+        var world = new World(ZigZag(), comparisonSymbol, comparisonBars, registerTicker, maxSecondarySymbols);
+        _extra.Add(world);
+        return world;
+    }
+
     private static string Call(string frame, string indicators, string extra = "")
         => "{\"symbol\":\"MSFT\",\"timeFrame\":\"" + frame + "\",\"indicators\":" + indicators + extra + "}";
 
@@ -313,17 +331,222 @@ public sealed class IndicatorTimeFrameTests : IDisposable
     }
 
     [Fact]
-    public async Task ACrossTickerIndicatorKeepsTheCallsFrame()
+    public async Task ACrossTickerIndicatorSupportsWeeklyAndMonthlyOwnTimeFrame_WithStrictPeriodStartAlignmentAndNoRunningLeak()
     {
-        string pairOnWeekly = "{\"id\":\"p\",\"type\":\"PairRatio\",\"parameters\":{\"ComparisonSymbol\":\"" + Comparison + "\"},\"timeFrame\":\"W1\"}";
-        string pairNamedDaily = "{\"id\":\"p\",\"type\":\"PairRatio\",\"parameters\":{\"ComparisonSymbol\":\"" + Comparison + "\"},\"timeFrame\":\"D1\"}";
+        // Mutate comparison AAPL in the running week (2024-12-16..18) vs previous closed week (2024-12-09..15, past Monday 2024-12-09).
+        World alteredRunning = WorldWithComparison((index, close) => index >= DayIndex("2024-12-16") && index <= DayIndex(RunningWeekDate) ? close * 5m : close);
+        World alteredClosed = WorldWithComparison((index, close) => index >= DayIndex("2024-12-10") && index <= DayIndex("2024-12-15") ? close * 5m : close);
 
-        using JsonDocument refused = await _truth.CallRawAsync(Call("D1", List(pairOnWeekly)));
-        using JsonDocument accepted = await _truth.CallAsync(Call("D1", List(pairNamedDaily)));
+        string pairWeekly = "{\"id\":\"pr\",\"type\":\"PairRatio\",\"parameters\":{\"ComparisonSymbol\":\"" + Comparison + "\"},\"timeFrame\":\"W1\"}";
+        string corrMonthly = "{\"id\":\"corr\",\"type\":\"Correlation\",\"parameters\":{\"Period\":4,\"ComparisonSymbol\":\"" + Comparison + "\"},\"timeFrame\":\"MN1\"}";
+        string args = Call("D1", List(pairWeekly, corrMonthly), ",\"outputTailCount\":30,\"endDate\":\"" + RunningWeekDate + "\"");
 
-        Assert.Equal("INVALID_ARGUMENT", Code(refused));
-        Assert.Equal("indicators[0].timeFrame", Param(refused));
-        Assert.True(Ok(accepted).GetProperty("results").GetProperty("p").GetProperty("isSuccessful").GetBoolean());
+        using JsonDocument truth = await _truth.CallAsync(args);
+        using JsonDocument running = await alteredRunning.CallAsync(args);
+        using JsonDocument closed = await alteredClosed.CallAsync(args);
+
+        JsonElement truthRoot = Ok(truth);
+        Assert.Equal("W1", truthRoot.GetProperty("results").GetProperty("pr").GetProperty("timeFrame").GetString());
+        Assert.Equal("PreviousClosedPeriod", truthRoot.GetProperty("results").GetProperty("pr").GetProperty("alignment").GetString());
+        Assert.Equal("MN1", truthRoot.GetProperty("results").GetProperty("corr").GetProperty("timeFrame").GetString());
+        Assert.Equal("PreviousClosedPeriod", truthRoot.GetProperty("results").GetProperty("corr").GetProperty("alignment").GetString());
+
+        // Running week mutation must not leak into PreviousClosedPeriod values.
+        Assert.Equal(SeriesOf(truthRoot, "pr", "PairRatio"), SeriesOf(Ok(running), "pr", "PairRatio"));
+        Assert.Equal(SeriesOf(truthRoot, "corr", "Correlation"), SeriesOf(Ok(running), "corr", "Correlation"));
+
+        // Closed week mutation (Tue-Sun of 2024-12-09..15, after Monday) MUST affect 2024-12-16..18 values.
+        decimal?[] truthPair = SeriesOf(truthRoot, "pr", "PairRatio");
+        decimal?[] closedPair = SeriesOf(Ok(closed), "pr", "PairRatio");
+        Assert.Equal(truthPair[0], closedPair[0]);
+        Assert.NotEqual(truthPair[^1], closedPair[^1]);
+    }
+
+    [Fact]
+    public async Task AWeeklyCallSupportsMonthlyCrossTickerIndicator_AndPropagatesCompleteBarsOnlyCutoff()
+    {
+        string pairMonthly = "{\"id\":\"pm\",\"type\":\"PairRatio\",\"parameters\":{\"ComparisonSymbol\":\"" + Comparison + "\"},\"timeFrame\":\"MN1\"}";
+        string corrMonthly = "{\"id\":\"cm\",\"type\":\"Correlation\",\"parameters\":{\"Period\":4,\"ComparisonSymbol\":\"" + Comparison + "\"},\"timeFrame\":\"MN1\"}";
+
+        using JsonDocument normal = await _truth.CallAsync(Call("W1", List(pairMonthly, corrMonthly), ",\"outputTailCount\":15"));
+        using JsonDocument completeOnly = await _truth.CallAsync(Call("W1", List(pairMonthly, corrMonthly), ",\"outputTailCount\":15,\"completeBarsOnly\":true"));
+
+        JsonElement normalRoot = Ok(normal);
+        JsonElement completeRoot = Ok(completeOnly);
+        Assert.True(normalRoot.GetProperty("results").GetProperty("pm").GetProperty("isSuccessful").GetBoolean());
+        Assert.True(normalRoot.GetProperty("results").GetProperty("cm").GetProperty("isSuccessful").GetBoolean());
+        Assert.Equal("PreviousClosedPeriod", normalRoot.GetProperty("results").GetProperty("pm").GetProperty("alignment").GetString());
+        Assert.True(completeRoot.GetProperty("completeBarsOnly").GetBoolean());
+        Assert.True(completeRoot.GetProperty("results").GetProperty("pm").GetProperty("isSuccessful").GetBoolean());
+        Assert.Contains(SeriesOf(completeRoot, "pm", "PairRatio"), v => v.HasValue);
+    }
+
+    [Fact]
+    public async Task SparseComparisonTickerExceedingFiftyPercentMissingDays_IsNotExcludedOnOwnTimeFrame_AndHasNoForwardFill()
+    {
+        // Primary MSFT has 400 days (~57 weeks). Seed SPARSE with only 12 weeks (missing >75% of days/weeks).
+        var sparseBars = new List<(DateTime Date, decimal Close)>();
+        for (int w = 40; w < 52; w++)
+        {
+            DateTime monday = FirstDay.AddDays(w * 7);
+            for (int d = 0; d < 5; d++)
+            {
+                sparseBars.Add((monday.AddDays(d), 200m + w + d));
+            }
+        }
+
+        using var world = WorldWithCustomComparison("SPARSE", sparseBars, registerTicker: true);
+        string pairWeekly = "{\"id\":\"pr\",\"type\":\"PairRatio\",\"parameters\":{\"ComparisonSymbol\":\"SPARSE\"},\"timeFrame\":\"W1\"}";
+
+        using JsonDocument response = await world.CallAsync(Call("D1", List(pairWeekly), ",\"outputTailCount\":140"));
+        JsonElement root = Ok(response);
+        JsonElement pr = root.GetProperty("results").GetProperty("pr");
+        Assert.True(pr.GetProperty("isSuccessful").GetBoolean(), pr.GetRawText());
+        Assert.DoesNotContain(root.GetProperty("warnings").EnumerateArray(), w => w.GetString()!.Contains("Excluded comparison symbol", StringComparison.OrdinalIgnoreCase));
+
+        decimal?[] values = SeriesOf(root, "pr", "PairRatio");
+        DateTime[] dates = Timestamps(root);
+        // Weeks 40..51 are closed on weeks 41..52 -> non-null; weeks after week 52 (week 53+) must stay null (no forward-fill).
+        Assert.Contains(values, v => v.HasValue);
+        for (int i = 0; i < dates.Length; i++)
+        {
+            int closedPeriod = PeriodIndex(TimeFrame.W1, dates[i]) - 1;
+            if (closedPeriod >= 40 && closedPeriod <= 51)
+            {
+                Assert.NotNull(values[i]);
+            }
+            else if (closedPeriod >= 52)
+            {
+                Assert.Null(values[i]);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task BatchCrossTickerOwnTimeFrame_CachesPerSymbolFrameAndCutoff_AndEnforcesLimitsAndAllowUnregistered()
+    {
+        var secondaryBars = Enumerable.Range(0, StoredDays)
+            .Select(i => (FirstDay.AddDays(i), 150m + (i % 9) + (i * 0.2m)))
+            .ToList();
+        using var registeredWorld = WorldWithCustomComparison("BENCH", secondaryBars, registerTicker: true, maxSecondarySymbols: "1");
+
+        string singleArgs = "{\"symbol\":\"MSFT\",\"timeFrame\":\"D1\",\"indicators\":[{\"id\":\"pr\",\"type\":\"PairRatio\",\"parameters\":{\"ComparisonSymbol\":\"BENCH\"},\"timeFrame\":\"W1\"}],\"outputTailCount\":5}";
+        string batchArgs = "{\"symbols\":[\"MSFT\",\"AAPL\"],\"timeFrame\":\"D1\",\"indicators\":[{\"id\":\"pr\",\"type\":\"PairRatio\",\"parameters\":{\"ComparisonSymbol\":\"BENCH\"},\"timeFrame\":\"W1\"}],\"includeSeries\":true,\"outputTailCount\":5}";
+
+        using JsonDocument single = await registeredWorld.CallAsync(singleArgs);
+        registeredWorld.ResetReadCounts();
+        using JsonDocument batch = await registeredWorld.CallBatchAsync(batchArgs);
+
+        JsonElement singleResult = Ok(single).GetProperty("results").GetProperty("pr");
+        JsonElement batchRoot = Ok(batch);
+        Assert.Equal(2, batchRoot.GetProperty("succeededCount").GetInt32());
+        JsonElement msftItem = batchRoot.GetProperty("items").EnumerateArray().Single(i => i.GetProperty("symbol").GetString() == "MSFT");
+        Assert.Equal(singleResult.GetRawText(), msftItem.GetProperty("results").GetProperty("pr").GetRawText());
+        Assert.Equal(1, registeredWorld.CountOf("BENCH")); // cached once across both MSFT and AAPL in the batch
+
+        using var unregisteredWorld = WorldWithCustomComparison("OFFLIST", secondaryBars, registerTicker: false, maxSecondarySymbols: "1");
+        string offlistRejectedArgs = "{\"symbols\":[\"MSFT\",\"AAPL\"],\"timeFrame\":\"D1\",\"indicators\":[{\"id\":\"pr\",\"type\":\"PairRatio\",\"parameters\":{\"ComparisonSymbol\":\"OFFLIST\"},\"timeFrame\":\"W1\"}],\"includeSeries\":true,\"outputTailCount\":5,\"allowUnregistered\":false}";
+        string offlistAllowedArgs = offlistRejectedArgs.Replace("\"allowUnregistered\":false", "\"allowUnregistered\":true");
+
+        using JsonDocument unregisteredRejected = await unregisteredWorld.CallBatchRawAsync(offlistRejectedArgs);
+        Assert.Equal("SYMBOL_NOT_FOUND", Code(unregisteredRejected));
+
+        using JsonDocument unregisteredAllowed = await unregisteredWorld.CallBatchAsync(offlistAllowedArgs);
+        Assert.Equal(2, Ok(unregisteredAllowed).GetProperty("succeededCount").GetInt32());
+
+        // Enforces MaxSecondarySymbolsPerCall across OwnTimeFrame indicators.
+        string overLimitArgs = "{\"symbols\":[\"MSFT\"],\"timeFrame\":\"D1\",\"indicators\":[{\"id\":\"p1\",\"type\":\"PairRatio\",\"parameters\":{\"ComparisonSymbol\":\"AAPL\"},\"timeFrame\":\"W1\"},{\"id\":\"p2\",\"type\":\"PairRatio\",\"parameters\":{\"ComparisonSymbol\":\"OFFLIST\"},\"timeFrame\":\"W1\"}],\"allowUnregistered\":true}";
+        using JsonDocument overLimit = await unregisteredWorld.CallBatchRawAsync(overLimitArgs);
+        Assert.Equal("LIMIT_EXCEEDED", Code(overLimit));
+    }
+
+    [Theory]
+    [InlineData(TimeFrame.W1, "W1")]
+    [InlineData(TimeFrame.MN1, "MN1")]
+    public async Task ChartMtfPipeline_And_McpOwnTimeFrame_MatchWithZeroTolerance_ForNonRecursiveCrossTickerIndicators(
+        TimeFrame targetFrame,
+        string mcpFrame)
+    {
+        var secondaryBars = Enumerable.Range(0, StoredDays)
+            .Select(i => (FirstDay.AddDays(i), 80m + (i * 7 % 17) + (i * 0.15m)))
+            .ToList();
+        using var world = WorldWithCustomComparison("BENCH", secondaryBars, registerTicker: true);
+
+        string args = Call("D1", List(
+            "{\"id\":\"pr\",\"type\":\"PairRatio\",\"parameters\":{\"ComparisonSymbol\":\"BENCH\"},\"timeFrame\":\"" + mcpFrame + "\"}",
+            "{\"id\":\"corr\",\"type\":\"Correlation\",\"parameters\":{\"Period\":5,\"ComparisonSymbol\":\"BENCH\"},\"timeFrame\":\"" + mcpFrame + "\"}"),
+            ",\"outputTailCount\":150");
+        using JsonDocument mcpResponse = await world.CallAsync(args);
+        JsonElement mcpRoot = Ok(mcpResponse);
+
+        IReadOnlyList<CandleData> primaryDaily = await world.Gateway.GetCandlesAsync(Primary, TimeFrame.D1, StoredDays);
+        IReadOnlyList<CandleData> secondaryDaily = await world.Gateway.GetCandlesAsync("BENCH", TimeFrame.D1, StoredDays);
+        List<CoreCandleData> corePrimary = primaryDaily.Select(ToCore).ToList();
+        var rawMap = new Dictionary<string, IReadOnlyList<CoreCandleData>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["BENCH"] = secondaryDaily.Select(ToCore).ToList()
+        };
+
+        var pairSetting = CatalogProvider.GetDefaultSettings(IndicatorType.PairRatio, Factory)!;
+        pairSetting.Id = "pr";
+        pairSetting.IsEnabled = true;
+        ((CorePairRatioParameter)pairSetting.ParameterObject!).ComparisonSymbol = "BENCH";
+        pairSetting.Timeframe = targetFrame == TimeFrame.W1 ? IndicatorTimeframe.Weekly : IndicatorTimeframe.Monthly;
+
+        var corrSetting = CatalogProvider.GetDefaultSettings(IndicatorType.Correlation, Factory)!;
+        corrSetting.Id = "corr";
+        corrSetting.IsEnabled = true;
+        var corrParam = (CoreCorrelationParameter)corrSetting.ParameterObject!;
+        corrParam.Period = 5;
+        corrParam.ComparisonSymbol = "BENCH";
+        corrSetting.Timeframe = targetFrame == TimeFrame.W1 ? IndicatorTimeframe.Weekly : IndicatorTimeframe.Monthly;
+
+        var pipeline = (StockAnalyzer.Core.Services.Analysis.ICrossTickerTimeFrameCalculation)world.Gateway;
+        var chartResults = await pipeline.CalculateIndicatorsAsync(
+            corePrimary,
+            new[] { pairSetting, corrSetting },
+            secondaryCandlesBySymbol: null,
+            rawSecondaryCandlesBySymbol: rawMap,
+            TimeFrame.D1,
+            endDate: null,
+            CancellationToken.None);
+
+        decimal?[] mcpPair = SeriesOf(mcpRoot, "pr", "PairRatio");
+        decimal?[] mcpCorr = SeriesOf(mcpRoot, "corr", "Correlation");
+        decimal?[] chartPairTail = chartResults["pr"].MainValues.Skip(StoredDays - 150).ToArray();
+        decimal?[] chartCorrTail = chartResults["corr"].MainValues.Skip(StoredDays - 150).ToArray();
+
+        Assert.Equal(chartPairTail, mcpPair);
+        Assert.Equal(chartCorrTail, mcpCorr);
+    }
+
+    [Fact]
+    public async Task MixedFrameSparseComparisonTicker_ReportsExclusionOnDailyOnly_AndAllNullOnWeeklyWhenWarmupInsufficient()
+    {
+        var sparseBars = new List<(DateTime Date, decimal Close)>();
+        for (int w = 40; w < 52; w++)
+        {
+            DateTime monday = FirstDay.AddDays(w * 7);
+            for (int d = 0; d < 5; d++)
+            {
+                sparseBars.Add((monday.AddDays(d), 200m + w + d));
+            }
+        }
+
+        using var world = WorldWithCustomComparison("SPARSE", sparseBars, registerTicker: true);
+        string dailyPair = "{\"id\":\"d1\",\"type\":\"PairRatio\",\"parameters\":{\"ComparisonSymbol\":\"SPARSE\"}}";
+        string weeklyLongCorr = "{\"id\":\"w1\",\"type\":\"Correlation\",\"parameters\":{\"Period\":30,\"ComparisonSymbol\":\"SPARSE\"},\"timeFrame\":\"W1\"}";
+
+        using JsonDocument response = await world.CallAsync(Call("D1", List(dailyPair, weeklyLongCorr), ",\"outputTailCount\":10"));
+        JsonElement root = Ok(response);
+        JsonElement d1 = root.GetProperty("results").GetProperty("d1");
+        JsonElement w1 = root.GetProperty("results").GetProperty("w1");
+
+        Assert.False(d1.GetProperty("isSuccessful").GetBoolean());
+        Assert.Contains("was excluded", d1.GetProperty("errorMessage").GetString(), StringComparison.Ordinal);
+
+        Assert.False(w1.GetProperty("isSuccessful").GetBoolean());
+        Assert.Equal(CalculateIndicatorsTool.AllNullMessage, w1.GetProperty("errorMessage").GetString());
     }
 
     [Fact]
@@ -375,8 +598,9 @@ public sealed class IndicatorTimeFrameTests : IDisposable
         private readonly ReadOnlyDataTreeFixture _fixture;
         private readonly McpServerRuntime _runtime;
         private readonly ServiceProvider _services;
+        private readonly CalculateIndicatorsBatchToolTests.CountingGateway? _counter;
 
-        public World(IReadOnlyList<decimal> closes, Func<int, decimal, decimal>? mutate)
+        public World(IReadOnlyList<decimal> closes, Func<int, decimal, decimal>? mutate, Func<int, decimal, decimal>? mutateComparison = null)
         {
             _fixture = ReadOnlyDataTreeFixture.Create(closes.Count, Primary, Comparison);
             if (mutate is not null)
@@ -389,6 +613,13 @@ public sealed class IndicatorTimeFrameTests : IDisposable
                 }
             }
 
+            if (mutateComparison is not null)
+            {
+                List<decimal> altered = closes.Select((close, index) => mutateComparison(index, close)).ToList();
+                File.Delete(Path.Combine(_fixture.DailyDirectory, $"{Comparison}.parquet"));
+                ParquetFixtureBuilder.SeedDailyOhlcvFromCloses(_fixture.DailyDirectory, Comparison, altered);
+            }
+
             IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(McpTestSupport.DataTreeConfiguration(_fixture)).Build();
             _runtime = McpServerComposition.Create(configuration, new LogSink(new StringWriter()));
             _runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None).GetAwaiter().GetResult();
@@ -396,7 +627,47 @@ public sealed class IndicatorTimeFrameTests : IDisposable
             Gateway = _services.GetRequiredService<IReadOnlyStockAnalyzerGateway>();
         }
 
+        public World(
+            IReadOnlyList<decimal> closes,
+            string customComparisonSymbol,
+            IReadOnlyList<(DateTime Date, decimal Close)> comparisonBars,
+            bool registerTicker,
+            string? maxSecondarySymbols)
+        {
+            _fixture = registerTicker
+                ? ReadOnlyDataTreeFixture.Create(closes.Count, Primary, Comparison, customComparisonSymbol)
+                : ReadOnlyDataTreeFixture.Create(closes.Count, Primary, Comparison);
+
+            File.Delete(Path.Combine(_fixture.DailyDirectory, $"{customComparisonSymbol}.parquet"));
+            ParquetFixtureBuilder.SeedDailyOhlcvFromDatedCloses(_fixture.DailyDirectory, customComparisonSymbol, comparisonBars);
+
+            var configValues = new Dictionary<string, string?>(McpTestSupport.DataTreeConfiguration(_fixture));
+            if (maxSecondarySymbols is not null)
+            {
+                configValues["AiIntegration:MaxSecondarySymbolsPerCall"] = maxSecondarySymbols;
+            }
+
+            IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(configValues).Build();
+            CalculateIndicatorsBatchToolTests.CountingGateway? counter = null;
+            _runtime = McpServerComposition.Create(
+                configuration,
+                new LogSink(new StringWriter()),
+                gatewayWrapper: inner =>
+                {
+                    (IReadOnlyStockAnalyzerGateway wrapped, counter) = CalculateIndicatorsBatchToolTests.CountingGateway.Create(inner);
+                    return wrapped;
+                });
+            _counter = counter;
+            _runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None).GetAwaiter().GetResult();
+            _services = new ServiceCollection().AddStockAnalyzerReadOnlyCore(configuration).BuildServiceProvider();
+            Gateway = _services.GetRequiredService<IReadOnlyStockAnalyzerGateway>();
+        }
+
         public IReadOnlyStockAnalyzerGateway Gateway { get; }
+
+        public void ResetReadCounts() => _counter?.BarReads.Clear();
+
+        public int CountOf(string symbol) => _counter?.BarReads.GetValueOrDefault(symbol) ?? 0;
 
         public Task<string?> DispatchAsync(string message) => _runtime.Dispatcher.DispatchAsync(message, CancellationToken.None);
 
@@ -405,6 +676,11 @@ public sealed class IndicatorTimeFrameTests : IDisposable
 
         /// <summary>The raw response of a call (the caller reads the structured answer with Ok, or the error with the error helpers).</summary>
         public Task<JsonDocument> CallAsync(string argumentsJson) => CallRawAsync(argumentsJson);
+
+        public async Task<JsonDocument> CallBatchRawAsync(string argumentsJson)
+            => (await McpTestSupport.CallAsync(_runtime.Dispatcher, "sa_calculate_indicators_batch", argumentsJson))!;
+
+        public Task<JsonDocument> CallBatchAsync(string argumentsJson) => CallBatchRawAsync(argumentsJson);
 
         public void Dispose()
         {

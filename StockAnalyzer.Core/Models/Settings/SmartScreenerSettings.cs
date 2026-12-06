@@ -2,7 +2,9 @@ namespace StockAnalyzer.Core.Models.Settings;
 
 public class SmartScreenerSettings
 {
-    public string ScreeningDataPath { get; set; } = "Data/Screening/latest_screening_data.json";
+    public const string DefaultScreeningDataPath = "Data/Screening/latest_screening_data.json";
+
+    public string ScreeningDataPath { get; set; } = DefaultScreeningDataPath;
 
     public void Validate()
     {

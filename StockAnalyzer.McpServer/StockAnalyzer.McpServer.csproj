@@ -6,7 +6,10 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <ServerGarbageCollection>true</ServerGarbageCollection>
     <GarbageCollectionAdaptationMode>1</GarbageCollectionAdaptationMode>
+    <IsFreshInstallAppHost>true</IsFreshInstallAppHost>
   </PropertyGroup>
+
+  <Import Project="..\StockAnalyzer.Core\FreshInstallLayout.targets" />
 
   <ItemGroup>
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
@@ -26,8 +29,24 @@
 
   <ItemGroup>
     <!-- The GUI's appsettings.json is the single configuration source: linked, never copied into the repository. -->
-    <None Include="..\StockAnalyzer.Avalonia\appsettings.json" Link="appsettings.json" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\StockAnalyzer.Avalonia\appsettings.json')" />
+    <None Include="..\StockAnalyzer.Avalonia\appsettings.json" Link="appsettings.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Condition="Exists('..\StockAnalyzer.Avalonia\appsettings.json')" />
     <!-- Externalized MCP tool reference docs deployed beside the executable and in publish outputs. -->
     <None Include="..\docs\MCP\**\*.md" Link="docs\MCP\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Condition="Exists('..\docs\MCP')" />
+    <!-- Python scripts and default drawing assets for standalone McpServer builds/publishes. -->
+    <None Include="..\StockAnalyzer.Python\**\*" Exclude="$(_FreshInstallPythonExcludes)">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      <Link>StockAnalyzer.Python\%(RecursiveDir)%(Filename)%(Extension)</Link>
+    </None>
+    <None Include="..\StockAnalyzer.Core\Models\IndicatorType.cs">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      <Link>StockAnalyzer.Python\training\contracts\IndicatorType.cs</Link>
+    </None>
+    <None Include="..\StockAnalyzer.Avalonia\Assets\Icons\Drawings\**\*.*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      <Link>Data\Drawings\%(RecursiveDir)%(Filename)%(Extension)</Link>
+    </None>
   </ItemGroup>
 </Project>

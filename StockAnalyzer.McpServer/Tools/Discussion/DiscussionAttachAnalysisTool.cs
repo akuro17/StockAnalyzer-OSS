@@ -176,7 +176,7 @@ internal sealed class DiscussionAttachAnalysisTool : IMcpTool, IDynamicExecution
     private static bool IsAllowed(RegisteredTool registered)
         => !registered.Tool.IsExecution
             && registered.Tool is not IMcpImageTool
-            && registered.Tool is not INotesWriteTool
+            && registered.Tool is not IUserDataWriteTool
             && registered.Tool is not DiscussionToolBase and not DiscussionAttachAnalysisTool and not SearchToolsTool and not InvokeToolProxyTool;
 
     private static void WriteIdentity(Utf8JsonWriter writer, string sessionId, string token)

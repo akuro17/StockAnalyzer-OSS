@@ -85,35 +85,40 @@ internal static class PortfolioHistoryJson
         {
             Transaction transaction = ordered[i];
             writer.WriteStartObject();
-            writer.WriteString("id", IdText(transaction.Id));
-            writer.WriteString("executedAt", ToolJson.FormatTimestampUtc(transaction.ExecutedAt));
-            writer.WriteString("type", TransactionTypeName(transaction.Type));
-            if (transaction.Ticker is not null)
-            {
-                writer.WriteString("ticker", transaction.Ticker);
-            }
-
-            writer.WriteNumber("quantity", transaction.Quantity);
-            writer.WriteNumber("pricePerUnit", transaction.PricePerUnit);
-            WriteCurrency(writer, "priceCurrency", transaction.Price.Currency);
-            writer.WriteNumber("cashAmount", transaction.CashAmount);
-            writer.WriteNumber("fee", transaction.Fee);
-            WriteCurrency(writer, "commissionCurrency", transaction.Commission.Currency);
-            if (transaction.AppliedRate is { } rate)
-            {
-                writer.WriteStartObject("appliedRate");
-                writer.WriteString("baseCurrency", rate.BaseCurrency.Value);
-                writer.WriteString("quoteCurrency", rate.QuoteCurrency.Value);
-                writer.WriteNumber("rate", rate.Rate);
-                writer.WriteString("asOf", ToolJson.FormatDate(rate.AsOf));
-                writer.WriteEndObject();
-            }
-
+            WriteTransactionCoreProperties(writer, transaction);
             writer.WriteEndObject();
         }
 
         writer.WriteEndArray();
         writer.WriteEndObject();
+    }
+
+    /// <summary>Writes the transaction fields shared with <c>includeTransactions</c> (without annotations or enclosing braces).</summary>
+    public static void WriteTransactionCoreProperties(Utf8JsonWriter writer, Transaction transaction)
+    {
+        writer.WriteString("id", IdText(transaction.Id));
+        writer.WriteString("executedAt", ToolJson.FormatTimestampUtc(transaction.ExecutedAt));
+        writer.WriteString("type", TransactionTypeName(transaction.Type));
+        if (transaction.Ticker is not null)
+        {
+            writer.WriteString("ticker", transaction.Ticker);
+        }
+
+        writer.WriteNumber("quantity", transaction.Quantity);
+        writer.WriteNumber("pricePerUnit", transaction.PricePerUnit);
+        WriteCurrency(writer, "priceCurrency", transaction.Price.Currency);
+        writer.WriteNumber("cashAmount", transaction.CashAmount);
+        writer.WriteNumber("fee", transaction.Fee);
+        WriteCurrency(writer, "commissionCurrency", transaction.Commission.Currency);
+        if (transaction.AppliedRate is { } rate)
+        {
+            writer.WriteStartObject("appliedRate");
+            writer.WriteString("baseCurrency", rate.BaseCurrency.Value);
+            writer.WriteString("quoteCurrency", rate.QuoteCurrency.Value);
+            writer.WriteNumber("rate", rate.Rate);
+            writer.WriteString("asOf", ToolJson.FormatDate(rate.AsOf));
+            writer.WriteEndObject();
+        }
     }
 
     private static void WriteEnvelope(Utf8JsonWriter writer, int totalCount, int returnedCount)

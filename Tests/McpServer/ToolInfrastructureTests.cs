@@ -104,6 +104,8 @@ public sealed class ToolInfrastructureTests
             "BACKTEST_ARITHMETIC_OVERFLOW",
             // Added with the note tools (--enable-notes-write).
             "NOTE_NOT_FOUND", "CONFLICT",
+            // Added with the portfolio write tools (--enable-portfolio-write).
+            "TRANSACTION_NOT_FOUND",
             // Added with the discussion board (--enable-discussion), appended at the end in this order.
             "DISCUSSION_NOT_FOUND", "DISCUSSION_CLOSED", "PARTICIPANT_NOT_JOINED", "NOT_YOUR_TURN", "RATE_LIMITED", "HUB_RESET", "HUB_UNAVAILABLE",
         };

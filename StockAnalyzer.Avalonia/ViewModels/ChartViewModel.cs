@@ -1286,13 +1286,29 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                 }
                 else
                 {
+                    // A chart type that draws no time-based bars ignores the indicator time frame: the pipeline gets Same as Chart clones and the originals are flagged.
+                    var timeframeSettings = ApplyChartTypeTimeframePolicy(snapshotSettings, chartType, out var ignoredTimeframeSettings);
+                    ignoredTimeframeForUi = ignoredTimeframeSettings;
+                    var pipelineSettings = ApplyDynamicUniverseGroupId(timeframeSettings, effectiveDynamicGroupId);
+
                     Dictionary<string, IReadOnlyList<CoreCandleData?>>? secondaryCandlesBySymbol = null;
-                    var comparisonSymbols = snapshotSettings
-                        .Where(s => s.IsEnabled && s.ParameterObject is StockAnalyzer.Core.Models.Parameters.ICrossTickerParameter ctp && !string.IsNullOrWhiteSpace(ctp.ComparisonSymbol))
-                        .Select(s => ((StockAnalyzer.Core.Models.Parameters.ICrossTickerParameter)s.ParameterObject!).ComparisonSymbol.Trim().ToUpperInvariant())
-                        .Where(sym => !string.IsNullOrEmpty(sym))
-                        .Distinct(StringComparer.OrdinalIgnoreCase)
-                        .ToList();
+                    Dictionary<string, IReadOnlyList<CoreCandleData>>? rawSecondaryCandlesBySymbol = null;
+                    var coreTimeFrame = timeFrame.ToCoreTimeFrame();
+                    bool pipelineSupportsRawMtf = _analysisPipelineService is Core.Services.Analysis.ICrossTickerTimeFrameCalculation;
+                    HashSet<string>? chainParticipants = null;
+                    if (pipelineSettings.Any(s => s.IsEnabled
+                        && s.Timeframe != IndicatorTimeframe.SameAsChart
+                        && s.ParameterObject is StockAnalyzer.Core.Models.Parameters.ICrossTickerParameter ctp
+                        && !string.IsNullOrWhiteSpace(ctp.ComparisonSymbol)))
+                    {
+                        chainParticipants = Core.Services.Analysis.IndicatorTimeframePlan.CollectChainParticipants(pipelineSettings);
+                    }
+
+                    var comparisonSymbols = ExtractComparisonSymbols(
+                        pipelineSupportsRawMtf ? pipelineSettings : snapshotSettings,
+                        pipelineSupportsRawMtf && chainParticipants is not null
+                            ? s => Core.Services.Analysis.IndicatorTimeframePlan.Classify(s, coreTimeFrame, chainParticipants).Mode != Core.Services.Analysis.IndicatorTimeframeMode.Aligned
+                            : null);
 
                     if (comparisonSymbols.Count > 0 && !string.IsNullOrEmpty(symbol))
                     {
@@ -1325,7 +1341,6 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                         if (externalSymbols.Count > 0)
                         {
                             var aligner = alignerService ?? new ComparisonDataAligner(dataService);
-                            var coreTimeFrame = timeFrame.ToCoreTimeFrame();
                             try
                             {
                                 int alignCandleCount = extensionActive ? targetCandles.Count : snapshotCandles.Count;
@@ -1362,11 +1377,66 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                         }
                     }
 
+                    // 3. Load un-forward-filled raw D1 comparison candles for higher-timeframe cross-ticker indicators
+                    if (pipelineSupportsRawMtf
+                        && !string.IsNullOrEmpty(symbol)
+                        && targetCandles.Count > 0
+                        && chainParticipants is not null)
+                    {
+                        var mtfComparisonSymbols = ExtractComparisonSymbols(
+                            pipelineSettings,
+                            s => Core.Services.Analysis.IndicatorTimeframePlan.Classify(s, coreTimeFrame, chainParticipants).Mode == Core.Services.Analysis.IndicatorTimeframeMode.Aligned);
 
-                    // A chart type that draws no time-based bars ignores the indicator time frame: the pipeline gets Same as Chart clones and the originals are flagged.
-                    var timeframeSettings = ApplyChartTypeTimeframePolicy(snapshotSettings, chartType, out var ignoredTimeframeSettings);
-                    ignoredTimeframeForUi = ignoredTimeframeSettings;
-                    var pipelineSettings = ApplyDynamicUniverseGroupId(timeframeSettings, effectiveDynamicGroupId);
+                        if (mtfComparisonSymbols.Count > 0)
+                        {
+                            rawSecondaryCandlesBySymbol = new Dictionary<string, IReadOnlyList<CoreCandleData>>(StringComparer.OrdinalIgnoreCase);
+                            DateTime primaryEndDate = targetCandles[^1].Timestamp.Date;
+                            var selfSource = extensionActive ? targetCandles : snapshotCandles;
+
+                            foreach (var sym in mtfComparisonSymbols)
+                            {
+                                cts.Token.ThrowIfCancellationRequested();
+                                if (SymbolHelper.IsSameSymbol(sym, symbol))
+                                {
+                                    rawSecondaryCandlesBySymbol[sym] = selfSource;
+                                    rawSecondaryCandlesBySymbol[symbol] = selfSource;
+                                    continue;
+                                }
+
+                                CoreCandleData[] rawArray;
+                                try
+                                {
+                                    var loadedRaw = await dataService.LoadCandlesAsync(sym, TimeFrame.D1, 0).ConfigureAwait(false);
+                                    if (loadedRaw != null && loadedRaw.Count > 0)
+                                    {
+                                        var filtered = new List<CoreCandleData>(loadedRaw.Count);
+                                        for (int i = 0; i < loadedRaw.Count; i++)
+                                        {
+                                            var c = loadedRaw[i];
+                                            if (c.Timestamp.Date <= primaryEndDate)
+                                            {
+                                                filtered.Add(new CoreCandleData(c.Timestamp, c.Open, c.High, c.Low, c.Close, c.Volume));
+                                            }
+                                        }
+                                        rawArray = filtered.ToArray();
+                                    }
+                                    else
+                                    {
+                                        rawArray = Array.Empty<CoreCandleData>();
+                                    }
+                                }
+                                catch (OperationCanceledException) { return; }
+                                catch (Exception ex)
+                                {
+                                    System.Diagnostics.Debug.WriteLine($"Error loading raw comparison data for {sym}: {ex.Message}");
+                                    rawArray = Array.Empty<CoreCandleData>();
+                                }
+
+                                // Always register the requested key (even when empty) so missing market data yields all-nulls rather than a contract error.
+                                rawSecondaryCandlesBySymbol[sym] = rawArray;
+                            }
+                        }
+                    }
 
                     dispatcher.Post<(ChartViewModel vm, int id, CancellationTokenSource cts)>(static state =>
                     {
@@ -1414,6 +1484,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                                 targetCandles,
                                 pipelineSettings,
                                 secondaryCandlesBySymbol,
+                                rawSecondaryCandlesBySymbol,
                                 timeFrame.ToCoreTimeFrame(),
                                 endDate: null,
                                 cts.Token).ConfigureAwait(false);
@@ -1425,9 +1496,18 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                         }
                         else
                         {
-                            results = _analysisPipelineService is Core.Services.Analysis.ITimeFrameAwareIndicatorCalculation tfPipeline
-                                ? await tfPipeline.CalculateIndicatorsAsync(targetCandles, pipelineSettings, secondaryCandlesBySymbol, timeFrame.ToCoreTimeFrame(), cts.Token).ConfigureAwait(false)
-                                : await _analysisPipelineService.CalculateIndicatorsAsync(targetCandles, pipelineSettings, secondaryCandlesBySymbol);
+                            results = _analysisPipelineService is Core.Services.Analysis.ICrossTickerTimeFrameCalculation crossTickerPipeline
+                                ? await crossTickerPipeline.CalculateIndicatorsAsync(
+                                    targetCandles,
+                                    pipelineSettings,
+                                    secondaryCandlesBySymbol,
+                                    rawSecondaryCandlesBySymbol,
+                                    timeFrame.ToCoreTimeFrame(),
+                                    endDate: null,
+                                    cts.Token).ConfigureAwait(false)
+                                : _analysisPipelineService is Core.Services.Analysis.ITimeFrameAwareIndicatorCalculation tfPipeline
+                                    ? await tfPipeline.CalculateIndicatorsAsync(targetCandles, pipelineSettings, secondaryCandlesBySymbol, timeFrame.ToCoreTimeFrame(), cts.Token).ConfigureAwait(false)
+                                    : await _analysisPipelineService.CalculateIndicatorsAsync(targetCandles, pipelineSettings, secondaryCandlesBySymbol);
                         }
                     }
                     finally
@@ -1614,6 +1694,33 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
         ignored = affected;
         return replaced ?? settings;
+    }
+
+    private static List<string> ExtractComparisonSymbols(
+        IEnumerable<CoreIndicatorSettings> settings,
+        Func<CoreIndicatorSettings, bool>? predicate = null)
+    {
+        var result = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var s in settings)
+        {
+            if (!s.IsEnabled || (predicate is not null && !predicate(s)))
+            {
+                continue;
+            }
+
+            if (s.ParameterObject is StockAnalyzer.Core.Models.Parameters.ICrossTickerParameter ctp
+                && !string.IsNullOrWhiteSpace(ctp.ComparisonSymbol))
+            {
+                string trimmed = ctp.ComparisonSymbol.Trim().ToUpperInvariant();
+                if (!string.IsNullOrEmpty(trimmed) && seen.Add(SymbolHelper.NormalizeSymbol(trimmed)))
+                {
+                    result.Add(trimmed);
+                }
+            }
+        }
+
+        return result;
     }
 
     private static bool HasEmptyUniverseGroupId(CoreIndicatorSettings setting) =>

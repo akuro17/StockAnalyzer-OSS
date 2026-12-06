@@ -352,7 +352,7 @@ public class DslCrossTickerIndicatorsTests
         Assert.DoesNotContain(type, BacktestIndicatorEligibility.NonCausalIndicatorTypes);
         Assert.Contains(type, BacktestIndicatorEligibility.SynchronousCalculationUnsupportedTypes);
         Assert.Equal(BacktestIndicatorViolationReason.SynchronousCalculationUnsupported, BacktestIndicatorEligibility.Check(type, null));
-        Assert.False(IndicatorTimeframePolicy.SupportsIndicatorTimeframe(type)); // a two-symbol type is always calculated on the chart bars (IndicatorTimeframeSupport.NotApplicable)
+        Assert.True(IndicatorTimeframePolicy.SupportsIndicatorTimeframe(type)); // two-symbol types support settings-level indicator timeframe
     }
 
     [Theory]

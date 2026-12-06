@@ -17,6 +17,32 @@ public static class TickerSymbol
     public static string Canonicalize(string symbol) => symbol.Trim().ToUpperInvariant().Replace('.', '-');
 
     /// <summary>
+    /// Validates and canonicalizes a single non-synthetic symbol (no formula operators or internal whitespace).
+    /// Returns <c>false</c> when the symbol is not well formed for single-symbol use.
+    /// </summary>
+    public static bool TryCanonicalizeNonSynthetic(string? symbol, out string canonical)
+    {
+        if (!IsWellFormed(symbol) || symbol!.IndexOfAny(new[] { '+', '/', '*' }) >= 0)
+        {
+            canonical = string.Empty;
+            return false;
+        }
+
+        string trimmed = symbol.Trim();
+        for (int i = 0; i < trimmed.Length; i++)
+        {
+            if (char.IsWhiteSpace(trimmed[i]))
+            {
+                canonical = string.Empty;
+                return false;
+            }
+        }
+
+        canonical = Canonicalize(trimmed);
+        return true;
+    }
+
+    /// <summary>
     /// True when <paramref name="symbol"/> is safe to map to a file name: non-empty after trimming, at most
     /// <see cref="MaxLength"/> characters, and free of path separators, drive separators, parent-directory
     /// segments and control characters.

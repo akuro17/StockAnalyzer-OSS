@@ -76,4 +76,31 @@ public sealed class ChartViewModelIndicatorTimeframeTests
         Assert.Same(settings, result);
         Assert.Null(ignored);
     }
+
+    [Fact]
+    public void CrossTickerCorrelation_PreservesTimeframeOnApplicableChart_AndIsIgnoredOnNonApplicableChart()
+    {
+        var correlation = new CoreIndicatorSettings
+        {
+            Id = "corr",
+            TypeEnum = IndicatorType.Correlation,
+            ParameterObject = new CoreCorrelationParameter { Period = 10, ComparisonSymbol = "SPY" },
+            IsEnabled = true
+        };
+        correlation.Timeframe = IndicatorTimeframe.Weekly;
+        var settings = new List<CoreIndicatorSettings> { correlation };
+
+        var applicableResult = ChartViewModel.ApplyChartTypeTimeframePolicy(settings, ChartType.Candlestick, out var applicableIgnored);
+        Assert.Same(settings, applicableResult);
+        Assert.Null(applicableIgnored);
+        Assert.Equal(IndicatorTimeframe.Weekly, correlation.Timeframe);
+
+        var nonApplicableResult = ChartViewModel.ApplyChartTypeTimeframePolicy(settings, ChartType.Renko, out var nonApplicableIgnored);
+        Assert.Single(nonApplicableResult);
+        Assert.NotSame(correlation, nonApplicableResult[0]);
+        Assert.Equal(IndicatorTimeframe.SameAsChart, nonApplicableResult[0].Timeframe);
+        Assert.Equal(IndicatorTimeframe.Weekly, correlation.Timeframe);
+        Assert.NotNull(nonApplicableIgnored);
+        Assert.Equal(new[] { correlation }, nonApplicableIgnored!.ToArray());
+    }
 }

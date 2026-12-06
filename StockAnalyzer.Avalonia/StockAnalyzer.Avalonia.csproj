@@ -7,7 +7,10 @@
     <ApplicationIcon>Assets\avalonia-logo.ico</ApplicationIcon>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <UsedAvaloniaProducts></UsedAvaloniaProducts>
+    <IsFreshInstallAppHost>true</IsFreshInstallAppHost>
   </PropertyGroup>
+
+  <Import Project="..\StockAnalyzer.Core\FreshInstallLayout.targets" />
 
   <PropertyGroup Condition="'$(Configuration)' == 'Debug'">
     <DefineConstants>$(DefineConstants);DESIGN_TIME</DefineConstants>
@@ -118,11 +121,6 @@
   <ItemGroup>
     <ProjectReference Include="..\StockAnalyzer.Core\StockAnalyzer.Core.csproj" />
   </ItemGroup>
-
-  <!-- Auto-create appsettings.json from example if missing for seamless OSS onboarding -->
-  <Target Name="CopyAppSettings" BeforeTargets="PrepareForBuild">
-    <Copy SourceFiles="appsettings.example.json" DestinationFiles="appsettings.json" Condition="!Exists('appsettings.json')" />
-  </Target>
 
   <!-- Copy default drawing assets from Assets to solution-level Data\Drawings\ and target output directory after build -->
   <Target Name="CopyDefaultDrawingAssets" AfterTargets="Build">

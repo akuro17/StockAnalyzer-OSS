@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using StockAnalyzer.Core.Analysis;
+using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Interfaces;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Analysis;
@@ -34,7 +35,7 @@ public sealed record IndicatorPipelineRunResult(
 /// Default implementation of the Analysis Pipeline Service with DAG dependency resolution
 /// for Indicator-on-Indicator chaining and dynamic adaptive modulation.
 /// </summary>
-public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableIndicatorCalculation, ITimeFrameAwareIndicatorCalculation
+public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableIndicatorCalculation, ITimeFrameAwareIndicatorCalculation, ICrossTickerTimeFrameCalculation
 {
     private readonly IReverseWatchAnalysisService _reverseWatchService;
     private readonly IPythonService? _pythonService;
@@ -453,9 +454,11 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
                                 indicator,
                                 context,
                                 frameCache,
+                                candles[^1].Timestamp,
                                 candles.Count,
                                 timeframePlan.EffectiveFrame,
                                 setting.DisplayName,
+                                rawSecondaryCandlesBySymbol: null,
                                 CancellationToken.None)).GetAwaiter().GetResult();
                         }
                         else
@@ -516,7 +519,7 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
         IEnumerable<CoreIndicatorSettings> settings,
         IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData?>>? secondaryCandlesBySymbol,
         CancellationToken cancellationToken)
-        => CalculateIndicatorsCoreAsync(candles, settings, secondaryCandlesBySymbol, candles != null && candles.Count > 1 ? InferTimeFrame(candles) : TimeFrame.D1, endDate: null, collectedWarnings: null, cancellationToken);
+        => CalculateIndicatorsCoreAsync(candles, settings, secondaryCandlesBySymbol, rawSecondaryCandlesBySymbol: null, candles != null && candles.Count > 1 ? InferTimeFrame(candles) : TimeFrame.D1, endDate: null, collectedWarnings: null, cancellationToken);
 
     /// <inheritdoc />
     public Task<Dictionary<string, IIndicatorResult>> CalculateIndicatorsAsync(
@@ -525,7 +528,7 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
         IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData?>>? secondaryCandlesBySymbol,
         TimeFrame timeFrame,
         CancellationToken cancellationToken = default)
-        => CalculateIndicatorsCoreAsync(candles, settings, secondaryCandlesBySymbol, timeFrame, endDate: null, collectedWarnings: null, cancellationToken);
+        => CalculateIndicatorsCoreAsync(candles, settings, secondaryCandlesBySymbol, rawSecondaryCandlesBySymbol: null, timeFrame, endDate: null, collectedWarnings: null, cancellationToken);
 
     /// <inheritdoc />
     public Task<Dictionary<string, IIndicatorResult>> CalculateIndicatorsAsync(
@@ -535,19 +538,68 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
         TimeFrame timeFrame,
         DateOnly? endDate,
         CancellationToken cancellationToken = default)
-        => CalculateIndicatorsCoreAsync(candles, settings, secondaryCandlesBySymbol, timeFrame, endDate, collectedWarnings: null, cancellationToken);
+        => CalculateIndicatorsCoreAsync(candles, settings, secondaryCandlesBySymbol, rawSecondaryCandlesBySymbol: null, timeFrame, endDate, collectedWarnings: null, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<Dictionary<string, IIndicatorResult>> CalculateIndicatorsAsync(
+        IReadOnlyList<CoreCandleData> candles,
+        IEnumerable<CoreIndicatorSettings> settings,
+        IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData?>>? secondaryCandlesBySymbol,
+        IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData>>? rawSecondaryCandlesBySymbol,
+        TimeFrame timeFrame,
+        DateOnly? endDate = null,
+        CancellationToken cancellationToken = default)
+        => CalculateIndicatorsCoreAsync(candles, settings, secondaryCandlesBySymbol, rawSecondaryCandlesBySymbol, timeFrame, endDate, collectedWarnings: null, cancellationToken);
 
     /// <summary>
     /// Executes the async indicator pipeline and captures aggregated profile soft warnings,
     /// estimated workload ops, and runtime slow-execution notices (&gt;= 500 ms).
     /// </summary>
-    public async Task<IndicatorPipelineRunResult> CalculateIndicatorsWithDiagnosticsAsync(
+    public Task<IndicatorPipelineRunResult> CalculateIndicatorsWithDiagnosticsAsync(
         IReadOnlyList<CoreCandleData> candles,
         IEnumerable<CoreIndicatorSettings> settings,
         IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData?>>? secondaryCandlesBySymbol = null,
         TimeFrame? timeFrame = null,
         DateOnly? endDate = null,
         CancellationToken cancellationToken = default)
+        => CalculateIndicatorsWithDiagnosticsCoreAsync(
+            candles,
+            settings,
+            secondaryCandlesBySymbol,
+            rawSecondaryCandlesBySymbol: null,
+            timeFrame,
+            endDate,
+            cancellationToken);
+
+    /// <summary>
+    /// Executes the async indicator pipeline with optional un-forward-filled raw daily comparison candles
+    /// for higher-timeframe cross-ticker indicators and captures aggregated diagnostics.
+    /// </summary>
+    public Task<IndicatorPipelineRunResult> CalculateIndicatorsWithDiagnosticsAsync(
+        IReadOnlyList<CoreCandleData> candles,
+        IEnumerable<CoreIndicatorSettings> settings,
+        IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData?>>? secondaryCandlesBySymbol,
+        IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData>>? rawSecondaryCandlesBySymbol,
+        TimeFrame? timeFrame = null,
+        DateOnly? endDate = null,
+        CancellationToken cancellationToken = default)
+        => CalculateIndicatorsWithDiagnosticsCoreAsync(
+            candles,
+            settings,
+            secondaryCandlesBySymbol,
+            rawSecondaryCandlesBySymbol,
+            timeFrame,
+            endDate,
+            cancellationToken);
+
+    private async Task<IndicatorPipelineRunResult> CalculateIndicatorsWithDiagnosticsCoreAsync(
+        IReadOnlyList<CoreCandleData> candles,
+        IEnumerable<CoreIndicatorSettings> settings,
+        IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData?>>? secondaryCandlesBySymbol,
+        IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData>>? rawSecondaryCandlesBySymbol,
+        TimeFrame? timeFrame,
+        DateOnly? endDate,
+        CancellationToken cancellationToken)
     {
         TimeFrame effectiveFrame = timeFrame
             ?? (candles != null && candles.Count > 1 ? InferTimeFrame(candles) : TimeFrame.D1);
@@ -561,6 +613,7 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
             candles!,
             settings,
             secondaryCandlesBySymbol,
+            rawSecondaryCandlesBySymbol,
             effectiveFrame,
             endDate,
             collectedWarnings,
@@ -577,6 +630,7 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
         IReadOnlyList<CoreCandleData> candles,
         IEnumerable<CoreIndicatorSettings> settings,
         IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData?>>? secondaryCandlesBySymbol,
+        IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData>>? rawSecondaryCandlesBySymbol,
         TimeFrame timeFrame,
         DateOnly? endDate,
         List<string>? collectedWarnings,
@@ -680,9 +734,11 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
                                 indicator,
                                 context,
                                 frameCache,
+                                candles[^1].Timestamp,
                                 candles.Count,
                                 timeframePlan.EffectiveFrame,
                                 setting.DisplayName,
+                                rawSecondaryCandlesBySymbol,
                                 cancellationToken,
                                 indicatorWarnings).ConfigureAwait(false);
                         }
@@ -810,25 +866,37 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
     }
 
     internal static IReadOnlyList<CoreCandleData?>? ResolveSecondaryCandles(IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData?>>? secondaryCandlesBySymbol, string symbol)
-    {
-        if (secondaryCandlesBySymbol == null || string.IsNullOrWhiteSpace(symbol)) return null;
+        => TryResolveBySymbol(secondaryCandlesBySymbol, symbol, out var secCandles) ? secCandles : null;
 
-        var key = symbol.Trim();
-        if (secondaryCandlesBySymbol.TryGetValue(key, out var secCandles))
+    internal static bool TryResolveBySymbol<T>(
+        IReadOnlyDictionary<string, T>? map,
+        string symbol,
+        out T value)
+    {
+        if (map == null || string.IsNullOrWhiteSpace(symbol))
         {
-            return secCandles;
+            value = default!;
+            return false;
         }
 
-        var normKey = key.TrimStart('^').Replace('.', '-');
-        foreach (var kvp in secondaryCandlesBySymbol)
+        var key = symbol.Trim();
+        if (map.TryGetValue(key, out value!))
         {
-            if (string.Equals(kvp.Key.TrimStart('^').Replace('.', '-'), normKey, StringComparison.OrdinalIgnoreCase))
+            return true;
+        }
+
+        var normKey = SymbolHelper.NormalizeSymbol(key);
+        foreach (var kvp in map)
+        {
+            if (string.Equals(SymbolHelper.NormalizeSymbol(kvp.Key), normKey, StringComparison.OrdinalIgnoreCase))
             {
-                return kvp.Value;
+                value = kvp.Value;
+                return true;
             }
         }
 
-        return null;
+        value = default!;
+        return false;
     }
 
     private static void SyncPriceSource(CoreIndicatorSettings setting, CoreIndicatorBase baseInd)
@@ -1051,12 +1119,29 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
         ICoreIndicator indicator,
         IExecutionContext context,
         IndicatorTimeframeFrameCache frameCache,
+        DateTime primaryEndDate,
         int sourceCandleCount,
         TimeFrame effectiveFrame,
         string displayName,
+        IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData>>? rawSecondaryCandlesBySymbol,
         CancellationToken cancellationToken,
         ICollection<string>? diagnosticWarnings = null)
     {
+        IReadOnlyList<CoreCandleData>? secondaryHigherFrameCandles = null;
+        if (indicator is ICrossTickerIndicator crossInd && !string.IsNullOrWhiteSpace(crossInd.ComparisonSymbol))
+        {
+            if (!TryResolveBySymbol(rawSecondaryCandlesBySymbol, crossInd.ComparisonSymbol, out var rawSecondary)
+                || rawSecondary is null)
+            {
+                return IndicatorResult.Failure(IndicatorTimeframeMessages.MissingRawSecondaryCandles);
+            }
+
+            secondaryHigherFrameCandles = rawSecondary.Count == 0
+                ? Array.Empty<CoreCandleData>()
+                : frameCache.GetSecondary(crossInd.ComparisonSymbol, effectiveFrame, rawSecondary, primaryEndDate)
+                  ?? Array.Empty<CoreCandleData>();
+        }
+
         List<string>? profileWarnings = null;
         var profileResources = indicator is IProfileAwareIndicator && _performanceProfileService is not null
             ? _performanceProfileService.ResolveEffectiveResources()
@@ -1084,6 +1169,7 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
                 context,
                 frameCache,
                 effectiveFrame,
+                secondaryHigherFrameCandles,
                 profileResources,
                 profileWarnings,
                 cancellationToken).ConfigureAwait(false);

@@ -169,8 +169,7 @@ public partial class EditTransactionDialogViewModel : ViewModelBase, IDisposable
         _lastAppliedRateValue = null;
     }
 
-    private static readonly CurrencyCode[] CachedCurrencies = new[] { CurrencyCode.USD, CurrencyCode.JPY, CurrencyCode.EUR };
-    public CurrencyCode[] Currencies => CachedCurrencies;
+    public IReadOnlyList<CurrencyCode> Currencies => PortfolioTransactionRules.SupportedCurrencies;
 
     // Lower bounds of the numeric boxes (the one definition is PortfolioInputLimits; the view binds to these).
     public decimal MinTradeQuantity => PortfolioInputLimits.MinTradeQuantity;
@@ -373,11 +372,7 @@ public partial class EditTransactionDialogViewModel : ViewModelBase, IDisposable
     [RelayCommand(CanExecute = nameof(CanSave))]
     private void Save()
     {
-        ExchangeRate? rate = null;
-        if (SelectedCurrency != CurrencyCode.USD && AppliedRateValue.HasValue)
-        {
-            rate = new ExchangeRate(SelectedCurrency, CurrencyCode.USD, AppliedRateValue.Value, ExecutedAt.GetValueOrDefault(DateTime.UtcNow));
-        }
+        var executedAt = new DateTimeOffset(ExecutedAt.GetValueOrDefault(DateTime.UtcNow));
 
         if (Type != TransactionType.ExitLong && Type != TransactionType.ExitShort)
         {
@@ -385,23 +380,21 @@ public partial class EditTransactionDialogViewModel : ViewModelBase, IDisposable
             _lastAppliedRateValue = AppliedRateValue;
         }
 
-        Result = new Transaction(
-            new DateTimeOffset(ExecutedAt.GetValueOrDefault(DateTime.UtcNow)),
-            Type,
-            IsBuyOrSell ? Ticker.Trim().ToUpperInvariant() : null,
-            IsBuyOrSell ? Quantity : 0m,
-            IsBuyOrSell ? PricePerUnit : 0m,
-            IsDepositOrWithdrawal ? CashAmount : 0m,
-            IsBuyOrSell ? Fee : 0m,
-            Notes,
-            IsBuyOrSell ? TargetPrice : null,
-            IsBuyOrSell ? StopLoss : null,
+        Result = PortfolioTransactionRules.BuildTransaction(
+            executedAt: executedAt,
+            type: Type,
+            ticker: IsBuyOrSell ? Ticker.Trim().ToUpperInvariant() : null,
+            quantity: Quantity,
+            pricePerUnit: PricePerUnit,
+            cashAmount: CashAmount,
+            fee: Fee,
+            currency: SelectedCurrency,
+            exchangeRateToUsd: AppliedRateValue,
+            notes: Notes,
+            targetPrice: TargetPrice,
+            stopLoss: StopLoss,
             id: _editingId,
-            relatedTransactionId: _editingRelatedId,
-            price: new Money(IsBuyOrSell ? PricePerUnit : (IsDepositOrWithdrawal ? CashAmount : 0m), SelectedCurrency),
-            commission: new Money(IsBuyOrSell ? Fee : 0m, SelectedCurrency),
-            appliedRate: rate
-        );
+            relatedTransactionId: _editingRelatedId);
     }
 
     private bool CanSave()

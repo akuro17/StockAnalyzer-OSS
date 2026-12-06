@@ -107,8 +107,9 @@ public static class ReadOnlyCoreServiceCollectionExtensions
             PathDiscovery.ResolveConfigPathWithoutCreating(LayoutConstants.DefaultWorkspaceFileName)));
 
         // The saved portfolio is read as the application reads it, without recovering an unfinished save or creating the folder.
+        services.TryAddSingleton(_ => PortfoliosLocation.Default());
         services.AddSingleton<IReadOnlyPortfolioSource>(sp => new FileReadOnlyPortfolioSource(
-            Path.Combine(PathDiscovery.ResolveDataRootWithoutCreating(), PathDiscovery.PortfoliosFolderName),
+            sp.GetRequiredService<PortfoliosLocation>().PortfolioDirectory,
             sp.GetRequiredService<DuckDBConnectionManager>()));
         // The registered source indicators and dynamic period drivers are read as the application parses them, without quarantining or writing.
         services.AddSingleton<IReadOnlyRegisteredIndicatorSource>(_ => new FileReadOnlyRegisteredIndicatorSource(

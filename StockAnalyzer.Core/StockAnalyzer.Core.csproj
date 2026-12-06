@@ -3,7 +3,10 @@
     <TargetFramework>net8.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <IsFreshInstallRepoRootOwner>true</IsFreshInstallRepoRootOwner>
   </PropertyGroup>
+
+  <Import Project="FreshInstallLayout.targets" />
 
   <ItemGroup>
     <InternalsVisibleTo Include="StockAnalyzer.Core.Tests" />

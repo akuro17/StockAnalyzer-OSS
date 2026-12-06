@@ -4,6 +4,7 @@ using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using StockAnalyzer.Core.Common;
+using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Notes;
 
 namespace StockAnalyzer.TestSupport;
@@ -35,6 +36,7 @@ internal sealed class ReadOnlyDataRootFixture : IDisposable
     private readonly bool _readOnly;
     private object? _previousBaseDirectory;
     private string? _previousNotesDirectoryOverride;
+    private string? _previousPortfoliosDirectoryOverride;
     private bool _baseDirectorySwapped;
     private bool _disposed;
 
@@ -84,6 +86,7 @@ internal sealed class ReadOnlyDataRootFixture : IDisposable
 
         _previousBaseDirectory = AppContext.GetData(BaseDirectoryDataKey);
         _previousNotesDirectoryOverride = NotesDatabaseLocation.DefaultDirectoryOverride;
+        _previousPortfoliosDirectoryOverride = PortfoliosLocation.DefaultDirectoryOverride;
         AppContext.SetData(BaseDirectoryDataKey, Root + Path.DirectorySeparatorChar);
         _baseDirectorySwapped = true;
 
@@ -95,6 +98,7 @@ internal sealed class ReadOnlyDataRootFixture : IDisposable
 
         // Only after the swap is proven: without the redirect the default folder is the one below the base directory.
         NotesDatabaseLocation.DefaultDirectoryOverride = null;
+        PortfoliosLocation.DefaultDirectoryOverride = null;
 
         return new BaseDirectoryScope(this);
     }
@@ -132,6 +136,7 @@ internal sealed class ReadOnlyDataRootFixture : IDisposable
 
         // The redirect first, so there is no moment with the real base directory and no redirect.
         NotesDatabaseLocation.DefaultDirectoryOverride = _previousNotesDirectoryOverride;
+        PortfoliosLocation.DefaultDirectoryOverride = _previousPortfoliosDirectoryOverride;
         AppContext.SetData(BaseDirectoryDataKey, _previousBaseDirectory);
         _baseDirectorySwapped = false;
     }

@@ -51,7 +51,7 @@ public class TreeNode : ObservableObject
     }
 }
 
-public partial class PortfolioSummaryViewModel : ViewModelBase, IDisposable, IRecipient<TickerSelectedMessage>, IRecipient<ColumnChooserAppliedMessage>
+public partial class PortfolioSummaryViewModel : ViewModelBase, IDisposable, IRecipient<TickerSelectedMessage>, IRecipient<ColumnChooserAppliedMessage>, IRecipient<PortfolioChangedExternallyMessage>
 {
     private readonly IPortfolioManager _portfolioManager;
     private readonly IMarketDataProvider _marketDataProvider;
@@ -63,6 +63,7 @@ public partial class PortfolioSummaryViewModel : ViewModelBase, IDisposable, IRe
     private readonly Func<EditTransactionDialogViewModel> _dialogViewModelFactory;
     private readonly IDesignTimeDetector _designTimeDetector;
     private readonly ILocalizationService _localizationService;
+    private readonly IPortfolioLedgerStore? _ledgerStore;
     private bool _isRefreshing;
     private readonly System.Threading.SemaphoreSlim _refreshSemaphore = new(1, 1);
     private bool _isSyncingSelection;
@@ -255,7 +256,8 @@ public partial class PortfolioSummaryViewModel : ViewModelBase, IDisposable, IRe
         Func<EditTransactionDialogViewModel> dialogViewModelFactory,
         IDesignTimeDetector designTimeDetector,
         ILocalizationService localizationService,
-        StockAnalyzer.Core.Common.IDataStorageState? dataStorageState = null)
+        StockAnalyzer.Core.Common.IDataStorageState? dataStorageState = null,
+        IPortfolioLedgerStore? ledgerStore = null)
     {
         _storageGate = new StockAnalyzer.Avalonia.Services.StorageFeatureGate(dataStorageState);
         _portfolioManager = portfolioManager ?? throw new ArgumentNullException(nameof(portfolioManager));
@@ -268,9 +270,11 @@ public partial class PortfolioSummaryViewModel : ViewModelBase, IDisposable, IRe
         _dialogViewModelFactory = dialogViewModelFactory ?? throw new ArgumentNullException(nameof(dialogViewModelFactory));
         _designTimeDetector = designTimeDetector ?? throw new ArgumentNullException(nameof(designTimeDetector));
         _localizationService = localizationService ?? throw new ArgumentNullException(nameof(localizationService));
+        _ledgerStore = ledgerStore;
 
         _messenger.Register<TickerSelectedMessage>(this);
         _messenger.Register<ColumnChooserAppliedMessage>(this);
+        _messenger.Register<PortfolioChangedExternallyMessage>(this);
         _currentPortfolio = _designTimeDetector.IsDesignMode ? PortfolioFactory.CreateDefaultMock() : PortfolioFactory.Empty;
 
         _watchlistManager.WatchlistsChanged += OnWatchlistsChanged;
@@ -472,25 +476,54 @@ public partial class PortfolioSummaryViewModel : ViewModelBase, IDisposable, IRe
         }, (Vm: this, Symbol: message.Value));
     }
 
+    public void Receive(PortfolioChangedExternallyMessage message)
+    {
+        _ = ReloadFromExternalChangeAsync();
+    }
+
+    private async Task ReloadFromExternalChangeAsync()
+    {
+        try
+        {
+            var node = SelectedNode;
+            if (node != null)
+            {
+                await EvaluateAndSelectNodeAsync(node);
+                return;
+            }
+
+            await ReloadStartupPortfolioAsync(forceRefresh: true);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to reload portfolio after external change.");
+        }
+    }
+
+    private async Task ReloadStartupPortfolioAsync(bool forceRefresh)
+    {
+        try
+        {
+            var saved = await _portfolioManager.LoadPortfolioAsync();
+            if (saved != null)
+            {
+                _currentPortfolio = _portfolioManager.RebuildPortfolio(InitialCash, saved.History, PortfolioAccountingDefaults.CostBasis);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to load persisted portfolio on startup.");
+        }
+        await RefreshDataAsync(force: forceRefresh);
+    }
+
     private void StartUpdateLoop()
     {
         // Initial load with jitter to prevent startup congestion
         _ = Task.Run(async () =>
         {
             await Task.Delay(Random.Shared.Next(LayoutConstants.PortfolioJitterMinMs, LayoutConstants.PortfolioJitterMaxMs));
-            try
-            {
-                var saved = await _portfolioManager.LoadPortfolioAsync();
-                if (saved != null)
-                {
-                    _currentPortfolio = _portfolioManager.RebuildPortfolio(InitialCash, saved.History, PortfolioAccountingDefaults.CostBasis);
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Failed to load persisted portfolio on startup.");
-            }
-            await RefreshDataAsync();
+            await ReloadStartupPortfolioAsync(forceRefresh: false);
         });
 
         // Use a much slower interval for desktop (60 seconds)
@@ -855,6 +888,27 @@ public partial class PortfolioSummaryViewModel : ViewModelBase, IDisposable, IRe
     /// <summary>The reason the transaction commands are disabled; null while they are available.</summary>
     public string? StorageDisabledToolTip => _storageGate.DisabledToolTip;
 
+    private async Task AppendAndSaveTransactionAsync(Transaction transaction)
+    {
+        if (_ledgerStore != null)
+        {
+            await _ledgerStore.UpdateHistoryAsync(history =>
+            {
+                var next = history.ToList();
+                next.Add(transaction);
+                return next;
+            }, InitialCash);
+            return;
+        }
+
+        var globalPortfolio = await _portfolioManager.LoadPortfolioAsync() ?? PortfolioFactory.Empty;
+        var history = globalPortfolio.History.ToList();
+        history.Add(transaction);
+
+        var rebuilt = _portfolioManager.RebuildPortfolio(InitialCash, history, PortfolioAccountingDefaults.CostBasis);
+        await _portfolioManager.SavePortfolioAsync(rebuilt);
+    }
+
     private async Task OpenAddTransactionDialogAsync(TransactionType type)
     {
         if (_isBusy) return;
@@ -879,12 +933,7 @@ public partial class PortfolioSummaryViewModel : ViewModelBase, IDisposable, IRe
                 {
                     try
                     {
-                        var globalPortfolio = await _portfolioManager.LoadPortfolioAsync() ?? PortfolioFactory.Empty;
-                        var history = globalPortfolio.History.ToList();
-                        history.Add(result);
-
-                        var rebuilt = _portfolioManager.RebuildPortfolio(InitialCash, history, PortfolioAccountingDefaults.CostBasis);
-                        await _portfolioManager.SavePortfolioAsync(rebuilt);
+                        await AppendAndSaveTransactionAsync(result);
 
                         // Add to watchlist profile AFTER saving manual transaction to database
                         if (SelectedNode != null && !SelectedNode.IsAggregate && !string.IsNullOrWhiteSpace(result.Ticker))
@@ -958,12 +1007,7 @@ public partial class PortfolioSummaryViewModel : ViewModelBase, IDisposable, IRe
                 {
                     try
                     {
-                        var globalPortfolio = await _portfolioManager.LoadPortfolioAsync() ?? PortfolioFactory.Empty;
-                        var history = globalPortfolio.History.ToList();
-                        history.Add(result);
-
-                        var rebuilt = _portfolioManager.RebuildPortfolio(InitialCash, history, PortfolioAccountingDefaults.CostBasis);
-                        await _portfolioManager.SavePortfolioAsync(rebuilt);
+                        await AppendAndSaveTransactionAsync(result);
 
                         _logger.LogInformation("Exit transaction added successfully and global portfolio rebuilt.");
                         if (SelectedNode != null)
@@ -1015,21 +1059,44 @@ public partial class PortfolioSummaryViewModel : ViewModelBase, IDisposable, IRe
                             }
                         }
 
-                        var globalPortfolio = await _portfolioManager.LoadPortfolioAsync() ?? PortfolioFactory.Empty;
-                        var history = globalPortfolio.History.ToList();
-                        int idx = history.FindIndex(t => t.Id == transaction.Id);
-                        if (idx >= 0)
+                        if (_ledgerStore != null)
                         {
-                            history[idx] = result;
+                            var update = await _ledgerStore.UpdateHistoryAsync(history =>
+                            {
+                                var next = history.ToList();
+                                int idx = next.FindIndex(t => t.Id == transaction.Id);
+                                if (idx < 0)
+                                {
+                                    return null;
+                                }
+                                next[idx] = result;
+                                return next;
+                            }, InitialCash);
+
+                            if (!update.Written)
+                            {
+                                _logger.LogWarning("Original transaction not found in global history during update.");
+                                return;
+                            }
                         }
                         else
                         {
-                            _logger.LogWarning("Original transaction not found in global history during update.");
-                            return;
-                        }
+                            var globalPortfolio = await _portfolioManager.LoadPortfolioAsync() ?? PortfolioFactory.Empty;
+                            var history = globalPortfolio.History.ToList();
+                            int idx = history.FindIndex(t => t.Id == transaction.Id);
+                            if (idx >= 0)
+                            {
+                                history[idx] = result;
+                            }
+                            else
+                            {
+                                _logger.LogWarning("Original transaction not found in global history during update.");
+                                return;
+                            }
 
-                        var rebuilt = _portfolioManager.RebuildPortfolio(InitialCash, history, PortfolioAccountingDefaults.CostBasis);
-                        await _portfolioManager.SavePortfolioAsync(rebuilt);
+                            var rebuilt = _portfolioManager.RebuildPortfolio(InitialCash, history, PortfolioAccountingDefaults.CostBasis);
+                            await _portfolioManager.SavePortfolioAsync(rebuilt);
+                        }
 
                         _logger.LogInformation("Transaction edited successfully and global portfolio rebuilt.");
                         if (SelectedNode != null)
@@ -1073,15 +1140,42 @@ public partial class PortfolioSummaryViewModel : ViewModelBase, IDisposable, IRe
             {
                 try
                 {
-                    var globalPortfolio = await _portfolioManager.LoadPortfolioAsync() ?? PortfolioFactory.Empty;
-                    var history = globalPortfolio.History.ToList();
-                    int idx = history.FindIndex(t => t.Id == transaction.Id);
-                    if (idx >= 0)
+                    bool deleted;
+                    if (_ledgerStore != null)
                     {
-                        history.RemoveAt(idx);
-                        var rebuilt = _portfolioManager.RebuildPortfolio(InitialCash, history, PortfolioAccountingDefaults.CostBasis);
-                        await _portfolioManager.SavePortfolioAsync(rebuilt);
+                        var update = await _ledgerStore.UpdateHistoryAsync(history =>
+                        {
+                            var next = history.ToList();
+                            int idx = next.FindIndex(t => t.Id == transaction.Id);
+                            if (idx < 0)
+                            {
+                                return null;
+                            }
+                            next.RemoveAt(idx);
+                            return next;
+                        }, InitialCash);
+                        deleted = update.Written;
+                    }
+                    else
+                    {
+                        var globalPortfolio = await _portfolioManager.LoadPortfolioAsync() ?? PortfolioFactory.Empty;
+                        var history = globalPortfolio.History.ToList();
+                        int idx = history.FindIndex(t => t.Id == transaction.Id);
+                        if (idx >= 0)
+                        {
+                            history.RemoveAt(idx);
+                            var rebuilt = _portfolioManager.RebuildPortfolio(InitialCash, history, PortfolioAccountingDefaults.CostBasis);
+                            await _portfolioManager.SavePortfolioAsync(rebuilt);
+                            deleted = true;
+                        }
+                        else
+                        {
+                            deleted = false;
+                        }
+                    }
 
+                    if (deleted)
+                    {
                         _logger.LogInformation("Transaction deleted successfully and global portfolio rebuilt.");
                         if (SelectedNode != null)
                         {
@@ -1129,25 +1223,55 @@ public partial class PortfolioSummaryViewModel : ViewModelBase, IDisposable, IRe
             {
                 try
                 {
-                    var globalPortfolio = await _portfolioManager.LoadPortfolioAsync() ?? PortfolioFactory.Empty;
-                    var history = globalPortfolio.History.ToList();
-
                     int removedCount = 0;
-                    foreach (var transaction in list)
+                    if (_ledgerStore != null)
                     {
-                        int idx = history.FindIndex(t => t.Id == transaction.Id);
-                        if (idx >= 0)
+                        var update = await _ledgerStore.UpdateHistoryAsync(history =>
                         {
-                            history.RemoveAt(idx);
-                            removedCount++;
+                            var next = history.ToList();
+                            int removed = 0;
+                            foreach (var transaction in list)
+                            {
+                                int idx = next.FindIndex(t => t.Id == transaction.Id);
+                                if (idx >= 0)
+                                {
+                                    next.RemoveAt(idx);
+                                    removed++;
+                                }
+                            }
+                            removedCount = removed;
+                            return removed > 0 ? next : null;
+                        }, InitialCash);
+
+                        if (!update.Written)
+                        {
+                            removedCount = 0;
+                        }
+                    }
+                    else
+                    {
+                        var globalPortfolio = await _portfolioManager.LoadPortfolioAsync() ?? PortfolioFactory.Empty;
+                        var history = globalPortfolio.History.ToList();
+
+                        foreach (var transaction in list)
+                        {
+                            int idx = history.FindIndex(t => t.Id == transaction.Id);
+                            if (idx >= 0)
+                            {
+                                history.RemoveAt(idx);
+                                removedCount++;
+                            }
+                        }
+
+                        if (removedCount > 0)
+                        {
+                            var rebuilt = _portfolioManager.RebuildPortfolio(InitialCash, history, PortfolioAccountingDefaults.CostBasis);
+                            await _portfolioManager.SavePortfolioAsync(rebuilt);
                         }
                     }
 
                     if (removedCount > 0)
                     {
-                        var rebuilt = _portfolioManager.RebuildPortfolio(InitialCash, history, PortfolioAccountingDefaults.CostBasis);
-                        await _portfolioManager.SavePortfolioAsync(rebuilt);
-
                         _logger.LogInformation("{Count} transactions deleted successfully and global portfolio rebuilt.", removedCount);
                         if (SelectedNode != null)
                         {
@@ -1187,6 +1311,7 @@ public partial class PortfolioSummaryViewModel : ViewModelBase, IDisposable, IRe
         _watchlistManager.WatchlistsChanged -= OnWatchlistsChanged;
         _messenger.Unregister<TickerSelectedMessage>(this);
         _messenger.Unregister<ColumnChooserAppliedMessage>(this);
+        _messenger.Unregister<PortfolioChangedExternallyMessage>(this);
         _timerSubscription?.Dispose();
         _refreshSemaphore.Dispose();
         GC.SuppressFinalize(this);

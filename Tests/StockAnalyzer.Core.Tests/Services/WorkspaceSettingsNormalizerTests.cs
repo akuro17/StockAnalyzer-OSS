@@ -464,7 +464,7 @@ public sealed class WorkspaceSettingsNormalizerTests
     [InlineData(IndicatorType.ClassicPivotPoints)]
     [InlineData(IndicatorType.Renko)]
     [InlineData(IndicatorType.ThreeLineBreak)]
-    [InlineData(IndicatorType.Correlation)]
+    [InlineData(IndicatorType.MarketBreadth)]
     [InlineData(IndicatorType.Price)]
     [InlineData(IndicatorType.AnchoredVWAP)]
     public void Normalize_UnsupportedIndicatorWithMonthlyTimeframe_IsResetWithOneCosmeticWarning(IndicatorType type)
@@ -480,6 +480,23 @@ public sealed class WorkspaceSettingsNormalizerTests
         AssertSingle(warnings, WorkspaceWarningSeverity.Cosmetic, "Indicators[0]");
         Assert.Equal(IndicatorTimeframe.SameAsChart, settings.Indicators[0].Timeframe);
         Assert.Empty(WorkspaceSettingsNormalizer.Normalize(settings));
+    }
+
+    [Theory]
+    [InlineData(IndicatorType.Correlation)]
+    [InlineData(IndicatorType.PairRatio)]
+    public void Normalize_CrossTickerIndicatorWithMonthlyTimeframe_PreservesTimeframeWithoutWarning(IndicatorType type)
+    {
+        var settings = new WorkspaceSettings();
+        var indicator = new CoreIndicatorSettings { Id = "a", TypeEnum = type };
+        DefaultCoreIndicatorSettings.AutoHeal(indicator);
+        indicator.Timeframe = IndicatorTimeframe.Monthly;
+        settings.Indicators.Add(indicator);
+
+        var warnings = WorkspaceSettingsNormalizer.Normalize(settings);
+
+        Assert.Empty(warnings);
+        Assert.Equal(IndicatorTimeframe.Monthly, settings.Indicators[0].Timeframe);
     }
 
     [Fact]

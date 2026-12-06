@@ -1,8 +1,10 @@
+using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
+using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Settings;
@@ -24,6 +26,7 @@ public sealed class IndicatorTimeframeFrameCache
 {
     private readonly IReadOnlyList<CoreCandleData> _chartCandles;
     private readonly Dictionary<TimeFrame, PeriodFrameBars?> _frames = new();
+    private readonly Dictionary<(string SymbolKey, TimeFrame Frame), IReadOnlyList<CoreCandleData>?> _secondaryFrames = new();
     private ImmutableArray<CandleData> _chartBars;
     private bool _chartBarsBuilt;
 
@@ -83,6 +86,83 @@ public sealed class IndicatorTimeframeFrameCache
         _frames[frame] = built;
         return built;
     }
+
+    /// <summary>
+    /// Aggregates raw daily comparison candles for <paramref name="symbol"/> onto <paramref name="frame"/> up to <paramref name="primaryEndDate"/>
+    /// (inclusive) without forward-filling, drops the leading incomplete period, and caches the result for the current pipeline call.
+    /// Returns null when at most one period exists.
+    /// </summary>
+    public IReadOnlyList<CoreCandleData>? GetSecondary(
+        string symbol,
+        TimeFrame frame,
+        IReadOnlyList<CoreCandleData> rawDailyCandles,
+        DateTime primaryEndDate)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(symbol);
+        ArgumentNullException.ThrowIfNull(rawDailyCandles);
+
+        var cacheKey = (SymbolHelper.NormalizeSymbol(symbol), frame);
+        if (_secondaryFrames.TryGetValue(cacheKey, out var cached))
+        {
+            return cached;
+        }
+
+        if (rawDailyCandles.Count == 0)
+        {
+            _secondaryFrames[cacheKey] = null;
+            return null;
+        }
+
+        DateTime cutoff = primaryEndDate.Date;
+        bool hasFutureBars = false;
+        for (int i = 0; i < rawDailyCandles.Count; i++)
+        {
+            if (rawDailyCandles[i].Timestamp.Date > cutoff)
+            {
+                hasFutureBars = true;
+                break;
+            }
+        }
+
+        IReadOnlyList<CoreCandleData> filtered;
+        if (!hasFutureBars)
+        {
+            filtered = rawDailyCandles;
+        }
+        else
+        {
+            var list = new List<CoreCandleData>(rawDailyCandles.Count);
+            for (int i = 0; i < rawDailyCandles.Count; i++)
+            {
+                var candle = rawDailyCandles[i];
+                if (candle.Timestamp.Date <= cutoff)
+                {
+                    list.Add(candle);
+                }
+            }
+
+            filtered = list;
+        }
+
+        IReadOnlyList<CoreCandleData>? built = null;
+        if (filtered.Count > 0)
+        {
+            var aggregated = TimeFrameAggregator.AggregateToPeriodStart(filtered, frame);
+            if (aggregated.Count > 1)
+            {
+                var candles = new CoreCandleData[aggregated.Count - 1];
+                for (int i = 0; i < candles.Length; i++)
+                {
+                    candles[i] = aggregated[i + 1];
+                }
+
+                built = candles;
+            }
+        }
+
+        _secondaryFrames[cacheKey] = built;
+        return built;
+    }
 }
 
 /// <summary>
@@ -95,11 +175,35 @@ public static class IndicatorTimeframeCalculator
     /// Runs <paramref name="indicator"/> on the bars of <paramref name="effectiveFrame"/> from <paramref name="cache"/> and aligns the result onto the chart.
     /// A failed calculation is returned unchanged; with no completed period the result is <see cref="IndicatorTimeframeMessages.InsufficientAggregatedBars"/>.
     /// </summary>
+    public static Task<IIndicatorResult> CalculateAsync(
+        ICoreIndicator indicator,
+        IExecutionContext context,
+        IndicatorTimeframeFrameCache cache,
+        TimeFrame effectiveFrame,
+        ResolvedPerformanceResources? profileResources = null,
+        ICollection<string>? profileWarnings = null,
+        CancellationToken cancellationToken = default)
+        => CalculateAsync(
+            indicator,
+            context,
+            cache,
+            effectiveFrame,
+            secondaryHigherFrameCandles: null,
+            profileResources,
+            profileWarnings,
+            cancellationToken);
+
+    /// <summary>
+    /// Runs <paramref name="indicator"/> on the bars of <paramref name="effectiveFrame"/> from <paramref name="cache"/>,
+    /// binding <paramref name="secondaryHigherFrameCandles"/> onto cross-ticker indicators before execution when provided,
+    /// and aligns the result onto the chart.
+    /// </summary>
     public static async Task<IIndicatorResult> CalculateAsync(
         ICoreIndicator indicator,
         IExecutionContext context,
         IndicatorTimeframeFrameCache cache,
         TimeFrame effectiveFrame,
+        IReadOnlyList<CoreCandleData>? secondaryHigherFrameCandles,
         ResolvedPerformanceResources? profileResources = null,
         ICollection<string>? profileWarnings = null,
         CancellationToken cancellationToken = default)
@@ -108,6 +212,27 @@ public static class IndicatorTimeframeCalculator
         if (own is null)
         {
             return IndicatorResult.Failure(IndicatorTimeframeMessages.InsufficientAggregatedBars);
+        }
+
+        if (secondaryHigherFrameCandles is not null
+            && indicator is ICrossTickerIndicator crossInd
+            && !string.IsNullOrWhiteSpace(crossInd.ComparisonSymbol))
+        {
+            CoreCandleData?[] wrapped;
+            if (secondaryHigherFrameCandles.Count == 0)
+            {
+                wrapped = System.Array.Empty<CoreCandleData?>();
+            }
+            else
+            {
+                wrapped = new CoreCandleData?[secondaryHigherFrameCandles.Count];
+                for (int i = 0; i < secondaryHigherFrameCandles.Count; i++)
+                {
+                    wrapped[i] = secondaryHigherFrameCandles[i];
+                }
+            }
+
+            crossInd.SetSecondaryCandles(wrapped);
         }
 
         IIndicatorResult ownResult;

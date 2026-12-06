@@ -43,7 +43,7 @@ internal sealed class SymbolResolver
             return expr.CanonicalExpression;
         }
 
-        if (!TickerSymbol.IsWellFormed(symbol) || symbol.IndexOfAny(new[] { '+', '/', '*' }) >= 0 || symbol.Trim().Any(char.IsWhiteSpace))
+        if (!TickerSymbol.TryCanonicalizeNonSynthetic(symbol, out string canonical))
         {
             throw new ToolException(
                 ToolErrorCodes.InvalidArgument,
@@ -52,7 +52,7 @@ internal sealed class SymbolResolver
                 $"Use at most {TickerSymbol.MaxLength} characters without path separators, ':' or control characters.");
         }
 
-        return TickerSymbol.Canonicalize(symbol);
+        return canonical;
     }
 
     /// <summary>Canonical symbol that is also in the ticker list; otherwise SYMBOL_NOT_FOUND.</summary>

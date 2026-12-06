@@ -94,7 +94,7 @@ public class IconDrawingService : IIconDrawingService
         return cached.Avalonia;
     }
 
-    private string GetRootDirectory() => _customRootDir ?? PathDiscovery.ResolveDataPath(null, "Data/Drawings/Icon");
+    private string GetRootDirectory() => _customRootDir ?? PathDiscovery.ResolveDataPath(null, StockAnalyzer.Core.Drawing.DrawingFileNames.FolderName + "/" + PathDiscovery.DrawingIconFolderName);
 
     internal string? ResolveFullPath(string? relativeOrFullPath)
     {

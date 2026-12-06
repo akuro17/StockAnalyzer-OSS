@@ -1,8 +1,10 @@
 using System;
 using System.Globalization;
 using System.IO;
+using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services;
@@ -77,7 +79,8 @@ public sealed class ParquetMarketDataProviderInvariantParseTests : IDisposable
 
             byte[] bytes = File.ReadAllBytes(tickerList);
             Assert.False(bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF);
-            Assert.Equal("[]", System.Text.Encoding.UTF8.GetString(bytes).Trim());
+            string[]? parsed = JsonSerializer.Deserialize<string[]>(System.Text.Encoding.UTF8.GetString(bytes));
+            Assert.Equal(TickerListDefaults.DefaultSymbols, parsed);
             Assert.Equal(new[] { "tickers.json" }, Array.ConvertAll(Directory.GetFiles(directory), Path.GetFileName));
         }
         finally

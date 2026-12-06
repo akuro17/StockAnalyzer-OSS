@@ -223,4 +223,60 @@ public sealed class UserPortfolioRepositoryAtomicSaveTests : IDisposable
         Assert.True(File.Exists(outside));
         Assert.Equal("keep", File.ReadAllText(outside));
     }
+
+    [Fact]
+    public async Task Load_ApplicationCrashWithExistingJournal_LeavesJournalBytesUntouched()
+    {
+        using (var writer = new UserPortfolioRepository(_customPath))
+        {
+            await writer.SavePortfolioAsync(StateA());
+        }
+
+        string journalPath = PathOf(UserPortfolioRepository.ExternalChangesFileName);
+        byte[] journalBytes = System.Text.Encoding.UTF8.GetBytes("{\"version\":1,\"entries\":[{\"seq\":1}]}");
+        await File.WriteAllBytesAsync(journalPath, journalBytes);
+
+        // Simulate an interrupted 4-file application save: positions.parquet replaced, .bak present, marker names only the 4 parquet files.
+        File.Copy(PathOf("positions.parquet"), PathOf("positions.parquet.bak"), overwrite: true);
+        File.WriteAllBytes(PathOf("positions.parquet"), new byte[] { 9, 9, 9 });
+        File.WriteAllLines(PathOf("portfolio.swap"), FileNames.Select(name => "1|" + name));
+
+        using var repository = new UserPortfolioRepository(_customPath);
+        var loaded = await repository.LoadPortfolioAsync();
+
+        AssertIsStateA(loaded);
+        Assert.Equal(journalBytes, await File.ReadAllBytesAsync(journalPath));
+        Assert.Empty(LeftoverFiles());
+    }
+
+    [Theory]
+    [InlineData("positions.parquet")]
+    [InlineData("transactions.parquet")]
+    [InlineData("cash.parquet")]
+    [InlineData("cash_balances.parquet")]
+    [InlineData("external_changes.json")]
+    public async Task Load_ExternalCrashHalfWayThroughFiveTargets_RestoresAllFivePreviousFiles(string corruptedTarget)
+    {
+        using (var writer = new UserPortfolioRepository(_customPath))
+        {
+            await writer.SavePortfolioAsync(StateA());
+        }
+
+        string journalPath = PathOf(UserPortfolioRepository.ExternalChangesFileName);
+        byte[] originalJournal = System.Text.Encoding.UTF8.GetBytes("{\"version\":1,\"entries\":[{\"seq\":1}]}");
+        await File.WriteAllBytesAsync(journalPath, originalJournal);
+
+        var fiveTargets = FileNames.Append(UserPortfolioRepository.ExternalChangesFileName).ToArray();
+        string targetPath = PathOf(corruptedTarget);
+        File.Copy(targetPath, targetPath + ".bak", overwrite: true);
+        File.WriteAllBytes(targetPath, new byte[] { 1, 2, 3, 4 });
+        File.WriteAllLines(PathOf("portfolio.swap"), fiveTargets.Select(name => "1|" + name));
+
+        using var repository = new UserPortfolioRepository(_customPath);
+        var loaded = await repository.LoadPortfolioAsync();
+
+        AssertIsStateA(loaded);
+        Assert.Equal(originalJournal, await File.ReadAllBytesAsync(journalPath));
+        Assert.Empty(LeftoverFiles());
+    }
 }

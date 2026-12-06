@@ -31,7 +31,8 @@ internal sealed record McpCommandLineResult(
     McpResponseFormat ResponseFormat = McpResponseFormat.Dual,
     bool CompactDefaults = false,
     bool ProgressiveDiscovery = false,
-    bool EnableNotesWrite = false);
+    bool EnableNotesWrite = false,
+    bool EnablePortfolioWrite = false);
 
 /// <summary>
 /// Reads the command-line arguments. A pure function: it touches no stream and starts nothing, so it can run before the
@@ -44,6 +45,7 @@ internal static class McpCommandLine
     public const string EnableExecutionToken = "--enable-execution";
     public const string EnableDiscussionToken = McpToolsetProfiles.EnableDiscussionToken;
     public const string EnableNotesWriteToken = "--enable-notes-write";
+    public const string EnablePortfolioWriteToken = "--enable-portfolio-write";
     public const string ToolsetToken = McpToolsetProfiles.ToolsetToken;
     public const string ResponseFormatToken = McpToolsetProfiles.ResponseFormatToken;
     public const string DualFormat = McpToolsetProfiles.DualResponseFormat;
@@ -74,6 +76,7 @@ internal static class McpCommandLine
         bool enableExecution = false;
         bool enableDiscussion = false;
         bool enableNotesWrite = false;
+        bool enablePortfolioWrite = false;
         bool compactDefaults = false;
         bool progressiveDiscovery = false;
         string? toolName = null;
@@ -123,6 +126,10 @@ internal static class McpCommandLine
             else if (string.Equals(token, EnableNotesWriteToken, StringComparison.Ordinal))
             {
                 enableNotesWrite = true;
+            }
+            else if (string.Equals(token, EnablePortfolioWriteToken, StringComparison.Ordinal))
+            {
+                enablePortfolioWrite = true;
             }
             else if (string.Equals(token, CompactDefaultsToken, StringComparison.Ordinal))
             {
@@ -199,7 +206,7 @@ internal static class McpCommandLine
         }
 
         McpCommand command = version ? new McpCommand.Version() : help ? new McpCommand.Help(toolName) : new McpCommand.Run();
-        return new McpCommandLineResult(command, enableExecution, enableDiscussion, toolsets, responseFormat ?? McpResponseFormat.Dual, compactDefaults, progressiveDiscovery, enableNotesWrite);
+        return new McpCommandLineResult(command, enableExecution, enableDiscussion, toolsets, responseFormat ?? McpResponseFormat.Dual, compactDefaults, progressiveDiscovery, enableNotesWrite, enablePortfolioWrite);
     }
 
     /// <summary>The one-line message for an argument that is not accepted; an over-long token is cut so the line stays short.</summary>

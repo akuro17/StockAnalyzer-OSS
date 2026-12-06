@@ -35,9 +35,12 @@ jobs:
       with:
         dotnet-version: '8.0.x'
 
-    - name: Configure appsettings.json
+    - name: Configure appsettings.json and tickers.json
       run: |
-        Copy-Item StockAnalyzer.Avalonia/appsettings.example.json StockAnalyzer.Avalonia/appsettings.json
+        Copy-Item StockAnalyzer.Avalonia/appsettings.example.json StockAnalyzer.Avalonia/appsettings.json -Force
+        if (-not (Test-Path StockAnalyzer.Python/tickers.json)) {
+          Copy-Item StockAnalyzer.Python/tickers.example.json StockAnalyzer.Python/tickers.json -Force
+        }
 
     - name: Build and Publish (Self-contained)
       if: matrix.mode == 'self-contained'
@@ -179,9 +182,53 @@ jobs:
         }
         Write-Host "Verified docs/API_SPECIFICATION.md, docs/indicators_formulas.md and docs/formula_code_reference_policy.md in publish directory." -ForegroundColor Green
 
+    - name: Verify fresh install Data directories and tickers.json in publish output
+      run: |
+        $publish = (Resolve-Path ./publish).Path
+        $tickersPath = Join-Path $publish "StockAnalyzer.Python/tickers.json"
+        if (-not (Test-Path -LiteralPath $tickersPath -PathType Leaf)) {
+          Write-Error "StockAnalyzer.Python/tickers.json is missing from ./publish"; exit 1
+        }
+        $tickers = @(Get-Content -LiteralPath $tickersPath -Raw | ConvertFrom-Json)
+        if ($tickers.Count -ne 1 -or $tickers[0] -ne '^GSPC') {
+          Write-Error "Unexpected default tickers.json content in ./publish: $($tickers -join ', ')"; exit 1
+        }
+        [xml]$targetsXml = Get-Content -LiteralPath "StockAnalyzer.Core/FreshInstallLayout.targets" -Raw
+        $requiredDirs = @($targetsXml.SelectNodes("//_StockAnalyzerDataDirectory/@Include") | ForEach-Object { "Data/" + $_.Value.Replace('\', '/') })
+        if ($requiredDirs.Count -eq 0) {
+          Write-Error "No _StockAnalyzerDataDirectory entries found in StockAnalyzer.Core/FreshInstallLayout.targets"; exit 1
+        }
+        $missingDirs = @($requiredDirs | Where-Object { -not (Test-Path -LiteralPath (Join-Path $publish $_) -PathType Container) })
+        if ($missingDirs.Count -gt 0) {
+          Write-Error "Missing Data directories from ./publish: $($missingDirs -join ', ')"; exit 1
+        }
+        Write-Host "Verified fresh install Data directories ($($requiredDirs.Count) checked) and default tickers.json in publish directory."
+
     - name: Create ZIP archive
       run: |
         Compress-Archive -Path ./publish/* -DestinationPath ./StockAnalyzer-${{ matrix.rid }}-${{ matrix.mode }}.zip
+
+    - name: Verify fresh install entries in ZIP archive
+      run: |
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [xml]$targetsXml = Get-Content -LiteralPath "StockAnalyzer.Core/FreshInstallLayout.targets" -Raw
+        $expected = @('StockAnalyzer.Python/tickers.json') + @($targetsXml.SelectNodes("//_StockAnalyzerDataDirectory/@Include") | ForEach-Object { "Data/" + $_.Value.Replace('\', '/') + "/" })
+        $zipPath = (Resolve-Path "./StockAnalyzer-${{ matrix.rid }}-${{ matrix.mode }}.zip").Path
+        $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+        try {
+          $entries = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+          foreach ($entry in $zip.Entries) {
+            [void]$entries.Add($entry.FullName.Replace('\', '/'))
+          }
+          $missing = @($expected | Where-Object { -not $entries.Contains($_) })
+          if ($missing.Count -gt 0) {
+            Write-Error "Missing required fresh install entries in ZIP: $($missing -join ', ')"; exit 1
+          }
+          Write-Host "Verified $($expected.Count) fresh install entries in ZIP archive."
+        }
+        finally {
+          $zip.Dispose()
+        }
 
     - name: Upload temporary artifact
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

@@ -31,7 +31,7 @@ CONFIG_PATH = os.path.join(os.path.dirname(__file__), "tickers.json")
 
 def load_tickers():
     if not os.path.exists(CONFIG_PATH):
-        return ["AAPL", "MSFT", "GOOGL", "AMZN", "NVDA"]
+        return ["^GSPC"]
     with open(CONFIG_PATH, 'r', encoding='utf-8-sig') as f:
         return json.load(f)
 

@@ -11,6 +11,7 @@ public class MarketDataSettings
     public const string DefaultMetadataDataPath = "Data/Metadata";
     public const string DefaultWeeklyDataPath = "Data/Weekly";
     public const string DefaultMonthlyDataPath = "Data/Monthly";
+    public const string DefaultTickerListPath = "StockAnalyzer.Python/tickers.json";
 
     /// <summary>
     /// Base directory path for daily Parquet files.
@@ -35,7 +36,7 @@ public class MarketDataSettings
     /// <summary>
     /// Path to the master ticker list JSON file.
     /// </summary>
-    public string? TickerListPath { get; set; } = "StockAnalyzer.Python/tickers.json";
+    public string? TickerListPath { get; set; } = DefaultTickerListPath;
 
     /// <summary>
     /// RS Rating: a symbol whose latest daily bar is more than this many calendar days older than the latest bar of the universe is left out of the

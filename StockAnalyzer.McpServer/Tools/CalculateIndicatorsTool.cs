@@ -218,7 +218,8 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
             List<RequestedIndicator> requests,
             IReadOnlyList<DerivedSeriesRequest> derived,
             Dictionary<string, IIndicatorResult> results,
-            HashSet<string> excludedComparisons)
+            HashSet<string> excludedComparisons,
+            HashSet<(TimeFrame Frame, string Symbol)>? ownFrameExcludedComparisons = null)
         {
             Symbol = symbol;
             Loaded = loaded;
@@ -228,6 +229,7 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
             Derived = derived;
             Results = results;
             ExcludedComparisons = excludedComparisons;
+            OwnFrameExcludedComparisons = ownFrameExcludedComparisons;
         }
 
         public string Symbol { get; }
@@ -245,6 +247,8 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
         public Dictionary<string, IIndicatorResult> Results { get; }
 
         public HashSet<string> ExcludedComparisons { get; }
+
+        public HashSet<(TimeFrame Frame, string Symbol)>? OwnFrameExcludedComparisons { get; }
     }
 
     /// <summary>
@@ -263,7 +267,8 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
         List<string> comparisonSymbols,
         List<string> warnings,
         Func<DateOnly?, IDataService>? comparisonData,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<string, TimeFrame, DateOnly, CancellationToken, Task<IReadOnlyList<CandleData>>>? loadOwnFrameComparisonAsync = null)
     {
         bool reportPartial = completeBarsOnly is not null && TimeFrameAggregator.IsPeriodFrame(timeFrame);
         DateTime? referenceDate = reportPartial ? await _loader.ReferenceDateAsync(symbol, endDate, cancellationToken).ConfigureAwait(false) : null;
@@ -316,11 +321,13 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
             : null;
 
         List<CoreCandleData> candles = loaded.Select(ToCore).ToList();
+        List<RequestedIndicator> ownBarRequests = requests.Where(r => r.OwnTimeFrame is null).ToList();
+        List<string> callFrameComparisonSymbols = CollectComparisonSymbols(ownBarRequests);
         IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData?>>? secondary =
-            await AlignComparisonAsync(symbol, comparisonSymbols, timeFrame, candles.Count, windowEnd, warnings, comparisonData, cancellationToken).ConfigureAwait(false);
+            await AlignComparisonAsync(symbol, callFrameComparisonSymbols, timeFrame, candles.Count, windowEnd, warnings, comparisonData, cancellationToken).ConfigureAwait(false);
 
         var excluded = new HashSet<string>(
-            comparisonSymbols.Where(c => secondary is null || !secondary.ContainsKey(c)),
+            callFrameComparisonSymbols.Where(c => secondary is null || !secondary.ContainsKey(c)),
             StringComparer.OrdinalIgnoreCase);
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -332,22 +339,55 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
         // keeps the turn until it ends (the executor has already answered EXECUTION_TIMEOUT by then).
         // The indicators of the call's own bars are one calculation exactly as before; each coarser time frame is one more calculation on its own bars.
         var results = new Dictionary<string, IIndicatorResult>();
-        List<RequestedIndicator> ownBarRequests = requests.Where(r => r.OwnTimeFrame is null).ToList();
         if (ownBarRequests.Count > 0)
         {
             Merge(results, await CalculateAsync(candles, ownBarRequests.Select(r => r.Settings).ToList(), secondary, timeFrame, windowEnd, cancellationToken).ConfigureAwait(false));
         }
 
+        DateOnly dailyWindowEnd = windowEnd
+            ?? (timeFrame == TimeFrame.D1
+                ? DateOnly.FromDateTime(loaded[^1].Timestamp)
+                : DateOnly.FromDateTime(TimeFrameAggregator.PeriodEnd(loaded[^1].Timestamp, timeFrame)));
+
+        HashSet<(TimeFrame Frame, string Symbol)>? ownFrameExcluded = null;
         foreach (IGrouping<TimeFrame, RequestedIndicator> frame in requests.Where(r => r.OwnTimeFrame is not null).GroupBy(r => r.OwnTimeFrame!.Value))
         {
             // Checkpoint between the calculations: a call cancelled meanwhile starts no further time frame.
             cancellationToken.ThrowIfCancellationRequested();
             List<CoreCandleData> frameCandles = frame.First().OwnBars!.Select(ToCore).ToList();
-            Merge(results, await CalculateAsync(frameCandles, frame.Select(r => r.Settings).ToList(), null, frame.Key, windowEnd, cancellationToken).ConfigureAwait(false));
+            List<string> frameComparisonSymbols = CollectComparisonSymbols(frame);
+            Dictionary<string, IReadOnlyList<CoreCandleData?>>? frameSecondary = null;
+            if (frameComparisonSymbols.Count > 0)
+            {
+                frameSecondary = new Dictionary<string, IReadOnlyList<CoreCandleData?>>(StringComparer.OrdinalIgnoreCase);
+                foreach (string compSym in frameComparisonSymbols)
+                {
+                    if (SymbolHelper.IsSameSymbol(compSym, symbol))
+                    {
+                        frameSecondary[compSym] = frameCandles.Select(b => (CoreCandleData?)b).ToList();
+                        continue;
+                    }
+
+                    IReadOnlyList<CandleData> compBars = loadOwnFrameComparisonAsync is not null
+                        ? await loadOwnFrameComparisonAsync(compSym, frame.Key, dailyWindowEnd, cancellationToken).ConfigureAwait(false)
+                        : await _loader.LoadUpToAsync(compSym, frame.Key, dailyWindowEnd, _limits.MaxCandlesPerRequest, cancellationToken).ConfigureAwait(false);
+
+                    if (compBars.Count == 0)
+                    {
+                        (ownFrameExcluded ??= new HashSet<(TimeFrame, string)>()).Add((frame.Key, SymbolHelper.NormalizeSymbol(compSym)));
+                    }
+                    else
+                    {
+                        frameSecondary[compSym] = compBars.Select(b => (CoreCandleData?)ToCore(b)).ToList();
+                    }
+                }
+            }
+
+            Merge(results, await CalculateAsync(frameCandles, frame.Select(r => r.Settings).ToList(), frameSecondary, frame.Key, dailyWindowEnd, cancellationToken).ConfigureAwait(false));
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        return new IndicatorEvaluation(symbol, loaded, droppedLeadingBar, partialBars, requests, derived, results, excluded);
+        return new IndicatorEvaluation(symbol, loaded, droppedLeadingBar, partialBars, requests, derived, results, excluded, ownFrameExcluded);
     }
 
     /// <summary>
@@ -459,6 +499,33 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
 
         return symbols;
     }
+
+    internal static List<string> CollectComparisonSymbols(IEnumerable<RequestedIndicator> requests)
+    {
+        var symbols = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (RequestedIndicator request in requests)
+        {
+            if (request.Settings.ParameterObject is ICrossTickerParameter cross
+                && !string.IsNullOrWhiteSpace(cross.ComparisonSymbol))
+            {
+                string trimmed = cross.ComparisonSymbol.Trim();
+                if (seen.Add(SymbolHelper.NormalizeSymbol(trimmed)))
+                {
+                    symbols.Add(trimmed);
+                }
+            }
+        }
+
+        return symbols;
+    }
+
+    internal async Task<IReadOnlyList<CandleData>> LoadUpToAsync(
+        string symbol,
+        TimeFrame timeFrame,
+        DateOnly endDate,
+        CancellationToken cancellationToken)
+        => await _loader.LoadUpToAsync(symbol, timeFrame, endDate, _limits.MaxCandlesPerRequest, cancellationToken).ConfigureAwait(false);
 
     /// <summary>The data service the comparison symbols (and the primary symbol) are read through for a window that ends at <paramref name="endDate"/> (the latest bars when null).</summary>
     internal IDataService CreateComparisonDataService(DateOnly? endDate)
@@ -572,7 +639,7 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
         foreach (RequestedIndicator request in requests)
         {
             writer.WritePropertyName(request.Id);
-            WriteIndicator(writer, request, requests, results, seriesById[request.Id], output, barCount, firstReturned, evaluation.ExcludedComparisons);
+            WriteIndicator(writer, request, requests, results, seriesById[request.Id], output, barCount, firstReturned, evaluation.ExcludedComparisons, evaluation.OwnFrameExcludedComparisons);
         }
 
         if (derived.Count > 0)
@@ -689,7 +756,8 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
         SeriesOutputOptions output,
         int barCount,
         int firstReturned,
-        HashSet<string> excludedComparisons)
+        HashSet<string> excludedComparisons,
+        HashSet<(TimeFrame Frame, string Symbol)>? ownFrameExcludedComparisons)
     {
         CoreIndicatorSettings settings = request.Settings;
         results.TryGetValue(settings.Id, out IIndicatorResult? result);
@@ -698,9 +766,22 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
         bool successful = result is { IsSuccessful: true } && anyValue;
         string? error = null;
         var indicatorWarnings = new List<string>();
-        if (!successful && settings.ParameterObject is ICrossTickerParameter { ComparisonSymbol: { Length: > 0 } comparison } && excludedComparisons.Contains(comparison))
+        if (!successful && settings.ParameterObject is ICrossTickerParameter { ComparisonSymbol: { Length: > 0 } comparison })
         {
-            error = $"Comparison symbol '{comparison}' was excluded (no stored data, or too many gaps against the primary symbol); see warnings.";
+            if (request.OwnTimeFrame is null && excludedComparisons.Contains(comparison))
+            {
+                error = $"Comparison symbol '{comparison}' was excluded (no stored data, or too many gaps against the primary symbol); see warnings.";
+            }
+            else if (request.OwnTimeFrame is { } ownFrame
+                && ownFrameExcludedComparisons?.Contains((ownFrame, SymbolHelper.NormalizeSymbol(comparison))) == true)
+            {
+                error = $"Comparison symbol '{comparison}' had no stored {ownFrame} bars within the requested window.";
+            }
+        }
+
+        if (error is not null)
+        {
+            // Exclusion message already selected above.
         }
         else if (result is null)
         {

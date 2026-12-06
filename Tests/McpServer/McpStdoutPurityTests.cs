@@ -284,6 +284,144 @@ public sealed class McpStdoutPurityTests
         }
     }
 
+    /// <summary>
+    /// The portfolio write tools mutate only the temporary data root's Portfolios/portfolio.lock/PortfolioBackups, answering one clean JSON line per request.
+    /// </summary>
+    [Fact]
+    public async Task ChildProcess_ThePortfolioToolsAnswerWithOneCleanJsonLine_AndWriteTheTemporaryPortfoliosOnly()
+    {
+        string dataRoot = TestDataIsolationBootstrap.NewTempDirectory("McpPortfolioPurityData");
+        Directory.CreateDirectory(dataRoot);
+        try
+        {
+            var canary = new StockAnalyzer.Core.Models.Portfolio.Transaction(
+                executedAt: new DateTimeOffset(2026, 12, 1, 9, 0, 0, TimeSpan.Zero),
+                type: StockAnalyzer.Core.Models.Portfolio.TransactionType.Deposit,
+                ticker: null,
+                quantity: 0m,
+                pricePerUnit: 0m,
+                cashAmount: 5000m,
+                notes: "canary " + Guid.NewGuid(),
+                price: new StockAnalyzer.Core.Models.Portfolio.Money(5000m, StockAnalyzer.Core.Models.Portfolio.CurrencyCode.USD),
+                commission: new StockAnalyzer.Core.Models.Portfolio.Money(0m, StockAnalyzer.Core.Models.Portfolio.CurrencyCode.USD));
+
+            using (var repo = new StockAnalyzer.Core.Services.UserPortfolioRepository(Path.Combine(dataRoot, "portfolio.json")))
+            {
+                StockAnalyzer.Core.Models.Portfolio.Portfolio rebuilt = new StockAnalyzer.Core.Services.PortfolioManager().RebuildPortfolio(
+                    0m, new[] { canary }, StockAnalyzer.Core.Models.Portfolio.PortfolioAccountingDefaults.CostBasis);
+                await repo.SavePortfolioAsync(rebuilt);
+            }
+
+            var id = Guid.NewGuid();
+            using Process process = McpServerHostTests.StartIsolatedServer(dataRoot, McpCommandLine.EnablePortfolioWriteToken);
+            try
+            {
+                using var cancellation = new CancellationTokenSource(SessionTimeout);
+                var lines = new List<string>();
+                int requestId = 0;
+
+                async Task<JsonDocument> SendAsync(string line)
+                {
+                    await process.StandardInput.WriteLineAsync(line);
+                    string? answer = await process.StandardOutput.ReadLineAsync(cancellation.Token);
+                    Assert.NotNull(answer);
+                    lines.Add(answer!);
+                    return ParseCleanLine(answer!);
+                }
+
+                async Task<JsonElement> CallAsync(string tool, object arguments, string? errorCode = null)
+                {
+                    int sent = ++requestId;
+                    using JsonDocument response = await SendAsync(McpTestSupport.CallMessage(sent, tool, JsonSerializer.Serialize(arguments)));
+                    Assert.Equal(sent, response.RootElement.GetProperty("id").GetInt32());
+                    Assert.True(McpTestSupport.IsError(response) == (errorCode is not null), $"{tool}: {McpTestSupport.Structured(response)}");
+                    if (errorCode is not null)
+                    {
+                        Assert.Equal(errorCode, McpTestSupport.ErrorCodeOf(response));
+                    }
+
+                    return McpTestSupport.Structured(response).Clone();
+                }
+
+                using (await SendAsync(McpTestSupport.InitializeMessage))
+                {
+                }
+
+                await process.StandardInput.WriteLineAsync("""{"jsonrpc":"2.0","method":"notifications/initialized"}""");
+
+                JsonElement proof = await CallAsync("sa_get_portfolio_transaction", new { transactionId = canary.Id });
+                Assert.False(proof.GetProperty("createdByMcp").GetBoolean());
+                Assert.False(proof.GetProperty("transaction").TryGetProperty("notes", out _));
+
+                string revision = (await CallAsync("sa_add_portfolio_transaction", new
+                {
+                    transactionId = id,
+                    type = "Deposit",
+                    executedAt = "2026-12-01T10:00:00Z",
+                    currency = "USD",
+                    cashAmount = 1000m,
+                    notes = "purity test",
+                })).GetProperty("revision").GetString()!;
+                await CallAsync("sa_get_portfolio_transaction", new { transactionId = id });
+                string updated = (await CallAsync("sa_update_portfolio_transaction", new
+                {
+                    transactionId = id,
+                    expectedRevision = revision,
+                    cashAmount = 1500m,
+                })).GetProperty("revision").GetString()!;
+                await CallAsync("sa_add_portfolio_transaction", new
+                {
+                    transactionId = id,
+                    type = "Deposit",
+                    executedAt = "2026-12-01T10:00:00Z",
+                    currency = "USD",
+                    cashAmount = 2000m,
+                }, "CONFLICT");
+                await CallAsync("sa_update_portfolio_transaction", new
+                {
+                    transactionId = id,
+                    expectedRevision = revision,
+                    cashAmount = 999m,
+                }, "CONFLICT");
+                await CallAsync("sa_update_portfolio_transaction", new
+                {
+                    transactionId = canary.Id,
+                    expectedRevision = "r",
+                    cashAmount = 1m,
+                }, "FORBIDDEN_OPERATION");
+                await CallAsync("sa_get_portfolio_transaction", new { transactionId = "../x" }, "INVALID_ARGUMENT");
+                using (JsonDocument broken = await SendAsync("{not json"))
+                {
+                    Assert.Equal(-32700, broken.RootElement.GetProperty("error").GetProperty("code").GetInt32());
+                }
+
+                await CallAsync("sa_delete_portfolio_transaction", new { transactionId = id, expectedRevision = updated });
+                await CallAsync("sa_get_portfolio_transaction", new { transactionId = id }, "TRANSACTION_NOT_FOUND");
+
+                process.StandardInput.Close();
+                Assert.True(process.WaitForExit((int)SessionTimeout.TotalMilliseconds), "the server must exit when stdin closes");
+                Assert.Equal(0, process.ExitCode);
+                Assert.Null(await process.StandardOutput.ReadLineAsync(cancellation.Token));
+                Assert.Contains("Started", await McpServerHostTests.ErrorOutputAsync(process).WaitAsync(cancellation.Token));
+                Assert.DoesNotContain(lines, line => line.Contains("Started", StringComparison.Ordinal));
+
+                using var verifyRepo = new StockAnalyzer.Core.Services.UserPortfolioRepository(Path.Combine(dataRoot, "portfolio.json"));
+                StockAnalyzer.Core.Models.Portfolio.Portfolio reloaded = await verifyRepo.LoadPortfolioAsync();
+                Assert.Single(reloaded.History);
+                Assert.Equal(canary.Id, reloaded.History[0].Id);
+                Assert.Equal(5000m, reloaded.History[0].CashAmount);
+            }
+            finally
+            {
+                Stop(process);
+            }
+        }
+        finally
+        {
+            Directory.Delete(dataRoot, recursive: true);
+        }
+    }
+
     /// <summary>One line of stdout: a single JSON-RPC answer, nothing else.</summary>
     private static JsonDocument ParseCleanLine(string line)
     {

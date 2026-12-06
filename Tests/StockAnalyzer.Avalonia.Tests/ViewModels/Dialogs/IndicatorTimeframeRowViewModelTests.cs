@@ -94,7 +94,9 @@ public sealed class IndicatorTimeframeRowViewModelTests : IDisposable
             (Of("obv", IndicatorType.OBV), true), // no parameter object
             (Of("pivot", IndicatorType.ClassicPivotPoints, new CoreClassicPivotPointsParameter()), false),
             (Of("pivotAdv", IndicatorType.PivotPointsAdvanced, new CorePivotPointsAdvancedParameter()), false),
-            (Of("corr", IndicatorType.Correlation), false),
+            (Of("corr", IndicatorType.Correlation), true),
+            (Of("pair", IndicatorType.PairRatio, new CorePairRatioParameter()), true),
+            (Of("breadth", IndicatorType.MarketBreadth), false),
             (Of("renko", IndicatorType.Renko), false),
             (Of("zigzag", IndicatorType.ZigZag), false),
             (Of("price", IndicatorType.Price), false),

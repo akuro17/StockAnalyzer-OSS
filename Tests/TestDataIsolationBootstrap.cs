@@ -23,6 +23,7 @@ internal static class TestDataIsolationBootstrap
     internal const string SignalBundlesFolderName = "TestSignalBundles";
     internal const string MetadataFolderName = "TestMetadata";
     internal const string NotesFolderName = "TestNotes";
+    internal const string PortfoliosFolderName = "TestPortfolios";
 
     /// <summary>A new, unique, not yet created folder <c>%TEMP%/StockAnalyzer/&lt;purpose&gt;/&lt;guid&gt;</c>; never inside the Data folder.</summary>
     internal static string NewTempDirectory(string purpose)
@@ -31,9 +32,12 @@ internal static class TestDataIsolationBootstrap
     [ModuleInitializer]
     internal static void IsolateSignalBundles()
     {
-        // Not created here: only a notes connection manager built without a folder creates it.
+        // Not created here: only a notes connection manager / portfolio repository built without a folder creates it.
         string notes = NewTempDirectory(NotesFolderName);
         NotesDatabaseLocation.DefaultDirectoryOverride = notes;
+
+        string portfolios = NewTempDirectory(PortfoliosFolderName);
+        PortfoliosLocation.DefaultDirectoryOverride = portfolios;
 
         string directory = NewTempDirectory(SignalBundlesFolderName);
         Directory.CreateDirectory(directory);
@@ -41,6 +45,7 @@ internal static class TestDataIsolationBootstrap
         AppDomain.CurrentDomain.ProcessExit += (_, _) =>
         {
             DeleteAtExit(notes);
+            DeleteAtExit(portfolios);
             DeleteAtExit(directory);
         };
     }
