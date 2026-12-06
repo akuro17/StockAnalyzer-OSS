@@ -1,9 +1,11 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -703,12 +705,56 @@ public sealed class NoteRepository
     // requirement that CreatedAt/UpdatedAt/ChartAnchorDate stay in local time (no UTC mixing).
     internal static string SerializeDateTime(DateTime value) => value.ToString("o", CultureInfo.InvariantCulture);
 
-    private static DateTime DeserializeDateTime(string value) =>
+    internal static DateTime DeserializeDateTime(string value) =>
         DateTime.Parse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
 }
 
 /// <summary>The opaque concurrency token of a stored Note: compare it ordinally, never parse it back into a date.</summary>
 public static class NoteRevision
 {
-    public static string Of(Note note) => NoteRepository.SerializeDateTime(note.UpdatedAt);
+    public static string Of(Note note)
+    {
+        ArgumentNullException.ThrowIfNull(note);
+
+        var buffer = new ArrayBufferWriter<byte>(256);
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartArray();
+            writer.WriteStringValue(note.Id.ToString("D"));
+            writer.WriteStringValue(NoteRepository.SerializeDateTime(note.UpdatedAt));
+            WriteNullableString(writer, note.Body);
+            WriteNullableString(writer, note.RelatedTicker);
+            WriteNullableString(writer, note.CatalystDate?.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+            WriteNullableString(writer, note.ChartAnchorDate is { } anchor ? NoteRepository.SerializeDateTime(anchor) : null);
+            if (note.ChartTimeframe is { } timeframe)
+            {
+                writer.WriteNumberValue((int)timeframe);
+            }
+            else
+            {
+                writer.WriteNullValue();
+            }
+
+            writer.WriteBooleanValue(note.IsPinned);
+            writer.WriteBooleanValue(note.IsDeleted);
+            WriteNullableString(writer, note.QuotedNoteId?.ToString("D"));
+            WriteNullableString(writer, note.ParentNoteId?.ToString("D"));
+            writer.WriteEndArray();
+        }
+
+        byte[] hash = SHA256.HashData(buffer.WrittenSpan);
+        return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
+    private static void WriteNullableString(Utf8JsonWriter writer, string? value)
+    {
+        if (value is null)
+        {
+            writer.WriteNullValue();
+        }
+        else
+        {
+            writer.WriteStringValue(value);
+        }
+    }
 }

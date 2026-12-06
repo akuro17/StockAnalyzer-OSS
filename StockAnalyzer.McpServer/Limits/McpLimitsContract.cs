@@ -92,6 +92,7 @@ public static class McpLimitsContract
         Band(nameof(McpLimits.MaxBatchIndicatorSymbols), limits.MaxBatchIndicatorSymbols, 1, 200);
         Band(nameof(McpLimits.MaxBatchIndicatorTailBars), limits.MaxBatchIndicatorTailBars, 1, 50);
         Band(nameof(McpLimits.MaxReturnedNotes), limits.MaxReturnedNotes, 1, 500);
+        Band(nameof(McpLimits.MaxBulkNoteItems), limits.MaxBulkNoteItems, 1, 500);
         Band(nameof(McpLimits.MaxReturnedClosedPositions), limits.MaxReturnedClosedPositions, 1, 1000);
         Band(nameof(McpLimits.MaxReturnedTransactions), limits.MaxReturnedTransactions, 1, 1000);
         Band(nameof(McpLimits.MaxCalculatorExpressions), limits.MaxCalculatorExpressions, 1, 100);

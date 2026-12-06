@@ -83,7 +83,7 @@ public sealed class McpToolDocumentParityTests
 
         Assert.Empty(without.Except(with, StringComparer.Ordinal));
         Assert.Equal(
-            new[] { "sa_create_note", "sa_delete_note", "sa_get_note", "sa_update_note" },
+            new[] { "sa_create_note", "sa_delete_note", "sa_get_note", "sa_get_notes_status", "sa_list_note_changes", "sa_list_trashed_notes", "sa_update_note", "sa_upsert_notes_bulk" },
             with.Except(without, StringComparer.Ordinal).OrderBy(name => name, StringComparer.Ordinal));
     }
 

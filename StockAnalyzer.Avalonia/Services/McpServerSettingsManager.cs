@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -120,9 +121,13 @@ public class McpServerSettingsManager : IMcpServerSettingsManager
                 }
             };
 
+            var fresh = JsonSerializer.SerializeToNode(dto, s_jsonOptions)?.AsObject()
+                ?? throw new InvalidOperationException("Failed to serialize McpServer settings.");
+
             using (await SerializedPathGate.AcquireAsync(_settingsFilePath, cancellationToken).ConfigureAwait(false))
             {
-                await AtomicJsonFile.SaveAsync(_settingsFilePath, dto, s_jsonOptions).ConfigureAwait(false);
+                var merged = await MergeWithExistingAsync(fresh, cancellationToken).ConfigureAwait(false);
+                await AtomicJsonFile.SaveAsync(_settingsFilePath, merged, s_jsonOptions).ConfigureAwait(false);
             }
 
             CurrentSettings = settings.Clone();
@@ -138,6 +143,58 @@ public class McpServerSettingsManager : IMcpServerSettingsManager
     public void ResetToDefault()
     {
         CurrentSettings = new McpServerSettings();
+    }
+
+    private async Task<JsonObject> MergeWithExistingAsync(JsonObject fresh, CancellationToken cancellationToken)
+    {
+        if (!File.Exists(_settingsFilePath))
+        {
+            return fresh;
+        }
+
+        JsonNode? parsed;
+        try
+        {
+            using var stream = new FileStream(
+                _settingsFilePath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete,
+                4096,
+                useAsync: true);
+            parsed = await JsonNode.ParseAsync(
+                stream,
+                new JsonNodeOptions { PropertyNameCaseInsensitive = true },
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException or IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Failed to read existing McpServer settings from {Path}; overwriting with current settings.", _settingsFilePath);
+            return fresh;
+        }
+
+        if (parsed is not JsonObject existing)
+        {
+            _logger.LogWarning("Existing McpServer settings at {Path} is not a JSON object; overwriting with current settings.", _settingsFilePath);
+            return fresh;
+        }
+
+        MergeOwnedProperties(existing, fresh);
+        return existing;
+    }
+
+    private static void MergeOwnedProperties(JsonObject target, JsonObject source)
+    {
+        foreach (var (key, sourceValue) in source)
+        {
+            if (sourceValue is JsonObject sourceChild && target[key] is JsonObject targetChild)
+            {
+                MergeOwnedProperties(targetChild, sourceChild);
+                continue;
+            }
+
+            target[key] = sourceValue?.DeepClone();
+        }
     }
 
     protected virtual void OnPropertyChanged([CallerMemberName] string? propertyName = null)

@@ -7,11 +7,6 @@ namespace StockAnalyzer.McpServer.Tools;
 /// <summary>sa_update_note (offered with <c>--enable-notes-write</c>): changes the given fields of one note while its revision is the expected one.</summary>
 internal sealed class UpdateNoteTool : INotesWriteTool
 {
-    private static readonly string[] ClearableFields =
-    {
-        NoteClearFields.RelatedTicker, NoteClearFields.CatalystDate, NoteClearFields.ChartAnchorDate, NoteClearFields.ChartTimeFrame,
-    };
-
     private readonly INoteExternalWriteService _writer;
     private readonly SymbolResolver _symbols;
     private readonly ClientIdentity _identity;
@@ -49,27 +44,21 @@ internal sealed class UpdateNoteTool : INotesWriteTool
         .String(NoteWriteToolSupport.CatalystDateArgument, $"Expected event date ({ToolJson.DateFormat}).")
         .String(NoteWriteToolSupport.ChartAnchorDateArgument, $"Chart date the note is about ({ToolJson.DateFormat}).")
         .String(NoteWriteToolSupport.ChartTimeFrameArgument, "Chart time frame the note is about.", allowedValues: NoteWriteToolSupport.TimeFrameNames)
-        .StringArray(NoteWriteToolSupport.ClearFieldsArgument, $"Fields to empty: {string.Join(", ", ClearableFields)}. A field cannot be set and emptied in one call.")
+        .StringArray(NoteWriteToolSupport.ClearFieldsArgument, $"Fields to empty: {string.Join(", ", NoteWriteToolSupport.ClearableFields)}. A field cannot be set and emptied in one call.")
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)
     {
         Guid noteId = NoteWriteToolSupport.RequiredNoteId(arguments);
         string revision = NoteWriteToolSupport.RequiredRevision(arguments);
-        HashSet<string> clear = ReadClearFields(arguments);
+        HashSet<string> clear = NoteWriteToolSupport.ReadClearFields(arguments);
         string? body = NoteWriteToolSupport.Body(arguments);
         DateTime? catalystDate = NoteWriteToolSupport.Date(arguments, NoteWriteToolSupport.CatalystDateArgument);
         DateTime? anchorDate = NoteWriteToolSupport.Date(arguments, NoteWriteToolSupport.ChartAnchorDateArgument);
         var timeFrame = NoteWriteToolSupport.ChartTimeFrame(arguments);
         string? ticker = await NoteWriteToolSupport.RelatedTickerAsync(arguments, _symbols, cancellationToken).ConfigureAwait(false);
 
-        foreach (string field in clear)
-        {
-            if (ToolArgs.HasNonNullProperty(arguments, field, out _))
-            {
-                throw new ToolException(ToolErrorCodes.InvalidArgument, $"'{field}' is both set and listed in {NoteWriteToolSupport.ClearFieldsArgument}.", field);
-            }
-        }
+        NoteWriteToolSupport.ValidateNoClearFieldConflicts(arguments, clear);
 
         if (body is null && ticker is null && catalystDate is null && anchorDate is null && timeFrame is null && clear.Count == 0)
         {
@@ -79,22 +68,5 @@ internal sealed class UpdateNoteTool : INotesWriteTool
 
         var request = new NoteUpdateRequest(noteId, revision, body, ticker, catalystDate, anchorDate, timeFrame, clear);
         return NoteWriteToolSupport.Answer(await _writer.UpdateAsync(request, _identity.Label, cancellationToken).ConfigureAwait(false));
-    }
-
-    private static HashSet<string> ReadClearFields(JsonElement arguments)
-    {
-        var fields = new HashSet<string>(StringComparer.Ordinal);
-        foreach (string field in ToolArgs.StringArray(arguments, NoteWriteToolSupport.ClearFieldsArgument) ?? Array.Empty<string>())
-        {
-            if (!ClearableFields.Contains(field, StringComparer.Ordinal))
-            {
-                throw new ToolException(ToolErrorCodes.InvalidArgument, $"'{NoteWriteToolSupport.ClearFieldsArgument}' names a field that cannot be emptied.",
-                    NoteWriteToolSupport.ClearFieldsArgument, $"Allowed values: {string.Join(", ", ClearableFields)}.");
-            }
-
-            fields.Add(field);
-        }
-
-        return fields;
     }
 }

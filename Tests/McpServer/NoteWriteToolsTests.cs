@@ -1,9 +1,11 @@
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Models.Notes;
 using StockAnalyzer.Core.Services.Notes;
 using StockAnalyzer.McpServer;
@@ -18,7 +20,7 @@ namespace StockAnalyzer.Tests.McpServer;
 /// </summary>
 public sealed class NoteWriteToolsTests : IDisposable
 {
-    private static readonly string[] NoteTools = { "sa_create_note", "sa_delete_note", "sa_get_note", "sa_update_note" };
+    private static readonly string[] NoteTools = { "sa_create_note", "sa_delete_note", "sa_get_note", "sa_get_notes_status", "sa_list_note_changes", "sa_list_trashed_notes", "sa_update_note", "sa_upsert_notes_bulk" };
 
     private readonly ReadOnlyDataTreeFixture _fixture = ReadOnlyDataTreeFixture.Create(5, "msft", "7203.T");
     private readonly List<McpServerRuntime> _runtimes = new();
@@ -275,9 +277,13 @@ public sealed class NoteWriteToolsTests : IDisposable
         var valid = new Dictionary<string, (string Name, string Value)[]>
         {
             ["sa_get_note"] = new[] { ("noteId", noteId) },
+            ["sa_get_notes_status"] = Array.Empty<(string Name, string Value)>(),
+            ["sa_list_note_changes"] = Array.Empty<(string Name, string Value)>(),
+            ["sa_list_trashed_notes"] = Array.Empty<(string Name, string Value)>(),
             ["sa_create_note"] = new[] { ("body", "\"hostile\"") },
             ["sa_update_note"] = new[] { ("noteId", noteId), ("expectedRevision", expected), ("body", "\"y\"") },
             ["sa_delete_note"] = new[] { ("noteId", noteId), ("expectedRevision", expected) },
+            ["sa_upsert_notes_bulk"] = new[] { ("items", $"[{{\"noteId\":{noteId},\"body\":\"bulk\"}}]") },
         };
         var failures = new List<string>();
         int calls = 0;
@@ -290,8 +296,9 @@ public sealed class NoteWriteToolsTests : IDisposable
             {
                 foreach (string value in HostileValues())
                 {
-                    // Any text is a legal note text (its own test below); U+0000 is not.
-                    if (argument == "body" && value.StartsWith('"') && !value.Contains("\\u0000", StringComparison.Ordinal))
+                    // Any text is a legal note text (its own test below); U+0000 is not. Boolean true is valid for boolean flags.
+                    if ((argument == "body" && value.StartsWith('"') && !value.Contains("\\u0000", StringComparison.Ordinal))
+                        || ((argument is "onlyPending" or "dryRun" or "allowOverwriteWithoutRevision") && value == "true"))
                     {
                         continue;
                     }
@@ -516,10 +523,14 @@ public sealed class NoteWriteToolsTests : IDisposable
             });
 
         Assert.Equal((true, false, true), annotations["sa_get_note"]);
+        Assert.Equal((true, false, true), annotations["sa_get_notes_status"]);
+        Assert.Equal((true, false, true), annotations["sa_list_note_changes"]);
+        Assert.Equal((true, false, true), annotations["sa_list_trashed_notes"]);
         Assert.Equal((false, false, false), annotations["sa_create_note"]);
         Assert.Equal((false, true, false), annotations["sa_update_note"]);
         Assert.Equal((false, true, false), annotations["sa_delete_note"]);
-        Assert.Equal(new[] { "sa_delete_note", "sa_update_note" }, annotations.Where(a => a.Value.Destructive).Select(a => a.Key).Order(StringComparer.Ordinal));
+        Assert.Equal((false, true, false), annotations["sa_upsert_notes_bulk"]);
+        Assert.Equal(new[] { "sa_delete_note", "sa_update_note", "sa_upsert_notes_bulk" }, annotations.Where(a => a.Value.Destructive).Select(a => a.Key).Order(StringComparer.Ordinal));
     }
 
     [Fact]
@@ -609,5 +620,78 @@ public sealed class NoteWriteToolsTests : IDisposable
 
         Assert.Contains(McpCommandLine.EnableNotesWriteToken, help, StringComparison.Ordinal);
         Assert.All(NoteTools, tool => Assert.Contains(tool, help, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LoadConfiguration_UserSettingsOverridesAppSettings_AndFallsBackWhenAbsent()
+    {
+        string baseDir = Path.Combine(_fixture.Root, "AppBase");
+        Directory.CreateDirectory(baseDir);
+        string appSettingsPath = Path.Combine(baseDir, McpServerComposition.ConfigurationFileName);
+        string userSettingsPath = Path.Combine(_fixture.Root, PathDiscovery.ConfigFolderName, StockAnalyzer.Core.Models.Settings.McpServerSettings.UserConfigFileName);
+        Directory.CreateDirectory(Path.GetDirectoryName(userSettingsPath)!);
+
+        await File.WriteAllTextAsync(appSettingsPath, """{"AiIntegration":{"NotesWrite":{"AllowModifyAppNotes":false}}}""");
+        await File.WriteAllTextAsync(userSettingsPath, """{"AiIntegration":{"NotesWrite":{"AllowModifyAppNotes":true}}}""");
+
+        IConfiguration overridden = McpServerComposition.LoadConfiguration(baseDir, userSettingsPath);
+        Assert.True(overridden.GetSection(NoteWriteSettings.SectionName).Get<NoteWriteSettings>()?.AllowModifyAppNotes);
+
+        using (McpServerRuntime runtime = McpServerComposition.Create(
+            overridden,
+            new LogSink(new StringWriter()),
+            enableNotesWrite: true,
+            notesDirectory: NotesDirectory))
+        {
+            _runtimes.Add(runtime);
+            await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+            JsonElement status = await SucceedAsync(runtime, "sa_get_notes_status", new { });
+            Assert.True(status.GetProperty("allowModifyAppNotes").GetBoolean());
+        }
+
+        File.Delete(userSettingsPath);
+        IConfiguration fallback = McpServerComposition.LoadConfiguration(baseDir, userSettingsPath);
+        Assert.False(fallback.GetSection(NoteWriteSettings.SectionName).Get<NoteWriteSettings>()?.AllowModifyAppNotes);
+    }
+
+    [Fact]
+    public async Task StandaloneServer_ReadsAllowModifyAppNotesFromUserConfig_WithoutGui()
+    {
+        string configDir = Path.Combine(_fixture.Root, PathDiscovery.ConfigFolderName);
+        Directory.CreateDirectory(configDir);
+        string userSettingsPath = Path.Combine(configDir, StockAnalyzer.Core.Models.Settings.McpServerSettings.UserConfigFileName);
+        await File.WriteAllTextAsync(userSettingsPath, """{"AiIntegration":{"NotesWrite":{"AllowModifyAppNotes":true}}}""");
+
+        using Process process = McpServerHostTests.StartIsolatedServer(_fixture.Root, McpCommandLine.EnableNotesWriteToken);
+        try
+        {
+            using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+
+            await process.StandardInput.WriteLineAsync(McpTestSupport.InitializeMessage);
+            string? initLine = await process.StandardOutput.ReadLineAsync(cancellation.Token);
+            Assert.NotNull(initLine);
+
+            await process.StandardInput.WriteLineAsync("""{"jsonrpc":"2.0","method":"notifications/initialized"}""");
+            await process.StandardInput.WriteLineAsync(McpTestSupport.CallMessage(2, "sa_get_notes_status", "{}"));
+            string? statusLine = await process.StandardOutput.ReadLineAsync(cancellation.Token);
+            Assert.NotNull(statusLine);
+
+            using JsonDocument response = JsonDocument.Parse(statusLine!);
+            Assert.False(McpTestSupport.IsError(response), statusLine);
+            JsonElement structured = McpTestSupport.Structured(response);
+            Assert.True(structured.GetProperty("allowModifyAppNotes").GetBoolean());
+
+            process.StandardInput.Close();
+            await process.WaitForExitAsync(cancellation.Token);
+            Assert.Equal(0, process.ExitCode);
+            await McpServerHostTests.ErrorOutputAsync(process);
+        }
+        finally
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+            }
+        }
     }
 }

@@ -20,6 +20,8 @@ internal sealed class SearchNotesTool : IMcpTool
     private const string HashtagArgument = "hashtag";
     private const string CreatedFromArgument = "createdFrom";
     private const string CreatedToArgument = "createdTo";
+    private const string UpdatedAfterArgument = "updatedAfter";
+    private const string OffsetArgument = "offset";
     private const string LimitArgument = "limit";
     private const string IncludeParentContextArgument = "includeParentContext";
     private const string SnippetOnlyArgument = "snippetOnly";
@@ -61,6 +63,8 @@ internal sealed class SearchNotesTool : IMcpTool
         .String(HashtagArgument, "Only notes carrying this hashtag (with or without '#', case-insensitive).")
         .String(CreatedFromArgument, $"First creation date to include ({ToolJson.DateFormat}).")
         .String(CreatedToArgument, $"Last creation date to include ({ToolJson.DateFormat}).")
+        .String(UpdatedAfterArgument, "Notes with UpdatedAt > local yyyy-MM-dd[THH:mm:ss[.f]].")
+        .Integer(OffsetArgument, "Matches to skip. Default 0.", defaultValue: 0, minimum: 0)
         .Integer(LimitArgument, $"Most notes returned. Default and maximum {_limits.MaxReturnedNotes}.", defaultValue: _limits.MaxReturnedNotes, minimum: 1, maximum: _limits.MaxReturnedNotes)
         .Boolean(IncludeParentContextArgument, "true adds a preview of the replied-to and the quoted note. Default false.")
         .Boolean(SnippetOnlyArgument, $"true caps note body at {NoteToolSupport.BodySnippetMaxChars} characters and adds bodyTruncated. Default {(_compactDefaults ? "true" : "false")}.")
@@ -92,13 +96,14 @@ internal sealed class SearchNotesTool : IMcpTool
             throw new ToolException(ToolErrorCodes.InvalidArgument, $"'{CreatedFromArgument}' is after '{CreatedToArgument}'.", CreatedFromArgument);
         }
 
+        DateTime? updatedAfter = ToolArgs.LocalDateTime(arguments, UpdatedAfterArgument);
+        int offset = ToolArgs.NonNegativeWithin(arguments, OffsetArgument, 0, int.MaxValue);
         int limit = ToolArgs.PositiveWithin(arguments, LimitArgument, _limits.MaxReturnedNotes, _limits.MaxReturnedNotes);
         bool includeContext = ToolArgs.Boolean(arguments, IncludeParentContextArgument) ?? false;
         bool snippetOnly = ToolArgs.Boolean(arguments, SnippetOnlyArgument) ?? _compactDefaults;
 
         var criteria = new NoteFilterCriteria
         {
-            SelectedTickers = ticker is null ? null : ImmutableHashSet.Create(StringComparer.OrdinalIgnoreCase, ticker),
             PeriodStartInclusive = from?.ToDateTime(TimeOnly.MinValue),
             PeriodEndInclusive = to?.ToDateTime(TimeOnly.MaxValue),
         };
@@ -106,10 +111,12 @@ internal sealed class SearchNotesTool : IMcpTool
         IReadOnlyList<Note> all = await NoteToolSupport.ReadAsync(() => _source.GetActiveNotesAsync(cancellationToken)).ConfigureAwait(false);
         List<Note> matched = all
             .Where(note => NoteFilterEngine.Matches(note, criteria))
+            .Where(note => NoteToolSupport.MatchesTicker(note, ticker))
             .Where(note => hashtag is null || note.Hashtags.Contains(hashtag, StringComparer.OrdinalIgnoreCase))
             .Where(note => MatchesWords(note, words, matchAll))
+            .Where(note => updatedAfter is null || note.UpdatedAt.Ticks > updatedAfter.Value.Ticks)
             .ToList();
-        List<Note> returned = matched.Take(limit).ToList();
+        List<Note> returned = matched.Skip(offset).Take(limit).ToList();
         IReadOnlyDictionary<Guid, Note>? context = includeContext
             ? await NoteToolSupport.ContextAsync(_source, returned, cancellationToken).ConfigureAwait(false)
             : null;
@@ -120,8 +127,13 @@ internal sealed class SearchNotesTool : IMcpTool
             writer.WriteString(MatchModeArgument, matchAll ? MatchAll : MatchAny);
             writer.WriteNumber("totalMatched", matched.Count);
             writer.WriteNumber("returnedCount", returned.Count);
+            if (offset > 0)
+            {
+                writer.WriteNumber(OffsetArgument, offset);
+            }
+
             writer.WriteNumber(LimitArgument, limit);
-            writer.WriteBoolean("truncated", matched.Count > returned.Count);
+            writer.WriteBoolean("truncated", matched.Count > offset + returned.Count);
             writer.WriteStartArray("notes");
             foreach (Note note in returned)
             {

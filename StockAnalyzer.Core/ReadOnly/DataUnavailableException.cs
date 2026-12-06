@@ -6,7 +6,17 @@ namespace StockAnalyzer.Core.ReadOnly;
 /// </summary>
 public sealed class DataUnavailableException : Exception
 {
-    public DataUnavailableException(string message, Exception? innerException = null) : base(message, innerException)
+    public DataUnavailableException(
+        string message,
+        Exception? innerException = null,
+        bool isBusy = false,
+        bool isSchemaUnsupported = false) : base(message, innerException)
     {
+        IsBusy = isBusy;
+        IsSchemaUnsupported = isSchemaUnsupported;
     }
+
+    public bool IsBusy { get; }
+
+    public bool IsSchemaUnsupported { get; }
 }

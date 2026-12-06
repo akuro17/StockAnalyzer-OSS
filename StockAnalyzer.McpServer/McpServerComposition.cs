@@ -66,13 +66,14 @@ internal static class McpServerComposition
     public const string ConfigurationFileName = "appsettings.json";
 
     /// <summary>The same file the GUI reads, next to the executable; it is optional, every value has a default.</summary>
-    public static IConfiguration LoadConfiguration(string baseDirectory)
+    public static IConfiguration LoadConfiguration(string baseDirectory, string? userSettingsPathOverride = null)
     {
         var builder = new ConfigurationBuilder()
             .SetBasePath(baseDirectory)
             .AddJsonFile(ConfigurationFileName, optional: true, reloadOnChange: false);
 
-        string userSettingsPath = PathDiscovery.ResolveConfigPathWithoutCreating(Core.Models.Settings.McpServerSettings.UserConfigFileName);
+        string userSettingsPath = userSettingsPathOverride
+            ?? PathDiscovery.ResolveConfigPathWithoutCreating(Core.Models.Settings.McpServerSettings.UserConfigFileName);
         if (File.Exists(userSettingsPath))
         {
             builder.AddJsonFile(userSettingsPath, optional: true, reloadOnChange: false);
@@ -458,10 +459,15 @@ internal static class McpServerComposition
                 identity ??= new ClientIdentity(); // the journal records which client wrote
                 var noteSourceForTools = services.GetRequiredService<IReadOnlyNoteSource>();
                 var writer = services.GetRequiredService<INoteExternalWriteService>();
+                var noteWriteSettings = services.GetRequiredService<NoteWriteSettings>();
                 tools.Add(new GetNoteTool(noteSourceForTools, writer));
                 tools.Add(new CreateNoteTool(writer, symbols, identity));
                 tools.Add(new UpdateNoteTool(writer, symbols, identity));
                 tools.Add(new DeleteNoteTool(writer, identity));
+                tools.Add(new GetNotesStatusTool(services.GetRequiredService<INoteStatusSource>(), noteWriteSettings));
+                tools.Add(new ListNoteChangesTool(services.GetRequiredService<INoteJournalSource>(), limits));
+                tools.Add(new ListTrashedNotesTool(services.GetRequiredService<INoteTrashSource>(), limits));
+                tools.Add(new UpsertNotesBulkTool(services.GetRequiredService<INoteBulkWriteService>(), gateway, limits, identity));
             }
 
             if (enablePortfolioWrite)

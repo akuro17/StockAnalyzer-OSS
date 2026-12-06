@@ -115,6 +115,34 @@ internal static class ToolArgs
         return date;
     }
 
+    private static readonly string[] LocalDateTimeFormats =
+    {
+        ToolJson.DateFormat,
+        "yyyy-MM-dd'T'HH:mm:ss",
+        "yyyy-MM-dd'T'HH:mm:ss.FFFFFFF",
+    };
+
+    /// <summary>Parses a local wall-clock date/time in yyyy-MM-dd, yyyy-MM-ddTHH:mm:ss, or yyyy-MM-ddTHH:mm:ss.FFFFFFF (1-7 fractional digits); anything else is INVALID_ARGUMENT.</summary>
+    public static DateTime? LocalDateTime(JsonElement arguments, string name)
+    {
+        string? text = String(arguments, name);
+        if (text is null)
+        {
+            return null;
+        }
+
+        if (text.EndsWith('.')
+            || !DateTime.TryParseExact(text, LocalDateTimeFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime parsed))
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                $"Argument '{name}' must use yyyy-MM-dd, yyyy-MM-ddTHH:mm:ss, or yyyy-MM-ddTHH:mm:ss.FFFFFFF.",
+                name);
+        }
+
+        return parsed;
+    }
+
     /// <summary>An integer argument that must be at least 1 and no larger than <paramref name="maximum"/> (LIMIT_EXCEEDED above it).</summary>
     public static int PositiveWithin(JsonElement arguments, string name, int defaultValue, int maximum)
     {
@@ -157,5 +185,22 @@ internal static class ToolArgs
         }
 
         return (int)value;
+    }
+
+    /// <summary>A 64-bit integer argument that must be 0 or more.</summary>
+    public static long NonNegativeLong(JsonElement arguments, string name, long defaultValue = 0)
+    {
+        long? value = Integer(arguments, name);
+        if (value is null)
+        {
+            return defaultValue;
+        }
+
+        if (value < 0)
+        {
+            throw new ToolException(ToolErrorCodes.InvalidArgument, $"Argument '{name}' must be 0 or more.", name);
+        }
+
+        return value.Value;
     }
 }

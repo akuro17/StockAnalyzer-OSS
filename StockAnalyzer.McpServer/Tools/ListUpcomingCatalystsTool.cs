@@ -14,6 +14,7 @@ internal sealed class ListUpcomingCatalystsTool : IMcpTool
     private const string FromDateArgument = "fromDate";
     private const string HorizonDaysArgument = "horizonDays";
     private const string TickerArgument = "ticker";
+    private const string OffsetArgument = "offset";
     private const string LimitArgument = "limit";
 
     private readonly IReadOnlyNoteSource _source;
@@ -45,6 +46,7 @@ internal sealed class ListUpcomingCatalystsTool : IMcpTool
         .String(FromDateArgument, $"First date of the window ({ToolJson.DateFormat}). Default: today's local date.")
         .Integer(HorizonDaysArgument, $"Days after fromDate the window reaches. Default and maximum {_limits.MaxCatalystHorizonDays}.", defaultValue: _limits.MaxCatalystHorizonDays, minimum: 1, maximum: _limits.MaxCatalystHorizonDays)
         .String(TickerArgument, "Only notes whose related ticker is this symbol.")
+        .Integer(OffsetArgument, "Matches to skip. Default 0.", defaultValue: 0, minimum: 0)
         .Integer(LimitArgument, $"Most notes returned. Default and maximum {_limits.MaxReturnedNotes}.", defaultValue: _limits.MaxReturnedNotes, minimum: 1, maximum: _limits.MaxReturnedNotes)
         .Build();
 
@@ -53,15 +55,16 @@ internal sealed class ListUpcomingCatalystsTool : IMcpTool
         DateOnly from = ToolArgs.Date(arguments, FromDateArgument) ?? DateOnly.FromDateTime(_time.GetLocalNow().DateTime);
         int horizon = ToolArgs.PositiveWithin(arguments, HorizonDaysArgument, _limits.MaxCatalystHorizonDays, _limits.MaxCatalystHorizonDays);
         string? ticker = ToolArgs.String(arguments, TickerArgument) is { } tickerText ? SymbolResolver.Canonical(tickerText, TickerArgument, allowSynthetic: false) : null;
+        int offset = ToolArgs.NonNegativeWithin(arguments, OffsetArgument, 0, int.MaxValue);
         int limit = ToolArgs.PositiveWithin(arguments, LimitArgument, _limits.MaxReturnedNotes, _limits.MaxReturnedNotes);
         DateOnly to = from.AddDays(horizon);
 
         IReadOnlyList<Note> notes = await NoteToolSupport.ReadAsync(() => _source.GetCatalystNotesAsync(cancellationToken)).ConfigureAwait(false);
         List<Note> matched = notes
             .Where(note => note.CatalystDate is { } catalyst && DateOnly.FromDateTime(catalyst) >= from && DateOnly.FromDateTime(catalyst) <= to)
-            .Where(note => ticker is null || string.Equals(note.RelatedTicker, ticker, StringComparison.OrdinalIgnoreCase))
+            .Where(note => NoteToolSupport.MatchesTicker(note, ticker))
             .ToList();
-        List<Note> returned = matched.Take(limit).ToList();
+        List<Note> returned = matched.Skip(offset).Take(limit).ToList();
 
         return ToolJson.Build(writer =>
         {
@@ -71,8 +74,13 @@ internal sealed class ListUpcomingCatalystsTool : IMcpTool
             writer.WriteNumber(HorizonDaysArgument, horizon);
             writer.WriteNumber("totalMatched", matched.Count);
             writer.WriteNumber("returnedCount", returned.Count);
+            if (offset > 0)
+            {
+                writer.WriteNumber(OffsetArgument, offset);
+            }
+
             writer.WriteNumber(LimitArgument, limit);
-            writer.WriteBoolean("truncated", matched.Count > returned.Count);
+            writer.WriteBoolean("truncated", matched.Count > offset + returned.Count);
             writer.WriteStartArray("catalysts");
             foreach (Note note in returned)
             {

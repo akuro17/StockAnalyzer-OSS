@@ -1,4 +1,5 @@
 using System.Text.Json;
+using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Notes;
 using StockAnalyzer.Core.ReadOnly;
 
@@ -15,11 +16,19 @@ internal static class NoteToolSupport
 
     private const int SnippetMatchLeadingContextChars = 40;
 
+    public static bool MatchesTicker(Note note, string? canonicalTicker)
+        => canonicalTicker is null
+            || (note.RelatedTicker is not null && string.Equals(TickerSymbol.Canonicalize(note.RelatedTicker), canonicalTicker, StringComparison.Ordinal));
+
     public static async Task<T> ReadAsync<T>(Func<Task<T>> read)
     {
         try
         {
             return await read().ConfigureAwait(false);
+        }
+        catch (DataUnavailableException error) when (error.IsBusy)
+        {
+            throw new ToolException(ToolErrorCodes.ServerBusy, "The notes database is in use by another writer.", null, "Retry in a moment.");
         }
         catch (DataUnavailableException)
         {

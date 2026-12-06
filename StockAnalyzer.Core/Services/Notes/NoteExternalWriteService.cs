@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Threading;
@@ -66,7 +68,7 @@ public interface INoteExternalWriteService
 /// The write path for external writers. It never creates the database or migrates its schema (the application does both), never removes a
 /// row, never touches attachments, and observes cancellation only before the commit: once committed, the caller is told it succeeded.
 /// </summary>
-public sealed class NoteExternalWriteService : INoteExternalWriteService
+public sealed class NoteExternalWriteService : INoteExternalWriteService, INoteBulkWriteService
 {
     internal const string CreateOperation = "create";
     internal const string UpdateOperation = "update";
@@ -135,10 +137,10 @@ public sealed class NoteExternalWriteService : INoteExternalWriteService
             var updated = NoteDerivedFields.Apply(old with
             {
                 Body = request.Body ?? old.Body,
-                RelatedTicker = Merge(request, NoteClearFields.RelatedTicker, request.RelatedTicker, old.RelatedTicker),
-                CatalystDate = Merge(request, NoteClearFields.CatalystDate, request.CatalystDate, old.CatalystDate),
-                ChartAnchorDate = Merge(request, NoteClearFields.ChartAnchorDate, request.ChartAnchorDate, old.ChartAnchorDate),
-                ChartTimeframe = Merge(request, NoteClearFields.ChartTimeFrame, request.ChartTimeframe, old.ChartTimeframe),
+                RelatedTicker = Merge(request.ClearFields, NoteClearFields.RelatedTicker, request.RelatedTicker, old.RelatedTicker),
+                CatalystDate = Merge(request.ClearFields, NoteClearFields.CatalystDate, request.CatalystDate, old.CatalystDate),
+                ChartAnchorDate = Merge(request.ClearFields, NoteClearFields.ChartAnchorDate, request.ChartAnchorDate, old.ChartAnchorDate),
+                ChartTimeframe = Merge(request.ClearFields, NoteClearFields.ChartTimeFrame, request.ChartTimeframe, old.ChartTimeframe),
             });
 
             // Nothing to change succeeds whatever revision is given, so repeating an update is harmless.
@@ -164,6 +166,24 @@ public sealed class NoteExternalWriteService : INoteExternalWriteService
             return await StoredAsync(connection, transaction, NoteWriteStatus.Deleted, id, ct).ConfigureAwait(false);
         }, ct);
 
+    public Task<NoteBulkResult> UpsertAsync(NoteBulkRequest request, string? clientName, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.DryRun)
+        {
+            return RunReadOnlyAsync(
+                connection => ExecuteBulkAsync(connection, transaction: null, request, clientName, ct),
+                status => BulkServiceFailure(request, status),
+                ct);
+        }
+
+        return RunInTransactionAsync(
+            (connection, transaction) => ExecuteBulkAsync(connection, transaction, request, clientName, ct),
+            static result => result.Committed,
+            status => BulkServiceFailure(request, status),
+            ct);
+    }
+
     public async Task<bool> IsExternallyCreatedAsync(Guid id, CancellationToken ct = default)
     {
         if (!File.Exists(_location.DatabasePath))
@@ -188,14 +208,25 @@ public sealed class NoteExternalWriteService : INoteExternalWriteService
     }
 
     /// <summary>Runs one write in an immediate transaction on an existing database of exactly the current schema, and maps the failures.</summary>
-    private async Task<NoteWriteResult> WriteAsync(Func<SqliteConnection, SqliteTransaction, Task<NoteWriteResult>> operation, CancellationToken ct)
+    private Task<NoteWriteResult> WriteAsync(Func<SqliteConnection, SqliteTransaction, Task<NoteWriteResult>> operation, CancellationToken ct)
+        => RunInTransactionAsync(
+            operation,
+            static result => result.Status is NoteWriteStatus.Created or NoteWriteStatus.Updated or NoteWriteStatus.Deleted,
+            Failed,
+            ct);
+
+    private async Task<T> RunInTransactionAsync<T>(
+        Func<SqliteConnection, SqliteTransaction, Task<T>> operation,
+        Func<T, bool> shouldCommit,
+        Func<NoteWriteStatus, T> mapFailure,
+        CancellationToken ct)
     {
         try
         {
             // Checked before the connection manager exists: opening through it would create the folder and the file.
             if (!File.Exists(_location.DatabasePath))
             {
-                return Failed(NoteWriteStatus.SchemaNotReady);
+                return mapFailure(NoteWriteStatus.SchemaNotReady);
             }
 
             // The version is read before the manager opens the database, because opening it switches the journal mode: a database that is
@@ -204,7 +235,7 @@ public sealed class NoteExternalWriteService : INoteExternalWriteService
             {
                 if (await NoteSchemaInitializer.GetUserVersionAsync(probe, null, ct).ConfigureAwait(false) != NoteSchemaInitializer.CurrentSchemaVersion)
                 {
-                    return Failed(NoteWriteStatus.SchemaNotReady);
+                    return mapFailure(NoteWriteStatus.SchemaNotReady);
                 }
             }
 
@@ -215,11 +246,11 @@ public sealed class NoteExternalWriteService : INoteExternalWriteService
             // Read again under the write lock: the version can change between the probe above and this transaction.
             if (await NoteSchemaInitializer.GetUserVersionAsync(connection, transaction, ct).ConfigureAwait(false) != NoteSchemaInitializer.CurrentSchemaVersion)
             {
-                return Failed(NoteWriteStatus.SchemaNotReady);
+                return mapFailure(NoteWriteStatus.SchemaNotReady);
             }
 
             var result = await operation(connection, transaction).ConfigureAwait(false);
-            if (result.Status is NoteWriteStatus.Created or NoteWriteStatus.Updated or NoteWriteStatus.Deleted)
+            if (shouldCommit(result))
             {
                 ct.ThrowIfCancellationRequested();
                 transaction.Commit();
@@ -229,20 +260,237 @@ public sealed class NoteExternalWriteService : INoteExternalWriteService
         }
         catch (SqliteException error)
         {
-            _logger.LogWarning("Note write failed with SQLite error {Code}.", error.SqliteErrorCode);
-            return Failed(error.SqliteErrorCode switch
-            {
-                SqliteBusy or SqliteLocked => NoteWriteStatus.Busy,
-                SqliteConstraint => NoteWriteStatus.Conflict,
-                _ => NoteWriteStatus.Unavailable,
-            });
+            return MapSqliteException(error, mapFailure);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or FormatException or JsonException)
+        catch (Exception error) when (IsUnavailableException(error))
         {
-            _logger.LogWarning("Note write failed: {Error}.", error.GetType().Name);
-            return Failed(NoteWriteStatus.Unavailable);
+            return MapUnavailableException(error, mapFailure);
         }
     }
+
+    private async Task<T> RunReadOnlyAsync<T>(
+        Func<SqliteConnection, Task<T>> operation,
+        Func<NoteWriteStatus, T> mapFailure,
+        CancellationToken ct)
+    {
+        try
+        {
+            if (!File.Exists(_location.DatabasePath))
+            {
+                return mapFailure(NoteWriteStatus.SchemaNotReady);
+            }
+
+            await using var connection = await OpenReadOnlyAsync(ct).ConfigureAwait(false);
+            if (await NoteSchemaInitializer.GetUserVersionAsync(connection, null, ct).ConfigureAwait(false) != NoteSchemaInitializer.CurrentSchemaVersion)
+            {
+                return mapFailure(NoteWriteStatus.SchemaNotReady);
+            }
+
+            return await operation(connection).ConfigureAwait(false);
+        }
+        catch (SqliteException error)
+        {
+            return MapSqliteException(error, mapFailure);
+        }
+        catch (Exception error) when (IsUnavailableException(error))
+        {
+            return MapUnavailableException(error, mapFailure);
+        }
+    }
+
+    private T MapSqliteException<T>(SqliteException error, Func<NoteWriteStatus, T> mapFailure)
+    {
+        _logger.LogWarning("Note write failed with SQLite error {Code}.", error.SqliteErrorCode);
+        return mapFailure(error.SqliteErrorCode switch
+        {
+            SqliteBusy or SqliteLocked => NoteWriteStatus.Busy,
+            SqliteConstraint => NoteWriteStatus.Conflict,
+            _ => NoteWriteStatus.Unavailable,
+        });
+    }
+
+    private static bool IsUnavailableException(Exception error)
+        => error is IOException or UnauthorizedAccessException or FormatException or JsonException;
+
+    private T MapUnavailableException<T>(Exception error, Func<NoteWriteStatus, T> mapFailure)
+    {
+        _logger.LogWarning("Note write failed: {Error}.", error.GetType().Name);
+        return mapFailure(NoteWriteStatus.Unavailable);
+    }
+
+    private async Task<NoteBulkResult> ExecuteBulkAsync(
+        SqliteConnection connection,
+        SqliteTransaction? transaction,
+        NoteBulkRequest request,
+        string? clientName,
+        CancellationToken ct)
+    {
+        var itemResults = new List<NoteBulkItemResult>(request.Items.Count);
+        for (int index = 0; index < request.Items.Count; index++)
+        {
+            var item = request.Items[index];
+            if (item.PreValidationErrorCode is not null)
+            {
+                itemResults.Add(new NoteBulkItemResult(
+                    index,
+                    item.NoteId,
+                    NoteBulkItemStatus.Failed,
+                    ErrorCode: item.PreValidationErrorCode));
+                continue;
+            }
+
+            var existing = await NoteRepository.ReadByIdAsync(connection, transaction, item.NoteId, ct).ConfigureAwait(false);
+            bool createdHere = await IsCreatedHereAsync(connection, transaction, item.NoteId, ct).ConfigureAwait(false);
+            bool mayModify = existing is null || _settings.AllowModifyAppNotes || createdHere;
+            var decision = NoteBulkPlanner.Decide(existing, createdHere, mayModify, item, request.AllowOverwriteWithoutRevision);
+
+            itemResults.Add(await MaterializeBulkDecisionAsync(
+                connection,
+                transaction,
+                index,
+                item,
+                existing,
+                decision,
+                request.DryRun,
+                clientName,
+                ct).ConfigureAwait(false));
+        }
+
+        bool hasRejected = itemResults.Any(r => r.Status is NoteBulkItemStatus.Conflict or NoteBulkItemStatus.Forbidden or NoteBulkItemStatus.Failed);
+        if (!request.DryRun && request.Mode == NoteBulkMode.Atomic && hasRejected)
+        {
+            for (int i = 0; i < itemResults.Count; i++)
+            {
+                if (itemResults[i].Status is NoteBulkItemStatus.Created or NoteBulkItemStatus.Updated)
+                {
+                    itemResults[i] = new NoteBulkItemResult(
+                        itemResults[i].Index,
+                        itemResults[i].NoteId,
+                        NoteBulkItemStatus.RolledBack);
+                }
+            }
+        }
+
+        var summary = SummarizeBulk(itemResults);
+        bool committed = !request.DryRun
+            && (summary.Created + summary.Updated > 0)
+            && (request.Mode != NoteBulkMode.Atomic || (summary.Conflict + summary.Forbidden + summary.Failed == 0));
+
+        return new NoteBulkResult(
+            committed ? NoteWriteStatus.Updated : NoteWriteStatus.Unchanged,
+            request.DryRun,
+            request.Mode,
+            committed,
+            summary,
+            itemResults);
+    }
+
+    private static async Task<NoteBulkItemResult> MaterializeBulkDecisionAsync(
+        SqliteConnection connection,
+        SqliteTransaction? transaction,
+        int index,
+        NoteBulkItem item,
+        Note? existing,
+        NoteBulkDecision decision,
+        bool dryRun,
+        string? clientName,
+        CancellationToken ct)
+    {
+        switch (decision.Kind)
+        {
+            case NoteBulkDecisionKind.Created:
+                if (dryRun)
+                {
+                    return new NoteBulkItemResult(index, item.NoteId, NoteBulkItemStatus.Created);
+                }
+
+                var now = DateTime.Now;
+                var created = NoteDerivedFields.Apply(new Note(item.NoteId, item.Body, now, now)
+                {
+                    RelatedTicker = item.RelatedTicker,
+                    CatalystDate = item.CatalystDate,
+                    ChartAnchorDate = item.ChartAnchorDate,
+                    ChartTimeframe = item.ChartTimeframe,
+                });
+                await NoteRepository.InsertNoteAsync(connection, transaction!, created, ct).ConfigureAwait(false);
+                await AddJournalRowAsync(connection, transaction!, item.NoteId, CreateOperation, clientName, null, created.RelatedTicker, null, ct).ConfigureAwait(false);
+                var storedCreated = (await NoteRepository.ReadByIdAsync(connection, transaction, item.NoteId, ct).ConfigureAwait(false))!;
+                return new NoteBulkItemResult(
+                    index,
+                    item.NoteId,
+                    NoteBulkItemStatus.Created,
+                    Revision: NoteRevision.Of(storedCreated),
+                    UpdatedAt: storedCreated.UpdatedAt,
+                    ContentSha256: ComputeContentSha256(storedCreated.Body));
+
+            case NoteBulkDecisionKind.Updated:
+                if (dryRun)
+                {
+                    return new NoteBulkItemResult(index, item.NoteId, NoteBulkItemStatus.Updated);
+                }
+
+                var merged = decision.MergedNote!;
+                await NoteRepository.UpdateNoteKeepingPinAsync(connection, transaction!, merged, DateTime.Now, ct).ConfigureAwait(false);
+                await AddJournalRowAsync(connection, transaction!, item.NoteId, UpdateOperation, clientName, existing!.RelatedTicker, merged.RelatedTicker, existing, ct).ConfigureAwait(false);
+                var storedUpdated = (await NoteRepository.ReadByIdAsync(connection, transaction, item.NoteId, ct).ConfigureAwait(false))!;
+                return new NoteBulkItemResult(
+                    index,
+                    item.NoteId,
+                    NoteBulkItemStatus.Updated,
+                    Revision: NoteRevision.Of(storedUpdated),
+                    UpdatedAt: storedUpdated.UpdatedAt,
+                    ContentSha256: ComputeContentSha256(storedUpdated.Body));
+
+            case NoteBulkDecisionKind.Unchanged:
+                return dryRun
+                    ? new NoteBulkItemResult(index, item.NoteId, NoteBulkItemStatus.Unchanged)
+                    : new NoteBulkItemResult(
+                        index,
+                        item.NoteId,
+                        NoteBulkItemStatus.Unchanged,
+                        Revision: NoteRevision.Of(existing!),
+                        UpdatedAt: existing!.UpdatedAt,
+                        ContentSha256: ComputeContentSha256(existing!.Body));
+
+            case NoteBulkDecisionKind.Conflict:
+                return new NoteBulkItemResult(index, item.NoteId, NoteBulkItemStatus.Conflict, Reason: decision.Reason);
+
+            case NoteBulkDecisionKind.Forbidden:
+                return new NoteBulkItemResult(index, item.NoteId, NoteBulkItemStatus.Forbidden);
+
+            case NoteBulkDecisionKind.InvalidArgument:
+                return new NoteBulkItemResult(index, item.NoteId, NoteBulkItemStatus.Failed, Reason: decision.Reason, ErrorCode: NoteBulkWire.ErrorCodes.InvalidArgument);
+
+            default:
+                throw new ArgumentOutOfRangeException(nameof(decision.Kind), decision.Kind, null);
+        }
+    }
+
+    private static NoteBulkSummary SummarizeBulk(IReadOnlyList<NoteBulkItemResult> results)
+    {
+        int created = 0, updated = 0, unchanged = 0, rolledBack = 0, conflict = 0, forbidden = 0, failed = 0;
+        foreach (var result in results)
+        {
+            switch (result.Status)
+            {
+                case NoteBulkItemStatus.Created: created++; break;
+                case NoteBulkItemStatus.Updated: updated++; break;
+                case NoteBulkItemStatus.Unchanged: unchanged++; break;
+                case NoteBulkItemStatus.RolledBack: rolledBack++; break;
+                case NoteBulkItemStatus.Conflict: conflict++; break;
+                case NoteBulkItemStatus.Forbidden: forbidden++; break;
+                case NoteBulkItemStatus.Failed: failed++; break;
+            }
+        }
+
+        return new NoteBulkSummary(results.Count, created, updated, unchanged, rolledBack, conflict, forbidden, failed);
+    }
+
+    private static NoteBulkResult BulkServiceFailure(NoteBulkRequest request, NoteWriteStatus status)
+        => new(status, request.DryRun, request.Mode, Committed: false, new NoteBulkSummary(0, 0, 0, 0, 0, 0, 0, 0), Array.Empty<NoteBulkItemResult>());
+
+    private static string ComputeContentSha256(string body)
+        => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(body))).ToLowerInvariant();
 
     // The library repeats a locked statement until this time limit (30 s by default), long past the database's own busy timeout. The
     // same value for both lets a caller learn after a few seconds that another writer holds the database.
@@ -307,14 +555,14 @@ public sealed class NoteExternalWriteService : INoteExternalWriteService
         await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
-    private static HashSet<Guid> ImageTokenIds(string body)
+    internal static HashSet<Guid> ImageTokenIds(string body)
         => NoteImageTokenExtractor.Tokenize(body).Where(token => token.AttachmentId.HasValue).Select(token => token.AttachmentId!.Value).ToHashSet();
 
-    private static string? Merge(NoteUpdateRequest request, string field, string? supplied, string? stored)
-        => request.ClearFields.Contains(field) ? null : supplied ?? stored;
+    internal static string? Merge(IReadOnlySet<string> clearFields, string field, string? supplied, string? stored)
+        => clearFields.Contains(field) ? null : supplied ?? stored;
 
-    private static T? Merge<T>(NoteUpdateRequest request, string field, T? supplied, T? stored) where T : struct
-        => request.ClearFields.Contains(field) ? null : supplied ?? stored;
+    internal static T? Merge<T>(IReadOnlySet<string> clearFields, string field, T? supplied, T? stored) where T : struct
+        => clearFields.Contains(field) ? null : supplied ?? stored;
 
     private static bool Matches(Note stored, NoteCreateRequest request) =>
         string.Equals(stored.Body, request.Body, StringComparison.Ordinal)
@@ -323,7 +571,7 @@ public sealed class NoteExternalWriteService : INoteExternalWriteService
         && stored.ChartAnchorDate == request.ChartAnchorDate
         && stored.ChartTimeframe == request.ChartTimeframe;
 
-    private static bool SameEditableValues(Note left, Note right) =>
+    internal static bool SameEditableValues(Note left, Note right) =>
         string.Equals(left.Body, right.Body, StringComparison.Ordinal)
         && string.Equals(left.RelatedTicker, right.RelatedTicker, StringComparison.Ordinal)
         && left.CatalystDate?.Date == right.CatalystDate?.Date
@@ -338,7 +586,9 @@ public static class NoteWritingServiceCollectionExtensions
     {
         services.TryAddSingleton(_ => NotesDatabaseLocation.Default());
         services.TryAddSingleton(new NoteWriteSettings());
-        services.TryAddSingleton<INoteExternalWriteService, NoteExternalWriteService>();
+        services.TryAddSingleton<NoteExternalWriteService>();
+        services.TryAddSingleton<INoteExternalWriteService>(sp => sp.GetRequiredService<NoteExternalWriteService>());
+        services.TryAddSingleton<INoteBulkWriteService>(sp => sp.GetRequiredService<NoteExternalWriteService>());
         return services;
     }
 }

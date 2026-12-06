@@ -115,6 +115,9 @@ public sealed class McpLimits
     /// <summary>Most notes (and catalysts) sa_search_notes and sa_list_upcoming_catalysts return; the answer says when more matched (truncated). Standard value: 100 (owner decision U-08).</summary>
     public int MaxReturnedNotes { get; set; } = 100;
 
+    /// <summary>Most items one sa_upsert_notes_bulk call may carry; more is LIMIT_EXCEEDED. Origin: mirrors MaxReturnedNotes default (100) and band (1..500) [U-12]; 500 items produce ~125 KB JSON, well within MaxResponseBytes (4 MiB). Standard value: 100.</summary>
+    public int MaxBulkNoteItems { get; set; } = 100;
+
     /// <summary>Most closed positions sa_get_portfolio_summary lists (includeClosedPositions); the answer carries totalCount and truncated. Standard value: 200.</summary>
     public int MaxReturnedClosedPositions { get; set; } = 200;
 

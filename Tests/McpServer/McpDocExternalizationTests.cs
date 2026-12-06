@@ -70,7 +70,9 @@ public sealed class McpDocExternalizationTests
     {
         (string defaultJson, JsonElement defaultTools) = await ListToolsAsync(enableExecution: false, enableDiscussion: false);
         int defaultBytes = Encoding.UTF8.GetByteCount(defaultJson);
-        Assert.True(defaultBytes < 112_000, $"Expected default tools/list under 112,000 bytes, got {defaultBytes} bytes.");
+        // U-8: adding offset (sa_search_notes, sa_list_upcoming_catalysts) and updatedAfter (sa_search_notes) increased
+        // default tools/list from 111,980 to 112,282 bytes (+302 B); ceiling raised by +500 B (nearest 500-B step).
+        Assert.True(defaultBytes < 112_500, $"Expected default tools/list under 112,500 bytes, got {defaultBytes} bytes.");
 
         int defaultDescriptionBytes = 0;
         foreach (JsonElement tool in defaultTools.EnumerateArray())

@@ -73,6 +73,10 @@ public sealed class SqliteReadOnlyNoteSource : IReadOnlyNoteSource
 
             return notes;
         }
+        catch (SqliteException error) when (SqliteNoteReadOnlyHelper.IsBusyError(error))
+        {
+            throw new DataUnavailableException("The notes database is in use by another writer.", error, isBusy: true);
+        }
         catch (Exception error) when (error is SqliteException or FormatException or InvalidCastException or System.Text.Json.JsonException)
         {
             throw new DataUnavailableException("The notes database cannot be read.", error);

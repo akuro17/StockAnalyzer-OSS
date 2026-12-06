@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
 using StockAnalyzer.Avalonia.Services;
@@ -227,5 +228,140 @@ public sealed class McpServerSettingsManagerTests : IDisposable
         var reloaded = await new McpServerSettingsManager(_testFilePath).LoadAsync();
         Assert.True(reloaded.ProgressiveDiscovery);
         Assert.True(reloaded.Clone().ProgressiveDiscovery);
+    }
+
+    [Fact]
+    public async Task SaveAsync_WhenExistingFileHasUnknownKeys_PreservesUnknownKeysAndUpdatesOwnedKeys()
+    {
+        await File.WriteAllTextAsync(_testFilePath, """
+            {
+              "McpServer": {
+                "EnableDiscussion": false,
+                "Toolset": "core",
+                "CustomMcpFlag": true
+              },
+              "AiIntegration": {
+                "MaxResponseTokens": 1048576,
+                "MaxScreenerSymbols": 1000,
+                "NotesWrite": {
+                  "AllowModifyAppNotes": true
+                },
+                "PortfolioWrite": {
+                  "AllowModifyAppPortfolios": true
+                },
+                "Discussion": {
+                  "MaxActiveSessions": 4
+                }
+              },
+              "CustomTopLevel": {
+                "Tag": "keep-me"
+              }
+            }
+            """);
+
+        var manager = new McpServerSettingsManager(_testFilePath);
+        await manager.SaveAsync(new McpServerSettings
+        {
+            EnableDiscussion = true,
+            Toolset = "technical",
+            UseTextOnlyResponse = true,
+            CompactDefaults = true,
+            ProgressiveDiscovery = true,
+            MaxResponseTokens = McpResponseTokenLimits.RecommendedStrict,
+            Discussion = new DiscussionSettings { MaxActiveSessions = 9 }
+        });
+
+        using var doc = JsonDocument.Parse(await File.ReadAllTextAsync(_testFilePath));
+        var root = doc.RootElement;
+
+        // (a) Unknown keys survive across top-level, McpServer, and AiIntegration
+        Assert.Equal("keep-me", root.GetProperty("CustomTopLevel").GetProperty("Tag").GetString());
+        var mcp = root.GetProperty("McpServer");
+        Assert.True(mcp.GetProperty("CustomMcpFlag").GetBoolean());
+        var ai = root.GetProperty("AiIntegration");
+        Assert.Equal(1000, ai.GetProperty("MaxScreenerSymbols").GetInt32());
+        Assert.True(ai.GetProperty("NotesWrite").GetProperty("AllowModifyAppNotes").GetBoolean());
+        Assert.True(ai.GetProperty("PortfolioWrite").GetProperty("AllowModifyAppPortfolios").GetBoolean());
+
+        // (b) DTO-owned keys are updated
+        Assert.True(mcp.GetProperty("EnableDiscussion").GetBoolean());
+        Assert.Equal("technical", mcp.GetProperty("Toolset").GetString());
+        Assert.True(mcp.GetProperty("UseTextOnlyResponse").GetBoolean());
+        Assert.True(mcp.GetProperty("CompactDefaults").GetBoolean());
+        Assert.True(mcp.GetProperty("ProgressiveDiscovery").GetBoolean());
+        Assert.Equal(McpResponseTokenLimits.RecommendedStrict, ai.GetProperty("MaxResponseTokens").GetInt32());
+        Assert.Equal(9, ai.GetProperty("Discussion").GetProperty("MaxActiveSessions").GetInt32());
+
+        // Round-trip LoadAsync still reads the updated settings cleanly
+        var reloaded = await new McpServerSettingsManager(_testFilePath).LoadAsync();
+        Assert.True(reloaded.EnableDiscussion);
+        Assert.Equal("technical", reloaded.Toolset);
+        Assert.Equal(McpResponseTokenLimits.RecommendedStrict, reloaded.MaxResponseTokens);
+        Assert.Equal(9, reloaded.Discussion.MaxActiveSessions);
+    }
+
+    [Theory]
+    [InlineData("{ broken json content !! ")]
+    [InlineData("[]")]
+    [InlineData("")]
+    public async Task SaveAsync_WhenExistingFileIsCorruptOrNotJsonObject_OverwritesWithCleanDtoWithoutThrowing(string existingContent)
+    {
+        await File.WriteAllTextAsync(_testFilePath, existingContent);
+
+        var manager = new McpServerSettingsManager(_testFilePath);
+        await manager.SaveAsync(new McpServerSettings { EnableDiscussion = true, Toolset = "core" });
+
+        var reloaded = await new McpServerSettingsManager(_testFilePath).LoadAsync();
+        Assert.True(reloaded.EnableDiscussion);
+        Assert.Equal("core", reloaded.Toolset);
+    }
+
+    [Fact]
+    public async Task SaveAsync_WhenFileDoesNotExist_WritesByteIdenticalPreChangeDefaultJson()
+    {
+        string expected = """
+            {
+              "McpServer": {
+                "EnableDiscussion": false,
+                "Toolset": "",
+                "UseTextOnlyResponse": false,
+                "CompactDefaults": false,
+                "ProgressiveDiscovery": false
+              },
+              "AiIntegration": {
+                "MaxResponseTokens": 1048576,
+                "Discussion": {
+                  "MaxActiveSessions": 4,
+                  "MaxParticipantsPerSession": 6,
+                  "MaxMessagesPerSession": 300,
+                  "MaxMessageBytes": 16384,
+                  "MaxContextsPerSession": 20,
+                  "MaxContextBytes": 524288,
+                  "MaxTotalBytes": 67108864,
+                  "IdleTimeoutSeconds": 1800,
+                  "MaxSessionAgeSeconds": 7200,
+                  "ClosedRetentionSeconds": 300,
+                  "AwaySeconds": 120,
+                  "FloorTimeoutSeconds": 60,
+                  "MaxWaitSeconds": 20,
+                  "MaxPostsPerMinute": 20,
+                  "DefaultReadLimit": 20,
+                  "MaxReadLimit": 50,
+                  "AuditCapacity": 1000,
+                  "CommandLogCapacity": 1000,
+                  "CommandLogToFile": false,
+                  "CommandLogMaxFileBytes": 2097152,
+                  "CommandLogGenerations": 3,
+                  "CommandLogMaxAgeHours": 24
+                }
+              }
+            }
+            """.Replace("\r\n", "\n").Replace("\n", Environment.NewLine);
+
+        var manager = new McpServerSettingsManager(_testFilePath);
+        await manager.SaveAsync(new McpServerSettings());
+
+        string actual = await File.ReadAllTextAsync(_testFilePath);
+        Assert.Equal(expected, actual);
     }
 }

@@ -26,7 +26,7 @@
 |                     - settings/current                                  (--enable-execution) |
 |                     - workspace/active                                - 9 Discussion Tools |
 |                     - docs/tools/{name} (resource template)             (--enable-discussion)|
-|                               |                                       - 4 Note Tools         |
+|                               |                                       - 8 Note Tools         |
 |                               |                                         (--enable-notes-write)|
 |                               |                                       - 4 Portfolio Tools    |
 |                               |                                         (--enable-portfolio-write)|
@@ -67,7 +67,7 @@ CLI tokens are case-sensitive and parsed strictly from left to right.
 | `--version` | None | Prints binary informational version and supported MCP protocol versions. | Must be the only argument. Combining with any other token results in exit code `64`. |
 | `--enable-execution` | None | Enables opt-in execution tools (model training, ONNX prediction, reinforcement learning). | Isolates job artifacts to an OS temporary folder (`EphemeralSandbox.Root`) under current user privileges without OS/network sandboxing (`execution.isolation`; logged to stderr at startup). Data directory is never modified. |
 | `--enable-discussion` | None | Enables the opt-in discussion tools (section 8): a volatile board in memory on which several AI agents talk about an analysis, and the per-process command log of tool calls. | Combinable with `--enable-execution` in any order. Nothing is written under `Data`; the board is never saved. The optional command-log file (`AiIntegration:Discussion:CommandLogToFile`, off by default) goes below `<OS temp>/StockAnalyzer/discussion`. Settings: `AiIntegration:Discussion`; one outside its band is exit code `2`. |
-| `--enable-notes-write` | None | Enables the opt-in note tools (section 9): `sa_get_note`, `sa_create_note`, `sa_update_note`, `sa_delete_note`. | The only change under `Data` is `Data/Notes/notes.db` (with its `-wal`/`-shm` files). The server never creates or upgrades that database. Combinable with the other options in any order; `--toolset` keeps these tools. Setting: `AiIntegration:NotesWrite:AllowModifyAppNotes` (default `false`). |
+| `--enable-notes-write` | None | Enables the opt-in note tools (section 9): `sa_get_note`, `sa_create_note`, `sa_update_note`, `sa_delete_note`, `sa_get_notes_status`, `sa_list_note_changes`, `sa_list_trashed_notes`, `sa_upsert_notes_bulk`. | The only change under `Data` is `Data/Notes/notes.db` (with its `-wal`/`-shm` files). The server never creates or upgrades that database. Combinable with the other options in any order; `--toolset` keeps these tools. Setting: `AiIntegration:NotesWrite:AllowModifyAppNotes` (default `false`; place in `Data/Config/user_mcpserver_settings.json` to survive updates — standalone CLI startup loads `appsettings.json` first and overlays `user_mcpserver_settings.json`). |
 | `--enable-portfolio-write` | None | Enables the opt-in portfolio transaction tools (section 10): `sa_get_portfolio_transaction`, `sa_add_portfolio_transaction`, `sa_update_portfolio_transaction`, `sa_delete_portfolio_transaction`. | Writes only `Data/Portfolios/*`, `Data/portfolio.lock`, and `Data/PortfolioBackups/*` (requires `Data/portfolio.protocol.json` created by the current StockAnalyzer application; the server never creates that marker). Combinable with the other options in any order; `--toolset` keeps these tools. Setting: `AiIntegration:PortfolioWrite:AllowModifyAppTransactions` (default `false`). |
 | `--toolset` | `<list>` | Filters read-only tools in `tools/list` and workflow prompts in `prompts/list`/`prompts/get` to the comma-separated profiles (`all`, `core`, `technical`, `technical-extended`, `screener`, `backtest`, `portfolio`, `ml`). | Execution (`--enable-execution`), discussion (`--enable-discussion`), note (`--enable-notes-write`), and portfolio write (`--enable-portfolio-write`) tools remain governed by their own flags. Case-sensitive; an empty value, duplicate `--toolset`, or unknown profile raises exit code `64`. |
 | `--response-format` | `dual`\|`text-only` | Controls whether tool responses include both `content[0].text` and `structuredContent` (`dual`, default) or omit `structuredContent` (`text-only`). | Case-sensitive; a duplicate `--response-format` or unknown value raises exit code `64`. Under `--progressive-discovery`, `sa_invoke_tool`, `sa_invoke_action`, and `sa_search_tools` also accept per-call `responseFormat` overrides (`dual` \| `text-only`). |
@@ -197,6 +197,7 @@ Tunable parameters configured in `appsettings.json` under section `AiIntegration
 | `MaxBatchIndicatorSymbols` | `int` | `50` | `1` | `200` | Maximum symbols (`symbols` or the members of `groupId`) one `sa_calculate_indicators_batch` call evaluates. Exceeding it raises `LIMIT_EXCEEDED`. |
 | `MaxBatchIndicatorTailBars` | `int` | `5` | `1` | `50` | Maximum trailing bars per series one `sa_calculate_indicators_batch` call returns (`outputTailCount`). Exceeding it raises `LIMIT_EXCEEDED`. |
 | `MaxReturnedNotes` | `int` | `100` | `1` | `500` | Maximum notes `sa_search_notes` and `sa_list_upcoming_catalysts` return (`limit`); further matches are counted in `totalMatched` and `truncated` is `true`. |
+| `MaxBulkNoteItems` | `int` | `100` | `1` | `500` | Maximum items one `sa_upsert_notes_bulk` call may carry (`items`); more raises `LIMIT_EXCEEDED` at `items`. |
 | `MaxReturnedClosedPositions` | `int` | `200` | `1` | `1000` | Maximum closed positions `sa_get_portfolio_summary` lists (`includeClosedPositions`, `limit`); `totalCount` and `truncated` say when more exist. |
 | `MaxReturnedTransactions` | `int` | `200` | `1` | `1000` | Maximum transactions `sa_get_portfolio_summary` lists (`includeTransactions`, `limit`); `totalCount` and `truncated` say when more exist. |
 | `MaxCalculatorExpressions` | `int` | `20` | `1` | `100` | Maximum expressions one `sa_evaluate_expressions` call may carry (`expressions`). Exceeding it raises `LIMIT_EXCEEDED`. |
@@ -1522,13 +1523,15 @@ Searches the user's Ticker Notes (the investment journal in Data/Notes/notes.db)
 | `ticker` | `string` | No | none | - | - | Only notes whose related ticker is this symbol (`.` and `-` interchangeable). |
 | `hashtag` | `string` | No | none | - | - | Only notes carrying this hashtag (with or without `#`, case-insensitive). |
 | `createdFrom` / `createdTo` | `string` | No | none | `yyyy-MM-dd`, `createdFrom` not after `createdTo` | - | Inclusive local dates of the creation time. |
+| `updatedAfter` | `string` | No | none | `yyyy-MM-dd` \| `yyyy-MM-ddTHH:mm:ss` \| `yyyy-MM-ddTHH:mm:ss.FFFFFFF` | - | Strict filter (`UpdatedAt.Ticks > updatedAfter.Ticks`) using local wall-clock time without timezone conversion (`Z`, offsets, space separators, trailing `.`, or 8+ fractional digits raise `INVALID_ARGUMENT`). Because output `updatedAt` truncates to whole seconds, passing an output `updatedAt` back re-returns that note without missing sub-second updates; deduplicate by `(noteId, revision)`. |
+| `offset` | `integer` | No | `0` | Min: `0` | - | Matches to skip before returning up to `limit` items. Echoed in output only when `offset > 0`. |
 | `limit` | `integer` | No | `MaxReturnedNotes` | Min: `1`, Max: `MaxReturnedNotes` | - | Most notes returned. |
 | `includeParentContext` | `boolean` | No | `false` | - | - | `true` adds `parentContext` (the note a reply answers) and `quotedContext` (the note a quote cites): `exists`, `isDeleted`, and for a note that exists and is not deleted a `bodyPreview` of at most 200 characters (`bodyCut`). A deleted note shows no text. |
 | `snippetOnly` | `boolean` | No | `false` | - | - | `true` truncates `body` to at most 200 characters centered near the earliest matching word of `query` (`-40` offset, surrogate-safe) and adds `bodyTruncated`. `false` or omitted is unchanged. |
 
 All given conditions must hold. With no condition the newest notes are returned.
-- **Return Fields**: `matchMode`, `totalMatched`, `returnedCount`, `limit`, `truncated`, `notes[{id, createdAt, updatedAt, chartAnchorDate?, chartTimeFrame?, relatedTicker?, isPinned, catalystDate?, hashtags[], linkUrls[], attachmentCount, parentNoteId?, quotedNoteId?, body, parentContext?, quotedContext?}]`.
-- **Error Codes**: `INVALID_ARGUMENT` (`ticker`, `hashtag`, `matchMode`, `createdFrom`, `createdTo`, `limit`), `LIMIT_EXCEEDED` (`query`, `limit`), `DATA_UNAVAILABLE` (the database cannot be read now; retry), `EXECUTION_TIMEOUT`, `SERVER_BUSY`.
+- **Return Fields**: `matchMode`, `totalMatched`, `returnedCount`, `offset?` (when `offset > 0`), `limit`, `truncated`, `notes[{id, createdAt, updatedAt, chartAnchorDate?, chartTimeFrame?, relatedTicker?, isPinned, catalystDate?, hashtags[], linkUrls[], attachmentCount, parentNoteId?, quotedNoteId?, body, parentContext?, quotedContext?}]`.
+- **Error Codes**: `INVALID_ARGUMENT` (`ticker`, `hashtag`, `matchMode`, `createdFrom`, `createdTo`, `updatedAfter`, `offset`, `limit`), `LIMIT_EXCEEDED` (`query`, `limit`), `DATA_UNAVAILABLE` (the database cannot be read now; retry), `EXECUTION_TIMEOUT`, `SERVER_BUSY`.
 
 ### 6.44 `sa_list_upcoming_catalysts`
 Lists the notes that carry a catalyst date (an expected event) from `fromDate` to `fromDate + horizonDays` inclusive, earliest first (owner decision U-09). A catalyst date is the user's own note, not a verified event date.
@@ -1540,11 +1543,12 @@ Lists the notes that carry a catalyst date (an expected event) from `fromDate` t
 |---|---|---|---|---|---|---|
 | `fromDate` | `string` | No | today's local date | `yyyy-MM-dd` | - | First date of the window (the local date `CatalystDate` is stored as). The resolved value is always echoed. |
 | `horizonDays` | `integer` | No | `MaxCatalystHorizonDays` | Min: `1`, Max: `MaxCatalystHorizonDays` | - | Days after `fromDate` the window reaches. |
-| `ticker` | `string` | No | none | - | - | Only notes whose related ticker is this symbol. |
+| `ticker` | `string` | No | none | - | - | Only notes whose related ticker is this symbol (`.` and `-` interchangeable). |
+| `offset` | `integer` | No | `0` | Min: `0` | - | Matches to skip before returning up to `limit` items. Echoed in output only when `offset > 0`. |
 | `limit` | `integer` | No | `MaxReturnedNotes` | Min: `1`, Max: `MaxReturnedNotes` | - | Most notes returned. |
 
-- **Return Fields**: `fromDate`, `toDate`, `horizonDays`, `totalMatched`, `returnedCount`, `limit`, `truncated`, `catalysts[{daysUntil, note{...as sa_search_notes...}}]`.
-- **Error Codes**: `INVALID_ARGUMENT` (`fromDate`, `horizonDays`, `ticker`, `limit`), `LIMIT_EXCEEDED` (`horizonDays`, `limit`), `DATA_UNAVAILABLE`, `EXECUTION_TIMEOUT`, `SERVER_BUSY`.
+- **Return Fields**: `fromDate`, `toDate`, `horizonDays`, `totalMatched`, `returnedCount`, `offset?` (when `offset > 0`), `limit`, `truncated`, `catalysts[{daysUntil, note{...as sa_search_notes...}}]`.
+- **Error Codes**: `INVALID_ARGUMENT` (`fromDate`, `horizonDays`, `ticker`, `offset`, `limit`), `LIMIT_EXCEEDED` (`horizonDays`, `limit`), `DATA_UNAVAILABLE`, `EXECUTION_TIMEOUT`, `SERVER_BUSY`.
 
 ### 6.45 `sa_get_active_workspace`
 Returns the chart set-up the user last **saved** (Data/Config/default_workspace.json) and the same indicators as a ready-to-send `sa_calculate_indicators` request (owner decision U-10). The same document is the resource `stockanalyzer://workspace/active`. Only the saved file is read: changes in the running application that are not saved yet are not included (`savedAt` says when the file was written).
@@ -2070,13 +2074,13 @@ Check each expected result on screen; if one differs, stop and report which step
 
 ---
 
-## 9. Note Write Tools Reference (4 Tools, `--enable-notes-write` Required)
+## 9. Note Write Tools Reference (8 Tools, `--enable-notes-write` Required)
 
-Without the flag these tools are absent from `tools/list`, `tools/call` answers `-32602`, and nothing under `Data` is written. With it, the only files the server changes under `Data` are `Data/Notes/notes.db`, `notes.db-wal` and `notes.db-shm`. `sa_create_note`, `sa_update_note` and `sa_delete_note` are marked not read-only (update and delete also destructive); `sa_get_note` is read-only. With `--progressive-discovery` they are reached through `sa_invoke_action` (`sa_get_note` through `sa_invoke_tool`). They cannot be attached to a discussion.
+Without the flag these tools are absent from `tools/list`, `tools/call` answers `-32602`, `AiIntegration:NotesWrite` is never read, and nothing under `Data` is written. With it, the only files the server changes under `Data` are `Data/Notes/notes.db`, `notes.db-wal` and `notes.db-shm`. `sa_create_note`, `sa_update_note`, `sa_delete_note`, and `sa_upsert_notes_bulk` are marked not read-only (`update`, `delete`, and `upsert_notes_bulk` also destructive); `sa_get_note`, `sa_get_notes_status`, `sa_list_note_changes`, and `sa_list_trashed_notes` are read-only. With `--progressive-discovery` write tools are reached through `sa_invoke_action` and the four read-only note tools (`sa_get_note`, `sa_get_notes_status`, `sa_list_note_changes`, `sa_list_trashed_notes`) through `sa_invoke_tool`. None of the eight tools can be attached to a discussion.
 
 The server never creates the database, never upgrades its schema and never removes a note for good. Start the current application once before the first write. The writer and the application must run on the same computer (SQLite WAL does not work over a network share). A database held by another writer is reported as `SERVER_BUSY` after about 5 seconds. A write that ends in `EXECUTION_TIMEOUT` may or may not have happened; the error hint says how to check.
 
-Setting, in `appsettings.json` next to the server executable:
+Setting, placed preferentially in `Data/Config/user_mcpserver_settings.json` (which survives application updates and is preserved across GUI McpServer saves; `appsettings.json` next to the server executable is replaced when the application updates). Even when launching `StockAnalyzer.McpServer.exe` directly via CLI without the GUI, `Program.cs` (`McpServerComposition.LoadConfiguration`) loads executable-adjacent `appsettings.json` first and overlays `<DataRoot>/Config/user_mcpserver_settings.json` resolved by `PathDiscovery` (same `<DataRoot>` resolution as `NotesDatabaseLocation.Default()`, with `user_mcpserver_settings.json` taking precedence):
 
 ```json
 { "AiIntegration": { "NotesWrite": { "AllowModifyAppNotes": false } } }
@@ -2087,7 +2091,7 @@ With the flag, a value that is not `true` or `false` stops the start with an `In
 Operating notes:
 
 1. Notes written earlier by direct SQLite scripts count as application notes. A daily job that updates them needs `AiIntegration:NotesWrite:AllowModifyAppNotes=true`. Their `Id` must be in the lower-case hyphenated form the application writes, or they are not found.
-2. After an MCP write, or while the application is not running, the Notes column of the Tickers tab can lag until the application applies the change. The source of truth is `sa_search_notes` / `sa_get_note`; no MCP tool returns that column's cache.
+2. After an MCP write, or while the application is not running, the Notes column of the Tickers tab can lag until the application applies the change. The source of truth is `sa_search_notes` / `sa_get_note` (and `sa_get_notes_status.pendingExternalChangeCount` / `sa_list_note_changes` for journal sync state); no MCP tool returns the Tickers column cache.
 
 ### 9.1 `sa_get_note`
 Returns one note with its `revision` and `createdByMcp`. Full contract: [sa_get_note.md](MCP/tools/sa_get_note.md).
@@ -2120,6 +2124,56 @@ Moves one note to the trash. Full contract: [sa_delete_note.md](MCP/tools/sa_del
 - **Arguments**: `noteId`, `expectedRevision` (required).
 - **Return Fields**: `status` (`deleted`, `alreadyDeleted`), `noteId`, `revision`, `updatedAt`, `hashtagCount`, `linkUrlCount`.
 - **Error Codes**: `INVALID_ARGUMENT`, `NOTE_NOT_FOUND`, `CONFLICT`, `FORBIDDEN_OPERATION`, `DATA_UNAVAILABLE`, `EXECUTION_TIMEOUT`, `SERVER_BUSY`.
+
+### 9.5 `sa_get_notes_status`
+Returns read-only health, schema version, note counts, pending external changes, and `AllowModifyAppNotes` state for `notes.db`. Full contract: [sa_get_notes_status.md](MCP/tools/sa_get_notes_status.md).
+
+- **Heavy**: `false`
+- **Arguments**: none (`{}`).
+- **Return Fields**: `databaseExists`, `schemaVersion`, `requiredSchemaVersion`, `schemaReady`, `writeFlagEnabled`, `allowModifyAppNotes`, `activeNoteCount`, `trashedNoteCount`, `pendingExternalChangeCount`, `latestJournalSeq`, `remediation`.
+- **Error Codes**: `SERVER_BUSY`, `DATA_UNAVAILABLE`.
+
+### 9.6 `sa_list_note_changes`
+Reads `NoteExternalChanges` journal metadata after `afterSeq` in `Seq` order without note bodies or `RowBeforeJson`. Full contract: [sa_list_note_changes.md](MCP/tools/sa_list_note_changes.md).
+
+- **Heavy**: `false`
+- **Arguments**: `afterSeq`, `limit`, `onlyPending`, `ticker`.
+- **Return Fields**: `afterSeq`, `latestSeq`, `returnedCount`, `hasMore`, `changes[{seq, noteId, operation, clientName?, changedAt, tickerBefore?, tickerAfter?, isApplied}]`.
+- **Error Codes**: `INVALID_ARGUMENT`, `LIMIT_EXCEEDED`, `SERVER_BUSY`, `DATA_UNAVAILABLE`.
+
+### 9.7 `sa_upsert_notes_bulk`
+Creates or updates up to `MaxBulkNoteItems` Ticker Notes in one call (`atomic` default, `bestEffort`, or `dryRun`). Full contract: [sa_upsert_notes_bulk.md](MCP/tools/sa_upsert_notes_bulk.md).
+
+- **Heavy**: `false`
+- **Arguments**: `items` (required array of `{noteId, body, relatedTicker?, catalystDate?, chartAnchorDate?, chartTimeFrame?, clearFields?, expectedRevision?}`), `mode`, `dryRun`, `allowOverwriteWithoutRevision`.
+- **Return Fields**: `dryRun`, `mode`, `committed`, `summary{total, created, updated, unchanged, rolledBack, conflict, forbidden, failed}`, `results[{index, noteId, status, reason?, errorCode?, revision?, updatedAt?, contentSha256?}]`.
+- **Error Codes**: `INVALID_ARGUMENT`, `LIMIT_EXCEEDED`, `SERVER_BUSY`, `DATA_UNAVAILABLE` (per-item errors: `SYMBOL_NOT_FOUND`, `INVALID_ARGUMENT` + `ImageTokenViolation`).
+
+### 9.8 `sa_list_trashed_notes`
+Lists paged metadata (`no body`) for Ticker Notes currently in the trash (`IsDeleted != 0`), ordered newest `UpdatedAt` first. Full contract: [sa_list_trashed_notes.md](MCP/tools/sa_list_trashed_notes.md).
+
+- **Heavy**: `false`
+- **Arguments**: `offset`, `limit`, `ticker` (all optional; `ticker` normalizes case and `.`/`-`).
+- **Return Fields**: `totalMatched`, `returnedCount`, `offset?`, `limit`, `hasMore`, `trashedNotes[{noteId, relatedTicker?, createdAt, updatedAt, catalystDate?}]`.
+- **Error Codes**: `INVALID_ARGUMENT`, `LIMIT_EXCEEDED`, `SERVER_BUSY`, `DATA_UNAVAILABLE`.
+
+### 9.9 Error Classification & Batch Operational Rules
+
+| Error Code | `retryable` | `outcomeKnown` | Action for a Batch Caller |
+|---|---|---|---|
+| `INVALID_ARGUMENT`, `SYMBOL_NOT_FOUND`, `NOTE_NOT_FOUND`, `LIMIT_EXCEEDED`, `UNSUPPORTED_TIMEFRAME` | no | yes (nothing written) | Fix the offending argument or item |
+| `FORBIDDEN_OPERATION` | no (needs setting fix) | yes (nothing written) | Requires `AiIntegration:NotesWrite:AllowModifyAppNotes: true` for app-created notes (or restrict batch to MCP-created ids); do not auto-retry without fixing config |
+| `CONFLICT` | no (re-read first) | yes (nothing written) | Single tools: call `sa_get_note`, rebuild payload with current `revision`, resend. Bulk items distinguish `RevisionMismatch`, `RevisionRequired` (omit `expectedRevision` without `allowOverwriteWithoutRevision: true`), `InTrash` (detectable via `sa_list_trashed_notes`), and `RetiredNoteId` |
+| `SERVER_BUSY` | yes (after backoff) | yes (nothing written) | Returned after ~5 s busy/lock wait (`NoteDatabaseConnectionManager.ConnectionBusyTimeoutMs`); wait briefly and retry once or more |
+| `DATA_UNAVAILABLE` | no until remediated (yes after) | yes (nothing written) | Includes `SchemaNotReady` (absent DB or schema != 4) and unreadable files; run `sa_get_notes_status` and follow `remediation` (e.g., launch GUI once to migrate) before retrying |
+| `EXECUTION_TIMEOUT`, `INTERNAL_ERROR` (on write tools) | yes (with identical `noteId`s only) | no (outcome unknown) | Before retrying, inspect `sa_get_note`, `sa_get_notes_status`, or `sa_list_note_changes`; or repeat the identical call with caller-supplied `noteId`s (`alreadyExists` / `unchanged` proves prior commit) |
+
+Batch client rules:
+1. **Request Line Byte Budget**: `MaxBulkNoteItems` (`100`) bounds item count, not payload size. One JSON-RPC request line is bounded by `McpLimits.MaxRequestBytes` (default `1,048,576` bytes / 1 MiB); oversized lines are skipped with `-32600` (`id: null`). Send UTF-8 directly without `\uXXXX` escaping (`ensure_ascii=False`) and split batches so each serialized request line stays `<= 800,000` bytes (or `<= 75%` of configured `MaxRequestBytes`), using `min(MaxBulkNoteItems, floor(800_000 / largestSerializedItemBytes))`.
+2. **Unattended Job Pre-Check**: Launch with `--enable-notes-write` (`sa_get_notes_status`, `sa_list_note_changes`, and `sa_list_trashed_notes` exist only with that flag, open read-only, and write nothing). Call `sa_get_notes_status` first and continue only when `schemaReady == true` and `allowModifyAppNotes` matches job requirements. (Launches without `--enable-notes-write` remain valid for pure read queries such as `sa_search_notes` and `sa_list_upcoming_catalysts`, but cannot inspect `AllowModifyAppNotes`, trash metadata, or write readiness.)
+3. **Incremental Polling (`updatedAfter`) & Trash Detection**: `sa_list_note_changes` covers external MCP writes only; GUI manual edits/deletions leave no journal row. Use `sa_search_notes(updatedAfter=...)` with strict local wall-clock comparison (`>`) for active edits and `sa_list_trashed_notes` for deleted-note detection. Because `updatedAt` in responses is truncated to whole seconds (`yyyy-MM-ddTHH:mm:ss`), passing an output timestamp back may re-return the boundary note (duplicates possible, misses impossible); deduplicate client-side by `(noteId, revision)` and never add `+1 s` to the cursor.
+4. **Bulk Response Interpretation & Metadata Verification**: The `contentSha256` key is present on an item if and only if `!dryRun` and that UTF-8 `body` is stored in `notes.db` (`created`/`updated`/`unchanged`). `contentSha256` verifies only `Body`; `revision` is an opaque 11-element SHA-256 token (which clients **cannot compute themselves** because stored `UpdatedAt` precision and `IsPinned` live server-side) that covers both body and metadata — compare returned `revision` values or re-send the identical payload (`dryRun: true` or live) and check `unchanged` to verify metadata parity. `committed: false` with `rolledBack > 0` guarantees zero rows were committed or journaled.
+5. **Conditional `allowOverwriteWithoutRevision: true` Safety Gate**: For full-replacement mechanical regeneration batches (e.g., JSONL-derived notes), run `dryRun: true` first and compare its `updated` count against the expected number of entities changed since the prior JSONL export. If they diverge (for example JSONL changed 0 items yet `updated > 0`, indicating GUI manual edits or drift), abort the live write for human review instead of blindly overwriting.
 
 ---
 

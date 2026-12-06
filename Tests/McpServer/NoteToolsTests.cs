@@ -62,6 +62,15 @@ public sealed class NoteToolsTests : IDisposable
         public Task<IReadOnlyDictionary<Guid, Note>> GetByIdsAsync(IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken = default) => throw new DataUnavailableException("locked");
     }
 
+    private sealed class BusyNoteSource : IReadOnlyNoteSource
+    {
+        public Task<IReadOnlyList<Note>> GetActiveNotesAsync(CancellationToken cancellationToken = default) => throw new DataUnavailableException("busy", isBusy: true);
+
+        public Task<IReadOnlyList<Note>> GetCatalystNotesAsync(CancellationToken cancellationToken = default) => throw new DataUnavailableException("busy", isBusy: true);
+
+        public Task<IReadOnlyDictionary<Guid, Note>> GetByIdsAsync(IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken = default) => throw new DataUnavailableException("busy", isBusy: true);
+    }
+
     private async Task<Note> AddAsync(string body, int day, Func<Note, Note>? shape = null, int hour = 9)
     {
         if (_repository is null)
@@ -312,5 +321,187 @@ public sealed class NoteToolsTests : IDisposable
 
         Assert.Equal(code, McpTestSupport.ErrorCodeOf(response));
         Assert.Equal(parameter, McpTestSupport.Structured(response).GetProperty("param").GetString());
+    }
+
+    [Fact]
+    public async Task OmittedOffsetAndUpdatedAfter_EmitPreChangeByteIdenticalJson()
+    {
+        var created = new DateTime(2024, 3, 10, 9, 30, 0, DateTimeKind.Local);
+        var note = new Note(Guid.Parse("3f2b8c1e-5d4a-4e7f-9b6c-1a2d3e4f5a6b"), "catalyst note #tag", created, created)
+        {
+            RelatedTicker = "MSFT",
+            Hashtags = ImmutableArray.Create("tag"),
+            CatalystDate = new DateTime(2024, 4, 15),
+        };
+        var manager = new NoteDatabaseConnectionManager(NullLogger<NoteDatabaseConnectionManager>.Instance, _notesRoot);
+        await new NoteSchemaInitializer(manager, NullLogger<NoteSchemaInitializer>.Instance).InitializeAsync();
+        await new NoteRepository(manager, NullLogger<NoteRepository>.Instance).CreateAsync(note);
+        McpMessageDispatcher dispatcher = await StartAsync(time: new FixedClock(new DateTimeOffset(2024, 4, 10, 9, 0, 0, TimeSpan.Zero)));
+
+        string searchRaw = (await dispatcher.DispatchAsync(McpTestSupport.CallMessage(101, "sa_search_notes", "{}"), CancellationToken.None))!;
+        string catalystRaw = (await dispatcher.DispatchAsync(McpTestSupport.CallMessage(102, "sa_list_upcoming_catalysts", "{}"), CancellationToken.None))!;
+
+        const string expectedNote = "{\"id\":\"3f2b8c1e-5d4a-4e7f-9b6c-1a2d3e4f5a6b\",\"createdAt\":\"2024-03-10T09:30:00\",\"updatedAt\":\"2024-03-10T09:30:00\",\"relatedTicker\":\"MSFT\",\"isPinned\":false,\"catalystDate\":\"2024-04-15\",\"hashtags\":[\"tag\"],\"linkUrls\":[],\"attachmentCount\":0,\"body\":\"catalyst note #tag\"}";
+        const string expectedSearchStructured = "{\"matchMode\":\"All\",\"totalMatched\":1,\"returnedCount\":1,\"limit\":100,\"truncated\":false,\"notes\":[" + expectedNote + "]}";
+        const string expectedCatalystStructured = "{\"fromDate\":\"2024-04-10\",\"toDate\":\"2025-04-10\",\"horizonDays\":365,\"totalMatched\":1,\"returnedCount\":1,\"limit\":100,\"truncated\":false,\"catalysts\":[{\"daysUntil\":5,\"note\":" + expectedNote + "}]}";
+
+        using JsonDocument searchDoc = JsonDocument.Parse(searchRaw);
+        using JsonDocument catalystDoc = JsonDocument.Parse(catalystRaw);
+        Assert.Equal(expectedSearchStructured, McpTestSupport.Structured(searchDoc).GetRawText());
+        Assert.Equal(expectedSearchStructured, searchDoc.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString());
+        Assert.Equal(expectedCatalystStructured, McpTestSupport.Structured(catalystDoc).GetRawText());
+        Assert.Equal(expectedCatalystStructured, catalystDoc.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public async Task SearchAndCatalysts_OffsetPagesAreDisjointAndHandleBoundaries()
+    {
+        for (int day = 1; day <= 5; day++)
+        {
+            await AddAsync($"note {day}", day, n => n with { CatalystDate = new DateTime(2024, 4, 10 + day) });
+        }
+
+        McpMessageDispatcher dispatcher = await StartAsync(time: new FixedClock(new DateTimeOffset(2024, 4, 10, 9, 0, 0, TimeSpan.Zero)));
+
+        // sa_search_notes: newest first -> 5, 4, 3, 2, 1
+        using JsonDocument s0 = await CallAsync(dispatcher, "sa_search_notes", """{"limit":2,"offset":0}""");
+        using JsonDocument s1 = await CallAsync(dispatcher, "sa_search_notes", """{"limit":2,"offset":2}""");
+        using JsonDocument s2 = await CallAsync(dispatcher, "sa_search_notes", """{"limit":2,"offset":4}""");
+        using JsonDocument sAtEnd = await CallAsync(dispatcher, "sa_search_notes", """{"limit":2,"offset":5}""");
+        using JsonDocument sPastEnd = await CallAsync(dispatcher, "sa_search_notes", """{"limit":2,"offset":99}""");
+
+        Assert.False(McpTestSupport.Structured(s0).TryGetProperty("offset", out _));
+        Assert.True(McpTestSupport.Structured(s0).GetProperty("truncated").GetBoolean());
+        Assert.Equal(2, McpTestSupport.Structured(s1).GetProperty("offset").GetInt32());
+        Assert.True(McpTestSupport.Structured(s1).GetProperty("truncated").GetBoolean());
+        Assert.Equal(4, McpTestSupport.Structured(s2).GetProperty("offset").GetInt32());
+        Assert.False(McpTestSupport.Structured(s2).GetProperty("truncated").GetBoolean());
+        Assert.Equal(new[] { "note 5", "note 4", "note 3", "note 2", "note 1" }, Bodies(s0).Concat(Bodies(s1)).Concat(Bodies(s2)));
+
+        Assert.Equal(5, McpTestSupport.Structured(sAtEnd).GetProperty("totalMatched").GetInt32());
+        Assert.Equal(0, McpTestSupport.Structured(sAtEnd).GetProperty("returnedCount").GetInt32());
+        Assert.False(McpTestSupport.Structured(sAtEnd).GetProperty("truncated").GetBoolean());
+        Assert.Empty(Bodies(sAtEnd));
+        Assert.Empty(Bodies(sPastEnd));
+
+        // sa_list_upcoming_catalysts: earliest catalyst first -> 1, 2, 3, 4, 5
+        using JsonDocument c0 = await CallAsync(dispatcher, "sa_list_upcoming_catalysts", """{"limit":2}""");
+        using JsonDocument c1 = await CallAsync(dispatcher, "sa_list_upcoming_catalysts", """{"limit":2,"offset":2}""");
+        using JsonDocument c2 = await CallAsync(dispatcher, "sa_list_upcoming_catalysts", """{"limit":2,"offset":4}""");
+        using JsonDocument cAtEnd = await CallAsync(dispatcher, "sa_list_upcoming_catalysts", """{"limit":2,"offset":5}""");
+
+        static string[] CatalystBodies(JsonDocument doc) =>
+            McpTestSupport.Structured(doc).GetProperty("catalysts").EnumerateArray().Select(c => c.GetProperty("note").GetProperty("body").GetString()!).ToArray();
+
+        Assert.False(McpTestSupport.Structured(c0).TryGetProperty("offset", out _));
+        Assert.True(McpTestSupport.Structured(c0).GetProperty("truncated").GetBoolean());
+        Assert.Equal(2, McpTestSupport.Structured(c1).GetProperty("offset").GetInt32());
+        Assert.False(McpTestSupport.Structured(c2).GetProperty("truncated").GetBoolean());
+        Assert.Equal(new[] { "note 1", "note 2", "note 3", "note 4", "note 5" }, CatalystBodies(c0).Concat(CatalystBodies(c1)).Concat(CatalystBodies(c2)));
+        Assert.Equal(5, McpTestSupport.Structured(cAtEnd).GetProperty("totalMatched").GetInt32());
+        Assert.Equal(0, McpTestSupport.Structured(cAtEnd).GetProperty("returnedCount").GetInt32());
+        Assert.False(McpTestSupport.Structured(cAtEnd).GetProperty("truncated").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Search_UpdatedAfter_RespectsTickBoundaryDateOnlyAndSecondsEcho()
+    {
+        var baseTime = new DateTime(2024, 3, 5, 10, 20, 30, DateTimeKind.Local);
+        var midnight = new DateTime(2024, 3, 5, 0, 0, 0, DateTimeKind.Local);
+        await AddAsync("at-midnight", 1, n => n with { CreatedAt = midnight, UpdatedAt = midnight });
+        await AddAsync("midnight-plus-1tick", 1, n => n with { CreatedAt = midnight.AddTicks(1), UpdatedAt = midnight.AddTicks(1) });
+        await AddAsync("subsecond", 5, n => n with { CreatedAt = baseTime, UpdatedAt = baseTime.AddTicks(1_234_567) });
+        McpMessageDispatcher dispatcher = await StartAsync();
+
+        // Date-only means 00:00:00.0000000: equal excluded, +1 tick included
+        using JsonDocument dateOnly = await CallAsync(dispatcher, "sa_search_notes", """{"updatedAfter":"2024-03-05"}""");
+        Assert.Equal(new[] { "subsecond", "midnight-plus-1tick" }, Bodies(dateOnly));
+
+        // Exact tick excluded, +1 tick earlier included
+        using JsonDocument exactSubsecond = await CallAsync(dispatcher, "sa_search_notes", """{"updatedAfter":"2024-03-05T10:20:30.1234567"}""");
+        using JsonDocument oneTickBefore = await CallAsync(dispatcher, "sa_search_notes", """{"updatedAfter":"2024-03-05T10:20:30.1234566"}""");
+        Assert.Empty(Bodies(exactSubsecond));
+        Assert.Equal(new[] { "subsecond" }, Bodies(oneTickBefore));
+
+        // Seconds-echo case: printed updatedAt ("2024-03-05T10:20:30") passed back returns the subsecond note again
+        string printedUpdatedAt = McpTestSupport.Structured(oneTickBefore).GetProperty("notes")[0].GetProperty("updatedAt").GetString()!;
+        Assert.Equal("2024-03-05T10:20:30", printedUpdatedAt);
+        using JsonDocument echoed = await CallAsync(dispatcher, "sa_search_notes", $$"""{"updatedAfter":"{{printedUpdatedAt}}"}""");
+        Assert.Equal(new[] { "subsecond" }, Bodies(echoed));
+
+        // Fractional 1 digit accepted
+        using JsonDocument oneFractionDigit = await CallAsync(dispatcher, "sa_search_notes", """{"updatedAfter":"2024-03-05T10:20:30.1"}""");
+        Assert.Equal(new[] { "subsecond" }, Bodies(oneFractionDigit));
+    }
+
+    [Theory]
+    [InlineData("""{"updatedAfter":"2024-03-05 10:20:30"}""", "INVALID_ARGUMENT", "updatedAfter")]
+    [InlineData("""{"updatedAfter":"2024-03-05T10:20:30Z"}""", "INVALID_ARGUMENT", "updatedAfter")]
+    [InlineData("""{"updatedAfter":"2024-03-05T10:20:30+09:00"}""", "INVALID_ARGUMENT", "updatedAfter")]
+    [InlineData("""{"updatedAfter":"2024-03-05T10:20:30.12345678"}""", "INVALID_ARGUMENT", "updatedAfter")]
+    [InlineData("""{"updatedAfter":"2024-03-05T10:20:30."}""", "INVALID_ARGUMENT", "updatedAfter")]
+    [InlineData("""{"updatedAfter":""}""", "INVALID_ARGUMENT", "updatedAfter")]
+    [InlineData("""{"offset":-1}""", "INVALID_ARGUMENT", "offset")]
+    [InlineData("""{"offset":"1"}""", "INVALID_ARGUMENT", "offset")]
+    [InlineData("""{"offset":1.5}""", "INVALID_ARGUMENT", "offset")]
+    [InlineData("""{"createdFrom":"2024-03-05T10:20:30"}""", "INVALID_ARGUMENT", "createdFrom")]
+    public async Task Search_RefusesInvalidUpdatedAfterOffsetAndDateTimeInDateOnlyArg(string arguments, string code, string parameter)
+    {
+        McpMessageDispatcher dispatcher = await StartAsync();
+
+        using JsonDocument response = await CallAsync(dispatcher, "sa_search_notes", arguments);
+
+        Assert.Equal(code, McpTestSupport.ErrorCodeOf(response));
+        Assert.Equal(parameter, McpTestSupport.Structured(response).GetProperty("param").GetString());
+    }
+
+    [Fact]
+    public async Task Catalysts_RefusesNegativeOffset_AndDateOnlyArgRemainsUnchanged()
+    {
+        McpMessageDispatcher dispatcher = await StartAsync();
+
+        using JsonDocument badOffset = await CallAsync(dispatcher, "sa_list_upcoming_catalysts", """{"offset":-1}""");
+        using JsonDocument nonIntOffset = await CallAsync(dispatcher, "sa_list_upcoming_catalysts", """{"offset":"1"}""");
+        using JsonDocument badDate = await CallAsync(dispatcher, "sa_list_upcoming_catalysts", """{"fromDate":"2024-04-10T00:00:00"}""");
+
+        Assert.Equal("INVALID_ARGUMENT", McpTestSupport.ErrorCodeOf(badOffset));
+        Assert.Equal("offset", McpTestSupport.Structured(badOffset).GetProperty("param").GetString());
+        Assert.Equal("INVALID_ARGUMENT", McpTestSupport.ErrorCodeOf(nonIntOffset));
+        Assert.Equal("offset", McpTestSupport.Structured(nonIntOffset).GetProperty("param").GetString());
+        Assert.Equal("INVALID_ARGUMENT", McpTestSupport.ErrorCodeOf(badDate));
+        Assert.Equal("fromDate", McpTestSupport.Structured(badDate).GetProperty("param").GetString());
+    }
+
+    [Fact]
+    public async Task SearchAndCatalysts_MatchGuiDotAndMcpHyphenTickersInterchangeably()
+    {
+        await AddAsync("gui dot note", 1, n => n with { RelatedTicker = "7203.T", CatalystDate = new DateTime(2024, 4, 15) });
+        await AddAsync("mcp hyphen note", 2, n => n with { RelatedTicker = "7203-T", CatalystDate = new DateTime(2024, 4, 20) });
+        await AddAsync("other note", 3, n => n with { RelatedTicker = "MSFT", CatalystDate = new DateTime(2024, 4, 25) });
+        McpMessageDispatcher dispatcher = await StartAsync(time: new FixedClock(new DateTimeOffset(2024, 4, 10, 9, 0, 0, TimeSpan.Zero)));
+
+        using JsonDocument searchByDot = await CallAsync(dispatcher, "sa_search_notes", """{"ticker":"7203.t"}""");
+        using JsonDocument searchByHyphen = await CallAsync(dispatcher, "sa_search_notes", """{"ticker":"7203-T"}""");
+        Assert.Equal(new[] { "mcp hyphen note", "gui dot note" }, Bodies(searchByDot));
+        Assert.Equal(new[] { "mcp hyphen note", "gui dot note" }, Bodies(searchByHyphen));
+
+        using JsonDocument catByDot = await CallAsync(dispatcher, "sa_list_upcoming_catalysts", """{"ticker":"7203.t"}""");
+        using JsonDocument catByHyphen = await CallAsync(dispatcher, "sa_list_upcoming_catalysts", """{"ticker":"7203-T"}""");
+        string[] CatBodies(JsonDocument doc) => McpTestSupport.Structured(doc).GetProperty("catalysts").EnumerateArray()
+            .Select(c => c.GetProperty("note").GetProperty("body").GetString()!).ToArray();
+        Assert.Equal(new[] { "gui dot note", "mcp hyphen note" }, CatBodies(catByDot));
+        Assert.Equal(new[] { "gui dot note", "mcp hyphen note" }, CatBodies(catByHyphen));
+    }
+
+    [Fact]
+    public async Task SearchAndCatalysts_WhenSourceThrowsBusy_ReturnServerBusy()
+    {
+        McpMessageDispatcher dispatcher = await StartAsync(source: new BusyNoteSource());
+
+        using JsonDocument search = await CallAsync(dispatcher, "sa_search_notes", "{}");
+        using JsonDocument catalysts = await CallAsync(dispatcher, "sa_list_upcoming_catalysts", "{}");
+
+        Assert.Equal("SERVER_BUSY", McpTestSupport.ErrorCodeOf(search));
+        Assert.Equal("SERVER_BUSY", McpTestSupport.ErrorCodeOf(catalysts));
     }
 }

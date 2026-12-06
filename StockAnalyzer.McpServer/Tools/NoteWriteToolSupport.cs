@@ -20,20 +20,26 @@ internal static class NoteWriteToolSupport
 
     public static IReadOnlyList<string> TimeFrameNames { get; } = ReadOnlyGatewayContract.SupportedTimeFrames.Select(frame => frame.ToString()).ToArray();
 
-    public static Guid RequiredNoteId(JsonElement arguments)
-        => ParseNoteId(ToolArgs.String(arguments, NoteIdArgument) ?? string.Empty);
+    public static readonly string[] ClearableFields =
+    {
+        NoteClearFields.RelatedTicker, NoteClearFields.CatalystDate, NoteClearFields.ChartAnchorDate, NoteClearFields.ChartTimeFrame,
+    };
 
-    public static Guid? OptionalNoteId(JsonElement arguments)
-        => ToolArgs.String(arguments, NoteIdArgument) is { } text ? ParseNoteId(text) : null;
+    public static Guid RequiredNoteId(JsonElement arguments, string? parameterPath = null)
+        => ParseNoteId(ToolArgs.String(arguments, NoteIdArgument) ?? string.Empty, parameterPath ?? NoteIdArgument);
 
-    private static Guid ParseNoteId(string text)
+    public static Guid? OptionalNoteId(JsonElement arguments, string? parameterPath = null)
+        => ToolArgs.String(arguments, NoteIdArgument) is { } text ? ParseNoteId(text, parameterPath ?? NoteIdArgument) : null;
+
+    private static Guid ParseNoteId(string text, string parameterPath)
         => Guid.TryParse(text, out Guid id) && id != Guid.Empty
             ? id
-            : throw new ToolException(ToolErrorCodes.InvalidArgument, $"Argument '{NoteIdArgument}' must be a non-empty UUID.", NoteIdArgument);
+            : throw new ToolException(ToolErrorCodes.InvalidArgument, $"Argument '{parameterPath}' must be a non-empty UUID.", parameterPath);
 
     /// <summary>The note text exactly as given, or null when the argument is left out.</summary>
-    public static string? Body(JsonElement arguments)
+    public static string? Body(JsonElement arguments, string? parameterPath = null)
     {
+        string path = parameterPath ?? BodyArgument;
         if (!ToolArgs.HasNonNullProperty(arguments, BodyArgument, out JsonElement value))
         {
             return null;
@@ -52,7 +58,7 @@ internal static class NoteWriteToolSupport
 
         if (string.IsNullOrWhiteSpace(body))
         {
-            throw new ToolException(ToolErrorCodes.InvalidArgument, $"Argument '{BodyArgument}' must not be empty or white space only.", BodyArgument);
+            throw new ToolException(ToolErrorCodes.InvalidArgument, $"Argument '{path}' must not be empty or white space only.", path);
         }
 
         if (!IsStorableText(body))
@@ -62,7 +68,7 @@ internal static class NoteWriteToolSupport
 
         return body;
 
-        static ToolException NotText() => new(ToolErrorCodes.InvalidArgument, $"Argument '{BodyArgument}' contains U+0000 or an unpaired surrogate.", BodyArgument);
+        ToolException NotText() => new(ToolErrorCodes.InvalidArgument, $"Argument '{path}' contains U+0000 or an unpaired surrogate.", path);
     }
 
     private static bool IsStorableText(string text) => StorableTextValidator.IsStorableText(text);
@@ -73,20 +79,64 @@ internal static class NoteWriteToolSupport
             ? await symbols.ResolveAsync(text, RelatedTickerArgument, cancellationToken, allowSynthetic: false).ConfigureAwait(false)
             : null;
 
-    public static DateTime? Date(JsonElement arguments, string name) => ToolArgs.Date(arguments, name)?.ToDateTime(TimeOnly.MinValue);
+    public static DateTime? Date(JsonElement arguments, string name, string? parameterPath = null)
+    {
+        try
+        {
+            return ToolArgs.Date(arguments, name)?.ToDateTime(TimeOnly.MinValue);
+        }
+        catch (ToolException error) when (parameterPath is not null && error.Code == ToolErrorCodes.InvalidArgument)
+        {
+            throw new ToolException(error.Code, $"Argument '{parameterPath}' must be a date in the form {ToolJson.DateFormat}.", parameterPath, error.Hint);
+        }
+    }
 
-    public static TimeFrame? ChartTimeFrame(JsonElement arguments)
-        => ToolArgs.String(arguments, ChartTimeFrameArgument) is { } name ? ToolArgs.SupportedTimeFrame(name, ChartTimeFrameArgument) : null;
+    public static TimeFrame? ChartTimeFrame(JsonElement arguments, string? parameterPath = null)
+        => ToolArgs.String(arguments, ChartTimeFrameArgument) is { } name ? ToolArgs.SupportedTimeFrame(name, parameterPath ?? ChartTimeFrameArgument) : null;
 
     public static string RequiredRevision(JsonElement arguments)
         => NonEmpty(arguments, ExpectedRevisionArgument)
             ?? throw new ToolException(ToolErrorCodes.InvalidArgument, $"Argument '{ExpectedRevisionArgument}' must not be empty.", ExpectedRevisionArgument);
 
-    private static string? NonEmpty(JsonElement arguments, string name)
+    public static string? OptionalNonEmpty(JsonElement arguments, string name, string? parameterPath = null)
+        => NonEmpty(arguments, name, parameterPath);
+
+    public static HashSet<string> ReadClearFields(JsonElement arguments, string? parameterPath = null)
+    {
+        string path = parameterPath ?? ClearFieldsArgument;
+        var fields = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string field in ToolArgs.StringArray(arguments, ClearFieldsArgument) ?? Array.Empty<string>())
+        {
+            if (!ClearableFields.Contains(field, StringComparer.Ordinal))
+            {
+                throw new ToolException(ToolErrorCodes.InvalidArgument, $"'{path}' names a field that cannot be emptied.",
+                    path, $"Allowed values: {string.Join(", ", ClearableFields)}.");
+            }
+
+            fields.Add(field);
+        }
+
+        return fields;
+    }
+
+    public static void ValidateNoClearFieldConflicts(JsonElement arguments, IReadOnlySet<string> clearFields, string parameterPrefix = "")
+    {
+        foreach (string field in clearFields)
+        {
+            if (ToolArgs.HasNonNullProperty(arguments, field, out _))
+            {
+                string path = $"{parameterPrefix}{field}";
+                throw new ToolException(ToolErrorCodes.InvalidArgument, $"'{path}' is both set and listed in {ClearFieldsArgument}.", path);
+            }
+        }
+    }
+
+    private static string? NonEmpty(JsonElement arguments, string name, string? parameterPath = null)
     {
         string? text = ToolArgs.String(arguments, name);
+        string path = parameterPath ?? name;
         return text is { Length: 0 }
-            ? throw new ToolException(ToolErrorCodes.InvalidArgument, $"Argument '{name}' must not be empty.", name)
+            ? throw new ToolException(ToolErrorCodes.InvalidArgument, $"Argument '{path}' must not be empty.", path)
             : text;
     }
 
@@ -123,7 +173,28 @@ internal static class NoteWriteToolSupport
     public static ToolException NoteNotFound()
         => new(ToolErrorCodes.NoteNotFound, "No note has this id (a note in the trash is not read).", NoteIdArgument, "Call sa_search_notes for current ids.");
 
-    private static ToolException Failure(NoteWriteStatus status, string? conflictMessage, string? conflictHint) => status switch
+    /// <summary>Runs a read-only diagnostic notes query, mapping SQLite lock contention to SERVER_BUSY and other read failures to DATA_UNAVAILABLE.</summary>
+    public static async Task<T> ReadDiagnosticAsync<T>(Func<Task<T>> read)
+    {
+        try
+        {
+            return await read().ConfigureAwait(false);
+        }
+        catch (DataUnavailableException error) when (error.IsBusy)
+        {
+            throw Failure(NoteWriteStatus.Busy, null, null);
+        }
+        catch (DataUnavailableException error) when (error.IsSchemaUnsupported)
+        {
+            throw Failure(NoteWriteStatus.SchemaNotReady, null, null);
+        }
+        catch (DataUnavailableException)
+        {
+            throw new ToolException(ToolErrorCodes.DataUnavailable, "The notes database cannot be read.", hint: "Retry in a moment.");
+        }
+    }
+
+    internal static ToolException Failure(NoteWriteStatus status, string? conflictMessage, string? conflictHint) => status switch
     {
         NoteWriteStatus.NotFound => NoteNotFound(),
         NoteWriteStatus.InTrash => new ToolException(ToolErrorCodes.Conflict, "The note is in the trash.", NoteIdArgument,
