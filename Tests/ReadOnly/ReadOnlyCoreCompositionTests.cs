@@ -75,6 +75,35 @@ public sealed class ReadOnlyCoreCompositionTests : IDisposable
             Assert.Equal(new[] { "MSFT", "7203-T" }, tickers);
             Assert.Equal(20, candles.Count);
             Assert.True(results["sma"].IsSuccessful);
+
+            var fundamentalsSource = provider.GetRequiredService<IReadOnlyFundamentalsSource>();
+            var splitSource = provider.GetRequiredService<ISplitDividendSource>();
+            Assert.Same(fundamentalsSource, provider.GetRequiredService<IReadOnlyFundamentalsSource>());
+            Assert.Same(splitSource, provider.GetRequiredService<ISplitDividendSource>());
+            Assert.Equal(FundamentalsReadStatus.FileMissing, (await fundamentalsSource.LoadFactsAsync("MSFT")).Status);
+            Assert.True((await splitSource.LoadHistoryAsync("MSFT")).Exists);
+
+            // ScreenerService and gateway both have the filed providers wired so filed conditions do not silently yield null.
+            var screener = provider.GetRequiredService<IScreenerService>();
+            var filedSide = new StockAnalyzer.Core.Models.Screener.ScreenerIndicatorSideConfig
+            {
+                CategoryType = StockAnalyzer.Core.Models.Screener.ScreenerItemCategoryType.Column,
+                OutputName = "Filed Consecutive Dividend Years"
+            };
+            var filedEntry = new StockAnalyzer.Core.Models.Screener.ScreenerIndicatorEntry
+            {
+                LeftHand = filedSide,
+                Operator = StockAnalyzer.Core.Models.Screener.ComparisonOperator.GreaterThanOrEqual,
+                TargetMode = StockAnalyzer.Core.Models.Screener.RightHandTargetMode.NumericValue,
+                RightNumericValue = 0m,
+                IsEnabled = true
+            };
+            var cond = new StockAnalyzer.Core.Models.Screener.ScreenerConditionTreeCondition(
+                new StockAnalyzer.Core.Models.Screener.ScreenerConditionGroup(
+                    StockAnalyzer.Core.Models.Screener.LogicalOperator.And,
+                    [new StockAnalyzer.Core.Models.Screener.ScreenerConditionLeaf(filedEntry)]));
+            Assert.Equal(new[] { "MSFT" }, await screener.ScreenAsync(new List<string> { "MSFT" }, cond, TimeFrame.D1, new Progress<int>(), CancellationToken.None));
+            Assert.Equal(new[] { "MSFT" }, await gateway.RunScreenerAsync(new[] { "MSFT" }, cond, TimeFrame.D1, CancellationToken.None));
         }
 
         Assert.Equal(fixtureBefore, _fixture.Snapshot());

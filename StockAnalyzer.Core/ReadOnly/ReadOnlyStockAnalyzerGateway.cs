@@ -30,6 +30,9 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
     private readonly IRsRatingClosesProvider? _rsRatingClosesProvider;
     private readonly IMarketBreadthSeriesProvider? _marketBreadthProvider;
     private readonly IPerformanceProfileService? _performanceProfileService;
+    private readonly IReadOnlyFundamentalsSource? _fundamentalsSource;
+    private readonly ISplitDividendSource? _splitDividendSource;
+    private readonly TimeProvider? _timeProvider;
 
     public ReadOnlyStockAnalyzerGateway(
         IReadOnlyMarketDataSource marketData,
@@ -43,7 +46,10 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
         IChartSeriesCalculationService? chartSeriesCalculation = null,
         IRsRatingClosesProvider? rsRatingClosesProvider = null,
         IMarketBreadthSeriesProvider? marketBreadthProvider = null,
-        IPerformanceProfileService? performanceProfileService = null)
+        IPerformanceProfileService? performanceProfileService = null,
+        IReadOnlyFundamentalsSource? fundamentalsSource = null,
+        ISplitDividendSource? splitDividendSource = null,
+        TimeProvider? timeProvider = null)
     {
         _marketData = marketData ?? throw new ArgumentNullException(nameof(marketData));
         _dataService = dataService ?? throw new ArgumentNullException(nameof(dataService));
@@ -57,6 +63,9 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
         _rsRatingClosesProvider = rsRatingClosesProvider;
         _marketBreadthProvider = marketBreadthProvider;
         _performanceProfileService = performanceProfileService;
+        _fundamentalsSource = fundamentalsSource;
+        _splitDividendSource = splitDividendSource;
+        _timeProvider = timeProvider;
     }
 
     public Task<IReadOnlyList<string>> GetAvailableTickersAsync(CancellationToken cancellationToken = default)
@@ -420,6 +429,34 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
         TimeFrame? scanTimeFrame = null,
         CancellationToken cancellationToken = default)
         => ScreenerUniverseBreadthInspector.ComputeContextAsync(_marketBreadthProvider, keys, baseContext, scanTimeFrame, cancellationToken);
+
+    /// <inheritdoc />
+    public async Task<IScreenerEvaluationContext?> EvaluateFiledContextAsync(
+        IReadOnlyList<string> symbols,
+        IReadOnlyCollection<FiledLookupKey> columns,
+        DateOnly? asOfDate,
+        IScreenerEvaluationContext? baseContext,
+        CancellationToken cancellationToken = default)
+    {
+        if (columns.Count == 0 || symbols.Count == 0)
+        {
+            return baseContext;
+        }
+
+        var canonical = symbols.Select(RequireCanonical).ToList();
+        return await ScreenerFiledInspector
+            .ComputeContextAsync(
+                canonical,
+                columns,
+                _fundamentalsSource,
+                _splitDividendSource,
+                async symbol => await GetStoredTickerMetadataAsync(symbol, cancellationToken).ConfigureAwait(false) ?? default,
+                asOfDate,
+                baseContext,
+                _timeProvider,
+                cancellationToken)
+            .ConfigureAwait(false);
+    }
 
     public Task<IReadOnlyList<string>> RunScreenerAsync(
         IReadOnlyList<string> symbols,

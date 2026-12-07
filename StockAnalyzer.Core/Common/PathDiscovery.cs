@@ -32,6 +32,7 @@ public static class PathDiscovery
     internal const string DynamicPeriodDriversFolderName = "DynamicPeriodDrivers";
     internal const string TemplatesFolderName = "Templates";
     internal const string ExperimentsFolderName = "Experiments";
+    public const string FundamentalsFolderName = "Fundamentals";
     internal const string AttachmentsFolderName = "Attachments";
     public const string DrawingIconFolderName = "Icon";
     internal const string ModelsFolderName = "Models";

@@ -56,6 +56,20 @@ public static class ReadOnlyCoreServiceCollectionExtensions
                 sp.GetService<ILogger<ParquetMarketDataProvider>>()))
             : new EmptyReadOnlyMarketDataSource());
 
+        services.AddSingleton<IReadOnlyFundamentalsSource>(sp => new ParquetFundamentalsSource(
+            sp.GetRequiredService<IOptions<MarketDataSettings>>(),
+            sp.GetRequiredService<IReadOnlyParquetConnectionPool>(),
+            sp.GetRequiredService<DuckDBConnectionManager>(),
+            sp.GetService<ILogger<ParquetFundamentalsSource>>()));
+
+        services.AddSingleton<ISplitDividendSource>(sp => sp.GetRequiredService<ReadOnlyDataTree>().IsComplete
+            ? new ParquetSplitDividendSource(
+                sp.GetRequiredService<IOptions<MarketDataSettings>>(),
+                sp.GetRequiredService<IReadOnlyParquetConnectionPool>(),
+                sp.GetRequiredService<DuckDBConnectionManager>(),
+                sp.GetService<ILogger<ParquetSplitDividendSource>>())
+            : EmptySplitDividendSource.Instance);
+
         services.AddSingleton<IIndicatorFactory, IndicatorFactory>();
         services.AddSingleton<ISourceIndicatorService>(sp => new SourceIndicatorService(
             PathDiscovery.ResolveSourceIndicatorsPathWithoutCreating(SourceIndicatorService.FileName),
@@ -90,7 +104,10 @@ public static class ReadOnlyCoreServiceCollectionExtensions
             sp.GetService<IRsRatingClosesProvider>(),
             sp.GetService<IMarketBreadthSeriesProvider>(),
             sp.GetService<IPerformanceProfileService>(),
-            sp.GetService<IResourceBudgetCoordinator>()));
+            sp.GetService<IResourceBudgetCoordinator>(),
+            sp.GetService<IReadOnlyFundamentalsSource>(),
+            sp.GetService<ISplitDividendSource>(),
+            sp.GetService<TimeProvider>()));
 
         services.AddSingleton<IScreenerTemplateEvaluator>(sp => new ScreenerTemplateEvaluator(
             sp.GetRequiredService<IScreenerService>(),
@@ -145,6 +162,14 @@ public static class ReadOnlyCoreServiceCollectionExtensions
                 sp.GetRequiredService<ITimeFrameManager>()),
             sp.GetService<IOptions<MarketDataSettings>>()));
         services.AddSingleton<IChartSeriesCalculationService, ChartSeriesCalculationService>();
+        services.AddSingleton<Services.Backtest.Rebalance.IRebalanceBacktestService>(sp =>
+            new Services.Backtest.Rebalance.RebalanceBacktestService(
+                sp.GetRequiredService<IDataService>(),
+                sp.GetRequiredService<IScreenerService>(),
+                sp.GetService<IReadOnlyMarketDataSource>(),
+                sp.GetService<IReadOnlyFundamentalsSource>(),
+                sp.GetService<ISplitDividendSource>(),
+                sp.GetService<TimeProvider>()));
 
         services.AddSingleton<IReadOnlyStockAnalyzerGateway, ReadOnlyStockAnalyzerGateway>();
         services.AddSingleton<ITickerGroupResolver>(sp => new TickerGroupResolver(

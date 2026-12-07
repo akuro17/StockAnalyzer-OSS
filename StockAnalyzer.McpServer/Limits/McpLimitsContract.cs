@@ -89,6 +89,9 @@ public static class McpLimitsContract
         Band(nameof(McpLimits.MaxCrossAssetSymbols), limits.MaxCrossAssetSymbols, 2, 500);
         Band(nameof(McpLimits.MaxBreadthSymbols), limits.MaxBreadthSymbols, 1, 5000);
         Band(nameof(McpLimits.MaxPortfolioBacktestSymbols), limits.MaxPortfolioBacktestSymbols, 1, 500);
+        Band(nameof(McpLimits.MaxRebalanceUniverseSymbols), limits.MaxRebalanceUniverseSymbols, 1, 5000);
+        Band(nameof(McpLimits.MaxRebalanceHoldings), limits.MaxRebalanceHoldings, 1, 500);
+        Band(nameof(McpLimits.MaxRebalanceDates), limits.MaxRebalanceDates, 1, 600);
         Band(nameof(McpLimits.MaxBatchIndicatorSymbols), limits.MaxBatchIndicatorSymbols, 1, 200);
         Band(nameof(McpLimits.MaxBatchIndicatorTailBars), limits.MaxBatchIndicatorTailBars, 1, 50);
         Band(nameof(McpLimits.MaxReturnedNotes), limits.MaxReturnedNotes, 1, 500);

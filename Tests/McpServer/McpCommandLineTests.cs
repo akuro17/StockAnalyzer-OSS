@@ -381,12 +381,27 @@ public sealed class McpCommandLineTests : IDisposable
         };
         foreach (RegisteredTool registered in runtime.Tools.Tools)
         {
+            var requiredProps = new HashSet<string>(StringComparer.Ordinal);
+            if (registered.Schema.TryGetProperty("required", out JsonElement requiredArray) && requiredArray.ValueKind == JsonValueKind.Array)
+            {
+                foreach (JsonElement req in requiredArray.EnumerateArray())
+                {
+                    if (req.GetString() is { } reqName)
+                    {
+                        requiredProps.Add(reqName);
+                    }
+                }
+            }
+
             foreach (JsonProperty property in registered.Schema.GetProperty("properties").EnumerateObject())
             {
                 if (property.Value.GetProperty("type").GetString() == "integer")
                 {
                     Assert.True(
-                        withoutNumericDefault.Contains(property.Name) || withoutNumericDefaultPairs.Contains($"{registered.Tool.Name}.{property.Name}") || property.Value.TryGetProperty("default", out _),
+                        requiredProps.Contains(property.Name)
+                        || withoutNumericDefault.Contains(property.Name)
+                        || withoutNumericDefaultPairs.Contains($"{registered.Tool.Name}.{property.Name}")
+                        || property.Value.TryGetProperty("default", out _),
                         $"{registered.Tool.Name}.{property.Name} states no default");
                     Assert.True(property.Value.TryGetProperty("minimum", out _), $"{registered.Tool.Name}.{property.Name} states no minimum");
                 }

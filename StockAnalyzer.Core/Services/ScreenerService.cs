@@ -10,6 +10,7 @@ using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Models.Screener;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Optimization;
+using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services.Analysis;
 using StockAnalyzer.Core.Services.Screener;
 
@@ -28,6 +29,9 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
     private readonly IMarketBreadthSeriesProvider? _marketBreadthProvider;
     private readonly IPerformanceProfileService? _performanceProfileService;
     private readonly IResourceBudgetCoordinator? _resourceBudgetCoordinator;
+    private readonly IReadOnlyFundamentalsSource? _fundamentalsSource;
+    private readonly ISplitDividendSource? _splitDividendSource;
+    private readonly TimeProvider? _timeProvider;
 
     public ScreenerService(
         IDataService dataService,
@@ -37,7 +41,10 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
         IRsRatingClosesProvider? rsRatingClosesProvider = null,
         IMarketBreadthSeriesProvider? marketBreadthProvider = null,
         IPerformanceProfileService? performanceProfileService = null,
-        IResourceBudgetCoordinator? resourceBudgetCoordinator = null)
+        IResourceBudgetCoordinator? resourceBudgetCoordinator = null,
+        IReadOnlyFundamentalsSource? fundamentalsSource = null,
+        ISplitDividendSource? splitDividendSource = null,
+        TimeProvider? timeProvider = null)
     {
         _dataService = dataService;
         _settings = settings;
@@ -47,6 +54,9 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
         _marketBreadthProvider = marketBreadthProvider;
         _performanceProfileService = performanceProfileService;
         _resourceBudgetCoordinator = resourceBudgetCoordinator;
+        _fundamentalsSource = fundamentalsSource;
+        _splitDividendSource = splitDividendSource;
+        _timeProvider = timeProvider;
     }
 
     public IScreenerService CreateScreener(IDataService dataService)
@@ -58,7 +68,28 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
             _rsRatingClosesProvider,
             _marketBreadthProvider,
             _performanceProfileService,
-            _resourceBudgetCoordinator);
+            _resourceBudgetCoordinator,
+            _fundamentalsSource,
+            _splitDividendSource,
+            _timeProvider);
+
+    internal IScreenerService CreateRebalanceScreener(
+        IDataService dataService,
+        IReadOnlyFundamentalsSource? fundamentalsSource,
+        ISplitDividendSource? splitDividendSource,
+        IMarketDataProvider? metadataProvider)
+        => new ScreenerService(
+            dataService ?? throw new ArgumentNullException(nameof(dataService)),
+            _settings,
+            metadataProvider is not null ? new[] { metadataProvider } : _marketDataProviders,
+            _logger,
+            _rsRatingClosesProvider,
+            _marketBreadthProvider,
+            _performanceProfileService,
+            _resourceBudgetCoordinator,
+            fundamentalsSource ?? _fundamentalsSource,
+            splitDividendSource ?? _splitDividendSource,
+            _timeProvider);
 
     public async Task<ScreenerBarsResult> ScreenOnBarsAsync(
         List<string> symbols,
@@ -359,6 +390,15 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
             }
         }
 
+        // Point-in-time filed columns: evaluated both with and without an as-of date, skipping columns already present in context.
+        List<FiledLookupKey> filedColumns = ScreenerFiledInspector.ReferencedColumns(condition)
+            .Where(col => !(context?.HasFiled(col.Member, col.FiscalOffset) ?? false))
+            .ToList();
+        if (filedColumns.Count > 0)
+        {
+            context = await EvaluateFiledColumnsAsync(symbols, filedColumns, effectiveAsOfDate, context, ct).ConfigureAwait(false);
+        }
+
         return context;
     }
 
@@ -399,6 +439,39 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "[ScreenerService] Failed to precompute the cross-sectional columns; they read as missing.");
+            return baseContext;
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<IScreenerEvaluationContext?> EvaluateFiledColumnsAsync(
+        IReadOnlyList<string> symbols,
+        IReadOnlyCollection<FiledLookupKey> columns,
+        DateOnly? asOfDate,
+        IScreenerEvaluationContext? baseContext,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(symbols);
+        ArgumentNullException.ThrowIfNull(columns);
+
+        if (columns.Count == 0 || symbols.Count == 0)
+        {
+            return baseContext;
+        }
+
+        try
+        {
+            return await ScreenerFiledInspector
+                .ComputeContextAsync(symbols, columns, _fundamentalsSource, _splitDividendSource, LoadMetadataAsync, asOfDate, baseContext, _timeProvider, ct)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "[ScreenerService] Failed to precompute point-in-time filed columns; they read as missing.");
             return baseContext;
         }
     }

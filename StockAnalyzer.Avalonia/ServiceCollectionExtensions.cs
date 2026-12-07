@@ -280,6 +280,16 @@ public static class ServiceCollectionExtensions
             sp.GetRequiredService<Core.Services.IMarketDataProvider>() is Core.Services.ParquetMarketDataProvider parquetProvider
                 ? new Core.ReadOnly.ParquetReadOnlyMarketDataSource(parquetProvider)
                 : new Core.ReadOnly.EmptyReadOnlyMarketDataSource());
+        services.AddSingleton<Core.ReadOnly.IReadOnlyFundamentalsSource>(sp => new Core.ReadOnly.ParquetFundamentalsSource(
+            sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<Core.Models.MarketDataSettings>>(),
+            sp.GetRequiredService<Core.Services.IReadOnlyParquetConnectionPool>(),
+            sp.GetRequiredService<Core.Services.DuckDBConnectionManager>(),
+            sp.GetService<ILogger<Core.ReadOnly.ParquetFundamentalsSource>>()));
+        services.AddSingleton<Core.ReadOnly.ISplitDividendSource>(sp => new Core.ReadOnly.ParquetSplitDividendSource(
+            sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<Core.Models.MarketDataSettings>>(),
+            sp.GetRequiredService<Core.Services.IReadOnlyParquetConnectionPool>(),
+            sp.GetRequiredService<Core.Services.DuckDBConnectionManager>(),
+            sp.GetService<ILogger<Core.ReadOnly.ParquetSplitDividendSource>>()));
         services.AddSingleton<Core.Services.Screener.IScreenerTemplateEvaluator>(sp =>
             new Core.Services.Screener.ScreenerTemplateEvaluator(
                 sp.GetRequiredService<Core.Services.IScreenerService>(),
@@ -293,6 +303,14 @@ public static class ServiceCollectionExtensions
             new Core.ReadOnly.FileReadOnlyWorkspaceSource(
                 Core.Common.PathDiscovery.ResolveConfigPathWithoutCreating(Core.Constants.LayoutConstants.DefaultWorkspaceFileName)));
         services.AddSingleton<Core.Services.Analysis.IChartSeriesCalculationService, Core.Services.Analysis.ChartSeriesCalculationService>();
+        services.AddSingleton<Core.Services.Backtest.Rebalance.IRebalanceBacktestService>(sp =>
+            new Core.Services.Backtest.Rebalance.RebalanceBacktestService(
+                sp.GetRequiredService<Core.Services.IDataService>(),
+                sp.GetRequiredService<Core.Services.IScreenerService>(),
+                sp.GetService<Core.ReadOnly.IReadOnlyMarketDataSource>(),
+                sp.GetService<Core.ReadOnly.IReadOnlyFundamentalsSource>(),
+                sp.GetService<Core.ReadOnly.ISplitDividendSource>(),
+                sp.GetService<TimeProvider>()));
         services.AddSingleton<Core.ReadOnly.IReadOnlyStockAnalyzerGateway>(sp =>
             new Core.ReadOnly.ReadOnlyStockAnalyzerGateway(
                 sp.GetRequiredService<Core.ReadOnly.IReadOnlyMarketDataSource>(),
@@ -307,7 +325,10 @@ public static class ServiceCollectionExtensions
                 sp.GetRequiredService<Core.Services.Backtest.Evaluation.IBacktestEvaluationService>(),
                 sp.GetRequiredService<Core.Services.Analysis.IChartSeriesCalculationService>(),
                 sp.GetService<Core.Services.Analysis.IRsRatingClosesProvider>(),
-                sp.GetService<Core.Services.Analysis.IMarketBreadthSeriesProvider>()));
+                sp.GetService<Core.Services.Analysis.IMarketBreadthSeriesProvider>(),
+                fundamentalsSource: sp.GetService<Core.ReadOnly.IReadOnlyFundamentalsSource>(),
+                splitDividendSource: sp.GetService<Core.ReadOnly.ISplitDividendSource>(),
+                timeProvider: sp.GetService<TimeProvider>()));
         services.AddSingleton<Core.ReadOnly.ITickerGroupResolver>(sp => new Core.ReadOnly.TickerGroupResolver(
             new Lazy<Core.ReadOnly.IReadOnlyStockAnalyzerGateway>(() => sp.GetRequiredService<Core.ReadOnly.IReadOnlyStockAnalyzerGateway>(), System.Threading.LazyThreadSafetyMode.ExecutionAndPublication),
             sp.GetRequiredService<Core.ReadOnly.IReadOnlyWorkspaceSource>()));

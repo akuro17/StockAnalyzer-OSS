@@ -188,15 +188,18 @@ internal sealed class ToolSchema
     private void WriteMembers(Utf8JsonWriter writer)
     {
         writer.WriteString("type", "object");
-        writer.WriteStartObject("properties");
-        foreach (var (name, write) in _properties)
+        if (_properties.Count > 0 || !_additionalProperties)
         {
-            writer.WriteStartObject(name);
-            write(writer);
+            writer.WriteStartObject("properties");
+            foreach (var (name, write) in _properties)
+            {
+                writer.WriteStartObject(name);
+                write(writer);
+                writer.WriteEndObject();
+            }
+
             writer.WriteEndObject();
         }
-
-        writer.WriteEndObject();
         if (_required.Count > 0)
         {
             writer.WriteStartArray("required");

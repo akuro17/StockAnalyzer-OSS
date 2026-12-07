@@ -1,0 +1,455 @@
+using System;
+using System.Collections.Generic;
+using StockAnalyzer.Core.Models.Fundamentals;
+using StockAnalyzer.Core.Models.Portfolio;
+using StockAnalyzer.Core.Services.Fundamentals;
+using Xunit;
+
+namespace StockAnalyzer.Core.Tests.Services.Fundamentals;
+
+public sealed class FiledMetricsCalculatorTests
+{
+    private static readonly DateOnly AsOf = new(2026, 7, 1);
+    private static readonly TickerMetadata NonFinancialUsd = new("TEST", "Test Corp", "US", "Technology", "Software", "USD");
+    private static readonly TickerMetadata FinancialUsd = new("BANK", "Bank Corp", "US", "Financial Services", "Banks", "USD");
+
+    private static FiledFact Fact(
+        string item,
+        decimal value,
+        DateOnly periodEnd,
+        DateOnly? filedDate = null,
+        DateOnly? periodStart = null,
+        DateOnly? splitBasisDate = null,
+        string unit = "USD",
+        string consolidation = "Consolidated")
+        => new(
+            SchemaVersion: 1,
+            MappingVersion: 1,
+            Symbol: "TEST",
+            Item: item,
+            PeriodStart: periodStart ?? (FundamentalItemsCatalog.IsDuration(item) ? periodEnd.AddDays(-364) : null),
+            PeriodEnd: periodEnd,
+            SplitBasisDate: splitBasisDate ?? (item == "EpsBasic" ? filedDate ?? periodEnd.AddDays(60) : periodEnd),
+            Value: value,
+            Unit: unit,
+            Consolidation: consolidation,
+            Standard: "USGAAP",
+            Source: "EDGAR",
+            DocId: $"DOC-{periodEnd:yyyyMMdd}",
+            Form: "10-K",
+            Element: "us-gaap:" + item,
+            FiledDate: filedDate ?? periodEnd.AddDays(60),
+            IngestedAt: new DateTime(2026, 7, 1, 0, 0, 0, DateTimeKind.Utc));
+
+    private static void AddFullYearFacts(
+        List<FiledFact> list,
+        DateOnly periodEnd,
+        decimal revenue,
+        decimal grossProfit,
+        decimal sga,
+        decimal operatingIncome,
+        decimal interestExpense,
+        decimal netIncome,
+        decimal eps,
+        decimal cash,
+        decimal ar,
+        decimal ca,
+        decimal ppe,
+        decimal ta,
+        decimal std,
+        decimal cpltd,
+        decimal cl,
+        decimal bonds,
+        decimal ltd,
+        decimal tl,
+        decimal retained,
+        decimal nci,
+        decimal equity,
+        decimal sharesIssued,
+        decimal treasuryShares,
+        decimal ocf,
+        decimal dep,
+        decimal capex,
+        decimal divPaid,
+        decimal buyback,
+        decimal stockIssue,
+        DateOnly? filedDate = null)
+    {
+        DateOnly fd = filedDate ?? periodEnd.AddDays(60);
+        string epsUnit = "USD/shares";
+        list.Add(Fact("Revenue", revenue, periodEnd, fd));
+        list.Add(Fact("GrossProfit", grossProfit, periodEnd, fd));
+        list.Add(Fact("SellingGeneralAdmin", sga, periodEnd, fd));
+        list.Add(Fact("OperatingIncome", operatingIncome, periodEnd, fd));
+        list.Add(Fact("InterestExpense", interestExpense, periodEnd, fd));
+        list.Add(Fact("NetIncomeParent", netIncome, periodEnd, fd));
+        list.Add(Fact("EpsBasic", eps, periodEnd, fd, splitBasisDate: fd, unit: epsUnit));
+        list.Add(Fact("CashAndEquivalents", cash, periodEnd, fd));
+        list.Add(Fact("AccountsReceivable", ar, periodEnd, fd));
+        list.Add(Fact("CurrentAssets", ca, periodEnd, fd));
+        list.Add(Fact("PropertyPlantEquipmentNet", ppe, periodEnd, fd));
+        list.Add(Fact("TotalAssets", ta, periodEnd, fd));
+        list.Add(Fact("ShortTermDebt", std, periodEnd, fd));
+        list.Add(Fact("CurrentPortionLongTermDebt", cpltd, periodEnd, fd));
+        list.Add(Fact("CurrentLiabilities", cl, periodEnd, fd));
+        list.Add(Fact("BondsPayable", bonds, periodEnd, fd));
+        list.Add(Fact("LongTermDebt", ltd, periodEnd, fd));
+        list.Add(Fact("TotalLiabilities", tl, periodEnd, fd));
+        list.Add(Fact("RetainedEarnings", retained, periodEnd, fd));
+        list.Add(Fact("NoncontrollingInterests", nci, periodEnd, fd));
+        list.Add(Fact("ShareholdersEquity", equity, periodEnd, fd));
+        list.Add(Fact("SharesIssued", sharesIssued, periodEnd, fd, consolidation: "Entity", unit: "shares"));
+        list.Add(Fact("TreasuryShares", treasuryShares, periodEnd, fd, consolidation: "Entity", unit: "shares"));
+        list.Add(Fact("OperatingCashFlow", ocf, periodEnd, fd));
+        list.Add(Fact("DepreciationAmortization", dep, periodEnd, fd));
+        list.Add(Fact("CapitalExpenditure", capex, periodEnd, fd));
+        list.Add(Fact("DividendsPaid", divPaid, periodEnd, fd));
+        list.Add(Fact("TreasuryStockPurchase", buyback, periodEnd, fd));
+        list.Add(Fact("StockIssuanceProceeds", stockIssue, periodEnd, fd));
+    }
+
+    private static SplitDividendHistory CreateDailyHistory(
+        DateOnly start,
+        DateOnly end,
+        decimal closePrice,
+        params (DateOnly Date, decimal? Dividends, decimal? Splits, decimal? Close)[] overrides)
+    {
+        var map = new Dictionary<DateOnly, (decimal? Dividends, decimal? Splits, decimal? Close)>();
+        foreach (var o in overrides)
+        {
+            map[o.Date] = (o.Dividends, o.Splits, o.Close);
+        }
+
+        var rows = new List<SplitDividendRow>();
+        for (var d = start; d <= end; d = d.AddDays(1))
+        {
+            if (map.TryGetValue(d, out var ov))
+            {
+                rows.Add(new SplitDividendRow(d, ov.Dividends, ov.Splits, ov.Close ?? closePrice));
+            }
+            else
+            {
+                rows.Add(new SplitDividendRow(d, 0m, 0m, closePrice));
+            }
+        }
+
+        return new SplitDividendHistory(Exists: true, IsReadable: true, Rows: rows);
+    }
+
+    [Fact]
+    public void EvaluateAllStandardDerivedMetrics_MatchHandCalculatedValues()
+    {
+        var fy0 = new DateOnly(2025, 12, 31);
+        var fy1 = new DateOnly(2024, 12, 31);
+        var fy2 = new DateOnly(2023, 12, 31);
+        var facts = new List<FiledFact>();
+
+        AddFullYearFacts(facts, fy0,
+            revenue: 1000m, grossProfit: 400m, sga: 150m, operatingIncome: 200m, interestExpense: 20m,
+            netIncome: 120m, eps: 12m, cash: 100m, ar: 120m, ca: 500m, ppe: 300m, ta: 1000m,
+            std: 30m, cpltd: 20m, cl: 200m, bonds: 50m, ltd: 100m, tl: 450m, retained: 300m, nci: 10m, equity: 540m,
+            sharesIssued: 120m, treasuryShares: 20m, ocf: 150m, dep: 50m, capex: 60m,
+            divPaid: 40m, buyback: 20m, stockIssue: 10m);
+
+        AddFullYearFacts(facts, fy1,
+            revenue: 800m, grossProfit: 300m, sga: 120m, operatingIncome: 150m, interestExpense: 15m,
+            netIncome: 80m, eps: 8m, cash: 80m, ar: 100m, ca: 400m, ppe: 280m, ta: 900m,
+            std: 20m, cpltd: 20m, cl: 180m, bonds: 60m, ltd: 120m, tl: 440m, retained: 220m, nci: 10m, equity: 450m,
+            sharesIssued: 130m, treasuryShares: 20m, ocf: 110m, dep: 40m, capex: 50m,
+            divPaid: 30m, buyback: 10m, stockIssue: 5m);
+
+        AddFullYearFacts(facts, fy2,
+            revenue: 700m, grossProfit: 250m, sga: 110m, operatingIncome: 120m, interestExpense: 15m,
+            netIncome: 60m, eps: 6m, cash: 70m, ar: 90m, ca: 350m, ppe: 260m, ta: 800m,
+            std: 20m, cpltd: 20m, cl: 160m, bonds: 60m, ltd: 120m, tl: 420m, retained: 160m, nci: 10m, equity: 370m,
+            sharesIssued: 130m, treasuryShares: 20m, ocf: 90m, dep: 35m, capex: 40m,
+            divPaid: 25m, buyback: 5m, stockIssue: 5m);
+
+        // Close = 25, SharesOutstanding = 120 - 20 = 100 => MarketCap = 2500
+        var history = CreateDailyHistory(
+            new DateOnly(2022, 1, 1),
+            new DateOnly(2026, 7, 1),
+            closePrice: 25m,
+            (new DateOnly(2025, 6, 1), 1m, 0m, 25m),
+            (new DateOnly(2024, 6, 1), 1m, 0m, 25m),
+            (new DateOnly(2023, 6, 1), 1m, 0m, 25m),
+            (new DateOnly(2022, 6, 1), 1m, 0m, 25m));
+
+        var ctx = PointInTimeResolver.Prepare(facts, AsOf);
+
+        // MarketCap = 25 * 100 = 2500
+        Assert.Equal(2500m, FiledMetricsCalculator.EvaluateMetric(ctx, "FiledMarketCap", 0, history, NonFinancialUsd).Value);
+        // TotalDebt = 30 + 20 + 100 + 50 = 200; EV = 2500 + 200 + 10 - 100 = 2610
+        Assert.Equal(2610m, FiledMetricsCalculator.EvaluateMetric(ctx, "FiledEnterpriseValue", 0, history, NonFinancialUsd).Value);
+        // WorkingCapital = 500 - 200 = 300
+        Assert.Equal(300m, FiledMetricsCalculator.EvaluateMetric(ctx, "FiledWorkingCapital", 0, history, NonFinancialUsd).Value);
+        // CurrentRatio = 500 / 200 = 2.5
+        Assert.Equal(2.5m, FiledMetricsCalculator.EvaluateMetric(ctx, "FiledCurrentRatio", 0, history, NonFinancialUsd).Value);
+        // LtDebt = 100 + 50 = 150
+        Assert.Equal(150m, FiledMetricsCalculator.EvaluateMetric(ctx, "FiledLongTermDebtTotal", 0, history, NonFinancialUsd).Value);
+        // NCAV = 500 - 450 = 50
+        Assert.Equal(50m, FiledMetricsCalculator.EvaluateMetric(ctx, "FiledNcav", 0, history, NonFinancialUsd).Value);
+        // MarketCapToNcav = 2500 / 50 = 50
+        Assert.Equal(50m, FiledMetricsCalculator.EvaluateMetric(ctx, "FiledMarketCapToNcav", 0, history, NonFinancialUsd).Value);
+        // GrossProfitability = 400 / 1000 * 100 = 40
+        Assert.Equal(40m, FiledMetricsCalculator.EvaluateMetric(ctx, "FiledGrossProfitability", 0, history, NonFinancialUsd).Value);
+        // NWC = max(0, (500 - 100) - (200 - 30 - 20)) = 400 - 150 = 250; ROC = 200 / (250 + 300) * 100 = 200 / 550 * 100
+        Assert.Equal((200m / 550m) * 100m, FiledMetricsCalculator.EvaluateMetric(ctx, "FiledReturnOnCapital", 0, history, NonFinancialUsd).Value);
+        // EarningsYieldEv = 200 / 2610 * 100
+        Assert.Equal((200m / 2610m) * 100m, FiledMetricsCalculator.EvaluateMetric(ctx, "FiledEarningsYieldEv", 0, history, NonFinancialUsd).Value);
+        // AcquirersMultiple = 2610 / 200 = 13.05
+        Assert.Equal(13.05m, FiledMetricsCalculator.EvaluateMetric(ctx, "FiledAcquirersMultiple", 0, history, NonFinancialUsd).Value);
+        // Roce = 200 / (1000 - 200) * 100 = 25
+        Assert.Equal(25m, FiledMetricsCalculator.EvaluateMetric(ctx, "FiledRoce", 0, history, NonFinancialUsd).Value);
+        // InterestCoverage = 200 / 20 = 10
+        Assert.Equal(10m, FiledMetricsCalculator.EvaluateMetric(ctx, "FiledInterestCoverage", 0, history, NonFinancialUsd).Value);
+        // InterestBurden = 20 / 200 = 0.1
+        Assert.Equal(0.1m, FiledMetricsCalculator.EvaluateMetric(ctx, "FiledInterestBurden", 0, history, NonFinancialUsd).Value);
+        // FreeCashFlow = 150 - 60 = 90
+        Assert.Equal(90m, FiledMetricsCalculator.EvaluateMetric(ctx, "FiledFreeCashFlow", 0, history, NonFinancialUsd).Value);
+        // OwnerEarnings = 120 + 50 - 60 = 110
+        Assert.Equal(110m, FiledMetricsCalculator.EvaluateMetric(ctx, "FiledOwnerEarnings", 0, history, NonFinancialUsd).Value);
+        // ShareholderYield (U-11=B) = (40 + 20 - 10) / 2500 * 100 = 50 / 2500 * 100 = 2
+        Assert.Equal(2m, FiledMetricsCalculator.EvaluateMetric(ctx, "FiledShareholderYield", 0, history, NonFinancialUsd).Value);
+        // PriceToBook = 2500 / 540
+        Assert.Equal(2500m / 540m, FiledMetricsCalculator.EvaluateMetric(ctx, "FiledPriceToBook", 0, history, NonFinancialUsd).Value);
+        // Pe3yAvg = 25 / ((12 + 8 + 6) / 3) = 75 / 26
+        Assert.Equal(25m / ((12m + 8m + 6m) / 3m), FiledMetricsCalculator.EvaluateMetric(ctx, "FiledPe3yAvg", 0, history, NonFinancialUsd).Value);
+        // ConsecutiveProfitYears = 3
+        Assert.Equal(3m, FiledMetricsCalculator.EvaluateMetric(ctx, "FiledConsecutiveProfitYears", 0, history, NonFinancialUsd).Value);
+        // ConsecutiveDividendYears = 4 (2025, 2024, 2023, 2022)
+        Assert.Equal(4m, FiledMetricsCalculator.EvaluateMetric(ctx, "FiledConsecutiveDividendYears", 0, history, NonFinancialUsd).Value);
+        // FScore:
+        // s1: 120/900 > 0 => 1
+        // s2: 150/900 > 0 => 1
+        // s3: 120/900 (0.1333) > 80/800 (0.10) => 1
+        // s4: 150 > 120 => 1
+        // s5: 150/950 (0.15789) < 180/850 (0.21176) => 1
+        // s6: 500/200 (2.5) > 400/180 (2.222) => 1
+        // s7: 100 <= 110 => 1
+        // s8: 400/1000 (0.4) > 300/800 (0.375) => 1
+        // s9: 1000/900 (1.111) > 800/800 (1.0) => 1
+        Assert.Equal(9m, FiledMetricsCalculator.EvaluateMetric(ctx, "FiledFScore", 0, history, NonFinancialUsd).Value);
+        Assert.Equal(9m, FiledMetricsCalculator.EvaluateMetric(ctx, "FiledFScoreSignals", 0, history, NonFinancialUsd).Value);
+
+        // Altman Z = 1.2*(300/1000) + 1.4*(300/1000) + 3.3*(200/1000) + 0.6*(2500/450) + 1.0*(1000/1000)
+        decimal expectedZ = 1.2m * 0.3m + 1.4m * 0.3m + 3.3m * 0.2m + 0.6m * (2500m / 450m) + 1.0m * 1.0m;
+        Assert.Equal(expectedZ, FiledMetricsCalculator.EvaluateMetric(ctx, "FiledAltmanZ", 0, history, NonFinancialUsd).Value);
+
+        // Beneish M:
+        decimal dsri = (120m / 1000m) / (100m / 800m); // 0.12 / 0.125 = 0.96
+        decimal gmi = (300m / 800m) / (400m / 1000m); // 0.375 / 0.4 = 0.9375
+        decimal aqi = (1m - (500m + 300m) / 1000m) / (1m - (400m + 280m) / 900m); // 0.2 / (220/900)
+        decimal sgi = 1000m / 800m; // 1.25
+        decimal depi = (40m / (40m + 280m)) / (50m / (50m + 300m)); // (40/320)/(50/350) = 0.125 / (1/7) = 0.875
+        decimal sgai = (150m / 1000m) / (120m / 800m); // 0.15 / 0.15 = 1
+        decimal tata = (120m - 150m) / 1000m; // -0.03
+        decimal lvgi = ((150m + 200m) / 1000m) / ((180m + 180m) / 900m); // 0.35 / 0.4 = 0.875
+        decimal expectedM = -4.84m + 0.920m * dsri + 0.528m * gmi + 0.404m * aqi + 0.892m * sgi
+            + 0.115m * depi - 0.172m * sgai + 4.679m * tata - 0.327m * lvgi;
+        Assert.Equal(expectedM, FiledMetricsCalculator.EvaluateMetric(ctx, "FiledBeneishM", 0, history, NonFinancialUsd).Value);
+    }
+
+    [Fact]
+    public void FinancialServicesSector_ComputesOnlySixAllowedMetrics()
+    {
+        var fy0 = new DateOnly(2025, 12, 31);
+        var fy1 = new DateOnly(2024, 12, 31);
+        var fy2 = new DateOnly(2023, 12, 31);
+        var facts = new List<FiledFact>();
+
+        AddFullYearFacts(facts, fy0, 100m, 50m, 20m, 30m, 5m, 20m, 2m, 50m, 10m, 80m, 20m, 500m, 10m, 10m, 40m, 20m, 50m, 400m, 50m, 0m, 100m, 10m, 0m, 30m, 5m, 5m, 5m, 0m, 0m);
+        AddFullYearFacts(facts, fy1, 90m, 45m, 18m, 25m, 5m, 15m, 1.5m, 40m, 10m, 70m, 20m, 450m, 10m, 10m, 35m, 20m, 50m, 370m, 40m, 0m, 80m, 10m, 0m, 25m, 5m, 5m, 5m, 0m, 0m);
+        AddFullYearFacts(facts, fy2, 80m, 40m, 15m, 20m, 5m, 10m, 1m, 35m, 10m, 65m, 20m, 400m, 10m, 10m, 30m, 20m, 50m, 330m, 30m, 0m, 70m, 10m, 0m, 20m, 5m, 5m, 5m, 0m, 0m);
+
+        var history = CreateDailyHistory(new DateOnly(2024, 1, 1), AsOf, closePrice: 20m);
+        var ctx = PointInTimeResolver.Prepare(facts, AsOf);
+
+        var allowed = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "FiledMarketCap",
+            "FiledPriceToBook",
+            "FiledPe3yAvg",
+            "FiledEpsGrowth10y",
+            "FiledConsecutiveProfitYears",
+            "FiledConsecutiveDividendYears"
+        };
+
+        foreach (var def in FiledMetricsCalculator.AllDefinitions)
+        {
+            var res = FiledMetricsCalculator.EvaluateMetric(ctx, def.Key, 0, history, FinancialUsd);
+            if (!allowed.Contains(def.Key))
+            {
+                Assert.Null(res.Value);
+                Assert.Equal(FiledReason.NotApplicableSector, res.Reason);
+            }
+            else if (def.Key != "FiledEpsGrowth10y")
+            {
+                Assert.NotEqual(FiledReason.NotApplicableSector, res.Reason);
+            }
+        }
+    }
+
+    [Fact]
+    public void SplitAdjustment_AndCloseStaleness_AndCurrencyMismatch_HandledPerContract()
+    {
+        var fy0 = new DateOnly(2025, 12, 31);
+        var filed0 = new DateOnly(2026, 2, 28);
+        var fy1 = new DateOnly(2024, 12, 31);
+        var filed1 = new DateOnly(2025, 2, 28);
+        var fy2 = new DateOnly(2023, 12, 31);
+        var filed2 = new DateOnly(2024, 2, 29);
+
+        var facts = new[]
+        {
+            Fact("TotalAssets", 1000m, fy0, filed0, unit: "USD"),
+            Fact("SharesIssued", 100m, fy0, filed0, consolidation: "Entity", unit: "shares", splitBasisDate: fy0),
+            Fact("EpsBasic", 10m, fy0, filed0, unit: "USD/shares", splitBasisDate: filed0),
+            Fact("TotalAssets", 900m, fy1, filed1, unit: "USD"),
+            Fact("EpsBasic", 8m, fy1, filed1, unit: "USD/shares", splitBasisDate: filed1),
+            Fact("TotalAssets", 800m, fy2, filed2, unit: "USD"),
+            Fact("EpsBasic", 6m, fy2, filed2, unit: "USD/shares", splitBasisDate: filed2),
+        };
+
+        // 2-for-1 split on 2026-04-01 (after fy0 and all filed dates)
+        var history = CreateDailyHistory(
+            new DateOnly(2023, 12, 1),
+            AsOf,
+            closePrice: 10m,
+            (new DateOnly(2026, 4, 1), 0m, 2m, 10m));
+
+        var ctx = PointInTimeResolver.Prepare(facts, AsOf);
+
+        // SharesIssued = 100 * 2 = 200; Treasury absent => AssumedZero; Close = 10 => MarketCap = 2000
+        var mcap = FiledMetricsCalculator.EvaluateMetric(ctx, "FiledMarketCap", 0, history, NonFinancialUsd);
+        Assert.Equal(2000m, mcap.Value);
+        Assert.True(mcap.AssumedZero);
+
+        // EpsAdj = (10/2 + 8/2 + 6/2) / 3 = (5 + 4 + 3) / 3 = 4; PE = 10 / 4 = 2.5
+        var pe = FiledMetricsCalculator.EvaluateMetric(ctx, "FiledPe3yAvg", 0, history, NonFinancialUsd);
+        Assert.Equal(2.5m, pe.Value);
+
+        // Currency mismatch
+        var jpyMeta = NonFinancialUsd with { Currency = "JPY" };
+        Assert.Equal(FiledReason.CurrencyMismatch, FiledMetricsCalculator.EvaluateMetric(ctx, "FiledMarketCap", 0, history, jpyMeta).Reason);
+
+        // Null stock_splits after basis date => SplitHistoryIncomplete
+        var brokenSplits = CreateDailyHistory(
+            new DateOnly(2023, 12, 1),
+            AsOf,
+            closePrice: 10m,
+            (new DateOnly(2026, 4, 1), 0m, null, 10m));
+        Assert.Equal(FiledReason.SplitHistoryIncomplete, FiledMetricsCalculator.EvaluateMetric(ctx, "FiledMarketCap", 0, brokenSplits, NonFinancialUsd).Reason);
+
+        // Close older than 10 days => NoPriceAsOf (while 10 days prior succeeds)
+        var stalePriceHistory = CreateDailyHistory(new DateOnly(2023, 12, 1), AsOf.AddDays(-11), closePrice: 10m);
+        Assert.Equal(FiledReason.NoPriceAsOf, FiledMetricsCalculator.EvaluateMetric(ctx, "FiledMarketCap", 0, stalePriceHistory, NonFinancialUsd).Reason);
+
+        var edgePriceHistory = CreateDailyHistory(new DateOnly(2023, 12, 1), AsOf.AddDays(-10), closePrice: 10m);
+        // Need split coverage up to AsOf? No, rows end at AsOf-10, all rows > fy0 have non-null stock_splits!
+        Assert.Equal(1000m, FiledMetricsCalculator.EvaluateMetric(ctx, "FiledMarketCap", 0, edgePriceHistory, NonFinancialUsd).Value);
+    }
+
+    [Fact]
+    public void ZeroSubstitutionU24_AndU11BShareholderYield_AndDebtFreeInterestBurden()
+    {
+        var fy0 = new DateOnly(2025, 12, 31);
+        var fd0 = new DateOnly(2026, 2, 28);
+        var facts = new[]
+        {
+            Fact("TotalAssets", 1000m, fy0, fd0),
+            Fact("TotalLiabilities", 200m, fy0, fd0),
+            Fact("OperatingIncome", -10m, fy0, fd0),
+            Fact("InterestExpense", 0m, fy0, fd0),
+            Fact("OperatingCashFlow", 100m, fy0, fd0),
+            Fact("DividendsPaid", 20m, fy0, fd0),
+            // TreasuryStockPurchase and StockIssuanceProceeds omitted => U-24 substitutes 0 when OCF exists
+            // ShortTermDebt, CurrentPortionLongTermDebt, BondsPayable, LongTermDebt omitted => U-24 substitutes 0 when TotalLiabilities exists
+            Fact("SharesIssued", 100m, fy0, fd0, consolidation: "Entity", unit: "shares"),
+        };
+
+        var history = CreateDailyHistory(new DateOnly(2025, 12, 1), AsOf, closePrice: 10m);
+        var ctx = PointInTimeResolver.Prepare(facts, AsOf);
+
+        // ShareholderYield = (20 + 0 - 0) / 1000 * 100 = 2%, AssumedZero = true
+        var sy = FiledMetricsCalculator.EvaluateMetric(ctx, "FiledShareholderYield", 0, history, NonFinancialUsd);
+        Assert.Equal(2m, sy.Value);
+        Assert.True(sy.AssumedZero);
+
+        // Debt-free company with reported zero interest and non-positive EBIT => 0
+        var burden = FiledMetricsCalculator.EvaluateMetric(ctx, "FiledInterestBurden", 0, history, NonFinancialUsd);
+        Assert.Equal(0m, burden.Value);
+        Assert.True(burden.AssumedZero);
+    }
+
+    [Fact]
+    public void ConsecutiveDividendYears_EnforcesOrder1Then2Then3()
+    {
+        var asOf = new DateOnly(2026, 6, 1);
+
+        // History starts 2023-02-01 (> 2023-01-10) and has a null dividend in 2023:
+        // Step (1) stops at 2023 with n=2 (2025, 2024) BEFORE reaching step (2)'s null check in 2023!
+        var historyStartsLate = new SplitDividendHistory(true, true, new[]
+        {
+            new SplitDividendRow(new DateOnly(2023, 2, 1), null, 0m, 10m),
+            new SplitDividendRow(new DateOnly(2024, 6, 1), 1m, 0m, 10m),
+            new SplitDividendRow(new DateOnly(2025, 6, 1), 1m, 0m, 10m),
+            new SplitDividendRow(new DateOnly(2026, 5, 1), null, 0m, 10m), // year Y ignored
+        });
+        Assert.Equal(2m, FiledMetricsCalculator.ComputeConsecutiveDividendYears(historyStartsLate, asOf).Value);
+
+        // History starts 2023-01-10 (<= 2023-01-10) and has a null dividend in 2023 => DividendHistoryIncomplete!
+        var historyWithNullInCoveredYear = new SplitDividendHistory(true, true, new[]
+        {
+            new SplitDividendRow(new DateOnly(2023, 1, 10), null, 0m, 10m),
+            new SplitDividendRow(new DateOnly(2024, 6, 1), 1m, 0m, 10m),
+            new SplitDividendRow(new DateOnly(2025, 6, 1), 1m, 0m, 10m),
+        });
+        var incomplete = FiledMetricsCalculator.ComputeConsecutiveDividendYears(historyWithNullInCoveredYear, asOf);
+        Assert.Null(incomplete.Value);
+        Assert.Equal(FiledReason.DividendHistoryIncomplete, incomplete.Reason);
+
+        // No daily file => NoPriceAsOf
+        Assert.Equal(FiledReason.NoPriceAsOf, FiledMetricsCalculator.ComputeConsecutiveDividendYears(SplitDividendHistory.Missing, asOf).Reason);
+    }
+
+    [Fact]
+    public void EpsGrowth10y_AndFScoreSignalsPartial_AndOverflow_HandledCorrectly()
+    {
+        var facts = new List<FiledFact>();
+        for (int i = 0; i < 10; i++)
+        {
+            var fy = new DateOnly(2025 - i, 12, 31);
+            var fd = fy.AddDays(60);
+            decimal eps = i <= 2 ? 20m : 10m; // recent mean 20, prior mean 10 => +100%
+            facts.Add(Fact("TotalAssets", 1000m, fy, fd));
+            facts.Add(Fact("EpsBasic", eps, fy, fd, unit: "USD/shares", splitBasisDate: fd));
+        }
+
+        var history = CreateDailyHistory(new DateOnly(2016, 1, 1), AsOf, closePrice: 100m);
+        var ctx = PointInTimeResolver.Prepare(facts, AsOf);
+
+        var growth = FiledMetricsCalculator.EvaluateMetric(ctx, "FiledEpsGrowth10y", 0, history, NonFinancialUsd);
+        Assert.Equal(100m, growth.Value);
+
+        // FScore missing OperatingCashFlow => FiledFScore null (NotReported), FiledFScoreSignals reports computable subset (s1, s3, s5, s6, s7, s8, s9 -> only s7 computable here since only TotalAssets + EpsBasic!)
+        var fScore = FiledMetricsCalculator.EvaluateMetric(ctx, "FiledFScore", 0, history, NonFinancialUsd);
+        Assert.Null(fScore.Value);
+        Assert.Equal(FiledReason.NotReported, fScore.Reason);
+
+        var signals = FiledMetricsCalculator.EvaluateMetric(ctx, "FiledFScoreSignals", 0, history, NonFinancialUsd);
+        Assert.Equal(0m, signals.Value);
+        Assert.Equal(FiledReason.None, signals.Reason);
+
+        // Overflow guard: huge SharesIssued * Close
+        var overflowFacts = new[]
+        {
+            Fact("TotalAssets", 1000m, new DateOnly(2025, 12, 31), new DateOnly(2026, 2, 28)),
+            Fact("SharesIssued", 1_000_000_000_000_000_000_000m, new DateOnly(2025, 12, 31), new DateOnly(2026, 2, 28), consolidation: "Entity", unit: "shares"),
+        };
+        var hugeHistory = CreateDailyHistory(new DateOnly(2025, 12, 1), AsOf, closePrice: 1_000_000_000_000m);
+        var overflowRes = FiledMetricsCalculator.EvaluateMetric(overflowFacts, AsOf, "FiledMarketCap", 0, hugeHistory, NonFinancialUsd);
+        Assert.Null(overflowRes.Value);
+        Assert.Equal(FiledReason.Overflow, overflowRes.Reason);
+    }
+}

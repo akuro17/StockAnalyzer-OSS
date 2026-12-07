@@ -54,8 +54,9 @@ internal sealed class ScreenerConditionBinder
     private static readonly string[] LeafKeys = { "left", "comparison", "right" };
     /// <summary>The optional key of a side that names the time frame whose bars the side reads (D1, W1 or MN1).</summary>
     public const string SideTimeFrameKey = "timeFrame";
+    public const string SideFiscalOffsetKey = "fiscalOffset";
 
-    private static readonly string[] SideKeys = { "indicator", "price", "column", "criteria", "parameters", "outputSeriesName", "offset", SideTimeFrameKey };
+    private static readonly string[] SideKeys = { "indicator", "price", "column", "criteria", "parameters", "outputSeriesName", "offset", SideTimeFrameKey, SideFiscalOffsetKey };
     private static readonly string[] SideKinds = { "indicator", "price", "column", "criteria" };
     private const string ComparisonSymbolName = nameof(ICrossTickerParameter.ComparisonSymbol);
     private static readonly ComparisonOperator[] TextOperators = { ComparisonOperator.Equal, ComparisonOperator.NotEqual, ComparisonOperator.Contains, ComparisonOperator.DoesNotContain };
@@ -473,7 +474,31 @@ internal sealed class ScreenerConditionBinder
             }
         }
 
+        int fiscalOffset = 0;
+        bool hasFiscalOffset = side.TryGetProperty(SideFiscalOffsetKey, out JsonElement fiscalOffsetElement);
+        if (hasFiscalOffset)
+        {
+            if (fiscalOffsetElement.ValueKind != JsonValueKind.Number
+                || !fiscalOffsetElement.TryGetInt32(out fiscalOffset)
+                || fiscalOffset < ScreenerIndicatorSideConfig.MinFiscalOffset
+                || fiscalOffset > ScreenerIndicatorSideConfig.MaxFiscalOffset)
+            {
+                throw new ToolException(
+                    ToolErrorCodes.InvalidArgument,
+                    $"fiscalOffset must be an integer between {ScreenerIndicatorSideConfig.MinFiscalOffset} and {ScreenerIndicatorSideConfig.MaxFiscalOffset}.",
+                    $"{path}.{SideFiscalOffsetKey}");
+            }
+        }
+
         string kind = kinds[0];
+        if (hasFiscalOffset && kind != "column")
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                "fiscalOffset is only supported on point-in-time filed fundamental columns.",
+                $"{path}.{SideFiscalOffsetKey}");
+        }
+
         if (kind != "indicator" && (side.TryGetProperty("parameters", out _) || side.TryGetProperty("outputSeriesName", out _)))
         {
             throw new ToolException(ToolErrorCodes.InvalidArgument, "parameters and outputSeriesName belong to an indicator side only.", path);
@@ -530,6 +555,29 @@ internal sealed class ScreenerConditionBinder
                             $"Column '{item.ShortName}' is a relative snapshot of today over the scanned symbols and does not support offset > 0.",
                             $"{path}.offset",
                             $"Omit offset or set offset to 0 when referencing '{relative.Name}'.");
+                    }
+
+                    bool isFiledColumn = ScreenerFiledColumns.TryResolve(columnSide, out _);
+                    if (hasFiscalOffset && !isFiledColumn)
+                    {
+                        throw new ToolException(
+                            ToolErrorCodes.InvalidArgument,
+                            $"fiscalOffset is only supported on point-in-time filed fundamental columns, not '{item.ShortName}'.",
+                            $"{path}.{SideFiscalOffsetKey}");
+                    }
+
+                    if (isFiledColumn)
+                    {
+                        if (offset != 0)
+                        {
+                            throw new ToolException(
+                                ToolErrorCodes.InvalidArgument,
+                                $"Column '{item.ShortName}' is a point-in-time filed column and does not support bar offset != 0.",
+                                $"{path}.offset",
+                                "Use fiscalOffset (0..19) for prior fiscal years and omit offset.");
+                        }
+
+                        columnSide.FiscalOffset = fiscalOffset;
                     }
 
                     return (columnSide, ScreenerCatalog.IsTextColumn(item.ShortName));

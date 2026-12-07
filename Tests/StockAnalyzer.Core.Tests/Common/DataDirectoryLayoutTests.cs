@@ -48,6 +48,7 @@ public sealed class DataDirectoryLayoutTests : IDisposable
         Assert.Contains("Weekly", DataDirectoryLayout.RequiredRelativeDirectories);
         Assert.Contains("Monthly", DataDirectoryLayout.RequiredRelativeDirectories);
         Assert.Contains("Metadata", DataDirectoryLayout.RequiredRelativeDirectories);
+        Assert.Contains(PathDiscovery.FundamentalsFolderName, DataDirectoryLayout.RequiredRelativeDirectories);
         Assert.Contains(PathDiscovery.NotesFolderName, DataDirectoryLayout.RequiredRelativeDirectories);
         Assert.Contains(PathDiscovery.PortfoliosFolderName, DataDirectoryLayout.RequiredRelativeDirectories);
         Assert.Contains(PredictionMonitoringSettings.DataFolderName, DataDirectoryLayout.RequiredRelativeDirectories);

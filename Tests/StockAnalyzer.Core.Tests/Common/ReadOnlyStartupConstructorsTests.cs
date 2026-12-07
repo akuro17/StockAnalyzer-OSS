@@ -173,4 +173,24 @@ public class ReadOnlyStartupConstructorsTests
             }
         }
     }
+
+    [Fact]
+    public void MarketData_Writable_CreatesDefaultTickerListUnderBaseDirectoryWithoutLeftovers()
+    {
+        using var fixture = ReadOnlyDataRootFixture.Create(readOnly: false);
+        using (fixture.UseAsBaseDirectory())
+        {
+            _ = NewProvider(TestDataStorageState.WritableState());
+
+            string pythonDir = Path.Combine(fixture.Root, "StockAnalyzer.Python");
+            string tickerListPath = Path.Combine(pythonDir, "tickers.json");
+            Assert.True(File.Exists(tickerListPath));
+
+            byte[] bytes = File.ReadAllBytes(tickerListPath);
+            Assert.False(bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF);
+            string[]? parsed = System.Text.Json.JsonSerializer.Deserialize<string[]>(System.Text.Encoding.UTF8.GetString(bytes));
+            Assert.Equal(TickerListDefaults.DefaultSymbols, parsed);
+            Assert.Equal(new[] { "tickers.json" }, Array.ConvertAll(Directory.GetFiles(pythonDir), Path.GetFileName));
+        }
+    }
 }

@@ -1,5 +1,6 @@
 using StockAnalyzer.Core.Models.Screener;
 using StockAnalyzer.Core.Models.Templates;
+using StockAnalyzer.Core.Services;
 using StockAnalyzer.McpServer.Tools;
 
 namespace StockAnalyzer.McpServer.Catalog;
@@ -20,9 +21,12 @@ internal sealed class ScreenerAsOfColumnGuard
 
     /// <summary>Names of the columns that stay available with an as-of date, in catalogue order.</summary>
     public IReadOnlyList<string> AllowedColumns => _catalog.Columns
-        .Where(column => _catalog.FindColumn(column.Name) is { } item && ScreenerCatalog.ReadsFromBars(ScreenerCatalog.ColumnSide(item, 0)))
+        .Where(column => _catalog.FindColumn(column.Name) is { } item && IsAsOfAllowed(ScreenerCatalog.ColumnSide(item, 0)))
         .Select(column => column.Name)
         .ToList();
+
+    private static bool IsAsOfAllowed(ScreenerIndicatorSideConfig side)
+        => ScreenerCatalog.ReadsFromBars(side) || ScreenerValueExtractor.IsFiledColumn(side);
 
     /// <summary>
     /// Refuses the first comparison side that reads a snapshot column. <paramref name="sidePaths"/> maps a leaf to the argument paths of its left and right side
@@ -43,7 +47,7 @@ internal sealed class ScreenerAsOfColumnGuard
 
     private void Require(ScreenerIndicatorSideConfig? side, string path, string asOfArgument)
     {
-        if (side is not { CategoryType: ScreenerItemCategoryType.Column } || ScreenerCatalog.ReadsFromBars(side))
+        if (side is not { CategoryType: ScreenerItemCategoryType.Column } || IsAsOfAllowed(side))
         {
             return;
         }

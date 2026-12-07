@@ -88,6 +88,94 @@ public sealed class ParquetMarketDataProviderInvariantParseTests : IDisposable
             try { Directory.Delete(directory, recursive: true); } catch { /* best effort */ }
         }
     }
+
+    [Fact]
+    public void DefaultTickerList_WhenExistingCustomFileExists_IsNeverOverwritten()
+    {
+        using var fixture = ReadOnlyDataTreeFixture.Create(5, "MSFT");
+        string directory = Path.Combine(Path.GetTempPath(), "sa_ticker_preserve_" + Guid.NewGuid().ToString("N"));
+        string tickerList = Path.Combine(directory, "tickers.json");
+        try
+        {
+            Directory.CreateDirectory(directory);
+            const string existingContent = "[\n  \"AAPL\",\n  \"7203-T\"\n]";
+            File.WriteAllText(tickerList, existingContent, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+            using var db = new DuckDBConnectionManager(NullLogger<DuckDBConnectionManager>.Instance);
+            var settings = new MarketDataSettings { DailyDataPath = fixture.Settings.DailyDataPath, TickerListPath = tickerList };
+
+            _ = new ParquetMarketDataProvider(
+                db,
+                UnavailablePythonService.Instance,
+                Options.Create(settings),
+                NullLogger<ParquetMarketDataProvider>.Instance,
+                TestDataStorageState.WritableState());
+
+            Assert.Equal(existingContent, File.ReadAllText(tickerList));
+        }
+        finally
+        {
+            try { Directory.Delete(directory, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("{corrupt")]
+    public void DefaultTickerList_WhenExistingEmptyArrayOrCorruptJsonExists_IsNeverOverwritten(string existingContent)
+    {
+        using var fixture = ReadOnlyDataTreeFixture.Create(5, "MSFT");
+        string directory = Path.Combine(Path.GetTempPath(), "sa_ticker_edge_" + Guid.NewGuid().ToString("N"));
+        string tickerList = Path.Combine(directory, "tickers.json");
+        try
+        {
+            Directory.CreateDirectory(directory);
+            File.WriteAllText(tickerList, existingContent, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+            using var db = new DuckDBConnectionManager(NullLogger<DuckDBConnectionManager>.Instance);
+            var settings = new MarketDataSettings { DailyDataPath = fixture.Settings.DailyDataPath, TickerListPath = tickerList };
+
+            _ = new ParquetMarketDataProvider(
+                db,
+                UnavailablePythonService.Instance,
+                Options.Create(settings),
+                NullLogger<ParquetMarketDataProvider>.Instance,
+                TestDataStorageState.WritableState());
+
+            Assert.Equal(existingContent, File.ReadAllText(tickerList));
+        }
+        finally
+        {
+            try { Directory.Delete(directory, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    [Fact]
+    public void DefaultTickerList_WhenReadOnlyAndMissing_IsNotCreated()
+    {
+        using var fixture = ReadOnlyDataTreeFixture.Create(5, "MSFT");
+        string directory = Path.Combine(Path.GetTempPath(), "sa_ticker_ro_" + Guid.NewGuid().ToString("N"));
+        string tickerList = Path.Combine(directory, "tickers.json");
+        try
+        {
+            using var db = new DuckDBConnectionManager(NullLogger<DuckDBConnectionManager>.Instance);
+            var settings = new MarketDataSettings { DailyDataPath = fixture.Settings.DailyDataPath, TickerListPath = tickerList };
+
+            _ = new ParquetMarketDataProvider(
+                db,
+                UnavailablePythonService.Instance,
+                Options.Create(settings),
+                NullLogger<ParquetMarketDataProvider>.Instance,
+                TestDataStorageState.ReadOnlyState());
+
+            Assert.False(File.Exists(tickerList));
+            Assert.False(Directory.Exists(directory));
+        }
+        finally
+        {
+            try { Directory.Delete(directory, recursive: true); } catch { /* best effort */ }
+        }
+    }
 }
 
 [CollectionDefinition("CultureSensitive", DisableParallelization = true)]

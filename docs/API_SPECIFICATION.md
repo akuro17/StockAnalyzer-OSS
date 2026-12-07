@@ -8356,7 +8356,7 @@ definition:
     - subject: MarketDataSettings default folders (StockAnalyzer.Core.Models)
       value: 'DefaultWeeklyDataPath = "Data/Weekly" and DefaultMonthlyDataPath = "Data/Monthly" join DefaultDailyDataPath and DefaultMetadataDataPath as the default-path constants; the WeeklyDataPath / MonthlyDataPath property initializers use them (values unchanged), and the Training Wizard family of the proposal resolves its folder from them. DefaultTickerListPath = "StockAnalyzer.Python/tickers.json" and SmartScreenerSettings.DefaultScreeningDataPath = "Data/Screening/latest_screening_data.json" provide SSoT path defaults.'
     - subject: Fresh-install Data layout and default ticker list (StockAnalyzer.Core.Common / FreshInstallLayout.targets)
-      value: 'DataDirectoryLayout defines the 37 persistent relative directories under Data/ and EnsureAllDirectories (invoked in App.axaml.cs only when dataStorage.IsWritable is true; StockAnalyzer.McpServer and read-only startup perform zero directory creation). TickerListDefaults holds the shared immutable default ticker list ["^GSPC"] used by ParquetMarketDataProvider and update_daily.py when tickers.json is missing or empty. StockAnalyzer.Core/FreshInstallLayout.targets provisions all 37 Data/ folders and seeds tickers.json from StockAnalyzer.Python/tickers.example.json in build and publish outputs.'
+      value: 'DataDirectoryLayout defines the 37 persistent relative directories under Data/ and EnsureAllDirectories (invoked in App.axaml.cs only when dataStorage.IsWritable is true; StockAnalyzer.McpServer and read-only startup perform zero directory creation). TickerListDefaults holds the shared immutable default ticker list ["^GSPC"] used by ParquetMarketDataProvider (only when tickers.json does not exist and storage is writable, never overwriting existing files) and update_daily.py (in-memory fallback when tickers.json is missing). StockAnalyzer.Core/FreshInstallLayout.targets provisions all 37 Data/ folders (and appsettings.json) in build/publish outputs while explicitly excluding StockAnalyzer.Python/tickers.json so overwrite upgrades preserve user ticker lists; StockAnalyzer.Python/tickers.example.json ships as the reference template.'
     - subject: RlLocalParquetSession (StockAnalyzer.Core.Services.ReinforcementLearning, internal)
       value: 'One open in-memory DuckDB connection (threads and memory limit as in the single-file reader) with ReadDates(path, endExclusive, ct) and ReadMetadata(path); RlLocalParquetReader.ReadDates opens one session per call, so its behaviour is unchanged. A file that fails throws from that call only; the session stays usable. Not thread-safe. RlLocalParquetReader.CurrencyKey / QuoteTypeKey / ExchangeTimezoneKey / EquityQuoteType / MetadataFileSuffix (internal constants) name the three metadata columns, the equity quote type and the metadata file suffix for the new readers; ReadMetadata(DuckDBConnection, path) is the one definition of the metadata read.'
   - subject: Definitions
@@ -8457,7 +8457,7 @@ definition:
     - subject: Definition table (SSoT)
       value: '`ScreenerCrossSectionalColumns` (`StockAnalyzer.Core/Models/Screener/ScreenerCrossSectionalColumns.cs`) is the one table behind the catalog, the value extractor, the evaluation-context inspector and the MCP binder; no column name is written anywhere else. `MetricMembers` (canonical `WatchlistColumnRegistry` member names, the property names of `TickerMetadata`) are `TrailingPE`, `ForwardPE`, `PriceToBook`, `EnterpriseToEbitda`, `ReturnOnEquity`, `OperatingMargins`, `RevenueGrowth`, `EarningsGrowth`, `DividendYield` and `MarketCap`; each has three columns (`CrossSectionalColumnKind` Percentile, Quartile, SectorZ), 30 in all (`All`, metric by metric). Catalog name = registry short name of the metric + " Percentile" / " Quartile" / " Sector Z" (for example `Trailing P/E Percentile`); internal key = member + `Percentile` / `Quartile` / `SectorZ` (`TrailingPEPercentile`), never a property of a row type. `TryResolve(side)` finds the column a Column side names by any of `CustomDisplayName`, `OutputName`, `DisplayName` (catalog name or internal key, trimmed, ignoring case).'
     - subject: Exposure
-      value: 'The columns exist only in `ScreenerCatalogProvider.GetCatalogItemsForScreener` (the private builder flag `includeCrossSectionalColumns`; their group is the group of the metric category, `GroupOfCategory`, the one rule shared with the registry columns). They are not in `WatchlistColumnRegistry`, so they are not in the Tickers grid, and not in `GetCatalogItems` (Backtest, Scatter, ticker-notes dialog). The registry/catalog parity tests that require a row-type property are therefore unaffected.'
+      value: 'Cross-sectional columns exist only in `ScreenerCatalogProvider.GetCatalogItemsForScreener` (private builder flag `includeCrossSectionalColumns`; group `GroupOfCategory`). Point-in-time filed fundamental columns (`ScreenerFiledColumns`) are controlled by `GetCatalogItemsForScreener(..., includeFiledColumns)` which defaults to `false` (exposed to MCP/explicit callers; UI watchlist/screener registration panels keep `false`). Cross-sectional and filed-fundamental columns are not in `WatchlistColumnRegistry` or `GetCatalogItems` (Backtest, Scatter, ticker-notes dialog), so registry/catalog parity tests are unaffected.'
     - subject: Values
       value: '`Percentile` = `CrossSectionalScore.Percentile` (0 to 100, mid-rank; a high value means a high metric value, not a better one), `Quartile` = `CrossSectionalScore.Quartile` (1 to 4, 4 = highest values), `SectorZ` = `CrossSectionalScore.SectorRobustZ` (null when undefined). The definitions are in "CrossSectionalMetricCalculator" of the market statistics section. Unit: Percentile and Sector Z dimensionless, Quartile a bucket number. `CrossSectionalColumnDefinition.Select(score)` is null without a score.'
     - subject: Population and metric read
@@ -9049,7 +9049,7 @@ definition:
   - subject: '`ExternalNoteChangeApplier`'
     signature: 'ctor(NoteDatabaseConnectionManager, TickerMetadataNotesCacheSynchronizer, logger?, maxApplyAttempts = DefaultMaxApplyAttempts [12]); Task<long> ApplyPendingAsync(ct)'
     outputs: highest pending Seq read, 0 when nothing is pending
-    constraints: 'maxApplyAttempts below MinApplyAttempts (2) throws ArgumentOutOfRangeException; singleton (attempt counts are per instance); a change that needs a cache write takes two passes; the last pass of a row only verifies; nothing is judged while no market data provider is set; reads of the active notes per pass: none when no ticker needs a check, one shared by all checks, and one more per ticker written (a write never uses the copy of the checks, because an edit in the application leaves no journal row)'
+    constraints: 'maxApplyAttempts below MinApplyAttempts (2) throws ArgumentOutOfRangeException; singleton (attempt counts are per instance); a change that needs a cache write takes two passes; the last pass of a row only verifies; nothing is judged while no market data provider is set; reads of the active notes per pass: none when no ticker needs a check, one shared by all checks, and one more per ticker written (a write never uses the copy of the checks, because an edit in the application leaves no journal row); completed rows are marked IsApplied = 1 via UPDATE and retained permanently without row cap or TTL purge (monotonic notes.db growth from RowBeforeJson, except ScrubExternalChangesAsync on permanent delete); per-pass target tickers are deduplicated via Distinct() so cache writes are <= distinct modified tickers while reading active notes per modified ticker (O(|K| * |A_active|); 215 tickers measured at 3,459 ms, full-universe backlog unmeasured); ParquetMarketDataProvider.SaveMetadataToDiskAsync preserves unknown external columns fail-closed outside KnownMetadataColumns (105 columns incl. ColMetadataVersion = 2L) via ReadUnknownColumnNamesAsync/BuildMetadataCopySql (ParquetMetadataUnknownColumnPreservationTests)'
   - subject: 'Cache by canonical ticker'
     signature: 'TickerMetadataNotesCacheSynchronizer.IsNotesCacheCurrentForKeyAsync(string key, ct), RecalculateNotesCacheForKeyAsync(string key, ct); static UserStrategyMetadataRepository.CanStoreNotes(string? ticker)'
     value: 'one selection rule for every cache path (RecalculateNotesCacheAsync, RecalculateAllNotesCachesAsync and the two ForKey methods): the latest CreatedAt among the active notes of every spelling of the canonical ticker; the conversion of all caches writes under the spelling of the selected note'
@@ -9101,4 +9101,37 @@ verification:
 - 'Tests/StockAnalyzer.Core.Tests/Services/PortfolioExternalWriteBackupTests.cs'
 - 'Tests/StockAnalyzer.Core.Tests/Services/UserPortfolioRepositoryLockAndLedgerStoreTests.cs'
 - 'Tests/ReadOnly/PortfoliosLocationCompositionTests.cs'
+```
+
+---
+
+## 43. Point-in-Time Fundamentals & Periodic Rebalance Backtest SSoT Contract
+
+```yaml
+id: api_specification_0233
+kind: api
+scope: Point-in-Time (PIT) fundamentals storage/resolution, filed screener columns, periodic rebalance backtest, and MCP exposure
+definition:
+  rule: 'PIT fundamentals and periodic rebalance backtests resolve statements strictly by filing-date visibility (`filing_date <= as_of_date`, never future-dated restatements) and preserve raw corporate-action nulls.'
+  storage_and_layout:
+    - subject: DataDirectoryLayout & FreshInstallLayout
+      value: '`PathDiscovery.FundamentalsFolderName` ("Fundamentals") and `DataDirectoryLayout.PersistentDirectoryNames` are synchronized with `StockAnalyzer.Core/FreshInstallLayout.targets` (38 persistent `Data/` subdirectories); Python-owned PIT Parquet stores reside under `Data/Fundamentals/` (such as `{canonicalSymbol}.facts.parquet`).'
+    - subject: Read-Only Parquet Sources
+      value: '`IReadOnlyFundamentalsSource` (`ParquetFundamentalsSource`) and `ISplitDividendSource` (`ParquetSplitDividendSource`) read `Data/Fundamentals/` and daily price Parquet stores via `DuckDbParquetReadHelper`; corporate-action null fields MUST remain `null` and MUST NOT be coerced to `0`.'
+  resolution_and_metrics:
+    - subject: Point-in-Time Resolution & Derived Metrics
+      value: '`PointInTimeResolver` selects the latest filing snapshot on or before `asOfDate` and adjusts share/per-share figures using uncoerced split factors; `FiledMetricsCalculator` computes derived fundamentals strictly in `decimal` (`FiledShareholderYield` unified across all markets; financial-sector rules respected).'
+    - subject: Screener PIT Columns & FiscalOffset
+      value: '`ScreenerFiledColumns`, `ScreenerFiledInspector`, `ScreenerTemplateEvaluator`, and `FiscalOffset` support point-in-time screener filtering and bar-level historical screening via `IScreenerService.ScreenOnBarsAsync`; `IScreenerCatalogProvider.GetCatalogItemsForScreener(includeFiledColumns: false)` defaults filed columns off for GUI stability while enabling them for MCP/evaluation callers.'
+  rebalance_and_mcp:
+    - subject: Periodic Rebalance Backtest Engine
+      value: '`IRebalanceBacktestService` (`StockAnalyzer.Core/Services/Backtest/Rebalance/`) executes schedule-driven multi-asset rebalance simulations using `IScreenerService.ScreenOnBarsAsync`, separates delisting from temporary trading halts, and leaves existing single-symbol/portfolio backtests unchanged.'
+    - subject: MCP Server Exposure
+      value: '`GetFundamentalsTool` (`sa_get_fundamentals`, `core` profile: 11->12) and `RunRebalanceBacktestTool` (`sa_run_rebalance_backtest`, `backtest` profile: 5->6) expose PIT fundamentals and rebalance backtesting read-only through `IReadOnlyStockAnalyzerGateway` (50 read-only tools total, 80 active domain tools with all opt-in write/execution/discussion flags), enforced by `McpLimits` and `tools/list` size contracts.'
+verification:
+- 'Tests/StockAnalyzer.Core.Tests/Common/DataDirectoryLayoutTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Backtest/RebalanceBacktestTests.cs'
+- 'Tests/McpServer/GetFundamentalsToolTests.cs'
+- 'Tests/McpServer/RunRebalanceBacktestToolTests.cs'
+- 'Tests/McpServer/RunScreenerToolTests.cs'
 ```

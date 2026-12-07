@@ -1,0 +1,879 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.Backtest.Engine;
+using StockAnalyzer.Core.Models.Fundamentals;
+using StockAnalyzer.Core.Models.Indicators;
+using StockAnalyzer.Core.Models.Portfolio;
+using StockAnalyzer.Core.Models.Screener;
+using StockAnalyzer.Core.ReadOnly;
+using StockAnalyzer.Core.Services.Backtest.Engine;
+using StockAnalyzer.Core.Services.Backtest.Reporting;
+using StockAnalyzer.Core.Services.Screener;
+
+namespace StockAnalyzer.Core.Services.Backtest.Rebalance;
+
+/// <summary>
+/// Periodic rebalance backtest engine (Spec §10): loads universe daily bars, metadata, facts, and corporate-action history
+/// once per run, filters via <see cref="IScreenerService.ScreenOnBarsAsync"/>, ranks via competition sum-of-ranks, executes
+/// sells-before-buys with explicit <c>[U-20]</c> delisting vs suspension accounting, and reuses existing reporting calculators.
+/// </summary>
+public sealed class RebalanceBacktestService : IRebalanceBacktestService
+{
+    private const int AnnualTradingPeriodsD1 = 252;
+    private const int ExecutionWindowCalendarDays = 10;
+    private const int StaleCandidateCalendarDays = 10;
+    private const int MinMonth = 1;
+    private const int MaxMonth = 12;
+
+    private readonly IDataService _dataService;
+    private readonly IScreenerService _screenerService;
+    private readonly IReadOnlyMarketDataSource? _metadataSource;
+    private readonly IReadOnlyFundamentalsSource? _fundamentalsSource;
+    private readonly ISplitDividendSource? _splitDividendSource;
+    private readonly TimeProvider? _timeProvider;
+
+    public RebalanceBacktestService(
+        IDataService dataService,
+        IScreenerService screenerService,
+        IReadOnlyMarketDataSource? metadataSource = null,
+        IReadOnlyFundamentalsSource? fundamentalsSource = null,
+        ISplitDividendSource? splitDividendSource = null,
+        TimeProvider? timeProvider = null)
+    {
+        _dataService = dataService ?? throw new ArgumentNullException(nameof(dataService));
+        _screenerService = screenerService ?? throw new ArgumentNullException(nameof(screenerService));
+        _metadataSource = metadataSource;
+        _fundamentalsSource = fundamentalsSource;
+        _splitDividendSource = splitDividendSource;
+        _timeProvider = timeProvider;
+    }
+
+    public async Task<RebalanceBacktestResult> RunAsync(
+        RebalanceBacktestRequest request,
+        IProgress<int>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        List<string> universe = ValidateAndCanonicalize(request, out IReadOnlyList<FiledLookupKey> filedRankKeys);
+
+        // 1. Preload bars, metadata, facts, and corporate-action history once per symbol.
+        LoadedUniverseData loaded = await LoadUniverseAsync(universe, request.Filter, filedRankKeys, request.EndDate, cancellationToken).ConfigureAwait(false);
+        ValidateUniformCurrency(loaded.MetadataBySymbol);
+
+        DateOnly[] tradingCalendar = RebalanceCalendar.BuildTradingCalendar(loaded.BarsBySymbol.Values, request.StartDate, request.EndDate);
+        List<DateOnly> evaluationDates = RebalanceCalendar.ComputeEvaluationDates(tradingCalendar, request.Frequency, request.Month);
+        if (evaluationDates.Count == 0)
+        {
+            throw new RebalanceInsufficientDataException(
+                $"No rebalance evaluation date exists within [{request.StartDate:yyyy-MM-dd}, {request.EndDate:yyyy-MM-dd}] for frequency {request.Frequency}.");
+        }
+
+        if (evaluationDates.Count > request.MaxEvaluationDates)
+        {
+            throw new RebalanceEvaluationDatesExceededException(evaluationDates.Count, request.MaxEvaluationDates);
+        }
+
+        IScreenerService runScreener = CreateRunScreener(loaded, universe);
+        var extractor = ScreenerValueExtractor.Default;
+        var sizingConfig = new BacktestConfiguration
+        {
+            InitialCapital = request.Account.InitialCapital,
+            CommissionFlat = request.Account.CommissionFlat,
+            CommissionPerUnit = request.Account.CommissionPerUnit,
+            SlippageRatio = request.Account.SlippageRatio,
+            InitialMarginRatio = 1m,
+            SizingModel = PositionSizingModel.PercentOfEquity,
+            SizingParameter = 1m / request.Holdings
+        };
+        decimal entrySizeRatio = 1m / request.Holdings;
+
+        var symbolIndexByName = new Dictionary<string, int>(universe.Count, StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < universe.Count; i++)
+        {
+            symbolIndexByName[universe[i]] = i;
+        }
+
+        decimal cash = request.Account.InitialCapital;
+        var holdings = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+        var ledgerDeltas = new List<LedgerDelta>();
+        var rebalanceRows = new List<RebalanceEventSummary>(evaluationDates.Count);
+        bool hasDelistedOrStale = false;
+
+        // 2. Run periodic rebalance decisions chronologically.
+        for (int evalIdx = 0; evalIdx < evaluationDates.Count; evalIdx++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            DateOnly evalDate = evaluationDates[evalIdx];
+            progress?.Report((int)((evalIdx * 100L) / evaluationDates.Count));
+
+            DateOnly recentCutoffExclusive = evalDate.AddDays(-StaleCandidateCalendarDays);
+            DateOnly executionCutoffInclusive = MinDate(evalDate.AddDays(ExecutionWindowCalendarDays), request.EndDate);
+
+            // Step 5: portfolio equity as of E.
+            decimal equityAtE = cash;
+            foreach ((string heldSymbol, decimal heldQty) in holdings)
+            {
+                if (heldQty <= 0m)
+                {
+                    continue;
+                }
+
+                decimal closeAtE = GetCloseOnOrBefore(loaded.BarsBySymbol[heldSymbol], evalDate);
+                equityAtE = checked(equityAtE + heldQty * closeAtE);
+            }
+
+            // Step 2: candidates with a bar in (E - 10d, E] + as-of screener filter.
+            var candidates = new List<string>(universe.Count);
+            foreach (string symbol in universe)
+            {
+                IReadOnlyList<CandleData> bars = loaded.BarsBySymbol[symbol];
+                int lastIdx = RebalanceCalendar.FindLastBarIndexOnOrBefore(bars, evalDate);
+                if (lastIdx >= 0 && DateOnly.FromDateTime(bars[lastIdx].Timestamp) > recentCutoffExclusive)
+                {
+                    candidates.Add(symbol);
+                }
+            }
+
+            int noRecentBarCount = universe.Count - candidates.Count;
+            IReadOnlyList<string> filtered;
+            if (request.Filter is not null && candidates.Count > 0)
+            {
+                ScreenerBarsResult screenResult = await runScreener.ScreenOnBarsAsync(
+                    candidates,
+                    request.Filter,
+                    TimeFrame.D1,
+                    new ScreenerBarSelection(evalDate, CompleteBarsOnly: true),
+                    NoOpProgress.Instance,
+                    cancellationToken).ConfigureAwait(false);
+                filtered = screenResult.Matched;
+            }
+            else
+            {
+                filtered = candidates;
+            }
+
+            int filteredOutCount = candidates.Count - filtered.Count;
+
+            // Step 3: compute filed context (if rankBy references filed columns) & rank filtered candidates.
+            IScreenerEvaluationContext? rankContext = null;
+            if (filedRankKeys.Count > 0 && filtered.Count > 0)
+            {
+                rankContext = await ScreenerFiledInspector.ComputeContextAsync(
+                    filtered,
+                    filedRankKeys,
+                    loaded.FundamentalsSource,
+                    loaded.SplitDividendSource,
+                    sym => Task.FromResult(loaded.MetadataBySymbol.GetValueOrDefault(sym) ?? TickerMetadata.Unknown),
+                    evalDate,
+                    ScreenerEvaluationContext.ForAsOfDate(evalDate),
+                    _timeProvider,
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            // Cache bar slices at E once per filtered candidate across all rank keys.
+            var slicedBars = new Dictionary<string, IReadOnlyList<CandleData>>(filtered.Count, StringComparer.OrdinalIgnoreCase);
+            foreach (string symbol in filtered)
+            {
+                IReadOnlyList<CandleData> allBars = loaded.BarsBySymbol[symbol];
+                int lastIdx = RebalanceCalendar.FindLastBarIndexOnOrBefore(allBars, evalDate);
+                slicedBars[symbol] = lastIdx >= 0
+                    ? new ReadOnlyListPrefixSlice<CandleData>(allBars, lastIdx + 1)
+                    : Array.Empty<CandleData>();
+            }
+
+            RebalanceRankSelection ranking = RebalanceRanker.RankAndSelect(
+                filtered,
+                request.RankBy,
+                request.Holdings,
+                (symbol, side) =>
+                {
+                    TickerMetadata meta = loaded.MetadataBySymbol.GetValueOrDefault(symbol) ?? TickerMetadata.Unknown;
+                    return extractor.ExtractValueNullable(side, slicedBars[symbol], meta, secondary: null, symbol, rankContext);
+                },
+                cancellationToken);
+
+            // Step 5: target quantity per selected symbol using Close(E) and InitialMarginRatio = 1 [U-18].
+            var selectedEntries = new List<RebalanceSelectedEntry>(ranking.Selected.Count);
+            var targetBySymbol = new Dictionary<string, decimal>(ranking.Selected.Count, StringComparer.OrdinalIgnoreCase);
+            foreach (RebalanceSelectedEntry entry in ranking.Selected)
+            {
+                IReadOnlyList<CandleData> slice = slicedBars[entry.Symbol];
+                decimal closeAtE = slice.Count > 0 ? slice[^1].Close : 0m;
+                decimal targetQty = closeAtE > 0m
+                    ? BacktestEngine.ComputeEntryQuantity(sizingConfig, equityAtE, closeAtE, entrySizeRatio)
+                    : 0m;
+                targetQty = Math.Max(0m, targetQty);
+                selectedEntries.Add(entry with { TargetQuantity = targetQty });
+                targetBySymbol[entry.Symbol] = targetQty;
+            }
+
+            // Step 6 & Step 7: sells first (ordinal order), then buys (rank order).
+            decimal sellNotional = 0m;
+            decimal buyNotional = 0m;
+            int noExecSellDeferred = 0;
+            int noExecBuyDropped = 0;
+            int insufficientCashSkipped = 0;
+            int delistedLiquidatedCount = 0;
+            var delistedAtEval = new List<string>();
+
+            var sellSymbols = new List<string>(holdings.Count);
+            foreach ((string sym, decimal heldQty) in holdings)
+            {
+                if (heldQty <= 0m)
+                {
+                    continue;
+                }
+
+                decimal targetQty = targetBySymbol.GetValueOrDefault(sym, 0m);
+                if (heldQty > targetQty)
+                {
+                    sellSymbols.Add(sym);
+                }
+            }
+
+            sellSymbols.Sort(StringComparer.Ordinal);
+            foreach (string sym in sellSymbols)
+            {
+                decimal heldQty = holdings[sym];
+                decimal targetQty = targetBySymbol.GetValueOrDefault(sym, 0m);
+                decimal sellQty = heldQty - targetQty;
+                IReadOnlyList<CandleData> bars = loaded.BarsBySymbol[sym];
+
+                int execIdx = RebalanceCalendar.FindFirstBarIndexInWindow(bars, evalDate, executionCutoffInclusive);
+                if (execIdx >= 0)
+                {
+                    CandleData execBar = bars[execIdx];
+                    decimal fillPrice = checked(execBar.Open * (1m - request.Account.SlippageRatio));
+                    decimal gross = checked(sellQty * fillPrice);
+                    decimal commission = checked(request.Account.CommissionFlat + sellQty * request.Account.CommissionPerUnit);
+                    decimal cashDelta = checked(gross - commission);
+
+                    cash = checked(cash + cashDelta);
+                    SetHolding(holdings, sym, heldQty - sellQty);
+                    sellNotional = checked(sellNotional + gross);
+                    ledgerDeltas.Add(new LedgerDelta(DateOnly.FromDateTime(execBar.Timestamp), symbolIndexByName[sym], -sellQty, cashDelta));
+                }
+                else
+                {
+                    // [U-20]: liquidate ONLY if last stored bar <= endDate is strictly older than E - 10 days.
+                    DateOnly? lastStored = loaded.LastBarDateUpToEnd[sym];
+                    if (lastStored is not { } lastDate || lastDate < recentCutoffExclusive)
+                    {
+                        decimal closePrice = lastStored is { } ld ? GetCloseOnOrBefore(bars, ld) : 0m;
+                        decimal gross = checked(heldQty * closePrice);
+                        decimal commission = checked(request.Account.CommissionFlat + heldQty * request.Account.CommissionPerUnit);
+                        decimal cashDelta = checked(gross - commission);
+
+                        cash = checked(cash + cashDelta);
+                        holdings.Remove(sym);
+                        sellNotional = checked(sellNotional + gross);
+                        delistedLiquidatedCount++;
+                        delistedAtEval.Add(sym);
+                        hasDelistedOrStale = true;
+                        ledgerDeltas.Add(new LedgerDelta(evalDate, symbolIndexByName[sym], -heldQty, cashDelta));
+                    }
+                    else
+                    {
+                        noExecSellDeferred++;
+                    }
+                }
+            }
+
+            foreach (RebalanceSelectedEntry selected in selectedEntries)
+            {
+                decimal heldQty = holdings.GetValueOrDefault(selected.Symbol, 0m);
+                if (selected.TargetQuantity <= heldQty)
+                {
+                    continue; // Zero-delta or excess already handled as a sell above.
+                }
+
+                decimal buyQty = selected.TargetQuantity - heldQty;
+                IReadOnlyList<CandleData> bars = loaded.BarsBySymbol[selected.Symbol];
+                int execIdx = RebalanceCalendar.FindFirstBarIndexInWindow(bars, evalDate, executionCutoffInclusive);
+                if (execIdx < 0)
+                {
+                    noExecBuyDropped++;
+                    continue;
+                }
+
+                CandleData execBar = bars[execIdx];
+                decimal fillPrice = checked(execBar.Open * (1m + request.Account.SlippageRatio));
+                if (fillPrice <= 0m)
+                {
+                    noExecBuyDropped++;
+                    continue;
+                }
+
+                decimal unitCost = checked(fillPrice + request.Account.CommissionPerUnit);
+                decimal cost = checked(request.Account.CommissionFlat + buyQty * unitCost);
+                if (cost > cash)
+                {
+                    decimal reduced = cash > request.Account.CommissionFlat
+                        ? Math.Floor(checked(cash - request.Account.CommissionFlat) / unitCost)
+                        : 0m;
+                    if (reduced <= 0m)
+                    {
+                        insufficientCashSkipped++;
+                        continue;
+                    }
+
+                    buyQty = reduced;
+                    cost = checked(request.Account.CommissionFlat + buyQty * unitCost);
+                }
+
+                decimal gross = checked(buyQty * fillPrice);
+                cash = checked(cash - cost);
+                holdings[selected.Symbol] = heldQty + buyQty;
+                buyNotional = checked(buyNotional + gross);
+                ledgerDeltas.Add(new LedgerDelta(DateOnly.FromDateTime(execBar.Timestamp), symbolIndexByName[selected.Symbol], +buyQty, -cost));
+            }
+
+            decimal turnover = equityAtE > 0m
+                ? checked(sellNotional + buyNotional) / checked(2m * equityAtE)
+                : 0m;
+
+            rebalanceRows.Add(new RebalanceEventSummary(
+                evalDate,
+                selectedEntries,
+                new RebalanceDroppedCounts(
+                    NoRecentBarCount: noRecentBarCount,
+                    FilteredOutCount: filteredOutCount,
+                    MissingRankValueCount: ranking.MissingRankValueCount,
+                    NoExecutionBarSellDeferredCount: noExecSellDeferred,
+                    NoExecutionBarBuyDroppedCount: noExecBuyDropped,
+                    InsufficientCashBuySkippedCount: insufficientCashSkipped,
+                    DelistedLiquidatedCount: delistedLiquidatedCount),
+                turnover,
+                delistedAtEval));
+        }
+
+        // Step 8: reconstruct daily equity on every date in T = cash + sum(qty * last close <= date).
+        ImmutableArray<EquityPoint> dailyPoints = BuildDailyEquityPoints(
+            universe,
+            loaded.BarsBySymbol,
+            tradingCalendar,
+            ledgerDeltas,
+            request.Account.InitialCapital,
+            cancellationToken);
+
+        // Step 9: compute report metrics with existing StockAnalyzer calculators.
+        var reportConfig = new BacktestConfiguration
+        {
+            InitialCapital = request.Account.InitialCapital,
+            CommissionFlat = request.Account.CommissionFlat,
+            CommissionPerUnit = request.Account.CommissionPerUnit,
+            SlippageRatio = request.Account.SlippageRatio,
+            TradingDaysPerYear = AnnualTradingPeriodsD1,
+            InitialMarginRatio = 1m,
+            SizingModel = PositionSizingModel.PercentOfEquity,
+            SizingParameter = 1m / request.Holdings
+        };
+        var syntheticResult = new BacktestResult(
+            ImmutableArray<BacktestOrder>.Empty,
+            ImmutableArray<BacktestFill>.Empty,
+            ImmutableArray<BacktestTrade>.Empty,
+            dailyPoints,
+            ImmutableArray<BacktestSignal>.Empty,
+            reportConfig,
+            RunStatus.Completed,
+            "Rebalance",
+            Array.Empty<byte>(),
+            isInsufficientData: false);
+
+        DateTime evalStartUtc = tradingCalendar[0].ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+        DateTime evalEndUtc = tradingCalendar[^1].ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+        var reportOptions = new BacktestReportOptions(TimeFrame.D1, 0, evalStartUtc, evalEndUtc)
+        {
+            AnnualPeriods = AnnualTradingPeriodsD1,
+            ComputeAdjustedSortinoBootstrap = false
+        };
+
+        EquitySample sample = EquitySample.Build(syntheticResult, reportOptions, cancellationToken);
+        MetricValue totalReturn = MetricCalculation.Run(MetricUnit.ReturnRatio, () => BasicMetricsCalculator.ComputeTotalReturn(sample.Equity));
+        MetricValue cagr = MetricCalculation.Run(MetricUnit.ReturnRatio, () => BasicMetricsCalculator.ComputeCagr(sample.Equity, reportOptions, cancellationToken));
+
+        MetricValue maxDrawdown;
+        try
+        {
+            ImmutableArray<double> ddSeries = DrawdownSeriesCalculator.ComputeDrawdownRatioSeries(sample.Equity, cancellationToken);
+            maxDrawdown = MetricCalculation.Run(MetricUnit.DrawdownRatio, () => DrawdownSeriesCalculator.ComputeMaxDrawdown(ddSeries, cancellationToken));
+        }
+        catch (OverflowException)
+        {
+            maxDrawdown = MetricCalculation.Failure(MetricUnit.DrawdownRatio, MetricReason.ArithmeticOverflow);
+        }
+
+        MetricValue barSharpe = RiskAdjustedMetricsCalculator.ComputeBarSharpe(sample, rf: 0m, cancellationToken);
+        MetricValue annualizedSharpe = RiskAdjustedMetricsCalculator.ComputeAnnualizedSharpe(barSharpe, AnnualTradingPeriodsD1);
+
+        ImmutableArray<PeriodicReturn> yearlyReturns = PeriodicReturnsCalculator.Calculate(
+            request.Account.InitialCapital,
+            dailyPoints,
+            tradingCalendar[0].ToDateTime(TimeOnly.MinValue),
+            tradingCalendar[^1].ToDateTime(TimeOnly.MinValue)).Yearly;
+
+        ImmutableArray<EquityCurvePoint> equityCurve = request.EquityCurveGranularity switch
+        {
+            RebalanceEquityCurveGranularity.None => ImmutableArray<EquityCurvePoint>.Empty,
+            RebalanceEquityCurveGranularity.Weekly => EquityCurveSampler.Sample(request.Account.InitialCapital, dailyPoints, EquityCurveResolution.Weekly),
+            RebalanceEquityCurveGranularity.Monthly => EquityCurveSampler.Sample(request.Account.InitialCapital, dailyPoints, EquityCurveResolution.Monthly),
+            _ => throw new ArgumentOutOfRangeException(nameof(request.EquityCurveGranularity))
+        };
+
+        var warnings = new List<string>(3)
+        {
+            RebalanceBacktestWarnings.SurvivorshipBias,
+            RebalanceBacktestWarnings.DividendsExcluded
+        };
+        if (hasDelistedOrStale)
+        {
+            warnings.Add(RebalanceBacktestWarnings.DelistedOrStale);
+        }
+
+        bool truncated = rebalanceRows.Count > request.MaxReturnedRebalances;
+        IReadOnlyList<RebalanceEventSummary> returnedRebalances = truncated
+            ? rebalanceRows.Take(request.MaxReturnedRebalances).ToList()
+            : rebalanceRows;
+
+        progress?.Report(100);
+
+        return new RebalanceBacktestResult(
+            StartDate: request.StartDate,
+            EndDate: request.EndDate,
+            UniverseCount: universe.Count,
+            EvaluationDatesCount: evaluationDates.Count,
+            TotalRebalanceRows: rebalanceRows.Count,
+            RebalanceRowsTruncated: truncated,
+            Rebalances: returnedRebalances,
+            InitialCapital: request.Account.InitialCapital,
+            FinalEquity: dailyPoints[^1].Equity,
+            TotalReturn: totalReturn,
+            Cagr: cagr,
+            MaxDrawdown: maxDrawdown,
+            AnnualizedSharpe: annualizedSharpe,
+            YearlyReturns: yearlyReturns,
+            EquityCurve: equityCurve,
+            Warnings: warnings);
+    }
+
+    private static List<string> ValidateAndCanonicalize(
+        RebalanceBacktestRequest request,
+        out IReadOnlyList<FiledLookupKey> filedRankKeys)
+    {
+        if (request.Symbols is null || request.Symbols.Count == 0)
+        {
+            throw new ArgumentException("Universe symbols cannot be empty.", nameof(request));
+        }
+
+        var canonical = new List<string>(request.Symbols.Count);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < request.Symbols.Count; i++)
+        {
+            string raw = request.Symbols[i];
+            if (!TickerSymbol.TryCanonicalizeNonSynthetic(raw, out string sym))
+            {
+                throw new ArgumentException($"Invalid symbol '{raw}' at index {i}.", nameof(request));
+            }
+
+            if (seen.Add(sym))
+            {
+                canonical.Add(sym);
+            }
+        }
+
+        if (request.Holdings < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(request.Holdings), request.Holdings, "Holdings must be at least 1.");
+        }
+
+        if (request.Month < MinMonth || request.Month > MaxMonth)
+        {
+            throw new ArgumentOutOfRangeException(nameof(request.Month), request.Month, "Month must be between 1 and 12.");
+        }
+
+        if (request.StartDate > request.EndDate)
+        {
+            throw new ArgumentException($"StartDate ({request.StartDate:yyyy-MM-dd}) must be <= EndDate ({request.EndDate:yyyy-MM-dd}).", nameof(request));
+        }
+
+        if (request.Account is null)
+        {
+            throw new ArgumentNullException(nameof(request.Account));
+        }
+
+        if (request.Account.InitialCapital <= 0m)
+        {
+            throw new ArgumentOutOfRangeException(nameof(request.Account.InitialCapital), "InitialCapital must be positive.");
+        }
+
+        if (request.Account.CommissionFlat < 0m || request.Account.CommissionPerUnit < 0m)
+        {
+            throw new ArgumentOutOfRangeException(nameof(request.Account), "Commissions must be non-negative.");
+        }
+
+        if (request.Account.SlippageRatio < 0m || request.Account.SlippageRatio >= 1m)
+        {
+            throw new ArgumentOutOfRangeException(nameof(request.Account.SlippageRatio), "SlippageRatio must be in [0, 1).");
+        }
+
+        if (request.MaxReturnedRebalances < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(request.MaxReturnedRebalances), "MaxReturnedRebalances must be non-negative.");
+        }
+
+        if (request.MaxEvaluationDates < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(request.MaxEvaluationDates), "MaxEvaluationDates must be at least 1.");
+        }
+
+        if (request.RankBy is null || request.RankBy.Count == 0 || request.RankBy.Count > 4)
+        {
+            throw new ArgumentException("RankBy must specify between 1 and 4 rank keys.", nameof(request));
+        }
+
+        var rankSideList = new List<ScreenerIndicatorSideConfig>(request.RankBy.Count);
+        foreach (RebalanceRankKey key in request.RankBy)
+        {
+            if (key?.Side is null)
+            {
+                throw new ArgumentException("RankBy entries cannot have null Side.", nameof(request));
+            }
+
+            if (key.Side.CategoryType == ScreenerItemCategoryType.Criteria)
+            {
+                throw new ArgumentException("RankBy cannot use Criteria pattern sides.", nameof(request));
+            }
+
+            ValidatePointInTimeSide(key.Side, "rankBy");
+            rankSideList.Add(key.Side);
+        }
+
+        if (request.Filter is not null)
+        {
+            ValidateConditionSides(request.Filter);
+            ScreenerComparisonRequirement filterComp = ScreenerComparisonSymbols.Inspect(request.Filter);
+            if (filterComp.Symbols.Count > 0)
+            {
+                throw new ArgumentException("Two-ticker comparison symbols are not supported in rebalance filter.", nameof(request));
+            }
+        }
+
+        ScreenerComparisonRequirement rankComp = ScreenerComparisonSymbols.Inspect(rankSideList);
+        if (rankComp.Symbols.Count > 0)
+        {
+            throw new ArgumentException("Two-ticker comparison symbols are not supported in rebalance rankBy.", nameof(request));
+        }
+
+        filedRankKeys = ScreenerFiledInspector.ReferencedColumns(
+            entries: rankSideList.Select(s => new ScreenerIndicatorEntry { LeftHand = s, RightHand = s, TargetMode = RightHandTargetMode.NumericValue, IsEnabled = true }));
+
+        return canonical;
+    }
+
+    private static void ValidateConditionSides(IScreeningCondition condition)
+    {
+        switch (condition)
+        {
+            case ScreenerIndicatorEntry entry:
+                ValidateEntrySides(entry);
+                break;
+            case ScreenerConditionTreeCondition tree:
+                ValidateTreeNode(tree.Root);
+                break;
+        }
+    }
+
+    private static void ValidateTreeNode(IScreenerConditionNode node)
+    {
+        switch (node)
+        {
+            case ScreenerConditionLeaf leaf when leaf.Entry.IsEnabled:
+                ValidateEntrySides(leaf.Entry);
+                break;
+            case ScreenerConditionGroup group:
+                foreach (IScreenerConditionNode child in group.Children)
+                {
+                    ValidateTreeNode(child);
+                }
+
+                break;
+        }
+    }
+
+    private static void ValidateEntrySides(ScreenerIndicatorEntry entry)
+    {
+        ValidatePointInTimeSide(entry.LeftHand, "filter");
+        if (entry.TargetMode == RightHandTargetMode.Indicator)
+        {
+            ValidatePointInTimeSide(entry.RightHand, "filter");
+        }
+    }
+
+    private static void ValidatePointInTimeSide(ScreenerIndicatorSideConfig side, string role)
+    {
+        if (side.FiscalOffset < ScreenerIndicatorSideConfig.MinFiscalOffset || side.FiscalOffset > ScreenerIndicatorSideConfig.MaxFiscalOffset)
+        {
+            throw new ArgumentOutOfRangeException(nameof(side.FiscalOffset), side.FiscalOffset, $"FiscalOffset must be in {ScreenerIndicatorSideConfig.MinFiscalOffset}..{ScreenerIndicatorSideConfig.MaxFiscalOffset}.");
+        }
+
+        if (side.CategoryType == ScreenerItemCategoryType.Column)
+        {
+            bool isBarColumn = ScreenerValueExtractor.IsCandleValueColumn(side);
+            bool isFiledColumn = ScreenerValueExtractor.IsFiledColumn(side);
+            if (!isBarColumn && !isFiledColumn)
+            {
+                throw new ArgumentException($"Snapshot column '{side.DisplayName ?? side.OutputName ?? side.CustomDisplayName}' cannot be used in historical rebalance {role}.");
+            }
+
+            if (isFiledColumn && side.Offset != 0)
+            {
+                throw new ArgumentException($"Filed column '{side.DisplayName ?? side.OutputName}' cannot use non-zero bar offset in rebalance {role}.");
+            }
+        }
+    }
+
+    private async Task<LoadedUniverseData> LoadUniverseAsync(
+        IReadOnlyList<string> universe,
+        IScreeningCondition? filter,
+        IReadOnlyList<FiledLookupKey> filedRankKeys,
+        DateOnly endDate,
+        CancellationToken cancellationToken)
+    {
+        IReadOnlyList<FiledLookupKey> filterFiledCols = filter is not null
+            ? ScreenerFiledInspector.ReferencedColumns(filter)
+            : Array.Empty<FiledLookupKey>();
+
+        bool needsFacts = filterFiledCols.Count > 0 || filedRankKeys.Count > 0;
+        bool needsSplitDividend = filterFiledCols.Any(k => ScreenerFiledInspector.RequiresSplitDividend(k.Member))
+            || filedRankKeys.Any(k => ScreenerFiledInspector.RequiresSplitDividend(k.Member));
+
+        var barsBySymbol = new Dictionary<string, IReadOnlyList<CandleData>>(universe.Count, StringComparer.OrdinalIgnoreCase);
+        var lastDateUpToEnd = new Dictionary<string, DateOnly?>(universe.Count, StringComparer.OrdinalIgnoreCase);
+        var metadataBySymbol = new Dictionary<string, TickerMetadata?>(universe.Count, StringComparer.OrdinalIgnoreCase);
+        var factsBySymbol = new Dictionary<string, FundamentalsReadResult>(universe.Count, StringComparer.OrdinalIgnoreCase);
+        var splitBySymbol = new Dictionary<string, SplitDividendHistory>(universe.Count, StringComparer.OrdinalIgnoreCase);
+
+        foreach (string symbol in universe)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            IReadOnlyList<CandleData> rawBars = await _dataService.LoadCandlesAsync(symbol, TimeFrame.D1, count: 0).ConfigureAwait(false);
+            IReadOnlyList<CandleData> boundedBars = BoundBarsUpToEndDate(rawBars, endDate, out DateOnly? lastBarDate);
+            barsBySymbol[symbol] = boundedBars;
+            lastDateUpToEnd[symbol] = lastBarDate;
+
+            if (_metadataSource is not null)
+            {
+                metadataBySymbol[symbol] = await _metadataSource.TryGetStoredMetadataAsync(symbol, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                metadataBySymbol[symbol] = null;
+            }
+
+            if (needsFacts && _fundamentalsSource is not null)
+            {
+                factsBySymbol[symbol] = await _fundamentalsSource.LoadFactsAsync(symbol, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (needsSplitDividend && _splitDividendSource is not null)
+            {
+                splitBySymbol[symbol] = await _splitDividendSource.LoadHistoryAsync(symbol, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        return new LoadedUniverseData(
+            barsBySymbol,
+            lastDateUpToEnd,
+            metadataBySymbol,
+            new PreloadedDailyDataService(barsBySymbol),
+            new PreloadedFundamentalsSource(factsBySymbol),
+            new PreloadedSplitDividendSource(splitBySymbol),
+            new ReadOnlyMetadataMarketDataProvider(new PreloadedMarketDataSource(universe, metadataBySymbol)));
+    }
+
+    private static IReadOnlyList<CandleData> BoundBarsUpToEndDate(
+        IReadOnlyList<CandleData> rawBars,
+        DateOnly endDate,
+        out DateOnly? lastBarDate)
+    {
+        if (rawBars.Count == 0)
+        {
+            lastBarDate = null;
+            return Array.Empty<CandleData>();
+        }
+
+        int lastIdx = RebalanceCalendar.FindLastBarIndexOnOrBefore(rawBars, endDate);
+        if (lastIdx < 0)
+        {
+            lastBarDate = null;
+            return Array.Empty<CandleData>();
+        }
+
+        lastBarDate = DateOnly.FromDateTime(rawBars[lastIdx].Timestamp);
+        if (lastIdx == rawBars.Count - 1)
+        {
+            return rawBars;
+        }
+
+        return new ReadOnlyListPrefixSlice<CandleData>(rawBars, lastIdx + 1);
+    }
+
+    private static void ValidateUniformCurrency(IReadOnlyDictionary<string, TickerMetadata?> metadataBySymbol)
+    {
+        var currencies = new SortedSet<string>(StringComparer.Ordinal);
+        bool hasMissingCurrency = false;
+        foreach (TickerMetadata? meta in metadataBySymbol.Values)
+        {
+            if (meta is { Currency: { } currency } && !string.IsNullOrWhiteSpace(currency))
+            {
+                currencies.Add(currency.Trim().ToUpperInvariant());
+            }
+            else
+            {
+                hasMissingCurrency = true;
+            }
+        }
+
+        if (currencies.Count > 0 && hasMissingCurrency)
+        {
+            currencies.Add("(missing)");
+        }
+
+        if (currencies.Count > 1)
+        {
+            throw new RebalanceCurrencyMismatchException(currencies.ToList(), nameof(metadataBySymbol));
+        }
+    }
+
+    private IScreenerService CreateRunScreener(LoadedUniverseData loaded, IReadOnlyList<string> universe)
+    {
+        if (_screenerService is ScreenerService concrete)
+        {
+            return concrete.CreateRebalanceScreener(
+                loaded.DataService,
+                loaded.FundamentalsSource,
+                loaded.SplitDividendSource,
+                loaded.MetadataProvider);
+        }
+
+        return _screenerService;
+    }
+
+    private static ImmutableArray<EquityPoint> BuildDailyEquityPoints(
+        IReadOnlyList<string> universe,
+        IReadOnlyDictionary<string, IReadOnlyList<CandleData>> barsBySymbol,
+        DateOnly[] tradingCalendar,
+        List<LedgerDelta> ledgerDeltas,
+        decimal initialCapital,
+        CancellationToken cancellationToken)
+    {
+        ledgerDeltas.Sort(static (a, b) => a.Date.CompareTo(b.Date));
+
+        int symbolCount = universe.Count;
+        var symbolBars = new IReadOnlyList<CandleData>[symbolCount];
+        var barCursors = new int[symbolCount];
+        var heldQtyByIdx = new decimal[symbolCount];
+        for (int s = 0; s < symbolCount; s++)
+        {
+            symbolBars[s] = barsBySymbol[universe[s]];
+        }
+
+        var points = ImmutableArray.CreateBuilder<EquityPoint>(tradingCalendar.Length);
+        decimal cash = initialCapital;
+        int deltaCursor = 0;
+
+        for (int i = 0; i < tradingCalendar.Length; i++)
+        {
+            if ((i & 255) == 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            DateOnly date = tradingCalendar[i];
+            while (deltaCursor < ledgerDeltas.Count && ledgerDeltas[deltaCursor].Date <= date)
+            {
+                LedgerDelta delta = ledgerDeltas[deltaCursor];
+                cash = checked(cash + delta.CashDelta);
+                heldQtyByIdx[delta.SymbolIndex] = checked(heldQtyByIdx[delta.SymbolIndex] + delta.QtyDelta);
+                deltaCursor++;
+            }
+
+            decimal marketValue = 0m;
+            for (int s = 0; s < symbolCount; s++)
+            {
+                decimal qty = heldQtyByIdx[s];
+                if (qty <= 0m)
+                {
+                    continue;
+                }
+
+                IReadOnlyList<CandleData> bars = symbolBars[s];
+                int cursor = barCursors[s];
+                while (cursor + 1 < bars.Count && DateOnly.FromDateTime(bars[cursor + 1].Timestamp) <= date)
+                {
+                    cursor++;
+                }
+
+                barCursors[s] = cursor;
+                decimal lastClose = cursor < bars.Count && DateOnly.FromDateTime(bars[cursor].Timestamp) <= date
+                    ? bars[cursor].Close
+                    : 0m;
+                marketValue = checked(marketValue + qty * lastClose);
+            }
+
+            decimal equity = checked(cash + marketValue);
+            points.Add(new EquityPoint(
+                BarIndex: i,
+                Timestamp: date.ToDateTime(TimeOnly.MinValue),
+                Equity: equity,
+                Cash: cash,
+                MarketValue: marketValue,
+                HeldMargin: 0m));
+        }
+
+        return points.MoveToImmutable();
+    }
+
+    private static decimal GetCloseOnOrBefore(IReadOnlyList<CandleData> bars, DateOnly date)
+    {
+        int idx = RebalanceCalendar.FindLastBarIndexOnOrBefore(bars, date);
+        return idx >= 0 ? bars[idx].Close : 0m;
+    }
+
+    private static void SetHolding(Dictionary<string, decimal> holdings, string symbol, decimal newQty)
+    {
+        if (newQty <= 0m)
+        {
+            holdings.Remove(symbol);
+        }
+        else
+        {
+            holdings[symbol] = newQty;
+        }
+    }
+
+    private static DateOnly MinDate(DateOnly a, DateOnly b) => a <= b ? a : b;
+
+    private readonly record struct LedgerDelta(DateOnly Date, int SymbolIndex, decimal QtyDelta, decimal CashDelta);
+
+    private sealed record LoadedUniverseData(
+        IReadOnlyDictionary<string, IReadOnlyList<CandleData>> BarsBySymbol,
+        IReadOnlyDictionary<string, DateOnly?> LastBarDateUpToEnd,
+        IReadOnlyDictionary<string, TickerMetadata?> MetadataBySymbol,
+        PreloadedDailyDataService DataService,
+        PreloadedFundamentalsSource FundamentalsSource,
+        PreloadedSplitDividendSource SplitDividendSource,
+        ReadOnlyMetadataMarketDataProvider MetadataProvider);
+
+    private sealed class NoOpProgress : IProgress<int>
+    {
+        public static NoOpProgress Instance { get; } = new();
+        public void Report(int value) { }
+    }
+}

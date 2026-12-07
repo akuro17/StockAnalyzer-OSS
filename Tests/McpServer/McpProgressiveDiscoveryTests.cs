@@ -97,7 +97,7 @@ public sealed class McpProgressiveDiscoveryTests : IDisposable
                 .ToArray();
             Assert.DoesNotContain(SearchToolsTool.ToolName, names);
             Assert.DoesNotContain(InvokeToolProxyTool.ToolName, names);
-            Assert.Equal(48, names.Length);
+            Assert.Equal(50, names.Length);
         }
 
         McpServerRuntime readOnlyProgressiveRuntime = CreateRuntime(progressiveDiscovery: true, enableExecution: false, enableDiscussion: false);
@@ -183,13 +183,13 @@ public sealed class McpProgressiveDiscoveryTests : IDisposable
 
         string overviewNoExec = McpHelpText.Overview(runtime.Tools, includeExecutionTools: false);
         Assert.Contains(McpCommandLine.ProgressiveDiscoveryToken, overviewNoExec, StringComparison.Ordinal);
-        Assert.Contains("48 additional active tools are discoverable", overviewNoExec, StringComparison.Ordinal);
+        Assert.Contains("50 additional active tools are discoverable", overviewNoExec, StringComparison.Ordinal);
         Assert.Contains($"  {InvokeToolProxyTool.ActionToolName}", overviewNoExec, StringComparison.Ordinal);
         Assert.Contains($"  {InvokeToolProxyTool.ToolName}", overviewNoExec, StringComparison.Ordinal);
         Assert.Contains($"  {SearchToolsTool.ToolName}", overviewNoExec, StringComparison.Ordinal);
 
         string overviewWithExec = McpHelpText.Overview(runtime.Tools, includeExecutionTools: true);
-        Assert.Contains("57 additional active tools are discoverable", overviewWithExec, StringComparison.Ordinal);
+        Assert.Contains("59 additional active tools are discoverable", overviewWithExec, StringComparison.Ordinal);
 
         Assert.True(McpHelpText.TryTool(runtime.Tools, includeExecutionTools: false, "sa_run_backtest", out string backtestHelp, out _));
         Assert.Contains("sa_run_backtest", backtestHelp, StringComparison.Ordinal);
@@ -205,11 +205,11 @@ public sealed class McpProgressiveDiscoveryTests : IDisposable
         McpServerRuntime runtime = CreateRuntime(progressiveDiscovery: true, toolsets: new[] { "core", "technical-extended", "backtest" });
 
         // Browse with whitespace query (equivalent to omitted) + docUri always present and resolvable
-        (bool errBrowse, _, JsonElement browse) = await CallToolAsync(runtime, SearchToolsTool.ToolName, """{"query":"   ","limit":26}""");
+        (bool errBrowse, _, JsonElement browse) = await CallToolAsync(runtime, SearchToolsTool.ToolName, """{"query":"   ","limit":28}""");
         Assert.False(errBrowse);
-        Assert.Equal(26, browse.GetProperty("totalAvailableTools").GetInt32());
-        Assert.Equal(26, browse.GetProperty("matchedCount").GetInt32());
-        Assert.Equal(26, browse.GetProperty("returnedCount").GetInt32());
+        Assert.Equal(28, browse.GetProperty("totalAvailableTools").GetInt32());
+        Assert.Equal(28, browse.GetProperty("matchedCount").GetInt32());
+        Assert.Equal(28, browse.GetProperty("returnedCount").GetInt32());
         Assert.False(browse.GetProperty("hasMore").GetBoolean());
         Assert.False(browse.TryGetProperty("availableProfiles", out _));
         JsonElement firstEntry = browse.GetProperty("tools")[0];

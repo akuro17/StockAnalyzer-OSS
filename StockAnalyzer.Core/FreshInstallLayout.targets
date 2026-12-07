@@ -3,9 +3,7 @@
     <_FreshInstallRepoRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..'))</_FreshInstallRepoRoot>
     <_FreshInstallAppSettingsSource Condition="Exists('$(_FreshInstallRepoRoot)/StockAnalyzer.Avalonia/appsettings.json')">$(_FreshInstallRepoRoot)/StockAnalyzer.Avalonia/appsettings.json</_FreshInstallAppSettingsSource>
     <_FreshInstallAppSettingsSource Condition="'$(_FreshInstallAppSettingsSource)' == ''">$(_FreshInstallRepoRoot)/StockAnalyzer.Avalonia/appsettings.example.json</_FreshInstallAppSettingsSource>
-    <_FreshInstallTickersSource Condition="Exists('$(_FreshInstallRepoRoot)/StockAnalyzer.Python/tickers.json')">$(_FreshInstallRepoRoot)/StockAnalyzer.Python/tickers.json</_FreshInstallTickersSource>
-    <_FreshInstallTickersSource Condition="'$(_FreshInstallTickersSource)' == ''">$(_FreshInstallRepoRoot)/StockAnalyzer.Python/tickers.example.json</_FreshInstallTickersSource>
-    <_FreshInstallPythonExcludes>..\StockAnalyzer.Python\**\__pycache__\**;..\StockAnalyzer.Python\**\*.pyc;..\StockAnalyzer.Python\.venv*\**;..\StockAnalyzer.Python\venv\**;..\StockAnalyzer.Python\**\.venv*\**;..\StockAnalyzer.Python\**\venv\**;..\StockAnalyzer.Python\training\artifacts\**;..\StockAnalyzer.Python\tests\**</_FreshInstallPythonExcludes>
+    <_FreshInstallPythonExcludes>..\StockAnalyzer.Python\**\__pycache__\**;..\StockAnalyzer.Python\**\*.pyc;..\StockAnalyzer.Python\.venv*\**;..\StockAnalyzer.Python\venv\**;..\StockAnalyzer.Python\**\.venv*\**;..\StockAnalyzer.Python\**\venv\**;..\StockAnalyzer.Python\training\artifacts\**;..\StockAnalyzer.Python\tests\**;..\StockAnalyzer.Python\tickers.json</_FreshInstallPythonExcludes>
   </PropertyGroup>
 
   <ItemGroup>
@@ -18,6 +16,7 @@
     <_StockAnalyzerDataDirectory Include="Drawings/Icon" />
     <_StockAnalyzerDataDirectory Include="DynamicPeriodDrivers" />
     <_StockAnalyzerDataDirectory Include="Experiments" />
+    <_StockAnalyzerDataDirectory Include="Fundamentals" />
     <_StockAnalyzerDataDirectory Include="IndicatorDefaults" />
     <_StockAnalyzerDataDirectory Include="Metadata" />
     <_StockAnalyzerDataDirectory Include="Models" />
@@ -57,11 +56,6 @@
           Retries="3"
           RetryDelayMilliseconds="100"
           Condition="Exists('$(_FreshInstallRepoRoot)/StockAnalyzer.Avalonia/appsettings.example.json') And !Exists('$(_FreshInstallRepoRoot)/StockAnalyzer.Avalonia/appsettings.json')" />
-    <Copy SourceFiles="$(_FreshInstallRepoRoot)/StockAnalyzer.Python/tickers.example.json"
-          DestinationFiles="$(_FreshInstallRepoRoot)/StockAnalyzer.Python/tickers.json"
-          Retries="3"
-          RetryDelayMilliseconds="100"
-          Condition="Exists('$(_FreshInstallRepoRoot)/StockAnalyzer.Python/tickers.example.json') And !Exists('$(_FreshInstallRepoRoot)/StockAnalyzer.Python/tickers.json')" />
     <MakeDir Directories="@(_StockAnalyzerDataDirectory->'$(_FreshInstallRepoRoot)/Data/%(Identity)')"
              Condition="Exists('$(_FreshInstallRepoRoot)/StockAnalyzer.sln')" />
   </Target>
@@ -77,12 +71,6 @@
           Retries="3"
           RetryDelayMilliseconds="100"
           Condition="Exists('$(_FreshInstallAppSettingsSource)') And !Exists('$(TargetDir)appsettings.json')" />
-    <Copy SourceFiles="$(_FreshInstallTickersSource)"
-          DestinationFiles="$(TargetDir)StockAnalyzer.Python/tickers.json"
-          SkipUnchangedFiles="true"
-          Retries="3"
-          RetryDelayMilliseconds="100"
-          Condition="Exists('$(_FreshInstallTickersSource)') And !Exists('$(TargetDir)StockAnalyzer.Python/tickers.json')" />
   </Target>
 
   <Target Name="EnsureFreshInstallPublishOutput"
@@ -96,11 +84,5 @@
           Retries="3"
           RetryDelayMilliseconds="100"
           Condition="Exists('$(_FreshInstallAppSettingsSource)') And !Exists('$(PublishDir)appsettings.json')" />
-    <Copy SourceFiles="$(_FreshInstallTickersSource)"
-          DestinationFiles="$(PublishDir)StockAnalyzer.Python/tickers.json"
-          SkipUnchangedFiles="true"
-          Retries="3"
-          RetryDelayMilliseconds="100"
-          Condition="Exists('$(_FreshInstallTickersSource)') And !Exists('$(PublishDir)StockAnalyzer.Python/tickers.json')" />
   </Target>
 </Project>

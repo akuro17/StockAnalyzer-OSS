@@ -310,9 +310,12 @@ public sealed class PointInTimeScreenerTests : IDisposable
         var catalog = new ScreenerCatalog(new ScreenerCatalogProvider(), new IndicatorFactory());
 
         IReadOnlyList<string> allowed = new ScreenerAsOfColumnGuard(catalog).AllowedColumns;
+        string[] filedNames = ScreenerFiledColumns.All.Select(static c => c.Name).ToArray();
+        string[] nonFiledAllowed = allowed.Except(filedNames, StringComparer.Ordinal).OrderBy(name => name, StringComparer.Ordinal).ToArray();
 
-        // A column added to the registry is a snapshot until someone decides otherwise: this list must then be changed on purpose.
-        Assert.Equal(new[] { "Change", "Change %", "Close", "High", "Low", "Open", "Volume" }, allowed.OrderBy(name => name, StringComparer.Ordinal).ToArray());
+        // Non-filed snapshot columns stay blocked; as-of allows only the 7 bar-reading columns plus the point-in-time filed catalog.
+        Assert.Equal(new[] { "Change", "Change %", "Close", "High", "Low", "Open", "Volume" }, nonFiledAllowed);
+        Assert.Equal(filedNames.OrderBy(name => name, StringComparer.Ordinal), allowed.Intersect(filedNames, StringComparer.Ordinal).OrderBy(name => name, StringComparer.Ordinal));
         Assert.True(catalog.Columns.Count > allowed.Count);
     }
 

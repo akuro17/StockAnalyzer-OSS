@@ -146,6 +146,141 @@ public class ParquetMarketDataProvider : IMarketDataProvider
     private const string ColIsTPShort = "is_tp_short";
     private const string ColIsSLShort = "is_sl_short";
 
+    /// <summary>
+    /// Single source of truth for all metadata Parquet columns owned by StockAnalyzer C# (<see cref="SaveMetadataToDiskAsync"/>).
+    /// Any column outside this set (e.g., EDINET/EDGAR columns written externally) is preserved untouched during C# saves.
+    /// Includes <see cref="ColMetadataVersion"/> so C# v2 percentage writes always update the scale version cleanly.
+    /// </summary>
+    internal static readonly IReadOnlySet<string> KnownMetadataColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ColShortName, ColLongName, ColRegion, ColSector, ColIndustry, ColCurrency, ColCurrentPrice, ColLastClose,
+        ColReturnOnEquity, ColReturnOnAssets, ColGrossMargins, ColOperatingMargins, ColProfitMargins, ColCurrentRatio,
+        ColDebtToEquity, ColEbitda, ColFreeCashflow, ColOperatingCashflow, ColTrailingPE, ColForwardPE, ColPriceToBook,
+        ColTrailingEps, ColForwardEps, ColBookValue, ColSharesOutstanding, ColFloatShares, ColShortRatio,
+        ColShortPercentOfFloat, ColHeldPercentInsiders, ColHeldPercentInstitutions, ColLongBusinessSummary,
+        ColFullTimeEmployees, ColFiftyTwoWeekHigh, ColFiftyTwoWeekLow, ColRevenueGrowth, ColEarningsGrowth,
+        ColEnterpriseValue, ColEnterpriseToEbitda, ColBeta, ColPayoutRatio, ColDividendRate, ColDividendYield,
+        ColTotalDebt, ColTotalCash, ColTotalRevenue, ColMarketCap, ColPbrCalculated, ColDividendYieldCalculated,
+        ColEarningsYield, ColFcfYield, ColFcfMargin, ColNetDebt, ColNetDebtToEbitda, ColDividendCoverage,
+        ColPctFromFiftyTwoWeekHigh, ColFloatRatio, ColMarketCapPerEmployee, ColPegRatio, ColOperatingCashFlowYield,
+        ColNetCashRatio, ColPriceToSalesTrailing12Months, ColEnterpriseToRevenue, ColEbitdaMargins, ColQuickRatio,
+        ColAverageVolume, ColPriceToCashFlowRatio, ColNetDebtEquityRatio, ColFiftyTwoWeekRangePosition,
+        ColDailyTurnoverRate, ColAverageTurnoverRate, ColDailyFloatShareTurnoverRatio, ColAverageFloatTurnover,
+        ColQuoteType, ColExchangeTimezoneName, ColGmtOffSetMilliseconds, ColExDividendDate, ColLastFiscalYearEnd,
+        ColMostRecentQuarter, ColTargetHighPrice, ColTargetLowPrice, ColTargetMeanPrice, ColTargetMedianPrice,
+        ColRecommendationKey, ColRecommendationMean, ColNumberOfAnalystOpinions, ColMetadataLastUpdated,
+        ColTag, ColLongPrice, ColExitLong, ColStopLossLong, ColShortPrice, ColExitShort, ColStopLossShort,
+        ColEntryPrice, ColTargetPrice, ColStopLoss, ColNotes, ColReminder,
+        ColIsLong, ColIsTPLong, ColIsSLLong, ColIsShort, ColIsTPShort, ColIsSLShort, ColMetadataVersion
+    };
+
+    private const string KnownMetadataSelectSql = $@"
+                            ? as {ColShortName}, 
+                            ? as {ColLongName}, 
+                            ? as {ColRegion}, 
+                            ? as {ColSector}, 
+                            ? as {ColIndustry}, 
+                            ? as {ColCurrency}, 
+                            ? as {ColCurrentPrice}, 
+                            ? as {ColLastClose},
+                            ? as {ColReturnOnEquity},
+                            ? as {ColReturnOnAssets},
+                            ? as {ColGrossMargins},
+                            ? as {ColOperatingMargins},
+                            ? as {ColProfitMargins},
+                            ? as {ColCurrentRatio},
+                            ? as {ColDebtToEquity},
+                            ? as {ColEbitda},
+                            ? as {ColFreeCashflow},
+                            ? as {ColOperatingCashflow},
+                            ? as {ColTrailingPE},
+                            ? as {ColForwardPE},
+                            ? as {ColPriceToBook},
+                            ? as {ColTrailingEps},
+                            ? as {ColForwardEps},
+                            ? as {ColBookValue},
+                            ? as {ColSharesOutstanding},
+                            ? as {ColFloatShares},
+                            ? as {ColShortRatio},
+                            ? as {ColShortPercentOfFloat},
+                            ? as {ColHeldPercentInsiders},
+                            ? as {ColHeldPercentInstitutions},
+                            ? as {ColLongBusinessSummary},
+                            ? as {ColFullTimeEmployees},
+                            ? as {ColFiftyTwoWeekHigh},
+                            ? as {ColFiftyTwoWeekLow},
+                            ? as {ColRevenueGrowth},
+                            ? as {ColEarningsGrowth},
+                            ? as {ColEnterpriseValue},
+                            ? as {ColEnterpriseToEbitda},
+                            ? as {ColBeta},
+                            ? as {ColPayoutRatio},
+                            ? as {ColDividendRate},
+                            ? as {ColDividendYield},
+                            ? as {ColTotalDebt},
+                            ? as {ColTotalCash},
+                            ? as {ColTotalRevenue},
+                            ? as {ColMarketCap},
+                            ? as {ColPbrCalculated},
+                            ? as {ColDividendYieldCalculated},
+                            ? as {ColEarningsYield},
+                            ? as {ColFcfYield},
+                            ? as {ColFcfMargin},
+                            ? as {ColNetDebt},
+                            ? as {ColNetDebtToEbitda},
+                            ? as {ColDividendCoverage},
+                            ? as {ColPctFromFiftyTwoWeekHigh},
+                            ? as {ColFloatRatio},
+                            ? as {ColMarketCapPerEmployee},
+                            ? as {ColPegRatio},
+                            ? as {ColOperatingCashFlowYield},
+                            ? as {ColNetCashRatio},
+                            ? as {ColPriceToSalesTrailing12Months},
+                            ? as {ColEnterpriseToRevenue},
+                            ? as {ColEbitdaMargins},
+                            ? as {ColQuickRatio},
+                            ? as {ColAverageVolume},
+                            ? as {ColPriceToCashFlowRatio},
+                            ? as {ColNetDebtEquityRatio},
+                            ? as {ColFiftyTwoWeekRangePosition},
+                            ? as {ColDailyTurnoverRate},
+                            ? as {ColAverageTurnoverRate},
+                            ? as {ColDailyFloatShareTurnoverRatio},
+                            ? as {ColAverageFloatTurnover},
+                            ? as {ColQuoteType},
+                            ? as {ColExchangeTimezoneName},
+                            ? as {ColGmtOffSetMilliseconds},
+                            ? as {ColExDividendDate},
+                            ? as {ColLastFiscalYearEnd},
+                            ? as {ColMostRecentQuarter},
+                            ? as {ColTargetHighPrice},
+                            ? as {ColTargetLowPrice},
+                            ? as {ColTargetMeanPrice},
+                            ? as {ColTargetMedianPrice},
+                            ? as {ColRecommendationKey},
+                            ? as {ColRecommendationMean},
+                            ? as {ColNumberOfAnalystOpinions},
+                            CAST(? AS TIMESTAMP) as {ColMetadataLastUpdated},
+                            ? as {ColTag},
+                            ? as {ColLongPrice},
+                            ? as {ColExitLong},
+                            ? as {ColStopLossLong},
+                            ? as {ColShortPrice},
+                            ? as {ColExitShort},
+                            ? as {ColStopLossShort},
+                            ? as {ColEntryPrice},
+                            ? as {ColTargetPrice},
+                            ? as {ColStopLoss},
+                            ? as {ColNotes},
+                            ? as {ColReminder},
+                            ? as {ColIsLong},
+                            ? as {ColIsTPLong},
+                            ? as {ColIsSLLong},
+                            ? as {ColIsShort},
+                            ? as {ColIsTPShort},
+                            ? as {ColIsSLShort},
+                            ? as {ColMetadataVersion}";
+
     public ParquetMarketDataProvider(
         DuckDBConnectionManager dbManager,
         IPythonService pythonService,
@@ -1122,117 +1257,13 @@ public class ParquetMarketDataProvider : IMarketDataProvider
             using (await _dbManager.AcquireLockAsync("SaveMetadataToDisk"))
             {
                 var connection = _dbManager.GetConnection();
-                using var command = connection.CreateCommand();
+                string? existingSourcePath = ResolveExistingMetadataSourcePath(canonical, finalPath);
+                IReadOnlyList<string> unknownColumns = existingSourcePath != null
+                    ? await ReadUnknownColumnNamesAsync(connection, existingSourcePath)
+                    : Array.Empty<string>();
 
-                command.CommandText = $@"
-                    COPY (
-                        SELECT 
-                            ? as {ColShortName}, 
-                            ? as {ColLongName}, 
-                            ? as {ColRegion}, 
-                            ? as {ColSector}, 
-                            ? as {ColIndustry}, 
-                            ? as {ColCurrency}, 
-                            ? as {ColCurrentPrice}, 
-                            ? as {ColLastClose},
-                            ? as {ColReturnOnEquity},
-                            ? as {ColReturnOnAssets},
-                            ? as {ColGrossMargins},
-                            ? as {ColOperatingMargins},
-                            ? as {ColProfitMargins},
-                            ? as {ColCurrentRatio},
-                            ? as {ColDebtToEquity},
-                            ? as {ColEbitda},
-                            ? as {ColFreeCashflow},
-                            ? as {ColOperatingCashflow},
-                            ? as {ColTrailingPE},
-                            ? as {ColForwardPE},
-                            ? as {ColPriceToBook},
-                            ? as {ColTrailingEps},
-                            ? as {ColForwardEps},
-                            ? as {ColBookValue},
-                            ? as {ColSharesOutstanding},
-                            ? as {ColFloatShares},
-                            ? as {ColShortRatio},
-                            ? as {ColShortPercentOfFloat},
-                            ? as {ColHeldPercentInsiders},
-                            ? as {ColHeldPercentInstitutions},
-                            ? as {ColLongBusinessSummary},
-                            ? as {ColFullTimeEmployees},
-                            ? as {ColFiftyTwoWeekHigh},
-                            ? as {ColFiftyTwoWeekLow},
-                            ? as {ColRevenueGrowth},
-                            ? as {ColEarningsGrowth},
-                            ? as {ColEnterpriseValue},
-                            ? as {ColEnterpriseToEbitda},
-                            ? as {ColBeta},
-                            ? as {ColPayoutRatio},
-                            ? as {ColDividendRate},
-                            ? as {ColDividendYield},
-                            ? as {ColTotalDebt},
-                            ? as {ColTotalCash},
-                            ? as {ColTotalRevenue},
-                            ? as {ColMarketCap},
-                            ? as {ColPbrCalculated},
-                            ? as {ColDividendYieldCalculated},
-                            ? as {ColEarningsYield},
-                            ? as {ColFcfYield},
-                            ? as {ColFcfMargin},
-                            ? as {ColNetDebt},
-                            ? as {ColNetDebtToEbitda},
-                            ? as {ColDividendCoverage},
-                            ? as {ColPctFromFiftyTwoWeekHigh},
-                            ? as {ColFloatRatio},
-                            ? as {ColMarketCapPerEmployee},
-                            ? as {ColPegRatio},
-                            ? as {ColOperatingCashFlowYield},
-                            ? as {ColNetCashRatio},
-                            ? as {ColPriceToSalesTrailing12Months},
-                            ? as {ColEnterpriseToRevenue},
-                            ? as {ColEbitdaMargins},
-                            ? as {ColQuickRatio},
-                            ? as {ColAverageVolume},
-                            ? as {ColPriceToCashFlowRatio},
-                            ? as {ColNetDebtEquityRatio},
-                            ? as {ColFiftyTwoWeekRangePosition},
-                            ? as {ColDailyTurnoverRate},
-                            ? as {ColAverageTurnoverRate},
-                            ? as {ColDailyFloatShareTurnoverRatio},
-                            ? as {ColAverageFloatTurnover},
-                            ? as {ColQuoteType},
-                            ? as {ColExchangeTimezoneName},
-                            ? as {ColGmtOffSetMilliseconds},
-                            ? as {ColExDividendDate},
-                            ? as {ColLastFiscalYearEnd},
-                            ? as {ColMostRecentQuarter},
-                            ? as {ColTargetHighPrice},
-                            ? as {ColTargetLowPrice},
-                            ? as {ColTargetMeanPrice},
-                            ? as {ColTargetMedianPrice},
-                            ? as {ColRecommendationKey},
-                            ? as {ColRecommendationMean},
-                            ? as {ColNumberOfAnalystOpinions},
-                            CAST(? AS TIMESTAMP) as {ColMetadataLastUpdated},
-                            ? as {ColTag},
-                            ? as {ColLongPrice},
-                            ? as {ColExitLong},
-                            ? as {ColStopLossLong},
-                            ? as {ColShortPrice},
-                            ? as {ColExitShort},
-                            ? as {ColStopLossShort},
-                            ? as {ColEntryPrice},
-                            ? as {ColTargetPrice},
-                            ? as {ColStopLoss},
-                            ? as {ColNotes},
-                            ? as {ColReminder},
-                            ? as {ColIsLong},
-                            ? as {ColIsTPLong},
-                            ? as {ColIsSLLong},
-                            ? as {ColIsShort},
-                            ? as {ColIsTPShort},
-                            ? as {ColIsSLShort},
-                            ? as {ColMetadataVersion}
-                    ) TO '{FormatDuckDbPath(duckDbPath)}' (FORMAT PARQUET)";
+                using var command = connection.CreateCommand();
+                command.CommandText = BuildMetadataCopySql(duckDbPath, existingSourcePath, unknownColumns);
 
                 void AddParam(object? value)
                 {
@@ -1855,6 +1886,90 @@ public class ParquetMarketDataProvider : IMarketDataProvider
     /// and escaping single quotes against SQL injection and syntax errors.
     /// </summary>
     internal static string FormatDuckDbPath(string path) => path.Replace("\\", "/").Replace("'", "''");
+
+    /// <summary>
+    /// Quotes a DuckDB SQL column identifier with double quotes and doubles any embedded quote characters.
+    /// </summary>
+    internal static string FormatDuckDbIdentifier(string identifier) => "\"" + identifier.Replace("\"", "\"\"") + "\"";
+
+    /// <summary>
+    /// Resolves the pre-existing metadata Parquet path whose unknown columns should be preserved when saving <paramref name="canonical"/>:
+    /// prefers the canonical target file, falling back only to its legacy dot-alias counterpart (never caret-prefixed files).
+    /// </summary>
+    private string? ResolveExistingMetadataSourcePath(string canonical, string finalPath)
+    {
+        if (File.Exists(finalPath))
+        {
+            return finalPath;
+        }
+
+        if (canonical.Contains('-'))
+        {
+            var dotAliasPath = Path.Combine(
+                _metadataPath,
+                $"{canonical.Replace('-', '.')}{ReinforcementLearning.RlLocalParquetReader.MetadataFileSuffix}");
+            if (File.Exists(dotAliasPath))
+            {
+                return dotAliasPath;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Reads column names from <paramref name="existingSourcePath"/> and returns those outside <see cref="KnownMetadataColumns"/>
+    /// in original file order (case-insensitively deduplicated). Throws on unreadable/corrupt files so callers fail closed.
+    /// </summary>
+    private static async Task<IReadOnlyList<string>> ReadUnknownColumnNamesAsync(IDbConnection connection, string existingSourcePath)
+    {
+        using var schemaCommand = connection.CreateCommand();
+        schemaCommand.CommandText = $"SELECT * FROM read_parquet('{FormatDuckDbPath(existingSourcePath)}') LIMIT 0";
+
+        using IDataReader reader = schemaCommand is DbCommand dbSchemaCommand
+            ? await dbSchemaCommand.ExecuteReaderAsync().ConfigureAwait(false)
+            : schemaCommand.ExecuteReader();
+
+        var unknown = new List<string>();
+        var seen = new HashSet<string>(KnownMetadataColumns, StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < reader.FieldCount; i++)
+        {
+            string name = reader.GetName(i);
+            if (!string.IsNullOrEmpty(name) && seen.Add(name))
+            {
+                unknown.Add(name);
+            }
+        }
+
+        return unknown;
+    }
+
+    /// <summary>
+    /// Builds the DuckDB <c>COPY (...) TO ... (FORMAT PARQUET)</c> SQL for <see cref="SaveMetadataToDiskAsync"/>.
+    /// Uses a <c>LEFT JOIN ... ON TRUE</c> when <paramref name="unknownColumns"/> is non-empty so zero-row source files still emit
+    /// the updated known row while keeping native Parquet column types for all unknown columns (including typed NULLs).
+    /// </summary>
+    private static string BuildMetadataCopySql(string duckDbPath, string? existingSourcePath, IReadOnlyList<string> unknownColumns)
+    {
+        if (unknownColumns.Count == 0 || string.IsNullOrEmpty(existingSourcePath))
+        {
+            return $"COPY (SELECT {KnownMetadataSelectSql}) TO '{FormatDuckDbPath(duckDbPath)}' (FORMAT PARQUET)";
+        }
+
+        const string existingAlias = "_sa_existing";
+        string unknownProjection = string.Join(
+            ", ",
+            unknownColumns.Select(col => $"{existingAlias}.{FormatDuckDbIdentifier(col)} AS {FormatDuckDbIdentifier(col)}"));
+
+        return $@"
+                    COPY (
+                        SELECT
+                            {KnownMetadataSelectSql},
+                            {unknownProjection}
+                        FROM (SELECT 1) AS _sa_base
+                        LEFT JOIN (SELECT * FROM read_parquet('{FormatDuckDbPath(existingSourcePath)}') LIMIT 1) AS {existingAlias} ON TRUE
+                    ) TO '{FormatDuckDbPath(duckDbPath)}' (FORMAT PARQUET)";
+    }
 
     /// <summary>
     /// Parses decimal text coming from Python (<c>str()</c> of a float: '.' decimal separator) independently of the thread culture.

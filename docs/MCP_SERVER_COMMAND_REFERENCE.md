@@ -235,6 +235,9 @@ Tunable parameters configured in `appsettings.json` under section `AiIntegration
 | `MaxCrossAssetSymbols` | `int` | `50` | `2` | `500` | Maximum number of symbols analyzed in one `sa_calculate_cross_asset_stats` call (more raises `LIMIT_EXCEEDED`). |
 | `MaxBreadthSymbols` | `int` | `500` | `1` | `5000` | Maximum number of symbols analyzed in one `sa_calculate_market_breadth` call (more raises `LIMIT_EXCEEDED`). |
 | `MaxPortfolioBacktestSymbols` | `int` | `50` | `1` | `500` | Maximum number of symbols analyzed in one `sa_run_portfolio_backtest` call (more raises `LIMIT_EXCEEDED`). |
+| `MaxRebalanceUniverseSymbols` | `int` | `500` | `1` | `5000` | Maximum universe symbols analyzed in one `sa_run_rebalance_backtest` call (more raises `LIMIT_EXCEEDED`). |
+| `MaxRebalanceHoldings` | `int` | `50` | `1` | `500` | Maximum target holdings `N` in one `sa_run_rebalance_backtest` call (`holdings`; more raises `LIMIT_EXCEEDED`). |
+| `MaxRebalanceDates` | `int` | `120` | `1` | `600` | Maximum rebalance evaluation dates in one `sa_run_rebalance_backtest` call (more raises `LIMIT_EXCEEDED`). |
 | `MaxListedModels` | `int` | `100` | `1` | `1000` | Maximum number of models returned in `sa_list_models` (more raises `LIMIT_EXCEEDED`). |
 | `MaxChartImageWidth` | `int` | `1920` | `320` | `4096` | Widest image in pixels one `sa_render_chart_image` call may ask for (`width`; more raises `LIMIT_EXCEEDED`). The native image buffer is width x height x 4 bytes (at most 64 MiB inside the bands). |
 | `MaxChartImageHeight` | `int` | `1200` | `240` | `4096` | Tallest image in pixels one `sa_render_chart_image` call may ask for (`height`; more raises `LIMIT_EXCEEDED`). |
@@ -1705,6 +1708,22 @@ Lists active in-memory symbol result handles (max 32) created by `sa_run_screene
 - **Return Fields**: `maxHandles` (`32`), `activeCount`, `handles[{resultId, sourceTool, symbolCount, previewSymbols[]}]`.
 - **Error Codes**: `INVALID_ARGUMENT`, `LIMIT_EXCEEDED`.
 
+### 6.49 `sa_get_fundamentals`
+Returns point-in-time filed fundamental raw items and derived metrics stored in `Data/Fundamentals/{canonicalSymbol}.facts.parquet` for 1..`MaxSymbolsPerMetadataCall` (100) symbols over 1..10 contiguous annual fiscal periods as of an optional `asOfDate`. Read-only; never fetches external data. Full reference: `docs/MCP/tools/sa_get_fundamentals.md`.
+
+- **Heavy**: `false` (`ToolTimeoutSeconds`)
+- **Key Arguments**: `symbols` (`string[]`, required, 1..`MaxSymbolsPerMetadataCall`), `fields` (`string[]`, required, 1..64 member keys from `ScreenerFiledColumns`), `periods` (`integer`, 1..10, default `3`), `asOfDate` (`yyyy-MM-dd`, default today's local date), `includeProvenance` (`boolean`, default `false`), `allowUnregistered` (`boolean`, default `false`).
+- **Contract Notes**: In the `Financial Services` sector (U-4), only `FiledMarketCap`, `FiledPriceToBook`, `FiledPe3yAvg`, `FiledEpsGrowth10y`, `FiledConsecutiveProfitYears`, and `FiledConsecutiveDividendYears` are computed (`NotApplicableSector` for the other 20 derived metrics). `FiledAltmanZ` uses the 1968 manufacturing formula; `FiledOwnerEarnings` deducts ALL capital expenditure as a proxy for maintenance capital expenditure.
+- **Error Codes**: `DATA_UNAVAILABLE`, `INVALID_ARGUMENT`, `LIMIT_EXCEEDED`, `SYMBOL_NOT_FOUND`.
+
+### 6.50 `sa_run_rebalance_backtest`
+Runs a periodic rebalance backtest across 1..`MaxRebalanceUniverseSymbols` (`500`, band `1..5000`) symbols (`symbols`, `groupId`, or `symbolsFromResultId`) with an optional point-in-time screener condition tree (`filter`), 1..4 `rankBy` sides, target holdings `N` (`1..MaxRebalanceHoldings`, default `50`, band `1..500`), and schedule (`Monthly`, `Quarterly`, `Annual`; anchor `month` 1..12, default `7`) within `[startDate, endDate]`. Japanese 100-share trading units are not reproduced (quantities are whole shares). Read-only. Full reference: `docs/MCP/tools/sa_run_rebalance_backtest.md`.
+
+- **Heavy**: `true` (`HeavyToolTimeoutSeconds`)
+- **Key Arguments**: `symbols` | `groupId` | `symbolsFromResultId` (+ `resultOffset`/`resultLimit`), `filter` (`conditionTree`), `rankBy` (required, 1..4), `holdings` (required, 1..`MaxRebalanceHoldings`), `frequency`, `month` (default `7`), `startDate` (required), `endDate` (required), `account`, `includeEquityCurve`, `allowUnregistered`.
+- **Contract Notes**: Up to `MaxRebalanceDates` (default `120`, band `1..600`) evaluation dates per run. Uniform metadata currency required across the universe (`INVALID_ARGUMENT` on currency mix or partial missing currency). Always emits `SURVIVORSHIP_BIAS` and `DIVIDENDS_EXCLUDED`, plus `DELISTED_OR_STALE` (`[U-20]`) when a held position with no execution bar has its final stored bar up to `endDate` strictly older than `E - 10d`.
+- **Error Codes**: `BACKTEST_ARITHMETIC_OVERFLOW`, `GROUP_NOT_FOUND`, `INSUFFICIENT_MARKET_DATA`, `INVALID_ARGUMENT`, `LIMIT_EXCEEDED`, `SYMBOL_NOT_FOUND`.
+
 ---
 
 ## 7. Execution Tools Reference (9 Tools, `--enable-execution` Required)
@@ -2092,6 +2111,7 @@ Operating notes:
 
 1. Notes written earlier by direct SQLite scripts count as application notes. A daily job that updates them needs `AiIntegration:NotesWrite:AllowModifyAppNotes=true`. Their `Id` must be in the lower-case hyphenated form the application writes, or they are not found.
 2. After an MCP write, or while the application is not running, the Notes column of the Tickers tab can lag until the application applies the change. The source of truth is `sa_search_notes` / `sa_get_note` (and `sa_get_notes_status.pendingExternalChangeCount` / `sa_list_note_changes` for journal sync state); no MCP tool returns the Tickers column cache.
+3. **Journal Retention, Startup Sync Cost & `remediation` Scope**: Completed `NoteExternalChanges` rows transition `IsApplied = 0 -> 1` and are kept permanently without a row cap or TTL purge (except permanent note deletion via `ScrubExternalChangesAsync`, which deletes applied non-`create` rows and nulls `RowBeforeJson`, `ClientName`, `TickerBefore`, and `TickerAfter` while keeping the `create` row to retire `NoteId`), so `notes.db` grows monotonically from stored `RowBeforeJson` snapshots. On sync (`ExternalNoteChangeApplier`), pending rows are queried via `IX_NoteExternalChanges_Pending` (`WHERE IsApplied = 0`) and deduplicated by `Distinct()` canonical ticker so disk cache writes never exceed the distinct modified ticker count (`<=` universe size), while each modified ticker re-reads active notes from SQLite (`O(|K| * |A_active|)`; benchmarked at `3,459 ms` for `215` tickers, unmeasured for full `~1,163`-ticker startup backlog). `sa_get_notes_status.remediation` stays `null` whenever `schemaReady == true` (regardless of `pendingExternalChangeCount`), and the MCP server never writes `.meta.parquet` directly. If stored `.meta.parquet` files contain extra external columns pending an application-side column-preservation fix, keep the GUI stopped until that fix is applied and back up both `.meta.parquet` and `notes.db` before first GUI launch.
 
 ### 9.1 `sa_get_note`
 Returns one note with its `revision` and `createdByMcp`. Full contract: [sa_get_note.md](MCP/tools/sa_get_note.md).

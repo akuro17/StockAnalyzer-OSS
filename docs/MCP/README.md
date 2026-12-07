@@ -44,6 +44,7 @@ Detailed per-tool reference specifications extracted from `StockAnalyzer.McpServ
 | `sa_get_candles` | Read-Only | [tools/sa_get_candles.md](tools/sa_get_candles.md) | Returns OHLCV bars of one symbol in chronological order (oldest first), exactly as stored. |
 | `sa_get_capabilities` | Read-Only | [tools/sa_get_capabilities.md](tools/sa_get_capabilities.md) | Describes what this server can calculate: every indicator type with its display name, category and backtest eligibility, and the supported time frames. |
 | `sa_get_chart_drawings` | Read-Only | [tools/sa_get_chart_drawings.md](tools/sa_get_chart_drawings.md) | Returns the drawings the user saved in StockAnalyzer for a symbol on a daily, weekly or monthly chart: the layers and every object (type, panel, control points, saved style and ... |
+| `sa_get_fundamentals` | Read-Only | [tools/sa_get_fundamentals.md](tools/sa_get_fundamentals.md) | Returns point-in-time filed fundamental items and derived metrics for up to 100 symbols over 1..10 fiscal periods as of an optional asOfDate. |
 | `sa_get_model_attention` | Execution (`--enable-execution`) | [tools/sa_get_model_attention.md](tools/sa_get_model_attention.md) | Computes attention weights of the prediction over historical bars for a registered model generation. |
 | `sa_get_model_explanation` | Read-Only | [tools/sa_get_model_explanation.md](tools/sa_get_model_explanation.md) | Loads offline explanation (Shapley values, partial dependence) and temperature calibration for a registered model generation. |
 | `sa_get_note` | Read-Only (`--enable-notes-write`) | [tools/sa_get_note.md](tools/sa_get_note.md) | Returns one Ticker Note with the revision an update or delete requires. |
@@ -74,6 +75,7 @@ Detailed per-tool reference specifications extracted from `StockAnalyzer.McpServ
 | `sa_run_backtest` | Read-Only | [tools/sa_run_backtest.md](tools/sa_run_backtest.md) | Runs one backtest on the stored bars of one symbol (daily D1, weekly W1 or monthly MN1) with the application's own backtest engine (the Backtest window's Legacy execution model)... |
 | `sa_run_onnx_prediction` | Execution (`--enable-execution`) | [tools/sa_run_onnx_prediction.md](tools/sa_run_onnx_prediction.md) | Runs a model trained with sa_start_training or a registered production model (modelId) over the stored daily bars of one symbol. |
 | `sa_run_portfolio_backtest` | Read-Only | [tools/sa_run_portfolio_backtest.md](tools/sa_run_portfolio_backtest.md) | Runs an independent-sleeves portfolio backtest across multiple symbols with equal capital allocation, reporting individual sleeve results and composite portfolio performance. |
+| `sa_run_rebalance_backtest` | Read-Only | [tools/sa_run_rebalance_backtest.md](tools/sa_run_rebalance_backtest.md) | Runs a periodic rebalance backtest over point-in-time screener conditions and rankBy keys across D1 bars (whole-share quantities). |
 | `sa_run_screener` | Read-Only | [tools/sa_run_screener.md](tools/sa_run_screener.md) | Finds the symbols whose latest bar meets a condition, with the application's own Screener (the same evaluation as the Screener tab for the daily time frame). |
 | `sa_run_walk_forward_analysis` | Read-Only | [tools/sa_run_walk_forward_analysis.md](tools/sa_run_walk_forward_analysis.md) | Walk-forward analysis of a backtest: for every window it runs the grid of sa_optimize_backtest (conditions with {"$param": name} placeholders, parameterRanges, objective, object... |
 | `sa_search_notes` | Read-Only | [tools/sa_search_notes.md](tools/sa_search_notes.md) | Searches the user's Ticker Notes (investment journal entries): each note's text, related ticker, hashtags, catalyst date, creation time and thread links, newest first. |
@@ -101,12 +103,12 @@ StockAnalyzer.McpServer --progressive-discovery --response-format text-only --co
 
 ## Role-Based Toolset Profiles (`--toolset`)
 
-To restrict exposed read-only tools directly without progressive discovery, pass comma-separated profiles from `all`, `core` (11), `technical` (6), `technical-extended` (10), `screener` (5), `backtest` (5), `portfolio` (7), and `ml` (4) via `--toolset`:
+To restrict exposed read-only tools directly without progressive discovery, pass comma-separated profiles from `all`, `core` (12), `technical` (6), `technical-extended` (10), `screener` (5), `backtest` (6), `portfolio` (7), and `ml` (4) via `--toolset`:
 
 - **Direct Toolset Preset (~10K `tools/list` tokens, no discovery proxy)**: `StockAnalyzer.McpServer --toolset core,technical --response-format text-only --compact-defaults` (with `AiIntegration:MaxResponseTokens = 24576`; one-click direct preset also available in **Settings > McpServer**)
-- **Minimal Data & Calculator**: `StockAnalyzer.McpServer --toolset core` (11 tools)
-- **Core Technical Diagnosis**: `StockAnalyzer.McpServer --toolset core,technical` (17 tools; add `technical-extended` for batch, converted series, drawings, patterns, cycles, seasonality, and projections)
-- **Screener & Backtest Research**: `StockAnalyzer.McpServer --toolset core,screener,backtest` (21 tools)
+- **Minimal Data & Calculator**: `StockAnalyzer.McpServer --toolset core` (12 tools)
+- **Core Technical Diagnosis**: `StockAnalyzer.McpServer --toolset core,technical` (18 tools; add `technical-extended` for batch, converted series, drawings, patterns, cycles, seasonality, and projections)
+- **Screener & Backtest Research**: `StockAnalyzer.McpServer --toolset core,screener,backtest` (23 tools)
 - **Portfolio & Catalysts + Text-Only + Compact Defaults**: `StockAnalyzer.McpServer --toolset core,portfolio --response-format text-only --compact-defaults`
 - **ML/RL Inspection + Sandboxed Execution**: `StockAnalyzer.McpServer --toolset core,ml --enable-execution`
 - **Standard Progressive Discovery (<1K `tools/list` tokens across all permitted tools)**: `StockAnalyzer.McpServer --progressive-discovery --response-format text-only --compact-defaults` (combines with `--toolset`, `--enable-execution`, `--enable-discussion`, and `--enable-notes-write`)

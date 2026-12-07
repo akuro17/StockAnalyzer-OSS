@@ -98,7 +98,7 @@
 
   <!-- Python scripts: the data, training and reinforcement-learning scripts ship beside the executable (both publish workflows verify the result) -->
   <ItemGroup>
-    <None Include="..\StockAnalyzer.Python\**\*" Exclude="..\StockAnalyzer.Python\**\__pycache__\**;..\StockAnalyzer.Python\**\*.pyc;..\StockAnalyzer.Python\.venv*\**;..\StockAnalyzer.Python\venv\**;..\StockAnalyzer.Python\**\.venv*\**;..\StockAnalyzer.Python\**\venv\**;..\StockAnalyzer.Python\training\artifacts\**;..\StockAnalyzer.Python\tests\**">
+    <None Include="..\StockAnalyzer.Python\**\*" Exclude="..\StockAnalyzer.Python\**\__pycache__\**;..\StockAnalyzer.Python\**\*.pyc;..\StockAnalyzer.Python\.venv*\**;..\StockAnalyzer.Python\venv\**;..\StockAnalyzer.Python\**\.venv*\**;..\StockAnalyzer.Python\**\venv\**;..\StockAnalyzer.Python\training\artifacts\**;..\StockAnalyzer.Python\tests\**;..\StockAnalyzer.Python\tickers.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <Link>StockAnalyzer.Python\%(RecursiveDir)%(Filename)%(Extension)</Link>
     </None>

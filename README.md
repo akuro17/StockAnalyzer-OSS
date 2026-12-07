@@ -131,7 +131,7 @@ Verify initial application startup:
 
 ## Workspace Layout
 
-Fresh builds, release packages, and the first launch prepare the `Data/` directory tree (and seed `StockAnalyzer.Python/tickers.json` with `["^GSPC"]`) to store your workspace files:
+Fresh builds and release packages prepare the `Data/` directory tree (and first GUI launch creates `StockAnalyzer.Python/tickers.json` with `["^GSPC"]` if it does not exist yet, preserving existing lists on overwrite upgrades) to store your workspace files:
 
 ```text
 Data/

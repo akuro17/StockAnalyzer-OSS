@@ -35,6 +35,7 @@ public static class DataDirectoryLayout
             StripDataPrefix(DrawingFileNames.FolderName) + "/" + PathDiscovery.DrawingIconFolderName,
             PathDiscovery.DynamicPeriodDriversFolderName,
             PathDiscovery.ExperimentsFolderName,
+            PathDiscovery.FundamentalsFolderName,
             PathDiscovery.IndicatorDefaultsFolderName,
             StripDataPrefix(MarketDataSettings.DefaultMetadataDataPath),
             PathDiscovery.ModelsFolderName,

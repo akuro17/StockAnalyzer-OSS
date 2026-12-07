@@ -42,6 +42,8 @@ public sealed class McpStdoutPurityTests
         "sa_build_template",
         "sa_validate_condition_tree",
         "sa_calculate_drawing_values",
+        "sa_get_fundamentals",
+        "sa_run_rebalance_backtest",
     };
 
     private const string Entry = """{"left":{"price":"Close"},"comparison":"GreaterThan","right":{"price":"Close","offset":1}}""";
@@ -95,6 +97,8 @@ public sealed class McpStdoutPurityTests
             (22, McpTestSupport.CallMessage(22, "sa_nothing", "{}")),
             (23, McpTestSupport.CallMessage(23, "sa_list_ticker_groups", "{}")),
             (70, McpTestSupport.CallMessage(70, "sa_list_result_handles", "{}")),
+            (71, McpTestSupport.CallMessage(71, "sa_get_fundamentals", """{"symbols":["NOSUCH"],"fields":["FiledRevenue"]}""")),
+            (72, McpTestSupport.CallMessage(72, "sa_run_rebalance_backtest", """{"symbols":["NOSUCH"],"rankBy":[{"price":"Close","direction":"Descending"}],"holdings":1,"startDate":"2024-01-01","endDate":"2024-12-31"}""")),
             (24, McpTestSupport.CallMessage(24, "sa_calculate_chart_series", """{"symbol":"NOSUCH","timeFrame":"D1","chartType":"HeikinAshi"}""")),
             (25, McpTestSupport.CallMessage(25, "sa_check_portfolio_rl_preflight", """{"symbols":["NOSUCH1","NOSUCH2"]}""")),
             (26, McpTestSupport.CallMessage(26, "sa_check_rl_playback_preflight", """{"modelId":"NOSUCH"}""")),

@@ -28,6 +28,14 @@ public class ScreenerIndicatorSideConfig
     /// </summary>
     public int Offset { get; set; }
 
+    public const int MinFiscalOffset = 0;
+    public const int MaxFiscalOffset = 19;
+
+    /// <summary>
+    /// Point-in-time fiscal-year lookback offset (0 = latest filing as of evaluation date, 1..19 = prior fiscal years).
+    /// </summary>
+    public int FiscalOffset { get; set; }
+
     /// <summary>
     /// The specific output series name selected for evaluation (e.g., "Main", "Signal", "UpperBand").
     /// </summary>
@@ -120,9 +128,10 @@ public class ScreenerIndicatorSideConfig
     /// </summary>
     public string GetColumnHeaderTitle()
     {
-        if (!string.IsNullOrWhiteSpace(CustomDisplayName)) return CustomDisplayName;
+        string fiscalLabel = FiscalOffset > 0 ? $" [FY-{FiscalOffset}]" : string.Empty;
+        if (!string.IsNullOrWhiteSpace(CustomDisplayName)) return $"{CustomDisplayName}{fiscalLabel}";
         string paramStr = FormattedParameters;
-        return $"{DisplayName}{paramStr}{FrameLabel(TimeFrame)}";
+        return $"{DisplayName}{paramStr}{FrameLabel(TimeFrame)}{fiscalLabel}";
     }
 
     /// <summary>
@@ -158,6 +167,7 @@ public class ScreenerIndicatorSideConfig
             Parameters = Parameters != null ? new Dictionary<string, object>(Parameters) : new Dictionary<string, object>(),
             TimeFrame = TimeFrame,
             Offset = Offset,
+            FiscalOffset = FiscalOffset,
             OutputName = OutputName,
             CategoryType = CategoryType,
             CustomDisplayName = CustomDisplayName

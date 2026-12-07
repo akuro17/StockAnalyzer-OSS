@@ -78,6 +78,18 @@ public interface IScreenerService
         => Task.FromResult(baseContext);
 
     /// <summary>
+    /// Precomputes point-in-time filed fundamental columns (<see cref="Models.Screener.ScreenerFiledColumns"/>) across <paramref name="symbols"/>
+    /// (both with and without <paramref name="asOfDate"/>) and chains them onto <paramref name="baseContext"/>.
+    /// </summary>
+    Task<Models.Screener.IScreenerEvaluationContext?> EvaluateFiledColumnsAsync(
+        IReadOnlyList<string> symbols,
+        IReadOnlyCollection<Models.Screener.FiledLookupKey> columns,
+        DateOnly? asOfDate,
+        Models.Screener.IScreenerEvaluationContext? baseContext,
+        CancellationToken ct)
+        => Task.FromResult(baseContext);
+
+    /// <summary>
     /// Reads the bars of the comparison symbols a condition names (<see cref="Models.Screener.ScreenerComparisonRequirement.Spellings"/>), once, for the scan of the overload above.
     /// The bars come from the same data service and have the same length as the bars of the screened symbols (the history <paramref name="condition"/> needs; 0 = all);
     /// every spelling of one instrument (<c>7203.T</c> / <c>7203-T</c>) is registered, so each lookup is an exact hit, and an instrument without bars is absent

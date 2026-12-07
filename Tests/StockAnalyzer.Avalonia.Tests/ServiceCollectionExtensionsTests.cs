@@ -429,6 +429,30 @@ public class ServiceCollectionExtensionsTests
         Assert.IsType<StockAnalyzer.Core.Services.Analysis.MarketBreadthSeriesProvider>(breadthProvider);
         Assert.Same(breadthProvider, second);
     }
+
+    [Fact]
+    public async System.Threading.Tasks.Task AddCommonServices_RegistersPointInTimeFundamentalsAndSplitDividendSources()
+    {
+        var services = new ServiceCollection();
+        services.AddCommonServices(new ConfigurationBuilder().Build());
+        await using var provider = services.BuildServiceProvider();
+
+        var fundamentals = provider.GetRequiredService<StockAnalyzer.Core.ReadOnly.IReadOnlyFundamentalsSource>();
+        var splitDividend = provider.GetRequiredService<StockAnalyzer.Core.ReadOnly.ISplitDividendSource>();
+
+        Assert.IsType<StockAnalyzer.Core.ReadOnly.ParquetFundamentalsSource>(fundamentals);
+        Assert.IsType<StockAnalyzer.Core.ReadOnly.ParquetSplitDividendSource>(splitDividend);
+        Assert.Same(fundamentals, provider.GetRequiredService<StockAnalyzer.Core.ReadOnly.IReadOnlyFundamentalsSource>());
+        Assert.Same(splitDividend, provider.GetRequiredService<StockAnalyzer.Core.ReadOnly.ISplitDividendSource>());
+
+        var screener = provider.GetRequiredService<StockAnalyzer.Core.Services.IScreenerService>();
+        var gateway = provider.GetRequiredService<StockAnalyzer.Core.ReadOnly.IReadOnlyStockAnalyzerGateway>();
+        const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        Assert.Same(fundamentals, typeof(StockAnalyzer.Core.Services.ScreenerService).GetField("_fundamentalsSource", fields)!.GetValue(screener));
+        Assert.Same(splitDividend, typeof(StockAnalyzer.Core.Services.ScreenerService).GetField("_splitDividendSource", fields)!.GetValue(screener));
+        Assert.Same(fundamentals, typeof(StockAnalyzer.Core.ReadOnly.ReadOnlyStockAnalyzerGateway).GetField("_fundamentalsSource", fields)!.GetValue(gateway));
+        Assert.Same(splitDividend, typeof(StockAnalyzer.Core.ReadOnly.ReadOnlyStockAnalyzerGateway).GetField("_splitDividendSource", fields)!.GetValue(gateway));
+    }
 }
 
 [Collection("ReadOnlyDataRoot")]

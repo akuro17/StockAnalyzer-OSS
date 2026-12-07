@@ -1,13 +1,18 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
+using System.Xml.Linq;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.ReadOnly;
+using StockAnalyzer.Core.Services;
 using StockAnalyzer.TestSupport;
 using Xunit;
 
@@ -57,23 +62,50 @@ public sealed class FreshInstallLayoutConfigurationTests : IDisposable
     }
 
     [Fact]
-    public void OssExportScript_SeedsDefaultTickersFromExampleAfterScrubbingLocalTickers()
+    public void OssExportScript_ScrubsLocalTickersWithoutSeedingTickersJson()
     {
         string script = File.ReadAllText(Path.Combine(RepoRoot.Value, ".agent", "skills", "sa_release_file", "scripts", "prepare_oss_files.ps1"));
         Assert.Contains("tickers.example.json", script, StringComparison.Ordinal);
         Assert.Contains("Remove-Item -Path $TickersJsonPath -Force", script, StringComparison.Ordinal);
-        Assert.Contains("Copy-Item -Path $TickersExamplePath -Destination $TickersJsonPath -Force", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("Copy-Item -Path $TickersExamplePath -Destination $TickersJsonPath", script, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void FreshInstallLayoutTargets_ExcludesTickersJsonAndDoesNotSeedOrCopyIt()
+    {
+        string targetsPath = Path.Combine(RepoRoot.Value, "StockAnalyzer.Core", "FreshInstallLayout.targets");
+        string targets = File.ReadAllText(targetsPath);
+        Assert.Contains(@"..\StockAnalyzer.Python\tickers.json", targets, StringComparison.Ordinal);
+        Assert.DoesNotContain(@"DestinationFiles=""$(_FreshInstallRepoRoot)/StockAnalyzer.Python/tickers.json""", targets, StringComparison.Ordinal);
+        Assert.DoesNotContain(@"DestinationFiles=""$(TargetDir)StockAnalyzer.Python/tickers.json""", targets, StringComparison.Ordinal);
+        Assert.DoesNotContain(@"DestinationFiles=""$(PublishDir)StockAnalyzer.Python/tickers.json""", targets, StringComparison.Ordinal);
+
+        XDocument targetsDoc = XDocument.Load(targetsPath);
+        string? sharedExcludesRaw = targetsDoc.Descendants("_FreshInstallPythonExcludes").FirstOrDefault()?.Value;
+        Assert.False(string.IsNullOrWhiteSpace(sharedExcludesRaw));
+
+        XDocument avaloniaDoc = XDocument.Load(Path.Combine(RepoRoot.Value, "StockAnalyzer.Avalonia", "StockAnalyzer.Avalonia.csproj"));
+        XElement pythonNone = Assert.Single(avaloniaDoc.Descendants("None"), e => (string?)e.Attribute("Include") == @"..\StockAnalyzer.Python\**\*");
+        string? avaloniaExcludesRaw = (string?)pythonNone.Attribute("Exclude");
+        Assert.False(string.IsNullOrWhiteSpace(avaloniaExcludesRaw));
+
+        string[] sharedExcludes = sharedExcludesRaw!.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        string[] avaloniaExcludes = avaloniaExcludesRaw!.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        Assert.Equal(sharedExcludes.Order(StringComparer.Ordinal), avaloniaExcludes.Order(StringComparer.Ordinal));
     }
 
     [Theory]
     [InlineData(".github/workflows/publish-dev.yml")]
     [InlineData(".github/workflows/publish-release.yml")]
-    public void PublishWorkflows_VerifyFreshInstallDataTreeAndZipEntries(string relativeWorkflowPath)
+    public void PublishWorkflows_VerifyFreshInstallDataTreeAndAbsenceOfTickersJsonInZipEntries(string relativeWorkflowPath)
     {
         string content = File.ReadAllText(Path.Combine(RepoRoot.Value, relativeWorkflowPath.Replace('/', Path.DirectorySeparatorChar)));
-        Assert.Contains("Verify fresh install Data directories and tickers.json in publish output", content, StringComparison.Ordinal);
+        Assert.Contains("Verify fresh install Data directories and absence of tickers.json in publish output", content, StringComparison.Ordinal);
         Assert.Contains("Verify fresh install entries in ZIP archive", content, StringComparison.Ordinal);
-        Assert.Contains("StockAnalyzer.Python/tickers.json", content, StringComparison.Ordinal);
+        Assert.Contains("StockAnalyzer.Python/tickers.json must not be bundled in ./publish", content, StringComparison.Ordinal);
+        Assert.Contains("StockAnalyzer.Python/tickers.json must not be included in ZIP archive", content, StringComparison.Ordinal);
+        Assert.Contains("if ($entries.Contains('StockAnalyzer.Python/tickers.json'))", content, StringComparison.Ordinal);
+        Assert.Contains("StockAnalyzer.Python/tickers.example.json", content, StringComparison.Ordinal);
         Assert.Contains("StockAnalyzer.Core/FreshInstallLayout.targets", content, StringComparison.Ordinal);
         Assert.Contains("_StockAnalyzerDataDirectory", content, StringComparison.Ordinal);
     }
@@ -86,14 +118,13 @@ public sealed class FreshInstallLayoutConfigurationTests : IDisposable
     }
 
     [Fact]
-    public async Task FreshInstallLayout_IsCompleteForReadOnlyMcpGatewayAndReturnsSp500WithoutMutations()
+    public async Task FreshInstallLayout_RequiresStartupCreationForTickersJsonAndReturnsSp500WithoutMutationsAfterInit()
     {
         string dataRoot = Path.Combine(_tempRoot, "Data");
         DataDirectoryLayout.EnsureAllDirectories(dataRoot);
         string pythonDir = Path.Combine(_tempRoot, "StockAnalyzer.Python");
         Directory.CreateDirectory(pythonDir);
         string tickersPath = Path.Combine(pythonDir, "tickers.json");
-        File.Copy(Path.Combine(RepoRoot.Value, "StockAnalyzer.Python", "tickers.example.json"), tickersPath);
 
         var settings = new MarketDataSettings
         {
@@ -103,6 +134,23 @@ public sealed class FreshInstallLayoutConfigurationTests : IDisposable
             MetadataPath = Path.Combine(dataRoot, "Metadata"),
             TickerListPath = tickersPath,
         };
+
+        // Pre-launch fresh package: tickers.json does not exist yet and ReadOnlyDataTree must not create it.
+        ReadOnlyDataTree beforeLaunch = ReadOnlyDataTree.Probe(settings);
+        Assert.False(beforeLaunch.IsComplete);
+        Assert.Equal(new[] { nameof(MarketDataSettings.TickerListPath) }, beforeLaunch.MissingItems);
+        Assert.False(File.Exists(tickersPath));
+
+        // Writable GUI startup creates tickers.json with ["^GSPC"] when missing.
+        using (var db = new DuckDBConnectionManager(NullLogger<DuckDBConnectionManager>.Instance))
+        {
+            _ = new ParquetMarketDataProvider(
+                db,
+                UnavailablePythonService.Instance,
+                Options.Create(settings),
+                NullLogger<ParquetMarketDataProvider>.Instance);
+        }
+        Assert.True(File.Exists(tickersPath));
 
         ReadOnlyDataTree tree = ReadOnlyDataTree.Probe(settings);
         Assert.True(tree.IsComplete);

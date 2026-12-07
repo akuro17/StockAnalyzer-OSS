@@ -29,6 +29,13 @@ public interface IScreenerCatalogProvider
     IReadOnlyList<ScreenerCatalogItem> GetCatalogItemsForScreener(IIndicatorFactory? indicatorFactory = null) => GetCatalogItems(indicatorFactory);
 
     /// <summary>
+    /// Overload of <see cref="GetCatalogItemsForScreener(IIndicatorFactory?)"/> allowing MCP hosts to include point-in-time
+    /// filed fundamental columns (<see cref="ScreenerFiledColumns"/>) while GUI, backtest, and scatter catalogs keep <paramref name="includeFiledColumns"/> false.
+    /// </summary>
+    IReadOnlyList<ScreenerCatalogItem> GetCatalogItemsForScreener(IIndicatorFactory? indicatorFactory, bool includeFiledColumns)
+        => GetCatalogItemsForScreener(indicatorFactory);
+
+    /// <summary>
     /// Gets default indicator settings for a specified indicator type.
     /// </summary>
     /// <param name="type">The indicator type.</param>

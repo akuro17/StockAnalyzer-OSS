@@ -142,6 +142,18 @@ public interface IReadOnlyStockAnalyzerGateway
         CancellationToken cancellationToken = default)
         => Task.FromResult(baseContext);
 
+    /// <summary>
+    /// Precomputes point-in-time filed fundamental columns (<see cref="ScreenerFiledColumns"/>) across <paramref name="symbols"/>
+    /// (both with and without <paramref name="asOfDate"/>) and chains them onto <paramref name="baseContext"/>.
+    /// </summary>
+    Task<IScreenerEvaluationContext?> EvaluateFiledContextAsync(
+        IReadOnlyList<string> symbols,
+        IReadOnlyCollection<FiledLookupKey> columns,
+        DateOnly? asOfDate,
+        IScreenerEvaluationContext? baseContext,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult(baseContext);
+
     Task<IReadOnlyList<string>> RunScreenerAsync(
         IReadOnlyList<string> symbols,
         IScreeningCondition condition,

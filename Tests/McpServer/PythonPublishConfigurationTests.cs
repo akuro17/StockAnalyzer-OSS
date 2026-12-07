@@ -47,10 +47,11 @@ public sealed class PythonPublishConfigurationTests
         @"..\StockAnalyzer.Python\**\venv\**",
         @"..\StockAnalyzer.Python\training\artifacts\**",
         @"..\StockAnalyzer.Python\tests\**",
+        @"..\StockAnalyzer.Python\tickers.json",
     };
 
     [Fact]
-    public void TheApplicationProjectExcludesOnlyEnvironmentsCachesArtifactsAndTests()
+    public void TheApplicationProjectExcludesOnlyEnvironmentsCachesArtifactsTestsAndTickersJson()
     {
         XDocument project = XDocument.Load(Path.Combine(RepoRoot.Value, "StockAnalyzer.Avalonia", "StockAnalyzer.Avalonia.csproj"));
         XElement item = Assert.Single(project.Descendants("None"), element => (string?)element.Attribute("Include") == PythonInclude);

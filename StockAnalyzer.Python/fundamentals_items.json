@@ -1,0 +1,286 @@
+{
+  "schemaVersion": 1,
+  "description": "Single Source of Truth for canonical point-in-time fundamental item definitions shared between Python ingestion/extraction and C# evaluation.",
+  "items": [
+    {
+      "key": "Revenue",
+      "kind": "duration",
+      "unitKind": "money",
+      "nonNegative": true,
+      "outflowPositive": false
+    },
+    {
+      "key": "CostOfRevenue",
+      "kind": "duration",
+      "unitKind": "money",
+      "nonNegative": true,
+      "outflowPositive": false
+    },
+    {
+      "key": "GrossProfit",
+      "kind": "duration",
+      "unitKind": "money",
+      "nonNegative": false,
+      "outflowPositive": false
+    },
+    {
+      "key": "SellingGeneralAdmin",
+      "kind": "duration",
+      "unitKind": "money",
+      "nonNegative": true,
+      "outflowPositive": false
+    },
+    {
+      "key": "OperatingIncome",
+      "kind": "duration",
+      "unitKind": "money",
+      "nonNegative": false,
+      "outflowPositive": false
+    },
+    {
+      "key": "InterestExpense",
+      "kind": "duration",
+      "unitKind": "money",
+      "nonNegative": true,
+      "outflowPositive": false
+    },
+    {
+      "key": "PretaxIncome",
+      "kind": "duration",
+      "unitKind": "money",
+      "nonNegative": false,
+      "outflowPositive": false
+    },
+    {
+      "key": "IncomeTaxExpense",
+      "kind": "duration",
+      "unitKind": "money",
+      "nonNegative": false,
+      "outflowPositive": false
+    },
+    {
+      "key": "NetIncomeParent",
+      "kind": "duration",
+      "unitKind": "money",
+      "nonNegative": false,
+      "outflowPositive": false
+    },
+    {
+      "key": "EpsBasic",
+      "kind": "duration",
+      "unitKind": "perShare",
+      "nonNegative": false,
+      "outflowPositive": false
+    },
+    {
+      "key": "CashAndEquivalents",
+      "kind": "instant",
+      "unitKind": "money",
+      "nonNegative": true,
+      "outflowPositive": false
+    },
+    {
+      "key": "AccountsReceivable",
+      "kind": "instant",
+      "unitKind": "money",
+      "nonNegative": true,
+      "outflowPositive": false
+    },
+    {
+      "key": "Inventories",
+      "kind": "instant",
+      "unitKind": "money",
+      "nonNegative": true,
+      "outflowPositive": false
+    },
+    {
+      "key": "CurrentAssets",
+      "kind": "instant",
+      "unitKind": "money",
+      "nonNegative": true,
+      "outflowPositive": false
+    },
+    {
+      "key": "PropertyPlantEquipmentNet",
+      "kind": "instant",
+      "unitKind": "money",
+      "nonNegative": true,
+      "outflowPositive": false
+    },
+    {
+      "key": "TotalAssets",
+      "kind": "instant",
+      "unitKind": "money",
+      "nonNegative": true,
+      "outflowPositive": false
+    },
+    {
+      "key": "AccountsPayable",
+      "kind": "instant",
+      "unitKind": "money",
+      "nonNegative": true,
+      "outflowPositive": false
+    },
+    {
+      "key": "ShortTermDebt",
+      "kind": "instant",
+      "unitKind": "money",
+      "nonNegative": true,
+      "outflowPositive": false
+    },
+    {
+      "key": "CurrentPortionLongTermDebt",
+      "kind": "instant",
+      "unitKind": "money",
+      "nonNegative": true,
+      "outflowPositive": false
+    },
+    {
+      "key": "CurrentLiabilities",
+      "kind": "instant",
+      "unitKind": "money",
+      "nonNegative": true,
+      "outflowPositive": false
+    },
+    {
+      "key": "BondsPayable",
+      "kind": "instant",
+      "unitKind": "money",
+      "nonNegative": true,
+      "outflowPositive": false
+    },
+    {
+      "key": "LongTermDebt",
+      "kind": "instant",
+      "unitKind": "money",
+      "nonNegative": true,
+      "outflowPositive": false
+    },
+    {
+      "key": "TotalLiabilities",
+      "kind": "instant",
+      "unitKind": "money",
+      "nonNegative": true,
+      "outflowPositive": false
+    },
+    {
+      "key": "RetainedEarnings",
+      "kind": "instant",
+      "unitKind": "money",
+      "nonNegative": false,
+      "outflowPositive": false
+    },
+    {
+      "key": "NoncontrollingInterests",
+      "kind": "instant",
+      "unitKind": "money",
+      "nonNegative": false,
+      "outflowPositive": false
+    },
+    {
+      "key": "ShareholdersEquity",
+      "kind": "instant",
+      "unitKind": "money",
+      "nonNegative": false,
+      "outflowPositive": false
+    },
+    {
+      "key": "TotalEquity",
+      "kind": "instant",
+      "unitKind": "money",
+      "nonNegative": false,
+      "outflowPositive": false
+    },
+    {
+      "key": "SharesIssued",
+      "kind": "instant",
+      "unitKind": "shares",
+      "nonNegative": true,
+      "outflowPositive": false
+    },
+    {
+      "key": "TreasuryShares",
+      "kind": "instant",
+      "unitKind": "shares",
+      "nonNegative": true,
+      "outflowPositive": false
+    },
+    {
+      "key": "OperatingCashFlow",
+      "kind": "duration",
+      "unitKind": "money",
+      "nonNegative": false,
+      "outflowPositive": false
+    },
+    {
+      "key": "DepreciationAmortization",
+      "kind": "duration",
+      "unitKind": "money",
+      "nonNegative": true,
+      "outflowPositive": false
+    },
+    {
+      "key": "CapitalExpenditure",
+      "kind": "duration",
+      "unitKind": "money",
+      "nonNegative": true,
+      "outflowPositive": true
+    },
+    {
+      "key": "ShortTermDebtNetChange",
+      "kind": "duration",
+      "unitKind": "money",
+      "nonNegative": false,
+      "outflowPositive": false
+    },
+    {
+      "key": "LongTermDebtProceeds",
+      "kind": "duration",
+      "unitKind": "money",
+      "nonNegative": true,
+      "outflowPositive": false
+    },
+    {
+      "key": "LongTermDebtRepayments",
+      "kind": "duration",
+      "unitKind": "money",
+      "nonNegative": true,
+      "outflowPositive": true
+    },
+    {
+      "key": "BondProceeds",
+      "kind": "duration",
+      "unitKind": "money",
+      "nonNegative": true,
+      "outflowPositive": false
+    },
+    {
+      "key": "BondRepayments",
+      "kind": "duration",
+      "unitKind": "money",
+      "nonNegative": true,
+      "outflowPositive": true
+    },
+    {
+      "key": "DividendsPaid",
+      "kind": "duration",
+      "unitKind": "money",
+      "nonNegative": true,
+      "outflowPositive": true
+    },
+    {
+      "key": "TreasuryStockPurchase",
+      "kind": "duration",
+      "unitKind": "money",
+      "nonNegative": true,
+      "outflowPositive": true
+    },
+    {
+      "key": "StockIssuanceProceeds",
+      "kind": "duration",
+      "unitKind": "money",
+      "nonNegative": true,
+      "outflowPositive": false
+    }
+  ]
+}

@@ -290,6 +290,9 @@ public partial class IndicatorRegistrationViewModel : ViewModelBase, IDisposable
     [ObservableProperty]
     private int _leftOffset;
 
+    [ObservableProperty]
+    private int _leftFiscalOffset;
+
     // ===== Right Side (Target) Configuration Properties =====
 
     [ObservableProperty]
@@ -312,6 +315,9 @@ public partial class IndicatorRegistrationViewModel : ViewModelBase, IDisposable
 
     [ObservableProperty]
     private int _rightOffset;
+
+    [ObservableProperty]
+    private int _rightFiscalOffset;
 
     private const decimal DefaultRightNumericValue = 50m;
 
@@ -878,7 +884,8 @@ public partial class IndicatorRegistrationViewModel : ViewModelBase, IDisposable
             LeftIndicatorSettings,
             LeftSelectedOutput,
             LeftSelectedTimeFrameItem?.Value ?? TimeFrame.D1,
-            LeftOffset);
+            LeftOffset,
+            LeftFiscalOffset);
 
         ScreenerIndicatorSideConfig rightConfig = new();
         if (RightTargetMode == RightHandTargetMode.Indicator && RightSelectedIndicator != null)
@@ -888,7 +895,8 @@ public partial class IndicatorRegistrationViewModel : ViewModelBase, IDisposable
                 RightIndicatorSettings,
                 RightSelectedOutput,
                 RightSelectedTimeFrameItem?.Value ?? TimeFrame.D1,
-                RightOffset);
+                RightOffset,
+                RightFiscalOffset);
         }
 
         var entry = new ScreenerIndicatorEntry
@@ -913,7 +921,8 @@ public partial class IndicatorRegistrationViewModel : ViewModelBase, IDisposable
         CoreIndicatorSettings? settings,
         string outputName,
         TimeFrame timeFrame,
-        int offset)
+        int offset,
+        int fiscalOffset = 0)
     {
         var category = catalogItem?.CategoryType ?? ScreenerItemCategoryType.Indicator;
         var config = new ScreenerIndicatorSideConfig
@@ -922,6 +931,7 @@ public partial class IndicatorRegistrationViewModel : ViewModelBase, IDisposable
             OutputName = outputName ?? "Main",
             TimeFrame = timeFrame,
             Offset = offset,
+            FiscalOffset = fiscalOffset,
             CategoryType = category,
             CustomDisplayName = (category == ScreenerItemCategoryType.Column || catalogItem?.IndicatorType == IndicatorType.Price)
                 ? (catalogItem?.DisplayName ?? catalogItem?.ShortName ?? string.Empty)

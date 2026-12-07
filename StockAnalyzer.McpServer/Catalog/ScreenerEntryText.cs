@@ -23,9 +23,10 @@ internal static class ScreenerEntryText
     /// <summary>The indicator with its parameters, or the price, column or pattern name (the side's own DisplayName would read "SMA (Market Cap)" for a column).</summary>
     public static string DescribeSide(ScreenerIndicatorSideConfig side)
     {
+        string fiscalLabel = side.FiscalOffset > 0 ? $" [FY-{side.FiscalOffset}]" : string.Empty;
         string title = side.CategoryType == ScreenerItemCategoryType.Indicator && side.IndicatorType != IndicatorType.Price
             ? side.GetColumnHeaderTitle()
-            : side.OutputName + (ScreenerSideFrames.ReadsBars(side) ? ScreenerIndicatorSideConfig.FrameLabel(side.TimeFrame) : string.Empty);
+            : side.OutputName + (ScreenerSideFrames.ReadsBars(side) ? ScreenerIndicatorSideConfig.FrameLabel(side.TimeFrame) : string.Empty) + fiscalLabel;
         return side.Offset > 0 ? $"{title} [{side.Offset} bars back]" : title;
     }
 }

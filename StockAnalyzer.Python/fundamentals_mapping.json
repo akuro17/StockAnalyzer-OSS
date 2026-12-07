@@ -1,0 +1,458 @@
+{
+  "mappingVersion": 1,
+  "description": "Ordered exact prefixed XBRL element mappings observed in real EDINET and SEC sample filings.",
+  "items": {
+    "Revenue": {
+      "usgaap": [
+        "us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax",
+        "us-gaap:Revenues",
+        "us-gaap:SalesRevenueNet"
+      ],
+      "jgaap": [
+        "jppfs_cor:NetSales",
+        "jppfs_cor:OperatingRevenue1",
+        "jppfs_cor:OperatingRevenue2",
+        "jppfs_cor:OrdinaryIncomeBNK"
+      ],
+      "ifrs": [
+        "jpigp_cor:RevenueIFRS",
+        "jpigp_cor:RevenueFromExternalCustomersIFRS",
+        "jpcrp_cor:RevenueIFRSSummaryOfBusinessResults"
+      ]
+    },
+    "CostOfRevenue": {
+      "usgaap": [
+        "us-gaap:CostOfRevenue",
+        "us-gaap:CostOfGoodsAndServicesSold"
+      ],
+      "jgaap": [
+        "jppfs_cor:CostOfSales"
+      ],
+      "ifrs": [
+        "jpigp_cor:CostOfSalesIFRS"
+      ]
+    },
+    "GrossProfit": {
+      "usgaap": [
+        "us-gaap:GrossProfit"
+      ],
+      "jgaap": [
+        "jppfs_cor:GrossProfit"
+      ],
+      "ifrs": [
+        "jpigp_cor:GrossProfitIFRS"
+      ]
+    },
+    "SellingGeneralAdmin": {
+      "usgaap": [
+        "us-gaap:SellingGeneralAndAdministrativeExpense",
+        "us-gaap:GeneralAndAdministrativeExpense"
+      ],
+      "jgaap": [
+        "jppfs_cor:SellingGeneralAndAdministrativeExpenses"
+      ],
+      "ifrs": [
+        "jpigp_cor:SellingGeneralAndAdministrativeExpensesIFRS"
+      ]
+    },
+    "OperatingIncome": {
+      "usgaap": [
+        "us-gaap:OperatingIncomeLoss"
+      ],
+      "jgaap": [
+        "jppfs_cor:OperatingIncome"
+      ],
+      "ifrs": [
+        "jpigp_cor:OperatingProfitLossIFRS"
+      ]
+    },
+    "InterestExpense": {
+      "usgaap": [
+        "us-gaap:InterestExpense",
+        "us-gaap:InterestExpenseNonoperating"
+      ],
+      "jgaap": [
+        "jppfs_cor:InterestExpensesNOE",
+        "jppfs_cor:InterestOnBorrowingsAndRediscountsOEBNK"
+      ],
+      "ifrs": [
+        "jpigp_cor:FinancialLiabilitiesMeasuredAtAmortizedCostInterestExpensesIFRS"
+      ]
+    },
+    "PretaxIncome": {
+      "usgaap": [
+        "us-gaap:IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
+        "us-gaap:IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments"
+      ],
+      "jgaap": [
+        "jppfs_cor:IncomeBeforeIncomeTaxes"
+      ],
+      "ifrs": [
+        "jpigp_cor:ProfitLossBeforeTaxIFRS",
+        "jpcrp_cor:ProfitLossBeforeTaxIFRSSummaryOfBusinessResults"
+      ]
+    },
+    "IncomeTaxExpense": {
+      "usgaap": [
+        "us-gaap:IncomeTaxExpenseBenefit"
+      ],
+      "jgaap": [
+        "jppfs_cor:IncomeTaxes"
+      ],
+      "ifrs": [
+        "jpigp_cor:IncomeTaxExpenseIFRS"
+      ]
+    },
+    "NetIncomeParent": {
+      "usgaap": [
+        "us-gaap:NetIncomeLoss"
+      ],
+      "jgaap": [
+        "jppfs_cor:ProfitLossAttributableToOwnersOfParent",
+        "jpcrp_cor:ProfitLossAttributableToOwnersOfParentSummaryOfBusinessResults"
+      ],
+      "ifrs": [
+        "jpigp_cor:ProfitLossAttributableToOwnersOfParentIFRS",
+        "jpcrp_cor:ProfitLossAttributableToOwnersOfParentIFRSSummaryOfBusinessResults"
+      ]
+    },
+    "EpsBasic": {
+      "usgaap": [
+        "us-gaap:EarningsPerShareBasic"
+      ],
+      "jgaap": [
+        "jpcrp_cor:BasicEarningsLossPerShareSummaryOfBusinessResults"
+      ],
+      "ifrs": [
+        "jpigp_cor:BasicEarningsLossPerShareIFRS",
+        "jpcrp_cor:BasicEarningsLossPerShareIFRSSummaryOfBusinessResults"
+      ]
+    },
+    "CashAndEquivalents": {
+      "usgaap": [
+        "us-gaap:CashAndCashEquivalentsAtCarryingValue"
+      ],
+      "jgaap": [
+        "jppfs_cor:CashAndCashEquivalents",
+        "jpcrp_cor:CashAndCashEquivalentsSummaryOfBusinessResults"
+      ],
+      "ifrs": [
+        "jpigp_cor:CashAndCashEquivalentsIFRS",
+        "jpcrp_cor:CashAndCashEquivalentsIFRSSummaryOfBusinessResults"
+      ]
+    },
+    "AccountsReceivable": {
+      "usgaap": [
+        "us-gaap:AccountsReceivableNetCurrent"
+      ],
+      "jgaap": [
+        "jppfs_cor:NotesAndAccountsReceivableTrade",
+        "jppfs_cor:AccountsReceivableTrade"
+      ],
+      "ifrs": [
+        "jpigp_cor:TradeAndOtherReceivablesCAIFRS"
+      ]
+    },
+    "Inventories": {
+      "usgaap": [
+        "us-gaap:InventoryNet"
+      ],
+      "jgaap": [
+        "jppfs_cor:Inventories",
+        "jppfs_cor:OtherInventories"
+      ],
+      "ifrs": [
+        "jpigp_cor:InventoriesCAIFRS"
+      ]
+    },
+    "CurrentAssets": {
+      "usgaap": [
+        "us-gaap:AssetsCurrent"
+      ],
+      "jgaap": [
+        "jppfs_cor:CurrentAssets"
+      ],
+      "ifrs": [
+        "jpigp_cor:CurrentAssetsIFRS"
+      ]
+    },
+    "PropertyPlantEquipmentNet": {
+      "usgaap": [
+        "us-gaap:PropertyPlantAndEquipmentNet"
+      ],
+      "jgaap": [
+        "jppfs_cor:PropertyPlantAndEquipment"
+      ],
+      "ifrs": [
+        "jpigp_cor:PropertyPlantAndEquipmentIFRS"
+      ]
+    },
+    "TotalAssets": {
+      "usgaap": [
+        "us-gaap:Assets"
+      ],
+      "jgaap": [
+        "jppfs_cor:Assets",
+        "jpcrp_cor:TotalAssetsSummaryOfBusinessResults"
+      ],
+      "ifrs": [
+        "jpigp_cor:AssetsIFRS",
+        "jpcrp_cor:TotalAssetsIFRSSummaryOfBusinessResults"
+      ]
+    },
+    "AccountsPayable": {
+      "usgaap": [
+        "us-gaap:AccountsPayableCurrent"
+      ],
+      "jgaap": [
+        "jppfs_cor:NotesAndAccountsPayableTrade",
+        "jppfs_cor:AccountsPayableTrade"
+      ],
+      "ifrs": [
+        "jpigp_cor:TradeAndOtherPayablesCLIFRS"
+      ]
+    },
+    "ShortTermDebt": {
+      "usgaap": [
+        "us-gaap:ShortTermBorrowings"
+      ],
+      "jgaap": [
+        "jppfs_cor:ShortTermLoansPayable",
+        "jppfs_cor:ShortTermBondsPayable"
+      ],
+      "ifrs": [
+        "jpigp_cor:BondsAndBorrowingsCLIFRS"
+      ]
+    },
+    "CurrentPortionLongTermDebt": {
+      "usgaap": [
+        "us-gaap:LongTermDebtCurrent"
+      ],
+      "jgaap": [],
+      "ifrs": []
+    },
+    "CurrentLiabilities": {
+      "usgaap": [
+        "us-gaap:LiabilitiesCurrent"
+      ],
+      "jgaap": [
+        "jppfs_cor:CurrentLiabilities"
+      ],
+      "ifrs": [
+        "jpigp_cor:TotalCurrentLiabilitiesIFRS"
+      ]
+    },
+    "BondsPayable": {
+      "usgaap": [],
+      "jgaap": [
+        "jppfs_cor:BondsPayable"
+      ],
+      "ifrs": []
+    },
+    "LongTermDebt": {
+      "usgaap": [
+        "us-gaap:LongTermDebtNoncurrent"
+      ],
+      "jgaap": [
+        "jppfs_cor:LongTermLoansPayable"
+      ],
+      "ifrs": [
+        "jpigp_cor:BondsAndBorrowingsNCLIFRS"
+      ]
+    },
+    "TotalLiabilities": {
+      "usgaap": [
+        "us-gaap:Liabilities"
+      ],
+      "jgaap": [
+        "jppfs_cor:Liabilities"
+      ],
+      "ifrs": [
+        "jpigp_cor:LiabilitiesIFRS"
+      ]
+    },
+    "RetainedEarnings": {
+      "usgaap": [
+        "us-gaap:RetainedEarningsAccumulatedDeficit"
+      ],
+      "jgaap": [
+        "jppfs_cor:RetainedEarnings"
+      ],
+      "ifrs": [
+        "jpigp_cor:RetainedEarningsIFRS"
+      ]
+    },
+    "NoncontrollingInterests": {
+      "usgaap": [
+        "us-gaap:MinorityInterest"
+      ],
+      "jgaap": [
+        "jppfs_cor:NonControllingInterests"
+      ],
+      "ifrs": [
+        "jpigp_cor:NonControllingInterestsIFRS"
+      ]
+    },
+    "ShareholdersEquity": {
+      "usgaap": [
+        "us-gaap:StockholdersEquity"
+      ],
+      "jgaap": [],
+      "ifrs": [
+        "jpigp_cor:EquityAttributableToOwnersOfParentIFRS",
+        "jpcrp_cor:EquityAttributableToOwnersOfParentIFRSSummaryOfBusinessResults"
+      ]
+    },
+    "TotalEquity": {
+      "usgaap": [
+        "us-gaap:StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+        "us-gaap:StockholdersEquity"
+      ],
+      "jgaap": [
+        "jppfs_cor:NetAssets",
+        "jpcrp_cor:NetAssetsSummaryOfBusinessResults"
+      ],
+      "ifrs": [
+        "jpigp_cor:EquityIFRS"
+      ]
+    },
+    "SharesIssued": {
+      "usgaap": [
+        "dei:EntityCommonStockSharesOutstanding"
+      ],
+      "jgaap": [
+        "jpcrp_cor:TotalNumberOfIssuedSharesSummaryOfBusinessResults",
+        "jpcrp_cor:NumberOfSharesIssuedSharesVotingRights"
+      ],
+      "ifrs": [
+        "jpcrp_cor:TotalNumberOfIssuedSharesSummaryOfBusinessResults",
+        "jpcrp_cor:NumberOfSharesIssuedSharesVotingRights"
+      ]
+    },
+    "TreasuryShares": {
+      "usgaap": [],
+      "jgaap": [
+        "jpcrp_cor:TotalNumberOfSharesHeldTreasurySharesEtc",
+        "jpcrp_cor:NumberOfSharesHeldInOwnNameTreasurySharesEtc"
+      ],
+      "ifrs": [
+        "jpcrp_cor:TotalNumberOfSharesHeldTreasurySharesEtc",
+        "jpcrp_cor:NumberOfSharesHeldInOwnNameTreasurySharesEtc"
+      ]
+    },
+    "OperatingCashFlow": {
+      "usgaap": [
+        "us-gaap:NetCashProvidedByUsedInOperatingActivities"
+      ],
+      "jgaap": [
+        "jppfs_cor:NetCashProvidedByUsedInOperatingActivities",
+        "jpcrp_cor:NetCashProvidedByUsedInOperatingActivitiesSummaryOfBusinessResults"
+      ],
+      "ifrs": [
+        "jpigp_cor:NetCashProvidedByUsedInOperatingActivitiesIFRS",
+        "jpcrp_cor:CashFlowsFromUsedInOperatingActivitiesIFRSSummaryOfBusinessResults"
+      ]
+    },
+    "DepreciationAmortization": {
+      "usgaap": [
+        "us-gaap:DepreciationDepletionAndAmortization",
+        "us-gaap:DepreciationAndAmortization",
+        "us-gaap:Depreciation"
+      ],
+      "jgaap": [
+        "jppfs_cor:DepreciationAndAmortizationOpeCF"
+      ],
+      "ifrs": [
+        "jpigp_cor:DepreciationAndAmortizationOpeCFIFRS"
+      ]
+    },
+    "CapitalExpenditure": {
+      "usgaap": [
+        "us-gaap:PaymentsToAcquirePropertyPlantAndEquipment"
+      ],
+      "jgaap": [
+        "jppfs_cor:PurchaseOfPropertyPlantAndEquipmentInvCF"
+      ],
+      "ifrs": [
+        "jpigp_cor:PurchaseOfPropertyPlantAndEquipmentInvCFIFRS"
+      ]
+    },
+    "ShortTermDebtNetChange": {
+      "usgaap": [
+        "us-gaap:ProceedsFromRepaymentsOfShortTermDebt"
+      ],
+      "jgaap": [
+        "jppfs_cor:NetIncreaseDecreaseInShortTermLoansPayableFinCF"
+      ],
+      "ifrs": [
+        "jpigp_cor:NetIncreaseDecreaseInShortTermBorrowingsFinCFIFRS"
+      ]
+    },
+    "LongTermDebtProceeds": {
+      "usgaap": [
+        "us-gaap:ProceedsFromIssuanceOfLongTermDebt"
+      ],
+      "jgaap": [
+        "jppfs_cor:ProceedsFromLongTermLoansPayableFinCF"
+      ],
+      "ifrs": []
+    },
+    "LongTermDebtRepayments": {
+      "usgaap": [
+        "us-gaap:RepaymentsOfLongTermDebt",
+        "us-gaap:RepaymentsOfLongTermDebtAndCapitalSecurities"
+      ],
+      "jgaap": [
+        "jppfs_cor:RepaymentOfLongTermLoansPayableFinCF"
+      ],
+      "ifrs": [
+        "jpigp_cor:RepaymentsOfLongTermBorrowingsFinCFIFRS"
+      ]
+    },
+    "BondProceeds": {
+      "usgaap": [],
+      "jgaap": [
+        "jppfs_cor:ProceedsFromIssuanceOfBondsFinCF"
+      ],
+      "ifrs": []
+    },
+    "BondRepayments": {
+      "usgaap": [],
+      "jgaap": [],
+      "ifrs": []
+    },
+    "DividendsPaid": {
+      "usgaap": [
+        "us-gaap:PaymentsOfDividendsCommonStock",
+        "us-gaap:PaymentsOfDividends"
+      ],
+      "jgaap": [
+        "jppfs_cor:CashDividendsPaidFinCF"
+      ],
+      "ifrs": [
+        "jpigp_cor:DividendsPaidFinCFIFRS"
+      ]
+    },
+    "TreasuryStockPurchase": {
+      "usgaap": [
+        "us-gaap:PaymentsForRepurchaseOfCommonStock"
+      ],
+      "jgaap": [
+        "jppfs_cor:PurchaseOfTreasuryStockFinCF",
+        "jppfs_cor:PurchaseOfTreasuryStock"
+      ],
+      "ifrs": [
+        "jpigp_cor:PaymentsForPurchaseOfTreasurySharesFinCFIFRS",
+        "jpigp_cor:PurchaseOfTreasurySharesSSIFRS"
+      ]
+    },
+    "StockIssuanceProceeds": {
+      "usgaap": [
+        "us-gaap:ProceedsFromIssuanceOfSharesUnderIncentiveAndShareBasedCompensationPlansIncludingStockOptions",
+        "us-gaap:ProceedsFromIssuanceOfSharesUnderIncentiveAndShareBasedCompensationPlans"
+      ],
+      "jgaap": [],
+      "ifrs": []
+    }
+  }
+}

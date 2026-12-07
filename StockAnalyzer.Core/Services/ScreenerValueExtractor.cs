@@ -300,6 +300,12 @@ public class ScreenerValueExtractor : IScreenerValueExtractor
     private static decimal? CrossSectionalValue(CrossSectionalColumnDefinition definition, ScreenerIndicatorSideConfig config, string? symbol, IScreenerEvaluationContext? evaluationContext)
         => config.Offset == 0 ? definition.Select(evaluationContext?.GetCrossSectionalScore(symbol, definition.MetricMember)) : null;
 
+    private static decimal? FiledValueOf(ScreenerFiledColumnDefinition definition, ScreenerIndicatorSideConfig config, string? symbol, IScreenerEvaluationContext? evaluationContext)
+        => config.Offset == 0 ? evaluationContext?.GetFiled(symbol, definition.MemberName, config.FiscalOffset)?.Value : null;
+
+    /// <summary>True when <paramref name="side"/> names a point-in-time filed fundamental column (<see cref="ScreenerFiledColumns"/>).</summary>
+    public static bool IsFiledColumn(ScreenerIndicatorSideConfig? side) => ScreenerFiledColumns.TryResolve(side, out _);
+
     private static readonly CoreCandleData[] ProbeBar = { new(DateTime.MinValue, 0m, 0m, 0m, 0m, 0L) };
 
     /// <summary>True when the Column names a value read from the bar series (Open, Close, Change, ...) rather than from the fundamentals.</summary>
@@ -347,6 +353,11 @@ public class ScreenerValueExtractor : IScreenerValueExtractor
             if (ScreenerCrossSectionalColumns.TryResolve(config, out CrossSectionalColumnDefinition crossSectional))
             {
                 return CrossSectionalValue(crossSectional, config, symbol, evaluationContext);
+            }
+
+            if (ScreenerFiledColumns.TryResolve(config, out ScreenerFiledColumnDefinition filed))
+            {
+                return FiledValueOf(filed, config, symbol, evaluationContext);
             }
 
             // A value read from the bar series is missing when its bar does not exist; fundamentals ignore the Offset.
@@ -460,6 +471,11 @@ public class ScreenerValueExtractor : IScreenerValueExtractor
             if (ScreenerCrossSectionalColumns.TryResolve(config, out CrossSectionalColumnDefinition crossSectional))
             {
                 return CrossSectionalValue(crossSectional, config, symbol, evaluationContext);
+            }
+
+            if (ScreenerFiledColumns.TryResolve(config, out ScreenerFiledColumnDefinition filed))
+            {
+                return FiledValueOf(filed, config, symbol, evaluationContext);
             }
 
             if (hasBar && TryGetColumnOhlcValue(config, candles[targetIdx], targetIdx, candles, out decimal ohlcVal))

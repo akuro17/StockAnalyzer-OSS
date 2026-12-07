@@ -80,6 +80,52 @@ public sealed class FilterTickersToolTests : IDisposable
         return runtime.Dispatcher;
     }
 
+    [Fact]
+    public async Task ScreenerConditionTree_EvaluatesFiledColumns_WhileRulesRejectThem()
+    {
+        string fundDir = Path.Combine(_fixture.Root, "Fundamentals");
+        Directory.CreateDirectory(fundDir);
+        WriteFacts(fundDir, Msft, ("TotalAssets", 1000m, new DateOnly(2025, 12, 31), new DateOnly(2026, 2, 15)), ("Revenue", 500m, new DateOnly(2025, 12, 31), new DateOnly(2026, 2, 15)));
+        WriteFacts(fundDir, Aapl, ("TotalAssets", 1000m, new DateOnly(2025, 12, 31), new DateOnly(2026, 2, 15)), ("Revenue", 100m, new DateOnly(2025, 12, 31), new DateOnly(2026, 2, 15)));
+
+        var dispatcher = await StartAsync();
+        using var ok = await McpTestSupport.CallAsync(
+            dispatcher,
+            "sa_filter_tickers",
+            """{"symbols":["MSFT","AAPL"],"screener":{"conditionTree":{"left":{"column":"Filed Revenue"},"comparison":"GreaterThan","right":300}}}""");
+        Assert.False(McpTestSupport.IsError(ok!));
+        Assert.Equal(new[] { Msft }, McpTestSupport.Structured(ok!).GetProperty("matches").EnumerateArray().Select(e => e.GetProperty("symbol").GetString()).ToArray());
+
+        // Inline rules do not read filed columns.
+        using var badRule = await McpTestSupport.CallAsync(
+            dispatcher,
+            "sa_filter_tickers",
+            """{"symbols":["MSFT"],"rules":[{"field":"Filed Revenue","operator":">","value":"300"}]}""");
+        Assert.True(McpTestSupport.IsError(badRule!));
+        Assert.Equal("INVALID_ARGUMENT", McpTestSupport.ErrorCodeOf(badRule!));
+    }
+
+    private static void WriteFacts(string fundamentalsDir, string symbol, params (string Item, decimal Value, DateOnly PeriodEnd, DateOnly FiledDate)[] rows)
+    {
+        string path = Path.Combine(fundamentalsDir, $"{symbol}.facts.parquet");
+        string escaped = ParquetMarketDataProvider.FormatDuckDbPath(path);
+        var values = rows.Select(r =>
+            FormattableString.Invariant(
+                $"(CAST(1 AS INTEGER), CAST(1 AS INTEGER), '{symbol}', '{r.Item}', DATE '{r.PeriodEnd.AddDays(-364):yyyy-MM-dd}', DATE '{r.PeriodEnd:yyyy-MM-dd}', DATE '{r.PeriodEnd:yyyy-MM-dd}', CAST({r.Value} AS DECIMAL(28, 4)), 'USD', 'Consolidated', 'USGAAP', 'EDGAR', 'DOC-{r.PeriodEnd:yyyyMMdd}', '10-K', 'us-gaap:{r.Item}', DATE '{r.FiledDate:yyyy-MM-dd}', TIMESTAMP '2026-07-01 00:00:00')"));
+
+        using var conn = new DuckDB.NET.Data.DuckDBConnection("DataSource=:memory:");
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"""
+            COPY (
+                SELECT * FROM (VALUES
+                    {string.Join(",\n                    ", values)}
+                ) AS t(schema_version, mapping_version, symbol, item, period_start, period_end, split_basis_date, value, unit, consolidation, standard, source, doc_id, form, element, filed_date, ingested_at)
+            ) TO '{escaped}' (FORMAT PARQUET)
+            """;
+        cmd.ExecuteNonQuery();
+    }
+
     private static async Task<JsonDocument> CallAsync(McpMessageDispatcher dispatcher, string argumentsJson)
         => (await McpTestSupport.CallAsync(dispatcher, "sa_filter_tickers", argumentsJson))!;
 

@@ -361,12 +361,15 @@ public sealed class RunScreenerToolTests : IDisposable
         Assert.Contains("Business Summary", unavailable);
         Assert.Contains("Notes", unavailable);
         Assert.Empty(offered.Intersect(unavailable, StringComparer.OrdinalIgnoreCase));
-        // The screener catalog is the one of the Screener (the plain catalog plus the relative columns only the Screener offers).
-        Assert.Equal(provider.GetCatalogItemsForScreener(Factory).Count(i => i.CategoryType == ScreenerItemCategoryType.Column), offered.Length + unavailable.Length);
+        // The screener catalog is the one of the Screener (the plain catalog plus the relative columns and MCP-only point-in-time filed columns).
+        Assert.Equal(provider.GetCatalogItemsForScreener(Factory, includeFiledColumns: true).Count(i => i.CategoryType == ScreenerItemCategoryType.Column), offered.Length + unavailable.Length);
         Assert.Equal(
-            provider.GetCatalogItems(Factory).Count(i => i.CategoryType == ScreenerItemCategoryType.Column) + ScreenerCrossSectionalColumns.All.Count,
+            provider.GetCatalogItems(Factory).Count(i => i.CategoryType == ScreenerItemCategoryType.Column)
+            + ScreenerCrossSectionalColumns.All.Count
+            + ScreenerFiledColumns.All.Count,
             offered.Length + unavailable.Length);
         Assert.All(ScreenerCrossSectionalColumns.All, definition => Assert.Contains(definition.Name, offered));
+        Assert.All(ScreenerFiledColumns.All, definition => Assert.Contains(definition.Name, offered));
         Assert.True(offered.Length > 60);
     }
 
@@ -832,5 +835,94 @@ public sealed class RunScreenerToolTests : IDisposable
 
         // Close above 150 holds for 7203-T and MSFT only (see the fixture), and the percentile above 20 for MSFT, AAPL, ZZZ.
         Assert.Equal(new[] { "MSFT" }, Matched(response));
+    }
+
+    [Fact]
+    public async Task FiledColumns_SupportAsOfDateFiscalOffsetSortByAndFiledDataGaps()
+    {
+        string fundDir = Path.Combine(_fixture.Root, "Fundamentals");
+        Directory.CreateDirectory(fundDir);
+        // Seed MSFT with 2 years and 7203-T with 1 year of Revenue relative to today so neither is stale (>550d); AAPL and ZZZ have no store (NoStore).
+        DateOnly today = DateOnly.FromDateTime(DateTime.Now);
+        DateOnly msftOldEnd = today.AddDays(-425);
+        DateOnly msftNewEnd = today.AddDays(-60);
+        DateOnly toyotaEnd = today.AddDays(-400);
+        DateOnly asOf = today.AddDays(-350);
+
+        SeedFactsParquet(fundDir, "MSFT",
+            ("TotalAssets", 1000m, msftOldEnd, msftOldEnd.AddDays(30)),
+            ("Revenue", 300m, msftOldEnd, msftOldEnd.AddDays(30)),
+            ("TotalAssets", 1200m, msftNewEnd, msftNewEnd.AddDays(30)),
+            ("Revenue", 600m, msftNewEnd, msftNewEnd.AddDays(30)));
+        SeedFactsParquet(fundDir, "7203-T",
+            ("TotalAssets", 2000m, toyotaEnd, toyotaEnd.AddDays(30)),
+            ("Revenue", 450m, toyotaEnd, toyotaEnd.AddDays(30)));
+
+        // Re-seed daily bars covering asOfDate so historical scan has bars.
+        ParquetFixtureBuilder.SeedDailyOhlcv(_fixture.DailyDirectory, "MSFT", 700);
+        ParquetFixtureBuilder.SeedDailyOhlcv(_fixture.DailyDirectory, "7203-T", 700);
+
+        var dispatcher = await StartAsync();
+
+        // As of `asOf`: MSFT latest Revenue is 300 (msftNewEnd filing invisible!), 7203-T is 450, AAPL/ZZZ are NoStore.
+        using var asOfResp = await McpTestSupport.CallAsync(
+            dispatcher,
+            "sa_run_screener",
+            $$$"""{"conditionTree":{"left":{"column":"Filed Revenue"},"comparison":"GreaterThan","right":200},"asOfDate":"{{{asOf:yyyy-MM-dd}}}","sortBy":{"column":"Filed Revenue"},"sortDirection":"Descending","includeMatchedValues":true}""");
+        Assert.False(McpTestSupport.IsError(asOfResp!));
+        JsonElement asOfJson = McpTestSupport.Structured(asOfResp!);
+        Assert.Equal(new[] { "7203-T", "MSFT" }, Matched(asOfResp!));
+        Assert.Equal(2, asOfJson.GetProperty("filedDataGaps").GetProperty("NoStore").GetInt32());
+
+        // Without asOfDate: fiscalOffset=1 reads MSFT prior year (300) and gives MissingPriorYear for 7203-T.
+        using var offsetResp = await McpTestSupport.CallAsync(
+            dispatcher,
+            "sa_run_screener",
+            """{"conditionTree":{"left":{"column":"Filed Revenue","fiscalOffset":1},"comparison":"GreaterThan","right":200},"includeMatchedValues":true}""");
+        Assert.False(McpTestSupport.IsError(offsetResp!));
+        JsonElement offsetJson = McpTestSupport.Structured(offsetResp!);
+        Assert.Equal(new[] { "MSFT" }, Matched(offsetResp!));
+        Assert.Equal(1, offsetJson.GetProperty("filedDataGaps").GetProperty("MissingPriorYear").GetInt32());
+        Assert.Equal(2, offsetJson.GetProperty("filedDataGaps").GetProperty("NoStore").GetInt32());
+
+        // Refusals: fiscalOffset on non-filed column, bar offset != 0 on filed column, snapshot column with asOfDate
+        using var badFiscal = await RunAsync(dispatcher, """{"left":{"column":"Trailing P/E","fiscalOffset":1},"comparison":"GreaterThan","right":5}""");
+        Assert.Equal(ToolErrorCodes.InvalidArgument, Code(badFiscal));
+        Assert.Equal("conditionTree.left.fiscalOffset", Param(badFiscal));
+
+        using var badBarOffset = await RunAsync(dispatcher, """{"left":{"column":"Filed Revenue","offset":1},"comparison":"GreaterThan","right":5}""");
+        Assert.Equal(ToolErrorCodes.InvalidArgument, Code(badBarOffset));
+        Assert.Equal("conditionTree.left.offset", Param(badBarOffset));
+
+        using var badSnapshot = await RunAsync(dispatcher, """{"left":{"column":"Trailing P/E"},"comparison":"GreaterThan","right":5}""", ""","asOfDate":"2025-07-01" """);
+        Assert.Equal(ToolErrorCodes.InvalidArgument, Code(badSnapshot));
+        Assert.Equal("conditionTree.left.column", Param(badSnapshot));
+
+        // sa_get_capabilities with includeScreenerCatalog stays well within response size limits.
+        using var caps = await McpTestSupport.CallAsync(dispatcher, "sa_get_capabilities", """{"includeIndicators":false,"includeScreenerCatalog":true}""");
+        Assert.False(McpTestSupport.IsError(caps!));
+        string capsText = McpTestSupport.Structured(caps!).GetRawText();
+        Assert.True(Encoding.UTF8.GetByteCount(capsText) < 256 * 1024);
+    }
+
+    private static void SeedFactsParquet(string fundamentalsDir, string symbol, params (string Item, decimal Value, DateOnly PeriodEnd, DateOnly FiledDate)[] rows)
+    {
+        string path = Path.Combine(fundamentalsDir, $"{symbol}.facts.parquet");
+        string escaped = ParquetMarketDataProvider.FormatDuckDbPath(path);
+        var values = rows.Select(r =>
+            FormattableString.Invariant(
+                $"(CAST(1 AS INTEGER), CAST(1 AS INTEGER), '{symbol}', '{r.Item}', DATE '{r.PeriodEnd.AddDays(-364):yyyy-MM-dd}', DATE '{r.PeriodEnd:yyyy-MM-dd}', DATE '{r.PeriodEnd:yyyy-MM-dd}', CAST({r.Value} AS DECIMAL(28, 4)), 'USD', 'Consolidated', 'USGAAP', 'EDGAR', 'DOC-{r.PeriodEnd:yyyyMMdd}', '10-K', 'us-gaap:{r.Item}', DATE '{r.FiledDate:yyyy-MM-dd}', TIMESTAMP '2026-07-01 00:00:00')"));
+
+        using var conn = new DuckDB.NET.Data.DuckDBConnection("DataSource=:memory:");
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"""
+            COPY (
+                SELECT * FROM (VALUES
+                    {string.Join(",\n                    ", values)}
+                ) AS t(schema_version, mapping_version, symbol, item, period_start, period_end, split_basis_date, value, unit, consolidation, standard, source, doc_id, form, element, filed_date, ingested_at)
+            ) TO '{escaped}' (FORMAT PARQUET)
+            """;
+        cmd.ExecuteNonQuery();
     }
 }

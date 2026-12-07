@@ -5,6 +5,7 @@ using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Constants;
 using StockAnalyzer.Core.Interfaces;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.Fundamentals;
 using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Models.Screener;
@@ -351,6 +352,23 @@ internal sealed class RunScreenerTool : IMcpTool
             }
         }
 
+        IReadOnlyList<FiledLookupKey> filedColumns = ScreenerFiledInspector.ReferencedColumns(
+            leaves.Select(static leaf => leaf.Entry),
+            sortSide?.Side);
+        if (universe.Count > 0 && filedColumns.Count > 0)
+        {
+            evaluationContext = await _gateway.EvaluateFiledContextAsync(
+                universe,
+                filedColumns,
+                asOf,
+                evaluationContext,
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        SortedDictionary<string, int>? filedDataGaps = filedColumns.Count > 0
+            ? ComputeFiledDataGaps(universe, filedColumns, evaluationContext)
+            : null;
+
         ScreenerBarsResult screened;
         ScreenerSideFramesResult? framesResult = null;
         if (runSideFrames is not null)
@@ -537,6 +555,17 @@ internal sealed class RunScreenerTool : IMcpTool
                 WriteValues(writer, leaves, returned, candles!, metadata!, secondary, evaluationContext);
             }
 
+            if (filedDataGaps is not null)
+            {
+                writer.WriteStartObject("filedDataGaps");
+                foreach (KeyValuePair<string, int> gap in filedDataGaps)
+                {
+                    writer.WriteNumber(gap.Key, gap.Value);
+                }
+
+                writer.WriteEndObject();
+            }
+
             writer.WriteEndObject();
         });
     }
@@ -684,6 +713,35 @@ internal sealed class RunScreenerTool : IMcpTool
         }
 
         return keys;
+    }
+
+    private static SortedDictionary<string, int> ComputeFiledDataGaps(
+        IReadOnlyList<string> universe,
+        IReadOnlyList<FiledLookupKey> filedColumns,
+        IScreenerEvaluationContext? evaluationContext)
+    {
+        var gaps = new SortedDictionary<string, int>(StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string symbol in universe)
+        {
+            if (!seen.Add(symbol))
+            {
+                continue;
+            }
+
+            foreach (FiledLookupKey col in filedColumns)
+            {
+                FiledValue? value = evaluationContext?.GetFiled(symbol, col.Member, col.FiscalOffset);
+                FiledReason reason = value?.Reason ?? FiledReason.NoStore;
+                if (reason != FiledReason.None)
+                {
+                    string key = reason.ToString();
+                    gaps[key] = gaps.TryGetValue(key, out int current) ? current + 1 : 1;
+                }
+            }
+        }
+
+        return gaps;
     }
 
     /// <summary>The comparison symbols the enabled entries of a saved template name, with the path of the entry side that holds each.</summary>

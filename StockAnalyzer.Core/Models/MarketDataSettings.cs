@@ -11,6 +11,7 @@ public class MarketDataSettings
     public const string DefaultMetadataDataPath = "Data/Metadata";
     public const string DefaultWeeklyDataPath = "Data/Weekly";
     public const string DefaultMonthlyDataPath = "Data/Monthly";
+    public const string DefaultFundamentalsDataPath = "Data/Fundamentals";
     public const string DefaultTickerListPath = "StockAnalyzer.Python/tickers.json";
 
     /// <summary>
@@ -37,6 +38,12 @@ public class MarketDataSettings
     /// Path to the master ticker list JSON file.
     /// </summary>
     public string? TickerListPath { get; set; } = DefaultTickerListPath;
+
+    /// <summary>
+    /// Optional base directory path for point-in-time fundamentals Parquet files.
+    /// When null, resolved next to a rooted <see cref="DailyDataPath"/> or under <c>Data/Fundamentals</c>.
+    /// </summary>
+    public string? FundamentalsDataPath { get; set; } = null;
 
     /// <summary>
     /// RS Rating: a symbol whose latest daily bar is more than this many calendar days older than the latest bar of the universe is left out of the
@@ -78,6 +85,7 @@ public class MarketDataSettings
             (nameof(WeeklyDataPath), WeeklyDataPath),
             (nameof(MonthlyDataPath), MonthlyDataPath),
             (nameof(MetadataPath), MetadataPath),
+            (nameof(FundamentalsDataPath), FundamentalsDataPath),
             (nameof(TickerListPath), TickerListPath)
         };
 

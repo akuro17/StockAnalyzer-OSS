@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using StockAnalyzer.Core.Analysis;
 using StockAnalyzer.Core.Models.Analysis;
+using StockAnalyzer.Core.Models.Fundamentals;
 
 namespace StockAnalyzer.Core.Models.Screener;
 
@@ -47,6 +48,34 @@ public interface IScreenerEvaluationContext
     /// tool, computes them before the scan and the scan then does not compute them a second time). False for a context of an as-of date.
     /// </summary>
     bool HasCrossSectionalMetric(string metricMember) => false;
+
+    /// <summary>
+    /// Precomputed point-in-time fundamental value for <paramref name="symbol"/>, <paramref name="member"/>, and <paramref name="fiscalOffset"/>;
+    /// <c>null</c> when not precomputed. Not blocked by <see cref="AsOfDate"/>.
+    /// </summary>
+    FiledValue? GetFiled(string? symbol, string member, int fiscalOffset) => null;
+
+    /// <summary>
+    /// True when (<paramref name="member"/>, <paramref name="fiscalOffset"/>) was already precomputed for this scan.
+    /// </summary>
+    bool HasFiled(string member, int fiscalOffset) => false;
+}
+
+/// <summary>
+/// Key identifying a precomputed point-in-time filed column by canonical member name and fiscal-year offset.
+/// </summary>
+public readonly record struct FiledLookupKey(string Member, int FiscalOffset);
+
+public sealed class FiledLookupKeyComparer : IEqualityComparer<FiledLookupKey>
+{
+    public static FiledLookupKeyComparer Instance { get; } = new();
+
+    public bool Equals(FiledLookupKey x, FiledLookupKey y)
+        => x.FiscalOffset == y.FiscalOffset
+           && StringComparer.OrdinalIgnoreCase.Equals(x.Member, y.Member);
+
+    public int GetHashCode(FiledLookupKey obj)
+        => HashCode.Combine(StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Member), obj.FiscalOffset);
 }
 
 /// <summary>
@@ -68,6 +97,7 @@ public sealed class ScreenerEvaluationContext : IScreenerEvaluationContext
     private readonly bool _blockRsRating;
     private readonly bool _blockCrossSectional;
     private readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, CrossSectionalScore>>? _crossSectional;
+    private readonly IReadOnlyDictionary<FiledLookupKey, IReadOnlyDictionary<string, FiledValue>>? _filed;
 
     public ScreenerEvaluationContext(IReadOnlyDictionary<string, int>? rsRatings)
         : this(rsRatings, universeBreadths: null, scanTimeFrame: null, asOfDate: null, blockRsRating: false, inner: null)
@@ -89,7 +119,8 @@ public sealed class ScreenerEvaluationContext : IScreenerEvaluationContext
         DateOnly? asOfDate,
         bool blockRsRating,
         IScreenerEvaluationContext? inner,
-        IReadOnlyDictionary<string, IReadOnlyDictionary<string, CrossSectionalScore>>? crossSectional = null)
+        IReadOnlyDictionary<string, IReadOnlyDictionary<string, CrossSectionalScore>>? crossSectional = null,
+        IReadOnlyDictionary<FiledLookupKey, IReadOnlyDictionary<string, FiledValue>>? filed = null)
     {
         _rsRatings = rsRatings ?? new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         _universeBreadths = universeBreadths;
@@ -99,6 +130,7 @@ public sealed class ScreenerEvaluationContext : IScreenerEvaluationContext
         _blockCrossSectional = blockRsRating; // the same rule: today's snapshot is never combined with a past date
         _inner = inner;
         _crossSectional = crossSectional;
+        _filed = filed;
     }
 
     /// <inheritdoc />
@@ -152,6 +184,49 @@ public sealed class ScreenerEvaluationContext : IScreenerEvaluationContext
         => !_blockCrossSectional
            && !AsOfDate.HasValue
            && ((_crossSectional?.ContainsKey(metricMember) ?? false) || (_inner?.HasCrossSectionalMetric(metricMember) ?? false));
+
+    /// <inheritdoc />
+    public FiledValue? GetFiled(string? symbol, string member, int fiscalOffset)
+    {
+        if (string.IsNullOrWhiteSpace(symbol) || string.IsNullOrWhiteSpace(member))
+        {
+            return null;
+        }
+
+        if (_filed != null
+            && _filed.TryGetValue(new FiledLookupKey(member, fiscalOffset), out IReadOnlyDictionary<string, FiledValue>? bySymbol)
+            && bySymbol.TryGetValue(symbol, out FiledValue value))
+        {
+            return value;
+        }
+
+        return _inner?.GetFiled(symbol, member, fiscalOffset);
+    }
+
+    /// <inheritdoc />
+    public bool HasFiled(string member, int fiscalOffset)
+        => !string.IsNullOrWhiteSpace(member)
+           && ((_filed?.ContainsKey(new FiledLookupKey(member, fiscalOffset)) ?? false) || (_inner?.HasFiled(member, fiscalOffset) ?? false));
+
+    /// <summary>
+    /// Creates a context that adds precomputed point-in-time filed values to <paramref name="inner"/> (if any),
+    /// forwarding all other lookups (including RS Rating, universe breadth, cross-sectional, and as-of date).
+    /// </summary>
+    public static IScreenerEvaluationContext WithFiled(
+        IScreenerEvaluationContext? inner,
+        IReadOnlyDictionary<FiledLookupKey, IReadOnlyDictionary<string, FiledValue>> filedValues)
+    {
+        ArgumentNullException.ThrowIfNull(filedValues);
+        return new ScreenerEvaluationContext(
+            rsRatings: null,
+            universeBreadths: null,
+            scanTimeFrame: null,
+            asOfDate: null,
+            blockRsRating: false,
+            inner,
+            crossSectional: null,
+            filed: filedValues);
+    }
 
     /// <summary>
     /// Creates a context that adds the cross-sectional <paramref name="scores"/> (metric member, then symbol, ignoring case) to <paramref name="inner"/> (if any),

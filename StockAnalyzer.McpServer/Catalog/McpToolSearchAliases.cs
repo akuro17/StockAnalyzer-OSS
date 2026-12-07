@@ -42,6 +42,9 @@ internal static class McpToolSearchAliases
                 "wfa", "overfitting", "out_of_sample", "oos", "rolling_window", "robustness"),
             ["sa_run_portfolio_backtest"] = Aliases(
                 "portfolio", "rebalance", "multi_asset", "allocation", "sharpe", "drawdown"),
+            ["sa_run_rebalance_backtest"] = Aliases(
+                "rebalance", "periodic_rebalance", "monthly", "quarterly", "annual",
+                "turnover", "delisted", "survivorship", "rank_by", "holdings", "fundamental_backtest"),
             ["sa_analyze_portfolio_risk"] = Aliases(
                 "var", "cvar", "beta", "volatility", "sharpe", "sortino", "drawdown",
                 "correlation", "risk", "value_at_risk"),
@@ -68,6 +71,10 @@ internal static class McpToolSearchAliases
                 "fft", "hilbert", "autocorrelation", "dominant_cycle", "periodogram", "spectral"),
             ["sa_list_result_handles"] = Aliases(
                 "handles", "result_handles", "result_id", "screener_results", "cache"),
+            ["sa_get_fundamentals"] = Aliases(
+                "fundamentals", "financials", "edinet", "edgar", "sec", "xbrl",
+                "point_in_time", "pit", "filing", "income_statement", "balance_sheet",
+                "cash_flow", "eps", "market_cap", "f_score", "altman_z", "beneish_m"),
         };
 
         return map.ToFrozenDictionary(StringComparer.Ordinal);

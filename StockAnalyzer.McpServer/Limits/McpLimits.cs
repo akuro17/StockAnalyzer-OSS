@@ -101,6 +101,24 @@ public sealed class McpLimits
     public int MaxPortfolioBacktestSymbols { get; set; } = 50;
 
     /// <summary>
+    /// Most universe symbols one sa_run_rebalance_backtest call may evaluate; more is LIMIT_EXCEEDED (the list is never cut).
+    /// Standard value: 500.
+    /// </summary>
+    public int MaxRebalanceUniverseSymbols { get; set; } = 500;
+
+    /// <summary>
+    /// Maximum target holdings N one sa_run_rebalance_backtest call may hold at a time; more is LIMIT_EXCEEDED.
+    /// Standard value: 50.
+    /// </summary>
+    public int MaxRebalanceHoldings { get; set; } = 50;
+
+    /// <summary>
+    /// Maximum rebalance evaluation dates one sa_run_rebalance_backtest call may step over; more is LIMIT_EXCEEDED.
+    /// Standard value: 120.
+    /// </summary>
+    public int MaxRebalanceDates { get; set; } = 120;
+
+    /// <summary>
     /// Most symbols one sa_calculate_indicators_batch call may evaluate; more is LIMIT_EXCEEDED (the list is never cut).
     /// Standard value: 50 (owner decision U-05, 2026-11-16).
     /// </summary>

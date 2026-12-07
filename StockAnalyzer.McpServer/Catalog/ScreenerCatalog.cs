@@ -2,6 +2,7 @@ using System.Reflection;
 using StockAnalyzer.Core.Analysis;
 using StockAnalyzer.Core.Interfaces;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.Fundamentals;
 using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Models.Screener;
@@ -30,7 +31,7 @@ internal sealed class ScreenerCatalog
 
     public ScreenerCatalog(IScreenerCatalogProvider catalogProvider, IIndicatorFactory factory)
     {
-        _items = new Lazy<Items>(() => Items.Build(catalogProvider.GetCatalogItemsForScreener(factory)));
+        _items = new Lazy<Items>(() => Items.Build(catalogProvider.GetCatalogItemsForScreener(factory, includeFiledColumns: true)));
     }
 
     /// <summary>Columns a condition can use, in catalogue order. A text column (Sector, Industry, Region, Name, Tag) is compared with text, every other one with a number.</summary>
@@ -49,7 +50,21 @@ internal sealed class ScreenerCatalog
     public IReadOnlyList<ScreenerCatalogName> Prices => _items.Value.PriceItems.Select(item => ToName(item, false)).ToList();
 
     /// <summary>The column of that short name (case-insensitive), whether or not it can be evaluated; see <see cref="IsEvaluable"/>.</summary>
-    public ScreenerCatalogItem? FindColumn(string name) => Find(_items.Value.ColumnItems, name);
+    public ScreenerCatalogItem? FindColumn(string name)
+    {
+        ScreenerCatalogItem? direct = Find(_items.Value.ColumnItems, name);
+        if (direct is not null)
+        {
+            return direct;
+        }
+
+        if (ScreenerFiledColumns.TryFind(name, out ScreenerFiledColumnDefinition filed))
+        {
+            return Find(_items.Value.ColumnItems, filed.Name);
+        }
+
+        return null;
+    }
 
     public bool IsEvaluable(ScreenerCatalogItem column) => _items.Value.Evaluable.Contains(column.ShortName);
 
@@ -148,6 +163,18 @@ internal sealed class ScreenerCatalog
                     metric => (IReadOnlyDictionary<string, CrossSectionalScore>)new Dictionary<string, CrossSectionalScore>(StringComparer.OrdinalIgnoreCase) { [ProbeSymbol] = ProbeCrossSectionalScore },
                     StringComparer.Ordinal));
 
+            var probeFiledValues = new Dictionary<string, decimal>(StringComparer.Ordinal);
+            var probeFiledContextMap = new Dictionary<FiledLookupKey, IReadOnlyDictionary<string, FiledValue>>(ScreenerFiledColumns.All.Count, FiledLookupKeyComparer.Instance);
+            int nextFiled = FirstProbeValue + 500;
+            foreach (ScreenerFiledColumnDefinition filedDef in ScreenerFiledColumns.All)
+            {
+                decimal val = nextFiled++;
+                probeFiledValues[filedDef.MemberName] = val;
+                probeFiledContextMap[new FiledLookupKey(filedDef.MemberName, 0)] =
+                    new Dictionary<string, FiledValue>(StringComparer.OrdinalIgnoreCase) { [ProbeSymbol] = FiledValue.Of(val) };
+            }
+            IScreenerEvaluationContext probeFiledContext = ScreenerEvaluationContext.WithFiled(null, probeFiledContextMap);
+
             var evaluable = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (ScreenerCatalogItem column in columns)
             {
@@ -177,6 +204,18 @@ internal sealed class ScreenerCatalog
                 if (ScreenerCrossSectionalColumns.TryResolve(side, out CrossSectionalColumnDefinition derived))
                 {
                     if (ScreenerValueExtractor.Default.ExtractValueNullable(side, bars, metadata, null, ProbeSymbol, probeCrossSectionalContext) == derived.Select(ProbeCrossSectionalScore))
+                    {
+                        evaluable.Add(column.ShortName);
+                    }
+
+                    continue;
+                }
+
+                // A point-in-time filed column is read from the evaluation context.
+                if (ScreenerFiledColumns.TryResolve(side, out ScreenerFiledColumnDefinition filed))
+                {
+                    if (ScreenerValueExtractor.Default.ExtractValueNullable(side, bars, metadata, null, ProbeSymbol, probeFiledContext)
+                        == probeFiledValues[filed.MemberName])
                     {
                         evaluable.Add(column.ShortName);
                     }

@@ -87,6 +87,7 @@ public sealed class ScreenerTemplateEvaluator : IScreenerTemplateEvaluator
         }
 
         sharedContext = await ScoreCrossSectionalColumnsOnceAsync(symbols, entries, sharedContext, asOfDate, ct).ConfigureAwait(false);
+        sharedContext = await ComputeFiledColumnsOnceAsync(symbols, entries, sharedContext, asOfDate, ct).ConfigureAwait(false);
 
         HashSet<string>? combined = null;
         var symbolList = symbols.ToList();
@@ -176,6 +177,7 @@ public sealed class ScreenerTemplateEvaluator : IScreenerTemplateEvaluator
         }
 
         sharedContext = await ScoreCrossSectionalColumnsOnceAsync(symbols, entries, sharedContext, asOfDate, ct).ConfigureAwait(false);
+        sharedContext = await ComputeFiledColumnsOnceAsync(symbols, entries, sharedContext, asOfDate, ct).ConfigureAwait(false);
 
         // The same fold as EvaluateAsync (the preceding entry's LogicalOperator: Or unions, anything else intersects); only the scan of one entry differs.
         HashSet<string>? combined = null;
@@ -238,6 +240,27 @@ public sealed class ScreenerTemplateEvaluator : IScreenerTemplateEvaluator
         return metrics.Count == 0
             ? sharedContext
             : await _screenerService.ScoreCrossSectionalColumnsAsync(symbols, metrics, sharedContext, ct).ConfigureAwait(false);
+    }
+
+    private async Task<IScreenerEvaluationContext?> ComputeFiledColumnsOnceAsync(
+        IReadOnlyList<string> symbols,
+        IReadOnlyList<ScreenerIndicatorEntry> entries,
+        IScreenerEvaluationContext? sharedContext,
+        DateOnly? asOfDate,
+        CancellationToken ct)
+    {
+        // Preserve the existing RS Rating ownership rule when this evaluator has no provider to precompute RS Rating.
+        if (sharedContext == null && ScreenerRsRatingInspector.UsesRsRating(entries))
+        {
+            return sharedContext;
+        }
+
+        List<FiledLookupKey> columns = ScreenerFiledInspector.ReferencedColumns(entries)
+            .Where(col => !(sharedContext?.HasFiled(col.Member, col.FiscalOffset) ?? false))
+            .ToList();
+        return columns.Count == 0
+            ? sharedContext
+            : await _screenerService.EvaluateFiledColumnsAsync(symbols, columns, asOfDate, sharedContext, ct).ConfigureAwait(false);
     }
 
     /// <summary>

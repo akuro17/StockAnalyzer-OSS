@@ -35,12 +35,9 @@ jobs:
       with:
         dotnet-version: '8.0.x'
 
-    - name: Configure appsettings.json and tickers.json
+    - name: Configure appsettings.json
       run: |
         Copy-Item StockAnalyzer.Avalonia/appsettings.example.json StockAnalyzer.Avalonia/appsettings.json -Force
-        if (-not (Test-Path StockAnalyzer.Python/tickers.json)) {
-          Copy-Item StockAnalyzer.Python/tickers.example.json StockAnalyzer.Python/tickers.json -Force
-        }
 
     - name: Build and Publish (Self-contained)
       if: matrix.mode == 'self-contained'
@@ -67,7 +64,7 @@ jobs:
       shell: pwsh
       run: |
         $publish = (Resolve-Path ./publish).Path
-        $tracked = @(git ls-files StockAnalyzer.Python | Where-Object { $_ -notlike 'StockAnalyzer.Python/tests/*' -and $_ -notlike 'StockAnalyzer.Python/training/artifacts/*' })
+        $tracked = @(git ls-files StockAnalyzer.Python | Where-Object { $_ -notlike 'StockAnalyzer.Python/tests/*' -and $_ -notlike 'StockAnalyzer.Python/training/artifacts/*' -and $_ -ne 'StockAnalyzer.Python/tickers.json' })
         if ($tracked.Count -eq 0) { Write-Error 'No Python sources were listed.'; exit 1 }
         # The files the application names and the modules supervised training loads first. A checkout that lost them must fail here,
         # which the tracked list alone cannot show.
@@ -99,7 +96,7 @@ jobs:
         if ($missing.Count -gt 0) { Write-Error "Missing from ./publish: $($missing -join ', ')"; exit 1 }
         $forbidden = @(Get-ChildItem -LiteralPath $publish -Recurse -Force |
           ForEach-Object { [System.IO.Path]::GetRelativePath($publish, $_.FullName).Replace('\', '/') } |
-          Where-Object { $_ -match '(^|/)(__pycache__|venv|\.venv[^/]*)(/|$)' -or $_ -match '\.pyc$' -or $_ -match '^StockAnalyzer\.Python/(tests|training/artifacts)(/|$)' })
+          Where-Object { $_ -match '(^|/)(__pycache__|venv|\.venv[^/]*)(/|$)' -or $_ -match '\.pyc$' -or $_ -match '^StockAnalyzer\.Python/(tests|training/artifacts)(/|$)' -or $_ -eq 'StockAnalyzer.Python/tickers.json' })
         if ($forbidden.Count -gt 0) { Write-Error "Forbidden in ./publish: $(($forbidden | Select-Object -First 20) -join ', ')"; exit 1 }
         Write-Host "Verified $($required.Count) Python files in publish directory."
 
@@ -158,16 +155,20 @@ jobs:
         }
         Write-Host "Verified docs/MCP in publish directory." -ForegroundColor Green
 
-    - name: Verify fresh install Data directories and tickers.json in publish output
+    - name: Verify fresh install Data directories and absence of tickers.json in publish output
       run: |
         $publish = (Resolve-Path ./publish).Path
         $tickersPath = Join-Path $publish "StockAnalyzer.Python/tickers.json"
-        if (-not (Test-Path -LiteralPath $tickersPath -PathType Leaf)) {
-          Write-Error "StockAnalyzer.Python/tickers.json is missing from ./publish"; exit 1
+        if (Test-Path -LiteralPath $tickersPath) {
+          Write-Error "StockAnalyzer.Python/tickers.json must not be bundled in ./publish"; exit 1
         }
-        $tickers = @(Get-Content -LiteralPath $tickersPath -Raw | ConvertFrom-Json)
+        $tickersExamplePath = Join-Path $publish "StockAnalyzer.Python/tickers.example.json"
+        if (-not (Test-Path -LiteralPath $tickersExamplePath -PathType Leaf)) {
+          Write-Error "StockAnalyzer.Python/tickers.example.json is missing from ./publish"; exit 1
+        }
+        $tickers = @(Get-Content -LiteralPath $tickersExamplePath -Raw | ConvertFrom-Json)
         if ($tickers.Count -ne 1 -or $tickers[0] -ne '^GSPC') {
-          Write-Error "Unexpected default tickers.json content in ./publish: $($tickers -join ', ')"; exit 1
+          Write-Error "Unexpected tickers.example.json content in ./publish: $($tickers -join ', ')"; exit 1
         }
         [xml]$targetsXml = Get-Content -LiteralPath "StockAnalyzer.Core/FreshInstallLayout.targets" -Raw
         $requiredDirs = @($targetsXml.SelectNodes("//_StockAnalyzerDataDirectory/@Include") | ForEach-Object { "Data/" + $_.Value.Replace('\', '/') })
@@ -178,7 +179,7 @@ jobs:
         if ($missingDirs.Count -gt 0) {
           Write-Error "Missing Data directories from ./publish: $($missingDirs -join ', ')"; exit 1
         }
-        Write-Host "Verified fresh install Data directories ($($requiredDirs.Count) checked) and default tickers.json in publish directory."
+        Write-Host "Verified fresh install Data directories ($($requiredDirs.Count) checked), tickers.example.json, and absence of tickers.json in publish directory."
 
     - name: Create ZIP archive
       run: |
@@ -188,7 +189,7 @@ jobs:
       run: |
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         [xml]$targetsXml = Get-Content -LiteralPath "StockAnalyzer.Core/FreshInstallLayout.targets" -Raw
-        $expected = @('StockAnalyzer.Python/tickers.json') + @($targetsXml.SelectNodes("//_StockAnalyzerDataDirectory/@Include") | ForEach-Object { "Data/" + $_.Value.Replace('\', '/') + "/" })
+        $expected = @('StockAnalyzer.Python/tickers.example.json') + @($targetsXml.SelectNodes("//_StockAnalyzerDataDirectory/@Include") | ForEach-Object { "Data/" + $_.Value.Replace('\', '/') + "/" })
         $zipPath = (Resolve-Path "./StockAnalyzer-${{ matrix.rid }}-${{ matrix.mode }}.zip").Path
         $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
         try {
@@ -196,11 +197,14 @@ jobs:
           foreach ($entry in $zip.Entries) {
             [void]$entries.Add($entry.FullName.Replace('\', '/'))
           }
+          if ($entries.Contains('StockAnalyzer.Python/tickers.json')) {
+            Write-Error "StockAnalyzer.Python/tickers.json must not be included in ZIP archive"; exit 1
+          }
           $missing = @($expected | Where-Object { -not $entries.Contains($_) })
           if ($missing.Count -gt 0) {
             Write-Error "Missing required fresh install entries in ZIP: $($missing -join ', ')"; exit 1
           }
-          Write-Host "Verified $($expected.Count) fresh install entries in ZIP archive."
+          Write-Host "Verified $($expected.Count) fresh install entries (and absence of tickers.json) in ZIP archive."
         }
         finally {
           $zip.Dispose()

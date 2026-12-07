@@ -450,4 +450,35 @@ public class McpLimitsTests
             BacktestSizingWarnRatio = sizingWarnRatio,
         }));
     }
+
+    [Theory]
+    [InlineData(1, 1, 1)]
+    [InlineData(5000, 500, 600)]
+    public void RebalanceBacktestLimitsAcceptBandEndpoints(int universe, int holdings, int dates)
+    {
+        McpLimitsContract.Validate(new McpLimits
+        {
+            MaxRebalanceUniverseSymbols = universe,
+            MaxRebalanceHoldings = holdings,
+            MaxRebalanceDates = dates,
+        });
+    }
+
+    [Theory]
+    [InlineData(0, 50, 120, nameof(McpLimits.MaxRebalanceUniverseSymbols))]
+    [InlineData(5001, 50, 120, nameof(McpLimits.MaxRebalanceUniverseSymbols))]
+    [InlineData(500, 0, 120, nameof(McpLimits.MaxRebalanceHoldings))]
+    [InlineData(500, 501, 120, nameof(McpLimits.MaxRebalanceHoldings))]
+    [InlineData(500, 50, 0, nameof(McpLimits.MaxRebalanceDates))]
+    [InlineData(500, 50, 601, nameof(McpLimits.MaxRebalanceDates))]
+    public void OutOfBandRebalanceBacktestLimitsAreRejected(int universe, int holdings, int dates, string expectedKey)
+    {
+        var ex = Assert.Throws<McpLimitsException>(() => McpLimitsContract.Validate(new McpLimits
+        {
+            MaxRebalanceUniverseSymbols = universe,
+            MaxRebalanceHoldings = holdings,
+            MaxRebalanceDates = dates,
+        }));
+        Assert.Equal(expectedKey, ex.Key);
+    }
 }

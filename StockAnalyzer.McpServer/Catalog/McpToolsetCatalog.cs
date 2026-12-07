@@ -4,7 +4,7 @@ using StockAnalyzer.McpServer.Tools;
 namespace StockAnalyzer.McpServer.Catalog;
 
 /// <summary>
-/// Closed partition of the 48 read-only MCP tools into opt-in CLI <c>--toolset</c> profiles.
+/// Closed partition of the 50 read-only MCP tools into opt-in CLI <c>--toolset</c> profiles.
 /// Execution tools (<c>--enable-execution</c>), discussion tools (<c>--enable-discussion</c>) and note write tools (<c>--enable-notes-write</c>) remain governed by their own flags.
 /// </summary>
 internal static class McpToolsetCatalog
@@ -31,6 +31,7 @@ internal static class McpToolsetCatalog
                 "sa_filter_tickers",
                 "sa_get_candles",
                 "sa_get_ticker_metadata",
+                "sa_get_fundamentals",
                 "sa_get_symbol_coverage",
                 "sa_get_capabilities",
                 "sa_get_settings",
@@ -66,6 +67,7 @@ internal static class McpToolsetCatalog
                 "sa_optimize_backtest",
                 "sa_run_walk_forward_analysis",
                 "sa_run_portfolio_backtest",
+                "sa_run_rebalance_backtest",
                 "sa_extract_signal_events"),
             [PortfolioProfile] = Set(
                 "sa_get_portfolio_summary",

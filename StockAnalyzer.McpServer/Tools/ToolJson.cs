@@ -109,6 +109,8 @@ internal static class ToolJson
 
     public static string FormatDate(DateTime value) => value.ToString(DateFormat, CultureInfo.InvariantCulture);
 
+    public static string FormatDate(DateOnly value) => value.ToString(DateFormat, CultureInfo.InvariantCulture);
+
     public static string FormatTimestampUtc(DateTimeOffset value) => value.UtcDateTime.ToString(TimestampUtcFormat, CultureInfo.InvariantCulture);
 
     public static string FormatDateTime(DateTime value) => value.ToString(DateTimeFormat, CultureInfo.InvariantCulture);
