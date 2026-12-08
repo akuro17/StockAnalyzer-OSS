@@ -154,8 +154,15 @@ public sealed class ParquetFundamentalsSource : IReadOnlyFundamentalsSource
                 }
             }
 
+            int schemaVersion = Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture);
+            if (schemaVersion != FundamentalItemsCatalog.ExpectedSchemaVersion)
+            {
+                throw new InvalidDataException(
+                    $"Unsupported fundamentals Parquet schema_version {schemaVersion}; expected {FundamentalItemsCatalog.ExpectedSchemaVersion}.");
+            }
+
             facts.Add(new FiledFact(
-                SchemaVersion: Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture),
+                SchemaVersion: schemaVersion,
                 MappingVersion: Convert.ToInt32(reader.GetValue(1), CultureInfo.InvariantCulture),
                 Symbol: reader.GetString(2),
                 Item: reader.GetString(3),

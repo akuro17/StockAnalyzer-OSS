@@ -50,4 +50,62 @@ public class ChartSettingsManagerTests
             if (File.Exists(testPath + ".bak")) File.Delete(testPath + ".bak");
         }
     }
+
+    [Fact]
+    public void Validate_ClampsAndSanitizesChartImageExportPreferences()
+    {
+        var raw = new GlobalChartSettings
+        {
+            ExportImageDirectory = "  C:\\Exports  ",
+            ExportImageFormat = (StockAnalyzer.Core.Models.Export.ImageExportFormat)999,
+            ExportImageSizeMode = (StockAnalyzer.Core.Models.Export.ChartExportSizeMode)999,
+            ExportImageCustomWidth = 10,
+            ExportImageCustomHeight = 99999,
+            ExportImageQuality = 5,
+            ExportImageThemeName = "   "
+        };
+
+        var validated = raw.Validate();
+
+        Assert.Equal("C:\\Exports", validated.ExportImageDirectory);
+        Assert.Equal(StockAnalyzer.Core.Models.Export.ImageExportFormat.Png, validated.ExportImageFormat);
+        Assert.Equal(StockAnalyzer.Core.Models.Export.ChartExportSizeMode.CurrentWindow, validated.ExportImageSizeMode);
+        Assert.Equal(100, validated.ExportImageCustomWidth);
+        Assert.Equal(8192, validated.ExportImageCustomHeight);
+        Assert.Equal(10, validated.ExportImageQuality);
+        Assert.Null(validated.ExportImageThemeName);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_PersistsAndRestoresExportPreferences()
+    {
+        string testPath = Path.Combine(Path.GetTempPath(), $"chart_settings_export_{Guid.NewGuid()}.json");
+        var manager = new ChartSettingsManager(testPath);
+        var custom = new GlobalChartSettings
+        {
+            ExportImageFormat = StockAnalyzer.Core.Models.Export.ImageExportFormat.Jpeg,
+            ExportImageSizeMode = StockAnalyzer.Core.Models.Export.ChartExportSizeMode.Preset1920x1080,
+            ExportImageQuality = 82,
+            ExportImageThemeName = "Light",
+            ExportImageIncludeCrosshair = true
+        };
+
+        try
+        {
+            await manager.UpdateAsync(custom);
+            var reloaded = new ChartSettingsManager(testPath);
+            await reloaded.LoadAsync();
+
+            Assert.Equal(StockAnalyzer.Core.Models.Export.ImageExportFormat.Jpeg, reloaded.Current.ExportImageFormat);
+            Assert.Equal(StockAnalyzer.Core.Models.Export.ChartExportSizeMode.Preset1920x1080, reloaded.Current.ExportImageSizeMode);
+            Assert.Equal(82, reloaded.Current.ExportImageQuality);
+            Assert.Equal("Light", reloaded.Current.ExportImageThemeName);
+            Assert.True(reloaded.Current.ExportImageIncludeCrosshair);
+        }
+        finally
+        {
+            if (File.Exists(testPath)) File.Delete(testPath);
+            if (File.Exists(testPath + ".bak")) File.Delete(testPath + ".bak");
+        }
+    }
 }

@@ -6,12 +6,12 @@
         xmlns:l="clr-namespace:StockAnalyzer.Avalonia.Markup;assembly=StockAnalyzer.Avalonia"
         xmlns:c="using:StockAnalyzer.Avalonia.Common"
         xmlns:conv="using:StockAnalyzer.Avalonia.Converters"
-        mc:Ignorable="d" d:DesignWidth="940" d:DesignHeight="700"
+        mc:Ignorable="d" d:DesignWidth="940" d:DesignHeight="760"
         x:Class="StockAnalyzer.Avalonia.Views.Dialogs.ExportChartImageView"
         x:DataType="vm:ExportChartImageDialogViewModel"
         Title="{l:Localize Dialog_ExportChartImage_Title}"
-        Width="940" Height="700"
-        MinWidth="820" MinHeight="580"
+        Width="940" Height="760"
+        MinWidth="820" MinHeight="600"
         WindowStartupLocation="CenterOwner"
         CanResize="True"
         Background="{DynamicResource Brush.Background.Primary}"
@@ -125,7 +125,7 @@
                                                FontSize="{DynamicResource DetailFontSize}"
                                                Foreground="{DynamicResource Brush.Text.Secondary}"/>
                                     <NumericUpDown Value="{Binding CustomWidth, Mode=TwoWay}"
-                                                   Minimum="100" Maximum="8192" Increment="10"
+                                                   Minimum="{Binding MinCustomDimension}" Maximum="{Binding MaxCustomDimension}" Increment="10"
                                                    FormatString="0"/>
                                 </StackPanel>
                                 <StackPanel Grid.Column="1" Spacing="4" Margin="8,0,0,0">
@@ -133,7 +133,7 @@
                                                FontSize="{DynamicResource DetailFontSize}"
                                                Foreground="{DynamicResource Brush.Text.Secondary}"/>
                                     <NumericUpDown Value="{Binding CustomHeight, Mode=TwoWay}"
-                                                   Minimum="100" Maximum="8192" Increment="10"
+                                                   Minimum="{Binding MinCustomDimension}" Maximum="{Binding MaxCustomDimension}" Increment="10"
                                                    FormatString="0"/>
                                 </StackPanel>
                             </Grid>
@@ -150,11 +150,29 @@
                                        FontSize="{DynamicResource BaseFontSize}"
                                        FontWeight="Medium"/>
                             <TextBlock Grid.Column="1"
-                                       Text="{Binding Quality, StringFormat='{}{0}%'}"
+                                       Text="{Binding Quality, StringFormat='{}{0}% (10–100%)'}"
                                        FontSize="{DynamicResource DetailFontSize}"
                                        Foreground="{DynamicResource Brush.Text.Secondary}"/>
                         </Grid>
-                        <Slider Minimum="10" Maximum="100" Value="{Binding Quality, Mode=TwoWay}"/>
+                        <Grid ColumnDefinitions="*, Auto">
+                            <Slider Grid.Column="0"
+                                    Minimum="{Binding MinQualityDouble}"
+                                    Maximum="{Binding MaxQualityDouble}"
+                                    TickFrequency="1"
+                                    IsSnapToTickEnabled="True"
+                                    SmallChange="1"
+                                    LargeChange="10"
+                                    Value="{Binding Quality, Mode=TwoWay}"
+                                    VerticalAlignment="Center"/>
+                            <NumericUpDown Grid.Column="1"
+                                           Minimum="{Binding MinQualityDecimal}"
+                                           Maximum="{Binding MaxQualityDecimal}"
+                                           Increment="1"
+                                           FormatString="0"
+                                           Width="76"
+                                           Margin="10,0,0,0"
+                                           Value="{Binding Quality, Mode=TwoWay}"/>
+                        </Grid>
                     </StackPanel>
 
                     <!-- Theme Selection (Dark, Light, Custom Themes) -->
@@ -178,18 +196,25 @@
                             BorderBrush="{DynamicResource Brush.Border.Primary}"
                             BorderThickness="1"
                             CornerRadius="6"
-                            Padding="12,8">
-                        <Grid ColumnDefinitions="*, Auto">
-                            <TextBlock Text="{l:Localize Dialog_ExportChartImage_Dimensions}"
-                                       FontSize="{DynamicResource DetailFontSize}"
+                            Padding="12,8"
+                            ToolTip.Tip="{l:Localize Dialog_ExportChartImage_SizeFitHint}">
+                        <StackPanel Spacing="4">
+                            <Grid ColumnDefinitions="*, Auto">
+                                <TextBlock Text="{l:Localize Dialog_ExportChartImage_Dimensions}"
+                                           FontSize="{DynamicResource DetailFontSize}"
+                                           Foreground="{DynamicResource Brush.Text.Secondary}"
+                                           VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="1"
+                                           Text="{Binding OutputDimensionsText}"
+                                           FontSize="{DynamicResource DetailFontSize}"
+                                           FontWeight="SemiBold"
+                                           VerticalAlignment="Center"/>
+                            </Grid>
+                            <TextBlock Text="{l:Localize Dialog_ExportChartImage_SizeFitHint}"
+                                       FontSize="{DynamicResource HelperFontSize}"
                                        Foreground="{DynamicResource Brush.Text.Secondary}"
-                                       VerticalAlignment="Center"/>
-                            <TextBlock Grid.Column="1"
-                                       Text="{Binding OutputDimensionsText}"
-                                       FontSize="{DynamicResource DetailFontSize}"
-                                       FontWeight="SemiBold"
-                                       VerticalAlignment="Center"/>
-                        </Grid>
+                                       TextWrapping="Wrap"/>
+                        </StackPanel>
                     </Border>
 
                     <!-- Toggles -->
@@ -198,41 +223,45 @@
                                   Content="{l:Localize Dialog_ExportChartImage_IncludeHeader}"/>
 
                         <!-- Sub-options for Header Banner Items -->
-                        <Border IsVisible="{Binding IncludeVisualHeader}"
-                                Margin="20,0,0,4"
-                                Padding="10,8"
-                                Background="{DynamicResource Brush.Background.Secondary}"
-                                BorderBrush="{DynamicResource Brush.Border.Primary}"
-                                BorderThickness="1"
-                                CornerRadius="6">
-                            <StackPanel Spacing="6">
+                        <Expander IsVisible="{Binding IncludeVisualHeader}"
+                                  IsExpanded="False"
+                                  Margin="20,0,0,4"
+                                  Padding="10,6"
+                                  HorizontalAlignment="Stretch"
+                                  Background="{DynamicResource Brush.Background.Secondary}"
+                                  BorderBrush="{DynamicResource Brush.Border.Primary}"
+                                  BorderThickness="1"
+                                  CornerRadius="6">
+                            <Expander.Header>
                                 <TextBlock Text="{l:Localize Dialog_ExportChartImage_HeaderItems_Title}"
                                            FontSize="{DynamicResource DetailFontSize}"
                                            FontWeight="SemiBold"
-                                           Foreground="{DynamicResource Brush.Text.Secondary}"
-                                           Margin="0,0,0,4"/>
-                                <Grid ColumnDefinitions="*, *">
-                                    <StackPanel Grid.Column="0" Spacing="6">
-                                        <CheckBox IsChecked="{Binding IncludeSymbol, Mode=TwoWay}"
-                                                  Content="{l:Localize Dialog_ExportChartImage_Header_Symbol}"/>
-                                        <CheckBox IsChecked="{Binding IncludeCompanyName, Mode=TwoWay}"
-                                                  Content="{l:Localize Dialog_ExportChartImage_Header_CompanyName}"/>
-                                        <CheckBox IsChecked="{Binding IncludeTimeframe, Mode=TwoWay}"
-                                                  Content="{l:Localize Dialog_ExportChartImage_Header_Timeframe}"/>
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="1" Spacing="6">
-                                        <CheckBox IsChecked="{Binding IncludeDateRange, Mode=TwoWay}"
-                                                  Content="{l:Localize Dialog_ExportChartImage_Header_DateRange}"/>
-                                        <CheckBox IsChecked="{Binding IncludeIndicators, Mode=TwoWay}"
-                                                  Content="{l:Localize Dialog_ExportChartImage_Header_Indicators}"/>
-                                        <CheckBox IsChecked="{Binding IncludeBrand, Mode=TwoWay}"
-                                                  Content="{l:Localize Dialog_ExportChartImage_Header_Brand}"/>
-                                    </StackPanel>
-                                </Grid>
-                            </StackPanel>
-                        </Border>
+                                           Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                            </Expander.Header>
+                            <Grid ColumnDefinitions="*, *" Margin="0,6,0,2">
+                                <StackPanel Grid.Column="0" Spacing="6">
+                                    <CheckBox IsChecked="{Binding IncludeSymbol, Mode=TwoWay}"
+                                              Content="{l:Localize Dialog_ExportChartImage_Header_Symbol}"/>
+                                    <CheckBox IsChecked="{Binding IncludeCompanyName, Mode=TwoWay}"
+                                              Content="{l:Localize Dialog_ExportChartImage_Header_CompanyName}"/>
+                                    <CheckBox IsChecked="{Binding IncludeTimeframe, Mode=TwoWay}"
+                                              Content="{l:Localize Dialog_ExportChartImage_Header_Timeframe}"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Spacing="6">
+                                    <CheckBox IsChecked="{Binding IncludeDateRange, Mode=TwoWay}"
+                                              Content="{l:Localize Dialog_ExportChartImage_Header_DateRange}"/>
+                                    <CheckBox IsChecked="{Binding IncludeIndicators, Mode=TwoWay}"
+                                              Content="{l:Localize Dialog_ExportChartImage_Header_Indicators}"/>
+                                    <CheckBox IsChecked="{Binding IncludeBrand, Mode=TwoWay}"
+                                              Content="{l:Localize Dialog_ExportChartImage_Header_Brand}"/>
+                                </StackPanel>
+                            </Grid>
+                        </Expander>
 
                         <CheckBox IsChecked="{Binding EmbedFileMetadata, Mode=TwoWay}"
+                                  IsEnabled="{Binding CanEmbedFileMetadata}"
+                                  ToolTip.Tip="{l:Localize Dialog_ExportChartImage_EmbedMetadata_Tooltip}"
+                                  ToolTip.ShowOnDisabled="True"
                                   Content="{l:Localize Dialog_ExportChartImage_EmbedMetadata}"/>
                         <CheckBox IsChecked="{Binding IncludeCrosshair, Mode=TwoWay}"
                                   Content="{l:Localize Dialog_ExportChartImage_IncludeCrosshair}"/>

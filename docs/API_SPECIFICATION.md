@@ -7,7 +7,9 @@ scope: StockAnalyzer API Specification
 definition:
   items:
   - subject: Version
-    value: v4.5.0
+    value: v4.6.0
+  - subject: Version History
+    value: 'v4.6.0: Added Section 43 (Point-in-Time Fundamentals & Periodic Rebalance Backtest SSoT Contract), 6 MCP tools (sa_get_fundamentals, sa_run_rebalance_backtest, sa_get_notes_status, sa_list_note_changes, sa_upsert_notes_bulk, sa_list_trashed_notes), and unified DataDirectoryLayout count to 38.'
   - subject: Versioning Policy
     value: 'SemVer specification versioning: bump minor (x.Y.0) for new sections, indicators, or public APIs; bump patch (x.y.Z) for wording clarifications or fixes without API additions.'
   - subject: DSL Built-in Functions
@@ -4023,6 +4025,9 @@ definition:
   - subject: Position cost basis
     clauses:
     - fact: '`Position.GetCostBasis()` returns `Quantity` x `AverageCostPerUnit` (decimal, in the currency of `AverageCost`). It is a method, not a property, so the serialized shape of the record is unchanged.'
+  - subject: ClosedPosition
+    clauses:
+    - fact: '`ClosedPosition` (`StockAnalyzer.Core.Models.Portfolio`) carries optional trailing `Guid? EntryTransactionId` and `Guid? ExitTransactionId` (default `null`). `PortfolioManager.ProcessTransactions` assigns deterministic `Id = SHA-256(exitId || entryId || k)[0..16]` (`NextClosedPositionId`, `k` counting prior closed positions emitted for the same `(exitId, entryId)` pair in the rebuild, 36-byte little-endian input via `stackalloc`), so repeated rebuilds of the same ledger yield identical ids.'
   - subject: Portfolio
     value: Aggregated net worth, PnL, cash balance.
   - subject: Transaction classification and display helpers
@@ -4050,6 +4055,9 @@ definition:
     - fact: '`Portfolio` carries an optional `IReadOnlyDictionary<CurrencyCode, decimal>? RealizedPnLByCurrency` (constructor parameter `realizedPnLByCurrency`, default null): the realized PnL per exit-transaction currency in its own units, filled by `PortfolioManager.RebuildPortfolio` and `ApplyTransaction`; null for a portfolio loaded by `IUserPortfolioRepository` (then only the USD book value `TotalRealizedPnL` is known).'
     - fact: '`PortfolioEvaluationResult(Metrics, PositionValues, PositionPLs, UnconvertedCurrencies = null)`: `UnconvertedCurrencies` is an `IReadOnlyList<CurrencyCode>?` (null when empty, ordered by code) filled only by the rate overload `Evaluate(portfolio, prices, rates, targetBaseCurrency)`; `GetMetrics` with rates does not report it.'
     - fact: 'The rate overloads convert in the order same currency, direct rate (BaseCurrency = amount currency, QuoteCurrency = target), cross through USD, otherwise not convertible; the 1x fallback no longer exists. Behavior, display and owner decisions are owned by SA_UI_INTERACTION section 56.'
+    - fact: '`PortfolioManager.CurrenciesNeedingUsdRate(Portfolio, CurrencyCode baseCurrency)` collects `CollectHeldCurrencies(portfolio) U {baseCurrency}` (non-zero cash, open-position cost currencies, non-zero realized PnL); returns an empty list when fewer than 2 distinct currencies exist, otherwise `(S \ {USD})` sorted ordinal ascending.'
+    - fact: '`PortfolioExchangeRates.ApplyMarketRates(transactionRates, marketRatesToUsd)` overlays non-USD-to-USD market rates (unique non-USD base, quote `USD`, else `ArgumentException`) onto a copy of `transactionRates` without mutating inputs, and removes key `USD` if its `QuoteCurrency` was overridden so USD crosses through the fresh market rate instead.'
+    - fact: '`PortfolioLedgerInitializer.InitializeAsync(PortfoliosLocation, ct)` (`StockAnalyzer.Core.Services`) returns `PortfolioInitializeStatus` (`Initialized`, `AlreadyInitialized`, `DataRootMissing`, `LedgerExists`, `MarkerUnsupported`, `Busy`, `Unavailable`): acquires `portfolio.lock` (`ExternalLockTimeout`), checks existing `portfolio.protocol.json` via `PortfolioExternalWriteService.CheckProtocolMarkerAsync` (never overwriting), checks the 6 ledger files (`positions.parquet`, `transactions.parquet`, `cash.parquet`, `cash_balances.parquet`, `external_changes.json`, `portfolio.swap`), and atomically writes `portfolio.protocol.json` (`{"protocol":1}`) via `AtomicJsonFile.SaveAsync(..., preserveBackup: true)` without creating `Portfolios/` or any ledger file.'
   - subject: Performance heatmap period return (`PortfolioManager.GetPerformanceHeatmapAsync`)
     clauses:
     - fact: 'The reference date of MonthToDate, YearToDate and OneYear is taken from the stored data, never from the clock: the newest bar date (`Timestamp.Date` of the last bar) over all held symbols that have data; no series with data gives `DateTime.MinValue` and every symbol returns a start price of 0 (return NaN). It is computed once per call and is common to all symbols (owner decision D-12 A, 2026-11-13).'
@@ -5043,19 +5051,36 @@ kind: api
 scope: 13. Parameter & Metadata Infrastructure / Chart Image Export Infrastructure
 definition:
   items:
-  - subject: Contract
-    value: '`IChartImageExportService` in `StockAnalyzer.Avalonia.Services.Export`'
+  - subject: Contracts
+    items:
+    - subject: IChartImageExportService
+      value: '`StockAnalyzer.Avalonia.Services.Export.IChartImageExportService` (`RenderChartImageAsync`, `RenderChartPreviewAsync`, `ExportToFileAsync`, `CopyToClipboardAsync`).'
+    - subject: ILayeredChartImageExportService
+      value: '`StockAnalyzer.Avalonia.Services.Export.ILayeredChartImageExportService` (`RenderLayeredChartImageAsync`, `RenderLayeredChartPreviewAsync` drawing via `LayeredDrawingScene`; null scene yields legacy output).'
   - subject: Models
     items:
+    - subject: ChartImageExportLimits
+      value: 'SSoT constants in `StockAnalyzer.Core.Models.Export` owning bounds and presets (`MinCustomDimension = 100`, `MaxDimensionLimit = 8192`, `MinServiceDimension = 1`, `MinQuality = 10`, `MaxQuality = 100`, `DefaultQuality = 90`, `HeaderBannerHeight = 52f`, `FallbackBaseWidth = 800.0`, `FallbackBaseHeight = 600.0`, HD `1280x720` / FHD `1920x1080` / 4K `3840x2160` targets).'
     - subject: ImageExportFormat
       value: Enum `Png`, `Jpeg`, `Webp`.
     - subject: ChartExportSizeMode
       value: Enum `CurrentWindow`, `Preset1280x720`, `Preset1920x1080`, `Preset3840x2160`, `Custom`.
+    - subject: ExportCrosshairAnchor
+      value: 'Readonly record struct `(DateTime? Timestamp, decimal Price, int CandleIndex, double NormalizedX, double NormalizedY)` in `StockAnalyzer.Core.Models.Export` for resolution-independent crosshair re-projection.'
     - subject: ChartImageExportOptions
-      value: DTO specifying format, scale factor, size mode, quality (1-100), theme mode, custom `ThemeColors` overrides,
-        visual header banner toggles, and metadata flags.
+      value: 'DTO specifying `Format`, `Scale`, `SizeMode`, `Quality` (`ChartImageExportLimits.DefaultQuality = 90`; `1-100` in service, `10-100` in UI), `ThemeMode`, `OverrideThemeColors`, visual header banner toggles, `EmbedFileMetadata`, `IncludeCrosshair`, `CustomWidth`/`CustomHeight` (direct pixel canvas dimensions with `Scale = 1.0f` and automatic layout/transform reflow; `MaxDimensionLimit = 8192`), and optional `CrosshairAnchor`.'
     - subject: ChartImageMetadata
-      value: DTO holding symbol, company name, timeframe, date range, active indicators summary, and export timestamp.
+      value: 'DTO holding `Symbol`, `CompanyName`, `Timeframe`, `StartDate`, `EndDate`, `IndicatorsSummary`, `GeneratedAt` (OS-local `DateTime.Now`, rendered with explicit `(zzz)` offset in header watermark), `ApplicationName`, `Version`, and `DetailedJson`.'
+  - subject: Core Services & Encoders (`StockAnalyzer.Core.Services.Export`)
+    items:
+    - subject: ChartImageMetadataFormatter
+      value: 'SSoT normalizing/trimming `ChartImageMetadata` text fields (`TrimOrEmpty`, `FormatDateRange`, `FormatSoftware`, `BuildEntries`) with `CultureInfo.InvariantCulture` formatting shared across PNG, JPEG, and header rendering.'
+    - subject: PngMetadataEncoder
+      value: 'Pure-C# PNG `iTXt` (UTF-8) chunk injector (`InjectMetadata`) inserting normalized metadata before `IEND`.'
+    - subject: JpegMetadataEncoder
+      value: 'Pure-C# JPEG `APP1` EXIF injector (`InjectMetadata`) writing Little-Endian TIFF IFD0 (`ImageDescription`, `Software`, `DateTime`, `ExifIfdPointer`) and Exif Sub-IFD (`DateTimeOriginal`, `UserComment` with `"UNICODE\0"` + UTF-16LE JSON via `JavaScriptEncoder.UnsafeRelaxedJsonEscaping`) using `CultureInfo.InvariantCulture` dates and `ChartImageMetadataFormatter` helpers, enforcing `65,533`-byte `APP1` payload limit with UTF-16 surrogate-pair-safe truncation.'
+    - subject: ChartExportFileNameGenerator
+      value: 'Sanitized file name builder (`{Ticker}-{Company}-{Date}.{ext}` using `CultureInfo.InvariantCulture`) and default folder resolver (`MyPictures` -> `UserProfile` -> `Directory.GetCurrentDirectory()`), avoiding `Data/Notes/Attachments`.'
 ```
 
 ---
@@ -8356,7 +8381,7 @@ definition:
     - subject: MarketDataSettings default folders (StockAnalyzer.Core.Models)
       value: 'DefaultWeeklyDataPath = "Data/Weekly" and DefaultMonthlyDataPath = "Data/Monthly" join DefaultDailyDataPath and DefaultMetadataDataPath as the default-path constants; the WeeklyDataPath / MonthlyDataPath property initializers use them (values unchanged), and the Training Wizard family of the proposal resolves its folder from them. DefaultTickerListPath = "StockAnalyzer.Python/tickers.json" and SmartScreenerSettings.DefaultScreeningDataPath = "Data/Screening/latest_screening_data.json" provide SSoT path defaults.'
     - subject: Fresh-install Data layout and default ticker list (StockAnalyzer.Core.Common / FreshInstallLayout.targets)
-      value: 'DataDirectoryLayout defines the 37 persistent relative directories under Data/ and EnsureAllDirectories (invoked in App.axaml.cs only when dataStorage.IsWritable is true; StockAnalyzer.McpServer and read-only startup perform zero directory creation). TickerListDefaults holds the shared immutable default ticker list ["^GSPC"] used by ParquetMarketDataProvider (only when tickers.json does not exist and storage is writable, never overwriting existing files) and update_daily.py (in-memory fallback when tickers.json is missing). StockAnalyzer.Core/FreshInstallLayout.targets provisions all 37 Data/ folders (and appsettings.json) in build/publish outputs while explicitly excluding StockAnalyzer.Python/tickers.json so overwrite upgrades preserve user ticker lists; StockAnalyzer.Python/tickers.example.json ships as the reference template.'
+      value: 'DataDirectoryLayout defines the 38 persistent relative directories under Data/ and EnsureAllDirectories (invoked in App.axaml.cs only when dataStorage.IsWritable is true; StockAnalyzer.McpServer and read-only startup perform zero directory creation). TickerListDefaults holds the shared immutable default ticker list ["^GSPC"] used by ParquetMarketDataProvider (only when tickers.json does not exist and storage is writable, never overwriting existing files) and update_daily.py (in-memory fallback when tickers.json is missing). StockAnalyzer.Core/FreshInstallLayout.targets provisions all 38 Data/ folders (and appsettings.json) in build/publish outputs while explicitly excluding StockAnalyzer.Python/tickers.json so overwrite upgrades preserve user ticker lists; StockAnalyzer.Python/tickers.example.json ships as the reference template.'
     - subject: RlLocalParquetSession (StockAnalyzer.Core.Services.ReinforcementLearning, internal)
       value: 'One open in-memory DuckDB connection (threads and memory limit as in the single-file reader) with ReadDates(path, endExclusive, ct) and ReadMetadata(path); RlLocalParquetReader.ReadDates opens one session per call, so its behaviour is unchanged. A file that fails throws from that call only; the session stays usable. Not thread-safe. RlLocalParquetReader.CurrencyKey / QuoteTypeKey / ExchangeTimezoneKey / EquityQuoteType / MetadataFileSuffix (internal constants) name the three metadata columns, the equity quote type and the metadata file suffix for the new readers; ReadMetadata(DuckDBConnection, path) is the one definition of the metadata read.'
   - subject: Definitions
@@ -9081,7 +9106,7 @@ definition:
     signature: 'AddAsync(PortfolioAddRequest, string? clientName, ct), UpdateAsync(PortfolioUpdateRequest, string? clientName, ct), DeleteAsync(Guid id, string expectedRevision, string? clientName, ct) -> PortfolioWriteResult(PortfolioWriteStatus Status, Guid Id, string? Revision, string? ErrorField = null, string? ErrorMessage = null); GetAsync(Guid id, ct) -> PortfolioGetResult(PortfolioWriteStatus Status, PortfolioReadItem? Item)'
     inputs: 'PortfolioAddRequest(Id?, Type, ExecutedAt, Ticker?, Currency, Quantity?, PricePerUnit?, Fee?, CashAmount?, ExchangeRateToUsd?, Notes?, TargetPrice?, StopLoss?); PortfolioUpdateRequest(Id, ExpectedRevision, ExecutedAt?, Currency?, Quantity?, PricePerUnit?, Fee?, CashAmount?, ExchangeRateToUsd?, Notes?, TargetPrice?, StopLoss?, ClearFields); PortfolioClearFields (Notes, TargetPrice, StopLoss, All); PortfolioWriteSettings(AllowModifyAppTransactions = false), section AiIntegration:PortfolioWrite'
     outputs: 'PortfolioWriteStatus: Added, AlreadyExists, Updated, Unchanged, Deleted, AlreadyDeleted, Found, NotFound, Conflict, Forbidden, LedgerInvalid, InvalidArgument, SymbolNotFound, NotReady, Busy, Unavailable; PortfolioReadItem(Transaction Row, string Revision, bool CreatedExternally)'
-    preconditions: '<dataRoot>/portfolio.protocol.json exists with {"protocol":1}, otherwise NotReady without creating Portfolios/ or touching parquet files; lock Wait uses ExternalLockTimeout (5,000 ms -> Busy)'
+    preconditions: '<dataRoot>/portfolio.protocol.json exists with {"protocol":1} (created by UserPortfolioRepository or human-run `StockAnalyzer.McpServer --init-portfolio`, never by AI tools), otherwise NotReady without creating Portfolios/ or touching parquet files; note that `<dataRoot>/portfolio.lock` is acquired/created (`ExternalLockTimeout = 5,000 ms -> Busy`) before `CheckProtocolMarkerAsync` checks the marker'
     postconditions: 'Successful mutations rebuild with PortfolioManager.RebuildPortfolio(0m, nextHistory, PortfolioAccountingDefaults.CostBasis), take a pre-swap backup via PortfolioBackupManager (D-10), write external_changes.json as the 5th swap target, and prune to latest 20 numeric backups on commit (deleting partial backup on copy or post-swap failure). Add with retired MCP-deleted id returns Conflict; same values and MCP-created id returns AlreadyExists. Type and ticker are immutable on Update (D-11).'
   - subject: '`PortfolioTransactionRules` (`StockAnalyzer.Core.Services`)'
     signature: 'SupportedCurrencies (USD, JPY, EUR), SupportedTransactionTypes, TryParseExecutedAtWithOffset(text, out executedAt), TruncateToMicrosecondsUtc(value), RoundStored(value), BuildTransaction(...), ValidateNotes(notes), NormalizeAndValidate(PortfolioTransactionInput, DateTimeOffset nowUtc)'
@@ -9117,15 +9142,17 @@ definition:
     - subject: DataDirectoryLayout & FreshInstallLayout
       value: '`PathDiscovery.FundamentalsFolderName` ("Fundamentals") and `DataDirectoryLayout.PersistentDirectoryNames` are synchronized with `StockAnalyzer.Core/FreshInstallLayout.targets` (38 persistent `Data/` subdirectories); Python-owned PIT Parquet stores reside under `Data/Fundamentals/` (such as `{canonicalSymbol}.facts.parquet`).'
     - subject: Read-Only Parquet Sources
-      value: '`IReadOnlyFundamentalsSource` (`ParquetFundamentalsSource`) and `ISplitDividendSource` (`ParquetSplitDividendSource`) read `Data/Fundamentals/` and daily price Parquet stores via `DuckDbParquetReadHelper`; corporate-action null fields MUST remain `null` and MUST NOT be coerced to `0`.'
+      value: '`IReadOnlyFundamentalsSource` (`ParquetFundamentalsSource`) and `ISplitDividendSource` (`ParquetSplitDividendSource`) read `Data/Fundamentals/` and daily price Parquet stores via `DuckDbParquetReadHelper`; `ParquetFundamentalsSource.ReadFactsAsync` fails closed (`FundamentalsReadResult.Unreadable`) if any row has `schema_version != FundamentalItemsCatalog.ExpectedSchemaVersion`, and corporate-action null fields MUST remain `null` and MUST NOT be coerced to `0`.'
+    - subject: Offline Python Pipeline & Mapping v2
+      value: '`sync_fundamentals_pipeline.py` orchestrates offline Path B extraction (`extract_fundamentals.py`, `mappingVersion: 2`, controlled ASR pattern `^jpcrp030000-asr_E\d{5}-\d{3}$`, `jpcrp_cor:RevenueIFRSSummaryOfBusinessResults` ordered before `jpigp_cor:NetSalesIFRS`, construction `...CNS` 3 tags, and `jpcrp_cor:OperatingRevenue1SummaryOfBusinessResults` fallback) and Path A import (`import_fundamentals.py`) under ordered locks (`Data/Fundamentals/_state/.pipeline.lock` outer -> `.writer.lock` inner), checkpointing accepted filings in `_state/ingested_docs.json`, honoring strict `--dry-run` no-write isolation, and supporting `--ticker` scoping across EDINET and SEC `CIK<digits>` fast pre-filtering.'
   resolution_and_metrics:
     - subject: Point-in-Time Resolution & Derived Metrics
-      value: '`PointInTimeResolver` selects the latest filing snapshot on or before `asOfDate` and adjusts share/per-share figures using uncoerced split factors; `FiledMetricsCalculator` computes derived fundamentals strictly in `decimal` (`FiledShareholderYield` unified across all markets; financial-sector rules respected).'
+      value: '`PointInTimeResolver` selects the latest filing snapshot on or before `asOfDate` and adjusts share/per-share figures using uncoerced split factors; `FiledMetricsCalculator` computes derived fundamentals strictly in `decimal` (`FiledShareholderYield` unified across all markets; financial-sector rules respected; price-based derived metrics fail closed with `FiledReason.MissingMetadataCurrency` when metadata or `Currency` is absent while pure financial metrics proceed without false `CurrencyMismatch`).'
     - subject: Screener PIT Columns & FiscalOffset
       value: '`ScreenerFiledColumns`, `ScreenerFiledInspector`, `ScreenerTemplateEvaluator`, and `FiscalOffset` support point-in-time screener filtering and bar-level historical screening via `IScreenerService.ScreenOnBarsAsync`; `IScreenerCatalogProvider.GetCatalogItemsForScreener(includeFiledColumns: false)` defaults filed columns off for GUI stability while enabling them for MCP/evaluation callers.'
   rebalance_and_mcp:
     - subject: Periodic Rebalance Backtest Engine
-      value: '`IRebalanceBacktestService` (`StockAnalyzer.Core/Services/Backtest/Rebalance/`) executes schedule-driven multi-asset rebalance simulations using `IScreenerService.ScreenOnBarsAsync`, separates delisting from temporary trading halts, and leaves existing single-symbol/portfolio backtests unchanged.'
+      value: '`IRebalanceBacktestService` (`StockAnalyzer.Core/Services/Backtest/Rebalance/`) executes schedule-driven multi-asset rebalance simulations using `IScreenerService.ScreenOnBarsAsync`, separates delisting from temporary trading halts, defers sell execution on non-positive fill prices (`fillPrice <= 0m` increments `NoExecutionBarSellDeferredCount`), and leaves existing single-symbol/portfolio backtests unchanged.'
     - subject: MCP Server Exposure
       value: '`GetFundamentalsTool` (`sa_get_fundamentals`, `core` profile: 11->12) and `RunRebalanceBacktestTool` (`sa_run_rebalance_backtest`, `backtest` profile: 5->6) expose PIT fundamentals and rebalance backtesting read-only through `IReadOnlyStockAnalyzerGateway` (50 read-only tools total, 80 active domain tools with all opt-in write/execution/discussion flags), enforced by `McpLimits` and `tools/list` size contracts.'
 verification:
@@ -9134,4 +9161,8 @@ verification:
 - 'Tests/McpServer/GetFundamentalsToolTests.cs'
 - 'Tests/McpServer/RunRebalanceBacktestToolTests.cs'
 - 'Tests/McpServer/RunScreenerToolTests.cs'
+- 'Tests/test_fundamentals_pipeline.py'
+- 'Tests/test_fundamentals_extract.py'
+- 'Tests/test_fundamentals_import.py'
+- 'Tests/test_fundamentals_coverage.py'
 ```

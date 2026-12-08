@@ -638,6 +638,7 @@ public class ChartDataCoordinator
             viewModel.VisibleCandleCount = _visibleCandleCount;
             viewModel.IndicatorResults = indicatorValues;
             viewModel.CurrentSnapshot = _currentSnapshot;
+            viewModel.CurrentReverseWatchData = _reverseWatchData;
 
             // Notify subscribers that a new snapshot is available (Zero-Allocation Trigger)
             if (!suppressMessages)
@@ -776,6 +777,10 @@ public class ChartDataCoordinator
         if (viewModel?.Candles == null || viewModel.Candles.Count == 0)
         {
             _reverseWatchData = null;
+            if (viewModel != null)
+            {
+                viewModel.CurrentReverseWatchData = null;
+            }
             return;
         }
 
@@ -786,6 +791,7 @@ public class ChartDataCoordinator
             viewModel.ReverseWatchIsMaBased,
             viewModel.ReverseWatchIsLogScaleVolume,
             viewModel.ReverseWatchDataCount);
+        viewModel.CurrentReverseWatchData = _reverseWatchData;
 
         // Reset viewport to default to enable auto-scaling on the next render
         _reverseWatchViewport = default;

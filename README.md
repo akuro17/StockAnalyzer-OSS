@@ -81,7 +81,7 @@ Copy-Item StockAnalyzer.Avalonia\appsettings.example.json StockAnalyzer.Avalonia
 No manual setup is needed. The app automatically initializes Python and installs dependencies on the first run. (The first launch may take a few minutes to run `pip install` in the background).
 
 #### Option B: macOS / Linux / Custom Paths (Manual)
-You need to create a virtual environment, install dependencies, and update your configuration.
+On Ubuntu 24.04+ and other PEP 668 environments, system Python blocks global `pip install` (`externally-managed-environment`), so create a virtual environment, install dependencies, and point `PythonPath` at that `.venv` interpreter:
 
 **macOS / Linux (Bash):**
 ```bash
@@ -99,7 +99,7 @@ python -m pip install --upgrade "pip>=26.2.2" certifi
 pip install -r StockAnalyzer.Python\requirements.txt
 ```
 
-Next, update `StockAnalyzer.Avalonia/appsettings.json` with the absolute path to the python executable in your virtual environment:
+Next, update `StockAnalyzer.Avalonia/appsettings.json` with the absolute path to the python executable in your virtual environment (this is the interpreter used by **Update Automatically** / data sync, supervised training, and Python IPC; when unset, Windows uses the embedded Python):
 
 ```json
 "Python": {

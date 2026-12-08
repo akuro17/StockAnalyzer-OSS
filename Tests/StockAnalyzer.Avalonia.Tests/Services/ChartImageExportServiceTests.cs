@@ -98,7 +98,8 @@ public class ChartImageExportServiceTests
         var metadata = new ChartImageMetadata
         {
             Symbol = "7203",
-            CompanyName = "トヨタ自動車",
+            // Japanese company name ("Toyota Motor") for PNG iTXt embedding verification.
+            CompanyName = "\u30C8\u30E8\u30BF\u81EA\u52D5\u8ECA",
             Timeframe = "Daily",
             StartDate = new DateTime(2026, 1, 1),
             EndDate = new DateTime(2026, 1, 20),
@@ -124,7 +125,8 @@ public class ChartImageExportServiceTests
         // Verify metadata was injected
         var text = Encoding.UTF8.GetString(result);
         Assert.Contains("7203", text);
-        Assert.Contains("トヨタ自動車", text);
+        // Expected UTF-8 Japanese company name inside exported PNG bytes.
+        Assert.Contains("\u30C8\u30E8\u30BF\u81EA\u52D5\u8ECA", text);
         Assert.Contains("SMA(20)", text);
     }
 
@@ -419,5 +421,230 @@ public class ChartImageExportServiceTests
                 File.Delete(tempFile);
             }
         }
+    }
+
+    [Theory]
+    [InlineData(800, 483, ImageExportFormat.Png)]
+    [InlineData(800, 483, ImageExportFormat.Webp)]
+    [InlineData(1600, 965, ImageExportFormat.Png)]
+    [InlineData(800, 800, ImageExportFormat.Png)]
+    public async Task RenderChartImageAsync_CustomSize_OutputsExactRequestedPixelDimensions(
+        int targetWidth,
+        int targetHeight,
+        ImageExportFormat format)
+    {
+        var (snapshot, layout, transform, config) = CreateTestContext();
+        var sut = new ChartImageExportService();
+        var options = new ChartImageExportOptions
+        {
+            Format = format,
+            SizeMode = ChartExportSizeMode.Custom,
+            CustomWidth = targetWidth,
+            CustomHeight = targetHeight,
+            Scale = 1.0f,
+            IncludeVisualHeader = true,
+            EmbedFileMetadata = false
+        };
+
+        var bytes = await sut.RenderChartImageAsync(
+            snapshot, layout, transform, options, new ThemeManager(),
+            new ChartObjectManager(), new CandleStickRenderer(), config, ChartType.Candlestick, new RulerRenderer(),
+            new ChartImageMetadata { Symbol = "8306-T", CompanyName = "MUFG" });
+
+        Assert.NotEmpty(bytes);
+        using var bitmap = global::SkiaSharp.SKBitmap.Decode(bytes);
+        Assert.NotNull(bitmap);
+        Assert.Equal(targetWidth, bitmap.Width);
+        Assert.Equal(targetHeight, bitmap.Height);
+    }
+
+    [Fact]
+    public async Task RenderChartPreviewAsync_CustomSize_ScalesProportionallyFromTargetDimensions()
+    {
+        var (snapshot, layout, transform, config) = CreateTestContext();
+        var sut = new ChartImageExportService();
+
+        var smallerOptions = new ChartImageExportOptions
+        {
+            Format = ImageExportFormat.Png,
+            SizeMode = ChartExportSizeMode.Custom,
+            CustomWidth = 800,
+            CustomHeight = 483,
+            Scale = 1.0f,
+            IncludeVisualHeader = true
+        };
+        var largerOptions = smallerOptions with
+        {
+            CustomWidth = 1600,
+            CustomHeight = 965
+        };
+
+        var smallPreview = await sut.RenderChartPreviewAsync(
+            snapshot, layout, transform, smallerOptions, new ThemeManager(),
+            new ChartObjectManager(), new CandleStickRenderer(), config, ChartType.Candlestick, new RulerRenderer(),
+            new ChartImageMetadata { Symbol = "8306-T" }, previewMaxWidth: 480);
+        var largePreview = await sut.RenderChartPreviewAsync(
+            snapshot, layout, transform, largerOptions, new ThemeManager(),
+            new ChartObjectManager(), new CandleStickRenderer(), config, ChartType.Candlestick, new RulerRenderer(),
+            new ChartImageMetadata { Symbol = "8306-T" }, previewMaxWidth: 480);
+
+        using var smallBitmap = global::SkiaSharp.SKBitmap.Decode(smallPreview);
+        using var largeBitmap = global::SkiaSharp.SKBitmap.Decode(largePreview);
+        Assert.Equal(480, smallBitmap.Width);
+        Assert.Equal(290, smallBitmap.Height);
+        Assert.Equal(480, largeBitmap.Width);
+        Assert.Equal(290, largeBitmap.Height);
+    }
+
+    [Fact]
+    public async Task RenderChartImageAsync_IncludeCrosshair_WithAndWithoutAnchor_RendersCrosshairPixels()
+    {
+        var (snapshot, layout, _, config) = CreateTestContext();
+        var transform = ChartExportTransformHelper.CreateExportTransform(
+            layout, snapshot, ChartType.Candlestick, snapshot.Candles, false, true, PriceScaleType.Linear);
+        var sut = new ChartImageExportService();
+        var objectManager = new ChartObjectManager();
+        var renderer = new CandleStickRenderer();
+        var rulerRenderer = new RulerRenderer();
+        var themeManager = new ThemeManager();
+        var metadata = new ChartImageMetadata { Symbol = "8306-T" };
+
+        var baseline = await sut.RenderChartImageAsync(
+            snapshot, layout, transform,
+            DeterministicOptions with { IncludeCrosshair = false },
+            themeManager, objectManager, renderer, config, ChartType.Candlestick, rulerRenderer, metadata);
+
+        var withAnchor = await sut.RenderChartImageAsync(
+            snapshot, layout, transform,
+            DeterministicOptions with
+            {
+                IncludeCrosshair = true,
+                CrosshairAnchor = new ExportCrosshairAnchor(snapshot.Candles[10].Timestamp, 110m, 10, 0.5, 0.5)
+            },
+            themeManager, objectManager, renderer, config, ChartType.Candlestick, rulerRenderer, metadata);
+
+        var withFallback = await sut.RenderChartImageAsync(
+            snapshot, layout, transform,
+            DeterministicOptions with { IncludeCrosshair = true, CrosshairAnchor = null },
+            themeManager, objectManager, renderer, config, ChartType.Candlestick, rulerRenderer, metadata);
+
+        Assert.NotEqual(baseline, withAnchor);
+        Assert.NotEqual(baseline, withFallback);
+    }
+
+    [Fact]
+    public void CreateExportTransform_ReverseWatch_ConfiguresVolumeRangeFromBounds()
+    {
+        var (snapshot, layout, _, _) = CreateTestContext();
+        var points = new List<StockAnalyzer.Core.Models.Analysis.ReverseWatchCurvePoint>
+        {
+            new()
+            {
+                Date = snapshot.Candles[0].Timestamp,
+                PriceAverage = 100m,
+                VolumeAverage = 1000m,
+                Open = 100m,
+                High = 105m,
+                Low = 95m,
+                Close = 100m,
+                Volume = 1000m,
+                Index = 0,
+                Phase = StockAnalyzer.Core.Models.Analysis.ReverseWatchPhase.Phase1
+            },
+            new()
+            {
+                Date = snapshot.Candles[1].Timestamp,
+                PriceAverage = 120m,
+                VolumeAverage = 5000m,
+                Open = 115m,
+                High = 125m,
+                Low = 110m,
+                Close = 120m,
+                Volume = 5000m,
+                Index = 1,
+                Phase = StockAnalyzer.Core.Models.Analysis.ReverseWatchPhase.Phase2
+            }
+        };
+        var bounds = new StockAnalyzer.Core.Models.Analysis.ReverseWatchCurveBounds
+        {
+            MinVolume = 1000m,
+            MaxVolume = 5000m,
+            MinPrice = 100m,
+            MaxPrice = 120m
+        };
+        var rwData = new StockAnalyzer.Core.Models.Analysis.ReverseWatchCurveData
+        {
+            Points = points,
+            Bounds = bounds,
+            Period = 20,
+            StockCode = "TEST"
+        };
+
+        var transform = ChartExportTransformHelper.CreateExportTransform(
+            layout, snapshot, ChartType.ReverseWatch, snapshot.Candles, false, true, PriceScaleType.Linear, rwData);
+
+        Assert.Equal(ChartAxisMode.Volume, transform.Mode);
+        var leftPoint = transform.ChartToScreen(new ChartPoint(new DateTime(1000L), 100m));
+        var rightPoint = transform.ChartToScreen(new ChartPoint(new DateTime(5000L), 120m));
+        Assert.True(rightPoint.X > leftPoint.X);
+        Assert.True(leftPoint.Y > rightPoint.Y);
+    }
+
+    [Fact]
+    public async Task RenderChartImageAsync_JpegWithEmbedMetadata_InjectsApp1ExifSegment()
+    {
+        var (snapshot, layout, transform, config) = CreateTestContext();
+        var sut = new ChartImageExportService();
+        var options = new ChartImageExportOptions
+        {
+            Format = ImageExportFormat.Jpeg,
+            Quality = 85,
+            EmbedFileMetadata = true,
+            IncludeVisualHeader = false
+        };
+        var metadata = new ChartImageMetadata
+        {
+            Symbol = "8306-T",
+            // Japanese sample company name for JPEG EXIF verification.
+            CompanyName = "\u4E09\u83F1UFJ",
+            Timeframe = "Daily",
+            IndicatorsSummary = "SMA(20)"
+        };
+
+        var bytes = await sut.RenderChartImageAsync(
+            snapshot, layout, transform, options, new ThemeManager(),
+            new ChartObjectManager(), new CandleStickRenderer(), config, ChartType.Candlestick, new RulerRenderer(), metadata);
+
+        Assert.True(bytes.Length > 4);
+        Assert.Equal(0xFF, bytes[0]);
+        Assert.Equal(0xD8, bytes[1]);
+        string asciiProbe = Encoding.ASCII.GetString(bytes, 0, Math.Min(bytes.Length, 256));
+        Assert.Contains("Exif", asciiProbe);
+        Assert.Contains("8306-T", asciiProbe);
+    }
+
+    [Fact]
+    public async Task RenderChartImageAsync_WebpWithEmbedMetadata_ProducesValidWebpWithoutExifInjection()
+    {
+        var (snapshot, layout, transform, config) = CreateTestContext();
+        var sut = new ChartImageExportService();
+        var options = new ChartImageExportOptions
+        {
+            Format = ImageExportFormat.Webp,
+            Quality = 85,
+            EmbedFileMetadata = true,
+            IncludeVisualHeader = false
+        };
+
+        var bytes = await sut.RenderChartImageAsync(
+            snapshot, layout, transform, options, new ThemeManager(),
+            new ChartObjectManager(), new CandleStickRenderer(), config, ChartType.Candlestick, new RulerRenderer(),
+            new ChartImageMetadata { Symbol = "8306-T" });
+
+        Assert.True(bytes.Length > 12);
+        Assert.Equal("RIFF", Encoding.ASCII.GetString(bytes, 0, 4));
+        Assert.Equal("WEBP", Encoding.ASCII.GetString(bytes, 8, 4));
+        using var bmp = global::SkiaSharp.SKBitmap.Decode(bytes);
+        Assert.NotNull(bmp);
     }
 }

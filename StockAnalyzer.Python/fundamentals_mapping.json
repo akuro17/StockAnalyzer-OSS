@@ -1,6 +1,6 @@
 {
-  "mappingVersion": 1,
-  "description": "Ordered exact prefixed XBRL element mappings observed in real EDINET and SEC sample filings.",
+  "mappingVersion": 2,
+  "description": "Ordered exact prefixed XBRL element mappings (and bounded EDINET ASR extension local names) observed in real EDINET and SEC sample filings.",
   "items": {
     "Revenue": {
       "usgaap": [
@@ -12,12 +12,19 @@
         "jppfs_cor:NetSales",
         "jppfs_cor:OperatingRevenue1",
         "jppfs_cor:OperatingRevenue2",
-        "jppfs_cor:OrdinaryIncomeBNK"
+        "jppfs_cor:OrdinaryIncomeBNK",
+        "jppfs_cor:NetSalesOfCompletedConstructionContractsCNS",
+        "jpcrp_cor:OperatingRevenue1SummaryOfBusinessResults"
       ],
       "ifrs": [
         "jpigp_cor:RevenueIFRS",
         "jpigp_cor:RevenueFromExternalCustomersIFRS",
-        "jpcrp_cor:RevenueIFRSSummaryOfBusinessResults"
+        "jpcrp_cor:RevenueIFRSSummaryOfBusinessResults",
+        "jpigp_cor:NetSalesIFRS",
+        "jpcrp030000-asr_*:TotalNetRevenuesIFRS",
+        "jpcrp030000-asr_*:SalesRevenuesIFRS",
+        "jpcrp030000-asr_*:OperatingRevenuesIFRSKeyFinancialData",
+        "jpcrp030000-asr_*:SalesAndFinancialServicesRevenueIFRSKeyFinancialData"
       ]
     },
     "CostOfRevenue": {
@@ -26,7 +33,8 @@
         "us-gaap:CostOfGoodsAndServicesSold"
       ],
       "jgaap": [
-        "jppfs_cor:CostOfSales"
+        "jppfs_cor:CostOfSales",
+        "jppfs_cor:CostOfSalesOfCompletedConstructionContractsCNS"
       ],
       "ifrs": [
         "jpigp_cor:CostOfSalesIFRS"
@@ -37,7 +45,8 @@
         "us-gaap:GrossProfit"
       ],
       "jgaap": [
-        "jppfs_cor:GrossProfit"
+        "jppfs_cor:GrossProfit",
+        "jppfs_cor:GrossProfitOnCompletedConstructionContractsCNS"
       ],
       "ifrs": [
         "jpigp_cor:GrossProfitIFRS"

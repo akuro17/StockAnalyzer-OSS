@@ -27,8 +27,8 @@ logger = logging.getLogger(__name__)
 DEFAULT_METADATA_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "Data", "Metadata"))
 
 # Contract of ``metadata_last_updated``: a naive microsecond timestamp (Parquet INT64 Timestamp(microseconds, isAdjustedToUTC=false)), the type the C# provider
-# writes (measured on 482 stored files). Python never fills it (it writes null); the C# provider fills it with the save time. A Python column of any other
-# type (Int32 from the former schema, Null from a frame built without a schema) would differ from the C# files.
+# writes (measured on 482 stored files). Python records the naive UTC fetch timestamp directly on refresh; normalize_metadata_last_updated coerces
+# any legacy all-null Int32/Null column to pl.Datetime("us") without reinterpreting existing timestamps.
 METADATA_LAST_UPDATED_COLUMN = "metadata_last_updated"
 METADATA_LAST_UPDATED_DTYPE = pl.Datetime("us")
 
@@ -489,8 +489,8 @@ def update_ticker_metadata(symbol, metadata_root=DEFAULT_METADATA_ROOT, impute_m
             "recommendation_mean": [to_float(metadata.get("recommendationMean"))],
             "number_of_analyst_opinions": [to_int(metadata.get("numberOfAnalystOpinions"))],
 
-            # Timestamp (will be populated on read/write in C#, Python writes None)
-            "metadata_last_updated": [None]
+            # Naive UTC timestamp matching DuckDB TIMESTAMP (isAdjustedToUTC=false)
+            "metadata_last_updated": [datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)]
         }
         
         df = pl.DataFrame(data, schema=PROVIDER_METADATA_SCHEMA)

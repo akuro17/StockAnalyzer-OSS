@@ -13,6 +13,7 @@ using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services;
+using StockAnalyzer.Core.Tests.TestHelpers;
 using StockAnalyzer.TestSupport;
 using Xunit;
 
@@ -179,5 +180,63 @@ public sealed class FreshInstallLayoutConfigurationTests : IDisposable
         Assert.Empty(candles);
 
         Assert.Equal(snapshotBefore, ReadOnlyDataTreeFixture.SnapshotOf(_tempRoot));
+    }
+
+    [Fact]
+    public async Task FreshInstallLayout_ReadOnlyHostWithoutTickersJson_NeverCreatesTickersJsonAndServesStoredData()
+    {
+        string dataRoot = Path.Combine(_tempRoot, "Data");
+        DataDirectoryLayout.EnsureAllDirectories(dataRoot);
+        string pythonDir = Path.Combine(_tempRoot, "StockAnalyzer.Python");
+        Directory.CreateDirectory(pythonDir);
+        string tickersPath = Path.Combine(pythonDir, "tickers.json");
+
+        var settings = new MarketDataSettings
+        {
+            DailyDataPath = Path.Combine(dataRoot, "Daily"),
+            WeeklyDataPath = Path.Combine(dataRoot, "Weekly"),
+            MonthlyDataPath = Path.Combine(dataRoot, "Monthly"),
+            MetadataPath = Path.Combine(dataRoot, "Metadata"),
+            TickerListPath = tickersPath,
+        };
+
+        IConfiguration configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["MarketDataSettings:DailyDataPath"] = settings.DailyDataPath,
+                ["MarketDataSettings:WeeklyDataPath"] = settings.WeeklyDataPath,
+                ["MarketDataSettings:MonthlyDataPath"] = settings.MonthlyDataPath,
+                ["MarketDataSettings:MetadataPath"] = settings.MetadataPath,
+                ["MarketDataSettings:TickerListPath"] = settings.TickerListPath,
+            })
+            .Build();
+
+        // 1. Fresh install with empty Data/Daily and no tickers.json: returns empty without creating tickers.json.
+        IReadOnlyList<string> emptySnapshot = ReadOnlyDataTreeFixture.SnapshotOf(_tempRoot);
+        using (ServiceProvider provider = new ServiceCollection().AddStockAnalyzerReadOnlyCore(configuration).BuildServiceProvider())
+        {
+            var tree = provider.GetRequiredService<ReadOnlyDataTree>();
+            Assert.False(tree.IsComplete);
+            Assert.True(tree.AreDataDirectoriesComplete);
+
+            var gateway = provider.GetRequiredService<IReadOnlyStockAnalyzerGateway>();
+            Assert.Empty(await gateway.GetAvailableTickersAsync());
+        }
+
+        Assert.False(File.Exists(tickersPath));
+        Assert.Equal(emptySnapshot, ReadOnlyDataTreeFixture.SnapshotOf(_tempRoot));
+
+        // 2. Stored Data/Daily parquet without tickers.json: discovers stored symbols and serves bars without creating tickers.json.
+        ParquetFixtureBuilder.SeedDailyOhlcv(settings.DailyDataPath, "MSFT", days: 10);
+        IReadOnlyList<string> seededSnapshot = ReadOnlyDataTreeFixture.SnapshotOf(_tempRoot);
+        using (ServiceProvider provider = new ServiceCollection().AddStockAnalyzerReadOnlyCore(configuration).BuildServiceProvider())
+        {
+            var gateway = provider.GetRequiredService<IReadOnlyStockAnalyzerGateway>();
+            Assert.Equal(new[] { "MSFT" }, await gateway.GetAvailableTickersAsync());
+            Assert.Equal(10, (await gateway.GetCandlesAsync("MSFT", TimeFrame.D1, 10)).Count);
+        }
+
+        Assert.False(File.Exists(tickersPath));
+        Assert.Equal(seededSnapshot, ReadOnlyDataTreeFixture.SnapshotOf(_tempRoot));
     }
 }

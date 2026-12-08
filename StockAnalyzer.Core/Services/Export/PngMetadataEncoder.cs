@@ -59,43 +59,7 @@ public static class PngMetadataEncoder
             return pngBytes.ToArray();
         }
 
-        var keyValues = new List<(string Key, string Value)>();
-
-        if (!string.IsNullOrWhiteSpace(metadata.Symbol))
-        {
-            keyValues.Add(("Symbol", metadata.Symbol));
-            keyValues.Add(("Title", string.IsNullOrWhiteSpace(metadata.CompanyName)
-                ? $"StockAnalyzer Chart - {metadata.Symbol}"
-                : $"StockAnalyzer Chart - {metadata.Symbol} ({metadata.CompanyName})"));
-        }
-
-        if (!string.IsNullOrWhiteSpace(metadata.CompanyName))
-        {
-            keyValues.Add(("Company", metadata.CompanyName));
-        }
-
-        if (!string.IsNullOrWhiteSpace(metadata.Timeframe))
-        {
-            keyValues.Add(("Timeframe", metadata.Timeframe));
-        }
-
-        if (metadata.StartDate.HasValue && metadata.EndDate.HasValue)
-        {
-            keyValues.Add(("DateRange", $"{metadata.StartDate:yyyy-MM-dd} ~ {metadata.EndDate:yyyy-MM-dd}"));
-        }
-
-        if (!string.IsNullOrWhiteSpace(metadata.IndicatorsSummary))
-        {
-            keyValues.Add(("Indicators", metadata.IndicatorsSummary));
-        }
-
-        keyValues.Add(("Creation Time", metadata.GeneratedAt.ToString("o")));
-        keyValues.Add(("Software", $"{metadata.ApplicationName} v{metadata.Version}"));
-
-        if (!string.IsNullOrWhiteSpace(metadata.DetailedJson))
-        {
-            keyValues.Add(("Comment", metadata.DetailedJson));
-        }
+        var keyValues = ChartImageMetadataFormatter.BuildEntries(metadata);
 
         // Find IEND chunk position
         int iendOffset = -1;

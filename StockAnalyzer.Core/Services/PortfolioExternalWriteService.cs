@@ -587,7 +587,7 @@ public sealed class PortfolioExternalWriteService : IPortfolioExternalWriteServi
         }
     }
 
-    private static async Task<PortfolioWriteStatus?> CheckProtocolMarkerAsync(string dataRootDir, CancellationToken ct)
+    internal static async Task<PortfolioWriteStatus?> CheckProtocolMarkerAsync(string dataRootDir, CancellationToken ct)
     {
         string markerPath = Path.Combine(dataRootDir, PortfolioStorageLimits.ProtocolMarkerFileName);
         if (!File.Exists(markerPath))

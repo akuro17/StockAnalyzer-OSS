@@ -242,4 +242,85 @@ public sealed class PortfolioCurrencyConversionTests
 
         Assert.Equal(25625m, result.Metrics.TotalRealizedPL);   // 10,000 JPY + 100 USD x 156.25
     }
+
+    // ---- MP3: market FX overlay & held-currency query (spec 6.2) -------------------------------------------------------------------
+
+    [Fact]
+    public void ApplyMarketRates_EmptyMarketList_ReturnsEqualContentWithoutMutatingInputs()
+    {
+        var txRates = RatesWithNewestEur();
+        var snapshot = new Dictionary<CurrencyCode, ExchangeRate>(txRates);
+
+        IReadOnlyDictionary<CurrencyCode, ExchangeRate> merged = PortfolioExchangeRates.ApplyMarketRates(txRates, Array.Empty<ExchangeRate>());
+
+        Assert.Equal(snapshot, merged);
+        Assert.Equal(snapshot, txRates);
+    }
+
+    [Fact]
+    public void ApplyMarketRates_RemovesStaleUsdInverse_OnlyWhenItsQuoteCurrencyWasOverridden()
+    {
+        var txRates = new Dictionary<CurrencyCode, ExchangeRate>
+        {
+            { CurrencyCode.EUR, Rate(CurrencyCode.EUR, CurrencyCode.USD, 1.10m) },
+            { CurrencyCode.JPY, Rate(CurrencyCode.JPY, CurrencyCode.USD, 0.007m) },
+            { CurrencyCode.USD, Rate(CurrencyCode.JPY, CurrencyCode.USD, 0.007m).Inverse() },
+        };
+        var marketJpy = new ExchangeRate(CurrencyCode.JPY, CurrencyCode.USD, 1m / 150m, new DateTime(2026, 2, 1));
+        var marketEur = new ExchangeRate(CurrencyCode.EUR, CurrencyCode.USD, 1.20m, new DateTime(2026, 2, 1));
+
+        IReadOnlyDictionary<CurrencyCode, ExchangeRate> jpyOnly = PortfolioExchangeRates.ApplyMarketRates(txRates, new[] { marketJpy });
+        Assert.False(jpyOnly.ContainsKey(CurrencyCode.USD));
+        Assert.Equal(marketJpy, jpyOnly[CurrencyCode.JPY]);
+        Assert.Equal(txRates[CurrencyCode.EUR], jpyOnly[CurrencyCode.EUR]);
+
+        IReadOnlyDictionary<CurrencyCode, ExchangeRate> eurOnly = PortfolioExchangeRates.ApplyMarketRates(txRates, new[] { marketEur });
+        Assert.True(eurOnly.ContainsKey(CurrencyCode.USD));
+        Assert.Equal(txRates[CurrencyCode.USD], eurOnly[CurrencyCode.USD]);
+        Assert.Equal(marketEur, eurOnly[CurrencyCode.EUR]);
+        Assert.Equal(txRates[CurrencyCode.JPY], eurOnly[CurrencyCode.JPY]);
+        Assert.True(txRates.ContainsKey(CurrencyCode.USD)); // input unmutated
+    }
+
+    [Fact]
+    public void ApplyMarketRates_InvalidMarketRates_ThrowArgumentException()
+    {
+        var txRates = new Dictionary<CurrencyCode, ExchangeRate>();
+
+        Assert.Throws<ArgumentException>(() => PortfolioExchangeRates.ApplyMarketRates(
+            txRates, new[] { Rate(CurrencyCode.USD, CurrencyCode.JPY, 150m) }));
+        Assert.Throws<ArgumentException>(() => PortfolioExchangeRates.ApplyMarketRates(
+            txRates, new[] { Rate(CurrencyCode.EUR, CurrencyCode.JPY, 160m) }));
+        Assert.Throws<ArgumentException>(() => PortfolioExchangeRates.ApplyMarketRates(
+            txRates, new[] { Rate(CurrencyCode.JPY, CurrencyCode.USD, 0.006m), Rate(CurrencyCode.JPY, CurrencyCode.USD, 0.007m) }));
+    }
+
+    [Fact]
+    public void CurrenciesNeedingUsdRate_FollowsHeldCurrenciesAndBaseRule_OrdinalAscending()
+    {
+        var manager = new PortfolioManager();
+        Portfolio empty = new Portfolio(0m);
+        Portfolio jpyOnly = manager.RebuildPortfolio(0m, new[] { new Transaction(Day(3), TransactionType.Deposit, null, 0m, 0m, 10_000m) });
+        Portfolio usdOnlyZeroJpy = manager.RebuildPortfolio(0m, new[] { new Transaction(Day(3), TransactionType.Deposit, null, 0m, 0m, 1_000m, price: new Money(0m, CurrencyCode.USD)) });
+        Portfolio withdrawnEur = manager.RebuildPortfolio(0m, new[]
+        {
+            new Transaction(Day(4), TransactionType.Deposit, null, 0m, 0m, 10_000m),
+            new Transaction(Day(3), TransactionType.Deposit, null, 0m, 0m, 500m, price: new Money(0m, CurrencyCode.EUR)),
+            new Transaction(Day(2), TransactionType.Withdrawal, null, 0m, 0m, 500m, price: new Money(0m, CurrencyCode.EUR)),
+        });
+        Portfolio mixed = manager.RebuildPortfolio(0m, new[]
+        {
+            new Transaction(Day(4), TransactionType.Deposit, null, 0m, 0m, 10_000m),
+            new Transaction(Day(3), TransactionType.Deposit, null, 0m, 0m, 500m, price: new Money(0m, CurrencyCode.EUR)),
+            new Transaction(Day(2), TransactionType.Deposit, null, 0m, 0m, 500m, price: new Money(0m, CurrencyCode.USD)),
+        });
+
+        Assert.Empty(PortfolioManager.CurrenciesNeedingUsdRate(empty, CurrencyCode.JPY));
+        Assert.Empty(PortfolioManager.CurrenciesNeedingUsdRate(jpyOnly, CurrencyCode.JPY));
+        Assert.Empty(PortfolioManager.CurrenciesNeedingUsdRate(usdOnlyZeroJpy, CurrencyCode.USD));
+        Assert.Empty(PortfolioManager.CurrenciesNeedingUsdRate(withdrawnEur, CurrencyCode.JPY));
+        Assert.Equal(new[] { CurrencyCode.JPY }, PortfolioManager.CurrenciesNeedingUsdRate(usdOnlyZeroJpy, CurrencyCode.JPY));
+        Assert.Equal(new[] { CurrencyCode.JPY }, PortfolioManager.CurrenciesNeedingUsdRate(jpyOnly, CurrencyCode.USD));
+        Assert.Equal(new[] { CurrencyCode.EUR, CurrencyCode.JPY }, PortfolioManager.CurrenciesNeedingUsdRate(mixed, CurrencyCode.JPY));
+    }
 }

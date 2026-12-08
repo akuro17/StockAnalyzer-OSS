@@ -376,6 +376,8 @@ public class ParquetMarketDataProvider : IMarketDataProvider
             .Build();
     }
 
+    internal string? ResolvedTickerListPath => _tickerListPath;
+
     public async Task<IReadOnlyList<string>> GetAvailableTickersAsync()
     {
         using (await _dbManager.AcquireLockAsync("GetAvailableTickers"))
@@ -1462,11 +1464,6 @@ public class ParquetMarketDataProvider : IMarketDataProvider
 
         if (!string.IsNullOrEmpty(diskMeta.ShortName))
         {
-            if (!diskMeta.MetadataLastUpdated.HasValue)
-            {
-                diskMeta = diskMeta with { MetadataLastUpdated = DateTime.UtcNow };
-                await SaveMetadataToDiskAsync(canonical, diskMeta);
-            }
             _metadataCache[canonical] = (diskMeta, DateTime.UtcNow);
             return diskMeta;
         }

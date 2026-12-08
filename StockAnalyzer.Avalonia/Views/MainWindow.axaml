@@ -31,6 +31,10 @@
         <conv:RawColorToBrushConverter x:Key="RawColorToBrushConverter"/>
     </Window.Resources>
 
+    <Window.KeyBindings>
+        <KeyBinding Gesture="Ctrl+Shift+S" Command="{Binding ExportChartImageCommand}"/>
+    </Window.KeyBindings>
+
     <Window.Styles>
         <!-- Header menu text follows Settings > Theme > "Main Text" (ShellText -> Brush.Text.Primary),
              not FluentTheme's per-OS-variant MenuItemForeground. -->
@@ -198,7 +202,7 @@
                         <MenuItem Header="{l:Localize Menu_LoadWorkspace}" Command="{Binding LoadWorkspaceCommand}"/>
                         <MenuItem Header="{l:Localize Menu_SaveWorkspace}" Command="{Binding SaveWorkspaceCommand}"/>
                         <Separator/>
-                        <MenuItem Header="{l:Localize Menu_ExportChartImage}" Command="{Binding ExportChartImageCommand}" InputGesture="Ctrl+Shift+S" HotKey="Ctrl+Shift+S"/>
+                        <MenuItem Header="{l:Localize Menu_ExportChartImage}" Command="{Binding ExportChartImageCommand}" InputGesture="Ctrl+Shift+S"/>
                         <Separator/>
                         <MenuItem Header="{l:Localize Menu_Exit}" AutomationProperties.AutomationId="Menu_Exit" Command="{Binding ExitCommand}"/>
                     </MenuItem>

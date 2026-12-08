@@ -798,6 +798,8 @@ public partial class DialogService : IDialogService
                 var toastService = _serviceProvider?.GetService<IToastNotificationService>()
                     ?? throw new InvalidOperationException("IToastNotificationService must be registered in DI.");
                 var templateService = _serviceProvider?.GetService<StockAnalyzer.Core.Interfaces.ITemplateService>();
+                var chartSettingsManager = _serviceProvider?.GetService<StockAnalyzer.Core.Services.IChartSettingsManager>();
+                var dataStorageState = _serviceProvider?.GetService<StockAnalyzer.Core.Common.IDataStorageState>();
                 var logger = _serviceProvider?.GetService<ILogger<SourceIndicatorRegistrationViewModel>>();
                 var dispatcher = _serviceProvider?.GetService<StockAnalyzer.Core.Services.IDispatcherService>();
 
@@ -859,6 +861,8 @@ public partial class DialogService : IDialogService
                 var toastService = _serviceProvider?.GetService<IToastNotificationService>()
                     ?? throw new InvalidOperationException("IToastNotificationService must be registered in DI.");
                 var templateService = _serviceProvider?.GetService<StockAnalyzer.Core.Interfaces.ITemplateService>();
+                var chartSettingsManager = _serviceProvider?.GetService<StockAnalyzer.Core.Services.IChartSettingsManager>();
+                var dataStorageState = _serviceProvider?.GetService<StockAnalyzer.Core.Common.IDataStorageState>();
                 var logger = _serviceProvider?.GetService<ILogger<DynamicPeriodDriverRegistrationViewModel>>();
                 var dispatcher = _serviceProvider?.GetService<StockAnalyzer.Core.Services.IDispatcherService>();
 
@@ -1510,7 +1514,9 @@ public partial class DialogService : IDialogService
                 var themeManager = _serviceProvider?.GetService<StockAnalyzer.Core.Theme.IThemeManager>()
                     ?? new StockAnalyzer.Core.Theme.ThemeManager();
 
-                var bounds = new Rect(0, 0, 1280, 720);
+                double exportWidth = chartViewModel.LastRenderWidth > 0 ? chartViewModel.LastRenderWidth : 1280;
+                double exportHeight = chartViewModel.LastRenderHeight > 0 ? chartViewModel.LastRenderHeight : 720;
+                var bounds = new Rect(0, 0, exportWidth, exportHeight);
                 var layout = Views.Chart.ChartLayoutService.CreateLayout(
                     bounds,
                     chartViewModel.ChartType,
@@ -1543,37 +1549,15 @@ public partial class DialogService : IDialogService
                         priceScale: chartViewModel.PriceScale);
                 }
 
-                var transform = new StockAnalyzer.Avalonia.Drawing.GenericCoordinateTransform(
-                    StockAnalyzer.Avalonia.Drawing.ChartAxisMode.GaplessTime, bounds.Width, bounds.Height);
-                transform.PriceScale = chartViewModel.PriceScale;
-                transform.UpdateCanvasSize(layout.TotalBounds.Width, layout.TotalBounds.Height, layout.ChartArea.X, layout.ChartArea.Y, layout.ChartArea.Width, layout.ChartArea.Height);
-                transform.Metadata = new StockAnalyzer.Avalonia.Drawing.TransformMetadata(chartViewModel.EffectiveIsSubWindowVisible, chartViewModel.IsMainWindowVisible, chartViewModel.ChartType);
-
-                if (chartViewModel.ChartType == StockAnalyzer.Core.Models.ChartType.ReverseWatch)
-                {
-                    transform.SetMode(StockAnalyzer.Avalonia.Drawing.ChartAxisMode.Volume);
-                    transform.SetPriceRange(snapshot.MinPrice, snapshot.MaxPrice);
-                }
-                else if (chartViewModel.ChartType.IsIndexBased())
-                {
-                    transform.SetMode(StockAnalyzer.Avalonia.Drawing.ChartAxisMode.Index);
-                    var timeMap = snapshot.AllCandles?.Select(c => c.Timestamp).ToList() ?? snapshot.Candles.Select(c => c.Timestamp).ToList();
-                    transform.SetTimeMap(timeMap);
-                    transform.SetIndexRange(snapshot.StartIndex - 0.5, snapshot.StartIndex + snapshot.VisibleCandleCount + 0.5);
-                    transform.SetPriceRange(snapshot.MinPrice, snapshot.MaxPrice);
-                }
-                else
-                {
-                    transform.SetMode(StockAnalyzer.Avalonia.Drawing.ChartAxisMode.GaplessTime);
-                    var allCandles = snapshot.AllCandles ?? chartViewModel.Candles;
-                    var timeMap = allCandles.Select(c => c.Timestamp).ToList();
-                    transform.SetTimeMap(timeMap);
-                    if (snapshot.Candles.Count > 0)
-                    {
-                        transform.SetTimeRange(snapshot.Candles[0].Timestamp, snapshot.Candles[^1].Timestamp);
-                    }
-                    transform.SetPriceRange(snapshot.MinPrice, snapshot.MaxPrice);
-                }
+                var transform = Services.Export.ChartExportTransformHelper.CreateExportTransform(
+                    layout,
+                    snapshot,
+                    chartViewModel.ChartType,
+                    chartViewModel.Candles,
+                    chartViewModel.EffectiveIsSubWindowVisible,
+                    chartViewModel.IsMainWindowVisible,
+                    chartViewModel.PriceScale,
+                    chartViewModel.CurrentReverseWatchData);
 
                 var profile = Views.Chart.ChartTypeProfileRegistry.Get(chartViewModel.ChartType);
                 var renderer = profile.CreateRenderer();
@@ -1584,7 +1568,9 @@ public partial class DialogService : IDialogService
                     snapshot.VisibleCandleCount,
                     new StockAnalyzer.Core.Models.Point(0, 0),
                     transform,
-                    1.0);
+                    1.0,
+                    chartViewModel.CurrentReverseWatchData,
+                    chartViewModel.ComparisonData);
 
                 string companyName = string.Empty;
                 if (marketDataProvider != null && !string.IsNullOrWhiteSpace(chartViewModel.Symbol))
@@ -1601,6 +1587,8 @@ public partial class DialogService : IDialogService
                 }
 
                 var templateService = _serviceProvider?.GetService<StockAnalyzer.Core.Interfaces.ITemplateService>();
+                var chartSettingsManager = _serviceProvider?.GetService<StockAnalyzer.Core.Services.IChartSettingsManager>();
+                var dataStorageState = _serviceProvider?.GetService<StockAnalyzer.Core.Common.IDataStorageState>();
 
                 // Single snapshot at dialog creation (modal dialog; snapshot/transform are frozen too).
                 // Unregistered drawings => null scene => legacy path, without mutating the layer document.
@@ -1639,7 +1627,10 @@ public partial class DialogService : IDialogService
                     companyName,
                     chartViewModel.SelectedTimeFrame.ToString(),
                     logger,
-                    layeredScene);
+                    layeredScene,
+                    chartViewModel.LastCrosshairAnchor,
+                    chartSettingsManager,
+                    dataStorageState);
 
                 using (vm)
                 {

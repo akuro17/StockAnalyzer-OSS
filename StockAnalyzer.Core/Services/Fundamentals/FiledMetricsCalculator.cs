@@ -305,7 +305,12 @@ public static class FiledMetricsCalculator
             return assets.Value;
         }
 
-        if (!MatchesMetadataCurrency(assets.Fact!.Value.Unit, metadata))
+        if (!HasMetadataCurrency(metadata))
+        {
+            return FiledValue.Missing(FiledReason.MissingMetadataCurrency);
+        }
+
+        if (!MatchesMetadataCurrency(assets.Fact!.Value.Unit, metadata!.Value))
         {
             return FiledValue.Missing(FiledReason.CurrencyMismatch);
         }
@@ -604,13 +609,13 @@ public static class FiledMetricsCalculator
         FiledValue close = ComputeCloseAsOf(history, context.AsOfDate);
         if (close.Reason != FiledReason.None) return close;
 
-        var eps0 = ResolveEpsAdjusted(context, k, history, metadata, expectedCurrency: null);
+        var eps0 = ResolveEpsAdjusted(context, k, history, metadata, expectedCurrency: null, requireMetadataCurrency: true);
         if (eps0.Value.Reason != FiledReason.None) return eps0.Value;
 
-        var eps1 = ResolveEpsAdjusted(context, k + 1, history, metadata, expectedCurrency: eps0.Currency);
+        var eps1 = ResolveEpsAdjusted(context, k + 1, history, metadata, expectedCurrency: eps0.Currency, requireMetadataCurrency: true);
         if (eps1.Value.Reason != FiledReason.None) return eps1.Value;
 
-        var eps2 = ResolveEpsAdjusted(context, k + 2, history, metadata, expectedCurrency: eps0.Currency);
+        var eps2 = ResolveEpsAdjusted(context, k + 2, history, metadata, expectedCurrency: eps0.Currency, requireMetadataCurrency: true);
         if (eps2.Value.Reason != FiledReason.None) return eps2.Value;
 
         decimal meanEps = (eps0.Value.Value!.Value + eps1.Value.Value!.Value + eps2.Value.Value!.Value) / 3m;
@@ -622,22 +627,22 @@ public static class FiledMetricsCalculator
         int k,
         SplitDividendHistory history)
     {
-        var eps0 = ResolveEpsAdjusted(context, k, history, metadata: null, expectedCurrency: null);
+        var eps0 = ResolveEpsAdjusted(context, k, history, metadata: null, expectedCurrency: null, requireMetadataCurrency: false);
         if (eps0.Value.Reason != FiledReason.None) return eps0.Value;
 
-        var eps1 = ResolveEpsAdjusted(context, k + 1, history, metadata: null, expectedCurrency: eps0.Currency);
+        var eps1 = ResolveEpsAdjusted(context, k + 1, history, metadata: null, expectedCurrency: eps0.Currency, requireMetadataCurrency: false);
         if (eps1.Value.Reason != FiledReason.None) return eps1.Value;
 
-        var eps2 = ResolveEpsAdjusted(context, k + 2, history, metadata: null, expectedCurrency: eps0.Currency);
+        var eps2 = ResolveEpsAdjusted(context, k + 2, history, metadata: null, expectedCurrency: eps0.Currency, requireMetadataCurrency: false);
         if (eps2.Value.Reason != FiledReason.None) return eps2.Value;
 
-        var eps7 = ResolveEpsAdjusted(context, k + 7, history, metadata: null, expectedCurrency: eps0.Currency);
+        var eps7 = ResolveEpsAdjusted(context, k + 7, history, metadata: null, expectedCurrency: eps0.Currency, requireMetadataCurrency: false);
         if (eps7.Value.Reason != FiledReason.None) return eps7.Value;
 
-        var eps8 = ResolveEpsAdjusted(context, k + 8, history, metadata: null, expectedCurrency: eps0.Currency);
+        var eps8 = ResolveEpsAdjusted(context, k + 8, history, metadata: null, expectedCurrency: eps0.Currency, requireMetadataCurrency: false);
         if (eps8.Value.Reason != FiledReason.None) return eps8.Value;
 
-        var eps9 = ResolveEpsAdjusted(context, k + 9, history, metadata: null, expectedCurrency: eps0.Currency);
+        var eps9 = ResolveEpsAdjusted(context, k + 9, history, metadata: null, expectedCurrency: eps0.Currency, requireMetadataCurrency: false);
         if (eps9.Value.Reason != FiledReason.None) return eps9.Value;
 
         decimal recentMean = (eps0.Value.Value!.Value + eps1.Value.Value!.Value + eps2.Value.Value!.Value) / 3m;
@@ -1141,7 +1146,8 @@ public static class FiledMetricsCalculator
         int k,
         SplitDividendHistory history,
         TickerMetadata? metadata,
-        string? expectedCurrency)
+        string? expectedCurrency,
+        bool requireMetadataCurrency = false)
     {
         FiledFactResolution epsRes = context.Resolve("EpsBasic", k);
         if (epsRes.Value.Reason != FiledReason.None)
@@ -1150,7 +1156,12 @@ public static class FiledMetricsCalculator
         }
 
         string unitCurrency = ExtractCurrencyFromPerShareUnit(epsRes.Fact!.Value.Unit);
-        if (metadata is not null && !MatchesMetadataCurrency(unitCurrency, metadata))
+        if (requireMetadataCurrency && !HasMetadataCurrency(metadata))
+        {
+            return (FiledValue.Missing(FiledReason.MissingMetadataCurrency), string.Empty);
+        }
+
+        if (HasMetadataCurrency(metadata) && !MatchesMetadataCurrency(unitCurrency, metadata!.Value))
         {
             return (FiledValue.Missing(FiledReason.CurrencyMismatch), string.Empty);
         }
@@ -1228,7 +1239,7 @@ public static class FiledMetricsCalculator
         FiledFactResolution resolved = context.Resolve(item, k);
         if (resolved.Value.Reason == FiledReason.None)
         {
-            if (metadata is not null && !MatchesMetadataCurrency(resolved.Fact!.Value.Unit, metadata))
+            if (HasMetadataCurrency(metadata) && !MatchesMetadataCurrency(resolved.Fact!.Value.Unit, metadata!.Value))
             {
                 return FiledValue.Missing(FiledReason.CurrencyMismatch);
             }
@@ -1244,7 +1255,7 @@ public static class FiledMetricsCalculator
         FiledFactResolution anchor = context.Resolve(anchorItem, k);
         if (anchor.Value.Reason == FiledReason.None)
         {
-            if (metadata is not null && !MatchesMetadataCurrency(anchor.Fact!.Value.Unit, metadata))
+            if (HasMetadataCurrency(metadata) && !MatchesMetadataCurrency(anchor.Fact!.Value.Unit, metadata!.Value))
             {
                 return FiledValue.Missing(FiledReason.CurrencyMismatch);
             }
@@ -1267,7 +1278,7 @@ public static class FiledMetricsCalculator
             return res.Value;
         }
 
-        if (metadata is not null && !MatchesMetadataCurrency(res.Fact!.Value.Unit, metadata))
+        if (HasMetadataCurrency(metadata) && !MatchesMetadataCurrency(res.Fact!.Value.Unit, metadata!.Value))
         {
             return FiledValue.Missing(FiledReason.CurrencyMismatch);
         }
@@ -1275,15 +1286,12 @@ public static class FiledMetricsCalculator
         return res.Value;
     }
 
-    private static bool MatchesMetadataCurrency(string factCurrency, TickerMetadata? metadata)
-    {
-        if (metadata is not { } meta || string.IsNullOrWhiteSpace(meta.Currency))
-        {
-            return false;
-        }
+    private static bool HasMetadataCurrency(TickerMetadata? metadata)
+        => metadata is { } meta && !string.IsNullOrWhiteSpace(meta.Currency);
 
-        return string.Equals(factCurrency.Trim(), meta.Currency.Trim(), StringComparison.OrdinalIgnoreCase);
-    }
+    private static bool MatchesMetadataCurrency(string factCurrency, TickerMetadata metadata)
+        => !string.IsNullOrWhiteSpace(metadata.Currency)
+            && string.Equals(factCurrency.Trim(), metadata.Currency.Trim(), StringComparison.OrdinalIgnoreCase);
 
     private static string ExtractCurrencyFromPerShareUnit(string unit)
     {

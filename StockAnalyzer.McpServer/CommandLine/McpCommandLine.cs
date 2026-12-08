@@ -1,4 +1,5 @@
 using StockAnalyzer.Core.Models.Settings;
+using StockAnalyzer.Core.Services;
 using StockAnalyzer.McpServer.Catalog;
 using StockAnalyzer.McpServer.Execution;
 
@@ -18,6 +19,9 @@ internal abstract record McpCommand
     public sealed record Help(string? ToolName) : McpCommand;
 
     public sealed record Version : McpCommand;
+
+    /// <summary>Create the portfolio protocol marker of the data folder and exit (human-run; never offered as a tool).</summary>
+    public sealed record InitPortfolio : McpCommand;
 
     /// <summary>The arguments are wrong; <paramref name="Message"/> is the one line for standard error.</summary>
     public sealed record Invalid(string Message) : McpCommand;
@@ -42,6 +46,7 @@ internal static class McpCommandLine
 {
     public const string HelpToken = "--help";
     public const string VersionToken = "--version";
+    public const string InitPortfolioToken = "--init-portfolio";
     public const string EnableExecutionToken = "--enable-execution";
     public const string EnableDiscussionToken = McpToolsetProfiles.EnableDiscussionToken;
     public const string EnableNotesWriteToken = "--enable-notes-write";
@@ -55,6 +60,9 @@ internal static class McpCommandLine
 
     /// <summary>Exit code of a normal end.</summary>
     public const int ExitOk = 0;
+
+    /// <summary>Exit code of a portfolio initialization that did not complete (see <see cref="InitPortfolioToken"/>).</summary>
+    public const int ExitInitializationFailed = 1;
 
     /// <summary>Exit code of a configured limit outside its hard band.</summary>
     public const int ExitInvalidConfiguration = 2;
@@ -73,6 +81,7 @@ internal static class McpCommandLine
     {
         bool help = false;
         bool version = false;
+        bool initPortfolio = false;
         bool enableExecution = false;
         bool enableDiscussion = false;
         bool enableNotesWrite = false;
@@ -87,7 +96,7 @@ internal static class McpCommandLine
         for (int index = 0; index < args.Length; index++)
         {
             string token = args[index];
-            if (version)
+            if (version || initPortfolio)
             {
                 return Invalid(token);
             }
@@ -114,6 +123,15 @@ internal static class McpCommandLine
                 }
 
                 version = true;
+            }
+            else if (string.Equals(token, InitPortfolioToken, StringComparison.Ordinal))
+            {
+                if (processed > 0)
+                {
+                    return Invalid(token);
+                }
+
+                initPortfolio = true;
             }
             else if (string.Equals(token, EnableExecutionToken, StringComparison.Ordinal))
             {
@@ -205,7 +223,7 @@ internal static class McpCommandLine
             processed++;
         }
 
-        McpCommand command = version ? new McpCommand.Version() : help ? new McpCommand.Help(toolName) : new McpCommand.Run();
+        McpCommand command = version ? new McpCommand.Version() : initPortfolio ? new McpCommand.InitPortfolio() : help ? new McpCommand.Help(toolName) : new McpCommand.Run();
         return new McpCommandLineResult(command, enableExecution, enableDiscussion, toolsets, responseFormat ?? McpResponseFormat.Dual, compactDefaults, progressiveDiscovery, enableNotesWrite, enablePortfolioWrite);
     }
 
@@ -224,6 +242,22 @@ internal static class McpCommandLine
 
     public static string InvalidResponseFormatMessage(string value)
         => $"Invalid {ResponseFormatToken} value '{TruncateForEcho(value)}'. Allowed: {DualFormat}, {TextOnlyFormat}. Run with {HelpToken}.";
+
+    /// <summary>The line (LF-terminated) that <see cref="InitPortfolioToken"/> prints for <paramref name="status"/>; <paramref name="dataRoot"/> is the full data folder path.</summary>
+    public static string InitPortfolioMessage(PortfolioInitializeStatus status, string dataRoot) => status switch
+    {
+        PortfolioInitializeStatus.Initialized => $"Initialized the portfolio protocol marker in {dataRoot}.\n",
+        PortfolioInitializeStatus.AlreadyInitialized => $"The portfolio protocol marker already exists in {dataRoot}.\n",
+        PortfolioInitializeStatus.DataRootMissing => $"The data folder does not exist: {dataRoot}\n",
+        PortfolioInitializeStatus.LedgerExists => "Portfolio files already exist. Start the StockAnalyzer application once instead.\n",
+        PortfolioInitializeStatus.MarkerUnsupported => "The existing portfolio protocol marker is not supported and was not changed.\n",
+        PortfolioInitializeStatus.Busy => "The portfolio ledger is locked by another process. Retry later.\n",
+        _ => "The portfolio ledger cannot be read or written.\n",
+    };
+
+    /// <summary>The exit code of <see cref="InitPortfolioToken"/>: 0 when the marker exists afterwards, else <see cref="ExitInitializationFailed"/>.</summary>
+    public static int InitPortfolioExitCode(PortfolioInitializeStatus status)
+        => status is PortfolioInitializeStatus.Initialized or PortfolioInitializeStatus.AlreadyInitialized ? ExitOk : ExitInitializationFailed;
 
     private static string TruncateForEcho(string token)
         => token.Length > MaxEchoedTokenChars ? token[..MaxEchoedTokenChars] + EchoEllipsis : token;

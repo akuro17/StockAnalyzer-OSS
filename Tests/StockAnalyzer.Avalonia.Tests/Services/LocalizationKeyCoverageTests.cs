@@ -262,6 +262,25 @@ public class LocalizationKeyCoverageTests
         AssertKeysResolveInEveryLocale(keys, "PerformanceSettingsViewModel.cs");
     }
 
+    [Fact]
+    public void ExportChartImageDialogViewModel_CodeReferencedLocalizationKeys_ResolveInEveryLocale()
+    {
+        var source = File.ReadAllText(
+            Path.Combine(TestSolution.Root, "StockAnalyzer.Avalonia", "ViewModels", "Dialogs", "ExportChartImageDialogViewModel.cs"));
+
+        var keys = Regex.Matches(source, @"LocalizeOrDefault\(\s*""([A-Za-z0-9_]+)""")
+            .Select(m => m.Groups[1].Value)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(k => k, StringComparer.Ordinal)
+            .ToList();
+
+        Assert.True(keys.Count >= 8, $"Expected >=8 LocalizeOrDefault keys in ExportChartImageDialogViewModel.cs, found {keys.Count}.");
+        Assert.Contains("Dialog_ExportChartImage_OverwriteConfirm", keys);
+        Assert.Contains("Dialog_ExportChartImage_SaveCancelled", keys);
+
+        AssertKeysResolveInEveryLocale(keys, "ExportChartImageDialogViewModel.cs");
+    }
+
     /// <summary>
     /// <see cref="StockAnalyzer.Avalonia.ViewModels.IndicatorRegistrationViewModel"/> resolves header and
     /// navigation titles by calling <c>ILocalizationService.GetString("...")</c> from code, which the XAML

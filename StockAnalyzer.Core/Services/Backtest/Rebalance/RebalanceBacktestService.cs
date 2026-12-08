@@ -249,6 +249,12 @@ public sealed class RebalanceBacktestService : IRebalanceBacktestService
                 {
                     CandleData execBar = bars[execIdx];
                     decimal fillPrice = checked(execBar.Open * (1m - request.Account.SlippageRatio));
+                    if (fillPrice <= 0m)
+                    {
+                        noExecSellDeferred++;
+                        continue;
+                    }
+
                     decimal gross = checked(sellQty * fillPrice);
                     decimal commission = checked(request.Account.CommissionFlat + sellQty * request.Account.CommissionPerUnit);
                     decimal cashDelta = checked(gross - commission);

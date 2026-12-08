@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Threading.Tasks;
 using Avalonia;
@@ -22,8 +23,6 @@ namespace StockAnalyzer.Avalonia.Services.Export;
 /// </summary>
 public sealed class ChartImageExportService : IChartImageExportService, ILayeredChartImageExportService
 {
-    private const float HeaderBannerHeight = 52f;
-    private const int MaxDimensionLimit = 8192;
     private readonly ILogger<ChartImageExportService> _logger;
 
     public ChartImageExportService(ILogger<ChartImageExportService>? logger = null)
@@ -45,7 +44,7 @@ public sealed class ChartImageExportService : IChartImageExportService, ILayered
         ChartImageMetadata metadata)
         => RenderImageCore(
             snapshot, layout, transform, options, themeManager,
-            objectManager, mainRenderer, renderConfig, chartType, rulerRenderer, metadata, null);
+            objectManager, mainRenderer, renderConfig, chartType, rulerRenderer, metadata, null, null);
 
     public Task<byte[]> RenderLayeredChartImageAsync(
         ChartDataSnapshot snapshot,
@@ -62,7 +61,7 @@ public sealed class ChartImageExportService : IChartImageExportService, ILayered
         LayeredDrawingScene? layeredScene)
         => RenderImageCore(
             snapshot, layout, transform, options, themeManager,
-            objectManager, mainRenderer, renderConfig, chartType, rulerRenderer, metadata, layeredScene);
+            objectManager, mainRenderer, renderConfig, chartType, rulerRenderer, metadata, layeredScene, null);
 
     private Task<byte[]> RenderImageCore(
         ChartDataSnapshot snapshot,
@@ -76,42 +75,72 @@ public sealed class ChartImageExportService : IChartImageExportService, ILayered
         ChartType chartType,
         RulerRenderer rulerRenderer,
         ChartImageMetadata metadata,
-        LayeredDrawingScene? layeredScene)
+        LayeredDrawingScene? layeredScene,
+        int? previewMaxWidth)
     {
         return Task.Run(() =>
         {
+            bool isPreview = previewMaxWidth.HasValue;
             var effectiveThemeManager = ResolveThemeManager(options, themeManager);
-            var effectiveConfig = new ExportChartRenderConfigProxy(renderConfig, effectiveThemeManager);
             var theme = effectiveThemeManager.CurrentTheme;
 
-            double baseWidth = layout.TotalBounds.Width > 0 ? layout.TotalBounds.Width : 800;
-            double baseHeight = layout.TotalBounds.Height > 0 ? layout.TotalBounds.Height : 600;
-            float headerHeight = options.IncludeVisualHeader ? HeaderBannerHeight : 0f;
+            var geometry = ChartImageExportGeometry.Compute(
+                layout.TotalBounds.Width,
+                layout.TotalBounds.Height,
+                options,
+                previewMaxWidth);
 
-            double totalLogicalWidth = options.CustomWidth.HasValue ? options.CustomWidth.Value : baseWidth;
-            double totalLogicalHeight = options.CustomHeight.HasValue ? options.CustomHeight.Value : (baseHeight + headerHeight);
-
-            float scale = Math.Clamp(options.Scale, 0.1f, 10.0f);
-            int pixelWidth = (int)Math.Max(1, Math.Round(totalLogicalWidth * scale));
-            int pixelHeight = (int)Math.Max(1, Math.Round(totalLogicalHeight * scale));
-
-            // Guard against extreme dimensions (OOM defense)
-            if (pixelWidth > MaxDimensionLimit || pixelHeight > MaxDimensionLimit)
+            ChartLayoutContext effectiveLayout = layout;
+            ICoordinateTransform effectiveTransform = transform;
+            if (geometry.NeedsLayoutReflow)
             {
-                double downscale = Math.Min((double)MaxDimensionLimit / pixelWidth, (double)MaxDimensionLimit / pixelHeight);
-                pixelWidth = (int)Math.Max(1, Math.Round(pixelWidth * downscale));
-                pixelHeight = (int)Math.Max(1, Math.Round(pixelHeight * downscale));
-                scale = (float)(scale * downscale);
+                double chartLogicalH = Math.Max(1.0, geometry.LogicalHeight - geometry.HeaderHeight);
+                var targetBounds = new global::Avalonia.Rect(0, 0, geometry.LogicalWidth, chartLogicalH);
+                effectiveLayout = ChartLayoutService.CreateLayout(
+                    targetBounds,
+                    chartType,
+                    snapshot.IndicatorSettings,
+                    renderConfig.IsSubWindowVisible,
+                    transform.Metadata.IsMainWindowVisible,
+                    layout.MarginTop,
+                    layout.MarginBottom,
+                    layout.MarginRight,
+                    layout.MarginLeft);
+
+                var rwData = renderConfig is IReverseWatchRenderConfig rwCfg ? rwCfg.ReverseWatchData : null;
+                effectiveTransform = ChartExportTransformHelper.CreateExportTransform(
+                    effectiveLayout,
+                    snapshot,
+                    chartType,
+                    snapshot.AllCandles,
+                    renderConfig.IsSubWindowVisible,
+                    transform.Metadata.IsMainWindowVisible,
+                    snapshot.PriceScale,
+                    rwData);
             }
+
+            var exportMousePoint = ResolveExportCrosshairPoint(
+                options,
+                effectiveLayout,
+                effectiveTransform,
+                snapshot,
+                chartType,
+                out bool effectiveIncludeCrosshair);
+
+            var effectiveConfig = new ExportChartRenderConfigProxy(
+                renderConfig,
+                effectiveThemeManager,
+                geometry.NeedsLayoutReflow ? effectiveTransform : null,
+                effectiveIncludeCrosshair ? new StockAnalyzer.Core.Models.Point(exportMousePoint.X, exportMousePoint.Y) : null);
 
             SKSurface? surface = null;
             try
             {
-                surface = SKSurface.Create(new SKImageInfo(pixelWidth, pixelHeight, SKColorType.Rgba8888, SKAlphaType.Premul));
+                surface = SKSurface.Create(new SKImageInfo(geometry.PixelWidth, geometry.PixelHeight, SKColorType.Rgba8888, SKAlphaType.Premul));
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Exception creating SKSurface for dimensions {Width}x{Height}", pixelWidth, pixelHeight);
+                _logger.LogError(ex, "Exception creating SKSurface for dimensions {Width}x{Height}", geometry.PixelWidth, geometry.PixelHeight);
                 return Array.Empty<byte>();
             }
 
@@ -119,19 +148,19 @@ public sealed class ChartImageExportService : IChartImageExportService, ILayered
             {
                 if (surface == null)
                 {
-                    _logger.LogError("Failed to create SKSurface for dimensions {Width}x{Height}", pixelWidth, pixelHeight);
+                    _logger.LogError("Failed to create SKSurface for dimensions {Width}x{Height}", geometry.PixelWidth, geometry.PixelHeight);
                     return Array.Empty<byte>();
                 }
 
                 var canvas = surface.Canvas;
                 canvas.Clear(ToSKColor(theme.ChartBackground));
-                canvas.Scale(scale);
+                canvas.Scale(geometry.RenderScale);
 
                 if (options.IncludeVisualHeader)
                 {
-                    DrawVisualHeader(canvas, (float)baseWidth, HeaderBannerHeight, theme, metadata, options);
+                    DrawVisualHeader(canvas, (float)geometry.LogicalWidth, geometry.HeaderHeight, theme, metadata, options);
                     canvas.Save();
-                    canvas.Translate(0, HeaderBannerHeight);
+                    canvas.Translate(0, geometry.HeaderHeight);
                 }
 
                 // One frame in flight: entered before the pipeline reads the scene arrays, left in the compiler's finally (using); a drawing object the
@@ -141,17 +170,17 @@ public sealed class ChartImageExportService : IChartImageExportService, ILayered
                 {
                     pipeline.Execute(
                         canvas,
-                        layout,
+                        effectiveLayout,
                         snapshot,
                         mainRenderer,
                         effectiveConfig,
                         chartType,
-                        transform,
+                        effectiveTransform,
                         objectManager,
                         rulerRenderer,
-                        new global::Avalonia.Point(0, 0),
-                        options.IncludeCrosshair,
-                        new global::Avalonia.Rect(0, 0, layout.TotalBounds.Width, layout.TotalBounds.Height),
+                        exportMousePoint,
+                        effectiveIncludeCrosshair,
+                        new global::Avalonia.Rect(0, 0, effectiveLayout.TotalBounds.Width, effectiveLayout.TotalBounds.Height),
                         null,
                         null,
                         layeredScene);
@@ -170,7 +199,8 @@ public sealed class ChartImageExportService : IChartImageExportService, ILayered
                     _ => SKEncodedImageFormat.Png
                 };
 
-                using var data = image.Encode(skFormat, Math.Clamp(options.Quality, 1, 100));
+                int encodeQuality = isPreview ? 75 : Math.Clamp(options.Quality, 1, 100);
+                using var data = image.Encode(skFormat, encodeQuality);
                 if (data == null)
                 {
                     _logger.LogError("Failed to encode image to format {Format}", options.Format);
@@ -179,9 +209,16 @@ public sealed class ChartImageExportService : IChartImageExportService, ILayered
 
                 var rawBytes = data.ToArray();
 
-                if (options.Format == ImageExportFormat.Png && options.EmbedFileMetadata)
+                if (!isPreview && options.EmbedFileMetadata)
                 {
-                    rawBytes = PngMetadataEncoder.InjectMetadata(rawBytes, metadata);
+                    if (options.Format == ImageExportFormat.Png)
+                    {
+                        rawBytes = PngMetadataEncoder.InjectMetadata(rawBytes, metadata);
+                    }
+                    else if (options.Format == ImageExportFormat.Jpeg)
+                    {
+                        rawBytes = JpegMetadataEncoder.InjectMetadata(rawBytes, metadata);
+                    }
                 }
 
                 return rawBytes;
@@ -202,7 +239,7 @@ public sealed class ChartImageExportService : IChartImageExportService, ILayered
         RulerRenderer rulerRenderer,
         ChartImageMetadata metadata,
         int previewMaxWidth = 480)
-        => RenderPreviewCore(
+        => RenderImageCore(
             snapshot, layout, transform, options, themeManager,
             objectManager, mainRenderer, renderConfig, chartType, rulerRenderer, metadata, null, previewMaxWidth);
 
@@ -220,41 +257,65 @@ public sealed class ChartImageExportService : IChartImageExportService, ILayered
         ChartImageMetadata metadata,
         LayeredDrawingScene? layeredScene,
         int previewMaxWidth = 480)
-        => RenderPreviewCore(
+        => RenderImageCore(
             snapshot, layout, transform, options, themeManager,
             objectManager, mainRenderer, renderConfig, chartType, rulerRenderer, metadata, layeredScene, previewMaxWidth);
 
-    private Task<byte[]> RenderPreviewCore(
-        ChartDataSnapshot snapshot,
+    private static global::Avalonia.Point ResolveExportCrosshairPoint(
+        ChartImageExportOptions options,
         ChartLayoutContext layout,
         ICoordinateTransform transform,
-        ChartImageExportOptions options,
-        IThemeManager themeManager,
-        ChartObjectManager objectManager,
-        IChartRenderer mainRenderer,
-        IChartRenderConfig renderConfig,
+        ChartDataSnapshot snapshot,
         ChartType chartType,
-        RulerRenderer rulerRenderer,
-        ChartImageMetadata metadata,
-        LayeredDrawingScene? layeredScene,
-        int previewMaxWidth)
+        out bool effectiveIncludeCrosshair)
     {
-        return Task.Run(() =>
+        if (!options.IncludeCrosshair
+            || snapshot.Candles.Count == 0
+            || layout.ChartArea.Width <= 0
+            || layout.ChartArea.Height <= 0)
         {
-            double baseWidth = layout.TotalBounds.Width > 0 ? layout.TotalBounds.Width : 800;
-            float previewScale = baseWidth > 0 ? (float)Math.Min(1.0, (double)previewMaxWidth / baseWidth) : 0.5f;
+            effectiveIncludeCrosshair = false;
+            return new global::Avalonia.Point(0, 0);
+        }
 
-            var previewOptions = options with
+        effectiveIncludeCrosshair = true;
+        var area = layout.ChartArea;
+
+        if (options.CrosshairAnchor is { } anchor)
+        {
+            if (chartType != ChartType.ReverseWatch && anchor.Timestamp.HasValue)
             {
-                Scale = previewScale,
-                Quality = 75,
-                EmbedFileMetadata = false
-            };
+                var localPt = transform.ChartToScreen(new ChartPoint(anchor.Timestamp.Value, anchor.Price));
+                double ctrlX = area.X + localPt.X;
+                double ctrlY = area.Y + localPt.Y;
+                if (double.IsFinite(ctrlX) && double.IsFinite(ctrlY)
+                    && ctrlX >= area.Left && ctrlX <= area.Right
+                    && ctrlY >= area.Top && ctrlY <= area.Bottom)
+                {
+                    return new global::Avalonia.Point(ctrlX, ctrlY);
+                }
+            }
 
-            return RenderImageCore(
-                snapshot, layout, transform, previewOptions, themeManager,
-                objectManager, mainRenderer, renderConfig, chartType, rulerRenderer, metadata, layeredScene);
-        });
+            double nx = double.IsFinite(anchor.NormalizedX) ? Math.Clamp(anchor.NormalizedX, 0.0, 1.0) : 0.5;
+            double ny = double.IsFinite(anchor.NormalizedY) ? Math.Clamp(anchor.NormalizedY, 0.0, 1.0) : 0.5;
+            return new global::Avalonia.Point(area.X + nx * area.Width, area.Y + ny * area.Height);
+        }
+
+        if (chartType != ChartType.ReverseWatch)
+        {
+            var lastCandle = snapshot.Candles[^1];
+            var localPt = transform.ChartToScreen(new ChartPoint(lastCandle.Timestamp, lastCandle.Close));
+            double ctrlX = area.X + localPt.X;
+            double ctrlY = area.Y + localPt.Y;
+            if (double.IsFinite(ctrlX) && double.IsFinite(ctrlY))
+            {
+                return new global::Avalonia.Point(
+                    Math.Clamp(ctrlX, area.Left, area.Right),
+                    Math.Clamp(ctrlY, area.Top, area.Bottom));
+            }
+        }
+
+        return new global::Avalonia.Point(area.X + area.Width * 0.5, area.Y + area.Height * 0.5);
     }
 
     public async Task<bool> ExportToFileAsync(string filePath, byte[] imageBytes)
@@ -348,34 +409,39 @@ public sealed class ChartImageExportService : IChartImageExportService, ILayered
         // 3. Left Text Elements
         // Row 1: Symbol (Bold) + CompanyName + Timeframe
         float currentX = 14f;
+        var symbolText = ChartImageMetadataFormatter.TrimOrEmpty(metadata.Symbol);
+        var companyText = ChartImageMetadataFormatter.TrimOrEmpty(metadata.CompanyName);
+        var timeframeText = ChartImageMetadataFormatter.TrimOrEmpty(metadata.Timeframe);
+        var indicatorsText = ChartImageMetadataFormatter.TrimOrEmpty(metadata.IndicatorsSummary);
+        var appNameText = ChartImageMetadataFormatter.TrimOrEmpty(metadata.ApplicationName);
 
-        if (options.IncludeSymbol && !string.IsNullOrWhiteSpace(metadata.Symbol))
+        if (options.IncludeSymbol && !string.IsNullOrEmpty(symbolText))
         {
             using var boldTypeface = SKTypeface.FromFamilyName(null, SKFontStyle.Bold);
             paint.Color = ToSKColor(theme.SemanticPlus);
             paint.TextSize = 15f;
             paint.Typeface = boldTypeface;
             paint.TextAlign = SKTextAlign.Left;
-            canvas.DrawText(metadata.Symbol, currentX, 21f, paint);
-            currentX += paint.MeasureText(metadata.Symbol) + 8f;
+            canvas.DrawText(symbolText, currentX, 21f, paint);
+            currentX += paint.MeasureText(symbolText) + 8f;
             paint.Typeface = null;
         }
 
-        if (options.IncludeCompanyName && !string.IsNullOrWhiteSpace(metadata.CompanyName))
+        if (options.IncludeCompanyName && !string.IsNullOrEmpty(companyText))
         {
             paint.Color = ToSKColor(theme.AxisText);
             paint.TextSize = 13f;
             paint.TextAlign = SKTextAlign.Left;
-            canvas.DrawText(metadata.CompanyName, currentX, 21f, paint);
-            currentX += paint.MeasureText(metadata.CompanyName) + 8f;
+            canvas.DrawText(companyText, currentX, 21f, paint);
+            currentX += paint.MeasureText(companyText) + 8f;
         }
 
-        if (options.IncludeTimeframe && !string.IsNullOrWhiteSpace(metadata.Timeframe))
+        if (options.IncludeTimeframe && !string.IsNullOrEmpty(timeframeText))
         {
             paint.Color = ToSKColor(theme.AxisText, 180);
             paint.TextSize = 11f;
             paint.TextAlign = SKTextAlign.Left;
-            canvas.DrawText($"[{metadata.Timeframe}]", currentX, 20f, paint);
+            canvas.DrawText($"[{timeframeText}]", currentX, 20f, paint);
         }
 
         // Row 2: Date Range
@@ -384,18 +450,18 @@ public sealed class ChartImageExportService : IChartImageExportService, ILayered
             paint.Color = ToSKColor(theme.AxisText, 190);
             paint.TextSize = 11f;
             paint.TextAlign = SKTextAlign.Left;
-            var dateText = $"{metadata.StartDate:yyyy-MM-dd} ~ {metadata.EndDate:yyyy-MM-dd}";
+            var dateText = ChartImageMetadataFormatter.FormatDateRange(metadata.StartDate.Value, metadata.EndDate.Value);
             canvas.DrawText(dateText, 14f, 40f, paint);
         }
 
         // 4. Right Text Elements
         // Row 1: Indicators Summary
-        if (options.IncludeIndicators && !string.IsNullOrWhiteSpace(metadata.IndicatorsSummary))
+        if (options.IncludeIndicators && !string.IsNullOrEmpty(indicatorsText))
         {
             paint.Color = ToSKColor(theme.AxisText, 210);
             paint.TextSize = 11f;
             paint.TextAlign = SKTextAlign.Right;
-            canvas.DrawText(metadata.IndicatorsSummary, width - 14f, 21f, paint);
+            canvas.DrawText(indicatorsText, width - 14f, 21f, paint);
         }
 
         // Row 2: App Watermark & Timestamp
@@ -404,7 +470,14 @@ public sealed class ChartImageExportService : IChartImageExportService, ILayered
             paint.Color = ToSKColor(theme.AxisText, 140);
             paint.TextSize = 10f;
             paint.TextAlign = SKTextAlign.Right;
-            var brandText = $"{metadata.ApplicationName} • {metadata.GeneratedAt:yyyy-MM-dd HH:mm}";
+            TimeSpan utcOffset = metadata.GeneratedAt.Kind == DateTimeKind.Utc
+                ? TimeSpan.Zero
+                : TimeZoneInfo.Local.GetUtcOffset(metadata.GeneratedAt);
+            string sign = utcOffset < TimeSpan.Zero ? "-" : "+";
+            TimeSpan absOffset = utcOffset.Duration();
+            var brandText = string.Create(
+                CultureInfo.InvariantCulture,
+                $"{appNameText} • {metadata.GeneratedAt:yyyy-MM-dd HH:mm} ({sign}{absOffset.Hours:D2}:{absOffset.Minutes:D2})");
             canvas.DrawText(brandText, width - 14f, 40f, paint);
         }
     }

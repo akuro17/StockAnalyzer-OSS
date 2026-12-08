@@ -4,13 +4,13 @@ using System.ComponentModel.DataAnnotations;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Threading.Tasks;
 using System.Reflection;
 using System.Text;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Indicators;
+using StockAnalyzer.Core.Services;
 using StockAnalyzer.TestSupport;
 using Xunit;
 
@@ -28,8 +28,6 @@ public sealed class ReferenceManualIndicatorCatalog
     private const string CatalogFileName = "09_indicator_catalog.md";
     private const string GeneratedBeginMarker = "<!-- BEGIN GENERATED CATALOG -->";
     private const string GeneratedEndMarker = "<!-- END GENERATED CATALOG -->";
-    private const int SampleBarCount = 400;
-    private const int SeriesProbeTimeoutMs = 5000;
     private static readonly Lazy<string> RepoRoot = new(TestRepositoryRoot.Find);
 
     internal sealed record ParameterRow(string Name, string TypeName, string DefaultText, string? RangeText, bool IsEnum);
@@ -50,20 +48,6 @@ public sealed class ReferenceManualIndicatorCatalog
     }
 
     internal static bool CatalogDocumentExists() => File.Exists(GetCatalogPath());
-
-    private static IReadOnlyList<CoreCandleData> BuildSampleCandles()
-    {
-        var candles = new List<CoreCandleData>(SampleBarCount);
-        DateTime start = new(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-        for (int i = 0; i < SampleBarCount; i++)
-        {
-            decimal close = 100m + (decimal)(10 * Math.Sin(i / 10.0)) + i * 0.05m;
-            decimal open = close - 0.3m;
-            candles.Add(new CoreCandleData(start.AddDays(i), open, close + 1m, open - 1m, close, 1_000_000L + i * 1000L));
-        }
-
-        return candles;
-    }
 
     private static string FormatTypeName(Type type)
     {
@@ -115,37 +99,8 @@ public sealed class ReferenceManualIndicatorCatalog
         return rows;
     }
 
-    private static IReadOnlyList<string> ProbeSeriesNames(IndicatorType type, CoreIndicatorParameterBase? parameters, IReadOnlyList<CoreCandleData> candles)
-    {
-        try
-        {
-            var task = Task.Run(() =>
-            {
-                ICoreIndicator? indicator = IndicatorFactory.Default.Create(type);
-                if (indicator is null)
-                {
-                    return (IReadOnlyList<string>)Array.Empty<string>();
-                }
-
-                if (parameters is not null)
-                {
-                    indicator.Configure(parameters.Clone());
-                }
-
-                IIndicatorResult result = indicator.Calculate(candles);
-                return (IReadOnlyList<string>)result.SeriesNamesList.ToList();
-            });
-            return task.Wait(SeriesProbeTimeoutMs) ? task.Result : Array.Empty<string>();
-        }
-        catch (Exception)
-        {
-            return Array.Empty<string>();
-        }
-    }
-
     internal static IReadOnlyList<CatalogRow> BuildRows()
     {
-        var candles = BuildSampleCandles();
         var rows = new List<CatalogRow>();
         foreach (IndicatorType type in IndicatorFactory.Default.GetRegisteredTypes().OrderBy(t => (int)t))
         {
@@ -159,7 +114,7 @@ public sealed class ReferenceManualIndicatorCatalog
             CoreIndicatorParameterBase? parameters = settings.ParameterObject;
             string parameterClass = parameters?.GetType().Name ?? "(none)";
             IReadOnlyList<ParameterRow> parameterRows = parameters is null ? Array.Empty<ParameterRow>() : ReflectParameters(parameters);
-            IReadOnlyList<string> series = ProbeSeriesNames(type, parameters, candles);
+            IReadOnlyList<string> series = IndicatorOutputSeriesResolver.GetDisplayNames(type, IndicatorFactory.Default);
             rows.Add(new CatalogRow(type, (int)type, settings.Category.ToString(), parameterClass, parameterRows, settings.IsOverlay, series));
         }
 
@@ -172,7 +127,7 @@ public sealed class ReferenceManualIndicatorCatalog
             ? "(no parameters)"
             : string.Join(", ", row.Parameters.Select(p => $"`{p.Name}` ({p.TypeName}, default `{p.DefaultText}`" + (p.RangeText is null ? string.Empty : $", range `{p.RangeText}`") + ")"));
         string series = row.SeriesNames.Count == 0
-            ? "(not probed)"
+            ? "(none)"
             : string.Join(", ", row.SeriesNames.Select(s => $"`\"{s}\"`"));
         return $"| `{row.Type}` | `{row.Ordinal}` | `{row.ParameterClass}` | {parameters} | `{row.IsOverlay.ToString().ToLowerInvariant()}` | {series} |";
     }
@@ -183,6 +138,8 @@ public sealed class ReferenceManualIndicatorCatalog
         sb.AppendLine("## 2. Core Indicator Types & Parameter Catalog");
         sb.AppendLine();
         sb.AppendLine("This section is generated from the production code (`IndicatorFactory`, each indicator's default settings, its parameter class and its calculated output series). Every registered indicator is listed. Use the **Ordinal** (or the member name string) for `TypeEnum`/`Type`/`IndicatorType`, the **Parameter Class** as `\"$type\"` and the listed property names verbatim (unknown property names are silently ignored and the default is used). Enum-typed parameter properties are written as integers (see Section 3).");
+        sb.AppendLine();
+        sb.AppendLine("> **Output Series Names & JSON `OutputName` Compatibility**: JSON configuration files (documents `04` and `06`) still accept `\"Main\"` as the default `OutputName` alias for an indicator's primary series. By contrast, MCP callers specifying `outputSeriesName` (such as `sa_calculate_indicators`) must use the exact series names listed in the **Output Series Names** column below (matching `sa_get_capabilities`).");
         sb.AppendLine();
         foreach (IGrouping<string, CatalogRow> group in rows.GroupBy(r => r.Category).OrderBy(g => g.Key, StringComparer.Ordinal))
         {
@@ -244,10 +201,10 @@ public sealed class ReferenceManualIndicatorCatalog
 
         string path = GetCatalogPath();
         string doc = File.ReadAllText(path);
-        string generated = GeneratedBeginMarker + "\r\n" + RenderGenerated(BuildRows()).Replace("\r\n", "\n").Replace("\n", "\r\n") + "\r\n" + GeneratedEndMarker;
+        string generated = GeneratedBeginMarker + "\n" + RenderGenerated(BuildRows()).Replace("\r\n", "\n") + "\n" + GeneratedEndMarker;
         var regex = new Regex(Regex.Escape(GeneratedBeginMarker) + @"[\s\S]*?" + Regex.Escape(GeneratedEndMarker));
         Assert.Matches(regex, doc);
-        File.WriteAllText(path, regex.Replace(doc, _ => generated));
+        File.WriteAllText(path, regex.Replace(doc, _ => generated).Replace("\r\n", "\n"));
     }
 
     [CatalogDocumentFact]

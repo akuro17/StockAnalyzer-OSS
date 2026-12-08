@@ -1,5 +1,6 @@
 using System.Text.Json;
 using StockAnalyzer.Core.Models.Portfolio;
+using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.McpServer.Limits;
@@ -16,16 +17,26 @@ internal sealed class GetPortfolioSummaryTool : IMcpTool
     private const string IncludeClosedPositionsArgument = "includeClosedPositions";
     private const string IncludeTransactionsArgument = "includeTransactions";
     private const string LimitArgument = "limit";
+    private const string IncludeTransactionIdsArgument = "includeTransactionIds";
+    private const string ExchangeRateSourceArgument = "exchangeRateSource";
+    private const string TransactionsExchangeRateSource = "transactions";
+    private const string MarketExchangeRateSource = "market";
 
     private readonly IReadOnlyPortfolioSource _source;
     private readonly IReadOnlyStockAnalyzerGateway _gateway;
     private readonly McpLimits _limits;
+    private readonly PortfolioMarketRateSettings _marketRateSettings;
 
-    public GetPortfolioSummaryTool(IReadOnlyPortfolioSource source, IReadOnlyStockAnalyzerGateway gateway, McpLimits limits)
+    public GetPortfolioSummaryTool(
+        IReadOnlyPortfolioSource source,
+        IReadOnlyStockAnalyzerGateway gateway,
+        McpLimits limits,
+        PortfolioMarketRateSettings? marketRateSettings = null)
     {
         _source = source;
         _gateway = gateway;
         _limits = limits;
+        _marketRateSettings = marketRateSettings ?? new PortfolioMarketRateSettings();
     }
 
     public string Name => "sa_get_portfolio_summary";
@@ -45,16 +56,27 @@ internal sealed class GetPortfolioSummaryTool : IMcpTool
         .Boolean(IncludeClosedPositionsArgument, "true adds closedPositions: the closed trades, newest exit first. Default false.")
         .Boolean(IncludeTransactionsArgument, "true adds transactions: the saved transaction history, newest first (notes, target price and stop loss are never returned). Default false.")
         .Integer(LimitArgument, $"Most items per requested list (needs includeClosedPositions or includeTransactions). Default and maximum {_limits.MaxReturnedClosedPositions} closed positions and {_limits.MaxReturnedTransactions} transactions.", minimum: 1, maximum: Math.Max(_limits.MaxReturnedClosedPositions, _limits.MaxReturnedTransactions))
+        .Boolean(IncludeTransactionIdsArgument, "With includeClosedPositions: add entry and exit transaction ids.")
+        .String(ExchangeRateSourceArgument, "transactions (default) or market (stored FX closes).", allowedValues: new[] { "transactions", "market" })
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)
     {
         CurrencyCode baseCurrency = ReadBaseCurrency(arguments);
-        (int? closedLimit, int? transactionLimit) = ReadHistoryRequest(arguments);
+        (int? closedLimit, int? transactionLimit, bool includeTransactionIds) = ReadHistoryRequest(arguments);
+        bool useMarketRates = ReadExchangeRateSource(arguments);
         PortfolioReadResult read = await LoadAsync(_source, cancellationToken).ConfigureAwait(false);
         Portfolio portfolio = read.Portfolio;
         Dictionary<string, LatestPrice> latest = await LatestPricesAsync(_gateway, portfolio.Positions.Values.Select(p => p.Ticker), cancellationToken).ConfigureAwait(false);
-        IReadOnlyDictionary<CurrencyCode, ExchangeRate> rates = PortfolioExchangeRates.ExtractLatest(portfolio.History);
+        IReadOnlyDictionary<CurrencyCode, ExchangeRate> transactionRates = PortfolioExchangeRates.ExtractLatest(portfolio.History);
+        IReadOnlyDictionary<CurrencyCode, ExchangeRate> rates = transactionRates;
+        Dictionary<CurrencyCode, string>? marketSymbols = null;
+        List<string>? missingMarketRates = null;
+        if (useMarketRates)
+        {
+            (rates, marketSymbols, missingMarketRates) = await ResolveMarketRatesAsync(portfolio, baseCurrency, transactionRates, cancellationToken).ConfigureAwait(false);
+        }
+
         PortfolioEvaluationResult evaluation = new PortfolioManager().Evaluate(
             portfolio, latest.ToDictionary(p => p.Key, p => p.Value.Close, StringComparer.OrdinalIgnoreCase), rates, baseCurrency);
 
@@ -136,14 +158,43 @@ internal sealed class GetPortfolioSummaryTool : IMcpTool
                 writer.WriteString("quoteCurrency", rate.QuoteCurrency.Value);
                 writer.WriteNumber("rate", rate.Rate);
                 writer.WriteString("asOf", ToolJson.FormatDate(rate.AsOf));
+                if (useMarketRates)
+                {
+                    if (rate.QuoteCurrency == CurrencyCode.USD
+                        && marketSymbols is not null
+                        && marketSymbols.TryGetValue(rate.BaseCurrency, out string? fxSymbol))
+                    {
+                        writer.WriteString("source", "market");
+                        writer.WriteString("symbol", fxSymbol);
+                    }
+                    else
+                    {
+                        writer.WriteString("source", "transaction");
+                    }
+                }
+
                 writer.WriteEndObject();
             }
 
             writer.WriteEndArray();
 
+            if (useMarketRates)
+            {
+                writer.WriteStartArray("missingMarketRates");
+                if (missingMarketRates is not null)
+                {
+                    foreach (string currency in missingMarketRates)
+                    {
+                        writer.WriteStringValue(currency);
+                    }
+                }
+
+                writer.WriteEndArray();
+            }
+
             if (closedLimit is { } closed)
             {
-                PortfolioHistoryJson.WriteClosedPositions(writer, portfolio.ClosedPositions, closed);
+                PortfolioHistoryJson.WriteClosedPositions(writer, portfolio.ClosedPositions, closed, includeTransactionIds);
             }
 
             if (transactionLimit is { } transactions)
@@ -159,13 +210,23 @@ internal sealed class GetPortfolioSummaryTool : IMcpTool
     /// Reads <c>includeClosedPositions</c>, <c>includeTransactions</c> and <c>limit</c> before anything is loaded. Each is the number of items its list returns, or null when the list was not asked for.
     /// <c>limit</c> must be 1 or more (INVALID_ARGUMENT) and no larger than the limit of every list asked for (LIMIT_EXCEEDED); without a list it has nothing to limit (INVALID_ARGUMENT).
     /// </summary>
-    private (int? ClosedPositions, int? Transactions) ReadHistoryRequest(JsonElement arguments)
+    private (int? ClosedPositions, int? Transactions, bool IncludeTransactionIds) ReadHistoryRequest(JsonElement arguments)
     {
         bool closed = ToolArgs.Boolean(arguments, IncludeClosedPositionsArgument) ?? false;
         bool transactions = ToolArgs.Boolean(arguments, IncludeTransactionsArgument) ?? false;
+        bool transactionIds = ToolArgs.Boolean(arguments, IncludeTransactionIdsArgument) ?? false;
+        if (transactionIds && !closed)
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                $"'{IncludeTransactionIdsArgument}' adds ids to the list of {IncludeClosedPositionsArgument} and has no effect without it.",
+                IncludeTransactionIdsArgument,
+                $"Set {IncludeClosedPositionsArgument} to true, or omit {IncludeTransactionIdsArgument}.");
+        }
+
         if (ToolArgs.Integer(arguments, LimitArgument) is null)
         {
-            return (closed ? _limits.MaxReturnedClosedPositions : null, transactions ? _limits.MaxReturnedTransactions : null);
+            return (closed ? _limits.MaxReturnedClosedPositions : null, transactions ? _limits.MaxReturnedTransactions : null, transactionIds);
         }
 
         if (!closed && !transactions)
@@ -179,6 +240,86 @@ internal sealed class GetPortfolioSummaryTool : IMcpTool
 
         int largest = Math.Min(closed ? _limits.MaxReturnedClosedPositions : int.MaxValue, transactions ? _limits.MaxReturnedTransactions : int.MaxValue);
         int limit = ToolArgs.PositiveWithin(arguments, LimitArgument, largest, largest);
-        return (closed ? limit : null, transactions ? limit : null);
+        return (closed ? limit : null, transactions ? limit : null, transactionIds);
+    }
+
+    private static bool ReadExchangeRateSource(JsonElement arguments)
+    {
+        string? source = ToolArgs.String(arguments, ExchangeRateSourceArgument);
+        if (source is null || string.Equals(source, TransactionsExchangeRateSource, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (string.Equals(source, MarketExchangeRateSource, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        throw new ToolException(
+            ToolErrorCodes.InvalidArgument,
+            $"'{ExchangeRateSourceArgument}' must be '{TransactionsExchangeRateSource}' or '{MarketExchangeRateSource}'.",
+            ExchangeRateSourceArgument,
+            $"Pass '{TransactionsExchangeRateSource}' or '{MarketExchangeRateSource}'.");
+    }
+
+    private async Task<(IReadOnlyDictionary<CurrencyCode, ExchangeRate> Rates, Dictionary<CurrencyCode, string> MarketSymbols, List<string> MissingMarketRates)> ResolveMarketRatesAsync(
+        Portfolio portfolio,
+        CurrencyCode baseCurrency,
+        IReadOnlyDictionary<CurrencyCode, ExchangeRate> transactionRates,
+        CancellationToken cancellationToken)
+    {
+        IReadOnlyList<CurrencyCode> needed = PortfolioManager.CurrenciesNeedingUsdRate(portfolio, baseCurrency);
+        var configuredLookups = new List<(CurrencyCode Currency, PortfolioMarketRatePairSettings Pair)>();
+        foreach (CurrencyCode currency in needed)
+        {
+            if (currency == CurrencyCode.JPY)
+            {
+                configuredLookups.Add((CurrencyCode.JPY, _marketRateSettings.Jpy));
+            }
+            else if (currency == CurrencyCode.EUR)
+            {
+                configuredLookups.Add((CurrencyCode.EUR, _marketRateSettings.Eur));
+            }
+        }
+
+        var marketRates = new List<ExchangeRate>();
+        var marketSymbols = new Dictionary<CurrencyCode, string>();
+        var missing = new List<string>();
+        if (configuredLookups.Count == 0)
+        {
+            return (transactionRates, marketSymbols, missing);
+        }
+
+        Dictionary<string, LatestPrice> latestFx = await LatestPricesAsync(
+            _gateway,
+            configuredLookups.Select(item => item.Pair.Symbol),
+            cancellationToken).ConfigureAwait(false);
+
+        foreach ((CurrencyCode currency, PortfolioMarketRatePairSettings pair) in configuredLookups)
+        {
+            if (!latestFx.TryGetValue(pair.Symbol, out LatestPrice fxBar) || fxBar.Close <= 0m)
+            {
+                missing.Add(currency.Value);
+                continue;
+            }
+
+            decimal rateToUsd = pair.Direction == PortfolioFxQuoteDirection.CurrencyPerUsd
+                ? 1m / fxBar.Close
+                : fxBar.Close;
+            if (rateToUsd <= 0m)
+            {
+                missing.Add(currency.Value);
+                continue;
+            }
+
+            marketRates.Add(new ExchangeRate(currency, CurrencyCode.USD, rateToUsd, fxBar.Date));
+            marketSymbols[currency] = pair.Symbol;
+        }
+
+        IReadOnlyDictionary<CurrencyCode, ExchangeRate> merged = marketRates.Count == 0
+            ? transactionRates
+            : PortfolioExchangeRates.ApplyMarketRates(transactionRates, marketRates);
+        return (merged, marketSymbols, missing);
     }
 }

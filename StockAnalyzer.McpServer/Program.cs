@@ -1,6 +1,7 @@
 using System.Text;
 using StockAnalyzer.Core.Discussion;
 using StockAnalyzer.Core.Execution;
+using StockAnalyzer.Core.Services;
 using StockAnalyzer.McpServer;
 using StockAnalyzer.McpServer.CommandLine;
 using StockAnalyzer.McpServer.Limits;
@@ -22,6 +23,26 @@ if (commandLine.Command is McpCommand.Version)
 {
     WriteText(protocolOutput, McpHelpText.Version());
     return McpCommandLine.ExitOk;
+}
+
+if (commandLine.Command is McpCommand.InitPortfolio)
+{
+    // Human-run, before any server composition: creates the marker of the data folder this executable resolves (never an AI tool).
+    PortfoliosLocation location = PortfoliosLocation.Default();
+    string dataRoot = PortfolioLedgerInitializer.GetDataRoot(location);
+    PortfolioInitializeStatus status = await PortfolioLedgerInitializer.InitializeAsync(location);
+    int exitCode = McpCommandLine.InitPortfolioExitCode(status);
+    string message = McpCommandLine.InitPortfolioMessage(status, dataRoot);
+    if (exitCode == McpCommandLine.ExitOk)
+    {
+        WriteText(protocolOutput, message);
+    }
+    else
+    {
+        Console.Error.Write(message);
+    }
+
+    return exitCode;
 }
 
 // The help builds the tool registry like a session does, but stays silent (its stdout is the help text, its stderr empty).
@@ -49,7 +70,7 @@ try
         progressiveDiscovery: commandLine.ProgressiveDiscovery,
         trainingLimitSource: commandLine.EnableExecution ? StockAnalyzer.Core.Services.ReadOnlyFileTrainingLimitSource.ForApplicationData() : null);
 }
-catch (Exception error) when (error is McpLimitsException or ExecutionLimitsException or DiscussionLimitsException or NotesWriteSettingsException or PortfolioWriteSettingsException)
+catch (Exception error) when (error is McpLimitsException or ExecutionLimitsException or DiscussionLimitsException or NotesWriteSettingsException or PortfolioWriteSettingsException or PortfolioMarketRateSettingsException)
 {
     log.Error($"Invalid configuration: {error.Message}");
     return McpCommandLine.ExitInvalidConfiguration;

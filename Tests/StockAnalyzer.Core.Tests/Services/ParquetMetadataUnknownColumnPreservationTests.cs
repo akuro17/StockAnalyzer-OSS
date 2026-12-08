@@ -150,7 +150,7 @@ public sealed class ParquetMetadataUnknownColumnPreservationTests : IDisposable
     }
 
     [Fact]
-    public async Task GetMetadataAsync_WhenMetadataLastUpdatedIsNull_AutoSavesWithoutDroppingUnknownColumns()
+    public async Task GetMetadataAsync_WhenMetadataLastUpdatedIsNull_DoesNotAutoSaveOrUpgradeVersion()
     {
         string path = Path.Combine(_metadataDir, "7203-T.meta.parquet");
         ExecuteDuckDbCopy(
@@ -170,16 +170,19 @@ public sealed class ParquetMetadataUnknownColumnPreservationTests : IDisposable
                     'annual_only'::VARCHAR AS ttm_method
             ");
 
+        byte[] originalBytes = await File.ReadAllBytesAsync(path);
         var provider = CreateProvider();
         var loaded = await provider.GetMetadataAsync("7203-T");
 
         Assert.Equal(11m, loaded.ReturnOnEquity);
-        Assert.NotNull(loaded.MetadataLastUpdated);
+        Assert.Null(loaded.MetadataLastUpdated);
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(path));
+        Assert.False(File.Exists(path + ".tmp"));
 
         var (_, values, rowCount) = ReadParquetRowAndSchema(path);
         Assert.Equal(1, rowCount);
-        Assert.Equal(2L, Convert.ToInt64(values["metadata_version"]));
-        Assert.NotNull(values["metadata_last_updated"]);
+        Assert.Equal(1L, Convert.ToInt64(values["metadata_version"]));
+        Assert.Null(values["metadata_last_updated"]);
         Assert.Equal("edinet", values["metadata_source"]);
         Assert.Equal("annual_only", values["ttm_method"]);
     }

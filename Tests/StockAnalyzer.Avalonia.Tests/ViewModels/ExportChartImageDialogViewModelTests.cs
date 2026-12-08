@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
 using Moq;
@@ -8,13 +9,17 @@ using StockAnalyzer.Avalonia.Drawing;
 using StockAnalyzer.Avalonia.Models;
 using StockAnalyzer.Avalonia.Services;
 using StockAnalyzer.Avalonia.Services.Export;
+using StockAnalyzer.Avalonia.Tests.TestHelpers;
 using StockAnalyzer.Avalonia.ViewModels.Dialogs;
 using StockAnalyzer.Avalonia.Views.Chart;
 using StockAnalyzer.Avalonia.Views.Chart.Renderers;
+using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Interfaces;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Export;
+using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Models.Templates;
+using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Theme;
 using Xunit;
 
@@ -22,9 +27,12 @@ namespace StockAnalyzer.Avalonia.Tests.ViewModels;
 
 public class ExportChartImageDialogViewModelTests
 {
+    // Default Japanese company name ("Toyota Motor") for dialog view-model tests.
+    private const string DefaultJapaneseCompany = "\u30C8\u30E8\u30BF\u81EA\u52D5\u8ECA";
+
     private static (ExportChartImageDialogViewModel, Mock<IChartImageExportService>, Mock<IDialogService>, Mock<ITemplateService>) CreateSut(
         string symbol = "7203",
-        string company = "トヨタ自動車",
+        string company = DefaultJapaneseCompany,
         string timeframe = "Daily",
         bool simulateFileExists = false)
     {
@@ -115,7 +123,7 @@ public class ExportChartImageDialogViewModelTests
         var (sut, _, _, _) = CreateSut();
 
         Assert.Equal("7203", sut.Symbol);
-        Assert.Equal("トヨタ自動車", sut.CompanyName);
+        Assert.Equal(DefaultJapaneseCompany, sut.CompanyName);
         Assert.Equal("Daily", sut.Timeframe);
         Assert.Equal(ImageExportFormat.Png, sut.SelectedFormat);
         Assert.Equal(ChartExportSizeMode.CurrentWindow, sut.SelectedSizeMode);
@@ -430,5 +438,264 @@ public class ExportChartImageDialogViewModelTests
         sut.CancelCommand.Execute(null);
 
         Assert.False(closedResult);
+    }
+
+    [Fact]
+    public void CustomSize_CalculateOutputDimensions_ReturnsScaleOneAndExactDimensions()
+    {
+        var (sut, _, _, _) = CreateSut(company: "  MITSUBISHI UFJ FINANCIAL GROUP   ");
+        sut.SelectedSizeMode = ChartExportSizeMode.Custom;
+        sut.LockAspectRatio = false;
+        sut.CustomWidth = 800;
+        sut.CustomHeight = 483;
+
+        var (width, height, scale) = sut.CalculateOutputDimensions();
+
+        Assert.Equal(800, width);
+        Assert.Equal(483, height);
+        Assert.Equal(1.0f, scale);
+        Assert.Equal("MITSUBISHI UFJ FINANCIAL GROUP", sut.CompanyName);
+    }
+
+    [Fact]
+    public async Task SaveCommand_WithIncludeCrosshair_PassesCrosshairAnchorAndScaleOneForCustom()
+    {
+        var candles = new List<CoreCandleData>();
+        for (int i = 0; i < 10; i++)
+        {
+            candles.Add(new CoreCandleData(DateTime.Today.AddDays(i), 100m, 110m, 90m, 105m, 1000));
+        }
+
+        var snapshot = new ChartDataSnapshot(candles: candles, startIndex: 0, count: 10);
+        var layout = ChartLayoutService.CreateLayout(new Rect(0, 0, 1280, 720), ChartType.Candlestick);
+        var transform = new GenericCoordinateTransform(ChartAxisMode.Time, 1280, 720);
+        var themeManager = new ThemeManager();
+        var config = new CandlestickRenderConfig(
+            ThemeManager: themeManager, ChartType: ChartType.Candlestick, CurrentPrice: 105.0,
+            BullishColor: IndicatorColor.FromRgb(0, 200, 0), BearishColor: IndicatorColor.FromRgb(200, 0, 0),
+            NeutralColor: IndicatorColor.FromRgb(128, 128, 128),
+            ReversalLabelColor: new NamedColor("Green", "#00FF00"), PriceLabelColor: new NamedColor("White", "#FFFFFF"),
+            VisibleStartIndex: 0, VisibleCandleCount: 10, Transform: transform,
+            MousePosition: new StockAnalyzer.Core.Models.Point(0, 0),
+            ShowMultiWavePatterns: false, ShowGhostProjections: false, GhostProjectionFontSize: 12f,
+            ShowGhostLabelsOnHoverOnly: false, RenderScaling: 1.0, IsSubWindowVisible: false, InvertOscillator: false,
+            DefaultDrawingThickness: 1.0, CrosshairLabelVisible: false, MultiWavePatternMaxLines: 0,
+            MultiWaveBullishColor: null, MultiWaveBearishColor: null);
+
+        ChartImageExportOptions? capturedOptions = null;
+        var mockExport = new Mock<IChartImageExportService>();
+        mockExport
+            .Setup(s => s.RenderChartImageAsync(
+                It.IsAny<ChartDataSnapshot>(), It.IsAny<ChartLayoutContext>(), It.IsAny<ICoordinateTransform>(),
+                It.IsAny<ChartImageExportOptions>(), It.IsAny<IThemeManager>(), It.IsAny<ChartObjectManager>(),
+                It.IsAny<IChartRenderer>(), It.IsAny<IChartRenderConfig>(), It.IsAny<ChartType>(),
+                It.IsAny<RulerRenderer>(), It.IsAny<ChartImageMetadata>()))
+            .Callback<ChartDataSnapshot, ChartLayoutContext, ICoordinateTransform, ChartImageExportOptions, IThemeManager, ChartObjectManager, IChartRenderer, IChartRenderConfig, ChartType, RulerRenderer, ChartImageMetadata>(
+                (_, _, _, opt, _, _, _, _, _, _, _) => capturedOptions = opt)
+            .ReturnsAsync(new byte[] { 0x89, 0x50, 0x4E, 0x47 });
+        mockExport.Setup(s => s.ExportToFileAsync(It.IsAny<string>(), It.IsAny<byte[]>())).ReturnsAsync(true);
+
+        var anchor = new ExportCrosshairAnchor(candles[5].Timestamp, 103m, 5, 0.55, 0.45);
+        var sut = new ExportChartImageDialogViewModel(
+            snapshot, layout, transform, new ChartObjectManager(), new CandleStickRenderer(), config,
+            ChartType.Candlestick, new RulerRenderer(), themeManager, mockExport.Object,
+            new Mock<IDialogService>().Object, new Mock<ITemplateService>().Object,
+            "8306-T", "MUFG ", "Daily", null, null, anchor);
+        sut.SaveDirectory = Path.GetTempPath();
+        sut.FileName = $"TestExport_{Guid.NewGuid():N}";
+        sut.SelectedSizeMode = ChartExportSizeMode.Custom;
+        sut.LockAspectRatio = false;
+        sut.CustomWidth = 800;
+        sut.CustomHeight = 483;
+        sut.IncludeCrosshair = true;
+        sut.RequestClose = _ => { };
+
+        await sut.SaveCommand.ExecuteAsync(null);
+
+        Assert.NotNull(capturedOptions);
+        Assert.Equal(1.0f, capturedOptions!.Scale);
+        Assert.Equal(800, capturedOptions.CustomWidth);
+        Assert.Equal(483, capturedOptions.CustomHeight);
+        Assert.Equal(anchor, capturedOptions.CrosshairAnchor);
+    }
+
+    [Fact]
+    public void ChangingFormat_ToWebp_DisablesCanEmbedFileMetadataWhilePreservingToggle()
+    {
+        var (sut, _, _, _) = CreateSut();
+        Assert.True(sut.EmbedFileMetadata);
+        Assert.True(sut.CanEmbedFileMetadata);
+
+        sut.SelectedFormat = ImageExportFormat.Webp;
+
+        Assert.False(sut.CanEmbedFileMetadata);
+        Assert.True(sut.EmbedFileMetadata);
+
+        sut.SelectedFormat = ImageExportFormat.Jpeg;
+
+        Assert.True(sut.CanEmbedFileMetadata);
+        Assert.True(sut.EmbedFileMetadata);
+    }
+
+    [Fact]
+    public void Quality_OutOfRangeValues_ClampsToBounds()
+    {
+        var (sut, _, _, _) = CreateSut();
+
+        sut.Quality = 5;
+        Assert.Equal(10, sut.Quality);
+
+        sut.Quality = 150;
+        Assert.Equal(100, sut.Quality);
+
+        sut.Quality = 72;
+        Assert.Equal(72, sut.Quality);
+    }
+
+    private static ExportChartImageDialogViewModel CreatePersistenceSut(
+        IChartSettingsManager settingsManager,
+        IDataStorageState? dataStorageState = null,
+        Mock<IChartImageExportService>? mockExportOverride = null,
+        ITemplateService? templateService = null)
+    {
+        var candles = new List<CoreCandleData>();
+        for (int i = 0; i < 10; i++)
+        {
+            candles.Add(new CoreCandleData(DateTime.Today.AddDays(i), 100m, 110m, 90m, 105m, 1000));
+        }
+
+        var snapshot = new ChartDataSnapshot(candles: candles, startIndex: 0, count: 10);
+        var layout = ChartLayoutService.CreateLayout(new Rect(0, 0, 800, 600), ChartType.Candlestick);
+        var transform = new GenericCoordinateTransform(ChartAxisMode.Time, 800, 600);
+        var themeManager = new ThemeManager();
+        var config = new CandlestickRenderConfig(
+            ThemeManager: themeManager, ChartType: ChartType.Candlestick, CurrentPrice: 105.0,
+            BullishColor: IndicatorColor.FromRgb(0, 200, 0), BearishColor: IndicatorColor.FromRgb(200, 0, 0),
+            NeutralColor: IndicatorColor.FromRgb(128, 128, 128),
+            ReversalLabelColor: new NamedColor("Green", "#00FF00"), PriceLabelColor: new NamedColor("White", "#FFFFFF"),
+            VisibleStartIndex: 0, VisibleCandleCount: 10, Transform: transform,
+            MousePosition: new StockAnalyzer.Core.Models.Point(0, 0),
+            ShowMultiWavePatterns: false, ShowGhostProjections: false, GhostProjectionFontSize: 12f,
+            ShowGhostLabelsOnHoverOnly: false, RenderScaling: 1.0, IsSubWindowVisible: false, InvertOscillator: false,
+            DefaultDrawingThickness: 1.0, CrosshairLabelVisible: false, MultiWavePatternMaxLines: 0,
+            MultiWaveBullishColor: null, MultiWaveBearishColor: null);
+
+        var exportMock = mockExportOverride ?? new Mock<IChartImageExportService>();
+        if (mockExportOverride == null)
+        {
+            exportMock
+                .Setup(s => s.RenderChartImageAsync(
+                    It.IsAny<ChartDataSnapshot>(), It.IsAny<ChartLayoutContext>(), It.IsAny<ICoordinateTransform>(),
+                    It.IsAny<ChartImageExportOptions>(), It.IsAny<IThemeManager>(), It.IsAny<ChartObjectManager>(),
+                    It.IsAny<IChartRenderer>(), It.IsAny<IChartRenderConfig>(), It.IsAny<ChartType>(),
+                    It.IsAny<RulerRenderer>(), It.IsAny<ChartImageMetadata>()))
+                .ReturnsAsync(new byte[] { 0x89, 0x50, 0x4E, 0x47 });
+            exportMock.Setup(s => s.ExportToFileAsync(It.IsAny<string>(), It.IsAny<byte[]>())).ReturnsAsync(true);
+        }
+
+        return new ExportChartImageDialogViewModel(
+            snapshot, layout, transform, new ChartObjectManager(), new CandleStickRenderer(), config,
+            ChartType.Candlestick, new RulerRenderer(), themeManager, exportMock.Object,
+            new Mock<IDialogService>().Object, templateService ?? new Mock<ITemplateService>().Object,
+            "8306-T", "MUFG", "Daily", null, null, null, settingsManager, dataStorageState);
+    }
+
+    [Fact]
+    public async Task SaveCommand_PersistsPreferencesAndRestoresOnNextOpen_IncludingCustomThemeAndMissingDirFallback()
+    {
+        var settingsManager = new FakeChartSettingsManager();
+        var customDir = Path.Combine(Path.GetTempPath(), $"export_pref_dir_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(customDir);
+
+        try
+        {
+            var customTemplate = new ThemeTemplate
+            {
+                Id = Guid.NewGuid(),
+                Name = "Midnight",
+                Colors = ThemeColors.Dark with { ChartBackground = IndicatorColor.FromRgb(5, 5, 15) }
+            };
+            var mockTemplate = new Mock<ITemplateService>();
+            mockTemplate
+                .Setup(t => t.GetAllAsync<ThemeTemplate>(TemplateType.Theme))
+                .ReturnsAsync(new List<ThemeTemplate> { customTemplate });
+
+            var first = CreatePersistenceSut(settingsManager, templateService: mockTemplate.Object);
+            await first.InitializeAsync();
+            first.SaveDirectory = customDir;
+            first.FileName = $"TestExport_{Guid.NewGuid():N}";
+            first.SelectedFormat = ImageExportFormat.Jpeg;
+            first.SelectedSizeMode = ChartExportSizeMode.Preset1920x1080;
+            first.Quality = 78;
+            first.SelectedTheme = first.AvailableThemes.First(t => t.Name == "Midnight");
+            first.IncludeCrosshair = true;
+            first.RequestClose = _ => { };
+
+            await first.SaveCommand.ExecuteAsync(null);
+            Assert.Equal(1, settingsManager.UpdateCount);
+
+            var second = CreatePersistenceSut(settingsManager, templateService: mockTemplate.Object);
+            await second.InitializeAsync();
+            Assert.Equal(customDir, second.SaveDirectory);
+            Assert.Equal(ImageExportFormat.Jpeg, second.SelectedFormat);
+            Assert.Equal(ChartExportSizeMode.Preset1920x1080, second.SelectedSizeMode);
+            Assert.Equal(78, second.Quality);
+            Assert.True(second.IncludeCrosshair);
+            Assert.Equal("Midnight", second.SelectedTheme?.Name);
+
+            second.SelectedFormat = ImageExportFormat.Webp;
+            second.RequestClose = _ => { };
+            second.CancelCommand.Execute(null);
+            Assert.Equal(1, settingsManager.UpdateCount);
+
+            Directory.Delete(customDir, recursive: true);
+            var third = CreatePersistenceSut(settingsManager, templateService: mockTemplate.Object);
+            Assert.NotEqual(customDir, third.SaveDirectory);
+            Assert.False(string.IsNullOrWhiteSpace(third.SaveDirectory));
+        }
+        finally
+        {
+            if (Directory.Exists(customDir)) Directory.Delete(customDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task SaveCommand_WhenStorageReadOnly_SkipsSettingsWriteAndStillClosesTrue()
+    {
+        var settingsManager = new FakeChartSettingsManager();
+        var readOnlyState = new DataStorageState(
+            new DataStorageStatus(false, DataStorageReadOnlyReason.DataRootNotWritable, Path.GetTempPath(), "read-only"));
+
+        var sut = CreatePersistenceSut(settingsManager, readOnlyState);
+        sut.SaveDirectory = Path.GetTempPath();
+        sut.FileName = $"ReadOnlyExport_{Guid.NewGuid():N}";
+        bool? closedResult = null;
+        sut.RequestClose = res => closedResult = res;
+
+        await sut.SaveCommand.ExecuteAsync(null);
+
+        Assert.True(closedResult);
+        Assert.Equal(0, settingsManager.UpdateCount);
+        Assert.DoesNotContain("Error", sut.StatusMessage);
+    }
+
+    [Fact]
+    public async Task SaveCommand_WhenSettingsUpdateThrows_LogsWarningAndStillClosesTrue()
+    {
+        var failingSettings = new Mock<IChartSettingsManager>();
+        failingSettings.Setup(s => s.Current).Returns(new GlobalChartSettings());
+        failingSettings.Setup(s => s.UpdateAsync(It.IsAny<GlobalChartSettings>()))
+            .ThrowsAsync(new UnauthorizedAccessException("Access denied"));
+
+        var sut = CreatePersistenceSut(failingSettings.Object);
+        sut.SaveDirectory = Path.GetTempPath();
+        sut.FileName = $"ThrowExport_{Guid.NewGuid():N}";
+        bool? closedResult = null;
+        sut.RequestClose = res => closedResult = res;
+
+        await sut.SaveCommand.ExecuteAsync(null);
+
+        Assert.True(closedResult);
+        failingSettings.Verify(s => s.UpdateAsync(It.IsAny<GlobalChartSettings>()), Times.Once);
     }
 }

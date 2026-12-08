@@ -107,6 +107,76 @@ internal static class McpServerComposition
         return settings;
     }
 
+    private static Core.Models.Settings.PortfolioMarketRateSettings ReadMarketRateSettings(IConfiguration configuration)
+    {
+        var defaults = new Core.Models.Settings.PortfolioMarketRateSettings();
+        IConfigurationSection section = configuration.GetSection(Core.Models.Settings.PortfolioMarketRateSettings.SectionName);
+        return new Core.Models.Settings.PortfolioMarketRateSettings
+        {
+            Jpy = ReadMarketRatePair(section, nameof(Core.Models.Settings.PortfolioMarketRateSettings.Jpy), defaults.Jpy),
+            Eur = ReadMarketRatePair(section, nameof(Core.Models.Settings.PortfolioMarketRateSettings.Eur), defaults.Eur),
+        };
+    }
+
+    private static Core.Models.Settings.PortfolioMarketRatePairSettings ReadMarketRatePair(
+        IConfigurationSection parent,
+        string pairName,
+        Core.Models.Settings.PortfolioMarketRatePairSettings defaults)
+    {
+        string pairPrefix = $"{Core.Models.Settings.PortfolioMarketRateSettings.SectionName}:{pairName}";
+        IConfigurationSection pairSection = parent.GetSection(pairName);
+        if (!pairSection.Exists())
+        {
+            return new Core.Models.Settings.PortfolioMarketRatePairSettings
+            {
+                Symbol = TickerSymbol.Canonicalize(defaults.Symbol),
+                Direction = defaults.Direction,
+            };
+        }
+
+        IConfigurationSection symbolSection = pairSection.GetSection(nameof(Core.Models.Settings.PortfolioMarketRatePairSettings.Symbol));
+        string rawSymbol = symbolSection.Exists() ? (symbolSection.Value ?? string.Empty) : defaults.Symbol;
+        if (!TickerSymbol.TryCanonicalizeNonSynthetic(rawSymbol, out string canonicalSymbol))
+        {
+            throw new PortfolioMarketRateSettingsException(
+                $"{pairPrefix}:{nameof(Core.Models.Settings.PortfolioMarketRatePairSettings.Symbol)} must be a well-formed non-synthetic ticker symbol.");
+        }
+
+        Core.Models.Settings.PortfolioFxQuoteDirection direction = defaults.Direction;
+        IConfigurationSection directionSection = pairSection.GetSection(nameof(Core.Models.Settings.PortfolioMarketRatePairSettings.Direction));
+        if (directionSection.Exists())
+        {
+            if (string.IsNullOrWhiteSpace(directionSection.Value))
+            {
+                throw new PortfolioMarketRateSettingsException(
+                    $"{pairPrefix}:{nameof(Core.Models.Settings.PortfolioMarketRatePairSettings.Direction)} must be {nameof(Core.Models.Settings.PortfolioFxQuoteDirection.CurrencyPerUsd)} or {nameof(Core.Models.Settings.PortfolioFxQuoteDirection.UsdPerCurrency)}.");
+            }
+
+            try
+            {
+                direction = directionSection.Get<Core.Models.Settings.PortfolioFxQuoteDirection>();
+            }
+            catch (InvalidOperationException error)
+            {
+                throw new PortfolioMarketRateSettingsException(
+                    $"{pairPrefix}:{nameof(Core.Models.Settings.PortfolioMarketRatePairSettings.Direction)} must be {nameof(Core.Models.Settings.PortfolioFxQuoteDirection.CurrencyPerUsd)} or {nameof(Core.Models.Settings.PortfolioFxQuoteDirection.UsdPerCurrency)}.",
+                    error);
+            }
+
+            if (!Enum.IsDefined(direction))
+            {
+                throw new PortfolioMarketRateSettingsException(
+                    $"{pairPrefix}:{nameof(Core.Models.Settings.PortfolioMarketRatePairSettings.Direction)} must be {nameof(Core.Models.Settings.PortfolioFxQuoteDirection.CurrencyPerUsd)} or {nameof(Core.Models.Settings.PortfolioFxQuoteDirection.UsdPerCurrency)}.");
+            }
+        }
+
+        return new Core.Models.Settings.PortfolioMarketRatePairSettings
+        {
+            Symbol = canonicalSymbol,
+            Direction = direction,
+        };
+    }
+
     /// <exception cref="McpLimitsException">A configured limit is outside its hard band.</exception>
     /// <exception cref="ExecutionLimitsException">A configured execution setting is outside its band (only when <paramref name="enableExecution"/>), or a configured <c>RlPortfolio</c> value is outside its hard band.</exception>
     /// <param name="templatesDirectory">Only for hosts and tests that keep the Screener templates elsewhere; null reads the application's own template folder.</param>
@@ -168,6 +238,7 @@ internal static class McpServerComposition
         McpLimits limits = configuration.GetSection(McpLimits.SectionName).Get<McpLimits>() ?? new McpLimits();
         McpLimitsContract.Validate(limits);
         Core.Models.Settings.RlPortfolioSettings portfolioSettings = ReadPortfolioSettings(configuration, log);
+        Core.Models.Settings.PortfolioMarketRateSettings marketRateSettings = ReadMarketRateSettings(configuration);
 
         var collection = new ServiceCollection().AddStockAnalyzerReadOnlyCore(configuration);
         collection.TryAddSingleton<ILogger<StockAnalyzerSettings>>(new LogSinkLogger<StockAnalyzerSettings>(log));
@@ -307,9 +378,13 @@ internal static class McpServerComposition
         try
         {
             ReadOnlyDataTree tree = services.GetRequiredService<ReadOnlyDataTree>();
-            if (!tree.IsComplete)
+            if (!tree.AreDataDirectoriesComplete)
             {
                 log.Info($"The data folder is incomplete ({string.Join(", ", tree.MissingItems)}); data tools return empty results until it is complete.");
+            }
+            else if (!tree.IsComplete)
+            {
+                log.Info($"The ticker registration list is absent ({string.Join(", ", tree.MissingItems)}); read-only tools operate from stored data without creating it.");
             }
 
             MarketDataSettings marketData = services.GetRequiredService<IOptions<MarketDataSettings>>().Value;
@@ -375,7 +450,7 @@ internal static class McpServerComposition
                 settingsTool,
                 calculateIndicators,
                 new CalculateIndicatorsBatchTool(calculateIndicators, symbols, groupResolver, sanitizer, limits, resultHandles, compactDefaults),
-                new GetPortfolioSummaryTool(services.GetRequiredService<IReadOnlyPortfolioSource>(), gateway, limits),
+                new GetPortfolioSummaryTool(services.GetRequiredService<IReadOnlyPortfolioSource>(), gateway, limits, marketRateSettings),
                 new AnalyzePortfolioRiskTool(services.GetRequiredService<IReadOnlyPortfolioSource>(), gateway, symbols, limits, compactDefaults),
                 new SearchNotesTool(services.GetRequiredService<IReadOnlyNoteSource>(), limits, compactDefaults),
                 new ListUpcomingCatalystsTool(services.GetRequiredService<IReadOnlyNoteSource>(), limits, timeProvider),

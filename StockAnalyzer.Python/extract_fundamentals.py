@@ -69,6 +69,11 @@ _EDINET_STANDARD_MAP = {
 _SEC_ANNUAL_FORMS = frozenset({"10-K", "10-K/A", "20-F", "20-F/A", "40-F", "40-F/A"})
 _EMPTY_VALUE_TOKENS = frozenset({"", "－", "-", "–"})
 _UNMAPPED_KEYWORDS = ("Debt", "Loans", "Bonds", "TemporaryEquity", "OperatingProfit")
+_EDINET_UNMAPPED_KEYWORDS = _UNMAPPED_KEYWORDS + ("Revenue", "NetSales", "CompletedConstruction")
+_EDINET_UNMAPPED_FIXED_PREFIXES = ("jppfs_cor", "jpigp_cor", "jpcrp_cor")
+_EDINET_ASR_WILDCARD_PREFIX = "jpcrp030000-asr_*:"
+_EDINET_ASR_NAMESPACE_RE = re.compile(r"^jpcrp030000-asr_E\d{5}-\d{3}$", re.ASCII)
+_LOCAL_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$", re.ASCII)
 
 _ELEMENT_DERIVED_GROSS_PROFIT = "derived:Revenue-CostOfRevenue"
 _ELEMENT_DERIVED_JGAAP_EQUITY = "derived:NetAssets-SubscriptionRights-NCI"
@@ -94,10 +99,20 @@ def load_mapping(mapping_path: Path | str = MAPPING_CONFIG_PATH) -> tuple[int, d
     for key, std_map in raw_items.items():
         if not isinstance(std_map, dict):
             raise ValueError(f"Mapping entry for {key!r} must be an object")
-        normalized[key] = {
-            std: list(std_map.get(std, []))
-            for std in ("usgaap", "jgaap", "ifrs")
-        }
+        std_entry: dict[str, list[str]] = {}
+        for std in ("usgaap", "jgaap", "ifrs"):
+            tags = list(std_map.get(std, []))
+            for tag in tags:
+                if not isinstance(tag, str) or ":" not in tag or tag.strip() != tag:
+                    raise ValueError(f"Invalid tag {tag!r} in {key}.{std}")
+                if "*" in tag:
+                    if std not in ("jgaap", "ifrs") or not tag.startswith(_EDINET_ASR_WILDCARD_PREFIX):
+                        raise ValueError(f"Unsupported wildcard tag {tag!r} in {key}.{std}")
+                    local_name = tag[len(_EDINET_ASR_WILDCARD_PREFIX) :]
+                    if _LOCAL_NAME_RE.fullmatch(local_name) is None:
+                        raise ValueError(f"Invalid wildcard local name in {tag!r} of {key}.{std}")
+            std_entry[std] = tags
+        normalized[key] = std_entry
     return mapping_version, normalized
 
 
@@ -172,13 +187,57 @@ def _decode_csv_bytes_by_bom(raw_bytes: bytes) -> str:
         return raw_bytes.decode("utf-8")
 
 
-def _should_flag_unmapped(element_id: str, prefixes: tuple[str, ...]) -> bool:
+def _should_flag_unmapped(
+    element_id: str,
+    prefixes: tuple[str, ...],
+    *,
+    keywords: tuple[str, ...] = _UNMAPPED_KEYWORDS,
+    prefix_pattern: re.Pattern[str] | None = None,
+) -> bool:
     if ":" not in element_id:
         return False
     prefix, local_name = element_id.split(":", 1)
-    if prefix not in prefixes or local_name.endswith("TextBlock"):
+    if local_name.endswith("TextBlock"):
         return False
-    return any(kw in local_name for kw in _UNMAPPED_KEYWORDS)
+    if prefix not in prefixes and (prefix_pattern is None or prefix_pattern.fullmatch(prefix) is None):
+        return False
+    return any(kw in local_name for kw in keywords)
+
+
+def _resolve_edinet_candidate(
+    facts_map: dict[str, tuple[Decimal, str]],
+    cand_eid: str,
+    unit_kind: str,
+) -> tuple[str, Decimal, str] | None:
+    """Resolve an exact mapping element or bounded EDINET ASR extension token deterministically."""
+    if not cand_eid.startswith(_EDINET_ASR_WILDCARD_PREFIX):
+        hit = facts_map.get(cand_eid)
+        if hit is None:
+            return None
+        raw_val, raw_unit = hit
+        norm_unit = _normalize_edinet_unit(raw_unit, unit_kind)
+        return (cand_eid, raw_val, norm_unit) if norm_unit is not None else None
+
+    local_target = cand_eid[len(_EDINET_ASR_WILDCARD_PREFIX) :]
+    matches: list[str] = []
+    for actual_eid, (_, raw_unit) in facts_map.items():
+        if ":" not in actual_eid:
+            continue
+        ns, local = actual_eid.split(":", 1)
+        if local != local_target or _EDINET_ASR_NAMESPACE_RE.fullmatch(ns) is None:
+            continue
+        if _normalize_edinet_unit(raw_unit, unit_kind) is None:
+            continue
+        matches.append(actual_eid)
+
+    if not matches:
+        return None
+    matches.sort()
+    chosen_eid = matches[0]
+    chosen_val, chosen_raw_unit = facts_map[chosen_eid]
+    chosen_unit = _normalize_edinet_unit(chosen_raw_unit, unit_kind)
+    assert chosen_unit is not None
+    return chosen_eid, chosen_val, chosen_unit
 
 
 def _make_fact_dict(
@@ -390,7 +449,12 @@ def _extract_edinet_manifest(
                 continue
             key = (period_tag, kind_tag, consolidation)
             bucket.setdefault(key, {}).setdefault(eid, (val, unit_id))
-            if _should_flag_unmapped(eid, ("jppfs_cor", "jpigp_cor")):
+            if _should_flag_unmapped(
+                eid,
+                _EDINET_UNMAPPED_FIXED_PREFIXES,
+                keywords=_EDINET_UNMAPPED_KEYWORDS,
+                prefix_pattern=_EDINET_ASR_NAMESPACE_RE,
+            ):
                 candidate_unmapped.add(eid)
 
         prior_period_end = period_start - datetime.timedelta(days=1)
@@ -410,17 +474,14 @@ def _extract_edinet_manifest(
 
                     facts_map = bucket.get((period_tag, kind_tag, consolidation), {})
                     for cand_eid in mapping.get(item_key, {}).get(std_map_key, []):
-                        hit = facts_map.get(cand_eid)
-                        if hit is None:
+                        resolved = _resolve_edinet_candidate(facts_map, cand_eid, item_def.unit_kind)
+                        if resolved is None:
                             continue
-                        raw_val, raw_unit = hit
-                        norm_unit = _normalize_edinet_unit(raw_unit, item_def.unit_kind)
-                        if norm_unit is None:
-                            continue
+                        actual_eid, raw_val, norm_unit = resolved
                         final_val = -raw_val if item_def.outflow_positive else raw_val
                         if final_val == 0:
                             final_val = Decimal("0")
-                        used_elements.add(cand_eid)
+                        used_elements.add(actual_eid)
                         extracted_values[item_key] = (final_val, norm_unit)
                         record_fact(
                             _make_fact_dict(
@@ -437,7 +498,7 @@ def _extract_edinet_manifest(
                                 source="EDINET",
                                 doc_id=doc_id,
                                 form=doc_type_code,
-                                element=cand_eid,
+                                element=actual_eid,
                                 filed_date=filed_date,
                             )
                         )
@@ -552,14 +613,11 @@ def _extract_edinet_manifest(
                 for consol_pref in ("NonConsolidated", "Consolidated"):
                     facts_map = bucket.get((period_tag, "Instant", consol_pref), {})
                     for cand_eid in mapping.get(item_key, {}).get(std_map_key, []):
-                        hit = facts_map.get(cand_eid)
-                        if hit is None:
+                        resolved = _resolve_edinet_candidate(facts_map, cand_eid, item_def.unit_kind)
+                        if resolved is None:
                             continue
-                        raw_val, raw_unit = hit
-                        norm_unit = _normalize_edinet_unit(raw_unit, item_def.unit_kind)
-                        if norm_unit is None:
-                            continue
-                        used_elements.add(cand_eid)
+                        actual_eid, raw_val, norm_unit = resolved
+                        used_elements.add(actual_eid)
                         record_fact(
                             _make_fact_dict(
                                 mapping_version=mapping_version,
@@ -575,7 +633,7 @@ def _extract_edinet_manifest(
                                 source="EDINET",
                                 doc_id=doc_id,
                                 form=doc_type_code,
-                                element=cand_eid,
+                                element=actual_eid,
                                 filed_date=filed_date,
                             )
                         )
@@ -637,17 +695,21 @@ def _extract_edgar_dir(
     mapping_version: int,
     mapping: dict[str, dict[str, list[str]]],
     ticker_filter: set[str] | None,
+    files_override: Sequence[Path] | None = None,
 ) -> tuple[list[dict], list[dict], dict[str, int], list[str]]:
     """Extract facts from SEC companyfacts files. Returns (facts, doc_reports, rows_per_item, unmapped_elements)."""
     cik_map = _load_company_tickers(tickers_path)
-    files = sorted(
-        [
-            p
-            for p in edgar_dir.iterdir()
-            if p.is_file() and (p.name.lower().endswith(".json") or p.name.lower().endswith(".json.gz")) and p.resolve() != tickers_path.resolve()
-        ],
-        key=lambda p: p.name,
-    )
+    if files_override is not None:
+        files = sorted(files_override, key=lambda p: p.name)
+    else:
+        files = sorted(
+            [
+                p
+                for p in edgar_dir.iterdir()
+                if p.is_file() and (p.name.lower().endswith(".json") or p.name.lower().endswith(".json.gz")) and p.resolve() != tickers_path.resolve()
+            ],
+            key=lambda p: p.name,
+        )
 
     facts: list[dict] = []
     doc_reports: list[dict] = []

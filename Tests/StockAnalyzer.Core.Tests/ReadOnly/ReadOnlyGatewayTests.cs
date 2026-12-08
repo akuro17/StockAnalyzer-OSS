@@ -8,6 +8,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Options;
+using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Analysis;
 using StockAnalyzer.Core.Models.Backtest.Engine;
@@ -88,6 +89,23 @@ public sealed class ReadOnlyGatewayTests : IDisposable
     {
         await File.WriteAllTextAsync(_fixture.TickerListPath, "{corrupt}");
         await Assert.ThrowsAsync<DataUnavailableException>(() => CreateGateway().GetAvailableTickersAsync());
+    }
+
+    [Fact]
+    public async Task GetAvailableTickers_WhenTickerListMissing_FallsBackToStoredDailyFilesWithoutCreatingFile()
+    {
+        File.Delete(_fixture.TickerListPath);
+        var before = _fixture.Snapshot();
+        var readOnlyStorage = new DataStorageState(
+            new DataStorageStatus(false, DataStorageReadOnlyReason.DataRootNotWritable, string.Empty, "Read-only test"));
+        var source = new ParquetReadOnlyMarketDataSource(
+            new ParquetMarketDataProvider(_db, UnavailablePythonService.Instance, MarketDataOptions, dataStorageState: readOnlyStorage));
+
+        IReadOnlyList<string> tickers = await source.GetAvailableTickersAsync();
+
+        Assert.Equal(new[] { "7203-T", "MSFT" }, tickers);
+        Assert.False(File.Exists(_fixture.TickerListPath));
+        Assert.Equal(before, _fixture.Snapshot());
     }
 
     [Theory]

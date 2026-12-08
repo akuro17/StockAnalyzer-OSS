@@ -201,4 +201,63 @@ public sealed class PointInTimeResolverTests
         public override DateTimeOffset GetUtcNow() => now.ToUniversalTime();
         public override TimeZoneInfo LocalTimeZone => TimeZoneInfo.CreateCustomTimeZone("Test", now.Offset, "Test", "Test");
     }
+
+    [Fact]
+    public void Resolve_TenYearJpHybridPathAAndPathB_ResolvesAllTenContiguousYearsAndPreservesMappingVersion2()
+    {
+        var facts = new List<FiledFact>();
+
+        // 8 historical years via Path A (periodStart = null, distinct historical docIds, mappingVersion = 1)
+        for (int year = 2017; year <= 2024; year++)
+        {
+            var pe = new DateOnly(year, 3, 31);
+            var fd = new DateOnly(year, 6, 25);
+            string docId = $"S100HIST{year}";
+            facts.Add(Fact("TotalAssets", 1000m + (year - 2017) * 100m, pe, fd, docId: docId, mappingVersion: 1));
+            facts.Add(Fact("Revenue", 500m + (year - 2017) * 50m, pe, fd, periodStart: null, docId: docId, mappingVersion: 1));
+            facts.Add(Fact("EpsBasic", 50m + (year - 2017), pe, fd, periodStart: null, splitBasisDate: fd, unit: "JPY/shares", docId: docId, mappingVersion: 1));
+        }
+
+        // 2 recent years via Path B docId="S100Y8NY" (v1 lacked Revenue; v2 restored full doc + Revenue)
+        var filedLatest = new DateOnly(2026, 6, 10);
+        foreach (int mv in new[] { 1, 2 })
+        {
+            var fy25 = new DateOnly(2025, 3, 31);
+            var fy26 = new DateOnly(2026, 3, 31);
+            facts.Add(Fact("TotalAssets", 1800m, fy25, filedLatest, docId: "S100Y8NY", mappingVersion: mv));
+            facts.Add(Fact("TotalAssets", 2000m, fy26, filedLatest, docId: "S100Y8NY", mappingVersion: mv));
+            facts.Add(Fact("EpsBasic", 60m, fy25, filedLatest, periodStart: null, splitBasisDate: filedLatest, unit: "JPY/shares", docId: "S100Y8NY", mappingVersion: mv));
+            facts.Add(Fact("EpsBasic", 70m, fy26, filedLatest, periodStart: new DateOnly(2025, 4, 1), splitBasisDate: filedLatest, unit: "JPY/shares", docId: "S100Y8NY", mappingVersion: mv));
+            if (mv == 2)
+            {
+                facts.Add(Fact("Revenue", 950m, fy25, filedLatest, periodStart: null, docId: "S100Y8NY", mappingVersion: 2));
+                facts.Add(Fact("Revenue", 1100m, fy26, filedLatest, periodStart: new DateOnly(2025, 4, 1), docId: "S100Y8NY", mappingVersion: 2));
+            }
+        }
+
+        var ctxLive = PointInTimeResolver.Prepare(facts, new DateOnly(2026, 7, 1));
+        Assert.Equal(10, ctxLive.FiscalPeriodEnds.Count);
+
+        for (int offset = 0; offset < 10; offset++)
+        {
+            var res = ctxLive.Resolve("TotalAssets", offset);
+            Assert.Equal(FiledReason.None, res.Value.Reason);
+            Assert.NotNull(res.Value.Value);
+        }
+
+        // Mapping v2 applies to S100Y8NY without hiding DOC2017..DOC2024
+        var revLatest = ctxLive.Resolve("Revenue", 0);
+        Assert.Equal(1100m, revLatest.Value.Value);
+        Assert.Equal(2, revLatest.Fact!.Value.MappingVersion);
+
+        var revOldest = ctxLive.Resolve("Revenue", 9);
+        Assert.Equal(500m, revOldest.Value.Value);
+        Assert.Equal(new DateOnly(2017, 3, 31), revOldest.FiscalPeriodEnd);
+
+        // Historical asOfDate = 2021-07-01 excludes FY2022..FY2026 and exposes FY2021..FY2017
+        var ctxPast = PointInTimeResolver.Prepare(facts, new DateOnly(2021, 7, 1));
+        Assert.Equal(5, ctxPast.FiscalPeriodEnds.Count);
+        Assert.Equal(new DateOnly(2021, 3, 31), ctxPast.Resolve("TotalAssets", 0).FiscalPeriodEnd);
+        Assert.Equal(FiledReason.MissingPriorYear, ctxPast.Resolve("TotalAssets", 5).Value.Reason);
+    }
 }

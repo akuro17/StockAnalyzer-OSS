@@ -25,10 +25,12 @@ public class PngMetadataEncoderTests
     [Fact]
     public void InjectMetadata_WithValidPng_InjectsItxtChunks()
     {
+        // Japanese company name ("Toyota Motor") for UTF-8 PNG iTXt verification.
+        const string company = "\u30C8\u30E8\u30BF\u81EA\u52D5\u8ECA";
         var metadata = new ChartImageMetadata
         {
             Symbol = "7203",
-            CompanyName = "トヨタ自動車",
+            CompanyName = company,
             Timeframe = "Daily",
             StartDate = new DateTime(2025, 1, 1),
             EndDate = new DateTime(2026, 8, 20),
@@ -50,7 +52,8 @@ public class PngMetadataEncoderTests
         // Verify iTXt text contains Japanese and Symbol
         var resultText = Encoding.UTF8.GetString(result);
         Assert.Contains("7203", resultText);
-        Assert.Contains("トヨタ自動車", resultText);
+        // Expected UTF-8 Japanese company name inside PNG iTXt payload.
+        Assert.Contains("\u30C8\u30E8\u30BF\u81EA\u52D5\u8ECA", resultText);
         Assert.Contains("Daily", resultText);
         Assert.Contains("SMA(20), RSI(14)", resultText);
         Assert.Contains("iTXt", resultText);
@@ -65,5 +68,22 @@ public class PngMetadataEncoderTests
         var result = PngMetadataEncoder.InjectMetadata(invalidBytes, metadata);
 
         Assert.Equal(invalidBytes, result);
+    }
+
+    [Fact]
+    public void InjectMetadata_TrimsTrailingWhitespaceFromCompanyName()
+    {
+        var metadata = new ChartImageMetadata
+        {
+            Symbol = "8306-T",
+            CompanyName = "  MITSUBISHI UFJ FINANCIAL GROUP   ",
+            GeneratedAt = new DateTime(2026, 12, 6, 7, 36, 0, DateTimeKind.Utc)
+        };
+
+        var result = PngMetadataEncoder.InjectMetadata(MinimalValidPng, metadata);
+        var resultText = Encoding.UTF8.GetString(result);
+
+        Assert.Contains("StockAnalyzer Chart - 8306-T (MITSUBISHI UFJ FINANCIAL GROUP)", resultText);
+        Assert.DoesNotContain("MITSUBISHI UFJ FINANCIAL GROUP ", resultText);
     }
 }

@@ -20,6 +20,7 @@ public sealed class ReadOnlyDataTreeTests : IDisposable
         var tree = ReadOnlyDataTree.Probe(_fixture.Settings);
 
         Assert.True(tree.IsComplete);
+        Assert.True(tree.AreDataDirectoriesComplete);
         Assert.Empty(tree.MissingItems);
     }
 
@@ -37,6 +38,7 @@ public sealed class ReadOnlyDataTreeTests : IDisposable
         var tree = ReadOnlyDataTree.Probe(_fixture.Settings);
 
         Assert.False(tree.IsComplete);
+        Assert.False(tree.AreDataDirectoriesComplete);
         Assert.Equal(new[] { settingName }, tree.MissingItems);
         Assert.Equal(before, _fixture.Snapshot());
         Assert.False(Directory.Exists(path));
@@ -49,6 +51,8 @@ public sealed class ReadOnlyDataTreeTests : IDisposable
 
         var tree = ReadOnlyDataTree.Probe(_fixture.Settings);
 
+        Assert.False(tree.IsComplete);
+        Assert.True(tree.AreDataDirectoriesComplete);
         Assert.Equal(new[] { nameof(MarketDataSettings.TickerListPath) }, tree.MissingItems);
         Assert.False(File.Exists(_fixture.TickerListPath));
     }

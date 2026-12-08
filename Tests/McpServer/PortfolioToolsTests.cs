@@ -1,13 +1,17 @@
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;
+using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Portfolio;
+using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Tests.TestHelpers;
 using StockAnalyzer.McpServer;
+using StockAnalyzer.McpServer.Limits;
 using StockAnalyzer.McpServer.Protocol;
 using StockAnalyzer.TestSupport;
 
@@ -307,5 +311,289 @@ public sealed class PortfolioToolsTests : IDisposable
         Assert.False(result.GetProperty("portfolioFound").GetBoolean());
         Assert.Equal(JsonValueKind.Null, result.GetProperty("valueAtRisk").ValueKind);
         Assert.NotEqual(0, result.GetProperty("notes").GetArrayLength());
+    }
+
+    // ---- MP3: market FX valuation (spec 6.4) --------------------------------------------------------------------------------------
+
+    private async Task<McpMessageDispatcher> StartWithFixtureAsync(
+        ReadOnlyDataTreeFixture fixture,
+        IReadOnlyPortfolioSource? source = null,
+        params (string Key, string Value)[] extraConfig)
+    {
+        Dictionary<string, string?> values = McpTestSupport.DataTreeConfiguration(fixture);
+        foreach ((string key, string value) in extraConfig)
+        {
+            values[key] = value;
+        }
+
+        McpServerRuntime runtime = McpServerComposition.Create(
+            new ConfigurationBuilder().AddInMemoryCollection(values).Build(),
+            new LogSink(new StringWriter()),
+            portfolioSource: source ?? new FileReadOnlyPortfolioSource(Path.Combine(_portfolioRoot, "Portfolios"), _database));
+        _runtimes.Add(runtime);
+        await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+        return runtime.Dispatcher;
+    }
+
+    private static Transaction DepositAt(int dayOffset, decimal amount, CurrencyCode currency, ExchangeRate? rate = null)
+        => new(Day1.AddDays(dayOffset), TransactionType.Deposit, null, 0m, 0m, amount, price: new Money(0m, currency), appliedRate: rate);
+
+    private static void AssertClose(decimal expected, decimal actual, decimal tolerance)
+        => Assert.True(Math.Abs(expected - actual) <= tolerance, $"Expected {expected} +- {tolerance}, got {actual}.");
+
+    private static string[] FormatRates(JsonDocument response, bool expectSourceKey)
+        => McpTestSupport.Structured(response).GetProperty("exchangeRates").EnumerateArray().Select(r =>
+        {
+            string pair = $"{r.GetProperty("baseCurrency").GetString()}->{r.GetProperty("quoteCurrency").GetString()}";
+            bool hasSource = r.TryGetProperty("source", out JsonElement source);
+            Assert.Equal(expectSourceKey, hasSource);
+            if (!expectSourceKey)
+            {
+                Assert.False(r.TryGetProperty("symbol", out _));
+                return pair;
+            }
+
+            string src = source.GetString()!;
+            if (src == "market")
+            {
+                Assert.True(r.TryGetProperty("symbol", out JsonElement sym) && !string.IsNullOrEmpty(sym.GetString()));
+                return $"{pair}(m)";
+            }
+
+            Assert.Equal("transaction", src);
+            Assert.False(r.TryGetProperty("symbol", out _));
+            return $"{pair}(t)";
+        }).ToArray();
+
+    [Fact]
+    public async Task Summary_TwoCurrencies_MatchesTransactionsAndMarketVectors()
+    {
+        DateTime rateDay = new(2024, 1, 5);
+        await SaveAsync(
+            DepositAt(0, 6_000m, CurrencyCode.USD),
+            DepositAt(1, 642_824m, CurrencyCode.JPY, new ExchangeRate(CurrencyCode.JPY, CurrencyCode.USD, 0.00622255m, rateDay)));
+
+        using ReadOnlyDataTreeFixture fxFixture = ReadOnlyDataTreeFixture.Create(1, "JPY=X");
+        ParquetFixtureBuilder.SeedDailyOhlcvFromDatedCloses(fxFixture.DailyDirectory, "JPY=X", new[] { (new DateTime(2024, 2, 1), 150m) });
+        McpMessageDispatcher dispatcher = await StartWithFixtureAsync(fxFixture);
+
+        using JsonDocument txJpy = await CallAsync(dispatcher, "sa_get_portfolio_summary", """{"baseCurrency":"JPY","exchangeRateSource":"transactions"}""");
+        using JsonDocument mktJpy = await CallAsync(dispatcher, "sa_get_portfolio_summary", """{"baseCurrency":"JPY","exchangeRateSource":"market"}""");
+        using JsonDocument mktUsd = await CallAsync(dispatcher, "sa_get_portfolio_summary", """{"baseCurrency":"USD","exchangeRateSource":"market"}""");
+
+        AssertClose(1607058.91976762m, McpTestSupport.Structured(txJpy).GetProperty("metrics").GetProperty("totalValue").GetDecimal(), 1e-6m);
+        AssertClose(1542824m, McpTestSupport.Structured(mktJpy).GetProperty("metrics").GetProperty("totalValue").GetDecimal(), 1e-6m);
+        AssertClose(10285.4933333333m, McpTestSupport.Structured(mktUsd).GetProperty("metrics").GetProperty("totalValue").GetDecimal(), 1e-9m);
+
+        using JsonDocument omitted = await CallAsync(dispatcher, "sa_get_portfolio_summary", """{"baseCurrency":"JPY"}""");
+        Assert.Equal(McpTestSupport.Structured(omitted).GetRawText(), McpTestSupport.Structured(txJpy).GetRawText());
+    }
+
+    [Theory]
+    [InlineData("transactions", false, false, 450000, new[] { "EUR->USD", "JPY->USD", "USD->JPY" }, null)]
+    [InlineData("market", false, false, 450000, new[] { "EUR->USD(t)", "JPY->USD(t)", "USD->JPY(t)" }, new[] { "EUR", "JPY" })]
+    [InlineData("market", true, false, 465000, new[] { "EUR->USD(t)", "JPY->USD(m)" }, new[] { "EUR" })]
+    [InlineData("market", false, true, 464285.714285714, new[] { "EUR->USD(m)", "JPY->USD(t)", "USD->JPY(t)" }, new[] { "JPY" })]
+    [InlineData("market", true, true, 480000, new[] { "EUR->USD(m)", "JPY->USD(m)" }, new string[0])]
+    public async Task Summary_ThreeCurrencies_MatchesRateOverlayAndMissingMarketRatesMatrix(
+        string mode,
+        bool seedJpy,
+        bool seedEur,
+        double expectedTotal,
+        string[] expectedRates,
+        string[]? expectedMissing)
+    {
+        DateTime d2 = new(2024, 1, 2);
+        DateTime d3 = new(2024, 1, 3);
+        await SaveAsync(
+            DepositAt(0, 1_000m, CurrencyCode.USD),
+            DepositAt(1, 1_000m, CurrencyCode.EUR, new ExchangeRate(CurrencyCode.EUR, CurrencyCode.USD, 1.10m, d2)),
+            DepositAt(2, 150_000m, CurrencyCode.JPY, new ExchangeRate(CurrencyCode.JPY, CurrencyCode.USD, 0.007m, d3)));
+
+        var entries = new List<string>();
+        if (seedJpy) entries.Add("JPY=X");
+        if (seedEur) entries.Add("EURUSD=X");
+        using ReadOnlyDataTreeFixture fxFixture = ReadOnlyDataTreeFixture.Create(1, entries.ToArray());
+        if (seedJpy) ParquetFixtureBuilder.SeedDailyOhlcvFromDatedCloses(fxFixture.DailyDirectory, "JPY=X", new[] { (new DateTime(2024, 2, 1), 150m) });
+        if (seedEur) ParquetFixtureBuilder.SeedDailyOhlcvFromDatedCloses(fxFixture.DailyDirectory, "EURUSD=X", new[] { (new DateTime(2024, 2, 1), 1.20m) });
+        McpMessageDispatcher dispatcher = await StartWithFixtureAsync(fxFixture);
+
+        using JsonDocument response = await CallAsync(dispatcher, "sa_get_portfolio_summary", $$"""{"baseCurrency":"JPY","exchangeRateSource":"{{mode}}"}""");
+
+        Assert.False(McpTestSupport.IsError(response), McpTestSupport.Structured(response).GetRawText());
+        JsonElement result = McpTestSupport.Structured(response);
+        AssertClose((decimal)expectedTotal, result.GetProperty("metrics").GetProperty("totalValue").GetDecimal(), 1e-6m);
+        Assert.Equal(expectedRates, FormatRates(response, expectSourceKey: mode == "market"));
+        if (expectedMissing is null)
+        {
+            Assert.False(result.TryGetProperty("missingMarketRates", out _));
+        }
+        else
+        {
+            Assert.Equal(expectedMissing, result.GetProperty("missingMarketRates").EnumerateArray().Select(x => x.GetString()!).ToArray());
+        }
+    }
+
+    [Theory]
+    [InlineData("jpy_only", "JPY", false, new string[0])]
+    [InlineData("usd_only", "USD", false, new string[0])]
+    [InlineData("empty", "JPY", false, new string[0])]
+    [InlineData("usd_only", "JPY", false, new[] { "JPY" })]
+    [InlineData("jpy_only", "USD", false, new[] { "JPY" })]
+    [InlineData("usd_only", "JPY", true, new string[0])]
+    [InlineData("eur_withdrawn_jpy_only", "JPY", false, new string[0])]
+    public async Task Summary_MarketMode_LookupConditionMatchesSingleCurrencyAndMissingRules(
+        string scenario,
+        string baseCurrency,
+        bool seedJpy150,
+        string[] expectedMissing)
+    {
+        if (scenario == "jpy_only")
+        {
+            await SaveAsync(DepositAt(0, 100_000m, CurrencyCode.JPY));
+        }
+        else if (scenario == "usd_only")
+        {
+            await SaveAsync(DepositAt(0, 1_000m, CurrencyCode.USD));
+        }
+        else if (scenario == "eur_withdrawn_jpy_only")
+        {
+            await SaveAsync(
+                DepositAt(0, 100_000m, CurrencyCode.JPY),
+                DepositAt(1, 500m, CurrencyCode.EUR, new ExchangeRate(CurrencyCode.EUR, CurrencyCode.USD, 1.10m, new DateTime(2024, 1, 2))),
+                new Transaction(Day1.AddDays(2), TransactionType.Withdrawal, null, 0m, 0m, 500m, price: new Money(0m, CurrencyCode.EUR)));
+        }
+
+        using ReadOnlyDataTreeFixture fxFixture = seedJpy150 ? ReadOnlyDataTreeFixture.Create(1, "JPY=X") : ReadOnlyDataTreeFixture.Create(1);
+        if (seedJpy150) ParquetFixtureBuilder.SeedDailyOhlcvFromDatedCloses(fxFixture.DailyDirectory, "JPY=X", new[] { (new DateTime(2024, 2, 1), 150m) });
+        McpMessageDispatcher dispatcher = await StartWithFixtureAsync(fxFixture);
+
+        using JsonDocument response = await CallAsync(dispatcher, "sa_get_portfolio_summary", $$"""{"baseCurrency":"{{baseCurrency}}","exchangeRateSource":"market"}""");
+
+        Assert.False(McpTestSupport.IsError(response), McpTestSupport.Structured(response).GetRawText());
+        JsonElement result = McpTestSupport.Structured(response);
+        Assert.Equal(expectedMissing, result.GetProperty("missingMarketRates").EnumerateArray().Select(x => x.GetString()!).ToArray());
+        if (seedJpy150 && scenario == "usd_only")
+        {
+            AssertClose(150_000m, result.GetProperty("metrics").GetProperty("totalValue").GetDecimal(), 1e-6m);
+        }
+    }
+
+    [Fact]
+    public async Task Summary_MarketMode_ZeroCloseIsTreatedAsMissing_AndInvalidSourceIsInvalidArgument()
+    {
+        await SaveAsync(DepositAt(0, 1_000m, CurrencyCode.USD));
+        using ReadOnlyDataTreeFixture fxFixture = ReadOnlyDataTreeFixture.Create(1, "JPY=X");
+        ParquetFixtureBuilder.SeedDailyOhlcvFromDatedCloses(fxFixture.DailyDirectory, "JPY=X", new[] { (new DateTime(2024, 2, 1), 0m) });
+        McpMessageDispatcher dispatcher = await StartWithFixtureAsync(fxFixture);
+
+        using JsonDocument zeroClose = await CallAsync(dispatcher, "sa_get_portfolio_summary", """{"baseCurrency":"JPY","exchangeRateSource":"market"}""");
+        Assert.Equal(new[] { "JPY" }, McpTestSupport.Structured(zeroClose).GetProperty("missingMarketRates").EnumerateArray().Select(x => x.GetString()!).ToArray());
+
+        using JsonDocument invalid = await CallAsync(dispatcher, "sa_get_portfolio_summary", """{"exchangeRateSource":"live"}""");
+        Assert.Equal("INVALID_ARGUMENT", McpTestSupport.ErrorCodeOf(invalid));
+    }
+
+    [Fact]
+    public async Task MarketRateSettings_DefaultAndUsdjpyStartCleanly_AndUseCanonicalSpelling()
+    {
+        await SaveAsync(DepositAt(0, 1_000m, CurrencyCode.USD));
+        using ReadOnlyDataTreeFixture fxFixture = ReadOnlyDataTreeFixture.Create(1, "USDJPY=X");
+        ParquetFixtureBuilder.SeedDailyOhlcvFromDatedCloses(fxFixture.DailyDirectory, "USDJPY=X", new[] { (new DateTime(2024, 2, 1), 150m) });
+
+        // Default JPY=X / EURUSD=X and custom lowercase usdjpy=x both start cleanly and look up canonical USDJPY=X.
+        McpMessageDispatcher defaults = await StartWithFixtureAsync(fxFixture);
+        McpMessageDispatcher custom = await StartWithFixtureAsync(fxFixture, null,
+            ($"{PortfolioMarketRateSettings.SectionName}:Jpy:Symbol", "usdjpy=x"));
+
+        Assert.NotNull(defaults);
+        using JsonDocument response = await CallAsync(custom, "sa_get_portfolio_summary", """{"baseCurrency":"JPY","exchangeRateSource":"market"}""");
+        Assert.False(McpTestSupport.IsError(response), McpTestSupport.Structured(response).GetRawText());
+        AssertClose(150_000m, McpTestSupport.Structured(response).GetProperty("metrics").GetProperty("totalValue").GetDecimal(), 1e-6m);
+        Assert.Equal("USDJPY=X", McpTestSupport.Structured(response).GetProperty("exchangeRates")[0].GetProperty("symbol").GetString());
+    }
+
+    [Theory]
+    [InlineData("Jpy:Symbol", "")]
+    [InlineData("Jpy:Symbol", "   ")]
+    [InlineData("Jpy:Symbol", "../JPY=X")]
+    [InlineData("Jpy:Symbol", "A/B")]
+    [InlineData("Jpy:Symbol", "A\\B")]
+    [InlineData("Jpy:Symbol", "A:B")]
+    [InlineData("Jpy:Symbol", "A+B")]
+    [InlineData("Jpy:Symbol", "A*B")]
+    [InlineData("Eur:Symbol", "EUR\nUSD")]
+    [InlineData("Eur:Direction", "NotADirection")]
+    [InlineData("Jpy:Direction", "99")]
+    public async Task MarketRateSettings_InvalidSymbolOrDirection_FailsStartupNamingKeyWithExit2(string relativeKey, string badValue)
+    {
+        string fullKey = $"{PortfolioMarketRateSettings.SectionName}:{relativeKey}";
+        using ReadOnlyDataTreeFixture fxFixture = ReadOnlyDataTreeFixture.Create(1);
+        var error = Assert.Throws<PortfolioMarketRateSettingsException>(() =>
+        {
+            Dictionary<string, string?> values = McpTestSupport.DataTreeConfiguration(fxFixture);
+            values[fullKey] = badValue;
+            McpServerComposition.Create(new ConfigurationBuilder().AddInMemoryCollection(values).Build(), new LogSink(new StringWriter()));
+        });
+        Assert.Contains(fullKey, error.Message);
+
+        // End-to-end exit code 2 check via isolated mcp_server_settings.json (representative case to keep suite fast).
+        if (relativeKey == "Jpy:Direction" && badValue == "NotADirection")
+        {
+            string tempRoot = TestDataIsolationBootstrap.NewTempDirectory("McpFxSettingsExit2");
+            try
+            {
+                string configDir = Path.Combine(tempRoot, "Config");
+                Directory.CreateDirectory(configDir);
+                File.WriteAllText(
+                    Path.Combine(configDir, McpServerSettings.UserConfigFileName),
+                    """{"AiIntegration":{"PortfolioMarketRates":{"Jpy":{"Symbol":"JPY=X","Direction":"NotADirection"}}}}""");
+
+                using Process process = McpServerHostTests.StartIsolatedServer(tempRoot, "--help");
+                process.StandardInput.Close();
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+                Task<string> stderrTask = McpServerHostTests.ErrorOutputAsync(process).WaitAsync(cts.Token);
+                await process.WaitForExitAsync(cts.Token);
+
+                Assert.Equal(2, process.ExitCode);
+                Assert.Contains(fullKey, await stderrTask);
+            }
+            finally
+            {
+                try { Directory.Delete(tempRoot, recursive: true); } catch { /* best-effort cleanup */ }
+            }
+        }
+    }
+
+    [Fact]
+    public void MarketRateSettings_OverLengthSymbol_FailsStartupNamingKey()
+    {
+        string fullKey = $"{PortfolioMarketRateSettings.SectionName}:Jpy:Symbol";
+        using ReadOnlyDataTreeFixture fxFixture = ReadOnlyDataTreeFixture.Create(1);
+        Dictionary<string, string?> values = McpTestSupport.DataTreeConfiguration(fxFixture);
+        values[fullKey] = new string('A', TickerSymbol.MaxLength + 1);
+
+        var error = Assert.Throws<PortfolioMarketRateSettingsException>(() =>
+            McpServerComposition.Create(new ConfigurationBuilder().AddInMemoryCollection(values).Build(), new LogSink(new StringWriter())));
+
+        Assert.Contains(fullKey, error.Message);
+    }
+
+    [Fact]
+    public async Task SummaryAndRisk_ToolDescriptionsAndCompactHintsAreUnchangedByMp3()
+    {
+        using ReadOnlyDataTreeFixture fxFixture = ReadOnlyDataTreeFixture.Create(1);
+        Dictionary<string, string?> values = McpTestSupport.DataTreeConfiguration(fxFixture);
+        using McpServerRuntime runtime = McpServerComposition.Create(new ConfigurationBuilder().AddInMemoryCollection(values).Build(), new LogSink(new StringWriter()));
+        await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+
+        var summaryTool = runtime.Tools.Tools.Single(t => t.Tool.Name == "sa_get_portfolio_summary").Tool;
+        var riskTool = runtime.Tools.Tools.Single(t => t.Tool.Name == "sa_analyze_portfolio_risk").Tool;
+
+        Assert.Equal("Returns the saved portfolio's valuation, cash balances, open positions in baseCurrency (default JPY), exchange rates, and optional closedPositions/transactions history (limit default 200/200). Read-only. Docs: stockanalyzer://docs/tools/sa_get_portfolio_summary", summaryTool.Description);
+        Assert.Equal("Pass a smaller limit, or set includeClosedPositions / includeTransactions to false.", summaryTool.CompactUsageHint);
+        Assert.DoesNotContain("exchangeRateSource", summaryTool.Description);
+        Assert.DoesNotContain("missingMarketRates", summaryTool.Description);
+        Assert.DoesNotContain("exchangeRateSource", riskTool.Description);
     }
 }

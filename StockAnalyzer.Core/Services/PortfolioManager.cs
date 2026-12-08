@@ -47,6 +47,27 @@ public class PortfolioManager : IPortfolioManager
         public Dictionary<string, List<OpenLot>> OpenLots { get; set; } = new();
     }
 
+    /// <summary>
+    /// Deterministic id of a closed position: SHA-256 over (exit transaction id, entry transaction id, k) where k counts the closed positions already emitted
+    /// in this rebuild for the same pair (always 0 unless the ledger holds duplicate transaction ids). Identical ledgers therefore yield identical ids.
+    /// </summary>
+    private static Guid NextClosedPositionId(ref Dictionary<(Guid Exit, Guid Entry), int>? counts, Guid exitId, Guid entryId)
+    {
+        counts ??= new Dictionary<(Guid Exit, Guid Entry), int>();
+        counts.TryGetValue((exitId, entryId), out int k);
+        counts[(exitId, entryId)] = k + 1;
+
+        Span<byte> input = stackalloc byte[ClosedPositionIdInputLength];
+        exitId.TryWriteBytes(input[..16]);
+        entryId.TryWriteBytes(input.Slice(16, 16));
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(input.Slice(32, 4), k);
+        Span<byte> hash = stackalloc byte[System.Security.Cryptography.SHA256.HashSizeInBytes];
+        System.Security.Cryptography.SHA256.HashData(input, hash);
+        return new Guid(hash[..16]);
+    }
+
+    private const int ClosedPositionIdInputLength = 36;
+
     private ProcessResult ProcessTransactions(decimal initialCash, IEnumerable<Transaction> transactions, CostBasisMethod costBasisMethod = CostBasisMethod.LegacyAveragePreserve)
     {
         var result = new ProcessResult();
@@ -63,6 +84,7 @@ public class PortfolioManager : IPortfolioManager
         }
 
         var sorted = transactions.OrderBy(t => t.ExecutedAt).ToList();
+        Dictionary<(Guid Exit, Guid Entry), int>? closedPositionCounts = null;
         bool isMultiCurrency = sorted.Any(t => t.Price.Currency == CurrencyCode.USD);
 
         for (int i = 0; i < sorted.Count; i++)
@@ -187,7 +209,7 @@ public class PortfolioManager : IPortfolioManager
                                     }
 
                                     result.ClosedPositions.Add(new ClosedPosition(
-                                        Guid.NewGuid(),
+                                        NextClosedPositionId(ref closedPositionCounts, transaction.Id, targetLot.Transaction.Id),
                                         transaction.Ticker!,
                                         targetLot.Transaction.Type,
                                         matchQty,
@@ -196,7 +218,9 @@ public class PortfolioManager : IPortfolioManager
                                         targetLot.Transaction.ExecutedAt,
                                         transaction.ExecutedAt,
                                         pnl,
-                                        exitFeeAllocated + entryFeeAllocated
+                                        exitFeeAllocated + entryFeeAllocated,
+                                        targetLot.Transaction.Id,
+                                        transaction.Id
                                     ));
                                     decimal pnlInBase = pnl;
                                     if (transaction.Price.Currency != CurrencyCode.USD)
@@ -243,7 +267,7 @@ public class PortfolioManager : IPortfolioManager
                             }
 
                             result.ClosedPositions.Add(new ClosedPosition(
-                                Guid.NewGuid(),
+                                NextClosedPositionId(ref closedPositionCounts, transaction.Id, oldestLot.Transaction.Id),
                                 transaction.Ticker!,
                                 oldestLot.Transaction.Type,
                                 matchQty,
@@ -252,7 +276,9 @@ public class PortfolioManager : IPortfolioManager
                                 oldestLot.Transaction.ExecutedAt,
                                 transaction.ExecutedAt,
                                 pnl,
-                                exitFeeAllocated + entryFeeAllocated
+                                exitFeeAllocated + entryFeeAllocated,
+                                oldestLot.Transaction.Id,
+                                transaction.Id
                             ));
                             decimal pnlInBase = pnl;
                             if (transaction.Price.Currency != CurrencyCode.USD)
@@ -618,6 +644,27 @@ public class PortfolioManager : IPortfolioManager
             held.Add(CurrencyCode.USD);
         }
         return held;
+    }
+
+    /// <summary>
+    /// Currencies held in <paramref name="portfolio"/> (plus <paramref name="baseCurrency"/>) that need a USD conversion rate.
+    /// A single-currency portfolio (including an empty one) needs no lookup and returns an empty list; otherwise returns <c>(S \ {USD})</c> ordered ordinal ascending.
+    /// </summary>
+    public static IReadOnlyList<CurrencyCode> CurrenciesNeedingUsdRate(Portfolio portfolio, CurrencyCode baseCurrency)
+    {
+        ArgumentNullException.ThrowIfNull(portfolio);
+
+        HashSet<CurrencyCode> currencies = CollectHeldCurrencies(portfolio);
+        currencies.Add(baseCurrency);
+        if (currencies.Count < 2)
+        {
+            return Array.Empty<CurrencyCode>();
+        }
+
+        return currencies
+            .Where(c => c != CurrencyCode.USD)
+            .OrderBy(c => c.Value, StringComparer.Ordinal)
+            .ToList();
     }
 
     /// <summary>

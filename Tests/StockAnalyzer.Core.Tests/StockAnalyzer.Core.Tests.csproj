@@ -45,6 +45,7 @@
     <None Include="Assets\feature_parity_vectors.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Assets\BacktestGolden\*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Assets\MetricsGolden\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Assets\FundamentalsGolden\*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Assets\IndicatorGolden\*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

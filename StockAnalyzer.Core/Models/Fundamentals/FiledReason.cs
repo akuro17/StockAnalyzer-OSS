@@ -19,6 +19,7 @@ public enum FiledReason
     NonPositiveDenominator,
     NotApplicableSector,
     CurrencyMismatch,
+    MissingMetadataCurrency,
     NoPriceAsOf,
     SplitHistoryIncomplete,
     DividendHistoryIncomplete,

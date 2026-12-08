@@ -101,6 +101,10 @@ To minimize both upfront `tools/list` schema overhead and per-call response payl
 StockAnalyzer.McpServer --progressive-discovery --response-format text-only --compact-defaults
 ```
 
+## Headless Portfolio Ledger Initialization (`--init-portfolio`)
+
+The portfolio write tools need `Data/portfolio.protocol.json`, which the StockAnalyzer application creates on its first run. For a headless environment, a person can run `StockAnalyzer.McpServer --init-portfolio` (the only argument) once with the SAME executable the MCP client launches, and check that the printed data folder is the intended one. It creates only the marker and `portfolio.lock`, refuses when portfolio files already exist, and never overwrites a marker. It is a command-line action for people, not an MCP tool.
+
 ## Role-Based Toolset Profiles (`--toolset`)
 
 To restrict exposed read-only tools directly without progressive discovery, pass comma-separated profiles from `all`, `core` (12), `technical` (6), `technical-extended` (10), `screener` (5), `backtest` (6), `portfolio` (7), and `ml` (4) via `--toolset`:

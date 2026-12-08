@@ -1,3 +1,4 @@
+using System.IO;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Services;
 
@@ -18,7 +19,15 @@ public sealed class ParquetReadOnlyMarketDataSource : IReadOnlyMarketDataSource
     }
 
     public Task<IReadOnlyList<string>> GetAvailableTickersAsync(CancellationToken cancellationToken = default)
-        => _provider.GetRegisteredTickersAsync().WaitAsync(cancellationToken);
+    {
+        string? tickerListPath = _provider.ResolvedTickerListPath;
+        if (!string.IsNullOrEmpty(tickerListPath) && File.Exists(tickerListPath))
+        {
+            return _provider.GetRegisteredTickersAsync().WaitAsync(cancellationToken);
+        }
+
+        return _provider.GetAvailableTickersAsync().WaitAsync(cancellationToken);
+    }
 
     public async Task<TickerMetadata?> TryGetStoredMetadataAsync(string canonicalSymbol, CancellationToken cancellationToken = default)
     {

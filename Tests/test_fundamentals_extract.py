@@ -441,3 +441,276 @@ def test_extract_cli_progress_and_ticker_filter(tmp_path):
     lines = [json.loads(l) for l in out_jsonl.read_text(encoding="utf-8").splitlines()]
     assert len(lines) == 1
     assert lines[0]["symbol"] == "7203-T"
+
+
+def test_mapping_v2_wildcard_validation_and_edinet_ifrs_revenue_resolution(tmp_path):
+    mapping_version, _ = extract_fundamentals.load_mapping()
+    assert mapping_version == 2
+    assert "OperatingRevenues" not in extract_fundamentals._EDINET_UNMAPPED_KEYWORDS
+    assert "CompletedConstruction" in extract_fundamentals._EDINET_UNMAPPED_KEYWORDS
+
+    bad_map_us = tmp_path / "bad_us.json"
+    bad_map_us.write_text(
+        json.dumps({"mappingVersion": 2, "items": {"Revenue": {"usgaap": ["jpcrp030000-asr_*:TotalNetRevenuesIFRS"], "jgaap": [], "ifrs": []}}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Unsupported wildcard tag"):
+        extract_fundamentals.load_mapping(bad_map_us)
+
+    bad_map_ext = tmp_path / "bad_ext.json"
+    bad_map_ext.write_text(
+        json.dumps({"mappingVersion": 2, "items": {"Revenue": {"usgaap": [], "jgaap": [], "ifrs": ["ext_company_*:TotalNetRevenuesIFRS"]}}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Unsupported wildcard tag"):
+        extract_fundamentals.load_mapping(bad_map_ext)
+
+    # 7203-T (company-specific ASR Revenue + CostOfSales -> derived GrossProfit; segment excluded)
+    zip_7203 = _make_edinet_csv_zip(
+        tmp_path / "7203.zip",
+        [
+            ("jpdei_cor:AccountingStandardsDEI", "FilingDateInstant", "－", "IFRS"),
+            ("jpigp_cor:AssetsIFRS", "CurrentYearInstant", "JPY", "105522331000000"),
+            ("jpcrp030000-asr_E02144-000:OperatingRevenuesIFRSKeyFinancialData", "CurrentYearDuration", "JPY", "50684952000000"),
+            ("jpcrp030000-asr_E02144-000:TotalNetRevenuesIFRS", "CurrentYearDuration", "JPY", "50684952000000"),
+            ("jpcrp030000-asr_E02144-000:TotalNetRevenuesIFRS", "CurrentYearDuration_AutomotiveReportableSegmentMember", "JPY", "45201924000000"),
+            ("jpigp_cor:CostOfSalesIFRS", "CurrentYearDuration", "JPY", "39141418000000"),
+            # Unextracted unmapped items to validate _should_flag_edinet_unmapped vs ext_company
+            ("jpcrp_cor:OtherRevenueSummaryOfBusinessResults", "CurrentYearDuration", "JPY", "100"),
+            ("jppfs_cor:NetSalesOfCompletedConstructionContracts", "CurrentYearDuration", "JPY", "200"),
+            ("jpcrp030000-asr_E02144-000:ExtraUnmappedRevenue", "CurrentYearDuration", "JPY", "300"),
+            ("ext_company:CustomRevenue", "CurrentYearDuration", "JPY", "400"),
+        ],
+    )
+    # 6758-T (SalesAndFinancialServicesRevenueIFRSKeyFinancialData) + lexical tie-break E00001-000 vs E01777-000
+    zip_6758 = _make_edinet_csv_zip(
+        tmp_path / "6758.zip",
+        [
+            ("jpdei_cor:AccountingStandardsDEI", "FilingDateInstant", "－", "IFRS"),
+            ("jpigp_cor:AssetsIFRS", "CurrentYearInstant", "JPY", "30000000000000"),
+            ("jpcrp030000-asr_E01777-000:SalesAndFinancialServicesRevenueIFRSKeyFinancialData", "CurrentYearDuration", "JPY", "12479620000000"),
+            ("jpcrp030000-asr_E00001-000:SalesAndFinancialServicesRevenueIFRSKeyFinancialData", "CurrentYearDuration", "JPY", "9999"),
+        ],
+    )
+    # 5016-T (generic jpigp_cor:NetSalesIFRS)
+    zip_5016 = _make_edinet_csv_zip(
+        tmp_path / "5016.zip",
+        [
+            ("jpdei_cor:AccountingStandardsDEI", "FilingDateInstant", "－", "IFRS"),
+            ("jpigp_cor:AssetsIFRS", "CurrentYearInstant", "JPY", "2000000000000"),
+            ("jpigp_cor:NetSalesIFRS", "CurrentYearDuration", "JPY", "884638000000"),
+            ("jpigp_cor:CostOfSalesIFRS", "CurrentYearDuration", "JPY", "682987000000"),
+        ],
+    )
+    manifest = _write_manifest(
+        tmp_path / "manifest.jsonl",
+        [
+            _manifest_entry(path=zip_7203.name, symbol="7203-T", docId="DOC7203"),
+            _manifest_entry(path=zip_6758.name, symbol="6758-T", docId="DOC6758"),
+            _manifest_entry(path=zip_5016.name, symbol="5016-T", docId="DOC5016"),
+        ],
+    )
+    out_jsonl = tmp_path / "ifrs_rev.jsonl"
+    code, report = extract_fundamentals.run_extraction(
+        output_path=out_jsonl,
+        edinet_manifest=manifest,
+        do_import=True,
+        dry_run=False,
+        data_root=tmp_path,
+        emit_progress=False,
+    )
+    assert code == 0
+    assert report["mappingVersion"] == 2
+    assert report["importResult"]["summary"]["errorCount"] == 0
+
+    rows = [json.loads(l) for l in out_jsonl.read_text(encoding="utf-8").splitlines()]
+    by_sym_item = {(r["symbol"], r["item"]): r for r in rows}
+
+    rev_7203 = by_sym_item[("7203-T", "Revenue")]
+    assert rev_7203["value"] == "50684952000000"
+    assert rev_7203["element"] == "jpcrp030000-asr_E02144-000:TotalNetRevenuesIFRS"
+    assert "*" not in rev_7203["element"]
+    assert by_sym_item[("7203-T", "GrossProfit")]["value"] == "11543534000000"
+    assert by_sym_item[("7203-T", "GrossProfit")]["element"] == "derived:Revenue-CostOfRevenue"
+
+    # Lexical tie-break picks E00001-000 over E01777-000 deterministically and ignores wildcard literal
+    rev_6758 = by_sym_item[("6758-T", "Revenue")]
+    assert rev_6758["element"] == "jpcrp030000-asr_E00001-000:SalesAndFinancialServicesRevenueIFRSKeyFinancialData"
+    assert rev_6758["value"] == "9999"
+
+    rev_5016 = by_sym_item[("5016-T", "Revenue")]
+    assert rev_5016["element"] == "jpigp_cor:NetSalesIFRS"
+    assert rev_5016["value"] == "884638000000"
+    assert by_sym_item[("5016-T", "GrossProfit")]["value"] == "201651000000"
+
+    assert "jpcrp_cor:OtherRevenueSummaryOfBusinessResults" in report["unmappedElements"]
+    assert "jppfs_cor:NetSalesOfCompletedConstructionContracts" in report["unmappedElements"]
+    assert "jpcrp030000-asr_E02144-000:ExtraUnmappedRevenue" in report["unmappedElements"]
+    assert "ext_company:CustomRevenue" not in report["unmappedElements"]
+
+
+def test_run_c_nonfinancial_jgaap_construction_telecom_and_ifrs_duplicate_dedup(tmp_path):
+    """Verify Run C mappings (1944-T CNS 3 tags + total priority over CNS, 2282-T duplicate context dedup + derived GP, 9436-T Option A summary)."""
+    # 1. 1944-T pattern: JGAAP construction with CNS tags only
+    zip_1944 = _make_edinet_csv_zip(
+        tmp_path / "1944.zip",
+        [
+            ("jpdei_cor:AccountingStandardsDEI", "FilingDateInstant", "－", "Japan GAAP"),
+            ("jppfs_cor:Assets", "CurrentYearInstant", "JPY", "600000000000"),
+            ("jppfs_cor:Assets", "Prior1YearInstant", "JPY", "550000000000"),
+            ("jppfs_cor:NetSalesOfCompletedConstructionContractsCNS", "CurrentYearDuration", "JPY", "750742000000"),
+            ("jppfs_cor:CostOfSalesOfCompletedConstructionContractsCNS", "CurrentYearDuration", "JPY", "573831000000"),
+            ("jppfs_cor:GrossProfitOnCompletedConstructionContractsCNS", "CurrentYearDuration", "JPY", "176911000000"),
+            ("jppfs_cor:NetSalesOfCompletedConstructionContractsCNS", "Prior1YearDuration", "JPY", "705058000000"),
+            ("jppfs_cor:CostOfSalesOfCompletedConstructionContractsCNS", "Prior1YearDuration", "JPY", "572255000000"),
+            ("jppfs_cor:GrossProfitOnCompletedConstructionContractsCNS", "Prior1YearDuration", "JPY", "132803000000"),
+        ],
+    )
+    # 2. Sideline-revenue general contractor: generic NetSales/CostOfSales/GrossProfit MUST beat CNS
+    zip_sideline = _make_edinet_csv_zip(
+        tmp_path / "sideline_cns.zip",
+        [
+            ("jpdei_cor:AccountingStandardsDEI", "FilingDateInstant", "－", "Japan GAAP"),
+            ("jppfs_cor:Assets", "CurrentYearInstant", "JPY", "900000000000"),
+            ("jppfs_cor:NetSales", "CurrentYearDuration", "JPY", "1200000000000"),
+            ("jppfs_cor:NetSalesOfCompletedConstructionContractsCNS", "CurrentYearDuration", "JPY", "950000000000"),
+            ("jppfs_cor:CostOfSales", "CurrentYearDuration", "JPY", "1000000000000"),
+            ("jppfs_cor:CostOfSalesOfCompletedConstructionContractsCNS", "CurrentYearDuration", "JPY", "800000000000"),
+            ("jppfs_cor:GrossProfit", "CurrentYearDuration", "JPY", "200000000000"),
+            ("jppfs_cor:GrossProfitOnCompletedConstructionContractsCNS", "CurrentYearDuration", "JPY", "150000000000"),
+        ],
+    )
+    # 3. 2282-T pattern: duplicate same-context jpigp_cor:NetSalesIFRS + segments + derived GrossProfit
+    zip_2282 = _make_edinet_csv_zip(
+        tmp_path / "2282.zip",
+        [
+            ("jpdei_cor:AccountingStandardsDEI", "FilingDateInstant", "－", "IFRS"),
+            ("jpigp_cor:AssetsIFRS", "CurrentYearInstant", "JPY", "1000000000000"),
+            ("jpigp_cor:AssetsIFRS", "Prior1YearInstant", "JPY", "950000000000"),
+            ("jpigp_cor:NetSalesIFRS", "CurrentYearDuration", "JPY", "1457391000000"),
+            ("jpigp_cor:NetSalesIFRS", "CurrentYearDuration", "JPY", "1457391000000"),  # duplicate identical row
+            ("jpigp_cor:NetSalesIFRS", "Prior1YearDuration", "JPY", "1370553000000"),
+            ("jpigp_cor:NetSalesIFRS", "Prior1YearDuration", "JPY", "1370553000000"),  # duplicate identical row
+            ("jpigp_cor:NetSalesIFRS", "CurrentYearDuration_ReportableSegmentsMember", "JPY", "1595499000000"),
+            ("jpigp_cor:CostOfSalesIFRS", "CurrentYearDuration", "JPY", "1206807000000"),
+            ("jpigp_cor:CostOfSalesIFRS", "Prior1YearDuration", "JPY", "1150170000000"),
+        ],
+    )
+    # 4. 9436-T pattern: Option A OperatingRevenue1SummaryOfBusinessResults fallback, no CostOfSales/GrossProfit
+    zip_9436 = _make_edinet_csv_zip(
+        tmp_path / "9436.zip",
+        [
+            ("jpdei_cor:AccountingStandardsDEI", "FilingDateInstant", "－", "Japan GAAP"),
+            ("jppfs_cor:Assets", "CurrentYearInstant", "JPY", "120000000000"),
+            ("jppfs_cor:Assets", "Prior1YearInstant", "JPY", "115000000000"),
+            ("jpcrp_cor:OperatingRevenue1SummaryOfBusinessResults", "CurrentYearDuration", "JPY", "86348000000"),
+            ("jpcrp_cor:OperatingRevenue1SummaryOfBusinessResults", "Prior1YearDuration", "JPY", "84314000000"),
+            ("jpcrp_cor:OperatingRevenue1SummaryOfBusinessResults", "CurrentYearDuration_NonConsolidatedMember", "JPY", "82552000000"),
+            ("jpcrp_cor:OperatingRevenue1SummaryOfBusinessResults", "Prior1YearDuration_NonConsolidatedMember", "JPY", "80061000000"),
+            ("jppfs_cor:OperatingRevenueOILTelecommunications", "CurrentYearDuration", "JPY", "52291000000"),
+            ("jppfs_cor:OperatingRevenueIncidentalELC", "CurrentYearDuration", "JPY", "34057000000"),
+        ],
+    )
+
+    manifest = _write_manifest(
+        tmp_path / "manifest.jsonl",
+        [
+            _manifest_entry(path=zip_1944.name, symbol="1944-T", docId="DOC1944"),
+            _manifest_entry(path=zip_sideline.name, symbol="1801-T", docId="DOC1801"),
+            _manifest_entry(path=zip_2282.name, symbol="2282-T", docId="DOC2282"),
+            _manifest_entry(path=zip_9436.name, symbol="9436-T", docId="DOC9436"),
+        ],
+    )
+    out_jsonl = tmp_path / "run_c.jsonl"
+    code, report = extract_fundamentals.run_extraction(
+        output_path=out_jsonl,
+        edinet_manifest=manifest,
+        do_import=True,
+        dry_run=False,
+        data_root=tmp_path,
+        emit_progress=False,
+    )
+    assert code == 0
+    assert report["mappingVersion"] == 2
+    assert report["importResult"]["summary"]["errorCount"] == 0
+
+    rows = [json.loads(l) for l in out_jsonl.read_text(encoding="utf-8").splitlines()]
+    by_key = {(r["symbol"], r["item"], r["periodEnd"], r["consolidation"]): r for r in rows}
+
+    # 1944-T CNS 3 tags (CY & PY)
+    assert by_key[("1944-T", "Revenue", "2026-03-31", "Consolidated")]["value"] == "750742000000"
+    assert by_key[("1944-T", "Revenue", "2026-03-31", "Consolidated")]["element"] == "jppfs_cor:NetSalesOfCompletedConstructionContractsCNS"
+    assert by_key[("1944-T", "CostOfRevenue", "2026-03-31", "Consolidated")]["value"] == "573831000000"
+    assert by_key[("1944-T", "GrossProfit", "2026-03-31", "Consolidated")]["value"] == "176911000000"
+    assert by_key[("1944-T", "GrossProfit", "2025-03-31", "Consolidated")]["value"] == "132803000000"
+
+    # Sideline contractor keeps total NetSales / CostOfSales / GrossProfit instead of CNS
+    assert by_key[("1801-T", "Revenue", "2026-03-31", "Consolidated")]["value"] == "1200000000000"
+    assert by_key[("1801-T", "Revenue", "2026-03-31", "Consolidated")]["element"] == "jppfs_cor:NetSales"
+    assert by_key[("1801-T", "CostOfRevenue", "2026-03-31", "Consolidated")]["element"] == "jppfs_cor:CostOfSales"
+    assert by_key[("1801-T", "GrossProfit", "2026-03-31", "Consolidated")]["value"] == "200000000000"
+
+    # 2282-T duplicate context collapsed cleanly to 1 fact per period & GrossProfit auto-derived
+    rev_2282_cy_rows = [r for r in rows if r["symbol"] == "2282-T" and r["item"] == "Revenue" and r["periodEnd"] == "2026-03-31"]
+    assert len(rev_2282_cy_rows) == 1
+    assert rev_2282_cy_rows[0]["value"] == "1457391000000"
+    gp_2282_cy = by_key[("2282-T", "GrossProfit", "2026-03-31", "Consolidated")]
+    assert gp_2282_cy["value"] == "250584000000"
+    assert gp_2282_cy["element"] == "derived:Revenue-CostOfRevenue"
+    gp_2282_py = by_key[("2282-T", "GrossProfit", "2025-03-31", "Consolidated")]
+    assert gp_2282_py["value"] == "220383000000"
+
+    # 9436-T Option A summary element & no CostOfRevenue / GrossProfit
+    assert by_key[("9436-T", "Revenue", "2026-03-31", "Consolidated")]["value"] == "86348000000"
+    assert by_key[("9436-T", "Revenue", "2026-03-31", "Consolidated")]["element"] == "jpcrp_cor:OperatingRevenue1SummaryOfBusinessResults"
+    assert by_key[("9436-T", "Revenue", "2025-03-31", "Consolidated")]["value"] == "84314000000"
+    assert by_key[("9436-T", "Revenue", "2026-03-31", "NonConsolidated")]["value"] == "82552000000"
+    assert not any(r["symbol"] == "9436-T" and r["item"] in ("CostOfRevenue", "GrossProfit") for r in rows)
+
+
+def test_ifrs_summary_takes_priority_over_net_sales_ifrs_preserving_4324_net_basis(tmp_path):
+    """4324-T pattern: when both RevenueIFRSSummaryOfBusinessResults (net) and NetSalesIFRS (gross billings)
+    exist, RevenueIFRSSummaryOfBusinessResults MUST win so series stays continuous with recent years."""
+    zip_4324 = _make_edinet_csv_zip(
+        tmp_path / "4324.zip",
+        [
+            ("jpdei_cor:AccountingStandardsDEI", "FilingDateInstant", "－", "IFRS"),
+            ("jpigp_cor:AssetsIFRS", "CurrentYearInstant", "JPY", "3000000000000"),
+            ("jpcrp_cor:RevenueIFRSSummaryOfBusinessResults", "CurrentYearDuration", "JPY", "1085592000000"),
+            ("jpigp_cor:NetSalesIFRS", "CurrentYearDuration", "JPY", "5256492000000"),
+            ("jpigp_cor:CostOfSalesIFRS", "CurrentYearDuration", "JPY", "109014000000"),
+            ("jpigp_cor:GrossProfitIFRS", "CurrentYearDuration", "JPY", "976577000000"),
+        ],
+    )
+    zip_5016 = _make_edinet_csv_zip(
+        tmp_path / "5016.zip",
+        [
+            ("jpdei_cor:AccountingStandardsDEI", "FilingDateInstant", "－", "IFRS"),
+            ("jpigp_cor:AssetsIFRS", "CurrentYearInstant", "JPY", "2000000000000"),
+            ("jpigp_cor:NetSalesIFRS", "CurrentYearDuration", "JPY", "884638000000"),
+        ],
+    )
+    manifest = _write_manifest(
+        tmp_path / "manifest.jsonl",
+        [
+            _manifest_entry(path=zip_4324.name, symbol="4324-T", docId="DOC4324"),
+            _manifest_entry(path=zip_5016.name, symbol="5016-T", docId="DOC5016"),
+        ],
+    )
+    out_jsonl = tmp_path / "out.jsonl"
+    code, report = extract_fundamentals.run_extraction(
+        output_path=out_jsonl,
+        edinet_manifest=manifest,
+        do_import=True,
+        dry_run=False,
+        data_root=tmp_path,
+        emit_progress=False,
+    )
+    assert code == 0
+    assert report["importResult"]["summary"]["errorCount"] == 0
+    rows = [json.loads(l) for l in out_jsonl.read_text(encoding="utf-8").splitlines()]
+    rev_by_sym = {r["symbol"]: r for r in rows if r["item"] == "Revenue"}
+    assert rev_by_sym["4324-T"]["value"] == "1085592000000"
+    assert rev_by_sym["4324-T"]["element"] == "jpcrp_cor:RevenueIFRSSummaryOfBusinessResults"
+    assert rev_by_sym["5016-T"]["value"] == "884638000000"
+    assert rev_by_sym["5016-T"]["element"] == "jpigp_cor:NetSalesIFRS"

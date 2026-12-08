@@ -41,8 +41,8 @@ internal static class PortfolioHistoryJson
             .ThenBy(t => IdText(t.Id), StringComparer.Ordinal)
             .ToList();
 
-    /// <summary>Writes the <c>closedPositions</c> property: the first <paramref name="limit"/> of the ordered list and the counts.</summary>
-    public static void WriteClosedPositions(Utf8JsonWriter writer, IReadOnlyList<ClosedPosition> closedPositions, int limit)
+    /// <summary>Writes the <c>closedPositions</c> property: the first <paramref name="limit"/> of the ordered list and the counts. With <paramref name="includeTransactionIds"/> each item also names its entry and exit transaction (null when unknown).</summary>
+    public static void WriteClosedPositions(Utf8JsonWriter writer, IReadOnlyList<ClosedPosition> closedPositions, int limit, bool includeTransactionIds = false)
     {
         IReadOnlyList<ClosedPosition> ordered = OrderClosedPositions(closedPositions);
         int returned = Math.Min(limit, ordered.Count);
@@ -63,6 +63,12 @@ internal static class PortfolioHistoryJson
             writer.WriteString("exitTime", ToolJson.FormatTimestampUtc(position.ExitTime));
             writer.WriteNumber("realizedPnL", position.RealizedPnL);
             writer.WriteNumber("totalFees", position.TotalFees);
+            if (includeTransactionIds)
+            {
+                WriteOptionalId(writer, "entryTransactionId", position.EntryTransactionId);
+                WriteOptionalId(writer, "exitTransactionId", position.ExitTransactionId);
+            }
+
             writer.WriteEndObject();
         }
 
@@ -133,6 +139,18 @@ internal static class PortfolioHistoryJson
         if (!string.IsNullOrEmpty(currency.Value))
         {
             writer.WriteString(name, currency.Value);
+        }
+    }
+
+    private static void WriteOptionalId(Utf8JsonWriter writer, string name, Guid? id)
+    {
+        if (id is { } value)
+        {
+            writer.WriteString(name, IdText(value));
+        }
+        else
+        {
+            writer.WriteNull(name);
         }
     }
 

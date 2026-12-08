@@ -25,7 +25,7 @@ public record ChartImageExportOptions
     /// <summary>
     /// Compression quality (1-100) for JPEG and WebP formats.
     /// </summary>
-    public int Quality { get; init; } = 90;
+    public int Quality { get; init; } = ChartImageExportLimits.DefaultQuality;
 
     /// <summary>
     /// Theme mode applied during export (Current, Dark, Light).
@@ -91,4 +91,9 @@ public record ChartImageExportOptions
     /// Optional custom height in pixels (if specified, overrides layout height).
     /// </summary>
     public int? CustomHeight { get; init; } = null;
+
+    /// <summary>
+    /// Optional crosshair anchor in data and normalized coordinates for accurate projection at any export size.
+    /// </summary>
+    public ExportCrosshairAnchor? CrosshairAnchor { get; init; } = null;
 }

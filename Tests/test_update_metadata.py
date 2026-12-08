@@ -320,11 +320,16 @@ def test_a_new_python_metadata_file_stores_a_microsecond_timestamp_without_utc_a
     pa = pytest.importorskip("pyarrow")
     monkeypatch.setattr(update_metadata, "StockDataProvider", lambda: _FakeMetadataProvider())
 
+    before = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     assert update_metadata.update_ticker_metadata("7203-T", metadata_root=str(tmp_path)) is True
+    after = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
 
     parquet_file = pq.ParquetFile(tmp_path / "7203-T.meta.parquet")
     assert parquet_file.schema_arrow.field(_LAST_UPDATED).type == pa.timestamp("us")  # no time zone: isAdjustedToUTC=false, as the C# files
-    assert pl.read_parquet(tmp_path / "7203-T.meta.parquet")[_LAST_UPDATED][0] is None
+    stored = pl.read_parquet(tmp_path / "7203-T.meta.parquet")[_LAST_UPDATED][0]
+    assert isinstance(stored, datetime.datetime)
+    assert stored.tzinfo is None
+    assert before <= stored <= after
 
 
 @pytest.mark.parametrize("old_dtype", [pl.Int32, pl.Null])
@@ -333,11 +338,16 @@ def test_update_ticker_metadata_rewrites_an_all_null_int32_or_null_column_as_the
     _write_legacy_meta(meta_path, old_dtype)
     monkeypatch.setattr(update_metadata, "StockDataProvider", lambda: _FakeMetadataProvider())
 
+    before = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     assert update_metadata.update_ticker_metadata("7203-T", metadata_root=str(tmp_path)) is True
+    after = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
 
     written = pl.read_parquet(meta_path)
     assert written.schema[_LAST_UPDATED] == pl.Datetime("us")
-    assert written[_LAST_UPDATED][0] is None
+    stored = written[_LAST_UPDATED][0]
+    assert isinstance(stored, datetime.datetime)
+    assert stored.tzinfo is None
+    assert before <= stored <= after
     assert written["tag"][0] == "keep"
 
 

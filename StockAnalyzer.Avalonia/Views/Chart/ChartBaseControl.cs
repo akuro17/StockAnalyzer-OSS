@@ -1007,6 +1007,8 @@ public partial class ChartBaseControl : Control, ICustomHitTest
         try
         {
             if (ViewModel == null) return;
+            ViewModel.LastRenderWidth = Bounds.Width;
+            ViewModel.LastRenderHeight = Bounds.Height;
 
             if (ViewModel.IsDisplayOff)
             {
@@ -1491,6 +1493,7 @@ public partial class ChartBaseControl : Control, ICustomHitTest
 
         _currentMousePosition = position;
         _isCrosshairVisible = true;
+        UpdateCrosshairAnchor(position, chartX);
 
         var chartPosition = new global::Avalonia.Point(chartX, position.Y - renderMarginTop); // Adjust for Chart Area
 
@@ -1612,6 +1615,7 @@ public partial class ChartBaseControl : Control, ICustomHitTest
 
         _currentMousePosition = position;
         _isCrosshairVisible = true;
+        UpdateCrosshairAnchor(position, chartX);
 
         if (_currentSnapshot.Candles.Count > 0)
         {
@@ -1642,6 +1646,36 @@ public partial class ChartBaseControl : Control, ICustomHitTest
     }
 
 
+
+    private void UpdateCrosshairAnchor(global::Avalonia.Point position, double chartX)
+    {
+        if (ViewModel == null
+            || _currentLayout is not { } curLayout
+            || curLayout.ChartArea.Width <= 0
+            || curLayout.ChartArea.Height <= 0
+            || _dataCoordinator.Transform == null)
+        {
+            return;
+        }
+
+        var area = curLayout.ChartArea;
+        var localPoint = new global::Avalonia.Point(position.X - area.X, position.Y - area.Y);
+        var chartPt = _dataCoordinator.Transform.ScreenToChart(localPoint);
+        double nx = Math.Clamp((position.X - area.X) / area.Width, 0.0, 1.0);
+        double ny = Math.Clamp((position.Y - area.Y) / area.Height, 0.0, 1.0);
+        DateTime? anchorTime = (ViewModel.ChartType == ChartType.ReverseWatch || chartPt.Time == DateTime.MinValue)
+            ? null
+            : chartPt.Time;
+        int anchorIndex = _currentSnapshot.Candles.Count > 0
+            ? _dataCoordinator.GetCandleIndexAt(chartX, new Rect(Bounds.Size))
+            : -1;
+        ViewModel.LastCrosshairAnchor = new StockAnalyzer.Core.Models.Export.ExportCrosshairAnchor(
+            anchorTime,
+            chartPt.Price,
+            anchorIndex,
+            nx,
+            ny);
+    }
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {

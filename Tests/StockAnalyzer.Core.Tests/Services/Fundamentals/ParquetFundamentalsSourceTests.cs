@@ -30,7 +30,7 @@ public sealed class ParquetFundamentalsSourceTests : IDisposable
         }
     }
 
-    private static void WriteFactsParquet(string filePath, decimal assetValue, string symbol = "7203-T")
+    private static void WriteFactsParquet(string filePath, decimal assetValue, string symbol = "7203-T", int schemaVersion = 1)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(filePath)!);
         string escaped = ParquetMarketDataProvider.FormatDuckDbPath(filePath);
@@ -40,7 +40,7 @@ public sealed class ParquetFundamentalsSourceTests : IDisposable
         cmd.CommandText = $"""
             COPY (
                 SELECT
-                    CAST(1 AS INTEGER) AS schema_version,
+                    CAST({schemaVersion} AS INTEGER) AS schema_version,
                     CAST(1 AS INTEGER) AS mapping_version,
                     '{symbol}' AS symbol,
                     'TotalAssets' AS item,
@@ -129,5 +129,22 @@ public sealed class ParquetFundamentalsSourceTests : IDisposable
 
         var traversal = await source.LoadFactsAsync("../BAD");
         Assert.Equal(FundamentalsReadStatus.FileMissing, traversal.Status);
+    }
+
+    [Fact]
+    public async Task LoadFactsAsync_UnsupportedSchemaVersion_ReturnsUnreadable()
+    {
+        string fundamentalsDir = Path.Combine(_root, "Fundamentals");
+        string filePath = Path.Combine(fundamentalsDir, "7203-T.facts.parquet");
+        WriteFactsParquet(filePath, 1000m, symbol: "7203-T", schemaVersion: FundamentalItemsCatalog.ExpectedSchemaVersion + 1);
+
+        var settings = Options.Create(new MarketDataSettings { FundamentalsDataPath = fundamentalsDir });
+        using var pool = new ReadOnlyDuckDbConnectionPool(poolSize: 2);
+        var source = new ParquetFundamentalsSource(settings, pool);
+
+        var result = await source.LoadFactsAsync("7203-T");
+
+        Assert.Equal(FundamentalsReadStatus.Unreadable, result.Status);
+        Assert.Empty(result.Facts);
     }
 }

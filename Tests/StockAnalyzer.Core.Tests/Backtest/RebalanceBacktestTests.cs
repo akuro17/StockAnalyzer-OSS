@@ -441,6 +441,75 @@ public sealed class RebalanceBacktestTests
         Assert.Equal(first.Rebalances.Count, second.Rebalances.Count);
     }
 
+    [Fact]
+    public async Task SellExecution_NonPositiveFillPrice_DefersSellWithoutChargingCommissionOrMutatingHoldings()
+    {
+        var dates = new[]
+        {
+            new DateTime(2024, 6, 28), // E1
+            new DateTime(2024, 7, 1),  // X1: buy ALPHA @ 100
+            new DateTime(2024, 7, 31), // E2: BETA wins; ALPHA scheduled to sell
+            new DateTime(2024, 8, 1),  // X2: ALPHA Open = 0m -> sell deferred (not executed at 0!)
+            new DateTime(2024, 8, 30), // E3: BETA wins again; ALPHA still held & scheduled to sell
+            new DateTime(2024, 9, 2),  // X3: ALPHA Open = 110m -> sell executes cleanly
+        };
+
+        var alphaBars = new[]
+        {
+            Bar(dates[0], 100m, 100m),
+            Bar(dates[1], 100m, 100m),
+            Bar(dates[2], 90m, 90m),
+            Bar(dates[3], 0m, 90m),
+            Bar(dates[4], 105m, 105m),
+            Bar(dates[5], 110m, 110m),
+        };
+        var betaBars = new[]
+        {
+            Bar(dates[0], 50m, 50m),
+            Bar(dates[1], 50m, 50m),
+            Bar(dates[2], 120m, 120m),
+            Bar(dates[3], 120m, 120m),
+            Bar(dates[4], 130m, 130m),
+            Bar(dates[5], 130m, 130m),
+        };
+
+        var data = new StubDataService(new Dictionary<string, IReadOnlyList<CandleData>>
+        {
+            ["ALPHA"] = alphaBars,
+            ["BETA"] = betaBars
+        });
+        var meta = new StubMetadataSource(new Dictionary<string, TickerMetadata?>
+        {
+            ["ALPHA"] = new TickerMetadata { Currency = "USD" },
+            ["BETA"] = new TickerMetadata { Currency = "USD" }
+        });
+        var engine = CreateService(data, meta);
+
+        var request = new RebalanceBacktestRequest(
+            Symbols: new[] { "ALPHA", "BETA" },
+            Filter: null,
+            RankBy: new[] { new RebalanceRankKey(ColumnSide("Close"), RebalanceSortDirection.Descending) },
+            Holdings: 1,
+            Frequency: RebalanceFrequency.Monthly,
+            Month: 7,
+            StartDate: new DateOnly(2024, 6, 1),
+            EndDate: new DateOnly(2024, 9, 30),
+            Account: new RebalanceAccountSettings(InitialCapital: 10_000m, CommissionFlat: 10m),
+            EquityCurveGranularity: RebalanceEquityCurveGranularity.Monthly);
+
+        RebalanceBacktestResult result = await engine.RunAsync(request);
+
+        // E1 -> X1: buy floor((10000 - 10) / 100) = 99 ALPHA @ 100 + 10 = 9910, cash = 90.
+        // E2 -> X2: ALPHA sell deferred because Open == 0 => NoExecutionBarSellDeferredCount == 1;
+        //           cash remains 90 (no commission charged on deferred sell, and BETA buy skipped for insufficient cash).
+        // E3 -> X3: ALPHA sells 99 @ 110 - 10 = 10880 => cash = 10970; BETA target = floor(10485 / 130) = 80 @ 130 + 10 = 10410 => cash = 560, 80 BETA @ 130 = 10400.
+        // FinalEquity = 560 + 80 * 130 = 10960.
+        Assert.Equal(3, result.Rebalances.Count);
+        Assert.Equal(1, result.Rebalances[1].DroppedCounts.NoExecutionBarSellDeferredCount);
+        Assert.Equal(0, result.Rebalances[2].DroppedCounts.NoExecutionBarSellDeferredCount);
+        Assert.Equal(10_960m, result.FinalEquity);
+    }
+
     private static RebalanceBacktestService CreateService(
         IDataService data,
         IReadOnlyMarketDataSource? metadata = null,

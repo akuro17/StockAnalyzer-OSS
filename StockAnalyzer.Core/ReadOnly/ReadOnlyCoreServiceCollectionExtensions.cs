@@ -25,6 +25,9 @@ namespace StockAnalyzer.Core.ReadOnly;
 /// </summary>
 public static class ReadOnlyCoreServiceCollectionExtensions
 {
+    private static readonly IDataStorageState ReadOnlyHostStorageState = new DataStorageState(
+        new DataStorageStatus(IsWritable: false, DataStorageReadOnlyReason.DataRootNotWritable, string.Empty, "Read-only host"));
+
     public static IServiceCollection AddStockAnalyzerReadOnlyCore(this IServiceCollection services, IConfiguration configuration)
     {
         services.TryAddSingleton(configuration);
@@ -37,7 +40,7 @@ public static class ReadOnlyCoreServiceCollectionExtensions
 
         services.AddSingleton<IDataService>(sp =>
         {
-            IDataService inner = sp.GetRequiredService<ReadOnlyDataTree>().IsComplete
+            IDataService inner = sp.GetRequiredService<ReadOnlyDataTree>().AreDataDirectoriesComplete
                 ? new ParquetDataService(
                     sp.GetRequiredService<DuckDBConnectionManager>(),
                     sp.GetRequiredService<IOptions<MarketDataSettings>>(),
@@ -48,12 +51,13 @@ public static class ReadOnlyCoreServiceCollectionExtensions
             return new SyntheticSymbolDataService(inner, aligner, sp.GetService<ILogger<SyntheticSymbolDataService>>());
         });
 
-        services.AddSingleton<IReadOnlyMarketDataSource>(sp => sp.GetRequiredService<ReadOnlyDataTree>().IsComplete
+        services.AddSingleton<IReadOnlyMarketDataSource>(sp => sp.GetRequiredService<ReadOnlyDataTree>().AreDataDirectoriesComplete
             ? new ParquetReadOnlyMarketDataSource(new ParquetMarketDataProvider(
                 sp.GetRequiredService<DuckDBConnectionManager>(),
                 UnavailablePythonService.Instance,
                 sp.GetRequiredService<IOptions<MarketDataSettings>>(),
-                sp.GetService<ILogger<ParquetMarketDataProvider>>()))
+                sp.GetService<ILogger<ParquetMarketDataProvider>>(),
+                ReadOnlyHostStorageState))
             : new EmptyReadOnlyMarketDataSource());
 
         services.AddSingleton<IReadOnlyFundamentalsSource>(sp => new ParquetFundamentalsSource(
@@ -62,7 +66,7 @@ public static class ReadOnlyCoreServiceCollectionExtensions
             sp.GetRequiredService<DuckDBConnectionManager>(),
             sp.GetService<ILogger<ParquetFundamentalsSource>>()));
 
-        services.AddSingleton<ISplitDividendSource>(sp => sp.GetRequiredService<ReadOnlyDataTree>().IsComplete
+        services.AddSingleton<ISplitDividendSource>(sp => sp.GetRequiredService<ReadOnlyDataTree>().AreDataDirectoriesComplete
             ? new ParquetSplitDividendSource(
                 sp.GetRequiredService<IOptions<MarketDataSettings>>(),
                 sp.GetRequiredService<IReadOnlyParquetConnectionPool>(),
@@ -88,7 +92,7 @@ public static class ReadOnlyCoreServiceCollectionExtensions
             performanceProfileService: sp.GetService<IPerformanceProfileService>(),
             resourceBudgetCoordinator: sp.GetService<IResourceBudgetCoordinator>()));
 
-        services.AddSingleton<IRsRatingClosesProvider>(sp => sp.GetRequiredService<ReadOnlyDataTree>().IsComplete
+        services.AddSingleton<IRsRatingClosesProvider>(sp => sp.GetRequiredService<ReadOnlyDataTree>().AreDataDirectoriesComplete
             ? new DuckDbHeatmapReturnProvider(
                 sp.GetRequiredService<DuckDBConnectionManager>(),
                 sp.GetRequiredService<IOptions<MarketDataSettings>>(),

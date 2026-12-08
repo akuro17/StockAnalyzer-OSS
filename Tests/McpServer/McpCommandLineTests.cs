@@ -1,12 +1,17 @@
 using System.IO;
 using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using StockAnalyzer.Core.Common;
+using StockAnalyzer.Core.Services;
 using StockAnalyzer.McpServer;
 using StockAnalyzer.McpServer.Catalog;
 using StockAnalyzer.McpServer.CommandLine;
 using StockAnalyzer.McpServer.Protocol;
 using StockAnalyzer.McpServer.Tools;
+using StockAnalyzer.TestSupport;
 
 namespace StockAnalyzer.Tests.McpServer;
 
@@ -68,6 +73,17 @@ public sealed class McpCommandLineTests : IDisposable
         { new[] { "--help", "--version" }, Unknown("--version"), false },
         { new[] { "--help", "sa_get_candles", "--version" }, Unknown("--version"), false },
         { new[] { "--version", "--version" }, Unknown("--version"), false },
+        { new[] { "--init-portfolio" }, "init-portfolio", false },
+        { new[] { "--init-portfolio", "--enable-execution" }, Unknown("--enable-execution"), false },
+        { new[] { "--enable-execution", "--init-portfolio" }, Unknown("--init-portfolio"), false },
+        { new[] { "--init-portfolio", "--help" }, Unknown("--help"), false },
+        { new[] { "--help", "--init-portfolio" }, Unknown("--init-portfolio"), false },
+        { new[] { "--help", "sa_get_candles", "--init-portfolio" }, Unknown("--init-portfolio"), false },
+        { new[] { "--init-portfolio", "--init-portfolio" }, Unknown("--init-portfolio"), false },
+        { new[] { "--version", "--init-portfolio" }, Unknown("--init-portfolio"), false },
+        { new[] { "--init-portfolio", "--version" }, Unknown("--version"), false },
+        { new[] { "--init-portfolio", "--toolset", "core" }, Unknown("--toolset"), false },
+        { new[] { "--toolset", "core", "--init-portfolio" }, Unknown("--init-portfolio"), false },
         { new[] { new string('x', 150) }, $"invalid:Unknown argument '{new string('x', 100)}...'. Run with --help.", false },
         { new[] { new string('x', 100) }, Unknown(new string('x', 100)), false },
     };
@@ -129,12 +145,13 @@ public sealed class McpCommandLineTests : IDisposable
         Assert.Equal(0, positions[0]);
         Assert.Contains("appsettings.json", text);
         Assert.Contains("AiIntegration", text);
-        foreach (string token in new[] { "--help", "-h", "-?", "/?", "--version", "--enable-execution" })
+        foreach (string token in new[] { "--help", "-h", "-?", "/?", "--version", "--init-portfolio", "--enable-execution" })
         {
             Assert.Contains(text.Split('\n'), line => line.TrimStart().StartsWith(token + " ", StringComparison.Ordinal));
         }
 
         Assert.Contains(text.Split('\n'), line => line.StartsWith("  0 ", StringComparison.Ordinal));
+        Assert.Contains(text.Split('\n'), line => line.StartsWith("  1 ", StringComparison.Ordinal));
         Assert.Contains(text.Split('\n'), line => line.StartsWith("  2 ", StringComparison.Ordinal));
         Assert.Contains(text.Split('\n'), line => line.StartsWith("  64 ", StringComparison.Ordinal));
     }
@@ -614,6 +631,163 @@ public sealed class McpCommandLineTests : IDisposable
         Assert.IsType<McpCommand.Invalid>(afterVersion.Command);
     }
 
+    // ---- --init-portfolio (headless ledger initialization) --------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(PortfolioInitializeStatus.Initialized, 0, "Initialized the portfolio protocol marker in D:\\data.\n")]
+    [InlineData(PortfolioInitializeStatus.AlreadyInitialized, 0, "The portfolio protocol marker already exists in D:\\data.\n")]
+    [InlineData(PortfolioInitializeStatus.DataRootMissing, 1, "The data folder does not exist: D:\\data\n")]
+    [InlineData(PortfolioInitializeStatus.LedgerExists, 1, "Portfolio files already exist. Start the StockAnalyzer application once instead.\n")]
+    [InlineData(PortfolioInitializeStatus.MarkerUnsupported, 1, "The existing portfolio protocol marker is not supported and was not changed.\n")]
+    [InlineData(PortfolioInitializeStatus.Busy, 1, "The portfolio ledger is locked by another process. Retry later.\n")]
+    [InlineData(PortfolioInitializeStatus.Unavailable, 1, "The portfolio ledger cannot be read or written.\n")]
+    public void InitPortfolio_EveryStatusHasTheSpecifiedTextAndExitCode(PortfolioInitializeStatus status, int exitCode, string text)
+    {
+        Assert.Equal(exitCode, McpCommandLine.InitPortfolioExitCode(status));
+        Assert.Equal(text, McpCommandLine.InitPortfolioMessage(status, "D:\\data"));
+    }
+
+    [Fact]
+    public void InitPortfolio_ThePortfolioLocationOfTheWriterIsTheDefaultLocationOfTheInitializer()
+    {
+        // F17: the reader, the writer and the initializer resolve the ledger the same way, so --init-portfolio and the server of the same executable agree.
+        McpServerRuntime runtime = McpServerComposition.Create(
+            McpTestSupport.EmptyDataConfiguration(_emptyRoot), new LogSink(new StringWriter(), quiet: true), enablePortfolioWrite: true);
+        _runtimes.Add(runtime);
+
+        Assert.Equal(PortfoliosLocation.Default(), runtime.Services.GetRequiredService<PortfoliosLocation>());
+    }
+
+    [Fact]
+    public async Task ChildProcess_InitPortfolio_WritesTheMarkerInTheIsolatedRoot_AndAnotherWorkingDirectoryCanThenAddADeposit()
+    {
+        string dataRoot = TestDataIsolationBootstrap.NewTempDirectory("McpInitPortfolio");
+        string workingA = Path.Combine(dataRoot, "..", "McpInitPortfolioA-" + Guid.NewGuid().ToString("N"));
+        string workingB = Path.Combine(dataRoot, "..", "McpInitPortfolioB-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dataRoot);
+        Directory.CreateDirectory(workingA);
+        Directory.CreateDirectory(workingB);
+        try
+        {
+            // 1) the command, working directory A
+            using (Process init = StartIn(dataRoot, workingA, McpCommandLine.InitPortfolioToken))
+            {
+                init.StandardInput.Close();
+                using var cancellation = new CancellationTokenSource(ProcessTimeout);
+                Task<string> stdout = init.StandardOutput.ReadToEndAsync(cancellation.Token);
+                Task<string> stderr = init.StandardError.ReadToEndAsync(cancellation.Token);
+                await init.WaitForExitAsync(cancellation.Token);
+
+                Assert.Equal(0, init.ExitCode);
+                Assert.Equal(string.Empty, await stderr);
+                Assert.Equal($"Initialized the portfolio protocol marker in {dataRoot}.\n", await stdout);
+            }
+
+            string[] afterInit = Directory.EnumerateFiles(dataRoot, "*", SearchOption.AllDirectories).Select(p => Path.GetFileName(p)).OrderBy(n => n, StringComparer.Ordinal).ToArray();
+            Assert.Equal(new[] { "portfolio.lock", "portfolio.protocol.json" }, afterInit);
+
+            // 2) the second run changes nothing and says so
+            using (Process again = StartIn(dataRoot, workingA, McpCommandLine.InitPortfolioToken))
+            {
+                again.StandardInput.Close();
+                using var cancellation = new CancellationTokenSource(ProcessTimeout);
+                Task<string> stdout = again.StandardOutput.ReadToEndAsync(cancellation.Token);
+                await again.WaitForExitAsync(cancellation.Token);
+
+                Assert.Equal(0, again.ExitCode);
+                Assert.Equal($"The portfolio protocol marker already exists in {dataRoot}.\n", await stdout);
+            }
+
+            // 3) the server with portfolio write, a DIFFERENT working directory B, adds a deposit
+            using Process server = StartIn(dataRoot, workingB, McpCommandLine.EnablePortfolioWriteToken);
+            _ = server.StandardError.ReadToEndAsync();
+            try
+            {
+                using var cancellation = new CancellationTokenSource(ProcessTimeout);
+                async Task<JsonDocument> Ask(string line)
+                {
+                    await server.StandardInput.WriteLineAsync(line);
+                    return JsonDocument.Parse((await server.StandardOutput.ReadLineAsync(cancellation.Token))!);
+                }
+
+                using (await Ask(McpTestSupport.InitializeMessage))
+                {
+                }
+
+                await server.StandardInput.WriteLineAsync("""{"jsonrpc":"2.0","method":"notifications/initialized"}""");
+                using JsonDocument added = await Ask(McpTestSupport.CallMessage(1, "sa_add_portfolio_transaction", """{"type":"Deposit","executedAt":"2026-12-01T10:00:00Z","currency":"USD","cashAmount":1000}"""));
+
+                Assert.False(McpTestSupport.IsError(added), McpTestSupport.Structured(added).GetRawText());
+                Assert.Equal("added", McpTestSupport.Structured(added).GetProperty("status").GetString());
+                server.StandardInput.Close();
+                Assert.True(server.WaitForExit((int)ProcessTimeout.TotalMilliseconds));
+            }
+            finally
+            {
+                if (!server.HasExited)
+                {
+                    server.Kill(entireProcessTree: true);
+                }
+            }
+
+            // every file the three runs created lies under the isolated data root; the working directories stay empty
+            Assert.Contains("transactions.parquet", Directory.EnumerateFiles(Path.Combine(dataRoot, "Portfolios")).Select(p => Path.GetFileName(p)));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(workingA));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(workingB));
+        }
+        finally
+        {
+            foreach (string directory in new[] { dataRoot, workingA, workingB })
+            {
+                try { Directory.Delete(directory, recursive: true); } catch (IOException) { /* best-effort cleanup */ }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ChildProcess_InitPortfolio_WithAMissingDataFolderExitsWith1AndCreatesNothing()
+    {
+        string missing = Path.Combine(Path.GetTempPath(), "McpInitMissing-" + Guid.NewGuid().ToString("N"));
+        using Process process = McpServerHostTests.StartIsolatedServer(missing, McpCommandLine.InitPortfolioToken);
+        process.StandardInput.Close();
+        using var cancellation = new CancellationTokenSource(ProcessTimeout);
+        Task<string> stdout = process.StandardOutput.ReadToEndAsync(cancellation.Token);
+        Task<string> stderr = McpServerHostTests.ErrorOutputAsync(process).WaitAsync(cancellation.Token);
+        await process.WaitForExitAsync(cancellation.Token);
+
+        Assert.Equal(1, process.ExitCode);
+        Assert.Equal(string.Empty, await stdout);
+        Assert.Equal($"The data folder does not exist: {missing}\n", await stderr);
+        Assert.False(Directory.Exists(missing));
+    }
+
+    private static Process StartIn(string isolatedDataRoot, string workingDirectory, params string[] arguments)
+    {
+        var startInfo = new ProcessStartInfo("dotnet")
+        {
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardInputEncoding = new UTF8Encoding(false),
+            StandardOutputEncoding = new UTF8Encoding(false),
+            StandardErrorEncoding = new UTF8Encoding(false),
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WorkingDirectory = workingDirectory,
+        };
+        startInfo.ArgumentList.Add(McpServerHostTests.LocateServerAssembly());
+        foreach (string argument in arguments)
+        {
+            startInfo.ArgumentList.Add(argument);
+        }
+
+        startInfo.Environment[PathDiscovery.UiTestEnabledEnvironmentVariable] = "1";
+        startInfo.Environment[PathDiscovery.UiTestDataRootEnvironmentVariable] = isolatedDataRoot;
+        Process process = Process.Start(startInfo)!;
+        process.StandardInput.NewLine = "\n";
+        return process;
+    }
+
     // ---- helpers -----------------------------------------------------------------------------------------------------
 
     private static string Unknown(string token) => "invalid:" + McpCommandLine.UnknownArgumentMessage(token);
@@ -624,6 +798,7 @@ public sealed class McpCommandLineTests : IDisposable
     {
         McpCommand.Run => "run",
         McpCommand.Version => "version",
+        McpCommand.InitPortfolio => "init-portfolio",
         McpCommand.Help help => "help:" + (help.ToolName ?? "<none>"),
         McpCommand.Invalid invalid => "invalid:" + invalid.Message,
         _ => throw new InvalidOperationException(),

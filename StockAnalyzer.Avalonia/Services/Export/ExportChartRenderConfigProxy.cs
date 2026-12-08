@@ -29,11 +29,19 @@ public sealed class ExportChartRenderConfigProxy :
 {
     private readonly IChartRenderConfig _inner;
     private readonly IThemeManager _themeManager;
+    private readonly ICoordinateTransform? _overrideTransform;
+    private readonly StockAnalyzer.Core.Models.Point? _overrideMousePosition;
 
-    public ExportChartRenderConfigProxy(IChartRenderConfig inner, IThemeManager themeManager)
+    public ExportChartRenderConfigProxy(
+        IChartRenderConfig inner,
+        IThemeManager themeManager,
+        ICoordinateTransform? overrideTransform = null,
+        StockAnalyzer.Core.Models.Point? overrideMousePosition = null)
     {
         _inner = inner;
         _themeManager = themeManager;
+        _overrideTransform = overrideTransform;
+        _overrideMousePosition = overrideMousePosition;
     }
 
     public IThemeManager ThemeManager => _themeManager;
@@ -46,8 +54,8 @@ public sealed class ExportChartRenderConfigProxy :
     public NamedColor PriceLabelColor => _inner.PriceLabelColor;
     public int VisibleStartIndex => _inner.VisibleStartIndex;
     public int VisibleCandleCount => _inner.VisibleCandleCount;
-    public ICoordinateTransform? Transform => _inner.Transform;
-    public StockAnalyzer.Core.Models.Point MousePosition => _inner.MousePosition;
+    public ICoordinateTransform? Transform => _overrideTransform ?? _inner.Transform;
+    public StockAnalyzer.Core.Models.Point MousePosition => _overrideMousePosition ?? _inner.MousePosition;
 
     public bool ShowMultiWavePatterns => _inner.ShowMultiWavePatterns;
     public bool ShowGhostProjections => _inner.ShowGhostProjections;

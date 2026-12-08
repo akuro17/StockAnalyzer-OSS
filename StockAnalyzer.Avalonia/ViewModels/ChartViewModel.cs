@@ -956,6 +956,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         ClearIndicatorSoftWarning();
         ResetMainYScale();
         ResetAllPanelYScales();
+        LastCrosshairAnchor = null;
         if (!_applyingRlReplay) ClearRlPresentation();
         if (string.IsNullOrEmpty(value)) return;
         _predictionRequestId++;
@@ -1775,6 +1776,26 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     /// Updated by ChartDataCoordinator.
     /// </summary>
     public ChartDataSnapshot? CurrentSnapshot { get; set; }
+
+    /// <summary>
+    /// Latest Reverse Watch curve data computed by ChartDataCoordinator (for export alignment).
+    /// </summary>
+    public StockAnalyzer.Core.Models.Analysis.ReverseWatchCurveData? CurrentReverseWatchData { get; internal set; }
+
+    /// <summary>
+    /// Latest control width in DIPs observed during rendering (fallback for export dialog bounds).
+    /// </summary>
+    public double LastRenderWidth { get; internal set; }
+
+    /// <summary>
+    /// Latest control height in DIPs observed during rendering (fallback for export dialog bounds).
+    /// </summary>
+    public double LastRenderHeight { get; internal set; }
+
+    /// <summary>
+    /// Latest pointer crosshair position in data and normalized ChartArea coordinates (preserved across pointer exit).
+    /// </summary>
+    public StockAnalyzer.Core.Models.Export.ExportCrosshairAnchor? LastCrosshairAnchor { get; internal set; }
 
     private int _comparisonCalcId = 0;
 
@@ -3268,6 +3289,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     {
         if (_applyingRlReplay) return;
         ClearRlPresentation();
+        LastCrosshairAnchor = null;
         _predictionRequestId++;
         CurrentPrediction = null;
         ClearModelAnalysis();

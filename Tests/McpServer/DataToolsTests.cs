@@ -670,4 +670,39 @@ public sealed class DataToolsTests : IDisposable
         Assert.True(McpTestSupport.IsError(groupsResponse));
         Assert.Equal("DATA_UNAVAILABLE", McpTestSupport.Structured(groupsResponse).GetProperty("code").GetString());
     }
+
+    [Fact]
+    public async Task MissingTickerList_LogsTickerListAbsentAndServesStoredDailyDataWithoutCreatingTickersJson()
+    {
+        File.Delete(_fixture.TickerListPath);
+        var before = _fixture.Snapshot();
+
+        var values = new Dictionary<string, string?>
+        {
+            ["MarketDataSettings:DailyDataPath"] = _fixture.Settings.DailyDataPath,
+            ["MarketDataSettings:WeeklyDataPath"] = _fixture.Settings.WeeklyDataPath,
+            ["MarketDataSettings:MonthlyDataPath"] = _fixture.Settings.MonthlyDataPath,
+            ["MarketDataSettings:MetadataPath"] = _fixture.Settings.MetadataPath,
+            ["MarketDataSettings:TickerListPath"] = _fixture.Settings.TickerListPath,
+        };
+        IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
+        var logBuffer = new StringWriter();
+        McpServerRuntime runtime = McpServerComposition.Create(configuration, new LogSink(logBuffer));
+        _runtimes.Add(runtime);
+        await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+
+        string startupLogs = logBuffer.ToString();
+        Assert.Contains("The ticker registration list is absent", startupLogs, StringComparison.Ordinal);
+        Assert.DoesNotContain("The data folder is incomplete", startupLogs, StringComparison.Ordinal);
+
+        using var listResponse = await CallAsync(runtime.Dispatcher, "sa_list_tickers");
+        Assert.Equal(new[] { "7203-T", "MSFT" }, Symbols(listResponse));
+
+        using var candlesResponse = await CallAsync(runtime.Dispatcher, "sa_get_candles", """{"symbol":"MSFT","timeFrame":"D1"}""");
+        Assert.False(McpTestSupport.IsError(candlesResponse));
+        Assert.Equal(20, Candles(candlesResponse).Length);
+
+        Assert.False(File.Exists(_fixture.TickerListPath));
+        Assert.Equal(before, _fixture.Snapshot());
+    }
 }

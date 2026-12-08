@@ -262,3 +262,23 @@ Controls the Markdown note editor and timeline view styles for Dark and Light th
   "HighlightColorLight": "#FFFBC02D"
 }
 ```
+
+---
+
+## 5. Chart Image Export (`File -> Export Chart Image...` / `Ctrl+Shift+S`)
+
+### Entry Points & Render Scope
+- **Menu & Shortcut**: Open from `File -> Export Chart Image...` (`Ctrl+Shift+S`) or the chart context menu (`Export Chart Image...`).
+- **Visible Viewport Scope**: Exports the currently visible chart slice (`CurrentSnapshot`, reflecting the active zoom/pan window and indicators), not the full unzoomed history.
+- **Default Save Directory**: Defaults to the user's OS Pictures folder (`MyPictures`, falling back to `UserProfile` or working directory) so exported images never collide with `Data/Notes/Attachments/`.
+
+### Image Sizes & Formats
+- **Presets (`CurrentWindow`, `1280 × 720 (HD)`, `1920 × 1080 (Full HD)`, `3840 × 2160 (4K UHD)`)**: Fit within target bounds while preserving chart aspect ratio (including the `52px` info header banner when enabled, so Full HD with header ON outputs e.g. `1791 × 1080` as shown in `Output Size`).
+- **Custom Size**: Renders directly at the exact requested pixel dimensions (`100` to `8192` px) with automatic layout reflow.
+- **Formats & Metadata Embedding**:
+  - **PNG**: Lossless; embeds UTF-8 `iTXt` metadata chunks (`Symbol`, `Title`, `Company`, `Timeframe`, `DateRange`, `Indicators`, `Creation Time`, `Software`).
+  - **JPEG**: Lossy (`Quality` `10–100%`); embeds `APP1` EXIF metadata (`ImageDescription`, `Software`, `DateTime`, `DateTimeOriginal`, UTF-16LE `UserComment`).
+  - **WebP**: Lossy (`Quality` `10–100%`); metadata embedding is not supported and is disabled in the dialog while preserving your toggle for PNG/JPEG.
+
+### Persisted Export Preferences (`user_chart_settings.json`)
+On each successful image save (when `Data/` is writable), the dialog persists your last-used export preferences in `Data/Config/user_chart_settings.json` (`exportImageDirectory`, `exportImageFormat`, `exportImageSizeMode`, `exportImageCustomWidth`, `exportImageCustomHeight`, `exportImageLockAspectRatio`, `exportImageQuality`, `exportImageThemeName`, `exportImageIncludeVisualHeader`, header item flags, `exportImageEmbedFileMetadata`, `exportImageIncludeCrosshair`). If `Data/` is read-only, image export to an external folder still succeeds without error.

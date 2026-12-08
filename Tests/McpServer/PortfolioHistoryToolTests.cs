@@ -169,6 +169,77 @@ public sealed class PortfolioHistoryToolTests : IDisposable
         Assert.DoesNotContain("allocation", Ok(response).GetRawText(), StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public async Task IncludeTransactionIds_AppendsEntryAndExitIdsAfterTotalFees_AndNullWhenUnknown()
+    {
+        var entry = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+        var exit = Guid.Parse("11111111-2222-3333-4444-555555555555");
+        var traced = new ClosedPosition(Guid.NewGuid(), "MSFT", TransactionType.Long, 3m, 100m, 110m, Day, Day.AddDays(2), 30m, 1m, entry, exit);
+        var untraced = Closed(Guid.NewGuid(), TransactionType.Long, Day, Day.AddDays(1));
+        var dispatcher = await StartAsync(new FixedPortfolioSource(PortfolioOf(closed: new[] { traced, untraced })));
+
+        using var response = await SummaryAsync(dispatcher, """{"includeClosedPositions":true,"includeTransactionIds":true}""");
+
+        JsonElement items = Ok(response).GetProperty("closedPositions").GetProperty("items");
+        string[] expectedKeys = { "id", "ticker", "side", "quantity", "entryPrice", "exitPrice", "entryTime", "exitTime", "realizedPnL", "totalFees", "entryTransactionId", "exitTransactionId" };
+        Assert.Equal(expectedKeys, Keys(items[0]));
+        Assert.Equal(traced.Id, items[0].GetProperty("id").GetGuid());
+        Assert.Equal("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", items[0].GetProperty("entryTransactionId").GetString());
+        Assert.Equal("11111111-2222-3333-4444-555555555555", items[0].GetProperty("exitTransactionId").GetString());
+        Assert.Equal(expectedKeys, Keys(items[1]));
+        Assert.Equal(JsonValueKind.Null, items[1].GetProperty("entryTransactionId").ValueKind);
+        Assert.Equal(JsonValueKind.Null, items[1].GetProperty("exitTransactionId").ValueKind);
+    }
+
+    [Fact]
+    public async Task IncludeTransactionIdsFalse_GivesTheSameBytesAsOmitted()
+    {
+        var traced = new ClosedPosition(Guid.NewGuid(), "MSFT", TransactionType.Long, 3m, 100m, 110m, Day, Day.AddDays(2), 30m, 1m, Guid.NewGuid(), Guid.NewGuid());
+        var dispatcher = await StartAsync(new FixedPortfolioSource(PortfolioOf(closed: new[] { traced })));
+
+        using var omitted = await SummaryAsync(dispatcher, """{"includeClosedPositions":true}""");
+        using var explicitFalse = await SummaryAsync(dispatcher, """{"includeClosedPositions":true,"includeTransactionIds":false}""");
+
+        Assert.Equal(Ok(omitted).GetRawText(), Ok(explicitFalse).GetRawText());
+        Assert.DoesNotContain("TransactionId", Ok(omitted).GetRawText(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("""{"includeTransactionIds":true}""")]
+    [InlineData("""{"includeClosedPositions":false,"includeTransactionIds":true}""")]
+    public async Task IncludeTransactionIdsWithoutClosedPositions_IsInvalid_BeforeThePortfolioIsLoaded(string arguments)
+    {
+        var source = new FixedPortfolioSource(PortfolioOf());
+        var dispatcher = await StartAsync(source);
+
+        using var response = await SummaryAsync(dispatcher, arguments);
+
+        Assert.True(McpTestSupport.IsError(response));
+        Assert.Equal("INVALID_ARGUMENT", McpTestSupport.ErrorCodeOf(response));
+        Assert.Equal(0, source.Reads);
+    }
+
+    [Fact]
+    public async Task RebuiltClosedPositions_GiveIdenticalClosedPositionsTextOnTwoCalls()
+    {
+        var manager = new StockAnalyzer.Core.Services.PortfolioManager();
+        Transaction[] history =
+        {
+            new(Day.AddDays(-5), TransactionType.Deposit, null, 0m, 0m, 100_000m),
+            new(Day.AddDays(-4), TransactionType.Long, "MSFT", 10m, 100m, 0m),
+            new(Day.AddDays(-3), TransactionType.Long, "MSFT", 10m, 110m, 0m),
+            new(Day.AddDays(-2), TransactionType.ExitLong, "MSFT", 15m, 120m, 0m),
+        };
+        var dispatcher = await StartAsync(new FixedPortfolioSource(manager.RebuildPortfolio(0m, history, CostBasisMethod.FifoRemainingLots)));
+
+        using var first = await SummaryAsync(dispatcher, """{"includeClosedPositions":true,"includeTransactionIds":true}""");
+        var secondSource = new FixedPortfolioSource(manager.RebuildPortfolio(0m, history, CostBasisMethod.FifoRemainingLots));
+        var secondDispatcher = await StartAsync(secondSource);
+        using var second = await SummaryAsync(secondDispatcher, """{"includeClosedPositions":true,"includeTransactionIds":true}""");
+
+        Assert.Equal(Ok(first).GetProperty("closedPositions").GetRawText(), Ok(second).GetProperty("closedPositions").GetRawText());
+    }
+
     // ---- transactions -----------------------------------------------------------------------------------------------------------
 
     [Fact]

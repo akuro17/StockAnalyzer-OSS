@@ -1,0 +1,635 @@
+{
+  "cases": [
+    {
+      "name": "us_growth_with_split",
+      "symbol": "TESTUS",
+      "currency": "USD",
+      "sector": "Technology",
+      "asOfDate": "2026-07-01",
+      "closeAsOf": "45.50",
+      "splits": [
+        {
+          "date": "2026-04-01",
+          "split": "2"
+        }
+      ],
+      "years": [
+        {
+          "periodEnd": "2025-12-31",
+          "filedDate": "2026-02-20",
+          "facts": {
+            "Revenue": "2400",
+            "GrossProfit": "1260",
+            "SellingGeneralAdmin": "360",
+            "OperatingIncome": "620",
+            "InterestExpense": "25",
+            "NetIncomeParent": "480",
+            "EpsBasic": "4.80",
+            "CashAndEquivalents": "400",
+            "AccountsReceivable": "260",
+            "CurrentAssets": "1200",
+            "PropertyPlantEquipmentNet": "550",
+            "TotalAssets": "2500",
+            "ShortTermDebt": "40",
+            "CurrentPortionLongTermDebt": "30",
+            "CurrentLiabilities": "500",
+            "BondsPayable": "120",
+            "LongTermDebt": "280",
+            "TotalLiabilities": "1050",
+            "RetainedEarnings": "900",
+            "NoncontrollingInterests": "20",
+            "ShareholdersEquity": "1430",
+            "SharesIssued": "110",
+            "TreasuryShares": "10",
+            "OperatingCashFlow": "640",
+            "DepreciationAmortization": "95",
+            "CapitalExpenditure": "110",
+            "DividendsPaid": "90",
+            "TreasuryStockPurchase": "150",
+            "StockIssuanceProceeds": "30"
+          }
+        },
+        {
+          "periodEnd": "2024-12-31",
+          "filedDate": "2025-02-20",
+          "facts": {
+            "Revenue": "1950",
+            "GrossProfit": "975",
+            "SellingGeneralAdmin": "312",
+            "OperatingIncome": "460",
+            "InterestExpense": "28",
+            "NetIncomeParent": "340",
+            "EpsBasic": "3.20",
+            "CashAndEquivalents": "310",
+            "AccountsReceivable": "230",
+            "CurrentAssets": "980",
+            "PropertyPlantEquipmentNet": "520",
+            "TotalAssets": "2200",
+            "ShortTermDebt": "45",
+            "CurrentPortionLongTermDebt": "35",
+            "CurrentLiabilities": "460",
+            "BondsPayable": "140",
+            "LongTermDebt": "310",
+            "TotalLiabilities": "1020",
+            "RetainedEarnings": "610",
+            "NoncontrollingInterests": "20",
+            "ShareholdersEquity": "1160",
+            "SharesIssued": "115",
+            "TreasuryShares": "10",
+            "OperatingCashFlow": "420",
+            "DepreciationAmortization": "85",
+            "CapitalExpenditure": "95",
+            "DividendsPaid": "75",
+            "TreasuryStockPurchase": "80",
+            "StockIssuanceProceeds": "25"
+          }
+        },
+        {
+          "periodEnd": "2023-12-31",
+          "filedDate": "2024-02-20",
+          "facts": {
+            "Revenue": "1650",
+            "GrossProfit": "792",
+            "SellingGeneralAdmin": "270",
+            "OperatingIncome": "360",
+            "InterestExpense": "30",
+            "NetIncomeParent": "260",
+            "EpsBasic": "2.40",
+            "CashAndEquivalents": "260",
+            "AccountsReceivable": "200",
+            "CurrentAssets": "850",
+            "PropertyPlantEquipmentNet": "490",
+            "TotalAssets": "1950",
+            "ShortTermDebt": "50",
+            "CurrentPortionLongTermDebt": "35",
+            "CurrentLiabilities": "420",
+            "BondsPayable": "160",
+            "LongTermDebt": "330",
+            "TotalLiabilities": "990",
+            "RetainedEarnings": "440",
+            "NoncontrollingInterests": "20",
+            "ShareholdersEquity": "940",
+            "SharesIssued": "118",
+            "TreasuryShares": "10",
+            "OperatingCashFlow": "330",
+            "DepreciationAmortization": "78",
+            "CapitalExpenditure": "80",
+            "DividendsPaid": "60",
+            "TreasuryStockPurchase": "40",
+            "StockIssuanceProceeds": "20"
+          }
+        }
+      ],
+      "expected": {
+        "FiledMarketCap": {
+          "value": "9100.00",
+          "assumedZero": false,
+          "reason": null
+        },
+        "FiledEnterpriseValue": {
+          "value": "9190.00",
+          "assumedZero": false,
+          "reason": null
+        },
+        "FiledPriceToBook": {
+          "value": "6.363636363636363636363636364",
+          "assumedZero": false,
+          "reason": null
+        },
+        "FiledPe3yAvg": {
+          "value": "26.25000000000000000000000001",
+          "assumedZero": false,
+          "reason": null
+        },
+        "FiledRoce": {
+          "value": "31.00",
+          "assumedZero": false,
+          "reason": null
+        },
+        "FiledShareholderYield": {
+          "value": "2.307692307692307692307692308",
+          "assumedZero": false,
+          "reason": null
+        },
+        "FiledAltmanZ": {
+          "value": "7.818400000000000000000000000",
+          "assumedZero": false,
+          "reason": null
+        },
+        "FiledBeneishM": {
+          "value": "-2.648988525130372020324173433",
+          "assumedZero": false,
+          "reason": null
+        },
+        "FiledFScore": {
+          "value": "9",
+          "assumedZero": false,
+          "reason": null
+        },
+        "FiledFScoreSignals": {
+          "value": "9",
+          "assumedZero": false,
+          "reason": null
+        }
+      }
+    },
+    {
+      "name": "jp_hybrid_zero_debt_u24",
+      "symbol": "7203-T",
+      "currency": "JPY",
+      "sector": "Consumer Cyclical",
+      "asOfDate": "2026-07-01",
+      "closeAsOf": "3120",
+      "splits": [
+        {
+          "date": "2024-10-01",
+          "split": "5"
+        }
+      ],
+      "years": [
+        {
+          "periodEnd": "2026-03-31",
+          "filedDate": "2026-06-20",
+          "facts": {
+            "Revenue": "45000",
+            "GrossProfit": "9900",
+            "SellingGeneralAdmin": "4100",
+            "OperatingIncome": "4800",
+            "InterestExpense": "120",
+            "NetIncomeParent": "3500",
+            "EpsBasic": "350",
+            "CashAndEquivalents": "8500",
+            "AccountsReceivable": "4200",
+            "CurrentAssets": "22000",
+            "PropertyPlantEquipmentNet": "15000",
+            "TotalAssets": "55000",
+            "CurrentLiabilities": "12000",
+            "LongTermDebt": "6000",
+            "TotalLiabilities": "23000",
+            "RetainedEarnings": "24000",
+            "ShareholdersEquity": "32000",
+            "SharesIssued": "10",
+            "OperatingCashFlow": "5100",
+            "DepreciationAmortization": "2100",
+            "DividendsPaid": "1100"
+          }
+        },
+        {
+          "periodEnd": "2025-03-31",
+          "filedDate": "2025-06-20",
+          "facts": {
+            "Revenue": "42000",
+            "GrossProfit": "8820",
+            "SellingGeneralAdmin": "3900",
+            "OperatingIncome": "4100",
+            "InterestExpense": "130",
+            "NetIncomeParent": "2900",
+            "EpsBasic": "290",
+            "CashAndEquivalents": "7800",
+            "AccountsReceivable": "4000",
+            "CurrentAssets": "20500",
+            "PropertyPlantEquipmentNet": "14500",
+            "TotalAssets": "52000",
+            "CurrentLiabilities": "11500",
+            "LongTermDebt": "6500",
+            "TotalLiabilities": "22500",
+            "RetainedEarnings": "21500",
+            "ShareholdersEquity": "29500",
+            "SharesIssued": "10",
+            "OperatingCashFlow": "4400",
+            "DepreciationAmortization": "2000",
+            "DividendsPaid": "950"
+          }
+        },
+        {
+          "periodEnd": "2024-03-31",
+          "filedDate": "2024-06-20",
+          "facts": {
+            "Revenue": "39000",
+            "GrossProfit": "7800",
+            "SellingGeneralAdmin": "3700",
+            "OperatingIncome": "3600",
+            "InterestExpense": "140",
+            "NetIncomeParent": "2500",
+            "EpsBasic": "1250",
+            "CashAndEquivalents": "7200",
+            "AccountsReceivable": "3800",
+            "CurrentAssets": "19000",
+            "PropertyPlantEquipmentNet": "14000",
+            "TotalAssets": "49000",
+            "CurrentLiabilities": "11000",
+            "LongTermDebt": "7000",
+            "TotalLiabilities": "22000",
+            "RetainedEarnings": "19200",
+            "ShareholdersEquity": "27000",
+            "SharesIssued": "2",
+            "OperatingCashFlow": "3900",
+            "DepreciationAmortization": "1900",
+            "DividendsPaid": "850"
+          }
+        }
+      ],
+      "expected": {
+        "FiledMarketCap": {
+          "value": "31200",
+          "assumedZero": true,
+          "reason": null
+        },
+        "FiledEnterpriseValue": {
+          "value": "28700",
+          "assumedZero": true,
+          "reason": null
+        },
+        "FiledPriceToBook": {
+          "value": "0.975",
+          "assumedZero": true,
+          "reason": null
+        },
+        "FiledPe3yAvg": {
+          "value": "10.51685393258426966292134831",
+          "assumedZero": false,
+          "reason": null
+        },
+        "FiledRoce": {
+          "value": "11.16279069767441860465116279",
+          "assumedZero": false,
+          "reason": null
+        },
+        "FiledShareholderYield": {
+          "value": "3.525641025641025641025641026",
+          "assumedZero": true,
+          "reason": null
+        },
+        "FiledAltmanZ": {
+          "value": "2.749185770750988142292490118",
+          "assumedZero": true,
+          "reason": null
+        },
+        "FiledBeneishM": {
+          "value": "-2.574792947183535418829536478",
+          "assumedZero": true,
+          "reason": null
+        },
+        "FiledFScore": {
+          "value": "9",
+          "assumedZero": true,
+          "reason": null
+        },
+        "FiledFScoreSignals": {
+          "value": "9",
+          "assumedZero": true,
+          "reason": null
+        }
+      }
+    },
+    {
+      "name": "stressed_manufacturer_altman_beneish",
+      "symbol": "STRESS",
+      "currency": "USD",
+      "sector": "Industrials",
+      "asOfDate": "2026-07-01",
+      "closeAsOf": "6.25",
+      "splits": [],
+      "years": [
+        {
+          "periodEnd": "2025-12-31",
+          "filedDate": "2026-03-01",
+          "facts": {
+            "Revenue": "900",
+            "GrossProfit": "180",
+            "SellingGeneralAdmin": "230",
+            "OperatingIncome": "-40",
+            "InterestExpense": "65",
+            "NetIncomeParent": "-95",
+            "EpsBasic": "-0.95",
+            "CashAndEquivalents": "25",
+            "AccountsReceivable": "260",
+            "CurrentAssets": "410",
+            "PropertyPlantEquipmentNet": "420",
+            "TotalAssets": "1200",
+            "ShortTermDebt": "180",
+            "CurrentPortionLongTermDebt": "90",
+            "CurrentLiabilities": "560",
+            "BondsPayable": "200",
+            "LongTermDebt": "320",
+            "TotalLiabilities": "1090",
+            "RetainedEarnings": "-140",
+            "NoncontrollingInterests": "10",
+            "ShareholdersEquity": "100",
+            "SharesIssued": "105",
+            "TreasuryShares": "5",
+            "OperatingCashFlow": "-30",
+            "DepreciationAmortization": "45",
+            "DividendsPaid": "0",
+            "TreasuryStockPurchase": "0",
+            "StockIssuanceProceeds": "45"
+          }
+        },
+        {
+          "periodEnd": "2024-12-31",
+          "filedDate": "2025-03-01",
+          "facts": {
+            "Revenue": "1050",
+            "GrossProfit": "294",
+            "SellingGeneralAdmin": "210",
+            "OperatingIncome": "70",
+            "InterestExpense": "55",
+            "NetIncomeParent": "18",
+            "EpsBasic": "0.20",
+            "CashAndEquivalents": "45",
+            "AccountsReceivable": "190",
+            "CurrentAssets": "480",
+            "PropertyPlantEquipmentNet": "460",
+            "TotalAssets": "1250",
+            "ShortTermDebt": "140",
+            "CurrentPortionLongTermDebt": "80",
+            "CurrentLiabilities": "470",
+            "BondsPayable": "180",
+            "LongTermDebt": "270",
+            "TotalLiabilities": "1010",
+            "RetainedEarnings": "-45",
+            "NoncontrollingInterests": "10",
+            "ShareholdersEquity": "230",
+            "SharesIssued": "95",
+            "TreasuryShares": "5",
+            "OperatingCashFlow": "55",
+            "DepreciationAmortization": "60",
+            "DividendsPaid": "5",
+            "TreasuryStockPurchase": "0",
+            "StockIssuanceProceeds": "0"
+          }
+        },
+        {
+          "periodEnd": "2023-12-31",
+          "filedDate": "2024-03-01",
+          "facts": {
+            "Revenue": "1100",
+            "GrossProfit": "330",
+            "SellingGeneralAdmin": "200",
+            "OperatingIncome": "110",
+            "InterestExpense": "45",
+            "NetIncomeParent": "50",
+            "EpsBasic": "0.55",
+            "CashAndEquivalents": "60",
+            "AccountsReceivable": "170",
+            "CurrentAssets": "500",
+            "PropertyPlantEquipmentNet": "480",
+            "TotalAssets": "1300",
+            "ShortTermDebt": "110",
+            "CurrentPortionLongTermDebt": "70",
+            "CurrentLiabilities": "440",
+            "BondsPayable": "160",
+            "LongTermDebt": "240",
+            "TotalLiabilities": "960",
+            "RetainedEarnings": "-60",
+            "NoncontrollingInterests": "10",
+            "ShareholdersEquity": "330",
+            "SharesIssued": "95",
+            "TreasuryShares": "5",
+            "OperatingCashFlow": "80",
+            "DepreciationAmortization": "65",
+            "DividendsPaid": "10",
+            "TreasuryStockPurchase": "0",
+            "StockIssuanceProceeds": "0"
+          }
+        }
+      ],
+      "expected": {
+        "FiledMarketCap": {
+          "value": "625.00",
+          "assumedZero": false,
+          "reason": null
+        },
+        "FiledEnterpriseValue": {
+          "value": "1400.00",
+          "assumedZero": false,
+          "reason": null
+        },
+        "FiledPriceToBook": {
+          "value": "6.25",
+          "assumedZero": false,
+          "reason": null
+        },
+        "FiledPe3yAvg": {
+          "value": null,
+          "assumedZero": false,
+          "reason": "NonPositiveDenominator"
+        },
+        "FiledRoce": {
+          "value": "-6.2500",
+          "assumedZero": false,
+          "reason": null
+        },
+        "FiledShareholderYield": {
+          "value": "-7.200",
+          "assumedZero": false,
+          "reason": null
+        },
+        "FiledAltmanZ": {
+          "value": "0.6707033639143730886850152904",
+          "assumedZero": false,
+          "reason": null
+        },
+        "FiledBeneishM": {
+          "value": "-2.101144052297959989699858306",
+          "assumedZero": false,
+          "reason": null
+        },
+        "FiledFScore": {
+          "value": "1",
+          "assumedZero": false,
+          "reason": null
+        },
+        "FiledFScoreSignals": {
+          "value": "9",
+          "assumedZero": false,
+          "reason": null
+        }
+      }
+    },
+    {
+      "name": "financial_services_sector_u4",
+      "symbol": "BANKUS",
+      "currency": "USD",
+      "sector": "Financial Services",
+      "asOfDate": "2026-07-01",
+      "closeAsOf": "54.00",
+      "splits": [],
+      "years": [
+        {
+          "periodEnd": "2025-12-31",
+          "filedDate": "2026-02-15",
+          "facts": {
+            "Revenue": "5000",
+            "GrossProfit": "3200",
+            "SellingGeneralAdmin": "1500",
+            "OperatingIncome": "1400",
+            "NetIncomeParent": "1050",
+            "EpsBasic": "5.25",
+            "CashAndEquivalents": "8000",
+            "AccountsReceivable": "1200",
+            "CurrentAssets": "15000",
+            "PropertyPlantEquipmentNet": "400",
+            "TotalAssets": "85000",
+            "CurrentLiabilities": "11000",
+            "LongTermDebt": "12000",
+            "TotalLiabilities": "74000",
+            "RetainedEarnings": "6500",
+            "ShareholdersEquity": "11000",
+            "SharesIssued": "210",
+            "TreasuryShares": "10",
+            "OperatingCashFlow": "1300",
+            "DepreciationAmortization": "120",
+            "DividendsPaid": "350"
+          }
+        },
+        {
+          "periodEnd": "2024-12-31",
+          "filedDate": "2025-02-15",
+          "facts": {
+            "Revenue": "4700",
+            "GrossProfit": "3000",
+            "SellingGeneralAdmin": "1450",
+            "OperatingIncome": "1250",
+            "NetIncomeParent": "940",
+            "EpsBasic": "4.70",
+            "CashAndEquivalents": "7500",
+            "AccountsReceivable": "1150",
+            "CurrentAssets": "14200",
+            "PropertyPlantEquipmentNet": "410",
+            "TotalAssets": "81000",
+            "CurrentLiabilities": "10500",
+            "LongTermDebt": "11500",
+            "TotalLiabilities": "70800",
+            "RetainedEarnings": "5800",
+            "ShareholdersEquity": "10200",
+            "SharesIssued": "210",
+            "TreasuryShares": "10",
+            "OperatingCashFlow": "1180",
+            "DepreciationAmortization": "115",
+            "DividendsPaid": "320"
+          }
+        },
+        {
+          "periodEnd": "2023-12-31",
+          "filedDate": "2024-02-15",
+          "facts": {
+            "Revenue": "4400",
+            "GrossProfit": "2800",
+            "SellingGeneralAdmin": "1400",
+            "OperatingIncome": "1150",
+            "NetIncomeParent": "860",
+            "EpsBasic": "4.30",
+            "CashAndEquivalents": "7000",
+            "AccountsReceivable": "1100",
+            "CurrentAssets": "13500",
+            "PropertyPlantEquipmentNet": "420",
+            "TotalAssets": "77000",
+            "CurrentLiabilities": "10000",
+            "LongTermDebt": "11000",
+            "TotalLiabilities": "67500",
+            "RetainedEarnings": "5180",
+            "ShareholdersEquity": "9500",
+            "SharesIssued": "210",
+            "TreasuryShares": "10",
+            "OperatingCashFlow": "1050",
+            "DepreciationAmortization": "110",
+            "DividendsPaid": "300"
+          }
+        }
+      ],
+      "expected": {
+        "FiledMarketCap": {
+          "value": "10800.00",
+          "assumedZero": false,
+          "reason": null
+        },
+        "FiledEnterpriseValue": {
+          "value": null,
+          "assumedZero": false,
+          "reason": "NotApplicableSector"
+        },
+        "FiledPriceToBook": {
+          "value": "0.9818181818181818181818181818",
+          "assumedZero": false,
+          "reason": null
+        },
+        "FiledPe3yAvg": {
+          "value": "11.36842105263157894736842105",
+          "assumedZero": false,
+          "reason": null
+        },
+        "FiledRoce": {
+          "value": null,
+          "assumedZero": false,
+          "reason": "NotApplicableSector"
+        },
+        "FiledShareholderYield": {
+          "value": null,
+          "assumedZero": false,
+          "reason": "NotApplicableSector"
+        },
+        "FiledAltmanZ": {
+          "value": null,
+          "assumedZero": false,
+          "reason": "NotApplicableSector"
+        },
+        "FiledBeneishM": {
+          "value": null,
+          "assumedZero": false,
+          "reason": "NotApplicableSector"
+        },
+        "FiledFScore": {
+          "value": null,
+          "assumedZero": false,
+          "reason": "NotApplicableSector"
+        },
+        "FiledFScoreSignals": {
+          "value": null,
+          "assumedZero": false,
+          "reason": "NotApplicableSector"
+        }
+      }
+    }
+  ]
+}

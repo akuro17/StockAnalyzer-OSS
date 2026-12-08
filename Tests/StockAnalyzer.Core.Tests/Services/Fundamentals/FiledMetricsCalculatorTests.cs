@@ -452,4 +452,180 @@ public sealed class FiledMetricsCalculatorTests
         Assert.Null(overflowRes.Value);
         Assert.Equal(FiledReason.Overflow, overflowRes.Reason);
     }
+
+    [Fact]
+    public void Jp10YearHybrid_Profile1MinimumVsProfile2FullFScore_AndSourceFiledDateSplitInvariance()
+    {
+        var jpyMeta = new TickerMetadata("7203-T", "Toyota", "JP", "Consumer Cyclical", "Auto Manufacturers", "JPY");
+        var splitHistory = CreateDailyHistory(
+            new DateOnly(2016, 1, 1),
+            AsOf,
+            closePrice: 3000m,
+            (new DateOnly(2024, 10, 1), null, 5m, 3000m));
+
+        // Profile 1: 8 historical Path A years (TotalAssets, Revenue, NetIncomeParent, EpsBasic only; source filedDate pre-2024 split uses raw EPS * 5)
+        // + 2 recent Path B years (post-split 2025/2026, full BS/PL/CF facts).
+        var profile1Facts = new List<FiledFact>();
+        for (int year = 2017; year <= 2024; year++)
+        {
+            var fy = new DateOnly(year, 3, 31);
+            var fd = new DateOnly(year, 6, 25); // pre-2024-10-01 split except FY2024-06-25 also before 2024-10-01
+            decimal unadjEps = (year <= 2019 ? 50m : 100m) * 5m; // pre-split raw EPS divides by 5 exactly once via SplitFactorAfter(fd)
+            profile1Facts.Add(new FiledFact(1, 1, "7203-T", "TotalAssets", null, fy, fy, 1000m, "JPY", "Consolidated", "IFRS", "EDINET", $"H{year}", "120", "summary:TA", fd, new DateTime(2026, 7, 1, 0, 0, 0, DateTimeKind.Utc)));
+            profile1Facts.Add(new FiledFact(1, 1, "7203-T", "Revenue", null, fy, fy, 800m, "JPY", "Consolidated", "IFRS", "EDINET", $"H{year}", "120", "summary:Rev", fd, new DateTime(2026, 7, 1, 0, 0, 0, DateTimeKind.Utc)));
+            profile1Facts.Add(new FiledFact(1, 1, "7203-T", "NetIncomeParent", null, fy, fy, 100m, "JPY", "Consolidated", "IFRS", "EDINET", $"H{year}", "120", "summary:NI", fd, new DateTime(2026, 7, 1, 0, 0, 0, DateTimeKind.Utc)));
+            profile1Facts.Add(new FiledFact(1, 1, "7203-T", "EpsBasic", null, fy, fd, unadjEps, "JPY/shares", "Consolidated", "IFRS", "EDINET", $"H{year}", "120", "summary:EPS", fd, new DateTime(2026, 7, 1, 0, 0, 0, DateTimeKind.Utc)));
+        }
+
+        // Add full BS/PL/CF for t1 (2025-03-31) and t0 (2026-03-31), both filed after the 2024-10-01 split (SplitFactorAfter == 1)
+        void AddFullJpyYear(List<FiledFact> target, DateOnly fy, DateOnly fd, decimal rev, decimal gp, decimal ni, decimal eps, decimal ta, decimal ca, decimal cl, decimal ltd, decimal ocf, decimal shares)
+        {
+            foreach (var (item, val, unit, consol) in new[]
+            {
+                ("Revenue", rev, "JPY", "Consolidated"),
+                ("GrossProfit", gp, "JPY", "Consolidated"),
+                ("NetIncomeParent", ni, "JPY", "Consolidated"),
+                ("EpsBasic", eps, "JPY/shares", "Consolidated"),
+                ("TotalAssets", ta, "JPY", "Consolidated"),
+                ("CurrentAssets", ca, "JPY", "Consolidated"),
+                ("CurrentLiabilities", cl, "JPY", "Consolidated"),
+                ("LongTermDebt", ltd, "JPY", "Consolidated"),
+                ("BondsPayable", 0m, "JPY", "Consolidated"),
+                ("TotalLiabilities", cl + ltd, "JPY", "Consolidated"),
+                ("OperatingCashFlow", ocf, "JPY", "Consolidated"),
+                ("SharesIssued", shares, "shares", "Entity"),
+            })
+            {
+                target.Add(new FiledFact(1, 2, "7203-T", item, null, fy, item == "EpsBasic" ? fd : fy, val, unit, consol, "IFRS", "EDINET", $"B{fy.Year}", "120", "jpigp:" + item, fd, new DateTime(2026, 7, 1, 0, 0, 0, DateTimeKind.Utc)));
+            }
+        }
+
+        AddFullJpyYear(profile1Facts, new DateOnly(2025, 3, 31), new DateOnly(2025, 6, 20), 900m, 250m, 110m, 100m, 1100m, 500m, 300m, 200m, 130m, 1000m);
+        AddFullJpyYear(profile1Facts, new DateOnly(2026, 3, 31), new DateOnly(2026, 6, 10), 1100m, 330m, 150m, 100m, 1200m, 650m, 300m, 150m, 180m, 1000m);
+
+        // Profile 1 (Minimal 10Y Path A TotalAssets+PL/EPS for t9..t2 + 2Y Path B full BS/PL/CF for t1..t0):
+        // Because FiledFScore only needs TotalAssets at t2 (plus t1..t0 BS/PL/CF from a single Path B filing),
+        // BOTH FiledEpsGrowth10y AND all 9 signals of FiledFScore succeed!
+        var ctx1 = PointInTimeResolver.Prepare(profile1Facts, AsOf);
+        var epsGrowth1 = FiledMetricsCalculator.EvaluateMetric(ctx1, "FiledEpsGrowth10y", 0, splitHistory, jpyMeta);
+        Assert.Equal(100m, epsGrowth1.Value); // recent 3yr mean (100,100,100) vs prior 3yr mean (50,50,50) => +100%
+
+        var profitStreak1 = FiledMetricsCalculator.EvaluateMetric(ctx1, "FiledConsecutiveProfitYears", 0, splitHistory, jpyMeta);
+        Assert.Equal(10m, profitStreak1.Value);
+
+        var fScore1 = FiledMetricsCalculator.EvaluateMetric(ctx1, "FiledFScore", 0, splitHistory, jpyMeta);
+        Assert.Equal(FiledReason.None, fScore1.Reason);
+        Assert.NotNull(fScore1.Value);
+        Assert.Equal(9m, FiledMetricsCalculator.EvaluateMetric(ctx1, "FiledFScoreSignals", 0, splitHistory, jpyMeta).Value);
+
+        // Negative verification: if t2 lacked TotalAssets anchor (legacy 5-item summary without TotalAssets) OR t1 lacked GrossProfit,
+        // FiledFScore fails deterministically while FiledMarketCap / t0 metrics remain valid.
+        var withoutT2Assets = new List<FiledFact>(profile1Facts);
+        withoutT2Assets.RemoveAll(f => f.PeriodEnd == new DateOnly(2024, 3, 31) && f.Item == "TotalAssets");
+        var ctxNoT2 = PointInTimeResolver.Prepare(withoutT2Assets, AsOf);
+        var fScoreNoT2 = FiledMetricsCalculator.EvaluateMetric(ctxNoT2, "FiledFScore", 0, splitHistory, jpyMeta);
+        Assert.Null(fScoreNoT2.Value);
+        Assert.Equal(FiledReason.MissingPriorYear, fScoreNoT2.Reason);
+
+        var withoutT1GrossProfit = new List<FiledFact>(profile1Facts);
+        withoutT1GrossProfit.RemoveAll(f => f.PeriodEnd == new DateOnly(2025, 3, 31) && f.Item == "GrossProfit");
+        var ctxNoT1Gp = PointInTimeResolver.Prepare(withoutT1GrossProfit, AsOf);
+        var fScoreNoT1Gp = FiledMetricsCalculator.EvaluateMetric(ctxNoT1Gp, "FiledFScore", 0, splitHistory, jpyMeta);
+        Assert.Null(fScoreNoT1Gp.Value);
+        Assert.Equal(FiledReason.NotReported, fScoreNoT1Gp.Reason);
+    }
+
+    [Fact]
+    public void MissingOrBlankMetadataCurrency_FailsClosedOn9PriceMetrics_Preserves17PureFinancialMetrics()
+    {
+        var facts = new List<FiledFact>();
+        for (int i = 0; i < 10; i++)
+        {
+            var fy = new DateOnly(2025 - i, 12, 31);
+            AddFullYearFacts(facts, fy,
+                revenue: 1000m, grossProfit: 400m, sga: 150m, operatingIncome: 200m, interestExpense: 20m,
+                netIncome: 120m, eps: i <= 2 ? 12m : 6m, cash: 100m, ar: 120m, ca: 500m, ppe: 300m, ta: 1000m,
+                std: 30m, cpltd: 20m, cl: 200m, bonds: 50m, ltd: 100m, tl: 450m, retained: 300m, nci: 10m, equity: 540m,
+                sharesIssued: 120m, treasuryShares: 20m, ocf: 150m, dep: 50m, capex: 60m,
+                divPaid: 40m, buyback: 20m, stockIssue: 10m);
+        }
+
+        var history = CreateDailyHistory(
+            new DateOnly(2016, 1, 1),
+            AsOf,
+            closePrice: 25m,
+            (new DateOnly(2025, 6, 1), 1m, 0m, 25m),
+            (new DateOnly(2024, 6, 1), 1m, 0m, 25m),
+            (new DateOnly(2023, 6, 1), 1m, 0m, 25m));
+        var ctx = PointInTimeResolver.Prepare(facts, AsOf);
+
+        string[] priceBasedMetrics =
+        [
+            "FiledMarketCap",
+            "FiledEnterpriseValue",
+            "FiledMarketCapToNcav",
+            "FiledEarningsYieldEv",
+            "FiledAcquirersMultiple",
+            "FiledShareholderYield",
+            "FiledPriceToBook",
+            "FiledPe3yAvg",
+            "FiledAltmanZ"
+        ];
+
+        string[] pureFinancialMetrics =
+        [
+            "FiledWorkingCapital",
+            "FiledCurrentRatio",
+            "FiledLongTermDebtTotal",
+            "FiledNcav",
+            "FiledGrossProfitability",
+            "FiledReturnOnCapital",
+            "FiledRoce",
+            "FiledInterestCoverage",
+            "FiledInterestBurden",
+            "FiledFreeCashFlow",
+            "FiledOwnerEarnings",
+            "FiledEpsGrowth10y",
+            "FiledConsecutiveProfitYears",
+            "FiledConsecutiveDividendYears",
+            "FiledFScore",
+            "FiledFScoreSignals",
+            "FiledBeneishM"
+        ];
+
+        Assert.Equal(FiledMetricsCalculator.AllDefinitions.Count, priceBasedMetrics.Length + pureFinancialMetrics.Length);
+
+        TickerMetadata?[] missingCurrencyCases =
+        [
+            null,
+            TickerMetadata.Unknown,
+            NonFinancialUsd with { Currency = "   " }
+        ];
+
+        foreach (TickerMetadata? meta in missingCurrencyCases)
+        {
+            foreach (string key in priceBasedMetrics)
+            {
+                FiledValue res = FiledMetricsCalculator.EvaluateMetric(ctx, key, 0, history, meta);
+                Assert.Null(res.Value);
+                Assert.Equal(FiledReason.MissingMetadataCurrency, res.Reason);
+            }
+
+            foreach (string key in pureFinancialMetrics)
+            {
+                FiledValue res = FiledMetricsCalculator.EvaluateMetric(ctx, key, 0, history, meta);
+                Assert.Equal(FiledReason.None, res.Reason);
+                Assert.NotNull(res.Value);
+            }
+        }
+
+        // Mismatched non-empty currency still reports CurrencyMismatch.
+        TickerMetadata jpyMeta = NonFinancialUsd with { Currency = "JPY" };
+        foreach (string key in priceBasedMetrics)
+        {
+            FiledValue res = FiledMetricsCalculator.EvaluateMetric(ctx, key, 0, history, jpyMeta);
+            Assert.Null(res.Value);
+            Assert.Equal(FiledReason.CurrencyMismatch, res.Reason);
+        }
+    }
 }

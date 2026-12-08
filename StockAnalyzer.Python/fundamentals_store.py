@@ -31,7 +31,9 @@ ITEMS_CONFIG_PATH = Path(__file__).resolve().with_name("fundamentals_items.json"
 
 FUNDAMENTALS_FOLDER = "Fundamentals"
 REPORTS_FOLDER = "_reports"
+STATE_FOLDER = "_state"
 LOCK_FILE_NAME = ".writer.lock"
+PIPELINE_LOCK_FILE_NAME = ".pipeline.lock"
 FACTS_SUFFIX = ".facts.parquet"
 
 SCHEMA_VERSION = 1
@@ -230,6 +232,11 @@ def get_reports_dir(data_root: str | Path = DEFAULT_DATA_ROOT) -> Path:
     return get_store_dir(data_root) / REPORTS_FOLDER
 
 
+def get_state_dir(data_root: str | Path = DEFAULT_DATA_ROOT) -> Path:
+    """Return the Fundamentals _state directory under data_root."""
+    return get_store_dir(data_root) / STATE_FOLDER
+
+
 def resolve_symbol_facts_path(store_dir: str | Path, symbol: str) -> Path:
     """Validate canonical symbol and return its {canonicalSymbol}.facts.parquet path."""
     canonical = validate_and_canonicalize_ticker(symbol, auto_suffix_japanese_code=True)
@@ -239,11 +246,11 @@ def resolve_symbol_facts_path(store_dir: str | Path, symbol: str) -> Path:
 
 
 @contextmanager
-def acquire_writer_lock(store_dir: str | Path) -> Iterator[Path]:
-    """Acquire an exclusive non-blocking OS lock on .writer.lock; never lock-by-existence."""
-    store_path = Path(store_dir)
-    store_path.mkdir(parents=True, exist_ok=True)
-    lock_path = store_path / LOCK_FILE_NAME
+def _acquire_exclusive_lock(lock_dir: str | Path, lock_file_name: str, label: str) -> Iterator[Path]:
+    """Acquire an exclusive non-blocking OS lock; never lock-by-existence."""
+    dir_path = Path(lock_dir)
+    dir_path.mkdir(parents=True, exist_ok=True)
+    lock_path = dir_path / lock_file_name
     flags = os.O_CREAT | os.O_RDWR
     fd = os.open(lock_path, flags, 0o666)
     locked = False
@@ -253,12 +260,12 @@ def acquire_writer_lock(store_dir: str | Path) -> Iterator[Path]:
             try:
                 msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
             except OSError as exc:
-                raise WriterLockError(f"Writer lock is held at {lock_path}") from exc
+                raise WriterLockError(f"{label} lock is held at {lock_path}") from exc
         else:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError as exc:
-                raise WriterLockError(f"Writer lock is held at {lock_path}") from exc
+                raise WriterLockError(f"{label} lock is held at {lock_path}") from exc
         locked = True
         yield lock_path
     finally:
@@ -275,6 +282,20 @@ def acquire_writer_lock(store_dir: str | Path) -> Iterator[Path]:
             os.close(fd)
         except OSError:
             pass
+
+
+@contextmanager
+def acquire_writer_lock(store_dir: str | Path) -> Iterator[Path]:
+    """Acquire an exclusive non-blocking OS lock on .writer.lock; never lock-by-existence."""
+    with _acquire_exclusive_lock(store_dir, LOCK_FILE_NAME, "Writer") as lock_path:
+        yield lock_path
+
+
+@contextmanager
+def acquire_pipeline_lock(state_dir: str | Path) -> Iterator[Path]:
+    """Acquire an exclusive non-blocking OS lock on .pipeline.lock (outer lock above .writer.lock)."""
+    with _acquire_exclusive_lock(state_dir, PIPELINE_LOCK_FILE_NAME, "Pipeline") as lock_path:
+        yield lock_path
 
 
 def read_symbol_facts(parquet_path: str | Path) -> list[FactRecord]:

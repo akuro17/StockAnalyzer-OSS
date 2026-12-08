@@ -14,6 +14,8 @@ public sealed record ClosedPosition
     public DateTimeOffset ExitTime { get; init; }
     public decimal RealizedPnL { get; init; }
     public decimal TotalFees { get; init; }
+    public Guid? EntryTransactionId { get; init; }
+    public Guid? ExitTransactionId { get; init; }
 
     public ClosedPosition(
         Guid id,
@@ -25,7 +27,9 @@ public sealed record ClosedPosition
         DateTimeOffset entryTime,
         DateTimeOffset exitTime,
         decimal realizedPnL,
-        decimal totalFees)
+        decimal totalFees,
+        Guid? entryTransactionId = null,
+        Guid? exitTransactionId = null)
     {
         if (string.IsNullOrWhiteSpace(ticker)) throw new ArgumentException("Ticker cannot be empty.", nameof(ticker));
         if (quantity <= 0) throw new ArgumentOutOfRangeException(nameof(quantity), "Quantity must be positive.");
@@ -40,5 +44,7 @@ public sealed record ClosedPosition
         ExitTime = exitTime;
         RealizedPnL = realizedPnL;
         TotalFees = totalFees;
+        EntryTransactionId = entryTransactionId;
+        ExitTransactionId = exitTransactionId;
     }
 }

@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -26,11 +27,11 @@ public static class ChartExportFileNameGenerator
         string baseName;
         if (string.IsNullOrEmpty(cleanCompany) || string.Equals(cleanSymbol, cleanCompany, StringComparison.OrdinalIgnoreCase))
         {
-            baseName = $"{cleanSymbol}-{date:yyyy-MM-dd}";
+            baseName = string.Create(CultureInfo.InvariantCulture, $"{cleanSymbol}-{date:yyyy-MM-dd}");
         }
         else
         {
-            baseName = $"{cleanSymbol}-{cleanCompany}-{date:yyyy-MM-dd}";
+            baseName = string.Create(CultureInfo.InvariantCulture, $"{cleanSymbol}-{cleanCompany}-{date:yyyy-MM-dd}");
         }
 
         baseName = EnsureNotReserved(baseName);
@@ -99,24 +100,22 @@ public static class ChartExportFileNameGenerator
     };
 
     /// <summary>
-    /// Returns the default export directory (Data\Notes\Attachments) using PathDiscovery SSoT and ensures it exists.
+    /// Returns the default export directory (MyPictures, falling back to UserProfile or CurrentDirectory).
     /// </summary>
     public static string GetDefaultExportDirectory()
     {
-        try
+        var myPictures = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
+        if (!string.IsNullOrWhiteSpace(myPictures))
         {
-            var notesDir = StockAnalyzer.Core.Common.PathDiscovery.ResolveDataPath(null, StockAnalyzer.Core.Common.PathDiscovery.NotesDataPath);
-            var targetDir = Path.Combine(notesDir, "Attachments");
-            if (!Directory.Exists(targetDir))
-            {
-                Directory.CreateDirectory(targetDir);
-            }
-            return targetDir;
+            return myPictures;
         }
-        catch
+
+        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrWhiteSpace(userProfile))
         {
-            var fallback = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
-            return string.IsNullOrEmpty(fallback) ? Directory.GetCurrentDirectory() : fallback;
+            return userProfile;
         }
+
+        return Directory.GetCurrentDirectory();
     }
 }

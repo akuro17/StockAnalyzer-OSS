@@ -1,3 +1,5 @@
+using System;
+using System.Linq;
 using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Models;
 
@@ -11,7 +13,22 @@ namespace StockAnalyzer.Core.ReadOnly;
 /// </summary>
 public sealed record ReadOnlyDataTree(IReadOnlyList<string> MissingItems)
 {
+    private static readonly string[] RequiredDataDirectoryItems =
+    [
+        nameof(MarketDataSettings.DailyDataPath),
+        nameof(MarketDataSettings.WeeklyDataPath),
+        nameof(MarketDataSettings.MonthlyDataPath),
+        nameof(MarketDataSettings.MetadataPath)
+    ];
+
     public bool IsComplete => MissingItems.Count == 0;
+
+    /// <summary>
+    /// True when all four persistent market-data folders (<c>DailyDataPath</c>, <c>WeeklyDataPath</c>,
+    /// <c>MonthlyDataPath</c>, <c>MetadataPath</c>) exist, even if <c>TickerListPath</c> is absent.
+    /// </summary>
+    public bool AreDataDirectoriesComplete =>
+        !RequiredDataDirectoryItems.Any(item => MissingItems.Contains(item, StringComparer.Ordinal));
 
     /// <summary>Names the missing <see cref="MarketDataSettings"/> entries; never contains a path.</summary>
     public static ReadOnlyDataTree Probe(MarketDataSettings settings)

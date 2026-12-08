@@ -2,6 +2,7 @@ using System.Text.Json.Serialization;
 using StockAnalyzer.Core.Analysis;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Backtest.Configuration;
+using StockAnalyzer.Core.Models.Export;
 
 namespace StockAnalyzer.Core.Models.Settings;
 
@@ -69,6 +70,25 @@ public sealed record GlobalChartSettings
     public float RightMargin { get; init; } = ChartConstants.MarginRight;
     public float LeftMargin { get; init; } = ChartConstants.MarginLeft;
     public bool IsSubWindowVisible { get; init; } = true;
+
+    // --- Chart Image Export Dialog Preferences ---
+    public string? ExportImageDirectory { get; init; } = null;
+    public ImageExportFormat ExportImageFormat { get; init; } = ImageExportFormat.Png;
+    public ChartExportSizeMode ExportImageSizeMode { get; init; } = ChartExportSizeMode.CurrentWindow;
+    public int? ExportImageCustomWidth { get; init; } = null;
+    public int? ExportImageCustomHeight { get; init; } = null;
+    public bool ExportImageLockAspectRatio { get; init; } = true;
+    public int ExportImageQuality { get; init; } = ChartImageExportLimits.DefaultQuality;
+    public string? ExportImageThemeName { get; init; } = null;
+    public bool ExportImageIncludeVisualHeader { get; init; } = true;
+    public bool ExportImageIncludeSymbol { get; init; } = true;
+    public bool ExportImageIncludeCompanyName { get; init; } = true;
+    public bool ExportImageIncludeTimeframe { get; init; } = true;
+    public bool ExportImageIncludeDateRange { get; init; } = true;
+    public bool ExportImageIncludeIndicators { get; init; } = true;
+    public bool ExportImageIncludeBrand { get; init; } = true;
+    public bool ExportImageEmbedFileMetadata { get; init; } = true;
+    public bool ExportImageIncludeCrosshair { get; init; } = false;
 
     /// <summary>
     /// When enabled, indicator calculation fetches extra out-of-display-range historical bars
@@ -448,7 +468,14 @@ public sealed record GlobalChartSettings
             TopMargin = SanitizeMargin(TopMargin, ChartConstants.MarginTop),
             BottomMargin = SanitizeMargin(BottomMargin, ChartConstants.MarginBottom),
             RightMargin = SanitizeMargin(RightMargin, ChartConstants.MarginRight),
-            LeftMargin = SanitizeMargin(LeftMargin, ChartConstants.MarginLeft)
+            LeftMargin = SanitizeMargin(LeftMargin, ChartConstants.MarginLeft),
+            ExportImageDirectory = string.IsNullOrWhiteSpace(ExportImageDirectory) ? null : ExportImageDirectory.Trim(),
+            ExportImageFormat = Enum.IsDefined(ExportImageFormat) ? ExportImageFormat : ImageExportFormat.Png,
+            ExportImageSizeMode = Enum.IsDefined(ExportImageSizeMode) ? ExportImageSizeMode : ChartExportSizeMode.CurrentWindow,
+            ExportImageCustomWidth = ExportImageCustomWidth.HasValue ? Math.Clamp(ExportImageCustomWidth.Value, ChartImageExportLimits.MinCustomDimension, ChartImageExportLimits.MaxDimensionLimit) : null,
+            ExportImageCustomHeight = ExportImageCustomHeight.HasValue ? Math.Clamp(ExportImageCustomHeight.Value, ChartImageExportLimits.MinCustomDimension, ChartImageExportLimits.MaxDimensionLimit) : null,
+            ExportImageQuality = Math.Clamp(ExportImageQuality, ChartImageExportLimits.MinQuality, ChartImageExportLimits.MaxQuality),
+            ExportImageThemeName = string.IsNullOrWhiteSpace(ExportImageThemeName) ? null : ExportImageThemeName.Trim()
         };
 
         if (isOldRainbow)

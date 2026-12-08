@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -15,10 +16,12 @@ using StockAnalyzer.Avalonia.Services;
 using StockAnalyzer.Avalonia.Services.Export;
 using StockAnalyzer.Avalonia.Views.Chart;
 using StockAnalyzer.Avalonia.Views.Chart.Renderers;
+using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Interfaces;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Export;
 using StockAnalyzer.Core.Models.Templates;
+using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Export;
 using StockAnalyzer.Core.Theme;
 
@@ -50,6 +53,10 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
     private readonly IThemeManager _themeManager;
     private readonly IChartImageExportService _exportService;
     private readonly LayeredDrawingScene? _layeredScene;
+    private readonly ExportCrosshairAnchor? _initialCrosshairAnchor;
+    private readonly IChartSettingsManager? _chartSettingsManager;
+    private readonly IDataStorageState? _dataStorageState;
+    private string? _pendingSavedThemeName;
     private const int PreviewMaxWidth = 480;
     private readonly IDialogService _dialogService;
     private readonly ITemplateService? _templateService;
@@ -114,7 +121,7 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
     private bool _lockAspectRatio = true;
 
     [ObservableProperty]
-    private int _quality = 90;
+    private int _quality = ChartImageExportLimits.DefaultQuality;
 
     [ObservableProperty]
     private ExportThemeOption? _selectedTheme;
@@ -162,7 +169,14 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
     private string _outputDimensionsText = string.Empty;
 
     public bool IsQualityVisible => SelectedFormat != ImageExportFormat.Png;
+    public bool CanEmbedFileMetadata => SelectedFormat != ImageExportFormat.Webp;
     public bool IsCustomSize => SelectedSizeMode == ChartExportSizeMode.Custom;
+    public decimal MinCustomDimension => ChartImageExportLimits.MinCustomDimension;
+    public decimal MaxCustomDimension => ChartImageExportLimits.MaxDimensionLimit;
+    public double MinQualityDouble => ChartImageExportLimits.MinQuality;
+    public double MaxQualityDouble => ChartImageExportLimits.MaxQuality;
+    public decimal MinQualityDecimal => ChartImageExportLimits.MinQuality;
+    public decimal MaxQualityDecimal => ChartImageExportLimits.MaxQuality;
 
     public string FilePath
     {
@@ -178,7 +192,7 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
             }
             catch
             {
-                return $"{SaveDirectory}\\{(FileName ?? string.Empty)}{ChartExportFileNameGenerator.GetFileExtension(SelectedFormat)}";
+                return Path.Join(SaveDirectory, $"{(FileName ?? string.Empty)}{ChartExportFileNameGenerator.GetFileExtension(SelectedFormat)}");
             }
         }
         set
@@ -217,9 +231,15 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
         string companyName = "",
         string timeframe = "",
         ILogger<ExportChartImageDialogViewModel>? logger = null,
-        LayeredDrawingScene? layeredScene = null)
+        LayeredDrawingScene? layeredScene = null,
+        ExportCrosshairAnchor? initialCrosshairAnchor = null,
+        IChartSettingsManager? chartSettingsManager = null,
+        IDataStorageState? dataStorageState = null)
     {
         _layeredScene = layeredScene;
+        _initialCrosshairAnchor = initialCrosshairAnchor;
+        _chartSettingsManager = chartSettingsManager;
+        _dataStorageState = dataStorageState;
         _snapshot = snapshot;
         _layout = layout;
         _transform = transform;
@@ -234,22 +254,56 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
         _templateService = templateService;
         _logger = logger ?? NullLogger<ExportChartImageDialogViewModel>.Instance;
 
-        _symbol = string.IsNullOrWhiteSpace(symbol) ? "CHART" : symbol;
-        _companyName = companyName;
-        _timeframe = string.IsNullOrWhiteSpace(timeframe) ? "Daily" : timeframe;
+        _symbol = string.IsNullOrWhiteSpace(symbol) ? "CHART" : symbol.Trim();
+        _companyName = ChartImageMetadataFormatter.TrimOrEmpty(companyName);
+        _timeframe = string.IsNullOrWhiteSpace(timeframe) ? "Daily" : timeframe.Trim();
 
-        // Default to Data\Notes\Attachments
+        // Default to MyPictures (UserProfile / CurrentDirectory fallback)
         _saveDirectory = ChartExportFileNameGenerator.GetDefaultExportDirectory();
+
+        var saved = _chartSettingsManager?.Current;
+        if (saved != null)
+        {
+            if (!string.IsNullOrWhiteSpace(saved.ExportImageDirectory) && Directory.Exists(saved.ExportImageDirectory))
+            {
+                _saveDirectory = saved.ExportImageDirectory;
+            }
+            if (Enum.IsDefined(saved.ExportImageFormat))
+            {
+                _selectedFormat = saved.ExportImageFormat;
+            }
+            if (Enum.IsDefined(saved.ExportImageSizeMode))
+            {
+                _selectedSizeMode = saved.ExportImageSizeMode;
+            }
+            _lockAspectRatio = saved.ExportImageLockAspectRatio;
+            _quality = Math.Clamp(saved.ExportImageQuality, ChartImageExportLimits.MinQuality, ChartImageExportLimits.MaxQuality);
+            _includeVisualHeader = saved.ExportImageIncludeVisualHeader;
+            _includeSymbol = saved.ExportImageIncludeSymbol;
+            _includeCompanyName = saved.ExportImageIncludeCompanyName;
+            _includeTimeframe = saved.ExportImageIncludeTimeframe;
+            _includeDateRange = saved.ExportImageIncludeDateRange;
+            _includeIndicators = saved.ExportImageIncludeIndicators;
+            _includeBrand = saved.ExportImageIncludeBrand;
+            _embedFileMetadata = saved.ExportImageEmbedFileMetadata;
+            _includeCrosshair = saved.ExportImageIncludeCrosshair;
+            _pendingSavedThemeName = saved.ExportImageThemeName;
+        }
 
         var defaultFullName = ChartExportFileNameGenerator.GenerateFileName(
             _symbol, _companyName, DateTime.Now, SelectedFormat);
         _fileName = Path.GetFileNameWithoutExtension(defaultFullName);
 
-        double baseWidth = _layout.TotalBounds.Width > 0 ? _layout.TotalBounds.Width : 800;
-        double baseHeight = _layout.TotalBounds.Height > 0 ? _layout.TotalBounds.Height : 600;
-        float headerHeight = IncludeVisualHeader ? 52f : 0f;
-        _customWidth = (int)Math.Round(baseWidth);
-        _customHeight = (int)Math.Round(baseHeight + headerHeight);
+        var (baseWidth, baseHeight, _, totalBaseHeight) = ChartImageExportGeometry.ResolveEffectiveBaseDimensions(
+            _layout.TotalBounds.Width,
+            _layout.TotalBounds.Height,
+            IncludeVisualHeader);
+        _customWidth = saved?.ExportImageCustomWidth is >= ChartImageExportLimits.MinCustomDimension and <= ChartImageExportLimits.MaxDimensionLimit
+            ? saved.ExportImageCustomWidth.Value
+            : (int)Math.Round(baseWidth);
+        _customHeight = saved?.ExportImageCustomHeight is >= ChartImageExportLimits.MinCustomDimension and <= ChartImageExportLimits.MaxDimensionLimit
+            ? saved.ExportImageCustomHeight.Value
+            : (int)Math.Round(totalBaseHeight);
 
         // Pre-populate built-in themes immediately
         var darkPreset = new ExportThemeOption("Dark", ThemeColors.Dark, AppThemeMode.Dark);
@@ -257,6 +311,14 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
         AvailableThemes.Add(darkPreset);
         AvailableThemes.Add(lightPreset);
         _selectedTheme = _themeManager.CurrentMode == AppThemeMode.Light ? lightPreset : darkPreset;
+        if (!string.IsNullOrWhiteSpace(_pendingSavedThemeName))
+        {
+            var matchedBuiltIn = AvailableThemes.FirstOrDefault(t => t.Name.Equals(_pendingSavedThemeName, StringComparison.OrdinalIgnoreCase));
+            if (matchedBuiltIn != null)
+            {
+                _selectedTheme = matchedBuiltIn;
+            }
+        }
 
         UpdateDimensions();
     }
@@ -282,6 +344,16 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
             }
         }
 
+        if (!string.IsNullOrWhiteSpace(_pendingSavedThemeName))
+        {
+            var matched = AvailableThemes.FirstOrDefault(t => t.Name.Equals(_pendingSavedThemeName, StringComparison.OrdinalIgnoreCase));
+            if (matched != null)
+            {
+                SelectedTheme = matched;
+            }
+            _pendingSavedThemeName = null;
+        }
+
         UpdateDimensions();
         await RequestPreviewUpdateAsync();
     }
@@ -289,8 +361,18 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
     partial void OnSelectedFormatChanged(ImageExportFormat value)
     {
         OnPropertyChanged(nameof(IsQualityVisible));
+        OnPropertyChanged(nameof(CanEmbedFileMetadata));
         OnPropertyChanged(nameof(FilePath));
         _ = RequestPreviewUpdateAsync();
+    }
+
+    partial void OnQualityChanged(int value)
+    {
+        int clamped = Math.Clamp(value, ChartImageExportLimits.MinQuality, ChartImageExportLimits.MaxQuality);
+        if (clamped != value)
+        {
+            Quality = clamped;
+        }
     }
 
     partial void OnSelectedSizeModeChanged(ChartExportSizeMode value)
@@ -309,16 +391,19 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
             return;
         }
 
-        double baseWidth = _layout.TotalBounds.Width > 0 ? _layout.TotalBounds.Width : 800;
-        double baseHeight = _layout.TotalBounds.Height > 0 ? _layout.TotalBounds.Height : 600;
-        float headerHeight = IncludeVisualHeader ? 52f : 0f;
-        double totalBaseHeight = baseHeight + headerHeight;
+        var (baseWidth, _, _, totalBaseHeight) = ChartImageExportGeometry.ResolveEffectiveBaseDimensions(
+            _layout.TotalBounds.Width,
+            _layout.TotalBounds.Height,
+            IncludeVisualHeader);
         double ratio = baseWidth / totalBaseHeight;
 
         _isUpdatingCustomDimensions = true;
         try
         {
-            CustomHeight = Math.Max(1, (int)Math.Round(value / ratio));
+            CustomHeight = Math.Clamp(
+                (int)Math.Round(value / ratio),
+                ChartImageExportLimits.MinCustomDimension,
+                ChartImageExportLimits.MaxDimensionLimit);
         }
         finally
         {
@@ -338,16 +423,19 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
             return;
         }
 
-        double baseWidth = _layout.TotalBounds.Width > 0 ? _layout.TotalBounds.Width : 800;
-        double baseHeight = _layout.TotalBounds.Height > 0 ? _layout.TotalBounds.Height : 600;
-        float headerHeight = IncludeVisualHeader ? 52f : 0f;
-        double totalBaseHeight = baseHeight + headerHeight;
+        var (baseWidth, _, _, totalBaseHeight) = ChartImageExportGeometry.ResolveEffectiveBaseDimensions(
+            _layout.TotalBounds.Width,
+            _layout.TotalBounds.Height,
+            IncludeVisualHeader);
         double ratio = baseWidth / totalBaseHeight;
 
         _isUpdatingCustomDimensions = true;
         try
         {
-            CustomWidth = Math.Max(1, (int)Math.Round(value * ratio));
+            CustomWidth = Math.Clamp(
+                (int)Math.Round(value * ratio),
+                ChartImageExportLimits.MinCustomDimension,
+                ChartImageExportLimits.MaxDimensionLimit);
         }
         finally
         {
@@ -391,46 +479,30 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
 
     public (int Width, int Height, float Scale) CalculateOutputDimensions()
     {
-        double baseWidth = _layout.TotalBounds.Width > 0 ? _layout.TotalBounds.Width : 800;
-        double baseHeight = _layout.TotalBounds.Height > 0 ? _layout.TotalBounds.Height : 600;
-        float headerHeight = IncludeVisualHeader ? 52f : 0f;
-        double totalBaseHeight = baseHeight + headerHeight;
+        var (baseWidth, _, _, totalBaseHeight) = ChartImageExportGeometry.ResolveEffectiveBaseDimensions(
+            _layout.TotalBounds.Width,
+            _layout.TotalBounds.Height,
+            IncludeVisualHeader);
 
         switch (SelectedSizeMode)
         {
             case ChartExportSizeMode.Preset1280x720:
-                {
-                    double scale = Math.Min(1280.0 / baseWidth, 720.0 / totalBaseHeight);
-                    int w = (int)Math.Max(1, Math.Round(baseWidth * scale));
-                    int h = (int)Math.Max(1, Math.Round(totalBaseHeight * scale));
-                    return (w, h, (float)scale);
-                }
+                return ChartImageExportGeometry.FitWithinBounds(baseWidth, totalBaseHeight, ChartImageExportLimits.PresetHdWidth, ChartImageExportLimits.PresetHdHeight);
             case ChartExportSizeMode.Preset1920x1080:
-                {
-                    double scale = Math.Min(1920.0 / baseWidth, 1080.0 / totalBaseHeight);
-                    int w = (int)Math.Max(1, Math.Round(baseWidth * scale));
-                    int h = (int)Math.Max(1, Math.Round(totalBaseHeight * scale));
-                    return (w, h, (float)scale);
-                }
+                return ChartImageExportGeometry.FitWithinBounds(baseWidth, totalBaseHeight, ChartImageExportLimits.PresetFhdWidth, ChartImageExportLimits.PresetFhdHeight);
             case ChartExportSizeMode.Preset3840x2160:
-                {
-                    double scale = Math.Min(3840.0 / baseWidth, 2160.0 / totalBaseHeight);
-                    int w = (int)Math.Max(1, Math.Round(baseWidth * scale));
-                    int h = (int)Math.Max(1, Math.Round(totalBaseHeight * scale));
-                    return (w, h, (float)scale);
-                }
+                return ChartImageExportGeometry.FitWithinBounds(baseWidth, totalBaseHeight, ChartImageExportLimits.Preset4kWidth, ChartImageExportLimits.Preset4kHeight);
             case ChartExportSizeMode.Custom:
                 {
-                    int w = Math.Max(1, CustomWidth);
-                    int h = Math.Max(1, CustomHeight);
-                    double scale = Math.Min((double)w / baseWidth, (double)h / totalBaseHeight);
-                    return (w, h, (float)scale);
+                    int w = Math.Clamp(CustomWidth, ChartImageExportLimits.MinServiceDimension, ChartImageExportLimits.MaxDimensionLimit);
+                    int h = Math.Clamp(CustomHeight, ChartImageExportLimits.MinServiceDimension, ChartImageExportLimits.MaxDimensionLimit);
+                    return (w, h, 1.0f);
                 }
             case ChartExportSizeMode.CurrentWindow:
             default:
                 {
-                    int w = (int)Math.Max(1, Math.Round(baseWidth));
-                    int h = (int)Math.Max(1, Math.Round(totalBaseHeight));
+                    int w = Math.Max(ChartImageExportLimits.MinServiceDimension, (int)Math.Round(baseWidth));
+                    int h = Math.Max(ChartImageExportLimits.MinServiceDimension, (int)Math.Round(totalBaseHeight));
                     return (w, h, 1.0f);
                 }
         }
@@ -439,7 +511,7 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
     private void UpdateDimensions()
     {
         var (pixelWidth, pixelHeight, _) = CalculateOutputDimensions();
-        OutputDimensionsText = $"{pixelWidth} × {pixelHeight} px";
+        OutputDimensionsText = string.Create(CultureInfo.InvariantCulture, $"{pixelWidth} × {pixelHeight} px");
     }
 
     /// <summary>
@@ -470,8 +542,10 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
 
     private async Task RequestPreviewUpdateAsync()
     {
-        _previewCts?.Cancel();
+        var previousCts = _previewCts;
+        previousCts?.Cancel();
         _previewCts = new CancellationTokenSource();
+        previousCts?.Dispose();
         var ct = _previewCts.Token;
 
         try
@@ -508,13 +582,16 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
         }
     }
 
+    private static string LocalizeOrDefault(string key, string fallback)
+        => LocalizationManager.Instance.TryGet(key, out var value) ? value : fallback;
+
     [RelayCommand]
     private async Task BrowseFolderAsync()
     {
         try
         {
             var picked = await _dialogService.ShowOpenFolderDialogAsync(
-                "Select Save Folder",
+                LocalizeOrDefault("Dialog_ExportChartImage_BrowseTitle", "Select Save Folder"),
                 SaveDirectory);
 
             if (!string.IsNullOrWhiteSpace(picked))
@@ -533,7 +610,9 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
     {
         if (string.IsNullOrWhiteSpace(SaveDirectory) || string.IsNullOrWhiteSpace(FileName))
         {
-            StatusMessage = "Please select a valid destination folder and file name.";
+            StatusMessage = LocalizeOrDefault(
+                "Dialog_ExportChartImage_InvalidDestination",
+                "Please select a valid destination folder and file name.");
             return;
         }
 
@@ -542,15 +621,16 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
 
         if (File.Exists(fullPath))
         {
-            var title = LocalizationManager.Instance["Dialog_Confirm_Title"] ?? "Confirmation";
-            var template = LocalizationManager.Instance["Dialog_ExportChartImage_OverwriteConfirm"]
-                ?? "A file named '{0}' already exists. Do you want to overwrite it?";
-            var message = string.Format(template, Path.GetFileName(fullPath));
+            var title = LocalizeOrDefault("Dialog_Confirm_Title", "Confirmation");
+            var template = LocalizeOrDefault(
+                "Dialog_ExportChartImage_OverwriteConfirm",
+                "A file named '{0}' already exists. Do you want to overwrite it?");
+            var message = string.Format(CultureInfo.CurrentCulture, template, Path.GetFileName(fullPath));
 
             var confirmed = await _dialogService.ShowConfirmationAsync(title, message);
             if (!confirmed)
             {
-                StatusMessage = "Save cancelled.";
+                StatusMessage = LocalizeOrDefault("Dialog_ExportChartImage_SaveCancelled", "Save cancelled.");
                 return;
             }
         }
@@ -558,7 +638,7 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
         try
         {
             IsExporting = true;
-            StatusMessage = "Exporting chart image...";
+            StatusMessage = LocalizeOrDefault("Dialog_ExportChartImage_Exporting", "Exporting chart image...");
 
             var options = BuildExportOptions();
             var metadata = BuildMetadata();
@@ -567,28 +647,68 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
 
             if (imageBytes == null || imageBytes.Length == 0)
             {
-                StatusMessage = "Failed to render chart image.";
+                StatusMessage = LocalizeOrDefault("Dialog_ExportChartImage_RenderFailed", "Failed to render chart image.");
                 return;
             }
 
             var success = await _exportService.ExportToFileAsync(fullPath, imageBytes);
             if (success)
             {
+                await PersistExportSettingsBestEffortAsync();
                 RequestClose?.Invoke(true);
             }
             else
             {
-                StatusMessage = "Failed to save file to disk.";
+                StatusMessage = LocalizeOrDefault("Dialog_ExportChartImage_SaveFailed", "Failed to save file to disk.");
             }
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed during chart image save.");
-            StatusMessage = $"Error: {ex.Message}";
+            var errorFormat = LocalizeOrDefault("Dialog_ExportChartImage_SaveErrorFormat", "Error: {0}");
+            StatusMessage = string.Format(CultureInfo.CurrentCulture, errorFormat, ex.Message);
         }
         finally
         {
             IsExporting = false;
+        }
+    }
+
+    private async Task PersistExportSettingsBestEffortAsync()
+    {
+        if (_chartSettingsManager == null || !DataStorageGuard.IsWritable(_dataStorageState))
+        {
+            return;
+        }
+
+        try
+        {
+            var current = _chartSettingsManager.Current;
+            var updated = current with
+            {
+                ExportImageDirectory = SaveDirectory,
+                ExportImageFormat = SelectedFormat,
+                ExportImageSizeMode = SelectedSizeMode,
+                ExportImageCustomWidth = SelectedSizeMode == ChartExportSizeMode.Custom ? CustomWidth : current.ExportImageCustomWidth,
+                ExportImageCustomHeight = SelectedSizeMode == ChartExportSizeMode.Custom ? CustomHeight : current.ExportImageCustomHeight,
+                ExportImageLockAspectRatio = LockAspectRatio,
+                ExportImageQuality = Quality,
+                ExportImageThemeName = SelectedTheme?.Name,
+                ExportImageIncludeVisualHeader = IncludeVisualHeader,
+                ExportImageIncludeSymbol = IncludeSymbol,
+                ExportImageIncludeCompanyName = IncludeCompanyName,
+                ExportImageIncludeTimeframe = IncludeTimeframe,
+                ExportImageIncludeDateRange = IncludeDateRange,
+                ExportImageIncludeIndicators = IncludeIndicators,
+                ExportImageIncludeBrand = IncludeBrand,
+                ExportImageEmbedFileMetadata = EmbedFileMetadata,
+                ExportImageIncludeCrosshair = IncludeCrosshair
+            };
+            await _chartSettingsManager.UpdateAsync(updated);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to persist chart export preferences; image export still succeeded.");
         }
     }
 
@@ -617,10 +737,11 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
             IncludeDateRange = IncludeDateRange,
             IncludeIndicators = IncludeIndicators,
             IncludeBrand = IncludeBrand,
-            EmbedFileMetadata = EmbedFileMetadata,
+            EmbedFileMetadata = CanEmbedFileMetadata && EmbedFileMetadata,
             IncludeCrosshair = IncludeCrosshair,
             CustomWidth = SelectedSizeMode == ChartExportSizeMode.Custom ? w : null,
-            CustomHeight = SelectedSizeMode == ChartExportSizeMode.Custom ? h : null
+            CustomHeight = SelectedSizeMode == ChartExportSizeMode.Custom ? h : null,
+            CrosshairAnchor = IncludeCrosshair ? _initialCrosshairAnchor : null
         };
     }
 
@@ -640,9 +761,9 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
 
         return new ChartImageMetadata
         {
-            Symbol = Symbol,
-            CompanyName = CompanyName,
-            Timeframe = Timeframe,
+            Symbol = ChartImageMetadataFormatter.TrimOrEmpty(Symbol),
+            CompanyName = ChartImageMetadataFormatter.TrimOrEmpty(CompanyName),
+            Timeframe = ChartImageMetadataFormatter.TrimOrEmpty(Timeframe),
             StartDate = startDate,
             EndDate = endDate,
             IndicatorsSummary = indSummary,

@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using StockAnalyzer.Core.Models.Portfolio;
 
@@ -26,5 +27,47 @@ public static class PortfolioExchangeRates
         }
 
         return rates;
+    }
+
+    /// <summary>
+    /// Overlays stored market FX rates (<paramref name="marketRatesToUsd"/>, each naming a unique non-USD base currency to USD) on top of
+    /// <paramref name="transactionRates"/> without mutating either input. If <paramref name="transactionRates"/> holds a cached <c>USD</c> inverse
+    /// whose quote currency was overridden by a market rate, that stale <c>USD</c> entry is removed so USD crosses through the fresh market rate instead.
+    /// </summary>
+    public static IReadOnlyDictionary<CurrencyCode, ExchangeRate> ApplyMarketRates(
+        IReadOnlyDictionary<CurrencyCode, ExchangeRate> transactionRates,
+        IReadOnlyList<ExchangeRate> marketRatesToUsd)
+    {
+        ArgumentNullException.ThrowIfNull(transactionRates);
+        ArgumentNullException.ThrowIfNull(marketRatesToUsd);
+
+        var overridden = new HashSet<CurrencyCode>();
+        for (int i = 0; i < marketRatesToUsd.Count; i++)
+        {
+            ExchangeRate rate = marketRatesToUsd[i];
+            if (rate.QuoteCurrency != CurrencyCode.USD || rate.BaseCurrency == CurrencyCode.USD)
+            {
+                throw new ArgumentException("Each market rate must convert a non-USD base currency to USD.", nameof(marketRatesToUsd));
+            }
+
+            if (!overridden.Add(rate.BaseCurrency))
+            {
+                throw new ArgumentException($"Duplicate market rate for base currency {rate.BaseCurrency}.", nameof(marketRatesToUsd));
+            }
+        }
+
+        var merged = new Dictionary<CurrencyCode, ExchangeRate>(transactionRates);
+        for (int i = 0; i < marketRatesToUsd.Count; i++)
+        {
+            ExchangeRate rate = marketRatesToUsd[i];
+            merged[rate.BaseCurrency] = rate;
+        }
+
+        if (merged.TryGetValue(CurrencyCode.USD, out ExchangeRate usdRate) && overridden.Contains(usdRate.QuoteCurrency))
+        {
+            merged.Remove(CurrencyCode.USD);
+        }
+
+        return merged;
     }
 }
