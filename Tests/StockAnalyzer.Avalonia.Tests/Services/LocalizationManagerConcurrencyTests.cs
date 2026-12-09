@@ -56,4 +56,29 @@ public class LocalizationManagerConcurrencyTests
         Assert.True(reads > 0, "the reader never ran, so the test proved nothing");
         Assert.Equal((0, 0), (misses, faults));
     }
+
+    [Theory]
+    [InlineData("../outside_locale")]
+    [InlineData("..\\outside_locale")]
+    [InlineData("en/../../outside_locale")]
+    public void Initialize_WithTraversalLanguageCode_DoesNotLoadOutsideFile(string badCode)
+    {
+        var manager = LocalizationManager.Instance;
+        var previousLanguage = manager.CurrentLanguage;
+        string root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "sa_loc_sec_" + Guid.NewGuid().ToString("N"));
+        string localeDir = System.IO.Path.Combine(root, "locales");
+        System.IO.Directory.CreateDirectory(localeDir);
+        System.IO.File.WriteAllText(System.IO.Path.Combine(root, "outside_locale.json"), "{\"TraversalProbeKey\":\"leaked\"}");
+
+        try
+        {
+            manager.Initialize(badCode, localeDir);
+            Assert.False(manager.TryGet("TraversalProbeKey", out _));
+        }
+        finally
+        {
+            manager.Initialize(previousLanguage);
+            try { System.IO.Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
 }

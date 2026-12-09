@@ -79,20 +79,6 @@ Python IPC and virtual environment configuration (`PythonSettings`).
 - **`SyncTimeoutMinutes`** (`integer`, default `2`): Timeout for synchronous Python batch tasks.
 - **`EssentialPackages`** (`array of string`): Mandatory packages verified on startup (e.g. `["setuptools", "wheel", "polars", "pandas", "yfinance", "pyarrow"]`).
 
-### `ChartOptions`
-Geometric rendering parameters and hit-test tolerances (`ChartOptions`).
-- **`ChartMarginHorizontal`** (`double`, default `20`): Left/right chart canvas padding in DIPs.
-- **`ChartMarginTop`** (`double`, default `35`): Top padding for price headers in DIPs.
-- **`ChartMarginBottom`** (`double`, default `30`): Bottom padding for time axis in DIPs.
-- **`LabelPadding`** (`double`, default `4`): Internal padding for price bubble labels.
-- **`LabelHeight`** (`double`, default `18`): Height of axis price tags.
-- **`ReverseWatchMargin`** (`double`, default `10`): Inset margin for reverse watch overlays.
-- **`PointRadius`** (`double`, default `4`): Anchor handle visual radius.
-- **`HoverPointRadius`** (`double`, default `6`): Expanded radius on cursor hover.
-- **`HoverThresholdDistance`** (`double`, default `15`): Hit-testing pixel proximity distance.
-- **`CurveWindowMargin`** (`double`, default `60`): Bounding window margin for polynomial spline fit curves.
-- **`TimeAxisHeight`** (`double`, default `25`): Dedicated height for date-time ruler axis.
-
 ### `SmartScreener` & `Screener`
 Filtering rules and limits (`ScreenerSettings`).
 - **`ScreeningDataPath`** (`string`, default `"Data/Screening/latest_screening_data.json"`): Cached screening results file.
@@ -283,19 +269,6 @@ When creating or modifying `appsettings.json`, the configuration validator check
       "yfinance",
       "pyarrow"
     ]
-  },
-  "ChartOptions": {
-    "ChartMarginHorizontal": 20,
-    "ChartMarginTop": 35,
-    "ChartMarginBottom": 30,
-    "LabelPadding": 4,
-    "LabelHeight": 18,
-    "ReverseWatchMargin": 10,
-    "PointRadius": 4,
-    "HoverPointRadius": 6,
-    "HoverThresholdDistance": 15,
-    "CurveWindowMargin": 60,
-    "TimeAxisHeight": 25
   },
   "SmartScreener": {
     "ScreeningDataPath": "Data/Screening/latest_screening_data.json"

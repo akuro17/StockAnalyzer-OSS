@@ -108,12 +108,12 @@ public static partial class SmcAnalysisEngine
         StructureShiftAnalysis analysis = AnalyzeStructureShifts(ctx, p.ZigZagThresholdPercent, cancellationToken);
         IReadOnlyList<StructureShiftEvent> events = analysis.Events;
 
-        SmcLiquidityPoolRecord[]? buyPools = targetBreaker ? ArrayPool<SmcLiquidityPoolRecord>.Shared.Rent(sweepPoolCap) : null;
-        SmcLiquidityPoolRecord[]? sellPools = targetBreaker ? ArrayPool<SmcLiquidityPoolRecord>.Shared.Rent(sweepPoolCap) : null;
-        SmcZoneRecord[] bullZones = ArrayPool<SmcZoneRecord>.Shared.Rent(maxZones);
-        SmcZoneRecord[] bearZones = ArrayPool<SmcZoneRecord>.Shared.Rent(maxZones);
-        SmcZoneRecord[]? flippedToBear = targetBreaker ? ArrayPool<SmcZoneRecord>.Shared.Rent(maxZones) : null;
-        SmcZoneRecord[]? flippedToBull = targetBreaker ? ArrayPool<SmcZoneRecord>.Shared.Rent(maxZones) : null;
+        SmcLiquidityPoolRecord[]? buyPools = null;
+        SmcLiquidityPoolRecord[]? sellPools = null;
+        SmcZoneRecord[]? bullZones = null;
+        SmcZoneRecord[]? bearZones = null;
+        SmcZoneRecord[]? flippedToBear = null;
+        SmcZoneRecord[]? flippedToBull = null;
 
         int buyPoolCount = 0;
         int sellPoolCount = 0;
@@ -131,6 +131,15 @@ public static partial class SmcAnalysisEngine
 
         try
         {
+            if (targetBreaker)
+            {
+                buyPools = ArrayPool<SmcLiquidityPoolRecord>.Shared.Rent(sweepPoolCap);
+                sellPools = ArrayPool<SmcLiquidityPoolRecord>.Shared.Rent(sweepPoolCap);
+                flippedToBear = ArrayPool<SmcZoneRecord>.Shared.Rent(maxZones);
+                flippedToBull = ArrayPool<SmcZoneRecord>.Shared.Rent(maxZones);
+            }
+            bullZones = ArrayPool<SmcZoneRecord>.Shared.Rent(maxZones);
+            bearZones = ArrayPool<SmcZoneRecord>.Shared.Rent(maxZones);
             for (int t = 0; t < count; t++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -334,8 +343,8 @@ public static partial class SmcAnalysisEngine
         {
             if (buyPools != null) ArrayPool<SmcLiquidityPoolRecord>.Shared.Return(buyPools);
             if (sellPools != null) ArrayPool<SmcLiquidityPoolRecord>.Shared.Return(sellPools);
-            ArrayPool<SmcZoneRecord>.Shared.Return(bullZones);
-            ArrayPool<SmcZoneRecord>.Shared.Return(bearZones);
+            if (bullZones != null) ArrayPool<SmcZoneRecord>.Shared.Return(bullZones);
+            if (bearZones != null) ArrayPool<SmcZoneRecord>.Shared.Return(bearZones);
             if (flippedToBear != null) ArrayPool<SmcZoneRecord>.Shared.Return(flippedToBear);
             if (flippedToBull != null) ArrayPool<SmcZoneRecord>.Shared.Return(flippedToBull);
         }
@@ -753,10 +762,10 @@ public static partial class SmcAnalysisEngine
         int runtimeNMin = p.ComputeRuntimeMinBars();
         int maxZones = p.MaxActiveZones;
 
-        SmcZoneRecord[] bullZones = ArrayPool<SmcZoneRecord>.Shared.Rent(maxZones);
-        SmcZoneRecord[] bearZones = ArrayPool<SmcZoneRecord>.Shared.Rent(maxZones);
-        SmcZoneRecord[]? flippedToBear = targetIfvg ? ArrayPool<SmcZoneRecord>.Shared.Rent(maxZones) : null;
-        SmcZoneRecord[]? flippedToBull = targetIfvg ? ArrayPool<SmcZoneRecord>.Shared.Rent(maxZones) : null;
+        SmcZoneRecord[]? bullZones = null;
+        SmcZoneRecord[]? bearZones = null;
+        SmcZoneRecord[]? flippedToBear = null;
+        SmcZoneRecord[]? flippedToBull = null;
 
         int bullZoneCount = 0;
         int bearZoneCount = 0;
@@ -766,6 +775,13 @@ public static partial class SmcAnalysisEngine
 
         try
         {
+            bullZones = ArrayPool<SmcZoneRecord>.Shared.Rent(maxZones);
+            bearZones = ArrayPool<SmcZoneRecord>.Shared.Rent(maxZones);
+            if (targetIfvg)
+            {
+                flippedToBear = ArrayPool<SmcZoneRecord>.Shared.Rent(maxZones);
+                flippedToBull = ArrayPool<SmcZoneRecord>.Shared.Rent(maxZones);
+            }
             for (int t = 0; t < count; t++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -871,8 +887,8 @@ public static partial class SmcAnalysisEngine
         }
         finally
         {
-            ArrayPool<SmcZoneRecord>.Shared.Return(bullZones);
-            ArrayPool<SmcZoneRecord>.Shared.Return(bearZones);
+            if (bullZones != null) ArrayPool<SmcZoneRecord>.Shared.Return(bullZones);
+            if (bearZones != null) ArrayPool<SmcZoneRecord>.Shared.Return(bearZones);
             if (flippedToBear != null) ArrayPool<SmcZoneRecord>.Shared.Return(flippedToBear);
             if (flippedToBull != null) ArrayPool<SmcZoneRecord>.Shared.Return(flippedToBull);
         }

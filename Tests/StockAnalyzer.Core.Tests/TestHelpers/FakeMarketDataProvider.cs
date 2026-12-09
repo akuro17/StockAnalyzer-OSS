@@ -9,7 +9,7 @@ namespace StockAnalyzer.Core.Tests.TestHelpers;
 
 /// <summary>
 /// Shared <see cref="IMarketDataProvider"/> test double for a fixed, in-memory symbol->candles map.
-/// Every member outside <see cref="GetTickersDataAsync"/> throws <see cref="NotSupportedException"/>
+/// Every member outside <see cref="GetTickersDataAsync"/>, <c>GetMetadataAsync</c> and <c>GetAvailableTickersAsync</c> (the last two only when configured) throws <see cref="NotSupportedException"/>
 /// because no test in this project exercises them through this fake. Extracted from the byte-identical
 /// private nested classes previously duplicated per test file (a Shared Definitions violation per
 /// <c>docs/CODE_REVIEW_GUIDELINES.md</c> lines 234-235); new tests needing a market-data fake should
@@ -19,15 +19,19 @@ public sealed class FakeMarketDataProvider : IMarketDataProvider
 {
     private readonly IReadOnlyDictionary<string, IReadOnlyList<CandleData>> _bySymbol;
     private readonly IReadOnlyDictionary<string, TickerMetadata>? _metadataBySymbol;
+    private readonly IReadOnlyList<string>? _availableTickers;
     private int _metadataRequests;
 
     /// <param name="bySymbol">The candles served by <see cref="GetTickersDataAsync"/>.</param>
     /// <param name="metadataBySymbol">The metadata served by <see cref="GetMetadataAsync"/> (an unknown symbol gets <see cref="TickerMetadata.Unknown"/>);
     /// when null, <see cref="GetMetadataAsync"/> throws like every other unused member.</param>
+    /// <param name="availableTickers">The ticker list served by <see cref="GetAvailableTickersAsync"/>; when null it throws like every other unused member.</param>
     public FakeMarketDataProvider(
         IReadOnlyDictionary<string, IReadOnlyList<CandleData>> bySymbol,
-        IReadOnlyDictionary<string, TickerMetadata>? metadataBySymbol = null)
+        IReadOnlyDictionary<string, TickerMetadata>? metadataBySymbol = null,
+        IReadOnlyList<string>? availableTickers = null)
     {
+        _availableTickers = availableTickers;
         _bySymbol = bySymbol;
         _metadataBySymbol = metadataBySymbol;
     }
@@ -40,7 +44,8 @@ public sealed class FakeMarketDataProvider : IMarketDataProvider
             ? Task.FromResult(candles)
             : throw new KeyNotFoundException($"FakeMarketDataProvider: no fixture candles configured for '{symbol}'.");
 
-    public Task<IReadOnlyList<string>> GetAvailableTickersAsync() => throw new NotSupportedException();
+    public Task<IReadOnlyList<string>> GetAvailableTickersAsync()
+        => _availableTickers is null ? throw new NotSupportedException() : Task.FromResult(_availableTickers);
     public Task<IReadOnlyList<string>> ScreenAsync(ScreeningCriteria criteria) => throw new NotSupportedException();
     public Task<IReadOnlyDictionary<string, decimal>> GetLatestPricesAsync(IEnumerable<string> symbols) => throw new NotSupportedException();
     public ValueTask<TickerMetadata> GetMetadataAsync(string ticker)

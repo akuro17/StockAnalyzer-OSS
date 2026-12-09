@@ -543,13 +543,17 @@ public sealed class PortfolioWriteToolsTests : IDisposable
         McpServerRuntime runtime = await StartAsync();
         var before = SnapshotWithoutAllowedPortfolioTargets();
 
-        await FailAsync(runtime, "DATA_UNAVAILABLE", "sa_add_portfolio_transaction", new
+        JsonElement addNotReady = await FailAsync(runtime, "DATA_UNAVAILABLE", "sa_add_portfolio_transaction", new
         {
             type = "Deposit",
             executedAt = "2026-12-01T09:00:00Z",
             currency = "USD",
             cashAmount = 100m,
         });
+        // Owner decision D-8: the hint an AI client reads must not point it at a command to run (--init-portfolio is for a person).
+        string notReadyHint = addNotReady.GetProperty("hint").GetString()!;
+        Assert.Contains("Start the current StockAnalyzer application once", notReadyHint, StringComparison.Ordinal);
+        Assert.DoesNotContain("--init-portfolio", notReadyHint, StringComparison.Ordinal);
         await FailAsync(runtime, "DATA_UNAVAILABLE", "sa_get_portfolio_transaction", new { transactionId = Guid.NewGuid() });
 
         Assert.Equal(before, SnapshotWithoutAllowedPortfolioTargets());

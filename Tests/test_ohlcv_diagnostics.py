@@ -53,6 +53,23 @@ class _ScriptedUpdateProvider:
         return self._df_pd
 
 
+OHLC_COLUMNS = ["open", "high", "low", "close"]
+_NAN = float("nan")
+
+# (provider row, expected stored open/high/low/close): open falls back to close, then a missing high/low takes the
+# larger/smaller of open and close, the rule the C# Parquet readers apply.
+IMPUTATION_CASES = [
+    ({"date": "2025-01-02", "open": 105.0, "high": _NAN, "low": 99.0, "close": 100.0, "volume": 10.0},
+     (105.0, 105.0, 99.0, 100.0)),
+    ({"date": "2025-01-03", "open": 101.0, "high": 103.0, "low": _NAN, "close": 102.0, "volume": 10.0},
+     (101.0, 103.0, 101.0, 102.0)),
+    ({"date": "2025-01-06", "open": 100.0, "high": _NAN, "low": _NAN, "close": 110.0, "volume": 10.0},
+     (100.0, 110.0, 100.0, 110.0)),
+    ({"date": "2025-01-07", "open": _NAN, "high": _NAN, "low": _NAN, "close": 50.0, "volume": 10.0},
+     (50.0, 50.0, 50.0, 50.0)),
+]
+
+
 class TestOhlcvIngestionDiagnostics(unittest.TestCase):
     def test_missing_ohl_and_volume_imputation_emits_warning_with_counts_and_samples(self):
         nan = float("nan")
@@ -71,15 +88,35 @@ class TestOhlcvIngestionDiagnostics(unittest.TestCase):
         self.assertIsNotNone(result)
         self.assertEqual(len(result), 3)
         self.assertEqual(float(result.iloc[0]["high"]), 101.0)
-        self.assertEqual(float(result.iloc[1]["low"]), 102.0)
+        self.assertEqual(float(result.iloc[1]["low"]), 101.0)
         self.assertEqual(float(result.iloc[1]["volume"]), 0.0)
 
         msg = "\n".join(r.getMessage() for r in captured.records if r.levelno == logging.WARNING)
         self.assertIn("AAA", msg)
-        self.assertIn("missing O/H/L filled from close in 2 row(s)", msg)
+        self.assertIn("missing O/H/L imputed (open from close, high/low from max/min of open and close) in 2 row(s)", msg)
         self.assertIn("missing volume filled with 0 in 1 row(s)", msg)
         self.assertIn("2025-01-02", msg)
         self.assertIn("2025-01-03", msg)
+
+    def test_provider_imputes_missing_high_low_from_the_open_close_body(self):
+        provider = data_provider.StockDataProvider()
+        provider.yf = _FakeYf(_make_yfinance_frame([row for row, _ in IMPUTATION_CASES]))
+
+        with mock.patch.object(data_provider.time, "sleep", lambda *_: None):
+            with self.assertLogs(level="WARNING"):
+                result = provider.get_daily_data("AAA", start_ts=0)
+
+        actual = [tuple(float(result.iloc[i][c]) for c in OHLC_COLUMNS) for i in range(len(result))]
+        self.assertEqual(actual, [expected for _, expected in IMPUTATION_CASES])
+
+    def test_normalize_downloaded_frame_imputes_the_same_values_and_yields_no_invalid_bar(self):
+        provider_frame = pd.DataFrame([row for row, _ in IMPUTATION_CASES])
+        provider_frame["date"] = pd.to_datetime(provider_frame["date"])
+
+        frame = update_daily.normalize_downloaded_frame(provider_frame)
+
+        self.assertEqual(frame.select(OHLC_COLUMNS).rows(), [expected for _, expected in IMPUTATION_CASES])
+        self.assertTrue(update_daily.filter_invalid_bars(frame).is_empty())
 
     def test_warn_invalid_bars_returns_exact_count_and_validate_resync_warns_non_destructively(self):
         stored_dates = pl.Series("date", [datetime.date(2025, 1, 2), datetime.date(2025, 1, 3)], dtype=pl.Date)

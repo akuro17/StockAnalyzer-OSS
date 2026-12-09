@@ -32,8 +32,16 @@ CONFIG_PATH = os.path.join(os.path.dirname(__file__), "tickers.json")
 def load_tickers():
     if not os.path.exists(CONFIG_PATH):
         return ["^GSPC"]
-    with open(CONFIG_PATH, 'r', encoding='utf-8-sig') as f:
-        return json.load(f)
+    try:
+        with open(CONFIG_PATH, 'r', encoding='utf-8-sig') as f:
+            data = json.load(f)
+    except (json.JSONDecodeError, OSError) as exc:
+        logging.warning("Failed to read ticker config %s (%s); falling back to ['^GSPC'].", CONFIG_PATH, exc)
+        return ["^GSPC"]
+    if not isinstance(data, list):
+        logging.warning("Ticker config %s does not contain a JSON array; falling back to ['^GSPC'].", CONFIG_PATH)
+        return ["^GSPC"]
+    return [item for item in data if isinstance(item, str) and item.strip()]
 
 def ensure_directories():
     if not os.path.exists(DATA_ROOT):
@@ -73,11 +81,14 @@ def normalize_downloaded_frame(df_pd):
     # Filter out null dates or close prices
     frame = frame.filter(pl.col("date").is_not_null() & pl.col("close").is_not_null())
 
+    # open is filled first; a missing high/low then takes the larger/smaller of open and close
+    # (same rule as data_provider and the C# Parquet readers).
+    frame = frame.with_columns(pl.col("open").fill_null(pl.col("close")))
     frame = frame.with_columns([
         pl.col("date").cast(pl.Date),
-        pl.col("open").fill_null(pl.col("close")).cast(pl.Float32),
-        pl.col("high").fill_null(pl.col("close")).cast(pl.Float32),
-        pl.col("low").fill_null(pl.col("close")).cast(pl.Float32),
+        pl.col("open").cast(pl.Float32),
+        pl.col("high").fill_null(pl.max_horizontal("open", "close")).cast(pl.Float32),
+        pl.col("low").fill_null(pl.min_horizontal("open", "close")).cast(pl.Float32),
         pl.col("close").cast(pl.Float32),
         pl.col("volume").fill_null(0).fill_nan(0).cast(pl.Int64)
     ])
@@ -133,6 +144,10 @@ def filter_invalid_bars(frame):
         | pl.col("low").is_nan()
         | pl.col("open").is_nan()
         | pl.col("close").is_nan()
+        | pl.col("high").is_infinite()
+        | pl.col("low").is_infinite()
+        | pl.col("open").is_infinite()
+        | pl.col("close").is_infinite()
         | (pl.col("high") < pl.col("low"))
         | (pl.col("high") < pl.col("open"))
         | (pl.col("high") < pl.col("close"))
@@ -456,10 +471,11 @@ def main():
     ensure_directories()
     provider = StockDataProvider()
     
-    tickers = load_tickers()
     if args.ticker:
         # Support multiple comma separated tickers just in case, or just one
         tickers = [t for t in args.ticker.split(",") if t.strip()]
+    else:
+        tickers = load_tickers()
 
     canonical_tickers = []
     seen_tickers = set()

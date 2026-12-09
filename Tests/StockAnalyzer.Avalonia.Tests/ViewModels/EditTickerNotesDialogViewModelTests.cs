@@ -211,7 +211,7 @@ public class EditTickerNotesDialogViewModelTests
     {
         // Arrange
         bool applied = false;
-        var vm = new EditTickerNotesDialogViewModel("AMZN", 120.00m, 160.00m, 100.00m, "Growth plan", (e, t, s, n) => applied = true);
+        var vm = new EditTickerNotesDialogViewModel("AMZN", 120.00m, 160.00m, 100.00m, reminder: "Growth plan", onApplyCallback: () => applied = true);
         bool? closed = null;
         vm.CloseAction = res => closed = res;
 

@@ -33,6 +33,8 @@ public class GannFanObject : IChartObject, IDrawingCalculatedValuesProvider
     public int Priority { get; set; } = 0;
     public int AnchorPointIndex { get; set; } = 0;
 
+    private static readonly SKTypeface LabelTypeface = SKTypeface.FromFamilyName("Arial", SKFontStyle.Normal);
+
     // Ratios: Price Units per Time Unit (Slope)
     // 1x1 is 45 degrees (geometrically in square scaling), but here we map units.
     // Standard Gann Angles: 1x8, 1x4, 1x3, 1x2, 1x1, 2x1, 3x1, 4x1, 8x1
@@ -90,7 +92,7 @@ public class GannFanObject : IChartObject, IDrawingCalculatedValuesProvider
             Color = SkiaColor,
             IsAntialias = true,
             TextSize = DrawingThemeContext.DrawingFontSize,
-            Typeface = SKTypeface.FromFamilyName("Arial", SKFontStyle.Normal)
+            Typeface = LabelTypeface
         };
 
         // Extend lines to screen edge or sufficient length

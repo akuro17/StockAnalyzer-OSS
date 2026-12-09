@@ -38,13 +38,32 @@ public sealed class AtomicJsonFileSaveTests : IDisposable
         Assert.False(File.Exists(File1 + AtomicJsonFile.BackupSuffix));
     }
 
+    private sealed class ThrowingSerializationSample
+    {
+        public string Broken => throw new InvalidOperationException("Serialization failed");
+    }
+
     [Fact]
     public void FailedSaveThrowsAndLeavesThePreviousRecordIntact()
     {
         AtomicJsonFile.Save(File1, new Sample("kept", 7));
-        Directory.CreateDirectory(File1 + AtomicJsonFile.TemporarySuffix);
-        Assert.ThrowsAny<Exception>(() => AtomicJsonFile.Save(File1, new Sample("lost", 8)));
+        Assert.Throws<InvalidOperationException>(() => AtomicJsonFile.Save(File1, new ThrowingSerializationSample()));
         Assert.Equal(new Sample("kept", 7), JsonSerializer.Deserialize<Sample>(File.ReadAllText(File1)));
+        Assert.Empty(Directory.GetFiles(_directory, "*" + AtomicJsonFile.TemporarySuffix));
+    }
+
+    [Fact]
+    public async Task SaveAsync_UsesUniqueTemporaryFileAndCleansUpAllTemps()
+    {
+        var tasks = new Task[8];
+        for (int i = 0; i < tasks.Length; i++)
+        {
+            int idx = i;
+            tasks[i] = AtomicJsonFile.SaveAsync(Path.Combine(_directory, $"concurrent_{idx}.json"), new Sample($"item_{idx}", idx));
+        }
+        await Task.WhenAll(tasks);
+
+        Assert.Empty(Directory.GetFiles(_directory, "*" + AtomicJsonFile.TemporarySuffix));
     }
 
     [Theory]

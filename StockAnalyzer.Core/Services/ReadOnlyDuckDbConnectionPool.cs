@@ -40,11 +40,13 @@ public sealed class ReadOnlyDuckDbConnectionPool : IReadOnlyParquetConnectionPoo
     {
         _logger = logger ?? NullLogger<ReadOnlyDuckDbConnectionPool>.Instance;
         _hasExplicitPoolSize = poolSize.HasValue;
+        double shareRatio = ResolveHostShareRatio(performanceProfileService);
         int effectiveSize = poolSize
             ?? (performanceProfileService is not null
                 ? ResolveProfilePoolSize(
                     performanceProfileService.ResolveEffectiveResources(),
-                    performanceProfileService.CapabilitySnapshot.ProcessorCount)
+                    performanceProfileService.CapabilitySnapshot.ProcessorCount,
+                    shareRatio)
                 : ResolveDefaultPoolSize());
         ArgumentOutOfRangeException.ThrowIfLessThan(effectiveSize, 1);
         _targetPoolSize = effectiveSize;
@@ -76,12 +78,32 @@ public sealed class ReadOnlyDuckDbConnectionPool : IReadOnlyParquetConnectionPoo
     public static int ResolveProfilePoolSize(
         ResolvedPerformanceResources resources,
         int? processorCountOverride = null)
+        => ResolveProfilePoolSize(resources, processorCountOverride, DynamicResourceBoundsCalculator.MaxHostMemoryShareRatio);
+
+    /// <summary>
+    /// Derives DuckDB read-pool capacity from active <see cref="ResolvedPerformanceResources"/> capped at
+    /// <c>max(MinDefaultPoolSize, floor(min(32, max(MaxDefaultPoolSize, cores)) * hostMemoryShareRatio))</c>
+    /// so shared host deployments enforce proportional DuckDB connection ceilings.
+    /// </summary>
+    public static int ResolveProfilePoolSize(
+        ResolvedPerformanceResources resources,
+        int? processorCountOverride,
+        double hostMemoryShareRatio)
     {
         ArgumentNullException.ThrowIfNull(resources);
+        double ratio = double.IsFinite(hostMemoryShareRatio)
+            ? Math.Clamp(hostMemoryShareRatio, DynamicResourceBoundsCalculator.MinHostMemoryShareRatio, DynamicResourceBoundsCalculator.MaxHostMemoryShareRatio)
+            : DynamicResourceBoundsCalculator.DefaultReadOnlyHostMemoryShareRatio;
         int cores = Math.Max(1, processorCountOverride ?? Environment.ProcessorCount);
-        int maxCap = Math.Min(32, Math.Max(MaxDefaultPoolSize, cores));
+        int standaloneCap = Math.Min(32, Math.Max(MaxDefaultPoolSize, cores));
+        int maxCap = Math.Max(MinDefaultPoolSize, (int)Math.Floor(standaloneCap * ratio));
         return Math.Clamp(resources.EffectiveParallelism.Value / 2, MinDefaultPoolSize, maxCap);
     }
+
+    private static double ResolveHostShareRatio(IPerformanceProfileService? performanceProfileService)
+        => performanceProfileService is ReadOnlyPerformanceProfileService readOnly
+            ? readOnly.HostMemoryShareRatio
+            : DynamicResourceBoundsCalculator.MaxHostMemoryShareRatio;
 
     /// <summary>
     /// Returns <see langword="true"/> only for transient file-sharing locks on an existing Parquet file (Win32 sharing/access locks or
@@ -270,7 +292,8 @@ public sealed class ReadOnlyDuckDbConnectionPool : IReadOnlyParquetConnectionPoo
 
         int updatedSize = ResolveProfilePoolSize(
             _performanceProfileService.ResolveEffectiveResources(),
-            _performanceProfileService.CapabilitySnapshot.ProcessorCount);
+            _performanceProfileService.CapabilitySnapshot.ProcessorCount,
+            ResolveHostShareRatio(_performanceProfileService));
 
         lock (_gateSync)
         {

@@ -3,6 +3,7 @@ using StockAnalyzer.Core.Services;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
+using StockAnalyzer.Avalonia.Common;
 using StockAnalyzer.Avalonia.Models;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Drawing;
@@ -459,8 +460,8 @@ public sealed class ChartDataSnapshot
                     if (logRange <= 0) logRange = 1.0;
 
                     double logPerPixel = logRange / (double)Math.Max(1m, chartHeightPx);
-                    MaxPrice = (decimal)Math.Exp(logMax + (double)paddingTopPx * logPerPixel);
-                    MinPrice = (decimal)Math.Exp(logMin - (double)paddingBottomPx * logPerPixel);
+                    MaxPrice = AxisRangeMath.ToSafePositiveLogDecimal(logMax + (double)paddingTopPx * logPerPixel, validMax);
+                    MinPrice = AxisRangeMath.ToSafePositiveLogDecimal(logMin - (double)paddingBottomPx * logPerPixel, validMin);
                 }
                 else
                 {
@@ -505,8 +506,8 @@ public sealed class ChartDataSnapshot
                         if (logRange <= 0) logRange = 1.0;
 
                         double logPerPixel = logRange / (double)Math.Max(1m, chartHeightPx);
-                        maxPrice = (decimal)Math.Exp(logMax + (double)paddingTopPx * logPerPixel);
-                        minPrice = (decimal)Math.Exp(logMin - (double)paddingBottomPx * logPerPixel);
+                        maxPrice = AxisRangeMath.ToSafePositiveLogDecimal(logMax + (double)paddingTopPx * logPerPixel, maxPrice);
+                        minPrice = AxisRangeMath.ToSafePositiveLogDecimal(logMin - (double)paddingBottomPx * logPerPixel, minPrice);
                     }
 
                     MaxPrice = maxPrice;
@@ -787,8 +788,8 @@ public sealed class ChartDataSnapshot
                     if (logRange <= 0) logRange = 1.0;
 
                     double logPerPixel = logRange / (double)Math.Max(1m, chartHeightPx);
-                    MaxPrice = (decimal)Math.Exp(logMax + (double)paddingTopPx * logPerPixel);
-                    MinPrice = (decimal)Math.Exp(logMin - (double)paddingBottomPx * logPerPixel);
+                    MaxPrice = AxisRangeMath.ToSafePositiveLogDecimal(logMax + (double)paddingTopPx * logPerPixel, validMax);
+                    MinPrice = AxisRangeMath.ToSafePositiveLogDecimal(logMin - (double)paddingBottomPx * logPerPixel, validMin);
                 }
                 else
                 {
@@ -832,8 +833,8 @@ public sealed class ChartDataSnapshot
                         if (logRange <= 0) logRange = 1.0;
 
                         double logPerPixel = logRange / (double)Math.Max(1m, chartHeightPx);
-                        maxPrice = (decimal)Math.Exp(logMax + (double)paddingTopPx * logPerPixel);
-                        minPrice = (decimal)Math.Exp(logMin - (double)paddingBottomPx * logPerPixel);
+                        maxPrice = AxisRangeMath.ToSafePositiveLogDecimal(logMax + (double)paddingTopPx * logPerPixel, maxPrice);
+                        minPrice = AxisRangeMath.ToSafePositiveLogDecimal(logMin - (double)paddingBottomPx * logPerPixel, minPrice);
                     }
 
                     MaxPrice = maxPrice;

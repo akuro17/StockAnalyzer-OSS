@@ -2273,7 +2273,7 @@ def ind_mesa(inp, fast_limit, slow_limit):
             new_bwd = list(bwd)
             for j in range(m, 32):
                 new_fwd[j] = fwd[j] + refl * bwd[j - 1]
-                new_bwd[j - 1] = bwd[j - 1] + refl * fwd[j]
+                new_bwd[j] = bwd[j - 1] + refl * fwd[j]
             fwd, bwd = new_fwd, new_bwd
             prev_row = cur_row
         peak_bin = min_bin

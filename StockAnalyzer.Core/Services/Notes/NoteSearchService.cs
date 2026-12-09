@@ -64,33 +64,42 @@ public sealed class NoteSearchService
         return results.OrderByDescending(n => n.CreatedAt).ToList();
     }
 
+    private const int MaxSearchTextLength = 256;
+    private const int MaxSearchKeywords = 16;
+
     /// <summary>
-    /// Splits on whitespace, strips FTS5 special characters from each keyword, and joins them as
-    /// an OR of prefix queries (e.g. "中国 EV" -&gt; <c>中国* OR EV*</c>). Returns null when there
-    /// are no usable keywords.
+    /// Splits on all whitespace (bounded in length and token count), neutralizes FTS5 syntax operators,
+    /// quotes each term as a literal prefix query (<c>"keyword"*</c>), and joins them with <c>OR</c>.
+    /// Returns null when there are no usable keywords.
     /// </summary>
-    private static string? BuildFts5MatchQuery(string? searchText)
+    internal static string? BuildFts5MatchQuery(string? searchText)
     {
         if (string.IsNullOrWhiteSpace(searchText))
         {
             return null;
         }
 
-        var keywords = searchText
-            .Split(new[] { ' ', '　', '\t' }, StringSplitOptions.RemoveEmptyEntries)
+        var trimmed = searchText.Trim();
+        if (trimmed.Length > MaxSearchTextLength)
+        {
+            trimmed = trimmed[..MaxSearchTextLength];
+        }
+
+        var keywords = trimmed
+            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
             .Select(SanitizeKeyword)
             .Where(k => k.Length > 0)
             .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(MaxSearchKeywords)
             .ToList();
 
-        return keywords.Count == 0 ? null : string.Join(" OR ", keywords.Select(k => $"{k}*"));
+        return keywords.Count == 0 ? null : string.Join(" OR ", keywords.Select(k => $"\"{k}\"*"));
     }
 
     private static string SanitizeKeyword(string keyword)
     {
-        // FTS5 query syntax treats '"', '*', '(', ')', ':', '-' specially; stripping them keeps
-        // keyword construction simple and safe without needing full FTS5 query-string escaping.
-        var chars = keyword.Where(c => c is not ('"' or '*' or '(' or ')' or ':' or '-')).ToArray();
+        // Strip FTS5 operators and quotes so every term becomes a safe quoted literal prefix token.
+        var chars = keyword.Where(c => c is not ('"' or '*' or '(' or ')' or ':' or '-' or '^' or '+' or '{' or '}')).ToArray();
         return new string(chars);
     }
 

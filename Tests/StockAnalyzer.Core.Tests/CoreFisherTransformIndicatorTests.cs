@@ -65,5 +65,24 @@ namespace StockAnalyzer.Core.Tests
             Assert.Equal(insufficientData.Count, result.Count);
             Assert.True(result.All(v => !v.HasValue));
         }
+
+        [Fact]
+        public void Calculate_ExtremeMagnitudes_DoesNotThrowOverflowOrNaN()
+        {
+            var indicator = new CoreFisherTransformIndicator { Period = 5 };
+            var extremeCandles = new List<CoreCandleData>();
+            var start = new System.DateTime(2024, 1, 1);
+            for (int i = 0; i < 12; i++)
+            {
+                decimal hi = 1_000_000_000_000m + (i % 3) * 100m;
+                decimal lo = 1_000_000_000_000m - 100m;
+                extremeCandles.Add(new CoreCandleData(start.AddDays(i), hi, hi, lo, (hi + lo) / 2m, 1000));
+            }
+
+            var result = indicator.Calculate(extremeCandles);
+            Assert.True(result.IsSuccessful);
+            Assert.Equal(12, result.MainValues.Count);
+            Assert.True(result.MainValues.Skip(4).All(v => v.HasValue));
+        }
     }
 }

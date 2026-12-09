@@ -95,6 +95,19 @@ public sealed class IndicatorRegistrationTreeLimitTests
     }
 
     [Fact]
+    public void DeleteAllInTheTree_LeavesNoRegisteredEntry()
+    {
+        var vm = Create();
+        vm.RegisterIndicatorCommand.Execute(null);
+        vm.RegisterIndicatorCommand.Execute(null);
+
+        vm.ConditionTree.Delete(vm.ConditionTree.Root);
+
+        Assert.Empty(vm.RegisteredEntries);
+        Assert.True(vm.RegisterIndicatorCommand.CanExecute(null));
+    }
+
+    [Fact]
     public async Task LoadTemplate_ExceedingLimit_AddsOnlyWhatFits_AndNotifies()
     {
         var messages = new List<string>();

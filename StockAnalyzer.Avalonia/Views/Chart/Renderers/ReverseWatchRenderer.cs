@@ -14,7 +14,7 @@ namespace StockAnalyzer.Avalonia.Views.Chart.Renderers;
 /// Renderer for Reverse Watch Curve (XY plot of Volume Average vs Price Average).
 /// Unlike other ChartType renderers, this does NOT use time-series X-axis.
 /// </summary>
-public class ReverseWatchRenderer : IChartRenderer
+public class ReverseWatchRenderer : IChartRenderer, IDisposable
 {
     // Use centralized constants
     private const float MARGIN = ChartTheme.ReverseWatchMargin;
@@ -36,20 +36,25 @@ public class ReverseWatchRenderer : IChartRenderer
     // point onwards are written and read in a frame.
     private SKPoint[] _screenPoints = Array.Empty<SKPoint>();
 
+    private static readonly SKPathEffect GridDashEffect = SKPathEffect.CreateDash(new float[] { 5, 5 }, 0);
+    private static readonly SKTypeface LabelTypeface = SKTypeface.FromFamilyName("Arial", SKFontStyle.Bold);
+
+    private readonly NativeResourceGate _gate = new();
+
     // --- Cached Skia Objects (ZeroAllocation Optimization) ---
     private readonly SKPaint _gridPaint = new SKPaint
     {
         Color = SKColors.Gray.WithAlpha(128),
         StrokeWidth = 1,
         IsAntialias = true,
-        PathEffect = SKPathEffect.CreateDash(new float[] { 5, 5 }, 0)
+        PathEffect = GridDashEffect
     };
     private readonly SKPaint _textPaint = new SKPaint
     {
         Color = SKColors.Black,
         TextSize = 14,
         IsAntialias = true,
-        Typeface = SKTypeface.FromFamilyName("Arial", SKFontStyle.Bold)
+        Typeface = LabelTypeface
     };
     private readonly SKPaint _linePaint = new SKPaint { Style = SKPaintStyle.Stroke, IsAntialias = true };
     private readonly SKPaint _markerTextPaint = new SKPaint
@@ -57,7 +62,7 @@ public class ReverseWatchRenderer : IChartRenderer
         TextSize = 14,
         IsAntialias = true,
         TextAlign = SKTextAlign.Center,
-        Typeface = SKTypeface.FromFamilyName("Arial", SKFontStyle.Bold)
+        Typeface = LabelTypeface
     };
     private readonly SKPaint _arrowOutlinePaint = new SKPaint
     {
@@ -109,10 +114,42 @@ public class ReverseWatchRenderer : IChartRenderer
         }
     }
 
+    public void Dispose()
+    {
+        Dispose(disposing: true);
+        GC.SuppressFinalize(this);
+    }
+
+    protected virtual void Dispose(bool disposing)
+    {
+        if (!disposing) return;
+        lock (_gate.SyncRoot)
+        {
+            if (!_gate.TryMarkDisposed()) return;
+            _gridPaint.Dispose();
+            _textPaint.Dispose();
+            _linePaint.Dispose();
+            _markerTextPaint.Dispose();
+            _arrowOutlinePaint.Dispose();
+            _arrowPaint.Dispose();
+            _fillPaint.Dispose();
+            _strokePaint.Dispose();
+        }
+    }
+
     /// <summary>
     /// Renders the Reverse Watch Curve in the given chart area.
     /// </summary>
     public void Render(SKCanvas canvas, global::Avalonia.Rect chartArea, ReverseWatchCurveData data, bool showGrid, StockAnalyzer.Core.Models.Point mousePosition, ICoordinateTransform transform, float lineThickness, IChartRenderConfig baseConfig)
+    {
+        lock (_gate.SyncRoot)
+        {
+            if (_gate.IsDisposed) return;
+            RenderCore(canvas, chartArea, data, showGrid, mousePosition, transform, lineThickness, baseConfig);
+        }
+    }
+
+    private void RenderCore(SKCanvas canvas, global::Avalonia.Rect chartArea, ReverseWatchCurveData data, bool showGrid, StockAnalyzer.Core.Models.Point mousePosition, ICoordinateTransform transform, float lineThickness, IChartRenderConfig baseConfig)
     {
         var config = (IReverseWatchRenderConfig)baseConfig;
         if (data == null || data.Points.Count == 0) return;

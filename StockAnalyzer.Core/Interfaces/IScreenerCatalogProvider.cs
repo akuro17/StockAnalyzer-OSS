@@ -23,7 +23,8 @@ public interface IScreenerCatalogProvider
     /// <summary>
     /// The catalog of the Screener itself (the Screener tab and the MCP screener): <see cref="GetCatalogItems"/> plus the indicators that compare two symbols and that the
     /// Screener evaluates although the Backtest refuses them (<c>ScreenerIndicatorEligibility</c>). The Backtest selection and the Scatter registration keep using
-    /// <see cref="GetCatalogItems"/>, whose result is unchanged. A provider written before this member existed answers with <see cref="GetCatalogItems"/>.
+    /// <see cref="GetCatalogItems"/>, which also lists the optional-comparison types (the Backtest selection filters those out itself).
+    /// A provider written before this member existed answers with <see cref="GetCatalogItems"/>.
     /// </summary>
     /// <param name="indicatorFactory">Optional indicator factory for dynamic settings generation.</param>
     IReadOnlyList<ScreenerCatalogItem> GetCatalogItemsForScreener(IIndicatorFactory? indicatorFactory = null) => GetCatalogItems(indicatorFactory);

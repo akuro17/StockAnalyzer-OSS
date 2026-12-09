@@ -793,34 +793,9 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
         // on screen (the previous result stays) and calls no service. A side that names no comparison symbol (Price vs Volume) asks for nothing.
         var condition = new ScreenerConditionTreeCondition(conditionTree);
         ScreenerComparisonRequirement comparison = ScreenerComparisonSymbols.Inspect(condition);
-        if (comparison.OffDailySide is { } offDailySide)
+        if (ScreenerScanRules.FirstViolation(condition, comparison) is { } violation)
         {
-            // The comparison symbol's bars are daily: a two-symbol side on weekly or monthly bars has no value.
-            StatusMessage = string.Format(LocalizationManager.Instance["Screener_Status_TwoTickerOnlyDaily"], offDailySide.DisplayName);
-            _ = ScheduleStatusResetAsync();
-            return;
-        }
-
-        if (comparison.SymbolRequiredSide is { } symbolRequiredSide)
-        {
-            // A type that cannot give a value without a comparison symbol (every two-symbol type but Correlation and CrossCorrelation) would match nothing, silently.
-            StatusMessage = string.Format(LocalizationManager.Instance["Screener_Status_TwoTickerNeedsSymbol"], symbolRequiredSide.DisplayName);
-            _ = ScheduleStatusResetAsync();
-            return;
-        }
-
-        if (comparison.Symbols.Count > 0 && ScreenerSideFrames.UsesNonDailyBars(condition))
-        {
-            // A scan in which a side reads weekly or monthly bars is given no comparison bars.
-            StatusMessage = LocalizationManager.Instance["Screener_Status_TwoTickerWithOtherFrames"];
-            _ = ScheduleStatusResetAsync();
-            return;
-        }
-
-        if (comparison.Symbols.Count > WatchlistConstants.MaxRelativePerformanceTargets)
-        {
-            // The same most the chart aligns for the two-symbol indicators of one view.
-            StatusMessage = string.Format(LocalizationManager.Instance["Screener_Status_TwoTickerTooManySymbols"], WatchlistConstants.MaxRelativePerformanceTargets);
+            StatusMessage = ScreenerUnavailableText.Format(violation.Reason, violation.Argument);
             _ = ScheduleStatusResetAsync();
             return;
         }

@@ -798,8 +798,6 @@ public partial class DialogService : IDialogService
                 var toastService = _serviceProvider?.GetService<IToastNotificationService>()
                     ?? throw new InvalidOperationException("IToastNotificationService must be registered in DI.");
                 var templateService = _serviceProvider?.GetService<StockAnalyzer.Core.Interfaces.ITemplateService>();
-                var chartSettingsManager = _serviceProvider?.GetService<StockAnalyzer.Core.Services.IChartSettingsManager>();
-                var dataStorageState = _serviceProvider?.GetService<StockAnalyzer.Core.Common.IDataStorageState>();
                 var logger = _serviceProvider?.GetService<ILogger<SourceIndicatorRegistrationViewModel>>();
                 var dispatcher = _serviceProvider?.GetService<StockAnalyzer.Core.Services.IDispatcherService>();
 
@@ -861,8 +859,6 @@ public partial class DialogService : IDialogService
                 var toastService = _serviceProvider?.GetService<IToastNotificationService>()
                     ?? throw new InvalidOperationException("IToastNotificationService must be registered in DI.");
                 var templateService = _serviceProvider?.GetService<StockAnalyzer.Core.Interfaces.ITemplateService>();
-                var chartSettingsManager = _serviceProvider?.GetService<StockAnalyzer.Core.Services.IChartSettingsManager>();
-                var dataStorageState = _serviceProvider?.GetService<StockAnalyzer.Core.Common.IDataStorageState>();
                 var logger = _serviceProvider?.GetService<ILogger<DynamicPeriodDriverRegistrationViewModel>>();
                 var dispatcher = _serviceProvider?.GetService<StockAnalyzer.Core.Services.IDispatcherService>();
 
@@ -984,7 +980,7 @@ public partial class DialogService : IDialogService
         return null;
     }
 
-    public async Task<bool> ShowEditTickerNotesDialogAsync(string ticker, decimal? longVal = null, decimal? exitLong = null, decimal? stopLossLong = null, decimal? shortVal = null, decimal? exitShort = null, decimal? stopLossShort = null, string? reminder = null, Action<decimal?, decimal?, decimal?, decimal?, decimal?, decimal?, string?>? onSave = null)
+    public async Task<bool> ShowEditTickerNotesDialogAsync(string ticker, decimal? longVal = null, decimal? exitLong = null, decimal? stopLossLong = null, decimal? shortVal = null, decimal? exitShort = null, decimal? stopLossShort = null, string? reminder = null, Action? onSave = null)
     {
         if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
@@ -1002,7 +998,9 @@ public partial class DialogService : IDialogService
                     _serviceProvider?.GetService<IDialogService>(),
                     _serviceProvider?.GetService<ITickerSyncService>(),
                     _serviceProvider?.GetService<StockAnalyzer.Core.Interfaces.ILocalizationService>(),
-                    _serviceProvider?.GetService<StockAnalyzer.Core.Models.Indicators.IIndicatorFactory>());
+                    _serviceProvider?.GetService<StockAnalyzer.Core.Models.Indicators.IIndicatorFactory>(),
+                    _serviceProvider?.GetService<StockAnalyzer.Core.Services.Screener.ISignalBundleEvaluator>(),
+                    _serviceProvider?.GetService<IToastNotificationService>());
                 var window = new StockAnalyzer.Avalonia.Views.Dialogs.EditTickerNotesDialog
                 {
                     DataContext = vm
@@ -1021,22 +1019,10 @@ public partial class DialogService : IDialogService
                 window.Closed += (_, _) => tcs.TrySetResult(false);
 
                 window.Show(parent!);
-                var result = await tcs.Task;
-                if (result && onSave != null)
-                {
-                    onSave(vm.Long, vm.ExitLong, vm.StopLossLong, vm.Short, vm.ExitShort, vm.StopLossShort, vm.Reminder);
-                }
-                return result;
+                return await tcs.Task; // the view model has already called onSave for a Save
             });
         }
         return false;
-    }
-
-    [System.Obsolete("Use the 6-parameter overload (longVal, exitLong, stopLossLong, shortVal, exitShort, stopLossShort, reminder) instead.")]
-    public async Task<bool> ShowEditTickerNotesDialogAsync(string ticker, decimal? entryPrice, decimal? targetPrice, decimal? stopLoss, string? reminder, Action<decimal?, decimal?, decimal?, string?>? onSave)
-    {
-        return await ShowEditTickerNotesDialogAsync(ticker, entryPrice, targetPrice, stopLoss, null, null, null, reminder,
-            (l, el, sll, s, es, sls, n) => onSave?.Invoke(l, el, sll, n));
     }
 
     public async Task<StockAnalyzer.Core.Models.Settings.FilterSettings?> ShowFilterSettingsDialogAsync(

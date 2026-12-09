@@ -40,10 +40,12 @@ public sealed class ScreenerIndicatorEligibilityTests
         yield return (IndicatorType.Ichimoku, "chikouspan");
     }
 
-    /// <summary>The indicator types the Screener enables although the Backtest refuses them: two-ticker and universe-breadth types in the Backtest's synchronous-unsupported list.</summary>
+    /// <summary>The indicator types the Screener enables although the Backtest refuses them: two-ticker and universe-breadth types in the Backtest's unsupported lists.</summary>
     private static IndicatorType[] EnabledByTheScreenerOnly()
         => BacktestIndicatorEligibility.SynchronousCalculationUnsupportedTypes
+            .Concat(BacktestIndicatorEligibility.CrossTickerUnsupportedTypes)
             .Where(t => IsTwoTicker(t) || IsUniverseBreadth(t))
+            .Distinct()
             .OrderBy(type => type.ToString(), StringComparer.Ordinal)
             .ToArray();
 
@@ -76,21 +78,24 @@ public sealed class ScreenerIndicatorEligibilityTests
     {
         IndicatorType[] enabled = EnabledByTheScreenerOnly();
 
-        // The seventeen types (fifteen two-symbol types plus MarketBreadth and McClellanOscillator; derived from the registry, then named once as the expectation of the derivation).
-        // DSL expansion run I-2 added TreynorRatio, InformationRatio, TrackingError and RollingCovariance.
+        // The twenty types (eighteen two-symbol types including DEF-02 Correlation/CrossCorrelation/RankCorrelation, plus MarketBreadth and McClellanOscillator; derived from the registry).
+        // DSL expansion run I-2 added TreynorRatio, InformationRatio, TrackingError and RollingCovariance; DEF-02 unified Correlation, CrossCorrelation, and RankCorrelation into CrossTickerUnsupported.
         Assert.Equal(
             new[]
             {
-                IndicatorType.CointegrationSpread, IndicatorType.CrossTickerDtw, IndicatorType.GrangerCausality, IndicatorType.JohansenCointegration,
+                IndicatorType.CointegrationSpread, IndicatorType.Correlation, IndicatorType.CrossCorrelation, IndicatorType.CrossTickerDtw, IndicatorType.GrangerCausality, IndicatorType.JohansenCointegration,
                 IndicatorType.MansfieldRS, IndicatorType.MarketBreadth, IndicatorType.McClellanOscillator,
-                IndicatorType.PairRatio, IndicatorType.PairSpread, IndicatorType.Ratiocator, IndicatorType.RollingAlpha, IndicatorType.RollingBeta, IndicatorType.RollingRSquared,
+                IndicatorType.PairRatio, IndicatorType.PairSpread, IndicatorType.RankCorrelation, IndicatorType.Ratiocator, IndicatorType.RollingAlpha, IndicatorType.RollingBeta, IndicatorType.RollingRSquared,
                 IndicatorType.TreynorRatio, IndicatorType.InformationRatio, IndicatorType.TrackingError, IndicatorType.RollingCovariance,
             }.OrderBy(type => type.ToString(), StringComparer.Ordinal),
             enabled);
 
         foreach (IndicatorType type in enabled)
         {
-            Assert.Equal(BacktestIndicatorViolationReason.SynchronousCalculationUnsupported, BacktestIndicatorEligibility.Check(type, null));
+            BacktestIndicatorViolationReason expectedBacktestReason = BacktestIndicatorEligibility.CrossTickerUnsupportedTypes.Contains(type)
+                ? BacktestIndicatorViolationReason.CrossTickerUnsupported
+                : BacktestIndicatorViolationReason.SynchronousCalculationUnsupported;
+            Assert.Equal(expectedBacktestReason, BacktestIndicatorEligibility.Check(type, null));
             Assert.True(ScreenerIndicatorEligibility.IsAllowed(type), type.ToString());
             Assert.False(ScreenerIndicatorEligibility.IsTypeBlocked(type), type.ToString());
             Assert.Equal(IsUniverseBreadth(type), ScreenerIndicatorEligibility.IsUniverseBreadthType(type));
@@ -106,11 +111,15 @@ public sealed class ScreenerIndicatorEligibilityTests
     }
 
     [Fact]
-    public void TheTwoTickerTypesTheScreenerAlreadyEvaluated_StayAllowed()
+    public void TheTwoTickerTypesTheScreenerAlreadyEvaluated_StayAllowedInScreener_AndAreCrossTickerUnsupportedInBacktest()
     {
-        Assert.True(ScreenerIndicatorEligibility.IsAllowed(IndicatorType.Correlation));
-        Assert.True(ScreenerIndicatorEligibility.IsAllowed(IndicatorType.CrossCorrelation));
-        Assert.True(BacktestIndicatorEligibility.IsAllowed(IndicatorType.Correlation));
+        foreach (IndicatorType type in new[] { IndicatorType.Correlation, IndicatorType.CrossCorrelation, IndicatorType.RankCorrelation })
+        {
+            Assert.True(ScreenerIndicatorEligibility.IsAllowed(type), type.ToString());
+            Assert.False(ScreenerIndicatorEligibility.IsTypeBlocked(type), type.ToString());
+            Assert.False(BacktestIndicatorEligibility.IsAllowed(type), type.ToString());
+            Assert.Equal(BacktestIndicatorViolationReason.CrossTickerUnsupported, BacktestIndicatorEligibility.Check(type, null));
+        }
     }
 
     [Fact]
@@ -213,11 +222,14 @@ public sealed class ScreenerIndicatorEligibilityTests
             IndicatorType.TreynorRatio, IndicatorType.InformationRatio, IndicatorType.TrackingError, IndicatorType.RollingCovariance
         };
 
-        IndicatorType[] actual = Enum.GetValues<IndicatorType>().Distinct().Where(IndicatorFactory.Default.IsRegistered).Where(ScreenerIndicatorEligibility.IsScreenerOnlyType).ToArray();
+        IndicatorType[] actual = Enum.GetValues<IndicatorType>().Distinct().Where(IndicatorFactory.Default.IsRegistered).Where(OfferedByTheScreenerOnly).ToArray();
 
         Assert.Equal(expected.OrderBy(t => t.ToString(), StringComparer.Ordinal), actual.OrderBy(t => t.ToString(), StringComparer.Ordinal));
-        // Correlation and Entropy are offered by the Backtest catalog too: neither is Screener-only.
-        Assert.False(ScreenerIndicatorEligibility.IsScreenerOnlyType(IndicatorType.Correlation));
-        Assert.False(ScreenerIndicatorEligibility.IsScreenerOnlyType(IndicatorType.Entropy));
+        // Correlation (refused by the Backtest, offered to Scatter and ticker notes) and Entropy are not Screener-only.
+        Assert.False(OfferedByTheScreenerOnly(IndicatorType.Correlation));
+        Assert.False(OfferedByTheScreenerOnly(IndicatorType.Entropy));
     }
+
+    private static bool OfferedByTheScreenerOnly(IndicatorType type)
+        => ScreenerIndicatorEligibility.IsTypeBlockedForScatter(type) && !ScreenerIndicatorEligibility.IsTypeBlocked(type);
 }

@@ -91,17 +91,20 @@ public sealed class ScreenerCrossTickerEvaluationTests : IClassFixture<ScreenerC
     }
 
     [Fact]
-    public void EveryTwoTickerTypeIsEvaluatedByTheScreener_WhileTheBacktestStillRefusesTheOnesItAlwaysRefused()
+    public void EveryTwoTickerTypeIsEvaluatedByTheScreener_AndRefusedByTheBacktest()
     {
         var types = TwoTickerTypes().Select(row => Enum.Parse<IndicatorType>((string)row[0])).ToArray();
 
         Assert.Contains(IndicatorType.Correlation, types);
-        Assert.True(types.Length >= 9, $"expected at least the nine two-ticker indicators, found {types.Length}");
+        Assert.Contains(IndicatorType.CrossCorrelation, types);
+        Assert.Contains(IndicatorType.RankCorrelation, types);
+        Assert.True(types.Length >= 18, $"expected all eighteen two-ticker indicators, found {types.Length}");
         Assert.All(types, type => Assert.True(ScreenerIndicatorEligibility.IsAllowed(type), type.ToString()));
 
-        // The Backtest, the training export and the prediction validation keep their own rule: the seven that need a comparison symbol stay refused there.
-        Assert.Contains(types, BacktestIndicatorEligibility.IsTypeBlocked);
-        Assert.Contains(types, type => !BacktestIndicatorEligibility.IsTypeBlocked(type));
+        // Since DEF-02, the Backtest, ML training export and prediction validation refuse ALL two-ticker indicators
+        // (Correlation/CrossCorrelation/RankCorrelation as CrossTickerUnsupported; the remaining 15 as SynchronousCalculationUnsupported).
+        Assert.All(types, type => Assert.True(BacktestIndicatorEligibility.IsTypeBlocked(type), type.ToString()));
+        Assert.True(BacktestIndicatorEligibility.IsAllowed(IndicatorType.RSI));
 
         // The former placeholder types (implemented by WebAiExpansion plan 04) are single-symbol indicators: not in the two-ticker list, allowed everywhere.
         foreach (IndicatorType type in new[] { IndicatorType.Entropy, IndicatorType.Garch11, IndicatorType.HurstExponent })
@@ -154,10 +157,11 @@ public sealed class ScreenerCrossTickerEvaluationTests : IClassFixture<ScreenerC
 
     // ---- G1-T6: the two symbols do not share a calendar (different holidays): a date-aligned value, or no value, never a positional one ----
 
-    /// <summary>The two-symbol types the Screener enables beyond Correlation and CrossCorrelation (all of them pair the comparison symbol's bars by calendar date).</summary>
+    /// <summary>The two-symbol types that pair the comparison symbol's bars by calendar date (every registered two-ticker indicator except positional CrossCorrelation).</summary>
     public static IEnumerable<object[]> DateAlignedEightTypes()
         => new[]
         {
+            IndicatorType.Correlation, IndicatorType.RankCorrelation,
             IndicatorType.RollingBeta, IndicatorType.RollingAlpha, IndicatorType.RollingRSquared, IndicatorType.CointegrationSpread,
             IndicatorType.GrangerCausality, IndicatorType.JohansenCointegration,
             IndicatorType.PairRatio, IndicatorType.PairSpread, IndicatorType.Ratiocator, IndicatorType.CrossTickerDtw, IndicatorType.MansfieldRS,
@@ -168,10 +172,14 @@ public sealed class ScreenerCrossTickerEvaluationTests : IClassFixture<ScreenerC
     [Fact]
     public void TheEightTypesAreTheTwoTickerTypesTheBacktestRefuses()
     {
-        string[] eight = DateAlignedEightTypes().Select(row => (string)row[0]).OrderBy(n => n, StringComparer.Ordinal).ToArray();
-        string[] blocked = TwoTickerTypes().Select(row => (string)row[0]).Where(n => BacktestIndicatorEligibility.IsTypeBlocked(Enum.Parse<IndicatorType>(n))).OrderBy(n => n, StringComparer.Ordinal).ToArray();
+        string[] dateAligned = DateAlignedEightTypes().Select(row => (string)row[0]).OrderBy(n => n, StringComparer.Ordinal).ToArray();
+        string[] blocked = TwoTickerTypes().Select(row => (string)row[0])
+            .Where(n => n != nameof(IndicatorType.CrossCorrelation) && BacktestIndicatorEligibility.IsTypeBlocked(Enum.Parse<IndicatorType>(n)))
+            .OrderBy(n => n, StringComparer.Ordinal)
+            .ToArray();
 
-        Assert.Equal(blocked, eight);
+        Assert.Equal(blocked, dateAligned);
+        Assert.True(BacktestIndicatorEligibility.IsTypeBlocked(IndicatorType.CrossCorrelation));
     }
 
     [Theory]

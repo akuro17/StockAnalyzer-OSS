@@ -90,6 +90,13 @@ public class UserStrategyMetadataRepository
     private static string CanonicalKey(string ticker) => Models.TickerSymbol.Canonicalize(ticker);
     private static string StrategyChangedKey(string ticker) => ticker.Trim().Replace('.', '-');
 
+    /// <summary>
+    /// True when <paramref name="changedTicker"/>, the argument of <see cref="StrategyChanged"/>, stands for <paramref name="symbol"/>: case and '.' versus '-'
+    /// do not matter. A subscriber that keys its rows by their own spelling matches them with this.
+    /// </summary>
+    public static bool IsChangedTicker(string symbol, string changedTicker)
+        => string.Equals(StrategyChangedKey(symbol), changedTicker, StringComparison.OrdinalIgnoreCase);
+
     private static bool TryNormalizePlainStrategyKey(string? ticker, out string canonicalKey, out string fileStem)
     {
         canonicalKey = string.Empty;

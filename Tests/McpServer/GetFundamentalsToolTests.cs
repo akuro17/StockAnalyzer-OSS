@@ -225,6 +225,38 @@ public sealed class GetFundamentalsToolTests : IDisposable
         Assert.Equal("INVALID_ARGUMENT", McpTestSupport.ErrorCodeOf(zeroPeriods!));
     }
 
+    [Fact]
+    public async Task GetFundamentals_EmitsIsLowerBoundOnlyWhenTrue()
+    {
+        // FIN has only 1 profitable year (history truncates before fy1) -> IsLowerBound == true
+        SeedFacts("FIN",
+            ("TotalAssets", 5000m, new DateOnly(2025, 12, 31), new DateOnly(2026, 1, 10)),
+            ("NetIncomeParent", 250m, new DateOnly(2025, 12, 31), new DateOnly(2026, 1, 10)));
+
+        // MSFT has 2025 profit (+100) followed by 2024 loss (-20) -> exact streak 1, IsLowerBound == false
+        SeedFacts("MSFT",
+            ("TotalAssets", 1200m, new DateOnly(2025, 12, 31), new DateOnly(2026, 1, 10)),
+            ("NetIncomeParent", 100m, new DateOnly(2025, 12, 31), new DateOnly(2026, 1, 10)),
+            ("TotalAssets", 1000m, new DateOnly(2024, 12, 31), new DateOnly(2025, 1, 10)),
+            ("NetIncomeParent", -20m, new DateOnly(2024, 12, 31), new DateOnly(2025, 1, 10)));
+
+        var dispatcher = await StartAsync();
+        using var resp = await McpTestSupport.CallAsync(
+            dispatcher,
+            "sa_get_fundamentals",
+            """{"symbols":["FIN","MSFT"],"fields":["FiledConsecutiveProfitYears"],"periods":1,"asOfDate":"2026-02-01","includeProvenance":false}""");
+        Assert.False(McpTestSupport.IsError(resp!));
+
+        JsonElement results = McpTestSupport.Structured(resp!).GetProperty("results");
+        JsonElement finVal = results[0].GetProperty("fiscalYears")[0].GetProperty("values").GetProperty("FiledConsecutiveProfitYears");
+        Assert.Equal(1m, finVal.GetProperty("value").GetDecimal());
+        Assert.True(finVal.GetProperty("isLowerBound").GetBoolean());
+
+        JsonElement msftVal = results[1].GetProperty("fiscalYears")[0].GetProperty("values").GetProperty("FiledConsecutiveProfitYears");
+        Assert.Equal(1m, msftVal.GetProperty("value").GetDecimal());
+        Assert.False(msftVal.TryGetProperty("isLowerBound", out _));
+    }
+
     private void SeedFacts(string symbol, params (string Item, decimal Value, DateOnly PeriodEnd, DateOnly FiledDate)[] rows)
     {
         string path = Path.Combine(_fundDir, $"{symbol}.facts.parquet");

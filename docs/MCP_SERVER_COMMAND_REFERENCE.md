@@ -260,6 +260,7 @@ Tunable parameters configured in `appsettings.json` under section `AiIntegration
 |---|---|---|---|---|---|
 | `BacktestSizingWarnRatio` | `decimal` | `0.01` | `0.0` | `1.0` | Ratio threshold (`sizingParameter * highestClose / initialCapital`) below which `FixedQuantity` backtests with at least 1 trade emit `SIZING_NOTIONAL_SMALL`. |
 | `BacktestMinTradesForConfidence` | `int` | `30` | `1` | `100000` | Closed-trade count below which a backtest result is statistically unreliable: `LOW_TRADE_COUNT` is emitted for 1 up to this value minus 1 trades (0 trades does not warn); single run = `totalTrades`, optimisation = the best ranked combination only, walk-forward = the aggregate out-of-sample trades. Defaults to `BacktestReport.SqnWarningMinTrades`. |
+| `HostMemoryShareRatio` | `double` | `0.5` | `0.1` | `1.0` | Fraction of the active performance profile's working-memory budget (clamped at `64 MiB` minimum) and effective parallelism allocated to the read-only/MCP host (and used to cap its `ReadOnlyDuckDbConnectionPool` size) so GUI and MCP stay within total physical RAM when run together. Set to `1.0` in admin `appsettings.json` for standalone MCP-only deployments without the GUI; ignored if placed in `user_mcpserver_settings.json`. |
 
 ---
 

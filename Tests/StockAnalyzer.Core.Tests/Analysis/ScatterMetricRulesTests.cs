@@ -226,6 +226,7 @@ public class ScatterMetricRulesTests
     [Theory]
     [InlineData(IndicatorType.Correlation)]
     [InlineData(IndicatorType.CrossCorrelation)]
+    [InlineData(IndicatorType.RankCorrelation)]
     public void Validate_RefusesATwoTickerMetricWithAComparisonSymbolOnWeekAndMonth(IndicatorType type)
     {
         Assert.Equal(ScatterMetricInvalidReason.TwoTickerNeedsDay, Validate(Compared(type, TimeFrame.W1, "SPY")));
@@ -235,6 +236,7 @@ public class ScatterMetricRulesTests
     [Theory]
     [InlineData(IndicatorType.Correlation)]
     [InlineData(IndicatorType.CrossCorrelation)]
+    [InlineData(IndicatorType.RankCorrelation)]
     public void Validate_AcceptsATwoTickerMetricWithAComparisonSymbolOnDay(IndicatorType type)
     {
         Assert.Equal(ScatterMetricInvalidReason.None, Validate(Compared(type, TimeFrame.D1, "SPY")));
@@ -243,6 +245,7 @@ public class ScatterMetricRulesTests
     [Theory]
     [InlineData(IndicatorType.Correlation)]
     [InlineData(IndicatorType.CrossCorrelation)]
+    [InlineData(IndicatorType.RankCorrelation)]
     public void Validate_StillAcceptsABlankSymbolTwoTickerMetricOnWeekAndMonth_PriceVersusVolumeIsComputedInItsOwnBars(IndicatorType type)
     {
         Assert.Equal(ScatterMetricInvalidReason.None, Validate(Compared(type, TimeFrame.W1, null)));

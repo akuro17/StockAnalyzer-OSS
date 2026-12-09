@@ -215,10 +215,14 @@ public sealed class FiledMetricsCalculatorTests
         Assert.Equal(2500m / 540m, FiledMetricsCalculator.EvaluateMetric(ctx, "FiledPriceToBook", 0, history, NonFinancialUsd).Value);
         // Pe3yAvg = 25 / ((12 + 8 + 6) / 3) = 75 / 26
         Assert.Equal(25m / ((12m + 8m + 6m) / 3m), FiledMetricsCalculator.EvaluateMetric(ctx, "FiledPe3yAvg", 0, history, NonFinancialUsd).Value);
-        // ConsecutiveProfitYears = 3
-        Assert.Equal(3m, FiledMetricsCalculator.EvaluateMetric(ctx, "FiledConsecutiveProfitYears", 0, history, NonFinancialUsd).Value);
-        // ConsecutiveDividendYears = 4 (2025, 2024, 2023, 2022)
-        Assert.Equal(4m, FiledMetricsCalculator.EvaluateMetric(ctx, "FiledConsecutiveDividendYears", 0, history, NonFinancialUsd).Value);
+        // ConsecutiveProfitYears = 3 (lower bound: only 3 years of history exist)
+        var profitYears = FiledMetricsCalculator.EvaluateMetric(ctx, "FiledConsecutiveProfitYears", 0, history, NonFinancialUsd);
+        Assert.Equal(3m, profitYears.Value);
+        Assert.True(profitYears.IsLowerBound);
+        // ConsecutiveDividendYears = 4 (lower bound: history starts at 2022)
+        var divYears = FiledMetricsCalculator.EvaluateMetric(ctx, "FiledConsecutiveDividendYears", 0, history, NonFinancialUsd);
+        Assert.Equal(4m, divYears.Value);
+        Assert.True(divYears.IsLowerBound);
         // FScore:
         // s1: 120/900 > 0 => 1
         // s2: 150/900 > 0 => 1
@@ -396,7 +400,31 @@ public sealed class FiledMetricsCalculatorTests
             new SplitDividendRow(new DateOnly(2025, 6, 1), 1m, 0m, 10m),
             new SplitDividendRow(new DateOnly(2026, 5, 1), null, 0m, 10m), // year Y ignored
         });
-        Assert.Equal(2m, FiledMetricsCalculator.ComputeConsecutiveDividendYears(historyStartsLate, asOf).Value);
+        var historyStartsLateResult = FiledMetricsCalculator.ComputeConsecutiveDividendYears(historyStartsLate, asOf);
+        Assert.Equal(2m, historyStartsLateResult.Value);
+        Assert.True(historyStartsLateResult.IsLowerBound);
+
+        // Zero covered complete years (< 1 full calendar year): count == 0 at truncation -> DividendHistoryIncomplete (missing, not lower-bound 0).
+        var historyLessThanOneFullYear = new SplitDividendHistory(true, true, new[]
+        {
+            new SplitDividendRow(new DateOnly(2025, 3, 1), 1m, 0m, 10m),
+            new SplitDividendRow(new DateOnly(2026, 5, 1), 1m, 0m, 10m),
+        });
+        var zeroTruncated = FiledMetricsCalculator.ComputeConsecutiveDividendYears(historyLessThanOneFullYear, asOf);
+        Assert.Null(zeroTruncated.Value);
+        Assert.Equal(FiledReason.DividendHistoryIncomplete, zeroTruncated.Reason);
+        Assert.False(zeroTruncated.IsLowerBound);
+
+        // Covered earlier year explicitly has 0 dividend -> exact count (IsLowerBound == false).
+        var historyWithZeroBreak = CreateDailyHistory(
+            new DateOnly(2023, 1, 1),
+            asOf,
+            closePrice: 10m,
+            (new DateOnly(2025, 6, 1), 1m, 0m, 10m),
+            (new DateOnly(2024, 6, 1), 1m, 0m, 10m));
+        var exactDiv = FiledMetricsCalculator.ComputeConsecutiveDividendYears(historyWithZeroBreak, asOf);
+        Assert.Equal(2m, exactDiv.Value);
+        Assert.False(exactDiv.IsLowerBound);
 
         // History starts 2023-01-10 (<= 2023-01-10) and has a null dividend in 2023 => DividendHistoryIncomplete!
         var historyWithNullInCoveredYear = new SplitDividendHistory(true, true, new[]
@@ -627,5 +655,84 @@ public sealed class FiledMetricsCalculatorTests
             Assert.Null(res.Value);
             Assert.Equal(FiledReason.CurrencyMismatch, res.Reason);
         }
+    }
+
+    [Fact]
+    public void InterFactCurrencyMismatch_FailsClosedWithNullMetadata_WhileUniformNonMetadataCurrencySucceeds()
+    {
+        var fy0 = new DateOnly(2025, 12, 31);
+        var fy1 = new DateOnly(2024, 12, 31);
+        var fy2 = new DateOnly(2023, 12, 31);
+        var facts = new List<FiledFact>();
+
+        AddFullYearFacts(facts, fy0, 1000m, 400m, 150m, 200m, 20m, 120m, 12m, 100m, 120m, 500m, 300m, 1000m, 30m, 20m, 200m, 50m, 100m, 450m, 300m, 10m, 540m, 120m, 20m, 150m, 50m, 60m, 40m, 20m, 10m);
+        AddFullYearFacts(facts, fy1, 800m, 300m, 120m, 150m, 15m, 80m, 8m, 80m, 100m, 400m, 280m, 900m, 20m, 20m, 180m, 60m, 120m, 440m, 220m, 10m, 450m, 130m, 20m, 110m, 40m, 50m, 30m, 10m, 5m);
+        AddFullYearFacts(facts, fy2, 700m, 250m, 110m, 120m, 15m, 60m, 6m, 70m, 90m, 350m, 260m, 800m, 20m, 20m, 160m, 60m, 120m, 420m, 160m, 10m, 370m, 130m, 20m, 90m, 35m, 40m, 25m, 5m, 5m);
+
+        // Corrupt CurrentLiabilities at fy0 from USD to JPY -> pure ratio/difference metrics mixing CurrentAssets(USD) & CurrentLiabilities(JPY) must report CurrencyMismatch even with metadata: null!
+        for (int i = 0; i < facts.Count; i++)
+        {
+            if (facts[i].PeriodEnd == fy0 && facts[i].Item == "CurrentLiabilities")
+            {
+                facts[i] = facts[i] with { Unit = "JPY" };
+            }
+        }
+
+        var history = CreateDailyHistory(new DateOnly(2023, 1, 1), AsOf, closePrice: 25m);
+        var ctx = PointInTimeResolver.Prepare(facts, AsOf);
+
+        foreach (string affected in new[] { "FiledWorkingCapital", "FiledCurrentRatio", "FiledReturnOnCapital", "FiledRoce", "FiledFScore", "FiledBeneishM" })
+        {
+            FiledValue res = FiledMetricsCalculator.EvaluateMetric(ctx, affected, 0, history, metadata: null);
+            Assert.Null(res.Value);
+            Assert.Equal(FiledReason.CurrencyMismatch, res.Reason);
+        }
+
+        // Profit streak with a zero/loss break is exact (IsLowerBound == false).
+        var lossFacts = new List<FiledFact>(facts);
+        lossFacts.RemoveAll(f => f.PeriodEnd == fy1 && f.Item == "NetIncomeParent");
+        lossFacts.Add(Fact("NetIncomeParent", -5m, fy1, fy1.AddDays(60)));
+        var lossCtx = PointInTimeResolver.Prepare(lossFacts, AsOf);
+        FiledValue exactProfitStreak = FiledMetricsCalculator.EvaluateMetric(lossCtx, "FiledConsecutiveProfitYears", 0, history, metadata: null);
+        Assert.Equal(1m, exactProfitStreak.Value);
+        Assert.False(exactProfitStreak.IsLowerBound);
+    }
+
+    [Fact]
+    public void EvaluateMetric_FiscalOffsetExceedingMaxFiscalOffset_ThrowsArgumentOutOfRangeException()
+    {
+        var facts = new[] { Fact("TotalAssets", 100m, new DateOnly(2025, 12, 31)) };
+        var ctx = PointInTimeResolver.Prepare(facts, AsOf);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            FiledMetricsCalculator.EvaluateMetric(ctx, "FiledRevenue", fiscalOffset: FiledMetricsCalculator.MaxFiscalOffset + 1, SplitDividendHistory.Missing, NonFinancialUsd));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            FiledMetricsCalculator.EvaluateMetric(facts, AsOf, "FiledRevenue", fiscalOffset: FiledMetricsCalculator.MaxFiscalOffset + 1, SplitDividendHistory.Missing, NonFinancialUsd));
+    }
+
+    [Fact]
+    public void ComputeSplitFactorAfterAndCloseAsOf_BinarySearchBoundaryCases_MatchContract()
+    {
+        var start = new DateOnly(2024, 1, 1);
+        var end = new DateOnly(2024, 12, 31);
+        var rows = new List<SplitDividendRow>();
+        for (var d = start; d <= end; d = d.AddDays(1))
+        {
+            decimal? split = d == new DateOnly(2024, 6, 1) ? 2m : 0m;
+            decimal? close = d >= new DateOnly(2024, 12, 29) ? null : 50m;
+            rows.Add(new SplitDividendRow(d, 0m, split, close));
+        }
+        var history = new SplitDividendHistory(Exists: true, IsReadable: true, Rows: rows);
+
+        // Basis date on split date does not multiply that split; day before multiplies 2m; after split gives 1m.
+        Assert.Equal(1m, FiledMetricsCalculator.ComputeSplitFactorAfter(history, new DateOnly(2024, 6, 1)).Value);
+        Assert.Equal(2m, FiledMetricsCalculator.ComputeSplitFactorAfter(history, new DateOnly(2024, 5, 31)).Value);
+        Assert.Equal(1m, FiledMetricsCalculator.ComputeSplitFactorAfter(history, new DateOnly(2025, 1, 15)).Value);
+        Assert.Equal(FiledReason.SplitHistoryIncomplete, FiledMetricsCalculator.ComputeSplitFactorAfter(history, new DateOnly(2023, 12, 31)).Reason);
+
+        // AsOf skips null close inside 10-day window and resolves 2024-12-28 close = 50m; rejects dates before history or > 10 days past last close.
+        Assert.Equal(50m, FiledMetricsCalculator.ComputeCloseAsOf(history, new DateOnly(2024, 12, 31)).Value);
+        Assert.Equal(FiledReason.NoPriceAsOf, FiledMetricsCalculator.ComputeCloseAsOf(history, new DateOnly(2023, 12, 31)).Reason);
+        Assert.Equal(FiledReason.NoPriceAsOf, FiledMetricsCalculator.ComputeCloseAsOf(history, new DateOnly(2025, 1, 8)).Reason);
     }
 }

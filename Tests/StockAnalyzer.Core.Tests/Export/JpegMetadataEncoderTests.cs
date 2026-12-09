@@ -132,10 +132,50 @@ public class JpegMetadataEncoderTests
         ushort app1Length = BinaryPrimitives.ReadUInt16BigEndian(result.AsSpan(22, 2));
         Assert.True(app1Length <= 65535);
 
+        // Extract and strictly decode Exif UserComment UTF-16LE bytes (throw on any split/orphan surrogate)
+        var tiff = result.AsSpan(24 + 6, app1Length - 2 - 6);
+        uint ifd0Offset = BinaryPrimitives.ReadUInt32LittleEndian(tiff.Slice(4, 4));
+        ushort ifd0Count = BinaryPrimitives.ReadUInt16LittleEndian(tiff.Slice((int)ifd0Offset, 2));
+        uint exifIfdOffset = 0;
+        for (int i = 0; i < ifd0Count; i++)
+        {
+            var entry = tiff.Slice((int)ifd0Offset + 2 + i * 12, 12);
+            if (BinaryPrimitives.ReadUInt16LittleEndian(entry.Slice(0, 2)) == 0x8769)
+            {
+                exifIfdOffset = BinaryPrimitives.ReadUInt32LittleEndian(entry.Slice(8, 4));
+                break;
+            }
+        }
+        Assert.True(exifIfdOffset > 0);
+        ushort exifCount = BinaryPrimitives.ReadUInt16LittleEndian(tiff.Slice((int)exifIfdOffset, 2));
+        byte[]? rawComment = null;
+        for (int i = 0; i < exifCount; i++)
+        {
+            var entry = tiff.Slice((int)exifIfdOffset + 2 + i * 12, 12);
+            if (BinaryPrimitives.ReadUInt16LittleEndian(entry.Slice(0, 2)) == 0x9286)
+            {
+                uint count = BinaryPrimitives.ReadUInt32LittleEndian(entry.Slice(4, 4));
+                uint valOffset = BinaryPrimitives.ReadUInt32LittleEndian(entry.Slice(8, 4));
+                rawComment = tiff.Slice((int)valOffset, (int)count).ToArray();
+                break;
+            }
+        }
+
+        Assert.NotNull(rawComment);
+        var strictUtf16Le = new UnicodeEncoding(bigEndian: false, byteOrderMark: false, throwOnInvalidBytes: true);
+        string decodedComment = strictUtf16Le.GetString(rawComment!.AsSpan(8));
+        Assert.Contains("TEST", decodedComment);
+
         // Ensure EncodeUtf16LeBounded never leaves an orphan surrogate on odd char boundaries
         var oddCharBytes = JpegMetadataEncoder.EncodeUtf16LeBounded("A\uD83D\uDE00", 4);
-        string decoded = Encoding.Unicode.GetString(oddCharBytes);
+        string decoded = strictUtf16Le.GetString(oddCharBytes);
         Assert.Equal("A", decoded);
+    }
+
+    [Fact]
+    public void InjectMetadata_NullMetadata_ThrowsArgumentNullException()
+    {
+        Assert.Throws<ArgumentNullException>(() => JpegMetadataEncoder.InjectMetadata(MinimalValidJpegWithApp0, null!));
     }
 
     [Fact]

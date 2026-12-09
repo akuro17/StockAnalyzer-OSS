@@ -506,7 +506,7 @@ public class GenericCoordinateTransform : ICoordinateTransform
         else if (PriceScale == PriceScaleType.Log)
         {
             double logVal = _logMin + (_offsetY - relY) / _scaleY;
-            price = (decimal)Math.Exp(logVal);
+            price = StockAnalyzer.Avalonia.Common.AxisRangeMath.ToSafePositiveLogDecimal(logVal, _minPrice);
         }
         else // Linear & Percent
         {

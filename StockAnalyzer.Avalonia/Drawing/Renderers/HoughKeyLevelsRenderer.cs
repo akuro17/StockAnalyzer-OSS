@@ -8,8 +8,9 @@ using StockAnalyzer.Core.Models;
 
 namespace StockAnalyzer.Avalonia.Drawing.Renderers;
 
-public sealed class HoughKeyLevelsRenderer
+public sealed class HoughKeyLevelsRenderer : IDisposable
 {
+    private readonly NativeResourceGate _gate = new();
     private readonly SKPaint _fillPaint = new() { Style = SKPaintStyle.Fill, IsAntialias = true };
     private readonly SKPaint _linePaint = new() { Style = SKPaintStyle.Stroke, IsAntialias = true };
     private readonly SKPaint _dashedPaint = new() { Style = SKPaintStyle.Stroke, IsAntialias = true };
@@ -28,7 +29,29 @@ public sealed class HoughKeyLevelsRenderer
     {
     }
 
+    public void Dispose()
+    {
+        lock (_gate.SyncRoot)
+        {
+            if (!_gate.TryMarkDisposed()) return;
+            _fillPaint.Dispose();
+            _linePaint.Dispose();
+            _dashedPaint.Dispose();
+            _textPaint.Dispose();
+            _textBgPaint.Dispose();
+        }
+    }
+
     public void Render(SKCanvas canvas, IChartObject obj, ICoordinateTransform transform, bool isSelected)
+    {
+        lock (_gate.SyncRoot)
+        {
+            if (_gate.IsDisposed) return;
+            RenderCore(canvas, obj, transform, isSelected);
+        }
+    }
+
+    private void RenderCore(SKCanvas canvas, IChartObject obj, ICoordinateTransform transform, bool isSelected)
     {
         if (obj is not HoughKeyLevelsObject drawing || drawing.Points.Count < 2) return;
 

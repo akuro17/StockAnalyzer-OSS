@@ -33,6 +33,8 @@ public class FibonacciArcObject : IChartObject
     public int Priority { get; set; } = 0;
     public int AnchorPointIndex { get; set; } = 0;
 
+    private static readonly SKPathEffect TrendDashEffect = SKPathEffect.CreateDash(new float[] { 5, 5 }, 0);
+
     private readonly double[] _fibLevels = { 0.236, 0.382, 0.5, 0.618, 0.786 };
 
     public FibonacciArcObject(ChartPoint start, ChartPoint end)
@@ -50,7 +52,7 @@ public class FibonacciArcObject : IChartObject
         var p2 = transform.ChartToScreen(Points[1]); // Center
 
         // Draw Trendline
-        using var linePaint = new SKPaint { Color = SkiaColor, IsAntialias = true, PathEffect = SKPathEffect.CreateDash(new float[] { 5, 5 }, 0) };
+        using var linePaint = new SKPaint { Color = SkiaColor, IsAntialias = true, PathEffect = TrendDashEffect };
         canvas.DrawLine((float)p1.X, (float)p1.Y, (float)p2.X, (float)p2.Y, linePaint);
 
         var center = p2;

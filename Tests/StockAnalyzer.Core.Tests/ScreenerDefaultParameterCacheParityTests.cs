@@ -172,7 +172,15 @@ public class ScreenerDefaultParameterCacheParityTests
     //   Old -> new hash: 2CF803A36D7BE353121D89C4E29EAD6C25F160DF801A7A7BAF5AE892F4A55F58 -> 70D0B9E423A43D6F281BE5738AFB84A7494E92914D461CE465530422F7E0BE26.
     //   PRECONDITION shown BEFORE the pin was changed: the report of the working tree before and after the change differs in exactly those 5 StandardDeviation lines (10 lines of a line diff) and in no other
     //   type. Permanent proof: OnlyTheLinesOfStandardDeviationMovedSinceTheTwentyFifthPin; every earlier proof now starts from BuildReportAtTwentyFifthPin(), which puts the 5 lines back.
-    private const string PinnedFingerprint = "70D0B9E423A43D6F281BE5738AFB84A7494E92914D461CE465530422F7E0BE26";
+    // TWENTY-SEVENTH re-pin, 2026-12-08 (MesaMath Burg backward-recursion loop order fix):
+    //   Changed type: MESA (all 5 lines; the line count stays 1515; CoreMesaIndicator has no Period parameter so every variant carries the same final MAMA value).
+    //   MesaMath.ComputeAlpha previously overwrote backward[j - 1] in a forward j loop inside the Burg recursion; iterating downward and writing backward[j] matches standard Burg AR(p):
+    //     all 5 variants: 102.301633333456 -> 102.78403858853
+    //   Old -> new hash: 70D0B9E423A43D6F281BE5738AFB84A7494E92914D461CE465530422F7E0BE26 -> B49C01C579A20BC38E0823BDF476BA349706BF655AE4D8FACB0968D07A4B11F1.
+    //   Permanent proof: OnlyTheLinesOfMesaMovedSinceTheTwentySixthPin; every earlier proof now starts from BuildReportAtTwentySixthPin(), which puts the 5 lines back.
+    private const string PinnedFingerprint = "B49C01C579A20BC38E0823BDF476BA349706BF655AE4D8FACB0968D07A4B11F1";
+    /// <summary>The twenty-sixth pin before MesaMath fixed the Burg backward-recursion loop order.</summary>
+    private const string FingerprintBeforeMesaBurgRecursionFix = "70D0B9E423A43D6F281BE5738AFB84A7494E92914D461CE465530422F7E0BE26";
     /// <summary>The twenty-fifth pin before the StandardDeviation default changed from the sample form (N-1) to the population form (N).</summary>
     private const string FingerprintBeforeStandardDeviationDefault = "2CF803A36D7BE353121D89C4E29EAD6C25F160DF801A7A7BAF5AE892F4A55F58";
     /// <summary>The twenty-fourth pin before the YangZhangVolatility default Period changed from 10 to the range volatility default (20).</summary>
@@ -272,10 +280,33 @@ public class ScreenerDefaultParameterCacheParityTests
         ["none-again"] = "7.10035772380414",
     };
 
-    /// <summary>The current report with the 5 StandardDeviation lines put back to their sample-form values from before the twenty-sixth re-pin: it hashes to <see cref="FingerprintBeforeStandardDeviationDefault"/>.</summary>
-    private static string BuildReportAtTwentyFifthPin()
+    /// <summary>The 5 MESA lines as they were before the twenty-seventh re-pin (before the MesaMath Burg backward-recursion fix).</summary>
+    private static readonly Dictionary<string, string> TwentySixthPinMesaOldValues = new(StringComparer.Ordinal)
+    {
+        ["period7"] = "102.301633333456",
+        ["none"] = "102.301633333456",
+        ["period7+unknown"] = "102.301633333456",
+        ["json9"] = "102.301633333456",
+        ["none-again"] = "102.301633333456",
+    };
+
+    /// <summary>The current report with the 5 MESA lines put back to their pre-fix values from before the twenty-seventh re-pin: it hashes to <see cref="FingerprintBeforeMesaBurgRecursionFix"/>.</summary>
+    private static string BuildReportAtTwentySixthPin()
     {
         var lines = BuildReport().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line =>
+        {
+            string[] parts = line.Split('|');
+            return parts[0] == "MESA" && TwentySixthPinMesaOldValues.TryGetValue(parts[1], out string? oldValue)
+                ? $"{parts[0]}|{parts[1]}|{oldValue}"
+                : line;
+        });
+        return string.Join("\n", lines) + "\n";
+    }
+
+    /// <summary>The report of the twenty-sixth pin with the 5 StandardDeviation lines put back to their sample-form values from before the twenty-sixth re-pin: it hashes to <see cref="FingerprintBeforeStandardDeviationDefault"/>.</summary>
+    private static string BuildReportAtTwentyFifthPin()
+    {
+        var lines = BuildReportAtTwentySixthPin().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line =>
         {
             string[] parts = line.Split('|');
             return parts[0] == "StandardDeviation" && TwentyFifthPinStandardDeviationOldValues.TryGetValue(parts[1], out string? oldValue)
@@ -1123,7 +1154,7 @@ public class ScreenerDefaultParameterCacheParityTests
     [Fact]
     public void OnlyTheLinesOfStandardDeviationMovedSinceTheTwentyFifthPin()
     {
-        string[] current = BuildReport().Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        string[] current = BuildReportAtTwentySixthPin().Split('\n', StringSplitOptions.RemoveEmptyEntries);
         string[] before = BuildReportAtTwentyFifthPin().Split('\n', StringSplitOptions.RemoveEmptyEntries);
         Assert.Equal(before.Length, current.Length);
 
@@ -1138,6 +1169,29 @@ public class ScreenerDefaultParameterCacheParityTests
 
         Assert.Equal(TwentyFifthPinStandardDeviationOldValues.Count, moved.Count);
         Assert.Equal(FingerprintBeforeStandardDeviationDefault, Fingerprint(string.Join("\n", before) + "\n"));
+    }
+
+    /// <summary>
+    /// Proof of the twenty-seventh re-pin: only the 5 MESA lines moved (MesaMath Burg backward-recursion fix) and NOTHING else did.
+    /// </summary>
+    [Fact]
+    public void OnlyTheLinesOfMesaMovedSinceTheTwentySixthPin()
+    {
+        string[] current = BuildReport().Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        string[] before = BuildReportAtTwentySixthPin().Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(before.Length, current.Length);
+
+        var moved = new List<string>();
+        for (int i = 0; i < current.Length; i++)
+        {
+            if (current[i] == before[i]) continue;
+
+            Assert.Equal("MESA", current[i].Split('|')[0]);
+            moved.Add(current[i]);
+        }
+
+        Assert.Equal(TwentySixthPinMesaOldValues.Count, moved.Count);
+        Assert.Equal(FingerprintBeforeMesaBurgRecursionFix, Fingerprint(string.Join("\n", before) + "\n"));
     }
 
     [Fact]

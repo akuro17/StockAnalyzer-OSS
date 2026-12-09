@@ -180,4 +180,32 @@ public class FilterRuleEvaluatorTests
 
         Assert.False(FilterRuleEvaluator.EvaluateRule(item, rule));
     }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    [InlineData(1e30)] // exceeds decimal.MaxValue
+    public void DoubleProperty_NonFiniteOrOverflow_ReturnsFalseWithoutThrowing(double badValue)
+    {
+        var item = new DummyFilterable();
+        item.Properties["Metric"] = badValue;
+        var rule = new FilterRule { Field = "Metric", Operator = ">", Value = "0" };
+
+        Assert.False(FilterRuleEvaluator.EvaluateRule(item, rule));
+    }
+
+    [Theory]
+    [InlineData(float.NaN)]
+    [InlineData(float.PositiveInfinity)]
+    [InlineData(float.NegativeInfinity)]
+    [InlineData(1e30f)] // exceeds decimal.MaxValue
+    public void FloatProperty_NonFiniteOrOverflow_ReturnsFalseWithoutThrowing(float badValue)
+    {
+        var item = new DummyFilterable();
+        item.Properties["Metric"] = badValue;
+        var rule = new FilterRule { Field = "Metric", Operator = "<", Value = "100" };
+
+        Assert.False(FilterRuleEvaluator.EvaluateRule(item, rule));
+    }
 }

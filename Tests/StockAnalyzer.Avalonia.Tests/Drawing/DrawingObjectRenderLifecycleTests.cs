@@ -6,6 +6,9 @@ using System.Threading.Tasks;
 using Avalonia.Media;
 using SkiaSharp;
 using StockAnalyzer.Avalonia.Drawing;
+using StockAnalyzer.Avalonia.Drawing.Objects;
+using StockAnalyzer.Avalonia.Drawing.Renderers;
+using StockAnalyzer.Avalonia.Views.Chart.Renderers;
 using StockAnalyzer.Core.Drawing;
 using StockAnalyzer.Core.Tests.Common;
 using Xunit;
@@ -192,6 +195,57 @@ public sealed class DrawingObjectRenderLifecycleTests
                 PixelCoordinateTransform.Chart(350, 70)
             }) { Color = Colors.White })
         };
+        yield return new object[]
+        {
+            "HoughAutoLines",
+            (Func<IChartObject>)(() => { var o = new HoughAutoLinesObject(); o.Points.Add(PixelCoordinateTransform.Chart(100, 200)); o.Points.Add(PixelCoordinateTransform.Chart(300, 100)); return o; })
+        };
+        yield return new object[]
+        {
+            "HoughKeyLevels",
+            (Func<IChartObject>)(() => { var o = new HoughKeyLevelsObject(); o.Points.Add(PixelCoordinateTransform.Chart(100, 200)); o.Points.Add(PixelCoordinateTransform.Chart(300, 100)); return o; })
+        };
+        yield return new object[]
+        {
+            "HoughMagneticLine",
+            (Func<IChartObject>)(() => { var o = new HoughMagneticLineObject(); o.Points.Add(PixelCoordinateTransform.Chart(100, 200)); o.Points.Add(PixelCoordinateTransform.Chart(300, 100)); return o; })
+        };
+        yield return new object[]
+        {
+            "HoughParabolicCurve",
+            (Func<IChartObject>)(() => { var o = new HoughParabolicCurveObject(); o.Points.Add(PixelCoordinateTransform.Chart(100, 200)); o.Points.Add(PixelCoordinateTransform.Chart(300, 100)); return o; })
+        };
+        yield return new object[]
+        {
+            "HoughResonantFan",
+            (Func<IChartObject>)(() => { var o = new HoughResonantFanObject(); o.Points.Add(PixelCoordinateTransform.Chart(100, 200)); o.Points.Add(PixelCoordinateTransform.Chart(300, 100)); return o; })
+        };
+        yield return new object[]
+        {
+            "SsaAnomalyHighlight",
+            (Func<IChartObject>)(() => { var o = new SsaAnomalyHighlightObject(); o.Points.Add(PixelCoordinateTransform.Chart(100, 200)); o.Points.Add(PixelCoordinateTransform.Chart(300, 100)); return o; })
+        };
+    }
+
+    [Fact]
+    public void ReverseWatchRenderer_ProjectionScratch_And_TimeAtPricePreview_DisposeCleanlyWithoutLeaking()
+    {
+        using var surface = SKSurface.Create(new SKImageInfo(Width, Height));
+        var transform = new PixelCoordinateTransform();
+
+        using var timeAtPrice = new TimeAtPriceObject(
+            PixelCoordinateTransform.Chart(100, 200),
+            PixelCoordinateTransform.Chart(260, 120));
+        timeAtPrice.RenderPreview(surface.Canvas, transform, PixelCoordinateTransform.Chart(280, 150));
+
+        using var scratch = new ProjectionRenderScratch(5f);
+        Assert.NotNull(scratch.BoundaryPaint.PathEffect);
+        Assert.NotNull(scratch.PathPaint.PathEffect);
+        Assert.NotNull(scratch.HighlightBorderPaint.PathEffect);
+
+        var renderer = new ReverseWatchRenderer();
+        renderer.Dispose();
+        renderer.Dispose(); // idempotent
     }
 
     [Theory]

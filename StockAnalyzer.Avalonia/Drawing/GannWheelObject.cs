@@ -32,6 +32,8 @@ public class GannWheelObject : IChartObject
     public int Priority { get; set; } = 0;
     public int AnchorPointIndex { get; set; } = 0;
 
+    private static readonly SKPathEffect RadialDashEffect = SKPathEffect.CreateDash(new float[] { 2, 2 }, 0);
+
     public GannWheelObject(ChartPoint center, ChartPoint radiusPoint)
     {
         Points = new List<ChartPoint> { center, radiusPoint };
@@ -66,7 +68,7 @@ public class GannWheelObject : IChartObject
             StrokeWidth = 1,
             IsAntialias = true,
             Style = SKPaintStyle.Stroke,
-            PathEffect = SKPathEffect.CreateDash(new float[] { 2, 2 }, 0)
+            PathEffect = RadialDashEffect
         };
 
         // Draw Concentric Circles/Ellipses

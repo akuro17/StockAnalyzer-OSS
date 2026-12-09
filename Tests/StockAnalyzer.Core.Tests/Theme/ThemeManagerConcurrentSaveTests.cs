@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
+using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Theme;
 using Xunit;
 
@@ -44,6 +46,43 @@ public sealed class ThemeManagerConcurrentSaveTests : IDisposable
         Assert.DoesNotContain("Failed to save theme", captured.ToString());
         using var doc = JsonDocument.Parse(File.ReadAllText(path));
         Assert.Equal(JsonValueKind.Object, doc.RootElement.ValueKind);
+    }
+
+    [Fact]
+    public async Task ConcurrentGetCurrentColorsAndMutations_ReturnConsistentImmutableSnapshots()
+    {
+        string path = Path.Combine(_directory, "concurrent_theme.json");
+        var manager = new ThemeManager(null, path);
+        var original = Console.Out;
+        Console.SetOut(TextWriter.Null);
+        try
+        {
+            Task writers = Task.WhenAll(Enumerable.Range(0, 40).Select(i => Task.Run(() =>
+            {
+                manager.SetThemeMode((i & 1) == 0 ? AppThemeMode.Dark : AppThemeMode.Light);
+                manager.ChangeTheme((i & 1) == 0 ? ThemeColors.Dark : ThemeColors.Light);
+            })));
+
+            Task readers = Task.WhenAll(Enumerable.Range(0, 40).Select(readerIdx => Task.Run(() =>
+            {
+                _ = readerIdx;
+                for (int r = 0; r < 50; r++)
+                {
+                    IReadOnlyDictionary<ThemeColorKey, IndicatorColor> snapshot = manager.GetCurrentColors();
+                    Assert.Equal(28, snapshot.Count);
+                    foreach (var kv in snapshot)
+                    {
+                        Assert.True(Enum.IsDefined(kv.Key));
+                    }
+                }
+            })));
+
+            await Task.WhenAll(writers, readers);
+        }
+        finally
+        {
+            Console.SetOut(original);
+        }
     }
 }
 

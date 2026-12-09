@@ -1393,6 +1393,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                             rawSecondaryCandlesBySymbol = new Dictionary<string, IReadOnlyList<CoreCandleData>>(StringComparer.OrdinalIgnoreCase);
                             DateTime primaryEndDate = targetCandles[^1].Timestamp.Date;
                             var selfSource = extensionActive ? targetCandles : snapshotCandles;
+                            var externalMtf = new List<string>(mtfComparisonSymbols.Count);
 
                             foreach (var sym in mtfComparisonSymbols)
                             {
@@ -1401,40 +1402,62 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                                 {
                                     rawSecondaryCandlesBySymbol[sym] = selfSource;
                                     rawSecondaryCandlesBySymbol[symbol] = selfSource;
-                                    continue;
+                                }
+                                else
+                                {
+                                    externalMtf.Add(sym);
+                                }
+                            }
+
+                            if (externalMtf.Count > 0)
+                            {
+                                var loadedMtfArrays = new CoreCandleData[externalMtf.Count][];
+                                int maxParallel = Math.Clamp(Environment.ProcessorCount, 2, 4);
+                                using var mtfGate = new SemaphoreSlim(maxParallel, maxParallel);
+                                var loadTasks = new Task[externalMtf.Count];
+                                for (int idx = 0; idx < externalMtf.Count; idx++)
+                                {
+                                    int slotIdx = idx;
+                                    string sym = externalMtf[slotIdx];
+                                    loadTasks[slotIdx] = Task.Run(async () =>
+                                    {
+                                        await mtfGate.WaitAsync(cts.Token).ConfigureAwait(false);
+                                        try
+                                        {
+                                            cts.Token.ThrowIfCancellationRequested();
+                                            var loadedRaw = await dataService.LoadCandlesAsync(sym, TimeFrame.D1, 0).ConfigureAwait(false);
+                                            loadedMtfArrays[slotIdx] = SliceRawCandlesUpToDate(loadedRaw, primaryEndDate);
+                                        }
+                                        catch (OperationCanceledException)
+                                        {
+                                            throw;
+                                        }
+                                        catch (Exception ex)
+                                        {
+                                            System.Diagnostics.Debug.WriteLine($"Error loading raw comparison data for {sym}: {ex.Message}");
+                                            loadedMtfArrays[slotIdx] = Array.Empty<CoreCandleData>();
+                                        }
+                                        finally
+                                        {
+                                            mtfGate.Release();
+                                        }
+                                    }, cts.Token);
                                 }
 
-                                CoreCandleData[] rawArray;
                                 try
                                 {
-                                    var loadedRaw = await dataService.LoadCandlesAsync(sym, TimeFrame.D1, 0).ConfigureAwait(false);
-                                    if (loadedRaw != null && loadedRaw.Count > 0)
-                                    {
-                                        var filtered = new List<CoreCandleData>(loadedRaw.Count);
-                                        for (int i = 0; i < loadedRaw.Count; i++)
-                                        {
-                                            var c = loadedRaw[i];
-                                            if (c.Timestamp.Date <= primaryEndDate)
-                                            {
-                                                filtered.Add(new CoreCandleData(c.Timestamp, c.Open, c.High, c.Low, c.Close, c.Volume));
-                                            }
-                                        }
-                                        rawArray = filtered.ToArray();
-                                    }
-                                    else
-                                    {
-                                        rawArray = Array.Empty<CoreCandleData>();
-                                    }
+                                    await Task.WhenAll(loadTasks).ConfigureAwait(false);
                                 }
-                                catch (OperationCanceledException) { return; }
-                                catch (Exception ex)
+                                catch (OperationCanceledException)
                                 {
-                                    System.Diagnostics.Debug.WriteLine($"Error loading raw comparison data for {sym}: {ex.Message}");
-                                    rawArray = Array.Empty<CoreCandleData>();
+                                    return;
                                 }
 
                                 // Always register the requested key (even when empty) so missing market data yields all-nulls rather than a contract error.
-                                rawSecondaryCandlesBySymbol[sym] = rawArray;
+                                for (int i = 0; i < externalMtf.Count; i++)
+                                {
+                                    rawSecondaryCandlesBySymbol[externalMtf[i]] = loadedMtfArrays[i];
+                                }
                             }
                         }
                     }
@@ -4516,6 +4539,71 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     public RenderReason ConsumeRenderReason()
     {
         return (RenderReason)Interlocked.Exchange(ref _accumulatedRenderReason, 0);
+    }
+
+    internal static CoreCandleData[] SliceRawCandlesUpToDate(IReadOnlyList<CandleData>? loadedRaw, DateTime primaryEndDate)
+    {
+        if (loadedRaw == null || loadedRaw.Count == 0)
+        {
+            return Array.Empty<CoreCandleData>();
+        }
+
+        int n = loadedRaw.Count;
+        // Fast path when chronologically ascending (standard Parquet storage order): binary search for cutoff and allocate exact-sized array once.
+        if (loadedRaw[0].Timestamp.Date <= loadedRaw[n - 1].Timestamp.Date)
+        {
+            int count;
+            if (loadedRaw[n - 1].Timestamp.Date <= primaryEndDate)
+            {
+                count = n;
+            }
+            else if (loadedRaw[0].Timestamp.Date > primaryEndDate)
+            {
+                return Array.Empty<CoreCandleData>();
+            }
+            else
+            {
+                int lo = 0;
+                int hi = n;
+                while (lo < hi)
+                {
+                    int mid = lo + ((hi - lo) >> 1);
+                    if (loadedRaw[mid].Timestamp.Date <= primaryEndDate)
+                    {
+                        lo = mid + 1;
+                    }
+                    else
+                    {
+                        hi = mid;
+                    }
+                }
+                count = lo;
+            }
+
+            if (count == 0)
+            {
+                return Array.Empty<CoreCandleData>();
+            }
+
+            var exact = new CoreCandleData[count];
+            for (int i = 0; i < count; i++)
+            {
+                var c = loadedRaw[i];
+                exact[i] = new CoreCandleData(c.Timestamp, c.Open, c.High, c.Low, c.Close, c.Volume);
+            }
+            return exact;
+        }
+
+        var filtered = new List<CoreCandleData>(n);
+        for (int i = 0; i < n; i++)
+        {
+            var c = loadedRaw[i];
+            if (c.Timestamp.Date <= primaryEndDate)
+            {
+                filtered.Add(new CoreCandleData(c.Timestamp, c.Open, c.High, c.Low, c.Close, c.Volume));
+            }
+        }
+        return filtered.Count == 0 ? Array.Empty<CoreCandleData>() : filtered.ToArray();
     }
 }
 

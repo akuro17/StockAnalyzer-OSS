@@ -366,5 +366,38 @@ namespace StockAnalyzer.Core.Tests.MathUtils
             Assert.True(EgarchMath.IsSigmaPlausible(Math.Sqrt(init.MinVariance), init, 0.0, 50.0));
             Assert.False(EgarchMath.IsSigmaPlausible(Math.Sqrt(init.MinVariance), init, 0.01, 50.0));
         }
+
+        [Fact]
+        public void TryCreateInitialization_DenormalMeanSquareUnderflowsMinVariance_ReturnsFalse()
+        {
+            double[] denormalReturns = { 1e-161, -1e-161, 1e-161, -1e-161 };
+            Assert.False(EgarchMath.TryCreateInitialization(denormalReturns, out _));
+        }
+
+        [Fact]
+        public void Fit_ParameterCountExceedingStackAllocThreshold_ThrowsArgumentOutOfRangeException()
+        {
+            Assert.Throws<ArgumentOutOfRangeException>(() =>
+            {
+                int excessiveP = 200;
+                int excessiveQ = 200;
+                var theta = new double[EgarchMath.ParameterCount(excessiveP, excessiveQ)];
+                EgarchMath.Fit(new double[100], excessiveP, excessiveQ, theta);
+            });
+        }
+
+        [Fact]
+        public void LogLikelihood_ExtremeVarianceExplosion_ReturnsNegativeInfinityWithoutNaN()
+        {
+            double[] window = Series(60, 13, 0.0, 0.02, 0.15, -0.08, 0.95);
+            Assert.True(EgarchMath.TryCreateInitialization(window, out var init));
+
+            double[] returns = { 0.0, 100.0, 0.0 };
+            // Non-finite omega guarantees !double.IsFinite(ln) at t=0 and fails closed to -Infinity instead of propagating NaN.
+            double[] theta = { 0.0, double.PositiveInfinity, 0.1, -0.05, 0.9 };
+
+            double ll = EgarchMath.LogLikelihood(returns, theta, 1, 1, init);
+            Assert.Equal(double.NegativeInfinity, ll);
+        }
     }
 }

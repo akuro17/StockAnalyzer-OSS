@@ -7,8 +7,9 @@ using StockAnalyzer.Core.Models;
 
 namespace StockAnalyzer.Avalonia.Drawing.Renderers;
 
-public sealed class HoughParabolicCurveRenderer
+public sealed class HoughParabolicCurveRenderer : IDisposable
 {
+    private readonly NativeResourceGate _gate = new();
     private readonly SKPath _path = new();
     private readonly SKPaint _fillPaint = new() { Style = SKPaintStyle.Fill, IsAntialias = true };
     private readonly SKPaint _linePaint = new() { Style = SKPaintStyle.Stroke, IsAntialias = true };
@@ -17,10 +18,36 @@ public sealed class HoughParabolicCurveRenderer
 
     public void InvalidateCache()
     {
-        _path.Reset();
+        lock (_gate.SyncRoot)
+        {
+            if (_gate.IsDisposed) return;
+            _path.Reset();
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_gate.SyncRoot)
+        {
+            if (!_gate.TryMarkDisposed()) return;
+            _path.Dispose();
+            _fillPaint.Dispose();
+            _linePaint.Dispose();
+            _textPaint.Dispose();
+            _textBgPaint.Dispose();
+        }
     }
 
     public void Render(SKCanvas canvas, IChartObject obj, ICoordinateTransform transform, bool isSelected)
+    {
+        lock (_gate.SyncRoot)
+        {
+            if (_gate.IsDisposed) return;
+            RenderCore(canvas, obj, transform, isSelected);
+        }
+    }
+
+    private void RenderCore(SKCanvas canvas, IChartObject obj, ICoordinateTransform transform, bool isSelected)
     {
         if (obj is not HoughParabolicCurveObject drawing || drawing.Points.Count < 2) return;
 

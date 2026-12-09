@@ -160,4 +160,12 @@ public interface IScreenerService
         int count,
         CancellationToken ct)
         => throw new NotSupportedException($"{GetType().Name} does not read the bars of a selection.");
+
+    /// <summary>
+    /// A screener whose scans also tell <paramref name="onSymbolFault"/> about each symbol whose evaluation threw. A scan counts such a symbol as not met, so a caller that
+    /// must tell "not met" from "could not be evaluated" scans through the returned screener. The callback can run on a scan thread. A service that cannot report them
+    /// refuses instead of letting a fault read as "not met".
+    /// </summary>
+    IScreenerService ReportingSymbolFaults(Action<string, Exception> onSymbolFault)
+        => throw new NotSupportedException($"{GetType().Name} does not report the symbols whose evaluation failed.");
 }

@@ -34,8 +34,17 @@ public partial class BundledSignalCondition : ObservableObject
     [ObservableProperty]
     private string _statusText = "-";
 
+    /// <summary>Why the bundle could not be evaluated (the status is then "-"), as shown to the user; null when it was. Never saved: it belongs to the last evaluation of this run.</summary>
+    [ObservableProperty]
+    [property: JsonIgnore]
+    private string? _statusReason;
+
     [JsonInclude]
     public ObservableCollection<ScreenerIndicatorEntry> Conditions { get; set; } = new();
+
+    /// <summary>The AND/OR structure over <see cref="Conditions"/> (<see cref="SignalBundleStructure"/>); null means their AND.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SignalConditionNode? Structure { get; set; }
 
     public BundledSignalCondition()
     {

@@ -174,7 +174,7 @@ public sealed class ExecutionToolsTests : IDisposable
 
     private static readonly string[] ExecutionToolNames = { "sa_start_training", "sa_get_training_status", "sa_cancel_training", "sa_run_onnx_prediction", "sa_start_rl_training", "sa_start_portfolio_rl_training", "sa_get_rl_playback", "sa_get_model_attention", "sa_list_training_jobs" };
 
-    // ---- training limits: only a host that passes a source reads the user's files --------------------------------------------------
+    // ---- training limits: the user's training files need a source; the performance profile file is read without one ----------------
 
     [Fact]
     public void WithoutALimitSource_TheCompositionHoldsNothingThatReadsTheUsersTrainingFiles()
@@ -186,7 +186,8 @@ public sealed class ExecutionToolsTests : IDisposable
 
         Assert.Null(without.Services.GetService<StockAnalyzer.Core.Services.ITrainingLimitSource>());
         Assert.Null(without.Services.GetService<StockAnalyzer.Core.Services.ITrainingResourceSettings>());
-        Assert.Null(without.Services.GetService<StockAnalyzer.Core.Services.IPerformanceProfileService>());
+        // The read-only core always registers a performance profile (memory budget of the host); it refuses every change.
+        Assert.IsType<StockAnalyzer.Core.Services.ReadOnlyPerformanceProfileService>(without.Services.GetService<StockAnalyzer.Core.Services.IPerformanceProfileService>());
         Assert.Same(source, withOne.Services.GetService<StockAnalyzer.Core.Services.ITrainingLimitSource>());
     }
 

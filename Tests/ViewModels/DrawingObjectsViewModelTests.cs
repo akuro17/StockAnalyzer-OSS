@@ -61,9 +61,7 @@ public class DrawingObjectsViewModelTests
         public Task ShowTrainingWizardDialogAsync() => throw new NotImplementedException();
         public Task<StockAnalyzer.Avalonia.Models.BulkTagEditResult?> ShowBulkTagEditDialogAsync(IEnumerable<string> existingTags) => throw new NotImplementedException();
         public Task<StockAnalyzer.Avalonia.ViewModels.Backtest.ConditionGroupEditResult?> ShowConditionGroupEditDialogAsync(StockAnalyzer.Avalonia.ViewModels.Dialogs.ConditionGroupEditDialogViewModel viewModel) => throw new NotImplementedException();
-        public Task<bool> ShowEditTickerNotesDialogAsync(string ticker, decimal? longVal = null, decimal? exitLong = null, decimal? stopLossLong = null, decimal? shortVal = null, decimal? exitShort = null, decimal? stopLossShort = null, string? reminder = null, Action<decimal?, decimal?, decimal?, decimal?, decimal?, decimal?, string?>? onSave = null) => throw new NotImplementedException();
-        [Obsolete]
-        public Task<bool> ShowEditTickerNotesDialogAsync(string ticker, decimal? entryPrice, decimal? targetPrice, decimal? stopLoss, string? reminder, Action<decimal?, decimal?, decimal?, string?>? onSave) => throw new NotImplementedException();
+        public Task<bool> ShowEditTickerNotesDialogAsync(string ticker, decimal? longVal = null, decimal? exitLong = null, decimal? stopLossLong = null, decimal? shortVal = null, decimal? exitShort = null, decimal? stopLossShort = null, string? reminder = null, Action? onSave = null) => throw new NotImplementedException();
         public Task ShowNoteTrashDialogAsync(StockAnalyzer.Avalonia.ViewModels.Notes.NoteTrashInitialTab initialTab = StockAnalyzer.Avalonia.ViewModels.Notes.NoteTrashInitialTab.Deleted) => throw new NotImplementedException();
         public IMultiSyncProgressSession CreateMultiSyncProgressSession() => throw new NotImplementedException();
         public Task<StockAnalyzer.Core.Services.PythonSetupDecision> ShowPythonSetupConfirmationAsync() => throw new NotImplementedException();

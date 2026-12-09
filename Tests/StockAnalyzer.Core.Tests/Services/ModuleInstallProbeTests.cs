@@ -147,5 +147,36 @@ namespace StockAnalyzer.Core.Tests.Services
 
             Assert.Equal(ModuleInstallState.Failed, state);
         }
+
+        [Fact]
+        public void ClassifyBatch_MixedJsonOutput_ReturnsPerModuleInstalledOrMissing()
+        {
+            var states = ModuleInstallProbe.ClassifyBatch(
+                new[] { "numpy", "missing_mod", "torch" },
+                startFailed: false,
+                timedOut: false,
+                exitCode: 0,
+                output: "{\"numpy\":true,\"missing_mod\":false,\"torch\":true}\n");
+
+            Assert.Equal(ModuleInstallState.Installed, states["numpy"]);
+            Assert.Equal(ModuleInstallState.Missing, states["missing_mod"]);
+            Assert.Equal(ModuleInstallState.Installed, states["torch"]);
+        }
+
+        [Fact]
+        public void ClassifyBatch_TimeoutOrInvalidOutput_FailsClosed()
+        {
+            var timedOut = ModuleInstallProbe.ClassifyBatch(new[] { "numpy", "torch" }, startFailed: false, timedOut: true, exitCode: null, output: null);
+            Assert.Equal(ModuleInstallState.TimedOut, timedOut["numpy"]);
+            Assert.Equal(ModuleInstallState.TimedOut, timedOut["torch"]);
+
+            var malformed = ModuleInstallProbe.ClassifyBatch(new[] { "numpy", "torch" }, startFailed: false, timedOut: false, exitCode: 0, output: "not json");
+            Assert.Equal(ModuleInstallState.Failed, malformed["numpy"]);
+            Assert.Equal(ModuleInstallState.Failed, malformed["torch"]);
+
+            var partial = ModuleInstallProbe.ClassifyBatch(new[] { "numpy", "torch" }, startFailed: false, timedOut: false, exitCode: 0, output: "{\"numpy\":true}");
+            Assert.Equal(ModuleInstallState.Installed, partial["numpy"]);
+            Assert.Equal(ModuleInstallState.Failed, partial["torch"]);
+        }
     }
 }

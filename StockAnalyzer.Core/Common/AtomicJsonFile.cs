@@ -49,7 +49,7 @@ public static class AtomicJsonFile
     /// </summary>
     public static async Task SaveAsync<T>(string filePath, T data, JsonSerializerOptions? options = null, bool preserveBackup = false)
     {
-        string tempPath = filePath + TemporarySuffix;
+        string tempPath = $"{filePath}.{Guid.NewGuid():N}{TemporarySuffix}";
         try
         {
             var directory = Path.GetDirectoryName(filePath);
@@ -58,7 +58,7 @@ public static class AtomicJsonFile
                 Directory.CreateDirectory(directory);
             }
 
-            using (var stream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, StreamBufferSize, useAsync: true))
+            using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, StreamBufferSize, useAsync: true))
             {
                 await JsonSerializer.SerializeAsync(stream, data, options);
             }
@@ -81,7 +81,7 @@ public static class AtomicJsonFile
     /// </summary>
     public static void Save<T>(string filePath, T data, JsonSerializerOptions? options = null, bool preserveBackup = false)
     {
-        string tempPath = filePath + TemporarySuffix;
+        string tempPath = $"{filePath}.{Guid.NewGuid():N}{TemporarySuffix}";
         try
         {
             var directory = Path.GetDirectoryName(filePath);
@@ -90,7 +90,7 @@ public static class AtomicJsonFile
                 Directory.CreateDirectory(directory);
             }
 
-            using (var stream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 JsonSerializer.Serialize(stream, data, options);
             }

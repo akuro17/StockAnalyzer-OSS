@@ -730,7 +730,7 @@ public sealed class DiscussionHubElectionTests : IDisposable
         };
 
         DiscussionReply[] replies = await Task.WhenAll(Enumerable.Range(0, 40).Select(_ =>
-            DiscussionPipeClient.CallAsync(name, new DiscussionRequest("read", "x", "{}"), CancellationToken.None)));
+            DiscussionPipeClient.CallAsync(name, new DiscussionRequest("read", "x", "{}"), CancellationToken.None, DiscussionRouterTestFactory.ToleratedCallConnectTimeoutMs)));
 
         Assert.All(replies, reply => Assert.True(reply.IsOk, reply.Failure?.Message));
         Assert.Equal(40, board.Calls);

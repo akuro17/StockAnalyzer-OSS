@@ -35,13 +35,36 @@ namespace StockAnalyzer.Core.Tests.MathUtils
             MesaMath.CalculateMesa(ReferenceSeries(), 0.5, 0.05, mama, fama);
 
             AssertClose(99.02481689370177, mama[31]);
-            AssertClose(101.0592699314565, mama[50]);
-            AssertClose(105.3233606474809, mama[100]);
-            AssertClose(113.53858067892502, mama[199]);
+            AssertClose(100.77094121192656, mama[50]);
+            AssertClose(107.36176428952305, mama[100]);
+            AssertClose(114.56958691602985, mama[199]);
             AssertClose(99.02481689370177, fama[31]);
-            AssertClose(100.05417914357918, fama[50]);
-            AssertClose(103.00178736986493, fama[100]);
-            AssertClose(108.7959841924193, fama[199]);
+            AssertClose(100.68842597714868, fama[50]);
+            AssertClose(103.96356480263114, fama[100]);
+            AssertClose(109.56329044592542, fama[199]);
+        }
+
+        [Theory]
+        [InlineData(16, 0.10, 0.14)] // 2 / (16 + 1) ≈ 0.1176; buggy forward Burg shifted period to ~12.5 (alpha ≈ 0.148)
+        [InlineData(8, 0.19, 0.25)]  // 2 / (8 + 1)  ≈ 0.2222; buggy forward Burg shifted period to ~4.9  (alpha ≈ 0.340)
+        public void Mesa_PureSineWave_TracksAlphaNearTrueCyclePeriod(int period, double minExpectedAlpha, double maxExpectedAlpha)
+        {
+            int n = MesaMath.WindowSize + 2;
+            var prices = new double[n];
+            for (int i = 0; i < n; i++)
+            {
+                prices[i] = 100.0 + 10.0 * Math.Sin(2.0 * Math.PI * i / period);
+            }
+
+            var mama = new double[n];
+            var fama = new double[n];
+            MesaMath.CalculateMesa(prices, 0.5, 0.05, mama, fama);
+
+            // mama[WindowSize - 1] == prices[WindowSize - 1]; one step later, mama[W] = alpha * prices[W] + (1 - alpha) * prices[W - 1].
+            double denom = prices[MesaMath.WindowSize] - prices[MesaMath.WindowSize - 1];
+            Assert.True(Math.Abs(denom) > 1e-6);
+            double observedAlpha = (mama[MesaMath.WindowSize] - prices[MesaMath.WindowSize - 1]) / denom;
+            Assert.InRange(observedAlpha, minExpectedAlpha, maxExpectedAlpha);
         }
 
         [Fact]

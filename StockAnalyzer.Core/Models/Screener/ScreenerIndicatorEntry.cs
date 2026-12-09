@@ -56,15 +56,16 @@ public partial class ScreenerIndicatorEntry : ObservableObject, IScreeningCondit
                 RightStringValue);
         }
 
-        decimal? leftValNullable = ScreenerValueExtractor.Default.ExtractValueNullable(LeftHand, candles, metadata, secondary, symbol, evaluationContext);
+        (decimal? leftValNullable, bool leftIsLowerBound) = ScreenerValueExtractor.Default.ExtractValueWithLowerBound(
+            LeftHand, candles, metadata, secondary, symbol, evaluationContext);
         if (!leftValNullable.HasValue) return false;
 
-        decimal? rightValNullable = TargetMode == RightHandTargetMode.NumericValue
-            ? RightNumericValue
-            : ScreenerValueExtractor.Default.ExtractValueNullable(RightHand, candles, metadata, secondary, symbol, evaluationContext);
+        (decimal? rightValNullable, bool rightIsLowerBound) = TargetMode == RightHandTargetMode.NumericValue
+            ? (RightNumericValue, false)
+            : ScreenerValueExtractor.Default.ExtractValueWithLowerBound(RightHand, candles, metadata, secondary, symbol, evaluationContext);
         if (!rightValNullable.HasValue) return false;
 
-        return ScreenerComparison.Compare(Operator, leftValNullable.Value, rightValNullable.Value);
+        return ScreenerComparison.Compare(Operator, leftValNullable.Value, leftIsLowerBound, rightValNullable.Value, rightIsLowerBound);
     }
 
     public ValueTask<bool> IsMetAsync(IReadOnlyList<CandleData> candles)
@@ -121,15 +122,15 @@ public partial class ScreenerIndicatorEntry : ObservableObject, IScreeningCondit
                 RightStringValue);
         }
 
-        decimal? left = ValueOnBars(LeftHand, bars, metadata, secondary, symbol, evaluationContext);
+        (decimal? left, bool leftIsLowerBound) = ValueOnBarsWithLowerBound(LeftHand, bars, metadata, secondary, symbol, evaluationContext);
         if (!left.HasValue) return false;
 
-        decimal? right = TargetMode == RightHandTargetMode.NumericValue
-            ? RightNumericValue
-            : ValueOnBars(RightHand, bars, metadata, secondary, symbol, evaluationContext);
+        (decimal? right, bool rightIsLowerBound) = TargetMode == RightHandTargetMode.NumericValue
+            ? (RightNumericValue, false)
+            : ValueOnBarsWithLowerBound(RightHand, bars, metadata, secondary, symbol, evaluationContext);
         if (!right.HasValue) return false;
 
-        return ScreenerComparison.Compare(Operator, left.Value, right.Value);
+        return ScreenerComparison.Compare(Operator, left.Value, leftIsLowerBound, right.Value, rightIsLowerBound);
     }
 
     public ValueTask<bool> IsMetOnBarsAsync(IScreenerBarSet bars, Portfolio.TickerMetadata metadata, IScreenerSecondaryCandles? secondary = null)
@@ -143,7 +144,7 @@ public partial class ScreenerIndicatorEntry : ObservableObject, IScreeningCondit
         IScreenerEvaluationContext? evaluationContext = null)
         => ValueTask.FromResult(IsMetOnBars(bars, metadata, secondary, symbol, evaluationContext));
 
-    private static decimal? ValueOnBars(
+    private static (decimal? Value, bool IsLowerBound) ValueOnBarsWithLowerBound(
         ScreenerIndicatorSideConfig side,
         IScreenerBarSet bars,
         Portfolio.TickerMetadata metadata,
@@ -155,10 +156,10 @@ public partial class ScreenerIndicatorEntry : ObservableObject, IScreeningCondit
         if (!DataServiceTimeFrames.Supported.Contains(frame))
         {
             ScreenerValueExtractor.Default.Faults.Warn(ScreenerFaultLog.SiteIndicatorCalculate, $"Time frame '{frame}' is not served by the data layer; the side has no value.");
-            return null;
+            return (null, false);
         }
 
-        return ScreenerValueExtractor.Default.ExtractValueNullableOnSideFrame(side, bars.GetCore(frame), metadata, secondary, symbol, evaluationContext);
+        return ScreenerValueExtractor.Default.ExtractValueOnSideFrameWithLowerBound(side, bars.GetCore(frame), metadata, secondary, symbol, evaluationContext);
     }
 
     /// <summary>

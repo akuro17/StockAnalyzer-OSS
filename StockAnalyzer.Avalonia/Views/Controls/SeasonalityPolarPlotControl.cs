@@ -22,7 +22,7 @@ namespace StockAnalyzer.Avalonia.Views.Controls;
 /// lease. The Skia draw path allocates nothing per paint (cached layout arrays and palette
 /// conversion); one small draw operation is constructed per paint, as ChartBaseControl does.
 /// </summary>
-public sealed class SeasonalityPolarPlotControl : Control
+public sealed class SeasonalityPolarPlotControl : Control, IDisposable
 {
     private const float CenterCrossHalfLength = 5f;
     internal const float MonthLabelGap = 4f;
@@ -92,19 +92,22 @@ public sealed class SeasonalityPolarPlotControl : Control
             nameof(EndpointMarkerRadius),
             StockAnalyzer.Core.Models.Settings.ChartSettingsConstants.DefaultSeasonalityEndpointMarkerRadius);
 
-    private readonly SKPaint _tracePaint = new() { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = RecentTraceStrokeWidth };
-    private readonly SKPaint _meanPathPaint = new() { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = MeanPathStrokeWidth };
-    private readonly SKPathEffect _meanPathDash = SKPathEffect.CreateDash(new[] { 6f, 4f }, 0f);
-    private readonly SKPathEffect _gridDash = SKPathEffect.CreateDash(new[] { 3f, 3f }, 0f);
+    private static readonly SKPathEffect MeanPathDash = SKPathEffect.CreateDash(new[] { 6f, 4f }, 0f);
+    private static readonly SKPathEffect GridDash = SKPathEffect.CreateDash(new[] { 3f, 3f }, 0f);
+
+    private readonly object _renderSync = new();
+    private SKPaint _tracePaint = new() { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = RecentTraceStrokeWidth };
+    private SKPaint _meanPathPaint = new() { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = MeanPathStrokeWidth };
     // Improvement C-1: the concentric rho circles and the twelve month spokes render antialiased so
     // the clock frame reads as smooth curves/lines instead of stair-stepped pixels.
-    private readonly SKPaint _gridPaint = new() { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 1f };
-    private readonly SKPaint _axisPaint = new() { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 1f };
-    private readonly SKPaint _labelPaint = new() { IsAntialias = true, Style = SKPaintStyle.Fill, TextSize = DefaultLabelTextSize };
-    private readonly SKPaint _legendSwatchPaint = new() { IsAntialias = true, Style = SKPaintStyle.Fill };
-    private readonly SKPaint _endpointMarkerFillPaint = new() { IsAntialias = true, Style = SKPaintStyle.Fill };
-    private readonly SKPaint _endpointMarkerRingPaint = new() { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 1.5f };
-    private readonly SKPath _traceClipPath = new();
+    private SKPaint _gridPaint = new() { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 1f };
+    private SKPaint _axisPaint = new() { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 1f };
+    private SKPaint _labelPaint = new() { IsAntialias = true, Style = SKPaintStyle.Fill, TextSize = DefaultLabelTextSize };
+    private SKPaint _legendSwatchPaint = new() { IsAntialias = true, Style = SKPaintStyle.Fill };
+    private SKPaint _endpointMarkerFillPaint = new() { IsAntialias = true, Style = SKPaintStyle.Fill };
+    private SKPaint _endpointMarkerRingPaint = new() { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 1.5f };
+    private SKPath _traceClipPath = new();
+    private bool _skiaResourcesReleased;
     private SeasonalityChartResult? _layoutResult;
     private decimal? _layoutRhoStep;
     private bool _layoutUsesVisibleRangeOrigin;
@@ -305,6 +308,50 @@ public sealed class SeasonalityPolarPlotControl : Control
         return true;
     }
 
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        ReleaseSkiaResources();
+        base.OnDetachedFromVisualTree(e);
+    }
+
+    public void Dispose()
+    {
+        ReleaseSkiaResources();
+    }
+
+    private void EnsureSkiaResourcesLocked()
+    {
+        if (!_skiaResourcesReleased) return;
+        _tracePaint = new() { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = RecentTraceStrokeWidth };
+        _meanPathPaint = new() { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = MeanPathStrokeWidth };
+        _gridPaint = new() { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 1f };
+        _axisPaint = new() { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 1f };
+        _labelPaint = new() { IsAntialias = true, Style = SKPaintStyle.Fill, TextSize = DefaultLabelTextSize };
+        _legendSwatchPaint = new() { IsAntialias = true, Style = SKPaintStyle.Fill };
+        _endpointMarkerFillPaint = new() { IsAntialias = true, Style = SKPaintStyle.Fill };
+        _endpointMarkerRingPaint = new() { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 1.5f };
+        _traceClipPath = new();
+        _skiaResourcesReleased = false;
+    }
+
+    private void ReleaseSkiaResources()
+    {
+        lock (_renderSync)
+        {
+            if (_skiaResourcesReleased) return;
+            _skiaResourcesReleased = true;
+            _tracePaint.Dispose();
+            _meanPathPaint.Dispose();
+            _gridPaint.Dispose();
+            _axisPaint.Dispose();
+            _labelPaint.Dispose();
+            _legendSwatchPaint.Dispose();
+            _endpointMarkerFillPaint.Dispose();
+            _endpointMarkerRingPaint.Dispose();
+            _traceClipPath.Dispose();
+        }
+    }
+
     // internal for the off-thread render regression test: this method and everything it calls run on
     // the render thread and must not read a StyledProperty (see the snapshot comment in Render).
     internal void RenderSkia(
@@ -367,22 +414,26 @@ public sealed class SeasonalityPolarPlotControl : Control
         global::StockAnalyzer.Avalonia.App? app = global::StockAnalyzer.Avalonia.App.Current;
         ThemeColors theme = app?.Services?.GetService<IThemeManager>()?.CurrentTheme ?? ThemeColors.Dark;
 
-        DrawReferenceFrame(canvas, layout, centerX, centerY, scale, theme, gridOpacityPercent, gridDashed, axisTextSize);
-
-        _traceClipPath.Reset();
-        _traceClipPath.AddCircle(centerX, centerY, spokeOuter);
-        canvas.Save();
-        canvas.ClipPath(_traceClipPath, antialias: true);
-        DrawYearTraces(canvas, result, layout, centerX, centerY, scale, theme, palette, yearStates, out SKPoint? endpointMarkerPos, out SKColor? endpointMarkerColor);
-        DrawMeanPaths(canvas, result, layout, centerX, centerY, scale, theme, palette);
-        canvas.Restore();
-
-        if (endpointMarkerPos is { } markerPoint && endpointMarkerColor is { } markerColor)
+        lock (_renderSync)
         {
-            DrawEndpointMarker(canvas, markerPoint, markerColor, theme, endpointMarkerRadius);
-        }
+            EnsureSkiaResourcesLocked();
+            DrawReferenceFrame(canvas, layout, centerX, centerY, scale, theme, gridOpacityPercent, gridDashed, axisTextSize);
 
-        SeasonalityLegendRenderer.Draw(canvas, layout.LegendEntries, bounds, (float)bounds.Right, theme, palette, yearStates, legendTextSize, legendScrollOffset, legendSignColors, _labelPaint, _legendSwatchPaint);
+            _traceClipPath.Reset();
+            _traceClipPath.AddCircle(centerX, centerY, spokeOuter);
+            canvas.Save();
+            canvas.ClipPath(_traceClipPath, antialias: true);
+            DrawYearTraces(canvas, result, layout, centerX, centerY, scale, theme, palette, yearStates, out SKPoint? endpointMarkerPos, out SKColor? endpointMarkerColor);
+            DrawMeanPaths(canvas, result, layout, centerX, centerY, scale, theme, palette);
+            canvas.Restore();
+
+            if (endpointMarkerPos is { } markerPoint && endpointMarkerColor is { } markerColor)
+            {
+                DrawEndpointMarker(canvas, markerPoint, markerColor, theme, endpointMarkerRadius);
+            }
+
+            SeasonalityLegendRenderer.Draw(canvas, layout.LegendEntries, bounds, (float)bounds.Right, theme, palette, yearStates, legendTextSize, legendScrollOffset, legendSignColors, _labelPaint, _legendSwatchPaint);
+        }
     }
 
     private void DrawReferenceFrame(
@@ -399,7 +450,7 @@ public sealed class SeasonalityPolarPlotControl : Control
         byte gridAlpha = (byte)(Math.Clamp(gridOpacityPercent, 10u, 100u) * 255u / 100u);
         byte axisAlpha = gridAlpha < 180 ? (byte)180 : gridAlpha;
         _gridPaint.Color = theme.AxisText.ToSkColor().WithAlpha(gridAlpha);
-        _gridPaint.PathEffect = gridDashed ? _gridDash : null;
+        _gridPaint.PathEffect = gridDashed ? GridDash : null;
         _axisPaint.Color = theme.AxisText.ToSkColor().WithAlpha(axisAlpha);
         _labelPaint.Color = theme.AxisText.ToSkColor();
         _labelPaint.TextSize = axisTextSize;
@@ -536,7 +587,7 @@ public sealed class SeasonalityPolarPlotControl : Control
             return;
         }
 
-        _meanPathPaint.PathEffect = _meanPathDash;
+        _meanPathPaint.PathEffect = MeanPathDash;
         int overlayDepth = result.CalendarYears.Count;
         for (int pathIndex = 0; pathIndex < result.MeanPaths.Count; pathIndex++)
         {

@@ -86,4 +86,25 @@ public class PngMetadataEncoderTests
         Assert.Contains("StockAnalyzer Chart - 8306-T (MITSUBISHI UFJ FINANCIAL GROUP)", resultText);
         Assert.DoesNotContain("MITSUBISHI UFJ FINANCIAL GROUP ", resultText);
     }
+
+    [Theory]
+    [InlineData(0xFFFFFFF4u)] // (int)(12 + 0xFFFFFFF4) == 0 -> infinite loop before fix
+    [InlineData(0x80000000u)] // negative nextOffset when cast to signed int
+    [InlineData(0x7FFFFFFFu)] // integer overflow beyond stream length
+    public void InjectMetadata_WithOverflowingChunkLength_ReturnsOriginalBytesSafely(uint maliciousChunkLength)
+    {
+        var forged = new byte[MinimalValidPng.Length];
+        Buffer.BlockCopy(MinimalValidPng, 0, forged, 0, MinimalValidPng.Length);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(forged.AsSpan(8, 4), maliciousChunkLength);
+
+        var result = PngMetadataEncoder.InjectMetadata(forged, new ChartImageMetadata { Symbol = "AAPL" });
+
+        Assert.Equal(forged, result);
+    }
+
+    [Fact]
+    public void InjectMetadata_NullMetadata_ThrowsArgumentNullException()
+    {
+        Assert.Throws<ArgumentNullException>(() => PngMetadataEncoder.InjectMetadata(MinimalValidPng, null!));
+    }
 }

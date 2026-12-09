@@ -32,6 +32,7 @@ public sealed partial class BacktestEngine : IBacktestEngine, IBacktestDiagnosti
     private readonly IIndicatorFactory _indicatorFactory;
     private readonly ILogger<BacktestEngine> _logger;
     private readonly IPerformanceProfileService? _performanceProfileService;
+    private readonly IResourceBudgetCoordinator? _resourceBudgetCoordinator;
 
     /// <summary>
     /// <paramref name="logger"/> defaults to null (null-object pattern via <see cref="NullLogger{T}"/>)
@@ -42,11 +43,13 @@ public sealed partial class BacktestEngine : IBacktestEngine, IBacktestDiagnosti
     public BacktestEngine(
         IIndicatorFactory indicatorFactory,
         ILogger<BacktestEngine>? logger = null,
-        IPerformanceProfileService? performanceProfileService = null)
+        IPerformanceProfileService? performanceProfileService = null,
+        IResourceBudgetCoordinator? resourceBudgetCoordinator = null)
     {
         _indicatorFactory = indicatorFactory ?? throw new ArgumentNullException(nameof(indicatorFactory));
         _logger = logger ?? NullLogger<BacktestEngine>.Instance;
         _performanceProfileService = performanceProfileService;
+        _resourceBudgetCoordinator = resourceBudgetCoordinator;
     }
 
     /// <summary>
@@ -119,6 +122,7 @@ public sealed partial class BacktestEngine : IBacktestEngine, IBacktestDiagnosti
 
         // A strategy call, kept outside the arithmetic scope below: an OverflowException from it is a strategy failure, never an engine diagnostic.
         IReadOnlyList<StrategyIndicatorRequest> requests = strategy.GetRequiredIndicators();
+        using IDisposable? workingMemoryLease = AcquireWorkingMemoryBudgetLease(input, requests, cancellationToken);
         IndicatorSeriesSet indicatorSeries;
         try
         {
@@ -1335,9 +1339,11 @@ public sealed partial class BacktestEngine : IBacktestEngine, IBacktestDiagnosti
             return config.SizingParameter;
         }
 
+        if (estimatePrice <= 0m) return 0m;
         decimal budget = equity * (entrySizeRatio ?? config.SizingParameter);
         if (budget <= config.CommissionFlat) return 0m;
         decimal denominator = (estimatePrice * config.InitialMarginRatio) + config.CommissionPerUnit;
+        if (denominator <= 0m) return 0m;
         return Math.Floor((budget - config.CommissionFlat) / denominator);
     }
 
@@ -1349,11 +1355,6 @@ public sealed partial class BacktestEngine : IBacktestEngine, IBacktestDiagnosti
     /// see docs/sa_implementation_plan_BacktestComparisonSignals section 3.2.4.</summary>
     private IndicatorSeriesSet PrepareIndicators(BacktestInput input, IReadOnlyList<StrategyIndicatorRequest> requests, CancellationToken cancellationToken)
     {
-        if (_performanceProfileService is not null)
-        {
-            EnforceWorkingMemoryBudget(input, requests);
-        }
-
         IReadOnlyDictionary<TimeFrame, IReadOnlyList<CandleData>>? foreignBars = input.AdditionalTimeframeBars?
             .ToDictionary(kvp => kvp.Key, kvp => (IReadOnlyList<CandleData>)kvp.Value);
 
@@ -1366,12 +1367,72 @@ public sealed partial class BacktestEngine : IBacktestEngine, IBacktestDiagnosti
             cancellationToken);
     }
 
-    private void EnforceWorkingMemoryBudget(BacktestInput input, IReadOnlyList<StrategyIndicatorRequest> requests)
+    private IDisposable? AcquireWorkingMemoryBudgetLease(
+        BacktestInput input,
+        IReadOnlyList<StrategyIndicatorRequest> requests,
+        CancellationToken cancellationToken)
+    {
+        if (_performanceProfileService is null && _resourceBudgetCoordinator is null)
+        {
+            return null;
+        }
+
+        long seriesBytes = EstimateWorkingMemoryBytes(input, requests);
+
+        if (_performanceProfileService is not null)
+        {
+            long budget = _performanceProfileService.ResolveEffectiveResources().MaxWorkingMemoryBudgetBytes.Value;
+            long warnThreshold = ResourceBudgetCoordinator.CeilingFor(budget);
+
+            if (seriesBytes > budget)
+            {
+                throw new ResourceBudgetExceededException(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"Estimated backtest indicator working memory ({seriesBytes:N0} bytes) exceeds active performance profile budget ({budget:N0} bytes)."),
+                    seriesBytes,
+                    budget);
+            }
+
+            if (seriesBytes > warnThreshold)
+            {
+                _logger.LogWarning(
+                    "Estimated backtest indicator working memory ({EstimatedBytes} bytes) exceeds 80% of active budget ({BudgetBytes} bytes).",
+                    seriesBytes,
+                    budget);
+            }
+        }
+
+        if (_resourceBudgetCoordinator is not null && seriesBytes > 0)
+        {
+            if (_resourceBudgetCoordinator.TryAcquire(seriesBytes, out IDisposable? lease))
+            {
+                return lease;
+            }
+
+            long ceiling = _resourceBudgetCoordinator.EffectiveCeilingBytes;
+            if (seriesBytes > ceiling)
+            {
+                throw new ResourceBudgetExceededException(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"Estimated backtest indicator working memory ({seriesBytes:N0} bytes) exceeds 80% budget ceiling ({ceiling:N0} bytes)."),
+                    seriesBytes,
+                    ceiling);
+            }
+
+            return _resourceBudgetCoordinator.AcquireAsync(seriesBytes, cancellationToken).AsTask().GetAwaiter().GetResult();
+        }
+
+        return null;
+    }
+
+    internal static long EstimateWorkingMemoryBytes(BacktestInput input, IReadOnlyList<StrategyIndicatorRequest> requests)
     {
         int primaryReqCount = 0;
         for (int i = 0; i < requests.Count; i++)
         {
-            if (requests[i].Frame == input.Frame)
+            if (requests[i].Frame is null || requests[i].Frame == input.Frame)
             {
                 primaryReqCount++;
             }
@@ -1382,6 +1443,11 @@ public sealed partial class BacktestEngine : IBacktestEngine, IBacktestDiagnosti
         {
             foreach (var kvp in extraFrames)
             {
+                if (kvp.Key == input.Frame)
+                {
+                    continue;
+                }
+
                 int frameReqCount = 0;
                 for (int i = 0; i < requests.Count; i++)
                 {
@@ -1396,24 +1462,7 @@ public sealed partial class BacktestEngine : IBacktestEngine, IBacktestDiagnosti
             }
         }
 
-        long budget = _performanceProfileService!.ResolveEffectiveResources().MaxWorkingMemoryBudgetBytes.Value;
-        long warnThreshold = (long)(budget * 0.80);
-
-        if (seriesBytes > budget)
-        {
-            throw new InvalidOperationException(
-                string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"Estimated backtest indicator working memory ({seriesBytes:N0} bytes) exceeds active performance profile budget ({budget:N0} bytes)."));
-        }
-
-        if (seriesBytes > warnThreshold)
-        {
-            _logger.LogWarning(
-                "Estimated backtest indicator working memory ({EstimatedBytes} bytes) exceeds 80% of active budget ({BudgetBytes} bytes).",
-                seriesBytes,
-                budget);
-        }
+        return seriesBytes;
     }
 
     private static long SaturatingAdd(long a, long b)

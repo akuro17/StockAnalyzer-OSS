@@ -27,7 +27,7 @@ public sealed class ScreenerCatalogForScreenerTests
     /// <summary>The types the Screener offers but the Backtest does not: registered, blocked for the Backtest, not blocked for the Screener.</summary>
     private static IndicatorType[] ScreenerOnlyTypes()
         => Factory.GetRegisteredTypes()
-            .Where(type => type != IndicatorType.Price && BacktestIndicatorEligibility.IsTypeBlocked(type) && !ScreenerIndicatorEligibility.IsTypeBlocked(type))
+            .Where(type => type != IndicatorType.Price && ScreenerIndicatorEligibility.IsTypeBlockedForScatter(type) && !ScreenerIndicatorEligibility.IsTypeBlocked(type))
             .OrderBy(type => type.ToString(), StringComparer.Ordinal)
             .ToArray();
 
@@ -42,9 +42,9 @@ public sealed class ScreenerCatalogForScreenerTests
         Assert.Equal(
             new[]
             {
-                IndicatorType.CointegrationSpread, IndicatorType.CrossTickerDtw, IndicatorType.GrangerCausality, IndicatorType.JohansenCointegration,
+                IndicatorType.CointegrationSpread, IndicatorType.CrossTickerDtw,IndicatorType.GrangerCausality, IndicatorType.JohansenCointegration,
                 IndicatorType.MansfieldRS, IndicatorType.MarketBreadth, IndicatorType.McClellanOscillator,
-                IndicatorType.PairRatio, IndicatorType.PairSpread, IndicatorType.Ratiocator, IndicatorType.RollingAlpha, IndicatorType.RollingBeta, IndicatorType.RollingRSquared,
+                IndicatorType.PairRatio, IndicatorType.PairSpread, IndicatorType.Ratiocator,IndicatorType.RollingAlpha, IndicatorType.RollingBeta, IndicatorType.RollingRSquared,
                 IndicatorType.TreynorRatio, IndicatorType.InformationRatio, IndicatorType.TrackingError, IndicatorType.RollingCovariance,
             }.OrderBy(type => type.ToString(), StringComparer.Ordinal),
             types);
@@ -56,13 +56,13 @@ public sealed class ScreenerCatalogForScreenerTests
     }
 
     [Fact]
-    public void GetCatalogItems_StillLeavesOutEveryTypeTheBacktestRefuses_Eight_Included()
+    public void GetCatalogItems_LeavesOutWhatTheBacktestRefuses_ExceptTheOptionalComparisonTypes()
     {
         var offered = Provider.GetCatalogItems(Factory).Where(i => i.CategoryType == ScreenerItemCategoryType.Indicator && i.IndicatorType != IndicatorType.Price)
             .Select(i => i.IndicatorType!.Value).ToHashSet();
 
         Assert.All(Factory.GetRegisteredTypes().Where(type => type != IndicatorType.Price), type =>
-            Assert.Equal(!BacktestIndicatorEligibility.IsTypeBlocked(type), offered.Contains(type)));
+            Assert.Equal(!BacktestIndicatorEligibility.IsTypeBlocked(type) || BacktestIndicatorEligibility.CrossTickerUnsupportedTypes.Contains(type), offered.Contains(type)));
         Assert.All(ScreenerOnlyTypes(), type => Assert.DoesNotContain(type, offered));
     }
 

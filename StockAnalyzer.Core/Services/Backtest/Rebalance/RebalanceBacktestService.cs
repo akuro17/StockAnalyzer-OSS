@@ -658,38 +658,42 @@ public sealed class RebalanceBacktestService : IRebalanceBacktestService
         bool needsSplitDividend = filterFiledCols.Any(k => ScreenerFiledInspector.RequiresSplitDividend(k.Member))
             || filedRankKeys.Any(k => ScreenerFiledInspector.RequiresSplitDividend(k.Member));
 
-        var barsBySymbol = new Dictionary<string, IReadOnlyList<CandleData>>(universe.Count, StringComparer.OrdinalIgnoreCase);
-        var lastDateUpToEnd = new Dictionary<string, DateOnly?>(universe.Count, StringComparer.OrdinalIgnoreCase);
-        var metadataBySymbol = new Dictionary<string, TickerMetadata?>(universe.Count, StringComparer.OrdinalIgnoreCase);
-        var factsBySymbol = new Dictionary<string, FundamentalsReadResult>(universe.Count, StringComparer.OrdinalIgnoreCase);
-        var splitBySymbol = new Dictionary<string, SplitDividendHistory>(universe.Count, StringComparer.OrdinalIgnoreCase);
+        int symbolCount = universe.Count;
+        var slots = new LoadedSymbolSlot[symbolCount];
+        int maxConcurrency = Math.Clamp(Environment.ProcessorCount, 2, 8);
+        using var gate = new SemaphoreSlim(maxConcurrency, maxConcurrency);
+        var tasks = new Task[symbolCount];
 
-        foreach (string symbol in universe)
+        for (int idx = 0; idx < symbolCount; idx++)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            int slotIdx = idx;
+            string symbol = universe[slotIdx];
+            tasks[slotIdx] = LoadSymbolAsync(symbol, slotIdx, slots, gate, endDate, needsFacts, needsSplitDividend, cancellationToken);
+        }
 
-            IReadOnlyList<CandleData> rawBars = await _dataService.LoadCandlesAsync(symbol, TimeFrame.D1, count: 0).ConfigureAwait(false);
-            IReadOnlyList<CandleData> boundedBars = BoundBarsUpToEndDate(rawBars, endDate, out DateOnly? lastBarDate);
-            barsBySymbol[symbol] = boundedBars;
-            lastDateUpToEnd[symbol] = lastBarDate;
+        await Task.WhenAll(tasks).ConfigureAwait(false);
 
-            if (_metadataSource is not null)
+        var barsBySymbol = new Dictionary<string, IReadOnlyList<CandleData>>(symbolCount, StringComparer.OrdinalIgnoreCase);
+        var lastDateUpToEnd = new Dictionary<string, DateOnly?>(symbolCount, StringComparer.OrdinalIgnoreCase);
+        var metadataBySymbol = new Dictionary<string, TickerMetadata?>(symbolCount, StringComparer.OrdinalIgnoreCase);
+        var factsBySymbol = new Dictionary<string, FundamentalsReadResult>(symbolCount, StringComparer.OrdinalIgnoreCase);
+        var splitBySymbol = new Dictionary<string, SplitDividendHistory>(symbolCount, StringComparer.OrdinalIgnoreCase);
+
+        for (int i = 0; i < symbolCount; i++)
+        {
+            string symbol = universe[i];
+            LoadedSymbolSlot slot = slots[i];
+            barsBySymbol[symbol] = slot.Bars;
+            lastDateUpToEnd[symbol] = slot.LastBarDate;
+            metadataBySymbol[symbol] = slot.Metadata;
+            if (slot.HasFacts)
             {
-                metadataBySymbol[symbol] = await _metadataSource.TryGetStoredMetadataAsync(symbol, cancellationToken).ConfigureAwait(false);
+                factsBySymbol[symbol] = slot.Facts;
             }
-            else
-            {
-                metadataBySymbol[symbol] = null;
-            }
 
-            if (needsFacts && _fundamentalsSource is not null)
+            if (slot.HasSplitDividend)
             {
-                factsBySymbol[symbol] = await _fundamentalsSource.LoadFactsAsync(symbol, cancellationToken).ConfigureAwait(false);
-            }
-
-            if (needsSplitDividend && _splitDividendSource is not null)
-            {
-                splitBySymbol[symbol] = await _splitDividendSource.LoadHistoryAsync(symbol, cancellationToken).ConfigureAwait(false);
+                splitBySymbol[symbol] = slot.SplitDividend;
             }
         }
 
@@ -701,6 +705,55 @@ public sealed class RebalanceBacktestService : IRebalanceBacktestService
             new PreloadedFundamentalsSource(factsBySymbol),
             new PreloadedSplitDividendSource(splitBySymbol),
             new ReadOnlyMetadataMarketDataProvider(new PreloadedMarketDataSource(universe, metadataBySymbol)));
+    }
+
+    private readonly record struct LoadedSymbolSlot(
+        IReadOnlyList<CandleData> Bars,
+        DateOnly? LastBarDate,
+        TickerMetadata? Metadata,
+        bool HasFacts,
+        FundamentalsReadResult Facts,
+        bool HasSplitDividend,
+        SplitDividendHistory SplitDividend);
+
+    private async Task LoadSymbolAsync(
+        string symbol,
+        int index,
+        LoadedSymbolSlot[] slots,
+        SemaphoreSlim gate,
+        DateOnly endDate,
+        bool needsFacts,
+        bool needsSplitDividend,
+        CancellationToken cancellationToken)
+    {
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            IReadOnlyList<CandleData> rawBars = await _dataService.LoadCandlesAsync(symbol, TimeFrame.D1, count: 0).ConfigureAwait(false);
+            IReadOnlyList<CandleData> boundedBars = BoundBarsUpToEndDate(rawBars, endDate, out DateOnly? lastBarDate);
+
+            TickerMetadata? metadata = _metadataSource is not null
+                ? await _metadataSource.TryGetStoredMetadataAsync(symbol, cancellationToken).ConfigureAwait(false)
+                : null;
+
+            bool hasFacts = needsFacts && _fundamentalsSource is not null;
+            FundamentalsReadResult facts = hasFacts
+                ? await _fundamentalsSource!.LoadFactsAsync(symbol, cancellationToken).ConfigureAwait(false)
+                : default;
+
+            bool hasSplit = needsSplitDividend && _splitDividendSource is not null;
+            SplitDividendHistory split = hasSplit
+                ? await _splitDividendSource!.LoadHistoryAsync(symbol, cancellationToken).ConfigureAwait(false)
+                : SplitDividendHistory.Missing;
+
+            slots[index] = new LoadedSymbolSlot(boundedBars, lastBarDate, metadata, hasFacts, facts, hasSplit, split);
+        }
+        finally
+        {
+            gate.Release();
+        }
     }
 
     private static IReadOnlyList<CandleData> BoundBarsUpToEndDate(
@@ -791,6 +844,8 @@ public sealed class RebalanceBacktestService : IRebalanceBacktestService
         }
 
         var points = ImmutableArray.CreateBuilder<EquityPoint>(tradingCalendar.Length);
+        var activeHeld = new List<int>(Math.Min(symbolCount, 32));
+        var isHeld = new bool[symbolCount];
         decimal cash = initialCapital;
         int deltaCursor = 0;
 
@@ -806,16 +861,28 @@ public sealed class RebalanceBacktestService : IRebalanceBacktestService
             {
                 LedgerDelta delta = ledgerDeltas[deltaCursor];
                 cash = checked(cash + delta.CashDelta);
-                heldQtyByIdx[delta.SymbolIndex] = checked(heldQtyByIdx[delta.SymbolIndex] + delta.QtyDelta);
+                int symIdx = delta.SymbolIndex;
+                decimal updatedQty = checked(heldQtyByIdx[symIdx] + delta.QtyDelta);
+                heldQtyByIdx[symIdx] = updatedQty;
+                if (!isHeld[symIdx] && updatedQty > 0m)
+                {
+                    isHeld[symIdx] = true;
+                    activeHeld.Add(symIdx);
+                }
+
                 deltaCursor++;
             }
 
             decimal marketValue = 0m;
-            for (int s = 0; s < symbolCount; s++)
+            for (int a = activeHeld.Count - 1; a >= 0; a--)
             {
+                int s = activeHeld[a];
                 decimal qty = heldQtyByIdx[s];
                 if (qty <= 0m)
                 {
+                    activeHeld[a] = activeHeld[^1];
+                    activeHeld.RemoveAt(activeHeld.Count - 1);
+                    isHeld[s] = false;
                     continue;
                 }
 

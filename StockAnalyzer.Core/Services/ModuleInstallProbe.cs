@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -38,6 +40,147 @@ namespace StockAnalyzer.Core.Services
         /// <summary>True when the state tells whether the package is installed, so the install step may decide.</summary>
         public static bool IsConclusive(ModuleInstallState state)
             => state is ModuleInstallState.Installed or ModuleInstallState.Missing;
+
+        private const string BatchProbeScript = """
+            import importlib.util, json, sys
+            result = {}
+            for name in sys.argv[1:]:
+                try:
+                    result[name] = importlib.util.find_spec(name) is not None
+                except Exception:
+                    result[name] = False
+            print(json.dumps(result))
+            """;
+
+        /// <summary>Maps a finished or aborted batch probe run to per-module states (missing/unparseable entries fail closed).</summary>
+        public static IReadOnlyDictionary<string, ModuleInstallState> ClassifyBatch(
+            IReadOnlyList<string> importNames,
+            bool startFailed,
+            bool timedOut,
+            int? exitCode,
+            string? output)
+        {
+            var results = new Dictionary<string, ModuleInstallState>(StringComparer.Ordinal);
+            if (importNames == null || importNames.Count == 0)
+            {
+                return results;
+            }
+
+            if (timedOut)
+            {
+                foreach (var name in importNames) results[name] = ModuleInstallState.TimedOut;
+                return results;
+            }
+
+            if (startFailed || exitCode is null || exitCode != 0 || string.IsNullOrWhiteSpace(output))
+            {
+                foreach (var name in importNames) results[name] = ModuleInstallState.Failed;
+                return results;
+            }
+
+            try
+            {
+                using var doc = JsonDocument.Parse(output.Trim());
+                if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                {
+                    foreach (var name in importNames) results[name] = ModuleInstallState.Failed;
+                    return results;
+                }
+
+                foreach (var name in importNames)
+                {
+                    if (doc.RootElement.TryGetProperty(name, out var prop) && prop.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    {
+                        results[name] = prop.GetBoolean() ? ModuleInstallState.Installed : ModuleInstallState.Missing;
+                    }
+                    else
+                    {
+                        results[name] = ModuleInstallState.Failed;
+                    }
+                }
+            }
+            catch (JsonException)
+            {
+                foreach (var name in importNames) results[name] = ModuleInstallState.Failed;
+            }
+
+            return results;
+        }
+
+        /// <summary>
+        /// Checks all <paramref name="importNames"/> in one interpreter process via <c>importlib.util.find_spec</c>.
+        /// Only the internal timeout produces <see cref="ModuleInstallState.TimedOut"/>; caller cancellation propagates.
+        /// </summary>
+        public static async Task<IReadOnlyDictionary<string, ModuleInstallState>> RunBatchAsync(
+            string fileName,
+            IReadOnlyList<string> importNames,
+            TimeSpan timeout,
+            CancellationToken cancellationToken = default)
+        {
+            if (importNames == null || importNames.Count == 0)
+            {
+                return new Dictionary<string, ModuleInstallState>(StringComparer.Ordinal);
+            }
+
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = fileName,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            startInfo.ArgumentList.Add("-");
+            for (int i = 0; i < importNames.Count; i++)
+            {
+                startInfo.ArgumentList.Add(importNames[i]);
+            }
+
+            try
+            {
+                using var process = Process.Start(startInfo);
+                if (process == null)
+                {
+                    return ClassifyBatch(importNames, startFailed: true, timedOut: false, exitCode: null, output: null);
+                }
+
+                using var cts = new CancellationTokenSource(timeout);
+                using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, cts.Token);
+                try
+                {
+                    var stdoutTask = ProbeOutput.ReadBoundedAsync(process.StandardOutput, ProbeOutputLimits.BatchModuleProbeKeptChars, linkedCts.Token);
+                    var stderrTask = ProbeOutput.ReadBoundedAsync(process.StandardError, ProbeOutput.KeepNothing, linkedCts.Token);
+
+                    await process.StandardInput.WriteAsync(BatchProbeScript.AsMemory(), linkedCts.Token).ConfigureAwait(false);
+                    process.StandardInput.Close();
+
+                    await process.WaitForExitAsync(linkedCts.Token).ConfigureAwait(false);
+                    var output = await stdoutTask.ConfigureAwait(false);
+                    _ = await stderrTask.ConfigureAwait(false);
+                    return ClassifyBatch(importNames, startFailed: false, timedOut: false, exitCode: process.ExitCode, output);
+                }
+                catch (OperationCanceledException)
+                {
+                    try { if (!process.HasExited) process.Kill(true); } catch { }
+                    if (cancellationToken.IsCancellationRequested) throw;
+                    return ClassifyBatch(importNames, startFailed: false, timedOut: true, exitCode: null, output: null);
+                }
+                catch
+                {
+                    try { if (!process.HasExited) process.Kill(true); } catch { }
+                    throw;
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                return ClassifyBatch(importNames, startFailed: true, timedOut: false, exitCode: null, output: null);
+            }
+        }
 
         /// <summary>
         /// Starts the process, waits up to <paramref name="timeout"/>, and classifies the result. The process tree is killed on timeout or

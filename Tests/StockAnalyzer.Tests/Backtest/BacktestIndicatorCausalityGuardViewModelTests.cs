@@ -36,6 +36,7 @@ public class BacktestIndicatorCausalityGuardViewModelTests
             Item(IndicatorType.TimeAtPrice, "TimeAtPrice"),
             Item(IndicatorType.MarketStructureShift, "MarketStructureShift"),
             Item(IndicatorType.PairRatio, "PairRatio"),   // synchronously uncomputable: a two-symbol indicator without a comparison symbol
+            Item(IndicatorType.Correlation, "Correlation"),   // listed by the shared catalog (Scatter, ticker notes), refused here by the picker itself
         };
         var provider = new FakeScreenerCatalogProvider(source, type => type == IndicatorType.Ichimoku
             ? new[] { "Main", "TenkanSen", "KijunSen", "SenkouSpanA", "SenkouSpanB", CoreIchimokuIndicator.ChikouSpanSeriesName }
@@ -51,7 +52,7 @@ public class BacktestIndicatorCausalityGuardViewModelTests
         string[] shown = vm.FilteredItems.Select(i => i.ShortName).OrderBy(n => n, StringComparer.Ordinal).ToArray();
 
         Assert.Equal(new[] { "Ichimoku", "SMA" }, shown);
-        Assert.Equal(7, source.Count); // the shared catalog list is not mutated
+        Assert.Equal(8, source.Count); // the shared catalog list is not mutated
     }
 
     [Fact]

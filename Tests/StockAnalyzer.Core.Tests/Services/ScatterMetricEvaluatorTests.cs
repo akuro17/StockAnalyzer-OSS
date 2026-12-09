@@ -749,6 +749,7 @@ public class ScatterMetricEvaluatorTests
     [Theory]
     [InlineData(IndicatorType.Correlation)]
     [InlineData(IndicatorType.CrossCorrelation)]
+    [InlineData(IndicatorType.RankCorrelation)]
     public async Task ADayTwoTickerMetric_GetsTheValueTheExtractorGivesWithTheComparisonSymbolsBars(IndicatorType type)
     {
         var series = Series("AAA", Benchmark);

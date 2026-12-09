@@ -2536,7 +2536,7 @@ public class ChartDataCoordinator
         return TimeSpan.FromDays(1);
     }
 
-    private static TimeSpan GetTimeInterval(TimeframeType timeframe)
+    internal static TimeSpan GetTimeInterval(TimeframeType timeframe)
     {
         return timeframe switch
         {

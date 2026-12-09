@@ -1151,29 +1151,19 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
             profileWarnings = new List<string>();
         }
 
-        IDisposable? budgetLease = null;
-        if (indicator is IProfileAwareIndicator profileAware && _resourceBudgetCoordinator is not null)
-        {
-            long estimatedBytes = EstimateProfileAwareBytes(profileAware, sourceCandleCount);
-            if (estimatedBytes > 0)
-            {
-                budgetLease = await _resourceBudgetCoordinator.AcquireAsync(estimatedBytes, cancellationToken).ConfigureAwait(false);
-            }
-        }
+        using IDisposable? budgetLease = indicator is IProfileAwareIndicator profileAware
+            ? await AcquireIndicatorBudgetLeaseAsync(profileAware, sourceCandleCount, cancellationToken).ConfigureAwait(false)
+            : null;
 
-        IIndicatorResult calculated;
-        using (budgetLease)
-        {
-            calculated = await IndicatorTimeframeCalculator.CalculateAsync(
-                indicator,
-                context,
-                frameCache,
-                effectiveFrame,
-                secondaryHigherFrameCandles,
-                profileResources,
-                profileWarnings,
-                cancellationToken).ConfigureAwait(false);
-        }
+        IIndicatorResult calculated = await IndicatorTimeframeCalculator.CalculateAsync(
+            indicator,
+            context,
+            frameCache,
+            effectiveFrame,
+            secondaryHigherFrameCandles,
+            profileResources,
+            profileWarnings,
+            cancellationToken).ConfigureAwait(false);
 
         if (profileWarnings is { Count: > 0 })
         {

@@ -32,6 +32,8 @@ public class GannSquare144Object : IChartObject
     public int Priority { get; set; } = 0;
     public int AnchorPointIndex { get; set; } = 0;
 
+    private static readonly SKPathEffect InnerDashEffect = SKPathEffect.CreateDash(new float[] { 4, 4 }, 0);
+
     public GannSquare144Object(ChartPoint start, ChartPoint end)
     {
         Points = new List<ChartPoint> { start, end };
@@ -67,7 +69,7 @@ public class GannSquare144Object : IChartObject
             StrokeWidth = 1,
             IsAntialias = true,
             Style = SKPaintStyle.Stroke,
-            PathEffect = SKPathEffect.CreateDash(new float[] { 4, 4 }, 0)
+            PathEffect = InnerDashEffect
         };
 
         // Draw Box

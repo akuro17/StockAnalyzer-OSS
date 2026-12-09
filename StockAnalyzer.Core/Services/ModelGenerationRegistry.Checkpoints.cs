@@ -143,21 +143,26 @@ public sealed partial class ModelGenerationRegistry
         await EnterMutationAsync(ct).ConfigureAwait(false);
         try
         {
-            using var transaction = EnterStore(ct); lock (_gate)
+            using var transaction = await EnterStoreAsync(ct).ConfigureAwait(false);
+            string path;
+            RlCheckpointStore.Pointer pointer;
+            string descriptor;
+            OwnedRun owned;
+            lock (_gate)
             {
                 ValidateCheckpointReview(reviewed);
-                string path = Path.Combine(reviewed.RunDirectory, RlCheckpointContract.Pointer);
+                path = Path.Combine(reviewed.RunDirectory, RlCheckpointContract.Pointer);
                 var job = RlCheckpointStore.Read<JsonElement>(Path.Combine(reviewed.RunDirectory, RlFiles.Job));
-                var pointer = new RlCheckpointStore.Pointer(RlCheckpointContract.SchemaVersion, false, reviewed.CheckpointId,
+                pointer = new RlCheckpointStore.Pointer(RlCheckpointContract.SchemaVersion, false, reviewed.CheckpointId,
                     job.GetProperty("direction").GetProperty("model_id").GetString()!);
-                string descriptor = Path.Combine(reviewed.RunDirectory, ArtifactRunFile);
+                descriptor = Path.Combine(reviewed.RunDirectory, ArtifactRunFile);
                 GuardArtifactPath(_artifactRunRoot!, descriptor + AtomicJsonFile.TemporarySuffix);
                 GuardArtifactPath(_artifactRunRoot!, descriptor + AtomicJsonFile.BackupSuffix);
-                var owned = JsonSerializer.Deserialize<OwnedRun>(File.ReadAllText(descriptor), RlArtifactSettings.Options)!;
-                if (owned.State == RlArtifactRunState.Running)
-                    AtomicJsonFile.SaveAsync(descriptor, owned with { State = RlArtifactRunState.Cancelled, FinishedUtc = ArtifactClock() }, RlArtifactSettings.Options).GetAwaiter().GetResult();
-                RlCheckpointStore.Save(path, pointer with { Resumable = false });
+                owned = JsonSerializer.Deserialize<OwnedRun>(File.ReadAllText(descriptor), RlArtifactSettings.Options)!;
             }
+            if (owned.State == RlArtifactRunState.Running)
+                await AtomicJsonFile.SaveAsync(descriptor, owned with { State = RlArtifactRunState.Cancelled, FinishedUtc = ArtifactClock() }, RlArtifactSettings.Options).ConfigureAwait(false);
+            RlCheckpointStore.Save(path, pointer with { Resumable = false });
         }
         finally { _mutation.Release(); }
     }
@@ -181,7 +186,10 @@ public sealed partial class ModelGenerationRegistry
         await EnterMutationAsync(ct).ConfigureAwait(false); IDisposable? lease = null;
         try
         {
-            using var transaction = EnterStore(ct); lock (_gate)
+            using var transaction = await EnterStoreAsync(ct).ConfigureAwait(false);
+            string descriptor;
+            OwnedRun run;
+            lock (_gate)
             {
                 ValidateCheckpointReview(reviewed);
                 if (!reviewed.Verified) throw new InvalidDataException("Unavailable: selected checkpoint is unverified.");
@@ -189,13 +197,13 @@ public sealed partial class ModelGenerationRegistry
                 var preview = PreviewArtifactsCore()!; preview.Policy.Validate(true);
                 if (preview.UsedBytes >= preview.Policy.QuotaBytes || preview.FreeBytes < preview.Policy.MinimumFreeBytes)
                     throw new InvalidOperationException("Unavailable: insufficient capacity for manual resume.");
-                string descriptor = Path.Combine(reviewed.RunDirectory, ArtifactRunFile);
-                var run = JsonSerializer.Deserialize<OwnedRun>(File.ReadAllText(descriptor), RlArtifactSettings.Options)!;
+                descriptor = Path.Combine(reviewed.RunDirectory, ArtifactRunFile);
+                run = JsonSerializer.Deserialize<OwnedRun>(File.ReadAllText(descriptor), RlArtifactSettings.Options)!;
                 lease = CreateStoreLease(RunLeaseKind, reviewed.RunId.ToString("N"));
                 run = run with { FinishedUtc = null, State = RlArtifactRunState.Running };
-                AtomicJsonFile.SaveAsync(descriptor, run, RlArtifactSettings.Options).GetAwaiter().GetResult();
-                return new(reviewed.RunDirectory, run.Policy, lease, (state, model, token) => FinishArtifactRunAsync(descriptor, run, state, model, token));
             }
+            await AtomicJsonFile.SaveAsync(descriptor, run, RlArtifactSettings.Options).ConfigureAwait(false);
+            return new(reviewed.RunDirectory, run.Policy, lease, (state, model, token) => FinishArtifactRunAsync(descriptor, run, state, model, token));
         }
         catch { lease?.Dispose(); throw; }
         finally { _mutation.Release(); }

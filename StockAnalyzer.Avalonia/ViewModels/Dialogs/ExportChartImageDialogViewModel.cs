@@ -325,11 +325,14 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
 
     public async Task InitializeAsync()
     {
+        if (_isDisposed) return;
+
         if (_templateService != null)
         {
             try
             {
                 var customTemplates = await _templateService.GetAllAsync<ThemeTemplate>(TemplateType.Theme);
+                if (_isDisposed) return;
                 foreach (var template in customTemplates)
                 {
                     if (template.Colors != null && !AvailableThemes.Any(t => t.Name.Equals(template.Name, StringComparison.OrdinalIgnoreCase)))
@@ -343,6 +346,8 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
                 _logger.LogError(ex, "Failed to load custom theme templates for export.");
             }
         }
+
+        if (_isDisposed) return;
 
         if (!string.IsNullOrWhiteSpace(_pendingSavedThemeName))
         {
@@ -542,27 +547,45 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
 
     private async Task RequestPreviewUpdateAsync()
     {
-        var previousCts = _previewCts;
+        if (_isDisposed) return;
+
+        var newCts = new CancellationTokenSource();
+        var previousCts = Interlocked.Exchange(ref _previewCts, newCts);
         previousCts?.Cancel();
-        _previewCts = new CancellationTokenSource();
         previousCts?.Dispose();
-        var ct = _previewCts.Token;
+        var ct = newCts.Token;
+
+        if (_isDisposed)
+        {
+            var leaked = Interlocked.Exchange(ref _previewCts, null);
+            leaked?.Cancel();
+            leaked?.Dispose();
+            return;
+        }
 
         try
         {
             IsLoadingPreview = true;
             await Task.Delay(50, ct); // Debounce
+            if (_isDisposed || ct.IsCancellationRequested) return;
 
             var options = BuildExportOptions();
             var metadata = BuildMetadata();
 
             var previewBytes = await RenderExportBytesAsync(options, metadata, PreviewMaxWidth);
 
-            if (ct.IsCancellationRequested || previewBytes == null || previewBytes.Length == 0) return;
+            if (_isDisposed || ct.IsCancellationRequested || previewBytes == null || previewBytes.Length == 0) return;
 
             using var stream = new MemoryStream(previewBytes);
+            var newImage = new Bitmap(stream);
+            if (_isDisposed || ct.IsCancellationRequested)
+            {
+                newImage.Dispose();
+                return;
+            }
+
             var oldImage = PreviewImage;
-            PreviewImage = new Bitmap(stream);
+            PreviewImage = newImage;
             oldImage?.Dispose();
         }
         catch (OperationCanceledException)
@@ -575,7 +598,7 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
         }
         finally
         {
-            if (!ct.IsCancellationRequested)
+            if (!_isDisposed && !ct.IsCancellationRequested)
             {
                 IsLoadingPreview = false;
             }
@@ -776,8 +799,10 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
         if (_isDisposed) return;
         _isDisposed = true;
 
-        _previewCts?.Cancel();
-        _previewCts?.Dispose();
+        var cts = Interlocked.Exchange(ref _previewCts, null);
+        cts?.Cancel();
+        cts?.Dispose();
         PreviewImage?.Dispose();
+        PreviewImage = null;
     }
 }

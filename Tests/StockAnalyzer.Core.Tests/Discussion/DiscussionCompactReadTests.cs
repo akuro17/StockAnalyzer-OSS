@@ -32,8 +32,9 @@ public sealed class DiscussionCompactReadTests : IDisposable
 
     private async Task<string> ReadTextAsync(string id, string token, string extra = "")
     {
+        // ConfigureAwait(false): a waiting read is awaited under a real-time ceiling, and a continuation queued on the xUnit context waits for a free test worker.
         DiscussionReply reply = await _gateway.ExecuteAsync(
-            new DiscussionRequest(DiscussionOperations.Read, "test", $$"""{"sessionId":"{{id}}","participantToken":"{{token}}"{{extra}} }"""), CancellationToken.None);
+            new DiscussionRequest(DiscussionOperations.Read, "test", $$"""{"sessionId":"{{id}}","participantToken":"{{token}}"{{extra}} }"""), CancellationToken.None).ConfigureAwait(false);
         Assert.True(reply.IsOk, reply.Failure?.Message);
         return reply.ResultJson!;
     }

@@ -24,7 +24,7 @@ namespace StockAnalyzer.Avalonia.Views.Controls;
 /// constructed per paint, as ChartBaseControl does. It deliberately does not draw the mean
 /// seasonal path (confirmation Q3).
 /// </summary>
-public sealed class SeasonalityLinearPlotControl : Control
+public sealed class SeasonalityLinearPlotControl : Control, IDisposable
 {
     private const float PlotLeftMargin = 14f;
     private const float PlotRightMargin = 48f;
@@ -75,12 +75,15 @@ public sealed class SeasonalityLinearPlotControl : Control
     public static readonly StyledProperty<bool> GridDashedProperty =
         AvaloniaProperty.Register<SeasonalityLinearPlotControl, bool>(nameof(GridDashed));
 
-    private readonly SKPaint _tracePaint = new() { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = RecentTraceStrokeWidth };
-    private readonly SKPathEffect _gridDash = SKPathEffect.CreateDash(new[] { 3f, 3f }, 0f);
-    private readonly SKPaint _gridPaint = new() { IsAntialias = false, Style = SKPaintStyle.Stroke, StrokeWidth = 1f };
-    private readonly SKPaint _axisPaint = new() { IsAntialias = false, Style = SKPaintStyle.Stroke, StrokeWidth = 1f };
-    private readonly SKPaint _labelPaint = new() { IsAntialias = true, Style = SKPaintStyle.Fill, TextSize = DefaultLabelTextSize };
-    private readonly SKPaint _legendSwatchPaint = new() { IsAntialias = true, Style = SKPaintStyle.Fill };
+    private static readonly SKPathEffect GridDash = SKPathEffect.CreateDash(new[] { 3f, 3f }, 0f);
+
+    private readonly object _renderSync = new();
+    private SKPaint _tracePaint = new() { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = RecentTraceStrokeWidth };
+    private SKPaint _gridPaint = new() { IsAntialias = false, Style = SKPaintStyle.Stroke, StrokeWidth = 1f };
+    private SKPaint _axisPaint = new() { IsAntialias = false, Style = SKPaintStyle.Stroke, StrokeWidth = 1f };
+    private SKPaint _labelPaint = new() { IsAntialias = true, Style = SKPaintStyle.Fill, TextSize = DefaultLabelTextSize };
+    private SKPaint _legendSwatchPaint = new() { IsAntialias = true, Style = SKPaintStyle.Fill };
+    private bool _skiaResourcesReleased;
     private SeasonalityChartResult? _layoutResult;
     private decimal? _layoutRhoStep;
     private SeasonalityLinearPlotLayout _layout;
@@ -264,6 +267,42 @@ public sealed class SeasonalityLinearPlotControl : Control
         return true;
     }
 
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        ReleaseSkiaResources();
+        base.OnDetachedFromVisualTree(e);
+    }
+
+    public void Dispose()
+    {
+        ReleaseSkiaResources();
+    }
+
+    private void EnsureSkiaResourcesLocked()
+    {
+        if (!_skiaResourcesReleased) return;
+        _tracePaint = new() { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = RecentTraceStrokeWidth };
+        _gridPaint = new() { IsAntialias = false, Style = SKPaintStyle.Stroke, StrokeWidth = 1f };
+        _axisPaint = new() { IsAntialias = false, Style = SKPaintStyle.Stroke, StrokeWidth = 1f };
+        _labelPaint = new() { IsAntialias = true, Style = SKPaintStyle.Fill, TextSize = DefaultLabelTextSize };
+        _legendSwatchPaint = new() { IsAntialias = true, Style = SKPaintStyle.Fill };
+        _skiaResourcesReleased = false;
+    }
+
+    private void ReleaseSkiaResources()
+    {
+        lock (_renderSync)
+        {
+            if (_skiaResourcesReleased) return;
+            _skiaResourcesReleased = true;
+            _tracePaint.Dispose();
+            _gridPaint.Dispose();
+            _axisPaint.Dispose();
+            _labelPaint.Dispose();
+            _legendSwatchPaint.Dispose();
+        }
+    }
+
     // internal for the off-thread render regression test: this method and everything it calls run on
     // the render thread and must not read a StyledProperty (see the snapshot comment in Render).
     internal void RenderSkia(
@@ -301,9 +340,13 @@ public sealed class SeasonalityLinearPlotControl : Control
         global::StockAnalyzer.Avalonia.App? app = global::StockAnalyzer.Avalonia.App.Current;
         ThemeColors theme = app?.Services?.GetService<IThemeManager>()?.CurrentTheme ?? ThemeColors.Dark;
 
-        DrawReferenceFrame(canvas, layout, plotLeft, plotRight, plotTop, plotBottom, plotWidth, yScale, theme, gridOpacityPercent, gridDashed, axisTextSize);
-        DrawYearTraces(canvas, result, layout, plotLeft, plotBottom, plotWidth, yScale, theme, palette, yearStates);
-        SeasonalityLegendRenderer.Draw(canvas, layout.LegendEntries, bounds, Math.Min((float)bounds.Right, plotRight - AxisLabelGap), theme, palette, yearStates, legendTextSize, legendScrollOffset, legendSignColors, _labelPaint, _legendSwatchPaint);
+        lock (_renderSync)
+        {
+            EnsureSkiaResourcesLocked();
+            DrawReferenceFrame(canvas, layout, plotLeft, plotRight, plotTop, plotBottom, plotWidth, yScale, theme, gridOpacityPercent, gridDashed, axisTextSize);
+            DrawYearTraces(canvas, result, layout, plotLeft, plotBottom, plotWidth, yScale, theme, palette, yearStates);
+            SeasonalityLegendRenderer.Draw(canvas, layout.LegendEntries, bounds, Math.Min((float)bounds.Right, plotRight - AxisLabelGap), theme, palette, yearStates, legendTextSize, legendScrollOffset, legendSignColors, _labelPaint, _legendSwatchPaint);
+        }
     }
 
     private void DrawReferenceFrame(
@@ -323,7 +366,7 @@ public sealed class SeasonalityLinearPlotControl : Control
         byte gridAlpha = (byte)(Math.Clamp(gridOpacityPercent, 10u, 100u) * 255u / 100u);
         byte axisAlpha = gridAlpha < 180 ? (byte)180 : gridAlpha;
         _gridPaint.Color = theme.AxisText.ToSkColor().WithAlpha(gridAlpha);
-        _gridPaint.PathEffect = gridDashed ? _gridDash : null;
+        _gridPaint.PathEffect = gridDashed ? GridDash : null;
         _axisPaint.Color = theme.AxisText.ToSkColor().WithAlpha(axisAlpha);
         _labelPaint.Color = theme.AxisText.ToSkColor();
         _labelPaint.TextSize = axisTextSize;

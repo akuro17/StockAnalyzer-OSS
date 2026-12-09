@@ -206,17 +206,30 @@ public class ScreenerConditionTreeViewModelTests
         Assert.Same(entry, raised);
     }
 
-    [Fact]
-    public void Delete_Group_DoesNotRaiseLeafDeleted()
+    [Theory]
+    [InlineData(false)] // the group that holds the nested comparisons
+    [InlineData(true)]  // "delete all" on the root
+    public void Delete_GroupOrRoot_RaisesLeafDeletedForEveryLeafBelowIt(bool deleteRoot)
     {
         var vm = Create();
-        vm.TryAddGroup(vm.Root, LogicalOperator.And);
-        bool raised = false;
-        vm.LeafDeleted += (_, _) => raised = true;
+        vm.TryAddGroup(vm.Root, LogicalOperator.Or);
+        var outer = (ScreenerConditionGroupViewModel)vm.Root.Children[0];
+        vm.TryAddGroup(outer, LogicalOperator.And);
+        var inner = (ScreenerConditionGroupViewModel)outer.Children[0];
+        var inOuter = Entry();
+        var inInner = Entry();
+        vm.SelectedNode = outer;
+        vm.TryAddLeaf(inOuter);
+        vm.SelectedNode = inner;
+        vm.TryAddLeaf(inInner);
+        var raised = new System.Collections.Generic.List<ScreenerIndicatorEntry>();
+        vm.LeafDeleted += (_, e) => raised.Add(e);
 
-        vm.Delete(vm.Root.Children[0]);
+        vm.Delete(deleteRoot ? vm.Root : outer);
 
-        Assert.False(raised);
+        Assert.Equal(2, raised.Count);
+        Assert.Contains(inOuter, raised);
+        Assert.Contains(inInner, raised);
     }
 
     [Fact]

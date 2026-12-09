@@ -216,7 +216,7 @@ public sealed class McpLimitsDocumentParityTests
     {
         return typeof(McpLimits)
             .GetProperties(BindingFlags.Public | BindingFlags.Instance)
-            .Where(p => p.PropertyType == typeof(int) || p.PropertyType == typeof(decimal))
+            .Where(p => p.PropertyType == typeof(int) || p.PropertyType == typeof(decimal) || p.PropertyType == typeof(double))
             .OrderBy(p => p.Name, StringComparer.Ordinal)
             .ToList();
     }
@@ -278,6 +278,28 @@ public sealed class McpLimitsDocumentParityTests
                     if (!refDecEntry.HasDecimal || codeDec != refDecEntry.DefaultDecimal)
                     {
                         mismatches.Add($"{prop.Name}: Code={codeDec}, MCP_SERVER_COMMAND_REF='{refDecEntry.DefaultRaw}'");
+                    }
+                }
+
+                continue;
+            }
+
+            if (prop.PropertyType == typeof(double))
+            {
+                double codeDbl = (double)prop.GetValue(limits)!;
+                if (integrationLimits.TryGetValue(prop.Name, out var intDblEntry))
+                {
+                    if (!intDblEntry.HasDecimal || Math.Abs(codeDbl - (double)intDblEntry.DefaultDecimal) > 1e-9)
+                    {
+                        mismatches.Add($"{prop.Name}: Code={codeDbl}, SA_AI_INTEGRATION='{intDblEntry.DefaultRaw}'");
+                    }
+                }
+
+                if (commandRefLimits.TryGetValue(prop.Name, out var refDblEntry))
+                {
+                    if (!refDblEntry.HasDecimal || Math.Abs(codeDbl - (double)refDblEntry.DefaultDecimal) > 1e-9)
+                    {
+                        mismatches.Add($"{prop.Name}: Code={codeDbl}, MCP_SERVER_COMMAND_REF='{refDblEntry.DefaultRaw}'");
                     }
                 }
 

@@ -114,17 +114,7 @@ public static class PortfolioLedgerInitializer
 
     private static bool LedgerFileExists(string portfolioDirectory)
     {
-        string[] names =
-        {
-            UserPortfolioRepository.PositionsFileName,
-            UserPortfolioRepository.TransactionsFileName,
-            UserPortfolioRepository.CashFileName,
-            UserPortfolioRepository.CashBalancesFileName,
-            UserPortfolioRepository.ExternalChangesFileName,
-            UserPortfolioRepository.SwapMarkerFileName,
-        };
-
-        foreach (string name in names)
+        foreach (string name in UserPortfolioRepository.AllLedgerFileNames)
         {
             if (File.Exists(Path.Combine(portfolioDirectory, name)))
             {

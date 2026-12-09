@@ -42,6 +42,8 @@ public static class JpegMetadataEncoder
     /// </summary>
     public static byte[] InjectMetadata(ReadOnlySpan<byte> jpegBytes, ChartImageMetadata metadata)
     {
+        ArgumentNullException.ThrowIfNull(metadata);
+
         if (jpegBytes.Length < 4 || jpegBytes[0] != 0xFF || jpegBytes[1] != 0xD8)
         {
             return jpegBytes.ToArray();

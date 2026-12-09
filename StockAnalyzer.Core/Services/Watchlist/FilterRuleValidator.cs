@@ -45,25 +45,6 @@ public static class FilterRuleValidator
     // The evaluator treats these CLR types as numbers (FilterRuleEvaluator.TryGetDecimalValue); every other type is compared as text.
     private static readonly HashSet<Type> NumericTypes = new() { typeof(decimal), typeof(double), typeof(float), typeof(int), typeof(long) };
 
-    private static readonly IReadOnlyList<string> NumericOperators = Array.AsReadOnly(new[]
-    {
-        "==", "=", "Equals", nameof(ComparisonOperator.Equal), "!=", "NotEquals", nameof(ComparisonOperator.NotEqual),
-        ">", nameof(ComparisonOperator.GreaterThan), ">=", nameof(ComparisonOperator.GreaterThanOrEqual),
-        "<", nameof(ComparisonOperator.LessThan), "<=", nameof(ComparisonOperator.LessThanOrEqual),
-    });
-
-    private static readonly IReadOnlyList<string> TextOperators = Array.AsReadOnly(new[]
-    {
-        "*=", nameof(ComparisonOperator.Contains), "!*=", "NotContains", "!Contains", nameof(ComparisonOperator.DoesNotContain),
-        "==", "=", "Equals", nameof(ComparisonOperator.Equal), "!=", "NotEquals", nameof(ComparisonOperator.NotEqual),
-    });
-
-    private static readonly IReadOnlyList<string> TagOperators = Array.AsReadOnly(new[]
-    {
-        "*=", nameof(ComparisonOperator.Contains), "ContainsTag", "!*=", "NotContains", "!Contains", nameof(ComparisonOperator.DoesNotContain),
-        "==", "=", "Equals", nameof(ComparisonOperator.Equal), "!=", "NotEquals", nameof(ComparisonOperator.NotEqual),
-    });
-
     /// <summary>
     /// Resolves <see cref="ComparisonOperator"/> enum names (case-insensitive) to their canonical symbol
     /// via <see cref="ComparisonOperatorExtensions.ToSymbolString"/>; passes other spellings through trimmed.
@@ -83,13 +64,7 @@ public static class FilterRuleValidator
     }
 
     /// <summary>The operator spellings (case-insensitive, surrounding spaces ignored) accepted for a field family.</summary>
-    public static IReadOnlyList<string> OperatorsFor(FilterFieldKind kind) => kind switch
-    {
-        FilterFieldKind.Numeric => NumericOperators,
-        FilterFieldKind.Text => TextOperators,
-        FilterFieldKind.Tag => TagOperators,
-        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null),
-    };
+    public static IReadOnlyList<string> OperatorsFor(FilterFieldKind kind) => FilterOperatorCatalog.AcceptedSpellingsFor(kind);
 
     /// <summary>The family of a known field or alias; false for an unknown name.</summary>
     public static bool TryGetFieldKind(string? field, out FilterFieldKind kind)

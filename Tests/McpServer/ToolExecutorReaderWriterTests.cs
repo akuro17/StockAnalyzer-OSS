@@ -1,4 +1,5 @@
 using System.Text.Json;
+using StockAnalyzer.Core.Services;
 using StockAnalyzer.McpServer.Limits;
 using StockAnalyzer.McpServer.Protocol;
 using StockAnalyzer.McpServer.Tools;
@@ -260,5 +261,18 @@ public sealed class ToolExecutorReaderWriterTests
         (await callLight2)!.Dispose();
         (await callLight3)!.Dispose();
         await probe.AssertEveryTurnIsFreeAsync(dispatcher, firstId: 20);
+    }
+
+    [Fact]
+    public async Task ResourceBudgetExceededException_IsMappedToLimitExceededInsteadOfInternalError()
+    {
+        var tool = new FakeTool("sa_budget_probe", (_, _) => throw new ResourceBudgetExceededException(
+            "Estimated working memory (100,000,000 bytes) exceeds budget (67,108,864 bytes).",
+            100_000_000L,
+            67_108_864L), isHeavy: true);
+        McpMessageDispatcher dispatcher = await McpTestSupport.InitializedAsync(new IMcpTool[] { tool }, new McpLimits());
+
+        using JsonDocument response = (await McpTestSupport.CallAsync(dispatcher, "sa_budget_probe", id: 1))!;
+        Assert.Equal(ToolErrorCodes.LimitExceeded, McpTestSupport.ErrorCodeOf(response));
     }
 }

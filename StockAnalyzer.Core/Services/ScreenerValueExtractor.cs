@@ -303,6 +303,50 @@ public class ScreenerValueExtractor : IScreenerValueExtractor
     private static decimal? FiledValueOf(ScreenerFiledColumnDefinition definition, ScreenerIndicatorSideConfig config, string? symbol, IScreenerEvaluationContext? evaluationContext)
         => config.Offset == 0 ? evaluationContext?.GetFiled(symbol, definition.MemberName, config.FiscalOffset)?.Value : null;
 
+    internal (decimal? Value, bool IsLowerBound) ExtractValueWithLowerBound(
+        ScreenerIndicatorSideConfig? config,
+        IReadOnlyList<CandleData> candles,
+        TickerMetadata metadata,
+        IScreenerSecondaryCandles? secondary,
+        string? symbol,
+        IScreenerEvaluationContext? evaluationContext = null)
+    {
+        if (config != null && config.CategoryType == ScreenerItemCategoryType.Column && ScreenerFiledColumns.TryResolve(config, out ScreenerFiledColumnDefinition filed))
+        {
+            if (candles == null || candles.Count == 0 || config.Offset != 0)
+            {
+                return (null, false);
+            }
+
+            Models.Fundamentals.FiledValue? fv = evaluationContext?.GetFiled(symbol, filed.MemberName, config.FiscalOffset);
+            return fv is { Value: { } val } ? (val, fv.Value.IsLowerBound) : (null, false);
+        }
+
+        return (ExtractValueNullable(config, candles, metadata, secondary, symbol, evaluationContext), false);
+    }
+
+    internal (decimal? Value, bool IsLowerBound) ExtractValueOnSideFrameWithLowerBound(
+        ScreenerIndicatorSideConfig? config,
+        IReadOnlyList<CoreCandleData> candlesOfSideFrame,
+        TickerMetadata metadata,
+        IScreenerSecondaryCandles? secondary,
+        string? symbol = null,
+        IScreenerEvaluationContext? evaluationContext = null)
+    {
+        if (config != null && config.CategoryType == ScreenerItemCategoryType.Column && ScreenerFiledColumns.TryResolve(config, out ScreenerFiledColumnDefinition filed))
+        {
+            if (candlesOfSideFrame == null || candlesOfSideFrame.Count == 0 || config.Offset != 0)
+            {
+                return (null, false);
+            }
+
+            Models.Fundamentals.FiledValue? fv = evaluationContext?.GetFiled(symbol, filed.MemberName, config.FiscalOffset);
+            return fv is { Value: { } val } ? (val, fv.Value.IsLowerBound) : (null, false);
+        }
+
+        return (ExtractValueNullableOnSideFrame(config, candlesOfSideFrame, metadata, secondary, symbol, evaluationContext), false);
+    }
+
     /// <summary>True when <paramref name="side"/> names a point-in-time filed fundamental column (<see cref="ScreenerFiledColumns"/>).</summary>
     public static bool IsFiledColumn(ScreenerIndicatorSideConfig? side) => ScreenerFiledColumns.TryResolve(side, out _);
 

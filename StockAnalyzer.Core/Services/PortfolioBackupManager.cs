@@ -24,15 +24,6 @@ internal static partial class PortfolioBackupManager
         UserPortfolioRepository.CashFileName,
     };
 
-    private static readonly string[] BackupFileNames =
-    {
-        UserPortfolioRepository.PositionsFileName,
-        UserPortfolioRepository.TransactionsFileName,
-        UserPortfolioRepository.CashFileName,
-        UserPortfolioRepository.CashBalancesFileName,
-        UserPortfolioRepository.ExternalChangesFileName,
-    };
-
     [GeneratedRegex(@"^(\d{8,})_(\d{8}T\d{9}Z)$", RegexOptions.CultureInvariant)]
     private static partial Regex BackupFolderPattern();
 
@@ -72,7 +63,7 @@ internal static partial class PortfolioBackupManager
         try
         {
             Directory.CreateDirectory(backupDir);
-            foreach (string fileName in BackupFileNames)
+            foreach (string fileName in UserPortfolioRepository.BackupAndRecoveryFileNames)
             {
                 string sourcePath = Path.Combine(portfolioDirectory, fileName);
                 if (File.Exists(sourcePath))

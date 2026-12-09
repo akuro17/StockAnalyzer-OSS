@@ -26,7 +26,6 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IConfiguration>(configuration);
 
         // Register configuration options with DI
-        services.Configure<ChartOptions>(configuration.GetSection("ChartOptions"));
         services.Configure<ThemeSettings>(configuration.GetSection("ThemeSettings"));
         services.AddStockAnalyzerSettingsOptions(configuration);
         services.Configure<Core.Models.Settings.PredictionMonitoringSettings>(configuration.GetSection(Core.Models.Settings.PredictionMonitoringSettings.SectionName));
@@ -196,6 +195,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<Core.Services.PatternRecognitionService>();
         services.AddSingleton<Core.Services.SmartScreenerService>();
         services.AddSingleton<Core.Services.IScreenerService, Core.Services.ScreenerService>();
+        services.AddSingleton<Core.Services.Screener.ISignalBundleEvaluator, Core.Services.Screener.SignalBundleEvaluator>();
         services.AddSingleton<Core.Services.ScreenerService>();
         services.AddSingleton<Core.Services.Screener.IScreenerTemplateEvaluator, Core.Services.Screener.ScreenerTemplateEvaluator>();
         services.AddSingleton<Core.Services.MarketStructureService>();

@@ -34,8 +34,22 @@ public static class ReadOnlyCoreServiceCollectionExtensions
         services.AddStockAnalyzerSettingsOptions(configuration);
         services.AddSingleton<IStockAnalyzerSettings, StockAnalyzerSettings>();
 
+        double hostMemoryShareRatio = configuration.GetValue<double?>(
+            $"{Models.Settings.DynamicResourceBoundsCalculator.HostMemoryShareConfigSectionName}:{Models.Settings.DynamicResourceBoundsCalculator.HostMemoryShareConfigKey}")
+            ?? Models.Settings.DynamicResourceBoundsCalculator.DefaultReadOnlyHostMemoryShareRatio;
+        services.TryAddSingleton<IPerformanceProfileService>(_ =>
+        {
+            string configPath = PathDiscovery.ResolveConfigPathWithoutCreating(Models.Settings.PerformanceProfile.ConfigFileName);
+            return new ReadOnlyPerformanceProfileService(
+                PerformanceProfileService.CreateForReadOnlyHost(configPath),
+                hostMemoryShareRatio);
+        });
+
         services.AddSingleton<DuckDBConnectionManager>();
-        services.AddSingleton<IReadOnlyParquetConnectionPool, ReadOnlyDuckDbConnectionPool>();
+        services.AddSingleton<IReadOnlyParquetConnectionPool>(sp => new ReadOnlyDuckDbConnectionPool(
+            sp.GetService<ILogger<ReadOnlyDuckDbConnectionPool>>(),
+            poolSize: null,
+            performanceProfileService: sp.GetService<IPerformanceProfileService>()));
         services.AddSingleton(sp => ReadOnlyDataTree.Probe(sp.GetRequiredService<IOptions<MarketDataSettings>>().Value));
 
         services.AddSingleton<IDataService>(sp =>

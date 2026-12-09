@@ -13,6 +13,8 @@ namespace StockAnalyzer.Avalonia.Views.Controls;
 /// An empty <see cref="Text"/> hides the control.
 /// Rule for what moves here: only a sentence that explains a term, a range or a format, whose absence does not change the result of the operation, and that holds
 /// no warning, disclaimer or note about an action that cannot be undone. Any other sentence stays visible next to the field.
+/// One owner-decided exception (2026-12-09): the reason why a Ticker Dashboard signal set could not be evaluated is shown here, while the set name stays marked
+/// with a double line in the warning color (SA_UI_SUBWINDOW_STANDARD, "Help Button (HelpTip)").
 /// </summary>
 public partial class HelpTip : UserControl
 {

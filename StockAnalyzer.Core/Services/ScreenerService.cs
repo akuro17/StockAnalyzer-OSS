@@ -32,6 +32,7 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
     private readonly IReadOnlyFundamentalsSource? _fundamentalsSource;
     private readonly ISplitDividendSource? _splitDividendSource;
     private readonly TimeProvider? _timeProvider;
+    private Action<string, Exception>? _onSymbolFault; // set only on the copy ReportingSymbolFaults returns
 
     public ScreenerService(
         IDataService dataService,
@@ -60,8 +61,19 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
     }
 
     public IScreenerService CreateScreener(IDataService dataService)
+        => CopyOver(dataService ?? throw new ArgumentNullException(nameof(dataService)));
+
+    public IScreenerService ReportingSymbolFaults(Action<string, Exception> onSymbolFault)
+    {
+        ArgumentNullException.ThrowIfNull(onSymbolFault);
+        ScreenerService copy = CopyOver(_dataService);
+        copy._onSymbolFault = onSymbolFault;
+        return copy;
+    }
+
+    private ScreenerService CopyOver(IDataService dataService)
         => new ScreenerService(
-            dataService ?? throw new ArgumentNullException(nameof(dataService)),
+            dataService,
             _settings,
             _marketDataProviders,
             _logger,
@@ -71,7 +83,10 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
             _resourceBudgetCoordinator,
             _fundamentalsSource,
             _splitDividendSource,
-            _timeProvider);
+            _timeProvider)
+        {
+            _onSymbolFault = _onSymbolFault,
+        };
 
     internal IScreenerService CreateRebalanceScreener(
         IDataService dataService,
@@ -501,7 +516,7 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
 
     /// <summary>
     /// The one scan loop of every scan form: <paramref name="isMetAsync"/> (load the symbol's bars and metadata, evaluate the condition) runs for each symbol in parallel
-    /// (<c>Screener:MaxParallelism</c>); a symbol whose evaluation throws is logged and counted as not met; progress is reported as symbols finish; a cancellation resets the fault
+    /// (<c>Screener:MaxParallelism</c>); a symbol whose evaluation throws is logged, reported to <see cref="ReportingSymbolFaults"/>'s callback and counted as not met; progress is reported as symbols finish; a cancellation resets the fault
     /// snapshot and is rethrown; otherwise the evaluation faults are logged and 100 % is reported. The matches are returned in the order of <paramref name="symbols"/>.
     /// </summary>
     private async Task<List<string>> ScanSymbolsAsync(List<string> symbols, IProgress<int> progress, CancellationToken ct, Func<string, Task<bool>> isMetAsync)
@@ -537,6 +552,7 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
                 {
                     // Log and continue is a key requirement
                     _logger.LogError(ex, "[ScreenerService] Error processing symbol '{Symbol}'", symbol);
+                    _onSymbolFault?.Invoke(symbol, ex);
                 }
                 finally
                 {

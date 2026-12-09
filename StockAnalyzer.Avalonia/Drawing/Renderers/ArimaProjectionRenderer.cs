@@ -9,6 +9,9 @@ namespace StockAnalyzer.Avalonia.Drawing.Renderers;
 
 public class ArimaProjectionRenderer
 {
+    private static readonly SKPathEffect BoundaryDashEffect = SKPathEffect.CreateDash(new float[] { 3, 3 }, 0);
+    private static readonly SKPathEffect ProjectedPathDashEffect = SKPathEffect.CreateDash(new float[] { 5, 5 }, 0);
+
     public void Render(SKCanvas canvas, IChartObject obj, ICoordinateTransform transform, bool isSelected)
     {
         if (obj is not ArimaProjectionObject arimaObj || arimaObj.Points.Count < 2) return;
@@ -100,7 +103,7 @@ public class ArimaProjectionRenderer
                 Style = SKPaintStyle.Stroke,
                 StrokeWidth = (float)Math.Max(1.0, arimaObj.Thickness * 0.75),
                 IsAntialias = true,
-                PathEffect = SKPathEffect.CreateDash(new float[] { 3, 3 }, 0)
+                PathEffect = BoundaryDashEffect
             };
 
             using var upperPath = new SKPath();
@@ -135,7 +138,7 @@ public class ArimaProjectionRenderer
                 Style = SKPaintStyle.Stroke,
                 StrokeWidth = isSelected ? (float)arimaObj.Thickness + 1.5f : (float)arimaObj.Thickness + 0.5f,
                 IsAntialias = true,
-                PathEffect = SKPathEffect.CreateDash(new float[] { 5, 5 }, 0)
+                PathEffect = ProjectedPathDashEffect
             };
 
             using var path = new SKPath();

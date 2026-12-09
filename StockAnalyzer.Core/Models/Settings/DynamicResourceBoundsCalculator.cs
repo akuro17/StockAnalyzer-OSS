@@ -61,9 +61,15 @@ public static class DynamicResourceBoundsCalculator
     public const int MaxDslNestingDepthHardLimit = 256;
     public const int AbsoluteMaxParallelismHardLimit = 256;
     public const long AutoHighCapabilityMemoryThresholdBytes = 15L * Gibibyte;
+    public const long MinWorkingMemoryHardBytes = 64L * Mebibyte;
+
+    public const string HostMemoryShareConfigSectionName = "AiIntegration";
+    public const string HostMemoryShareConfigKey = "HostMemoryShareRatio";
+    public const double DefaultReadOnlyHostMemoryShareRatio = 0.5;
+    public const double MinHostMemoryShareRatio = 0.1;
+    public const double MaxHostMemoryShareRatio = 1.0;
 
     private const long MinMemoryFloorBytes = HardwareCapabilitySnapshot.FallbackMinMemoryBytes;
-    private const long MinWorkingMemoryHardBytes = 64L * Mebibyte;
     private const long MaxWorkingMemory32BitBytes = 1536L * Mebibyte;
     private const long MinGpuHardBytes = 16L * Mebibyte;
     private const long SkiaCeiling64BitBytes = 4L * Gibibyte;
@@ -535,7 +541,7 @@ public static class DynamicResourceBoundsCalculator
         }
     }
 
-    private static long AlignToWholeMiB(long bytes)
+    public static long AlignToWholeMiB(long bytes)
         => Math.Max(Mebibyte, (bytes / Mebibyte) * Mebibyte);
 
     private static HardwareCapabilitySnapshot NormalizeSnapshot(HardwareCapabilitySnapshot? snapshot)

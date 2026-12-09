@@ -231,4 +231,14 @@ public class TickerImportServiceTests
 
         Assert.Empty(result);
     }
+
+    [Fact]
+    public async Task ImportTickersAsync_TwoArgOverload_ExceedingMaxImportBytes_ThrowsInvalidDataException()
+    {
+        var oversized = new byte[StockAnalyzer.Core.Models.TickerImportLimits.MaxImportBytes + 1];
+        Array.Fill(oversized, (byte)'A');
+        using var stream = new MemoryStream(oversized);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => _service.ImportTickersAsync(stream));
+    }
 }

@@ -176,6 +176,21 @@ public sealed class ParquetMarketDataProviderInvariantParseTests : IDisposable
             try { Directory.Delete(directory, recursive: true); } catch { /* best effort */ }
         }
     }
+
+    [Fact]
+    public void DuckDbParquetReadHelper_NormalizesLocalAndIsoOffsetTimestampsToUtc()
+    {
+        var utcInstant = new DateTime(2026, 6, 15, 1, 30, 0, DateTimeKind.Utc);
+        var localFromUtc = utcInstant.ToLocalTime();
+
+        var convertedUtc = DuckDbParquetReadHelper.ConvertToUtcDateTime(localFromUtc);
+        Assert.Equal(DateTimeKind.Utc, convertedUtc.Kind);
+        Assert.Equal(utcInstant, convertedUtc);
+
+        Assert.Equal(new DateOnly(2026, 6, 15), DuckDbParquetReadHelper.ConvertToDateOnly(localFromUtc));
+        Assert.Equal(new DateOnly(2026, 1, 3), DuckDbParquetReadHelper.ConvertToDateOnly("2026-01-02T22:00:00-04:00"));
+        Assert.Equal(new DateTime(2026, 1, 3, 2, 0, 0, DateTimeKind.Utc), DuckDbParquetReadHelper.ConvertToUtcDateTime("2026-01-02T22:00:00-04:00"));
+    }
 }
 
 [CollectionDefinition("CultureSensitive", DisableParallelization = true)]

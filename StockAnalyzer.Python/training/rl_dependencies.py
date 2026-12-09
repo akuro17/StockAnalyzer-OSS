@@ -8,10 +8,16 @@ import platform
 import os
 from pathlib import Path
 import sys
+import uuid
 
 
 def execution_roots():
-    return [Path(sys.prefix).resolve(), Path(sys.base_prefix).resolve(), Path(__file__).resolve().parent]
+    prefix = Path(sys.prefix).resolve()
+    base_prefix = Path(sys.base_prefix).resolve()
+    roots = [prefix, Path(__file__).resolve().parent]
+    if base_prefix == prefix:
+        roots.append(base_prefix)
+    return roots
 
 
 def execution_identity():
@@ -97,12 +103,19 @@ def main():
     encoded = json.dumps(manifest, sort_keys=True, allow_nan=False, separators=(",", ":")).encode("utf-8")
     if len(encoded) > job["defaults"]["BufferByteLimit"]:
         raise RuntimeError("Execution dependency manifest exceeds the captured bound")
-    temporary = path.with_name(path.name + ".tmp")
-    with temporary.open("wb") as stream:
-        stream.write(encoded)
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.replace(temporary, path)
+    temporary = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with temporary.open("wb") as stream:
+            stream.write(encoded)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary.exists():
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
 
 
 if __name__ == "__main__":

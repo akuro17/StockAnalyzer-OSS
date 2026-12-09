@@ -18,6 +18,8 @@ namespace StockAnalyzer.Core.Tests.Docs;
 public sealed class SpecYamlBlockTests
 {
     private const string DocsFolder = "docs", MarkdownPattern = "*.md", Fence = "```", YamlFence = "```yaml";
+    private const string PrivateApiSpecRelativePath = "docs/ja/API_SPECIFICATION.md";
+    private const string OssApiSpecRelativePath = "docs/API_SPECIFICATION.md";
     private const string NoId = "(no id)";
     private const int MinimumBlocksInApiSpecification = 100;
 
@@ -92,11 +94,77 @@ public sealed class SpecYamlBlockTests
         Assert.True(failures.Count == 0, "These yaml blocks do not parse:\n" + string.Join('\n', failures));
     }
 
+    private static string ResolveApiSpecRelativePath(string root)
+    {
+        string privatePath = Path.Combine(root, "docs", "ja", "API_SPECIFICATION.md");
+        if (File.Exists(privatePath))
+        {
+            return PrivateApiSpecRelativePath;
+        }
+
+        string ossPath = Path.Combine(root, "docs", "API_SPECIFICATION.md");
+        return File.Exists(ossPath) ? OssApiSpecRelativePath : PrivateApiSpecRelativePath;
+    }
+
+    private static IReadOnlyList<string> ResolveKnownDuplicateIds(string root)
+    {
+        string apiSpecPath = ResolveApiSpecRelativePath(root);
+        bool isOssLayout = string.Equals(apiSpecPath, OssApiSpecRelativePath, StringComparison.Ordinal);
+
+        return KnownDuplicateIds
+            .Select(entry => entry.StartsWith(PrivateApiSpecRelativePath + "|", StringComparison.Ordinal)
+                ? apiSpecPath + entry[PrivateApiSpecRelativePath.Length..]
+                : entry)
+            .Where(entry =>
+            {
+                if (!isOssLayout)
+                {
+                    return true;
+                }
+
+                int separator = entry.IndexOf('|');
+                string relativeFile = separator >= 0 ? entry[..separator] : entry;
+                return File.Exists(Path.Combine(root, relativeFile.Replace('/', Path.DirectorySeparatorChar)));
+            })
+            .ToArray();
+    }
+
     [Fact]
     public void TheScanFindsTheBlocksOfTheApiSpecification_SoAnEmptyScanCannotPass()
     {
-        int count = AllBlocks().Count(b => b.File == "docs/ja/API_SPECIFICATION.md");
-        Assert.True(count >= MinimumBlocksInApiSpecification, "Only " + count + " yaml blocks were found in docs/ja/API_SPECIFICATION.md.");
+        string apiSpecFile = ResolveApiSpecRelativePath(TestRepositoryRoot.Find());
+        int count = AllBlocks().Count(b => b.File == apiSpecFile);
+        Assert.True(count >= MinimumBlocksInApiSpecification, "Only " + count + " yaml blocks were found in " + apiSpecFile + ".");
+    }
+
+    [Fact]
+    public void ResolveApiSpecRelativePath_FallsBackToOssDocsPath_WhenJaFileAbsent()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), "sa_spec_layout_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            string ossFile = Path.Combine(tempRoot, "docs", "API_SPECIFICATION.md");
+            Directory.CreateDirectory(Path.GetDirectoryName(ossFile)!);
+            File.WriteAllText(ossFile, "```yaml\nid: test\n```\n");
+
+            Assert.Equal(OssApiSpecRelativePath, ResolveApiSpecRelativePath(tempRoot));
+            Assert.Equal(
+                new[]
+                {
+                    "docs/API_SPECIFICATION.md|api_specification_0106",
+                    "docs/API_SPECIFICATION.md|api_specification_0211",
+                    "docs/API_SPECIFICATION.md|api_specification_0220",
+                    "docs/API_SPECIFICATION.md|api_specification_0221",
+                },
+                ResolveKnownDuplicateIds(tempRoot));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
     }
 
     [Fact]
@@ -174,7 +242,8 @@ public sealed class SpecYamlBlockTests
     [Fact]
     public void NoBlockIdIsUsedTwiceInAFile_ExceptTheKnownOnes()
     {
-        var added = DuplicateIds(AllBlocks()).Except(KnownDuplicateIds).OrderBy(x => x, StringComparer.Ordinal).ToList();
+        var known = ResolveKnownDuplicateIds(TestRepositoryRoot.Find());
+        var added = DuplicateIds(AllBlocks()).Except(known).OrderBy(x => x, StringComparer.Ordinal).ToList();
 
         Assert.True(added.Count == 0, "These block ids are used twice in one file (an id must be unique in its file):" + Environment.NewLine + string.Join(Environment.NewLine, added));
     }
@@ -182,8 +251,9 @@ public sealed class SpecYamlBlockTests
     [Fact]
     public void TheKnownDuplicateIdsAreStillDuplicated_SoTheListShrinksWhenOneIsRepaired()
     {
+        var known = ResolveKnownDuplicateIds(TestRepositoryRoot.Find());
         var current = DuplicateIds(AllBlocks()).ToHashSet(StringComparer.Ordinal);
-        var repaired = KnownDuplicateIds.Where(k => !current.Contains(k)).ToList();
+        var repaired = known.Where(k => !current.Contains(k)).ToList();
 
         Assert.True(repaired.Count == 0, "These ids are no longer duplicated; remove them from KnownDuplicateIds:" + Environment.NewLine + string.Join(Environment.NewLine, repaired));
     }

@@ -147,8 +147,9 @@ public class ScreenerSprint1Tests
         var provider = new ScreenerCatalogProvider();
         var catalog = provider.GetCatalogItems();
 
+        // The catalog Scatter and ticker notes read: the Backtest's refusals without the optional-comparison types.
         var blockedTypes = Enum.GetValues<IndicatorType>()
-            .Where(t => BacktestIndicatorEligibility.IsTypeBlocked(t))
+            .Where(t => StockAnalyzer.Core.Services.Screener.ScreenerIndicatorEligibility.IsTypeBlockedForScatter(t))
             .ToHashSet();
 
         Assert.NotEmpty(blockedTypes);

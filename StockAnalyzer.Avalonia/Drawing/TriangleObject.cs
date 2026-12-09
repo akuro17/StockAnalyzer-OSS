@@ -19,6 +19,12 @@ public class TriangleObject : IChartObject, IDisposable
     private const double TriangleAngleArcEdgeRatioLimit = 0.45;
     private static readonly string[] InteriorAngleLabels = CreateInteriorAngleLabels();
 
+    private static readonly SKPathEffect ReflectionDashEffect = SKPathEffect.CreateDash(
+        [ChartConstants.TriangleReflectionDashInterval, ChartConstants.TriangleReflectionDashInterval], 0f);
+    private static readonly SKPathEffect CenterConstructionDashEffect = SKPathEffect.CreateDash(
+        [ChartConstants.TriangleCenterConstructionDashInterval, ChartConstants.TriangleCenterConstructionDashInterval], 0f);
+    private static readonly SKTypeface AngleTextTypeface = SKTypeface.FromFamilyName("Arial", SKFontStyle.Bold);
+
     private readonly SKPaint _strokePaint = new()
     {
         Style = SKPaintStyle.Stroke,
@@ -29,16 +35,14 @@ public class TriangleObject : IChartObject, IDisposable
     {
         Style = SKPaintStyle.Stroke,
         IsAntialias = true,
-        PathEffect = SKPathEffect.CreateDash(
-            [ChartConstants.TriangleReflectionDashInterval, ChartConstants.TriangleReflectionDashInterval],
-            0f)
+        PathEffect = ReflectionDashEffect
     };
 
     private readonly SKPaint _angleTextPaint = new()
     {
         IsAntialias = true,
         TextAlign = SKTextAlign.Center,
-        Typeface = SKTypeface.FromFamilyName("Arial", SKFontStyle.Bold)
+        Typeface = AngleTextTypeface
     };
 
     private readonly SKPaint _arcPaint = new()
@@ -52,9 +56,7 @@ public class TriangleObject : IChartObject, IDisposable
     {
         Style = SKPaintStyle.Stroke,
         IsAntialias = true,
-        PathEffect = SKPathEffect.CreateDash(
-            [ChartConstants.TriangleCenterConstructionDashInterval, ChartConstants.TriangleCenterConstructionDashInterval],
-            0f)
+        PathEffect = CenterConstructionDashEffect
     };
 
     private readonly SKPaint _centerPointPaint = new()

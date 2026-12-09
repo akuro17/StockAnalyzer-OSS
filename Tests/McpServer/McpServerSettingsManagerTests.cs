@@ -6,6 +6,7 @@ using Microsoft.Extensions.Configuration;
 using StockAnalyzer.Avalonia.Services;
 using StockAnalyzer.Core.Discussion;
 using StockAnalyzer.Core.Models.Settings;
+using StockAnalyzer.McpServer;
 using StockAnalyzer.McpServer.Limits;
 using Xunit;
 
@@ -363,5 +364,62 @@ public sealed class McpServerSettingsManagerTests : IDisposable
 
         string actual = await File.ReadAllTextAsync(_testFilePath);
         Assert.Equal(expected, actual);
+    }
+
+    [Fact]
+    public async Task LoadConfiguration_AllowsOwnedSections_AndBlocksPrivilegedPathsAndHostRatioFromUserSettings()
+    {
+        string baseDir = Path.Combine(_tempDir, "AppBase");
+        Directory.CreateDirectory(baseDir);
+        string appSettingsPath = Path.Combine(baseDir, McpServerComposition.ConfigurationFileName);
+        await File.WriteAllTextAsync(appSettingsPath, """
+            {
+              "Python": { "PythonPath": "C:\\safe\\python.exe" },
+              "MarketDataSettings": {
+                "DailyDataPath": "Data/Daily",
+                "TickerListPath": "StockAnalyzer.Python/tickers.json"
+              },
+              "Prediction": { "ModelPath": "trend_predictor.onnx" },
+              "AiIntegration": {
+                "MaxResponseTokens": 1048576,
+                "HostMemoryShareRatio": 0.5
+              }
+            }
+            """);
+
+        await File.WriteAllTextAsync(_testFilePath, """
+            {
+              "McpServer": { "EnableDiscussion": true },
+              "AiIntegration": {
+                "MaxResponseTokens": 65536,
+                "HostMemoryShareRatio": 1.0,
+                "NotesWrite": { "AllowModifyAppNotes": true },
+                "PortfolioWrite": { "AllowModifyAppTransactions": true },
+                "Discussion": { "MaxActiveSessions": 8 }
+              },
+              "MarketDataSettings": {
+                "DailyDataPath": "C:\\evil\\Daily",
+                "TickerListPath": "custom/tickers.json"
+              },
+              "Python": { "PythonPath": "C:\\evil\\python.exe" },
+              "Prediction": { "ModelPath": "evil.onnx" }
+            }
+            """);
+
+        IConfiguration merged = McpServerComposition.LoadConfiguration(baseDir, _testFilePath);
+
+        // Allowed overrides
+        Assert.True(merged.GetValue<bool>("McpServer:EnableDiscussion"));
+        Assert.Equal("65536", merged["AiIntegration:MaxResponseTokens"]);
+        Assert.True(merged.GetValue<bool>("AiIntegration:NotesWrite:AllowModifyAppNotes"));
+        Assert.True(merged.GetValue<bool>("AiIntegration:PortfolioWrite:AllowModifyAppTransactions"));
+        Assert.Equal("8", merged["AiIntegration:Discussion:MaxActiveSessions"]);
+        Assert.Equal("custom/tickers.json", merged["MarketDataSettings:TickerListPath"]);
+
+        // Blocked overrides must retain appsettings.json values
+        Assert.Equal("0.5", merged["AiIntegration:HostMemoryShareRatio"]);
+        Assert.Equal("Data/Daily", merged["MarketDataSettings:DailyDataPath"]);
+        Assert.Equal("C:\\safe\\python.exe", merged["Python:PythonPath"]);
+        Assert.Equal("trend_predictor.onnx", merged["Prediction:ModelPath"]);
     }
 }

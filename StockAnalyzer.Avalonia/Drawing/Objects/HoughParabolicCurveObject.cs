@@ -11,7 +11,7 @@ using StockAnalyzer.Core.Models.Indicators;
 
 namespace StockAnalyzer.Avalonia.Drawing.Objects;
 
-public class HoughParabolicCurveObject : IChartObject, IDrawingCalculatedValuesProvider
+public class HoughParabolicCurveObject : IChartObject, IDisposable, IDrawingCalculatedValuesProvider
 {
     public string? CustomName { get; set; }
     public DrawingMoveAxisMode MoveAxisMode { get; set; } = DrawingMoveAxisMode.XY;
@@ -68,6 +68,12 @@ public class HoughParabolicCurveObject : IChartObject, IDrawingCalculatedValuesP
     public void Render(SKCanvas canvas, ICoordinateTransform transform)
     {
         _renderer.Render(canvas, this, transform, IsSelected);
+    }
+
+    public void Dispose()
+    {
+        _renderer.Dispose();
+        GC.SuppressFinalize(this);
     }
 
     public bool HitTest(global::Avalonia.Point screenPoint, ICoordinateTransform transform, double tolerance = ChartConstants.DefaultHitTestTolerance)

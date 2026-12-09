@@ -149,4 +149,92 @@ public sealed class ScreenerIndicatorEntryOnBarsTests
     {
         public bool IsMet(IReadOnlyList<CandleData> candles) => true;
     }
+
+    [Theory]
+    // Left is lower bound (>= L): only > (L > R) and >= (L >= R) can ever be settled true.
+    [InlineData(ComparisonOperator.GreaterThan, 4, true, 3, false, true)]
+    [InlineData(ComparisonOperator.GreaterThan, 4, true, 4, false, false)]
+    [InlineData(ComparisonOperator.GreaterThanOrEqual, 4, true, 4, false, true)]
+    [InlineData(ComparisonOperator.GreaterThanOrEqual, 4, true, 5, false, false)]
+    [InlineData(ComparisonOperator.LessThan, 4, true, 10, false, false)]
+    [InlineData(ComparisonOperator.LessThanOrEqual, 4, true, 10, false, false)]
+    [InlineData(ComparisonOperator.Equal, 4, true, 4, false, false)]
+    [InlineData(ComparisonOperator.NotEqual, 4, true, 3, false, false)]
+    // Symmetric right is lower bound (>= R): only < (L < R) and <= (L <= R) can ever be settled true.
+    [InlineData(ComparisonOperator.LessThan, 3, false, 4, true, true)]
+    [InlineData(ComparisonOperator.LessThan, 4, false, 4, true, false)]
+    [InlineData(ComparisonOperator.LessThanOrEqual, 4, false, 4, true, true)]
+    [InlineData(ComparisonOperator.LessThanOrEqual, 5, false, 4, true, false)]
+    [InlineData(ComparisonOperator.GreaterThan, 10, false, 4, true, false)]
+    [InlineData(ComparisonOperator.GreaterThanOrEqual, 10, false, 4, true, false)]
+    [InlineData(ComparisonOperator.Equal, 4, false, 4, true, false)]
+    [InlineData(ComparisonOperator.NotEqual, 3, false, 4, true, false)]
+    // Both sides lower bounds: never settle ordering or equality.
+    [InlineData(ComparisonOperator.GreaterThan, 10, true, 2, true, false)]
+    [InlineData(ComparisonOperator.GreaterThanOrEqual, 10, true, 2, true, false)]
+    [InlineData(ComparisonOperator.LessThan, 2, true, 10, true, false)]
+    [InlineData(ComparisonOperator.LessThanOrEqual, 2, true, 10, true, false)]
+    [InlineData(ComparisonOperator.Equal, 5, true, 5, true, false)]
+    [InlineData(ComparisonOperator.NotEqual, 10, true, 2, true, false)]
+    // Exact vs Exact remains standard 2-valued comparison.
+    [InlineData(ComparisonOperator.Equal, 4, false, 4, false, true)]
+    [InlineData(ComparisonOperator.LessThanOrEqual, 4, false, 4, false, true)]
+    [InlineData(ComparisonOperator.NotEqual, 3, false, 4, false, true)]
+    public void ScreenerComparison_LowerBoundTruthTable_IsSymmetricAcrossAllOperators(
+        ComparisonOperator op,
+        decimal left,
+        bool leftIsLowerBound,
+        decimal right,
+        bool rightIsLowerBound,
+        bool expected)
+    {
+        Assert.Equal(expected, ScreenerComparison.Compare(op, left, leftIsLowerBound, right, rightIsLowerBound));
+    }
+
+    [Fact]
+    public void ScreenerIndicatorEntry_IsMetAndIsMetOnBars_RespectFiledLowerBoundSymmetrically()
+    {
+        var context = new StubFiledContext(new Dictionary<(string Symbol, string Member, int Offset), StockAnalyzer.Core.Models.Fundamentals.FiledValue>
+        {
+            [("AAA", "FiledConsecutiveDividendYears", 0)] = StockAnalyzer.Core.Models.Fundamentals.FiledValue.Of(3m, isLowerBound: true),
+            [("AAA", "FiledConsecutiveProfitYears", 0)] = StockAnalyzer.Core.Models.Fundamentals.FiledValue.Of(3m, isLowerBound: true),
+            [("BBB", "FiledConsecutiveDividendYears", 0)] = StockAnalyzer.Core.Models.Fundamentals.FiledValue.Of(3m, isLowerBound: false),
+        });
+        var divSide = new ScreenerIndicatorSideConfig { CategoryType = ScreenerItemCategoryType.Column, OutputName = "FiledConsecutiveDividendYears" };
+        var profitSide = new ScreenerIndicatorSideConfig { CategoryType = ScreenerItemCategoryType.Column, OutputName = "FiledConsecutiveProfitYears" };
+        List<CandleData> daily = Daily(30);
+        var bars = BarSet();
+
+        // Left is >= 3 lower bound: >= 3 true, > 2 true, <= 5 false, == 3 false, != 4 false
+        Assert.True(Versus(divSide, ComparisonOperator.GreaterThanOrEqual, 3m).IsMet(daily, default, null, "AAA", context));
+        Assert.True(Versus(divSide, ComparisonOperator.GreaterThan, 2m).IsMetOnBars(bars, default, null, "AAA", context));
+        Assert.False(Versus(divSide, ComparisonOperator.LessThanOrEqual, 5m).IsMet(daily, default, null, "AAA", context));
+        Assert.False(Versus(divSide, ComparisonOperator.Equal, 3m).IsMetOnBars(bars, default, null, "AAA", context));
+        Assert.False(Versus(divSide, ComparisonOperator.NotEqual, 4m).IsMet(daily, default, null, "AAA", context));
+
+        // Symmetric right-side lower bound: 2 < (>= 3) is true, 4 < (>= 3) is false
+        Assert.True(Versus(new ScreenerIndicatorSideConfig { CategoryType = ScreenerItemCategoryType.Column, OutputName = "FiledConsecutiveDividendYears", FiscalOffset = 0 }, ComparisonOperator.LessThan, profitSide)
+            .IsMet(daily, default, null, "BBB", new StubFiledContext(new Dictionary<(string, string, int), StockAnalyzer.Core.Models.Fundamentals.FiledValue>
+            {
+                [("BBB", "FiledConsecutiveDividendYears", 0)] = StockAnalyzer.Core.Models.Fundamentals.FiledValue.Of(2m, isLowerBound: false),
+                [("BBB", "FiledConsecutiveProfitYears", 0)] = StockAnalyzer.Core.Models.Fundamentals.FiledValue.Of(3m, isLowerBound: true),
+            })));
+
+        // Both sides lower bound: always false
+        Assert.False(Versus(divSide, ComparisonOperator.GreaterThanOrEqual, profitSide).IsMet(daily, default, null, "AAA", context));
+        Assert.False(Versus(divSide, ComparisonOperator.Equal, profitSide).IsMetOnBars(bars, default, null, "AAA", context));
+    }
+
+    private sealed class StubFiledContext : IScreenerEvaluationContext
+    {
+        private readonly Dictionary<(string Symbol, string Member, int Offset), StockAnalyzer.Core.Models.Fundamentals.FiledValue> _values;
+
+        public StubFiledContext(Dictionary<(string Symbol, string Member, int Offset), StockAnalyzer.Core.Models.Fundamentals.FiledValue> values)
+            => _values = values;
+
+        public int? GetRsRating(string? symbol) => null;
+
+        public StockAnalyzer.Core.Models.Fundamentals.FiledValue? GetFiled(string? symbol, string member, int fiscalOffset)
+            => symbol != null && _values.TryGetValue((symbol, member, fiscalOffset), out var v) ? v : null;
+    }
 }

@@ -69,9 +69,7 @@ public interface IDialogService
 
     /// <summary>Modal Add/Edit Group dialog of the backtest condition tree editor; null when cancelled.</summary>
     Task<StockAnalyzer.Avalonia.ViewModels.Backtest.ConditionGroupEditResult?> ShowConditionGroupEditDialogAsync(StockAnalyzer.Avalonia.ViewModels.Dialogs.ConditionGroupEditDialogViewModel viewModel);
-    Task<bool> ShowEditTickerNotesDialogAsync(string ticker, decimal? longVal = null, decimal? exitLong = null, decimal? stopLossLong = null, decimal? shortVal = null, decimal? exitShort = null, decimal? stopLossShort = null, string? reminder = null, Action<decimal?, decimal?, decimal?, decimal?, decimal?, decimal?, string?>? onSave = null);
-    [System.Obsolete("Use the 6-parameter overload (longVal, exitLong, stopLossLong, shortVal, exitShort, stopLossShort, reminder) instead.")]
-    Task<bool> ShowEditTickerNotesDialogAsync(string ticker, decimal? entryPrice, decimal? targetPrice, decimal? stopLoss, string? reminder, Action<decimal?, decimal?, decimal?, string?>? onSave);
+    Task<bool> ShowEditTickerNotesDialogAsync(string ticker, decimal? longVal = null, decimal? exitLong = null, decimal? stopLossLong = null, decimal? shortVal = null, decimal? exitShort = null, decimal? stopLossShort = null, string? reminder = null, Action? onSave = null);
     Task ShowNoteTrashDialogAsync(StockAnalyzer.Avalonia.ViewModels.Notes.NoteTrashInitialTab initialTab = StockAnalyzer.Avalonia.ViewModels.Notes.NoteTrashInitialTab.Deleted);
     IMultiSyncProgressSession CreateMultiSyncProgressSession();
 

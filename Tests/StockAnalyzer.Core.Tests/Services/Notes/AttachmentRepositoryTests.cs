@@ -330,4 +330,27 @@ public class AttachmentRepositoryTests
             try { Directory.Delete(tempDir, true); } catch { /* best-effort cleanup */ }
         }
     }
+
+    [Theory]
+    [InlineData("../escape.png")]
+    [InlineData("..\\escape.png")]
+    [InlineData("sub/nested.png")]
+    [InlineData("/rooted.png")]
+    public async Task GetFilePath_TraversalStoredFileName_ThrowsArgumentException(string maliciousName)
+    {
+        var tempDir = CreateIsolatedTempDirectory();
+        try
+        {
+            var (_, attachmentRepository, _) = await CreateInitializedRepositoriesAsync(tempDir);
+            var bad = new Attachment(Guid.NewGuid(), maliciousName, "orig.png", "image/png", 10, 10, 123, DateTime.UtcNow);
+
+            Assert.Throws<ArgumentException>(() => attachmentRepository.GetFilePath(bad));
+            Assert.False(attachmentRepository.TryGetFilePath(bad, out var path));
+            Assert.Equal(string.Empty, path);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { /* best-effort cleanup */ }
+        }
+    }
 }

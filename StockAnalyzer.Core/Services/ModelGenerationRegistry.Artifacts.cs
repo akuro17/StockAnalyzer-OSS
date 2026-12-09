@@ -273,7 +273,11 @@ public sealed partial class ModelGenerationRegistry
         IDisposable? lease = null;
         try
         {
-            using var transaction = EnterStore(ct);
+            using var transaction = await EnterStoreAsync(ct).ConfigureAwait(false);
+            string directory;
+            RlArtifactPolicy policy;
+            OwnedRun run;
+            string descriptor;
             lock (_gate)
             {
                 if (!Path.GetFullPath(dataRoot).Equals(_artifactDataRoot, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
@@ -281,15 +285,17 @@ public sealed partial class ModelGenerationRegistry
                 var preview = PreviewArtifactsCore()!; preview.Policy.Validate(complete: true);
                 if (preview.UsedBytes >= preview.Policy.QuotaBytes || preview.FreeBytes < preview.Policy.MinimumFreeBytes)
                     throw new InvalidOperationException("Unavailable: RL artifact quota or minimum free-space admission failed. Review manual cleanup.");
-                string directory = Path.Combine(_artifactRunRoot!, runId.ToString("N")); GuardArtifactPath(_artifactRunRoot!, directory);
+                directory = Path.Combine(_artifactRunRoot!, runId.ToString("N")); GuardArtifactPath(_artifactRunRoot!, directory);
                 if (Directory.Exists(directory)) throw new InvalidOperationException("Artifact run identity already exists.");
                 Directory.CreateDirectory(directory);
                 lease = CreateStoreLease(RunLeaseKind, runId.ToString("N"));
-                var run = new OwnedRun(RlArtifactSettings.SchemaVersion, runId, _root, ArtifactClock(), null, RlArtifactRunState.Running, null, preview.Policy);
-                string descriptor = Path.Combine(directory, ArtifactRunFile);
-                AtomicJsonFile.SaveAsync(descriptor, run, RlArtifactSettings.Options).GetAwaiter().GetResult();
-                return new(directory, preview.Policy, lease, (state, model, token) => FinishArtifactRunAsync(descriptor, run, state, model, token));
+                policy = preview.Policy;
+                run = new OwnedRun(RlArtifactSettings.SchemaVersion, runId, _root, ArtifactClock(), null, RlArtifactRunState.Running, null, policy);
+                descriptor = Path.Combine(directory, ArtifactRunFile);
             }
+
+            await AtomicJsonFile.SaveAsync(descriptor, run, RlArtifactSettings.Options).ConfigureAwait(false);
+            return new(directory, policy, lease, (state, model, token) => FinishArtifactRunAsync(descriptor, run, state, model, token));
         }
         catch (Exception error) { lease?.Dispose(); RecordStoreFailure("rl-artifact-admission", error); throw; }
         finally { _mutation.Release(); }
@@ -300,7 +306,8 @@ public sealed partial class ModelGenerationRegistry
         await EnterMutationAsync(ct).ConfigureAwait(false);
         try
         {
-            using var transaction = EnterStore(ct); GuardArtifactPath(_artifactRunRoot!, descriptor);
+            using var transaction = await EnterStoreAsync(ct).ConfigureAwait(false);
+            GuardArtifactPath(_artifactRunRoot!, descriptor);
             GuardArtifactPath(_artifactRunRoot!, descriptor + AtomicJsonFile.TemporarySuffix);
             GuardArtifactPath(_artifactRunRoot!, descriptor + AtomicJsonFile.BackupSuffix);
             await AtomicJsonFile.SaveAsync(descriptor, run with { FinishedUtc = ArtifactClock(), State = state, ModelId = modelId }, RlArtifactSettings.Options).ConfigureAwait(false);
@@ -324,39 +331,52 @@ public sealed partial class ModelGenerationRegistry
     /// Releases every pointer reference to a generation that is about to be removed, so no pointer or recovery copy is left naming a missing generation
     /// (which would make the store unverified). The current pointer is written first; the recovery copy is scrubbed before anything is deleted.
     /// </summary>
-    private void ReleaseRlPointerReferences(RlGeneration generation)
+    private async Task ReleaseRlPointerReferencesAsync(RlGeneration generation)
     {
         bool continuous = generation.Target == RlContinuousContract.Target;
-        var current = continuous ? _rlContinuousPointer : _rlPointer;
-        string path = RlPointerPath(generation.Target), backup = path + Coordination.BackupSuffix;
-        RequirePointerWritePaths(path); RequirePointerWritePaths(backup);
+        Pointer current;
+        string path, backup;
+        lock (_gate)
+        {
+            current = continuous ? _rlContinuousPointer : _rlPointer;
+            path = RlPointerPath(generation.Target);
+            backup = path + Coordination.BackupSuffix;
+            RequirePointerWritePaths(path); RequirePointerWritePaths(backup);
+        }
+
         if (string.Equals(current.ActiveId, generation.ModelId, StringComparison.Ordinal) || current.History.Contains(generation.ModelId, StringComparer.Ordinal))
         {
             var next = WithoutRlGeneration(current, generation.ModelId);
-            _savePointer(path, next).GetAwaiter().GetResult();
-            if (continuous) _rlContinuousPointer = next; else _rlPointer = next;
+            await _savePointer(path, next).ConfigureAwait(false);
+            lock (_gate) { if (continuous) _rlContinuousPointer = next; else _rlPointer = next; }
         }
         if (!File.Exists(backup)) return;
         var saved = ReadStorePointer(backup, RlContract.RollbackGenerationCount, false);
         if (string.Equals(saved.ActiveId, generation.ModelId, StringComparison.Ordinal) || saved.History.Contains(generation.ModelId, StringComparer.Ordinal))
-            AtomicJsonFile.SaveAsync(backup, WithoutRlGeneration(saved, generation.ModelId), JsonOptions, preserveBackup: true).GetAwaiter().GetResult();
+            await AtomicJsonFile.SaveAsync(backup, WithoutRlGeneration(saved, generation.ModelId), JsonOptions, preserveBackup: true).ConfigureAwait(false);
     }
 
     /// <summary>
-    /// Captures the current pointer and its recovery copy of a generation's target and returns the action that puts both back, for a removal that fails
-    /// before the generation folder is moved (a refusal must change nothing). Call it before <see cref="ReleaseRlPointerReferences"/>.
+    /// Captures the current pointer and its recovery copy of a generation's target and returns the async action that puts both back, for a removal that fails
+    /// before the generation folder is moved (a refusal must change nothing). Call it before <see cref="ReleaseRlPointerReferencesAsync"/>.
     /// </summary>
-    private Action CaptureRlPointerRestore(RlGeneration generation)
+    private Func<Task> CaptureRlPointerRestoreAsync(RlGeneration generation)
     {
         bool continuous = generation.Target == RlContinuousContract.Target;
-        var current = continuous ? _rlContinuousPointer : _rlPointer;
-        string path = RlPointerPath(generation.Target), backup = path + Coordination.BackupSuffix;
-        var originalBackup = File.Exists(backup) ? ReadStorePointer(backup, RlContract.RollbackGenerationCount, false) : null;
-        return () =>
+        Pointer current;
+        string path, backup;
+        lock (_gate)
         {
-            _savePointer(path, current).GetAwaiter().GetResult();
-            if (continuous) _rlContinuousPointer = current; else _rlPointer = current;
-            if (originalBackup is not null) AtomicJsonFile.SaveAsync(backup, originalBackup, JsonOptions, preserveBackup: true).GetAwaiter().GetResult();
+            current = continuous ? _rlContinuousPointer : _rlPointer;
+            path = RlPointerPath(generation.Target);
+            backup = path + Coordination.BackupSuffix;
+        }
+        var originalBackup = File.Exists(backup) ? ReadStorePointer(backup, RlContract.RollbackGenerationCount, false) : null;
+        return async () =>
+        {
+            await _savePointer(path, current).ConfigureAwait(false);
+            lock (_gate) { if (continuous) _rlContinuousPointer = current; else _rlPointer = current; }
+            if (originalBackup is not null) await AtomicJsonFile.SaveAsync(backup, originalBackup, JsonOptions, preserveBackup: true).ConfigureAwait(false);
             else File.Delete(backup);
         };
     }
@@ -401,26 +421,35 @@ public sealed partial class ModelGenerationRegistry
         await EnterMutationAsync(ct).ConfigureAwait(false);
         try
         {
-            using var transaction = EnterStore(ct);
+            using var transaction = await EnterStoreAsync(ct).ConfigureAwait(false);
+            RlArtifactEntry? entry;
+            RlGeneration generation;
             lock (_gate)
             {
                 EnsureRlLoaded();
-                var entry = PreviewArtifactsCore()?.Entries.FirstOrDefault(e => e.Id == modelId && e.Kind == RlArtifactKind.Generation.ToString());
+                entry = PreviewArtifactsCore()?.Entries.FirstOrDefault(e => e.Id == modelId && e.Kind == RlArtifactKind.Generation.ToString());
                 if (entry is null) return new(false, ImmutableArray.Create(RlArtifactRetentionReason.UnknownOwner.ToString()));
                 var blocked = entry.Candidate ? ImmutableArray<string>.Empty : entry.Reasons.Where(reason => !OwnerRemovalOverriddenReasons.Contains(reason)).ToImmutableArray();
                 if (blocked.Length == 0 && HasRlWorkFolderCore(modelId) != false) blocked = ImmutableArray.Create(RlArtifactRetentionReason.WorkFolderPresent.ToString());
                 if (blocked.Length > 0) return new(false, blocked);
-                Action? restorePointers = null;
-                try { restorePointers = CaptureRlPointerRestore(_rlKnown[modelId]); ReleaseRlPointerReferences(_rlKnown[modelId]); RetireAndDeleteArtifact(entry); }
-                catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException)
-                {
-                    RecordStoreFailure("rl-generation-remove", error);
-                    // A refusal changes nothing: while the folder is still in place the owner's active/previous pointers come back. Once it has been moved the removal stands.
-                    if (restorePointers is not null && Directory.Exists(entry.Path)) restorePointers();
-                    throw;
-                }
-                return new(true, ImmutableArray<string>.Empty);
+                generation = _rlKnown[modelId];
             }
+
+            Func<Task>? restorePointersAsync = null;
+            try
+            {
+                restorePointersAsync = CaptureRlPointerRestoreAsync(generation);
+                await ReleaseRlPointerReferencesAsync(generation).ConfigureAwait(false);
+                await RetireAndDeleteArtifactAsync(entry).ConfigureAwait(false);
+            }
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                RecordStoreFailure("rl-generation-remove", error);
+                // A refusal changes nothing: while the folder is still in place the owner's active/previous pointers come back. Once it has been moved the removal stands.
+                if (restorePointersAsync is not null && Directory.Exists(entry.Path)) await restorePointersAsync().ConfigureAwait(false);
+                throw;
+            }
+            return new(true, ImmutableArray<string>.Empty);
         }
         finally { _mutation.Release(); }
     }
@@ -429,15 +458,18 @@ public sealed partial class ModelGenerationRegistry
     /// Deletes one reviewed artifact entry: verifies its identity, retires it by same-volume rename behind an external deletion ticket (the ticket survives a
     /// partial recursive delete), then deletes it. The caller holds the mutation and store locks and has already decided that the entry may be deleted.
     /// </summary>
-    private void RetireAndDeleteArtifact(RlArtifactEntry entry)
+    private async Task RetireAndDeleteArtifactAsync(RlArtifactEntry entry)
     {
         bool pending = entry.Kind == RlArtifactKind.PendingDeletion.ToString();
         string root = pending ? ArtifactTrashRoot : entry.Kind == RlArtifactKind.Generation.ToString() ? RlRoot : _artifactRunRoot!;
-        var tree = InspectArtifactTree(root, entry.Path);
-        string identity = pending ? ContentHash.OfText(tree.Identity + FileIdentity(entry.Path + DeletionTicketSuffix)) : tree.Identity;
-        if (identity != entry.Identity) throw new InvalidOperationException("Artifact changed before deletion.");
-        if (entry.Kind == RlArtifactKind.Generation.ToString() && (!_rlKnown.TryGetValue(entry.Id, out var generation) || !VerifyRlBytes(generation)))
-            throw new InvalidDataException("Generation no longer verifies.");
+        lock (_gate)
+        {
+            var tree = InspectArtifactTree(root, entry.Path);
+            string identity = pending ? ContentHash.OfText(tree.Identity + FileIdentity(entry.Path + DeletionTicketSuffix)) : tree.Identity;
+            if (identity != entry.Identity) throw new InvalidOperationException("Artifact changed before deletion.");
+            if (entry.Kind == RlArtifactKind.Generation.ToString() && (!_rlKnown.TryGetValue(entry.Id, out var generation) || !VerifyRlBytes(generation)))
+                throw new InvalidDataException("Generation no longer verifies.");
+        }
         string retiring = entry.Path;
         if (!pending)
         {
@@ -445,10 +477,13 @@ public sealed partial class ModelGenerationRegistry
             RequireStorePath(ArtifactTrashRoot); Directory.CreateDirectory(ArtifactTrashRoot);
             retiring = Path.Combine(ArtifactTrashRoot, Guid.NewGuid().ToString("N"));
             RequireStorePath(retiring); RequirePointerWritePaths(retiring + DeletionTicketSuffix);
-            AtomicJsonFile.SaveAsync(retiring + DeletionTicketSuffix,
-                new DeletionTicket(RlArtifactSettings.SchemaVersion, entry.Id, entry.Kind, entry.Path, ArtifactClock()), RlArtifactSettings.Options).GetAwaiter().GetResult();
+            await AtomicJsonFile.SaveAsync(retiring + DeletionTicketSuffix,
+                new DeletionTicket(RlArtifactSettings.SchemaVersion, entry.Id, entry.Kind, entry.Path, ArtifactClock()), RlArtifactSettings.Options).ConfigureAwait(false);
             Directory.Move(entry.Path, retiring);
-            if (entry.Kind == RlArtifactKind.Generation.ToString()) _rlKnown.Remove(entry.Id);
+            if (entry.Kind == RlArtifactKind.Generation.ToString())
+            {
+                lock (_gate) _rlKnown.Remove(entry.Id);
+            }
         }
         RequireStoreTree(retiring); DeleteDirectory(retiring);
         File.Delete(retiring + DeletionTicketSuffix);
@@ -462,7 +497,7 @@ public sealed partial class ModelGenerationRegistry
         var deleted = ImmutableArray.CreateBuilder<string>(); var failures = ImmutableArray.CreateBuilder<string>();
         try
         {
-            using var transaction = EnterStore(ct);
+            using var transaction = await EnterStoreAsync(ct).ConfigureAwait(false);
             lock (_gate)
             {
                 var current = PreviewArtifactsCore() ?? throw new NotSupportedException(); current.Policy.Validate(complete: true);
@@ -473,22 +508,31 @@ public sealed partial class ModelGenerationRegistry
                     if (now is null || !now.Candidate || now.Identity != entry.Identity || now.Path != entry.Path)
                         throw new InvalidOperationException("Artifact candidate or protection changed; inspect again.");
                 }
-                foreach (var entry in selected)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    try
-                    {
-                        // Re-read protection after each partial operation. Never widen the reviewed set.
-                        var now = PreviewArtifactsCore()!.Entries.FirstOrDefault(e => e.Id == entry.Id && e.Kind == entry.Kind);
-                        if (now is null || !now.Candidate || now.Identity != entry.Identity) { failures.Add(entry.Id + ": changed or protected"); continue; }
-                        RetireAndDeleteArtifact(entry);
-                        deleted.Add(entry.Id);
-                    }
-                    catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException)
-                    { failures.Add(entry.Id + ": " + error.Message); RecordStoreFailure("rl-artifact-delete", error); }
-                }
-                return new(deleted.ToImmutable(), failures.ToImmutable(), PreviewArtifactsCore()!.UsedBytes);
             }
+            foreach (var entry in selected)
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    // Re-read protection after each partial operation. Never widen the reviewed set.
+                    RlArtifactEntry? now;
+                    lock (_gate)
+                    {
+                        now = PreviewArtifactsCore()!.Entries.FirstOrDefault(e => e.Id == entry.Id && e.Kind == entry.Kind);
+                    }
+                    if (now is null || !now.Candidate || now.Identity != entry.Identity) { failures.Add(entry.Id + ": changed or protected"); continue; }
+                    await RetireAndDeleteArtifactAsync(entry).ConfigureAwait(false);
+                    deleted.Add(entry.Id);
+                }
+                catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException)
+                { failures.Add(entry.Id + ": " + error.Message); RecordStoreFailure("rl-artifact-delete", error); }
+            }
+            long usedBytes;
+            lock (_gate)
+            {
+                usedBytes = PreviewArtifactsCore()!.UsedBytes;
+            }
+            return new(deleted.ToImmutable(), failures.ToImmutable(), usedBytes);
         }
         catch (Exception error) { RecordStoreFailure("rl-artifact-cleanup", error); throw; }
         finally { _mutation.Release(); }

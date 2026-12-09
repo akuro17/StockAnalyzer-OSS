@@ -69,9 +69,26 @@ public sealed partial class RlGenerationAndQValueTests
         using var held = HoldStoreLock();
         Assert.Throws<TimeoutException>(() => first.CaptureRlSnapshot());
         string previous = File.ReadAllText(FailureEvidencePath);
-        Directory.CreateDirectory(FailureEvidencePath + AtomicJsonFile.TemporarySuffix); // the temporary file cannot be created, so the save must fail
-        Assert.Throws<TimeoutException>(() => second.CaptureRlSnapshot());
-        Assert.Equal(previous, File.ReadAllText(FailureEvidencePath));
+
+        if (OperatingSystem.IsWindows())
+        {
+            File.SetAttributes(FailureEvidencePath, File.GetAttributes(FailureEvidencePath) | FileAttributes.ReadOnly);
+            try
+            {
+                Assert.Throws<TimeoutException>(() => second.CaptureRlSnapshot());
+                Assert.Equal(previous, File.ReadAllText(FailureEvidencePath));
+            }
+            finally
+            {
+                File.SetAttributes(FailureEvidencePath, File.GetAttributes(FailureEvidencePath) & ~FileAttributes.ReadOnly);
+            }
+        }
+        else
+        {
+            using var readLock = new FileStream(FailureEvidencePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            Assert.Throws<TimeoutException>(() => second.CaptureRlSnapshot());
+            Assert.Equal(previous, File.ReadAllText(FailureEvidencePath));
+        }
     }
 
     /// <summary>Outcome-level check: on Windows a junction cannot be distinguished from a failed temp write by outcome alone, so this asserts the safety result, not the guard's call path.</summary>

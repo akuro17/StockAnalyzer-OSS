@@ -102,20 +102,9 @@ internal static class ChartExportTransformHelper
 
     private static TimeSpan ResolveApproxInterval(ChartDataSnapshot snapshot)
     {
-        if (Enum.TryParse<TimeframeType>(snapshot.Timeframe, out var tf))
+        if (Enum.TryParse<TimeframeType>(snapshot.Timeframe, out var tf) && Enum.IsDefined(tf))
         {
-            return tf switch
-            {
-                TimeframeType.M1 => TimeSpan.FromMinutes(1),
-                TimeframeType.M5 => TimeSpan.FromMinutes(5),
-                TimeframeType.M15 => TimeSpan.FromMinutes(15),
-                TimeframeType.H1 => TimeSpan.FromHours(1),
-                TimeframeType.H4 => TimeSpan.FromHours(4),
-                TimeframeType.Daily => TimeSpan.FromDays(1),
-                TimeframeType.Weekly => TimeSpan.FromDays(7),
-                TimeframeType.Monthly => TimeSpan.FromDays(30),
-                _ => TimeSpan.FromDays(1)
-            };
+            return ChartDataCoordinator.GetTimeInterval(tf);
         }
 
         if (snapshot.Candles.Count > 1)

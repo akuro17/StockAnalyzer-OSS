@@ -17,7 +17,7 @@ namespace StockAnalyzer.Core.Models.Indicators.Trend;
 /// Causal: bar t uses bars &lt;= t only.
 /// </summary>
 [StockAnalyzerIndicator(IndicatorType.TheilSenRegression)]
-public class CoreTheilSenRegressionIndicator : CoreIndicatorBase, IProfileAwareIndicator
+public class CoreTheilSenRegressionIndicator : CoreProfileAwareIndicatorBase
 {
     public const string UpperBandSeriesName = nameof(UpperBand);
     public const string LowerBandSeriesName = nameof(LowerBand);
@@ -51,7 +51,7 @@ public class CoreTheilSenRegressionIndicator : CoreIndicatorBase, IProfileAwareI
         }
     }
 
-    public void ConfigureUnchecked(CoreIndicatorParameterBase parameters)
+    public override void ConfigureUnchecked(CoreIndicatorParameterBase parameters)
     {
         if (parameters is CoreTheilSenRegressionParameter p)
         {
@@ -61,36 +61,21 @@ public class CoreTheilSenRegressionIndicator : CoreIndicatorBase, IProfileAwareI
         }
     }
 
-    public IndicatorResourceMetadata ResourceMetadata { get; } =
+    public override IndicatorResourceMetadata ResourceMetadata { get; } =
         new(IndicatorComplexityClass.LogLinear, BytesPerElement: 72);
 
-    public IIndicatorResult CalculateWithProfile(
+    protected override IIndicatorResult CalculateProfileCore(
         IReadOnlyList<CoreCandleData> candles,
-        ResolvedPerformanceResources resources,
-        ICollection<string>? warnings = null,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(resources);
-        return CalculateGuardedWithProfile(
+        ResolvedPerformanceResources? resources,
+        ICollection<string>? warnings,
+        CancellationToken cancellationToken)
+        => CalculateInternal(
             candles,
-            (c, ct) => CalculateInternal(c, resources.MaxIndicatorPeriod.Value, useScalable: true, resources, warnings, ct),
-            cancellationToken,
-            warnings);
-    }
-
-    public IIndicatorResult CalculateSeriesWithProfile(
-        IReadOnlyList<decimal?> series,
-        ResolvedPerformanceResources resources,
-        IReadOnlyList<decimal?>? dynamicPeriods = null,
-        ICollection<string>? warnings = null,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(resources);
-        return CalculateSeriesViaCandleRunner(series, c => CalculateWithProfile(c, resources, warnings, cancellationToken));
-    }
-
-    protected override IIndicatorResult CalculateCore(IReadOnlyList<CoreCandleData> candles)
-        => CalculateInternal(candles, IndicatorDefaultConstants.TheilSenMaxPeriod, useScalable: false, resources: null, warnings: null, CancellationToken.None);
+            resources is not null ? resources.MaxIndicatorPeriod.Value : IndicatorDefaultConstants.TheilSenMaxPeriod,
+            useScalable: resources is not null,
+            resources,
+            warnings,
+            cancellationToken);
 
     private IIndicatorResult CalculateInternal(
         IReadOnlyList<CoreCandleData> candles,

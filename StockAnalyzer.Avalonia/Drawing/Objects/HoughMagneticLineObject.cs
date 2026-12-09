@@ -10,7 +10,7 @@ using StockAnalyzer.Core.Models.Indicators;
 
 namespace StockAnalyzer.Avalonia.Drawing.Objects;
 
-public class HoughMagneticLineObject : IChartObject, IDrawingCalculatedValuesProvider
+public class HoughMagneticLineObject : IChartObject, IDisposable, IDrawingCalculatedValuesProvider
 {
     public string? CustomName { get; set; }
     public DrawingMoveAxisMode MoveAxisMode { get; set; } = DrawingMoveAxisMode.XY;
@@ -65,6 +65,12 @@ public class HoughMagneticLineObject : IChartObject, IDrawingCalculatedValuesPro
     public void Render(SKCanvas canvas, ICoordinateTransform transform)
     {
         _renderer.Render(canvas, this, transform, IsSelected);
+    }
+
+    public void Dispose()
+    {
+        _renderer.Dispose();
+        GC.SuppressFinalize(this);
     }
 
     public bool HitTest(global::Avalonia.Point screenPoint, ICoordinateTransform transform, double tolerance = ChartConstants.DefaultHitTestTolerance)

@@ -103,4 +103,29 @@ public sealed class ChartViewModelIndicatorTimeframeTests
         Assert.NotNull(nonApplicableIgnored);
         Assert.Equal(new[] { correlation }, nonApplicableIgnored!.ToArray());
     }
+
+    [Fact]
+    public void SliceRawCandlesUpToDate_HandlesEmptyAscendingCutoffAndUnsortedFallback()
+    {
+        Assert.Empty(ChartViewModel.SliceRawCandlesUpToDate(null, new System.DateTime(2024, 1, 10)));
+        Assert.Empty(ChartViewModel.SliceRawCandlesUpToDate(new List<CandleData>(), new System.DateTime(2024, 1, 10)));
+
+        var start = new System.DateTime(2024, 1, 1);
+        var ascending = Enumerable.Range(0, 5)
+            .Select(i => new CandleData(start.AddDays(i), 100m + i, 101m + i, 99m + i, 100.5m + i, 1000))
+            .ToList();
+
+        Assert.Empty(ChartViewModel.SliceRawCandlesUpToDate(ascending, new System.DateTime(2023, 12, 31)));
+        var mid = ChartViewModel.SliceRawCandlesUpToDate(ascending, new System.DateTime(2024, 1, 3));
+        Assert.Equal(3, mid.Length);
+        Assert.Equal(new System.DateTime(2024, 1, 3), mid[^1].Timestamp);
+
+        var all = ChartViewModel.SliceRawCandlesUpToDate(ascending, new System.DateTime(2024, 2, 1));
+        Assert.Equal(5, all.Length);
+
+        var unsorted = new List<CandleData> { ascending[4], ascending[1], ascending[0], ascending[3] };
+        var slicedUnsorted = ChartViewModel.SliceRawCandlesUpToDate(unsorted, new System.DateTime(2024, 1, 3));
+        Assert.Equal(2, slicedUnsorted.Length);
+        Assert.Equal(new[] { ascending[1].Timestamp, ascending[0].Timestamp }, slicedUnsorted.Select(c => c.Timestamp).ToArray());
+    }
 }

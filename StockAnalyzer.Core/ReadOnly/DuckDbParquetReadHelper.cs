@@ -98,19 +98,26 @@ internal static class DuckDbParquetReadHelper
     public static DateOnly ConvertToDateOnly(object rawDate) => rawDate switch
     {
         DateOnly d => d,
-        DateTime dt => DateOnly.FromDateTime(dt),
+        DateTime dt => DateOnly.FromDateTime(dt.Kind == DateTimeKind.Local ? dt.ToUniversalTime() : dt),
+        DateTimeOffset dto => DateOnly.FromDateTime(dto.UtcDateTime),
         string s when DateOnly.TryParse(s, CultureInfo.InvariantCulture, out var parsed) => parsed,
-        _ => DateOnly.FromDateTime(Convert.ToDateTime(rawDate, CultureInfo.InvariantCulture))
+        string s when DateTimeOffset.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var dtoParsed) => DateOnly.FromDateTime(dtoParsed.UtcDateTime),
+        _ => DateOnly.FromDateTime(ConvertToUtcDateTime(rawDate))
     };
 
     public static DateTime ConvertToUtcDateTime(object rawDateTime)
     {
         DateTime dt = rawDateTime switch
         {
-            DateTime d => d,
+            DateTime d => d.Kind == DateTimeKind.Local ? d.ToUniversalTime() : d,
             DateTimeOffset dto => dto.UtcDateTime,
+            string s when DateTime.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed) => parsed,
             _ => Convert.ToDateTime(rawDateTime, CultureInfo.InvariantCulture)
         };
+        if (dt.Kind == DateTimeKind.Local)
+        {
+            dt = dt.ToUniversalTime();
+        }
         return DateTime.SpecifyKind(dt, DateTimeKind.Utc);
     }
 

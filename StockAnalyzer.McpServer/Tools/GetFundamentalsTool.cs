@@ -324,6 +324,11 @@ internal sealed class GetFundamentalsTool : IMcpTool
                     writer.WriteBoolean("assumedZero", true);
                 }
 
+                if (field.Value.IsLowerBound)
+                {
+                    writer.WriteBoolean("isLowerBound", true);
+                }
+
                 if (includeProvenance && field.Provenance is { } fact)
                 {
                     writer.WriteString("element", fact.Element);

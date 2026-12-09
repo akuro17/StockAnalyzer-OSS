@@ -108,14 +108,16 @@ public sealed class BacktestProfileBudgetWiringTests : IDisposable
         Assert.Equal(RunStatus.Completed, warnResult.Status);
         Assert.Contains(logger.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("80%"));
 
-        // 4,500 bars = 72,288,000 bytes (> 64 MiB) => throws InvalidOperationException immediately.
+        // 4,500 bars = 72,288,000 bytes (> 64 MiB) => throws ResourceBudgetExceededException (subclass of InvalidOperationException) immediately.
         var overBars = MakeBars(4_500);
         var overInput = new BacktestInput(overBars, "OVER", TimeFrame.D1, BacktestInput.CurrentDataVersion, overBars[0].Timestamp, overBars[^1].Timestamp, 0, 20);
-        Assert.Throws<InvalidOperationException>(() =>
+        var overEx = Assert.Throws<ResourceBudgetExceededException>(() =>
             engine.Run(overInput, config, new MultiRequestStrategy(TimeFrame.D1, count: 1_000)));
+        Assert.IsAssignableFrom<InvalidOperationException>(overEx);
+        Assert.True(overEx.EstimatedBytes > overEx.BudgetBytes);
 
         // Foreign AdditionalTimeframeBars combine cleanly into budget estimation:
-        // 3,000 primary (48.2 MB < 80%) + 1,500 W1 (24.1 MB) = 72.3 MB > 64 MiB => throws InvalidOperationException.
+        // 3,000 primary (48.2 MB < 80%) + 1,500 W1 (24.1 MB) = 72.3 MB > 64 MiB => throws ResourceBudgetExceededException.
         var foreignMap = new Dictionary<TimeFrame, ImmutableArray<CandleData>> { [TimeFrame.W1] = MakeBars(1_500) };
         var combinedInput = new BacktestInput(
             MakeBars(3_000),
@@ -127,8 +129,54 @@ public sealed class BacktestProfileBudgetWiringTests : IDisposable
             0,
             20,
             foreignMap);
-        Assert.Throws<InvalidOperationException>(() =>
+        Assert.Throws<ResourceBudgetExceededException>(() =>
             engine.Run(combinedInput, config, new MultiRequestStrategy(TimeFrame.D1, 1_000, TimeFrame.W1, 1_000)));
+    }
+
+    [Fact]
+    public async Task BacktestEngine_AccountsNullFrameRequestsInPrimaryBudgetAndCoordinatorLease()
+    {
+        var profileService = await CreateServiceWith64MiBBudgetAsync("nullframe");
+        var engine = new BacktestEngine(IndicatorFactory.Default, performanceProfileService: profileService);
+        var bars = MakeBars(4_500);
+        var input = new BacktestInput(bars, "NULLFRAME", TimeFrame.D1, BacktestInput.CurrentDataVersion, bars[0].Timestamp, bars[^1].Timestamp, 0, 20);
+
+        // Requests with Frame == null default to input.Frame and must count toward primaryReqCount.
+        Assert.Throws<ResourceBudgetExceededException>(() =>
+            engine.Run(input, DefaultConfig(), new MultiRequestStrategy(null, count: 1_000)));
+
+        // When coordinator ceiling is tighter than single-run budget, exceeding ceiling throws ResourceBudgetExceededException cleanly and leaks zero reservation.
+        using var coordinator = new ResourceBudgetCoordinator(explicitCeilingBytes: 1_024L);
+        var coordinatedEngine = new BacktestEngine(IndicatorFactory.Default, performanceProfileService: profileService, resourceBudgetCoordinator: coordinator);
+        Assert.Throws<ResourceBudgetExceededException>(() =>
+            coordinatedEngine.Run(input, DefaultConfig(), new MultiRequestStrategy(null, count: 2)));
+        Assert.Equal(0L, coordinator.CurrentReservedBytes);
+
+        // Within coordinator ceiling: acquires during PrepareIndicators/RunCore and releases afterward.
+        using var permissiveCoordinator = new ResourceBudgetCoordinator(explicitCeilingBytes: 16L * 1024L * 1024L);
+        var smallEngine = new BacktestEngine(IndicatorFactory.Default, performanceProfileService: profileService, resourceBudgetCoordinator: permissiveCoordinator);
+        var smallBars = MakeBars(60);
+        var smallInput = new BacktestInput(smallBars, "OK", TimeFrame.D1, BacktestInput.CurrentDataVersion, smallBars[0].Timestamp, smallBars[^1].Timestamp, 0, 20);
+        var result = smallEngine.Run(smallInput, DefaultConfig(), new MultiRequestStrategy(null, count: 2));
+        Assert.Equal(RunStatus.Completed, result.Status);
+        Assert.Equal(0L, permissiveCoordinator.CurrentReservedBytes);
+    }
+
+    [Fact]
+    public void ComputeEntryQuantity_ZeroPriceOrZeroDenominator_ReturnsZeroSafelyWithoutDivideByZero()
+    {
+        var percentConfig = new BacktestConfiguration
+        {
+            InitialCapital = 10_000m,
+            SizingModel = PositionSizingModel.PercentOfEquity,
+            SizingParameter = 0.5m,
+            InitialMarginRatio = 0.0001m,
+            CommissionFlat = 0m,
+            CommissionPerUnit = 0m
+        };
+
+        Assert.Equal(0m, BacktestEngine.ComputeEntryQuantity(percentConfig, equity: 10_000m, estimatePrice: 0m));
+        Assert.Equal(0m, BacktestEngine.ComputeEntryQuantity(percentConfig, equity: 10_000m, estimatePrice: 1e-26m));
     }
 
     [Fact]
@@ -191,7 +239,7 @@ public sealed class BacktestProfileBudgetWiringTests : IDisposable
     {
         private readonly ImmutableArray<StrategyIndicatorRequest> _requests;
 
-        public MultiRequestStrategy(TimeFrame primaryFrame, int count, TimeFrame? extraFrame = null, int extraCount = 0)
+        public MultiRequestStrategy(TimeFrame? primaryFrame, int count, TimeFrame? extraFrame = null, int extraCount = 0)
         {
             var builder = ImmutableArray.CreateBuilder<StrategyIndicatorRequest>(count + extraCount);
             var param = new CoreSmaParameter { Period = 2 };

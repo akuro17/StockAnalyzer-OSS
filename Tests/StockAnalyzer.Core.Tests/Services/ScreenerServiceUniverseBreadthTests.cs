@@ -308,8 +308,8 @@ public sealed class ScreenerServiceUniverseBreadthTests
         Assert.True(ScreenerIndicatorEligibility.IsAllowed(IndicatorType.MarketBreadth));
         Assert.False(ScreenerIndicatorEligibility.IsTypeBlocked(IndicatorType.McClellanOscillator));
         Assert.False(ScreenerIndicatorEligibility.IsTypeBlocked(IndicatorType.MarketBreadth));
-        Assert.True(ScreenerIndicatorEligibility.IsScreenerOnlyType(IndicatorType.McClellanOscillator));
-        Assert.True(ScreenerIndicatorEligibility.IsScreenerOnlyType(IndicatorType.MarketBreadth));
+        Assert.True(ScreenerIndicatorEligibility.IsTypeBlockedForScatter(IndicatorType.McClellanOscillator));
+        Assert.True(ScreenerIndicatorEligibility.IsTypeBlockedForScatter(IndicatorType.MarketBreadth));
 
         Assert.True(BacktestIndicatorEligibility.IsTypeBlocked(IndicatorType.McClellanOscillator));
         Assert.True(BacktestIndicatorEligibility.IsTypeBlocked(IndicatorType.MarketBreadth));

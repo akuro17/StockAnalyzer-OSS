@@ -110,9 +110,7 @@ public class FakeDialogService : IDialogService
     public Task ShowTrainingWizardDialogAsync() => throw new NotImplementedException();
     public Task<BulkTagEditResult?> ShowBulkTagEditDialogAsync(IEnumerable<string> existingTags) => throw new NotImplementedException();
     public Task<StockAnalyzer.Avalonia.ViewModels.Backtest.ConditionGroupEditResult?> ShowConditionGroupEditDialogAsync(StockAnalyzer.Avalonia.ViewModels.Dialogs.ConditionGroupEditDialogViewModel viewModel) => throw new NotImplementedException();
-    public Task<bool> ShowEditTickerNotesDialogAsync(string ticker, decimal? longVal = null, decimal? exitLong = null, decimal? stopLossLong = null, decimal? shortVal = null, decimal? exitShort = null, decimal? stopLossShort = null, string? notes = null, Action<decimal?, decimal?, decimal?, decimal?, decimal?, decimal?, string?>? onSave = null) => throw new NotImplementedException();
-    [Obsolete]
-    public Task<bool> ShowEditTickerNotesDialogAsync(string ticker, decimal? entryPrice, decimal? targetPrice, decimal? stopLoss, string? notes, Action<decimal?, decimal?, decimal?, string?>? onSave) => throw new NotImplementedException();
+    public Task<bool> ShowEditTickerNotesDialogAsync(string ticker, decimal? longVal = null, decimal? exitLong = null, decimal? stopLossLong = null, decimal? shortVal = null, decimal? exitShort = null, decimal? stopLossShort = null, string? notes = null, Action? onSave = null) => throw new NotImplementedException();
     public IMultiSyncProgressSession CreateMultiSyncProgressSession() => throw new NotImplementedException();
     public Task<PythonSetupDecision> ShowPythonSetupConfirmationAsync() => throw new NotImplementedException();
     public Task ShowManualSetupInstructionsAsync() => throw new NotImplementedException();

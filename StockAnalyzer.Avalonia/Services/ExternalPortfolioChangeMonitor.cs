@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -23,6 +24,7 @@ public sealed class ExternalPortfolioChangeMonitor : IAsyncDisposable
     private bool _hasCachedStamp;
     private long _cachedLength;
     private DateTime _cachedLastWriteUtc;
+    private byte[]? _cachedHash;
     private long _cachedMaxSeq;
 
     public ExternalPortfolioChangeMonitor(
@@ -91,16 +93,13 @@ public sealed class ExternalPortfolioChangeMonitor : IAsyncDisposable
             _hasCachedStamp = false;
             _cachedLength = 0;
             _cachedLastWriteUtc = default;
+            _cachedHash = null;
             _cachedMaxSeq = 0;
             return 0;
         }
 
         long length = info.Length;
         DateTime lastWriteUtc = info.LastWriteTimeUtc;
-        if (_hasCachedStamp && length == _cachedLength && lastWriteUtc == _cachedLastWriteUtc)
-        {
-            return _cachedMaxSeq;
-        }
 
         await using var stream = new FileStream(
             _journalPath,
@@ -110,7 +109,21 @@ public sealed class ExternalPortfolioChangeMonitor : IAsyncDisposable
             bufferSize: 4096,
             useAsync: true);
 
-        using var document = await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
+        using var buffer = new MemoryStream((int)Math.Min(length, 65536));
+        await stream.CopyToAsync(buffer, ct).ConfigureAwait(false);
+        byte[] hash = SHA256.HashData(buffer.GetBuffer().AsSpan(0, (int)buffer.Length));
+
+        if (_hasCachedStamp
+            && length == _cachedLength
+            && lastWriteUtc == _cachedLastWriteUtc
+            && _cachedHash != null
+            && CryptographicOperations.FixedTimeEquals(hash, _cachedHash))
+        {
+            return _cachedMaxSeq;
+        }
+
+        buffer.Position = 0;
+        using var document = await JsonDocument.ParseAsync(buffer, cancellationToken: ct).ConfigureAwait(false);
         JsonElement root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object ||
             !root.TryGetProperty("version", out JsonElement versionElem) ||
@@ -141,6 +154,7 @@ public sealed class ExternalPortfolioChangeMonitor : IAsyncDisposable
         _hasCachedStamp = true;
         _cachedLength = length;
         _cachedLastWriteUtc = lastWriteUtc;
+        _cachedHash = hash;
         _cachedMaxSeq = maxSeq;
         return maxSeq;
     }

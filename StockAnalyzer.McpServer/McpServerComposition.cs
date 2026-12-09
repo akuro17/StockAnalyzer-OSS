@@ -76,10 +76,49 @@ internal static class McpServerComposition
             ?? PathDiscovery.ResolveConfigPathWithoutCreating(Core.Models.Settings.McpServerSettings.UserConfigFileName);
         if (File.Exists(userSettingsPath))
         {
-            builder.AddJsonFile(userSettingsPath, optional: true, reloadOnChange: false);
+            IConfigurationRoot userConfig = new ConfigurationBuilder()
+                .AddJsonFile(userSettingsPath, optional: true, reloadOnChange: false)
+                .Build();
+
+            var allowedEntries = userConfig.AsEnumerable()
+                .Where(entry => entry.Value is not null && IsAllowedUserMcpSettingKey(entry.Key))
+                .ToList();
+
+            if (allowedEntries.Count > 0)
+            {
+                builder.AddInMemoryCollection(allowedEntries!);
+            }
         }
 
         return builder.Build();
+    }
+
+    internal static bool IsAllowedUserMcpSettingKey(string key)
+    {
+        if (string.IsNullOrWhiteSpace(key))
+        {
+            return false;
+        }
+
+        if (key.StartsWith($"{Core.Models.Settings.McpServerSettings.SectionName}:", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (key.StartsWith($"{Limits.McpLimits.SectionName}:", StringComparison.OrdinalIgnoreCase))
+        {
+            // HostMemoryShareRatio (PRF-09) is reserved for admin-level appsettings.json only.
+            const string hostMemoryShareKey = $"{Limits.McpLimits.SectionName}:{Core.Models.Settings.DynamicResourceBoundsCalculator.HostMemoryShareConfigKey}";
+            if (key.Equals(hostMemoryShareKey, StringComparison.OrdinalIgnoreCase)
+                || key.StartsWith($"{hostMemoryShareKey}:", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        return key.Equals("MarketDataSettings:TickerListPath", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

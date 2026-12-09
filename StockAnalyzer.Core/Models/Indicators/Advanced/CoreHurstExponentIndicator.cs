@@ -16,7 +16,7 @@ namespace StockAnalyzer.Core.Models.Indicators.Advanced;
 /// Also computes companion series <c>ModifiedHurst</c> (Lo 1991), <c>VarianceRatio</c>, <c>VarianceRatioZScore</c> (Lo-MacKinlay 1988), and <c>DfaAlpha</c> (DFA-1).
 /// </summary>
 [StockAnalyzerIndicator(IndicatorType.HurstExponent)]
-public class CoreHurstExponentIndicator : CoreIndicatorBase, IProfileAwareIndicator
+public class CoreHurstExponentIndicator : CoreProfileAwareIndicatorBase
 {
     public const string ModifiedHurstSeriesName = nameof(ModifiedHurst);
     public const string VarianceRatioSeriesName = nameof(VarianceRatio);
@@ -58,7 +58,7 @@ public class CoreHurstExponentIndicator : CoreIndicatorBase, IProfileAwareIndica
         }
     }
 
-    public void ConfigureUnchecked(CoreIndicatorParameterBase parameters)
+    public override void ConfigureUnchecked(CoreIndicatorParameterBase parameters)
     {
         if (parameters is CoreHurstExponentParameter p)
         {
@@ -68,38 +68,10 @@ public class CoreHurstExponentIndicator : CoreIndicatorBase, IProfileAwareIndica
         }
     }
 
-    public IndicatorResourceMetadata ResourceMetadata { get; } =
+    public override IndicatorResourceMetadata ResourceMetadata { get; } =
         new(IndicatorComplexityClass.Linear, BytesPerElement: 24);
 
-    public IIndicatorResult CalculateWithProfile(
-        IReadOnlyList<CoreCandleData> candles,
-        ResolvedPerformanceResources resources,
-        ICollection<string>? warnings = null,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(resources);
-        return CalculateGuardedWithProfile(
-            candles,
-            (c, ct) => CalculateInternal(c, resources, warnings, ct),
-            cancellationToken,
-            warnings);
-    }
-
-    public IIndicatorResult CalculateSeriesWithProfile(
-        IReadOnlyList<decimal?> series,
-        ResolvedPerformanceResources resources,
-        IReadOnlyList<decimal?>? dynamicPeriods = null,
-        ICollection<string>? warnings = null,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(resources);
-        return CalculateSeriesViaCandleRunner(series, c => CalculateWithProfile(c, resources, warnings, cancellationToken));
-    }
-
-    protected override IIndicatorResult CalculateCore(IReadOnlyList<CoreCandleData> candles)
-        => CalculateInternal(candles, resources: null, warnings: null, CancellationToken.None);
-
-    private IIndicatorResult CalculateInternal(
+    protected override IIndicatorResult CalculateProfileCore(
         IReadOnlyList<CoreCandleData> candles,
         ResolvedPerformanceResources? resources,
         ICollection<string>? warnings,

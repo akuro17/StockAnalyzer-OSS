@@ -14,10 +14,10 @@ namespace StockAnalyzer.Avalonia.Views.Screener;
 internal static class ScreenerConditionDragGesture
 {
     /// <summary>Style class of a condition row (the Border the drop indicator is drawn on); matches the class already applied to both
-    /// row templates in ScreenerWindow.axaml and the selectors that style the drop indicator there.</summary>
+    /// row templates in ScreenerConditionTreeView.axaml and the selectors that style the drop indicator there.</summary>
     public const string RowClass = "ConditionRow";
 
-    /// <summary>Style classes of the drop indicator: a line above the row, a line below it, an outline around the row; see ScreenerWindow.axaml.</summary>
+    /// <summary>Style classes of the drop indicator: a line above the row, a line below it, an outline around the row; see ScreenerConditionTreeView.axaml.</summary>
     public const string DropBeforeClass = "DropBefore";
     public const string DropAfterClass = "DropAfter";
     public const string DropInsideClass = "DropInside";

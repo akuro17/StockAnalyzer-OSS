@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -14,7 +15,7 @@ namespace StockAnalyzer.Core.Models.Indicators.Volatility
     /// Causal: the value at bar s uses returns up to bar s−1 only, and coefficients estimated from returns before s.
     /// </summary>
     [StockAnalyzerIndicator(IndicatorType.Egarch)]
-    public class CoreEgarchIndicator : CoreIndicatorBase, IProfileAwareIndicator
+    public class CoreEgarchIndicator : CoreProfileAwareIndicatorBase
     {
         public override string Name => "EGARCH";
         public string ShortName => $"EGARCH({P},{Q})";
@@ -43,12 +44,12 @@ namespace StockAnalyzer.Core.Models.Indicators.Volatility
         /// </summary>
         public int LastUnstableRefitCount { get; private set; }
 
-        public IndicatorResourceMetadata ResourceMetadata { get; } =
+        public override IndicatorResourceMetadata ResourceMetadata { get; } =
             new(IndicatorComplexityClass.IterativeRefit, BytesPerElement: 32, SafePeriodHardCap: 32_768);
 
         public override void Configure(CoreIndicatorParameterBase parameters) => ConfigureUnchecked(parameters);
 
-        public void ConfigureUnchecked(CoreIndicatorParameterBase parameters)
+        public override void ConfigureUnchecked(CoreIndicatorParameterBase parameters)
         {
             if (parameters is CoreEgarchParameter p)
             {
@@ -62,35 +63,7 @@ namespace StockAnalyzer.Core.Models.Indicators.Volatility
             }
         }
 
-        public IIndicatorResult CalculateWithProfile(
-            IReadOnlyList<CoreCandleData> candles,
-            ResolvedPerformanceResources resources,
-            ICollection<string>? warnings = null,
-            CancellationToken cancellationToken = default)
-        {
-            ArgumentNullException.ThrowIfNull(resources);
-            return CalculateGuardedWithProfile(
-                candles,
-                (c, ct) => CalculateInternal(c, resources, warnings, ct),
-                cancellationToken,
-                warnings);
-        }
-
-        public IIndicatorResult CalculateSeriesWithProfile(
-            IReadOnlyList<decimal?> series,
-            ResolvedPerformanceResources resources,
-            IReadOnlyList<decimal?>? dynamicPeriods = null,
-            ICollection<string>? warnings = null,
-            CancellationToken cancellationToken = default)
-        {
-            ArgumentNullException.ThrowIfNull(resources);
-            return CalculateSeriesViaCandleRunner(series, c => CalculateWithProfile(c, resources, warnings, cancellationToken));
-        }
-
-        protected override IIndicatorResult CalculateCore(IReadOnlyList<CoreCandleData> candles)
-            => CalculateInternal(candles, resources: null, warnings: null, CancellationToken.None);
-
-        private IIndicatorResult CalculateInternal(
+        protected override IIndicatorResult CalculateProfileCore(
             IReadOnlyList<CoreCandleData> candles,
             ResolvedPerformanceResources? resources,
             ICollection<string>? warnings,
@@ -188,29 +161,37 @@ namespace StockAnalyzer.Core.Models.Indicators.Volatility
 
                 // σ for bars fitBar..blockEnd: run the fixed-θ filter over the returns from the window start up to the bar before blockEnd.
                 ReadOnlySpan<double> filtered = returns.AsSpan(windowStart, blockEnd - windowStart);
-                double[] sigma = new double[filtered.Length + 1];
-                EgarchMath.FilterOneStepAhead(filtered, theta, p, q, fit.Initialization, sigma, fitBar - windowStart, out int firstGuardedIndex);
-
-                // Once the filter hits a variance guard it has diverged (σ collapsed, then ran away): from that bar to the end of the block show
-                // nothing rather than guard-level numbers. Independently, a bar whose σ is outside the plausibility band is left empty on its own.
-                // Both depend only on returns before the bar, so bars are never changed by later ones (causal); the next refit starts fresh.
-                int firstGuardedBar = firstGuardedIndex >= 0 ? windowStart + firstGuardedIndex : int.MaxValue;
-                bool blanked = false;
-                for (int bar = fitBar; bar <= blockEnd; bar++)
+                int sigmaLength = filtered.Length + 1;
+                double[] sigma = ArrayPool<double>.Shared.Rent(sigmaLength);
+                try
                 {
-                    double barSigma = sigma[bar - windowStart];
-                    if (bar >= firstGuardedBar || !EgarchMath.IsSigmaPlausible(barSigma, fit.Initialization, minSigmaRatio, maxSigmaRatio))
+                    EgarchMath.FilterOneStepAhead(filtered, theta, p, q, fit.Initialization, sigma.AsSpan(0, sigmaLength), fitBar - windowStart, out int firstGuardedIndex);
+
+                    // Once the filter hits a variance guard it has diverged (σ collapsed, then ran away): from that bar to the end of the block show
+                    // nothing rather than guard-level numbers. Independently, a bar whose σ is outside the plausibility band is left empty on its own.
+                    // Both depend only on returns before the bar, so bars are never changed by later ones (causal); the next refit starts fresh.
+                    int firstGuardedBar = firstGuardedIndex >= 0 ? windowStart + firstGuardedIndex : int.MaxValue;
+                    bool blanked = false;
+                    for (int bar = fitBar; bar <= blockEnd; bar++)
                     {
-                        blanked = true;
-                        continue;
+                        double barSigma = sigma[bar - windowStart];
+                        if (bar >= firstGuardedBar || !EgarchMath.IsSigmaPlausible(barSigma, fit.Initialization, minSigmaRatio, maxSigmaRatio))
+                        {
+                            blanked = true;
+                            continue;
+                        }
+
+                        volatility[bar] = barSigma;
                     }
 
-                    volatility[bar] = barSigma;
+                    if (blanked)
+                    {
+                        Interlocked.Increment(ref unstableRefits);
+                    }
                 }
-
-                if (blanked)
+                finally
                 {
-                    Interlocked.Increment(ref unstableRefits);
+                    ArrayPool<double>.Shared.Return(sigma);
                 }
             });
 

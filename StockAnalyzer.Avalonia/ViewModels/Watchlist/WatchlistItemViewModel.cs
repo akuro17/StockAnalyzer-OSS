@@ -356,16 +356,21 @@ namespace StockAnalyzer.Avalonia.ViewModels.Watchlist
             LoadStrategyMetadata(value);
         }
 
-        /// <summary>Re-reads Notes from UserStrategyMetadataRepository via the Notes property setter
-        /// (not the backing field LoadStrategyMetadata uses), so DisplayNotes' change notification
-        /// actually fires. Called when UserStrategyMetadataRepository.StrategyChanged reports this
-        /// row's ticker was updated (e.g. a new Notes-tab article), so the grid no longer requires an
-        /// app restart to reflect the change.</summary>
-        public void RefreshNotes()
+        /// <summary>Re-reads this row's own strategy data (prices, flags, Notes, Reminder) from
+        /// UserStrategyMetadataRepository and writes nothing. Called when StrategyChanged reports this row's
+        /// ticker was updated (a new Notes-tab article, or a Ticker Dashboard save, which may have been opened
+        /// from another row) and when a Ticker Dashboard opened from this row saves: the Dashboard persists
+        /// under the ticker it shows, which is not necessarily this one. The tooltips also read the saved
+        /// signal sets, so they are re-raised even when no flag changed.</summary>
+        public void ReloadStrategyMetadata()
         {
-            if (string.IsNullOrEmpty(Symbol)) return;
-            var saved = StockAnalyzer.Core.Services.UserStrategyMetadataRepository.Instance.GetStrategy(Symbol);
-            Notes = saved?.Notes;
+            LoadStrategyMetadata(Symbol);
+            OnPropertyChanged(nameof(ToolTipIsLong));
+            OnPropertyChanged(nameof(ToolTipIsTPLong));
+            OnPropertyChanged(nameof(ToolTipIsSLLong));
+            OnPropertyChanged(nameof(ToolTipIsShort));
+            OnPropertyChanged(nameof(ToolTipIsTPShort));
+            OnPropertyChanged(nameof(ToolTipIsSLShort));
         }
 
         private void LoadStrategyMetadata(string? symbol)
@@ -375,14 +380,14 @@ namespace StockAnalyzer.Avalonia.ViewModels.Watchlist
                 var saved = StockAnalyzer.Core.Services.UserStrategyMetadataRepository.Instance.GetStrategy(symbol);
                 if (saved != null)
                 {
-                    _long = saved.EffectiveLong;
-                    _exitLong = saved.EffectiveExitLong;
-                    _stopLossLong = saved.EffectiveStopLossLong;
-                    _short = saved.Short;
-                    _exitShort = saved.ExitShort;
-                    _stopLossShort = saved.StopLossShort;
-                    _notes = saved.Notes;
-                    _reminder = saved.Reminder;
+                    Long = saved.EffectiveLong;
+                    ExitLong = saved.EffectiveExitLong;
+                    StopLossLong = saved.EffectiveStopLossLong;
+                    Short = saved.Short;
+                    ExitShort = saved.ExitShort;
+                    StopLossShort = saved.StopLossShort;
+                    Notes = saved.Notes;
+                    Reminder = saved.Reminder;
                     IsLong = saved.IsLong;
                     IsTPLong = saved.IsTPLong;
                     IsSLLong = saved.IsSLLong;
@@ -413,34 +418,6 @@ namespace StockAnalyzer.Avalonia.ViewModels.Watchlist
                     if (slShortB.Count > 0) IsSLShort = slShortB.Any(b => b.IsHit);
                 }
             }
-        }
-
-        /// <summary>
-        /// Applies the Ticker Dashboard's Save/Apply result. The trailing string is the Dashboard's
-        /// Reminder field, not Notes - Notes is an auto-derived preview of the Notes tab's latest
-        /// article (maintained by TickerMetadataNotesCacheSynchronizer), so its current value is
-        /// read back and passed through unchanged here to avoid clobbering that cache.
-        /// </summary>
-        public void UpdateStrategyMetadata(decimal? longVal, decimal? exitLong, decimal? stopLossLong, decimal? shortVal, decimal? exitShort, decimal? stopLossShort, string? reminder)
-        {
-            Long = longVal;
-            ExitLong = exitLong;
-            StopLossLong = stopLossLong;
-            Short = shortVal;
-            ExitShort = exitShort;
-            StopLossShort = stopLossShort;
-            Reminder = reminder;
-            if (!string.IsNullOrEmpty(Symbol))
-            {
-                var currentNotes = StockAnalyzer.Core.Services.UserStrategyMetadataRepository.Instance.GetStrategy(Symbol)?.Notes;
-                StockAnalyzer.Core.Services.UserStrategyMetadataRepository.Instance.SaveStrategy(Symbol, longVal, exitLong, stopLossLong, shortVal, exitShort, stopLossShort, currentNotes, reminder: reminder);
-                LoadStrategyMetadata(Symbol);
-            }
-        }
-
-        public void UpdateStrategyMetadata(decimal? entryPrice, decimal? targetPrice, decimal? stopLoss, string? reminder)
-        {
-            UpdateStrategyMetadata(entryPrice, targetPrice, stopLoss, Short, ExitShort, StopLossShort, reminder);
         }
 
         public System.Collections.ObjectModel.ObservableCollection<string> TagsList { get; } = new();

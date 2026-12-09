@@ -166,7 +166,16 @@ public sealed class AttachmentRepository
     }
 
     /// <summary>Resolves an attachment's metadata to its full path on disk under Data\Notes\Attachments\.</summary>
-    public string GetFilePath(Attachment attachment) => Path.Combine(_attachmentsDirectory, attachment.StoredFileName);
+    public string GetFilePath(Attachment attachment)
+    {
+        ArgumentNullException.ThrowIfNull(attachment);
+        if (!AttestedFileNames.IsPlain(attachment.StoredFileName))
+        {
+            throw new ArgumentException("Stored attachment file name must be a plain file name without path separators or traversal segments.", nameof(attachment));
+        }
+
+        return Path.Combine(_attachmentsDirectory, attachment.StoredFileName);
+    }
 
     /// <summary>
     /// Like <see cref="GetFilePath"/>, but only for a stored name that is a plain file name. The app always stores <c>{guid}{extension}</c>; a name from a
@@ -175,13 +184,13 @@ public sealed class AttachmentRepository
     /// </summary>
     public bool TryGetFilePath(Attachment attachment, out string path)
     {
-        if (!AttestedFileNames.IsPlain(attachment.StoredFileName))
+        if (attachment is null || !AttestedFileNames.IsPlain(attachment.StoredFileName))
         {
             path = string.Empty;
             return false;
         }
 
-        path = GetFilePath(attachment);
+        path = Path.Combine(_attachmentsDirectory, attachment.StoredFileName);
         return true;
     }
 

@@ -164,4 +164,19 @@ public sealed class PythonDownloadAndSettingsHardeningTests : IDisposable
     {
         public override bool CanSeek => false;
     }
+
+    [Fact]
+    public void PythonInterpreterLocator_TryResolveExecutable_NeverReturnsBareCommandName()
+    {
+        bool resolved = PythonInterpreterLocator.TryResolveExecutable(out var path);
+        if (resolved)
+        {
+            Assert.True(Path.IsPathFullyQualified(path));
+            Assert.True(File.Exists(path));
+        }
+        else
+        {
+            Assert.Equal(string.Empty, path);
+        }
+    }
 }

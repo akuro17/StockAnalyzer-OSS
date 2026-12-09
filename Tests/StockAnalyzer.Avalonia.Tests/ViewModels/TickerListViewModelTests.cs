@@ -206,8 +206,8 @@ public class TickerListViewModelTests
             .Setup(d => d.ShowEditTickerNotesDialogAsync(
                 It.IsAny<string>(), It.IsAny<decimal?>(), It.IsAny<decimal?>(), It.IsAny<decimal?>(),
                 It.IsAny<decimal?>(), It.IsAny<decimal?>(), It.IsAny<decimal?>(), It.IsAny<string?>(),
-                It.IsAny<Action<decimal?, decimal?, decimal?, decimal?, decimal?, decimal?, string?>?>()))
-            .Callback<string, decimal?, decimal?, decimal?, decimal?, decimal?, decimal?, string?, Action<decimal?, decimal?, decimal?, decimal?, decimal?, decimal?, string?>?>(
+                It.IsAny<Action?>()))
+            .Callback<string, decimal?, decimal?, decimal?, decimal?, decimal?, decimal?, string?, Action?>(
                 (ticker, _, _, _, _, _, _, _, _) => dialogOpenedTcs.TrySetResult(ticker))
             .ReturnsAsync(true);
 
@@ -240,6 +240,124 @@ public class TickerListViewModelTests
                 ? await dialogOpenedTcs.Task
                 : null;
             Assert.Equal("MSFT", openedTicker);
+        }
+        finally
+        {
+            vm.Dispose();
+        }
+    }
+
+    // The Ticker Dashboard saves under the ticker it SHOWS, which can differ from the row that opened it (typed
+    // symbol, or Sync following the chart). The row's callback must therefore only re-read the row's own ticker.
+    [Fact]
+    public void DashboardResult_NeverWritesIntoTheTickerOfTheRowThatOpenedIt()
+    {
+        var mockWatchlistManager = new Mock<IWatchlistManager>();
+        mockWatchlistManager.Setup(w => w.GetAllProfiles()).Returns(new List<StockAnalyzer.Core.Models.Watchlist.WatchlistProfile>());
+        var mockDialogService = new Mock<IDialogService>();
+        Action? onSave = null;
+        mockDialogService
+            .Setup(d => d.ShowEditTickerNotesDialogAsync(
+                It.IsAny<string>(), It.IsAny<decimal?>(), It.IsAny<decimal?>(), It.IsAny<decimal?>(),
+                It.IsAny<decimal?>(), It.IsAny<decimal?>(), It.IsAny<decimal?>(), It.IsAny<string?>(),
+                It.IsAny<Action?>()))
+            .Callback<string, decimal?, decimal?, decimal?, decimal?, decimal?, decimal?, string?, Action?>(
+                (_, _, _, _, _, _, _, _, callback) => onSave = callback)
+            .ReturnsAsync(true);
+
+        var vm = new TickerListViewModel(
+            marketDataProvider: new Mock<IMarketDataProvider>().Object,
+            pythonService: null!,
+            messenger: WeakReferenceMessenger.Default,
+            dispatcherService: new StockAnalyzer.Avalonia.Tests.Services.SynchronousDispatcherService(),
+            watchlistManager: mockWatchlistManager.Object,
+            portfolioManager: null!,
+            dialogService: mockDialogService.Object,
+            tickerImportService: null!,
+            chartSettingsManager: new MockChartSettingsManager(),
+            logger: NullLogger<TickerListViewModel>.Instance);
+
+        var repository = StockAnalyzer.Core.Services.UserStrategyMetadataRepository.Instance;
+        var ticker = "DASHCB" + Guid.NewGuid().ToString("N");
+        repository.SaveStrategy(ticker, 100m, 120m, 90m, null, null, null, "note", isLong: true, reminder: "mine");
+        var row = new WatchlistItemViewModel(ticker, ticker, sector: "", industry: "", open: 10m, high: 11m, low: 9m, close: 10.5m, volume: 1000L, changePercent: 0d);
+        vm.DisplayItems.Add(row);
+
+        try
+        {
+            WeakReferenceMessenger.Default.Send(new OpenReminderDialogRequestedMessage(ticker));
+            Assert.NotNull(onSave);
+
+            // The dashboard saved while it showed another ticker: the row hears only that it saved.
+            onSave!();
+
+            var stored = repository.GetStrategy(ticker)!;
+            Assert.Equal(100m, stored.Long);
+            Assert.Equal("mine", stored.Reminder);
+            Assert.True(stored.IsLong);
+            Assert.Equal(100m, row.Long);
+
+            // The dashboard saved the row's own ticker: the row shows what was stored, with its notifications.
+            repository.SaveStrategy(ticker, 150m, 120m, 90m, null, null, null, "note", isLong: false, reminder: "new");
+            var raised = new List<string?>();
+            row.PropertyChanged += (_, e) => raised.Add(e.PropertyName);
+
+            onSave!();
+
+            Assert.Equal(150m, row.Long);
+            Assert.Equal("new", row.Reminder);
+            Assert.False(row.IsLong);
+            Assert.False(repository.GetStrategy(ticker)!.IsLong);
+            Assert.Contains(nameof(WatchlistItemViewModel.DisplayLong), raised);
+            Assert.Contains(nameof(WatchlistItemViewModel.ToolTipIsLong), raised);
+        }
+        finally
+        {
+            vm.Dispose();
+        }
+    }
+
+    // StrategyChanged names a ticker with '.' written '-', while a row keeps the spelling of its list.
+    [Theory]
+    [InlineData('.')]
+    [InlineData('-')]
+    public void StrategySave_ReloadsEveryRowThatSpellsTheSameTicker(char savedSeparator)
+    {
+        var stem = "DOT" + Guid.NewGuid().ToString("N").ToUpperInvariant();
+        var watchlist = new StockAnalyzer.Core.Models.Watchlist.WatchlistProfile(
+            Guid.NewGuid(), "JP", StockAnalyzer.Core.Models.IndicatorColor.FromRgb(0, 0, 255), isPortfolio: false,
+            items: new List<StockAnalyzer.Core.Models.Watchlist.WatchlistItem>
+            {
+                new(stem + ".T", DateTimeOffset.UtcNow),
+                new(stem + "X.T", DateTimeOffset.UtcNow),
+            });
+        var mockWatchlistManager = new Mock<IWatchlistManager>();
+        mockWatchlistManager.Setup(w => w.GetAllProfiles())
+            .Returns(new List<StockAnalyzer.Core.Models.Watchlist.WatchlistProfile> { watchlist });
+
+        var vm = new TickerListViewModel(
+            marketDataProvider: null!,
+            pythonService: null!,
+            messenger: WeakReferenceMessenger.Default,
+            dispatcherService: new StockAnalyzer.Avalonia.Tests.Services.SynchronousDispatcherService(),
+            watchlistManager: mockWatchlistManager.Object,
+            portfolioManager: null!,
+            dialogService: null!,
+            tickerImportService: null!,
+            chartSettingsManager: new MockChartSettingsManager(),
+            logger: NullLogger<TickerListViewModel>.Instance);
+
+        try
+        {
+            vm.SelectedNode = vm.Groups.First(n => n.Id == TickerListViewModel.WatchlistsCategoryId);
+            var row = vm.DisplayItems.Single(i => i.Symbol == stem + ".T");
+            var other = vm.DisplayItems.Single(i => i.Symbol == stem + "X.T");
+
+            StockAnalyzer.Core.Services.UserStrategyMetadataRepository.Instance.SaveStrategy(
+                stem.ToLowerInvariant() + savedSeparator + "T", 150m, null, null, null, null, null, null);
+
+            Assert.Equal(150m, row.Long);
+            Assert.Null(other.Long);
         }
         finally
         {

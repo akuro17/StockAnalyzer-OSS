@@ -310,11 +310,14 @@ public sealed class IndicatorChannelExporterTests
     // a two-symbol type gets no comparison candles here and would be exported as a silently all-NULL channel, a non-causal type would feed
     // future bars into the features. The guard must act before any market data is read.
     [Theory]
-    [InlineData(IndicatorType.PairRatio)]      // SynchronousCalculationUnsupported (two-symbol)
-    [InlineData(IndicatorType.PairSpread)]     // SynchronousCalculationUnsupported (two-symbol)
-    [InlineData(IndicatorType.Ratiocator)]     // SynchronousCalculationUnsupported (two-symbol)
-    [InlineData(IndicatorType.ZigZag)]         // NonCausal
-    [InlineData(IndicatorType.VolumeProfile)]  // NonCausal
+    [InlineData(IndicatorType.PairRatio)]         // SynchronousCalculationUnsupported (two-symbol)
+    [InlineData(IndicatorType.PairSpread)]        // SynchronousCalculationUnsupported (two-symbol)
+    [InlineData(IndicatorType.Ratiocator)]        // SynchronousCalculationUnsupported (two-symbol)
+    [InlineData(IndicatorType.Correlation)]       // CrossTickerUnsupported (DEF-02)
+    [InlineData(IndicatorType.CrossCorrelation)]  // CrossTickerUnsupported (DEF-02)
+    [InlineData(IndicatorType.RankCorrelation)]   // CrossTickerUnsupported (DEF-02)
+    [InlineData(IndicatorType.ZigZag)]            // NonCausal
+    [InlineData(IndicatorType.VolumeProfile)]     // NonCausal
     public async Task ExportAsync_IndicatorTheEligibilityRuleRefuses_ThrowsTheRuleMessageWithoutTouchingMarketDataProvider(IndicatorType type)
     {
         var exporter = new IndicatorChannelExporter(new NeverCalledMarketDataProvider(), IndicatorFactory.Default);

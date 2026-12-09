@@ -260,4 +260,58 @@ public class ChartDataSnapshotTests
         // Assert: MinPrice should be based on candle lows (98m) and Main MA (101m), NOT EffectiveLag (2.5m)
         Assert.True(snapshot.MinPrice >= 90m, $"MinPrice ({snapshot.MinPrice}) was distorted by suppressed diagnostic series!");
     }
+
+    [Theory]
+    [InlineData(-1000.0, 100.0, 1e-10)]
+    [InlineData(1000.0, 100.0, 1e24)]
+    [InlineData(double.NaN, 42.5, 42.5)]
+    [InlineData(double.PositiveInfinity, 10.0, 10.0)]
+    public void ToSafePositiveLogDecimal_ClampsExtremesAndPreservesFallback(double logVal, decimal fallback, double expectedApprox)
+    {
+        decimal result = StockAnalyzer.Avalonia.Common.AxisRangeMath.ToSafePositiveLogDecimal(logVal, fallback);
+        Assert.True(result > 0m);
+        if (double.IsFinite(logVal))
+        {
+            decimal expected = IndicatorCalculationHelper.ToDecimalOrNull(Math.Exp(Math.Log(expectedApprox)))!.Value;
+            Assert.Equal(expected, result);
+        }
+        else
+        {
+            Assert.Equal(fallback, result);
+        }
+    }
+
+    [Fact]
+    public void LogScalePaddingAndCoordinateTransform_WithExtremeOffsets_DoNotOverflowOrUnderflow()
+    {
+        var candles = new List<CoreCandleData>
+        {
+            new CoreCandleData(new DateTime(2026, 1, 1), 10m, 1_000_000m, 0.001m, 500m, 1000),
+            new CoreCandleData(new DateTime(2026, 1, 2), 500m, 1_000_000m, 0.001m, 100m, 1000)
+        };
+
+        var snapshot = new ChartDataSnapshot(
+            coreCandles: candles,
+            startIndex: 0,
+            count: 2,
+            priceScale: PriceScaleType.Log,
+            paddingTopPx: 50000m,
+            paddingBottomPx: 50000m,
+            chartHeightPx: 1m);
+
+        Assert.True(snapshot.MinPrice > 0m);
+        Assert.True(snapshot.MaxPrice > snapshot.MinPrice);
+
+        var transform = new StockAnalyzer.Avalonia.Drawing.GenericCoordinateTransform(
+            StockAnalyzer.Avalonia.Drawing.ChartAxisMode.Time, 800, 600);
+        transform.PriceScale = PriceScaleType.Log;
+        transform.SetTimeRange(candles[0].Timestamp, candles[1].Timestamp);
+        transform.SetPriceRange(1m, 1000m);
+
+        var topExtreme = transform.ScreenToChart(new global::Avalonia.Point(100, -1_000_000));
+        var bottomExtreme = transform.ScreenToChart(new global::Avalonia.Point(100, 1_000_000));
+
+        Assert.True(topExtreme.Price > 0m);
+        Assert.True(bottomExtreme.Price > 0m);
+    }
 }

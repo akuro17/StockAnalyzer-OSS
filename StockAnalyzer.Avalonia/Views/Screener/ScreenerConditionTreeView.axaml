@@ -1,0 +1,115 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="clr-namespace:StockAnalyzer.Avalonia.Markup;assembly=StockAnalyzer.Avalonia"
+             xmlns:svm="using:StockAnalyzer.Avalonia.ViewModels.Screener"
+             x:Class="StockAnalyzer.Avalonia.Views.Screener.ScreenerConditionTreeView"
+             x:DataType="svm:ScreenerConditionTreeViewModel">
+
+    <!-- The AND/OR condition tree editor, shared by the Screener window (Filters) and the Ticker Dashboard (signal draft). It mirrors
+         BacktestResultsView.axaml's "Registered Conditions" tree: a group row with a right-click context menu (Add/Edit Group, Delete)
+         and an AND/OR indicator, and a leaf row showing one comparison. Single root (no Entry/Exit/Reverse x Long/Short sections).
+         Drag-and-drop reordering is wired in ScreenerConditionTreeView.axaml.cs; the "ConditionRow" class below is also the hook the
+         drop-indicator styles target. -->
+    <UserControl.DataTemplates>
+        <TreeDataTemplate DataType="svm:ScreenerConditionGroupViewModel" ItemsSource="{Binding Children}">
+            <Border Classes="ConditionRow" Background="Transparent" Padding="2" ToolTip.ServiceEnabled="{Binding HasHoverText}">
+                <!-- A list without conditions has no expression to show: HasHoverText switches the tooltip service off for the row (an invisible content would still open an empty popup).
+                     ServiceEnabled is inherited, so the context menu below (it carries the disabled-add reason tooltip) switches it back on. -->
+                <ToolTip.Tip>
+                    <StackPanel Spacing="2" AttachedToVisualTree="OnHoverTipAttached">
+                        <TextBlock Text="{Binding HoverUpperText}" TextWrapping="NoWrap" IsVisible="{Binding HoverUpperText, Converter={x:Static ObjectConverters.IsNotNull}}"
+                                   FontSize="{DynamicResource TooltipFontSize}" Foreground="{DynamicResource Brush.Text.Primary}"/>
+                        <TextBlock Text="{Binding HoverLowerText}" TextWrapping="NoWrap" IsVisible="{Binding HoverLowerText, Converter={x:Static ObjectConverters.IsNotNull}}"
+                                   FontSize="{DynamicResource TooltipFontSize}" Foreground="{DynamicResource Brush.Text.Primary}"/>
+                    </StackPanel>
+                </ToolTip.Tip>
+                <Border.ContextMenu>
+                    <ContextMenu ToolTip.ServiceEnabled="True">
+                        <MenuItem Header="{l:Localize Screener_ConditionTree_AddGroup}"
+                                  Command="{Binding Tree.AddGroupCommand}" CommandParameter="{Binding}"
+                                  ToolTip.Tip="{Binding AddGroupToolTip}" ToolTip.ShowOnDisabled="True"/>
+                        <MenuItem Header="{l:Localize Screener_ConditionTree_EditGroup}"
+                                  Command="{Binding Tree.EditGroupCommand}" CommandParameter="{Binding}"/>
+                        <MenuItem Header="{l:Localize Screener_ConditionTree_ClearRoot}" IsVisible="{Binding IsRoot}"
+                                  Command="{Binding Tree.DeleteNodeCommand}" CommandParameter="{Binding}"/>
+                        <MenuItem Header="{l:Localize Screener_ConditionTree_DeleteNode}" IsVisible="{Binding !IsRoot}"
+                                  Command="{Binding Tree.DeleteNodeCommand}" CommandParameter="{Binding}"/>
+                    </ContextMenu>
+                </Border.ContextMenu>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <TextBlock Classes="CellValue" FontWeight="SemiBold" Text="{Binding Name, StringFormat=[{0}]}" IsVisible="{Binding HasName}"
+                               TextTrimming="CharacterEllipsis"/>
+                    <TextBlock Classes="CellValue" FontWeight="Bold" Foreground="{DynamicResource Brush.Accent.Primary}"
+                               Text="{l:Localize Screener_ConditionTree_And}" IsVisible="{Binding IsAndOperator}"/>
+                    <TextBlock Classes="CellValue" FontWeight="Bold" Foreground="{DynamicResource Brush.Accent.Primary}"
+                               Text="{l:Localize Screener_ConditionTree_Or}" IsVisible="{Binding !IsAndOperator}"/>
+                    <TextBlock Classes="CellValue" Text="{l:Localize Screener_ConditionTree_EmptyRoot}"
+                               Foreground="{DynamicResource Brush.Text.Secondary}" IsVisible="{Binding IsEmptyRoot}"/>
+                </StackPanel>
+            </Border>
+        </TreeDataTemplate>
+
+        <DataTemplate DataType="svm:ScreenerConditionLeafViewModel">
+            <Border Classes="ConditionRow" Background="Transparent" Padding="2">
+                <ToolTip.Tip>
+                    <TextBlock Text="{Binding HoverLowerText}" TextWrapping="NoWrap" AttachedToVisualTree="OnHoverTipAttached"
+                               FontSize="{DynamicResource TooltipFontSize}" Foreground="{DynamicResource Brush.Text.Primary}"/>
+                </ToolTip.Tip>
+                <Border.ContextMenu>
+                    <ContextMenu>
+                        <MenuItem Header="{l:Localize Screener_ConditionTree_DeleteNode}"
+                                  Command="{Binding Tree.DeleteNodeCommand}" CommandParameter="{Binding}"/>
+                    </ContextMenu>
+                </Border.ContextMenu>
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <CheckBox IsChecked="{Binding Entry.IsEnabled}" VerticalAlignment="Center"/>
+                    <TextBlock Classes="CellValue" Text="{Binding DisplayText}" VerticalAlignment="Center"/>
+                </StackPanel>
+            </Border>
+        </DataTemplate>
+    </UserControl.DataTemplates>
+
+    <UserControl.Styles>
+        <!-- Filters condition tree row/tree styles, mirroring BacktestResultsView.axaml -->
+        <Style Selector="TreeView.ConditionTree TreeViewItem" x:DataType="svm:ScreenerConditionNodeViewModel">
+            <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}"/>
+            <Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}"/>
+            <Setter Property="ContextMenu" Value="{x:Null}"/>
+        </Style>
+        <Style Selector="TreeView.ConditionTree TreeViewItem /template/ ContentPresenter#PART_HeaderPresenter">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+        </Style>
+        <Style Selector="TextBlock.CellValue">
+            <Setter Property="FontSize" Value="{DynamicResource DetailFontSize}"/>
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}"/>
+        </Style>
+
+        <!-- Drop indicator while a Filters condition is dragged (ScreenerFilterConditionDragMove
+             Task 5), mirroring BacktestResultsView.axaml's Border.ConditionRow.DropBefore/DropAfter/DropInside: a line
+             above / below the row, or an outline for "append to this group". Padding is reduced by what the line adds,
+             so the row never changes size and the hit areas stay put. Theme color only. -->
+        <Style Selector="Border.ConditionRow.DropBefore">
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent.Primary}"/>
+            <Setter Property="BorderThickness" Value="0,1,0,0"/>
+            <Setter Property="Padding" Value="2,1,2,2"/>
+        </Style>
+        <Style Selector="Border.ConditionRow.DropAfter">
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent.Primary}"/>
+            <Setter Property="BorderThickness" Value="0,0,0,1"/>
+            <Setter Property="Padding" Value="2,2,2,1"/>
+        </Style>
+        <Style Selector="Border.ConditionRow.DropInside">
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent.Primary}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="1"/>
+        </Style>
+    </UserControl.Styles>
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <TreeView Classes="ConditionTree"
+                  ItemsSource="{Binding Roots}"
+                  Background="Transparent"
+                  BorderThickness="0"/>
+    </ScrollViewer>
+</UserControl>

@@ -19,7 +19,7 @@ public readonly record struct HoughFanRay(
     double Strength
 );
 
-public class HoughResonantFanObject : IChartObject, IDrawingCalculatedValuesProvider
+public class HoughResonantFanObject : IChartObject, IDisposable, IDrawingCalculatedValuesProvider
 {
     public string? CustomName { get; set; }
     public DrawingMoveAxisMode MoveAxisMode { get; set; } = DrawingMoveAxisMode.XY;
@@ -78,6 +78,12 @@ public class HoughResonantFanObject : IChartObject, IDrawingCalculatedValuesProv
     public void Render(SKCanvas canvas, ICoordinateTransform transform)
     {
         _renderer.Render(canvas, this, transform, IsSelected);
+    }
+
+    public void Dispose()
+    {
+        _renderer.Dispose();
+        GC.SuppressFinalize(this);
     }
 
     public bool HitTest(global::Avalonia.Point screenPoint, ICoordinateTransform transform, double tolerance = ChartConstants.DefaultHitTestTolerance)

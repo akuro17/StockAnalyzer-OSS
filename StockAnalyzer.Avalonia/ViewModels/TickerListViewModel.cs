@@ -3434,9 +3434,9 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         }, (vm: this, symbol));
     }
 
-    /// <summary>Refreshes a row's Notes when UserStrategyMetadataRepository reports its ticker
-    /// changed (e.g. a new Notes-tab article was posted for it), so the Tickers grid's Notes
-    /// column no longer requires an app restart to pick up the update. May fire on a background
+    /// <summary>Refreshes a row's strategy columns when UserStrategyMetadataRepository reports its ticker
+    /// changed (a new Notes-tab article, or a Ticker Dashboard save for it), so the Tickers grid
+    /// does not require an app restart to pick up the update. May fire on a background
     /// thread (see StrategyChanged's doc comment), hence the dispatcher hop.</summary>
     private void OnStrategyChanged(string ticker)
     {
@@ -3445,9 +3445,13 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         _dispatcherService.Post(() =>
         {
             if (_isDisposed) return;
-            if (_viewModelCache.TryGetValue(ticker, out var item))
+            // A row keeps the spelling of its list, and two lists can spell one ticker differently.
+            foreach (var item in _viewModelCache.Values)
             {
-                item.RefreshNotes();
+                if (StockAnalyzer.Core.Services.UserStrategyMetadataRepository.IsChangedTicker(item.Symbol, ticker))
+                {
+                    item.ReloadStrategyMetadata();
+                }
             }
         });
     }
@@ -4161,10 +4165,9 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             targetItem.ExitShort,
             targetItem.StopLossShort,
             targetItem.Reminder,
-            (longVal, exitLong, stopLossLong, shortVal, exitShort, stopLossShort, reminder) =>
-            {
-                targetItem.UpdateStrategyMetadata(longVal, exitLong, stopLossLong, shortVal, exitShort, stopLossShort, reminder);
-            });
+            // The Dashboard persists its values itself, under the ticker it shows (which may differ from this row's after a
+            // symbol change or Sync): the row only re-reads its own ticker.
+            targetItem.ReloadStrategyMetadata);
     }
 
     [RelayCommand(CanExecute = nameof(CanSync))]

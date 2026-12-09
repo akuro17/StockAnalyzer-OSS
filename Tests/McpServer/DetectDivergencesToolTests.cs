@@ -213,6 +213,14 @@ public sealed class DetectDivergencesToolTests : IDisposable
         JsonDocument nonCausal = await DetectAsync(dispatcher, ",\"indicator\":\"ZigZag\"");
         Assert.Equal("INVALID_ARGUMENT", ErrorCode(nonCausal));
 
+        // Cross-ticker correlation indicators (DEF-02) -> INVALID_ARGUMENT with CrossTickerUnsupported
+        foreach (string crossTicker in new[] { "Correlation", "CrossCorrelation", "RankCorrelation" })
+        {
+            JsonDocument rejected = await DetectAsync(dispatcher, $",\"indicator\":\"{crossTicker}\"");
+            Assert.Equal("INVALID_ARGUMENT", ErrorCode(rejected));
+            Assert.Contains("CrossTickerUnsupported", McpTestSupport.Structured(rejected).ToString(), StringComparison.Ordinal);
+        }
+
         // startDate > endDate
         JsonDocument badDates = await DetectAsync(dispatcher, ",\"startDate\":\"2024-05-01\",\"endDate\":\"2024-04-01\"");
         Assert.Equal("INVALID_ARGUMENT", ErrorCode(badDates));

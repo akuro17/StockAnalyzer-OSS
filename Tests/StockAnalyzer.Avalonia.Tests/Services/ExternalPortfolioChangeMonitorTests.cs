@@ -128,4 +128,27 @@ public sealed class ExternalPortfolioChangeMonitorTests : IDisposable
         await started.DisposeAsync();
         await started.DisposeAsync();
     }
+
+    [Fact]
+    public async Task SameLengthSameTimestampOverwrite_StillDetectsNewSequenceViaContentHash()
+    {
+        var received = CountMessages();
+        Directory.CreateDirectory(PortfolioDir);
+        File.WriteAllText(JournalPath, "{\"version\":1,\"entries\":[{\"seq\":1}]}");
+        var fixedStamp = File.GetLastWriteTimeUtc(JournalPath);
+
+        await using var monitor = new ExternalPortfolioChangeMonitor(
+            PortfoliosLocation.FromDirectory(PortfolioDir), _dispatcher, _messenger, pollSeconds: 5);
+
+        await monitor.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(1, Volatile.Read(ref received[0]));
+
+        // Overwrite with exact same byte count and preserve exact LastWriteTimeUtc.
+        File.WriteAllText(JournalPath, "{\"version\":1,\"entries\":[{\"seq\":2}]}");
+        File.SetLastWriteTimeUtc(JournalPath, fixedStamp);
+
+        await monitor.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(2, Volatile.Read(ref received[0]));
+        GC.KeepAlive(received);
+    }
 }

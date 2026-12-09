@@ -212,4 +212,33 @@ public class NoteSearchServiceTests
             try { Directory.Delete(tempDir, true); } catch { /* best-effort cleanup */ }
         }
     }
+
+    [Fact]
+    public async Task SearchAsync_WithFts5OperatorsBooleanWordsAndWhitespace_ExecutesSafely()
+    {
+        var tempDir = CreateIsolatedTempDirectory();
+        try
+        {
+            var (search, noteRepository) = await CreateSearchServiceAsync(tempDir);
+            var target = new Note(Guid.NewGuid(), "notable android earnings\u00A0report", DateTime.Now, DateTime.Now);
+            await noteRepository.CreateAsync(target);
+
+            var booleanQuery = NoteSearchService.BuildFts5MatchQuery("NOT\r\nAND\u00A0OR^:{}+()-*");
+            Assert.Equal("\"NOT\"* OR \"AND\"* OR \"OR\"*", booleanQuery);
+
+            // Must execute against SQLite FTS5 without syntax errors and match literal prefixes.
+            var results = await search.SearchAsync("NOT\r\nAND");
+            Assert.Single(results);
+            Assert.Equal(target.Id, results[0].Id);
+
+            // Cap keyword count to 16 and input text to 256 chars.
+            var manyTokens = string.Join(' ', Enumerable.Range(1, 25).Select(i => $"term{i:D2}"));
+            var capped = NoteSearchService.BuildFts5MatchQuery(manyTokens)!;
+            Assert.Equal(16, capped.Split(" OR ", StringSplitOptions.None).Length);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { /* best-effort cleanup */ }
+        }
+    }
 }

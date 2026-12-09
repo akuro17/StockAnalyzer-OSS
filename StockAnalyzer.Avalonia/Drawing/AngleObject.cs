@@ -14,6 +14,9 @@ public class AngleObject : RelativeGeometricRenderer, IDrawingCalculatedValuesPr
 {
     public override ChartObjectType Type => ChartObjectType.AngleTool;
 
+    private static readonly SKPathEffect DashEffect = SKPathEffect.CreateDash(new float[] { 5, 5 }, 0);
+    private static readonly SKTypeface LabelTypeface = SKTypeface.FromFamilyName("Arial", SKFontStyle.Bold);
+
     private readonly SKPaint _dashPaint;
     private readonly SKPaint _textPaint;
     private readonly SKPaint _arcPaint;
@@ -27,14 +30,14 @@ public class AngleObject : RelativeGeometricRenderer, IDrawingCalculatedValuesPr
         {
             Style = SKPaintStyle.Stroke,
             StrokeWidth = 1,
-            PathEffect = SKPathEffect.CreateDash(new float[] { 5, 5 }, 0),
+            PathEffect = DashEffect,
             IsAntialias = true
         };
 
         _textPaint = new SKPaint
         {
             IsAntialias = true,
-            Typeface = SKTypeface.FromFamilyName("Arial", SKFontStyle.Bold)
+            Typeface = LabelTypeface
         };
 
         _arcPaint = new SKPaint

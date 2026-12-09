@@ -214,9 +214,10 @@ public class CoreArimaIndicator : CoreIndicatorBase
                     P, D, Q,
                     out double forecast);
 
-                if (success && !double.IsNaN(forecast) && !double.IsInfinity(forecast))
+                decimal? forecastDec = success ? IndicatorCalculationHelper.ToDecimalOrNull(forecast) : null;
+                if (forecastDec.HasValue)
                 {
-                    _values.Add((decimal)forecast);
+                    _values.Add(forecastDec.Value);
                 }
                 else
                 {

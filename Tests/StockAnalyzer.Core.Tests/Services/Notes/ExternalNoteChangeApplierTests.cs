@@ -108,8 +108,8 @@ public class ExternalNoteChangeApplierTests
             .Callback(() => failed.Set());
         using var fixture = await NotesCacheFixture.CreateAsync(providerLogger: providerLogger.Object);
         var ticker = NotesCacheFixture.UniqueTicker();
-        var blocker = fixture.MetadataFilePath(ticker) + ".tmp";
-        Directory.CreateDirectory(blocker); // the temporary file of the save cannot be created
+        var blocker = fixture.MetadataFilePath(ticker);
+        Directory.CreateDirectory(blocker); // the written temporary file (unique name) cannot be moved onto a directory
         await CreateAsync(fixture, "text", ticker);
         var applier = Applier(fixture, maxAttempts: 3);
 

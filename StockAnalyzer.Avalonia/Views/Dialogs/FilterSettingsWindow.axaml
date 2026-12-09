@@ -159,7 +159,8 @@
                                             Width="32" Height="32"
                                             Padding="0"
                                             Margin="0"
-                                            ToolTip.Tip="{l:Localize ColumnChooser_Btn_SaveTemplate}">
+                                            ToolTip.ShowOnDisabled="True"
+                                            ToolTip.Tip="{Binding SaveTemplateToolTip}">
                                         <PathIcon Data="{x:Static c:SharedIconGeometries.Save}" Width="16" Height="16" Foreground="{DynamicResource Brush.Text.Inverse}"/>
                                     </Button>
                                 </Grid>
@@ -248,7 +249,7 @@
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate x:DataType="dialogs:FilterRuleViewModel">
                                         <Border Margin="0,0,0,8" Padding="8" Background="{DynamicResource Brush.Background.Tertiary}" BorderBrush="{DynamicResource Brush.Border.Primary}" BorderThickness="1" CornerRadius="4">
-                                            <Grid ColumnDefinitions="140,75,Auto,*,Auto" RowDefinitions="Auto" Margin="0">
+                                            <Grid ColumnDefinitions="140,75,Auto,*,Auto" RowDefinitions="Auto,Auto" Margin="0">
                                                 <!-- 1. 対象指標 (リスト) -->
                                                 <Button Grid.Column="0"
                                                         Width="140"
@@ -288,6 +289,7 @@
                                                 <ComboBox Grid.Column="1"
                                                           ItemsSource="{Binding OperatorsForField}"
                                                           SelectedItem="{Binding Operator, Mode=TwoWay}"
+                                                          ToolTip.Tip="{Binding OperatorHint}"
                                                           HorizontalAlignment="Stretch"
                                                           HorizontalContentAlignment="Center"
                                                           Height="32"
@@ -319,21 +321,28 @@
                                                             <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Inverse}"/>
                                                             <Setter Property="FontWeight" Value="Bold"/>
                                                         </Style>
+                                                        <Style Selector="Button.toggle-btn:disabled">
+                                                            <Setter Property="Opacity" Value="0.5"/>
+                                                        </Style>
                                                     </Border.Styles>
                                                     <Grid ColumnDefinitions="Auto,1,Auto,1,Auto">
                                                         <Button Grid.Column="0"
                                                                 Classes="toggle-btn"
                                                                 Classes.active="{Binding IsNumericMode}"
+                                                                IsEnabled="{Binding CanSetNumericMode}"
                                                                 Command="{Binding SetModeNumericCommand}"
-                                                                ToolTip.Tip="{l:Localize FilterSettings_ToolTip_NumericInputMode}">
+                                                                ToolTip.ShowOnDisabled="True"
+                                                                ToolTip.Tip="{Binding NumericModeToolTip}">
                                                             <TextBlock Text="123" FontSize="11"/>
                                                         </Button>
                                                         <Rectangle Grid.Column="1" Fill="{DynamicResource Brush.Border.Primary}"/>
                                                         <Button Grid.Column="2"
                                                                 Classes="toggle-btn"
                                                                 Classes.active="{Binding IsStringMode}"
+                                                                IsEnabled="{Binding CanSetStringMode}"
                                                                 Command="{Binding SetModeStringCommand}"
-                                                                ToolTip.Tip="{l:Localize FilterSettings_ToolTip_TextInputMode}">
+                                                                ToolTip.ShowOnDisabled="True"
+                                                                ToolTip.Tip="{Binding TextModeToolTip}">
                                                             <TextBlock Text="Txt" FontSize="11"/>
                                                         </Button>
                                                         <Rectangle Grid.Column="3" Fill="{DynamicResource Brush.Border.Primary}"/>
@@ -443,6 +452,16 @@
                                                           HorizontalAlignment="Center"
                                                           VerticalAlignment="Center"/>
                                                 </Button>
+
+                                                <TextBlock Grid.Row="1"
+                                                           Grid.Column="0"
+                                                           Grid.ColumnSpan="5"
+                                                           Text="{Binding ProblemText}"
+                                                           IsVisible="{Binding HasProblem}"
+                                                           Foreground="{DynamicResource Brush.Semantic.Error}"
+                                                           FontSize="{DynamicResource HelperFontSize}"
+                                                           TextWrapping="Wrap"
+                                                           Margin="4,4,4,0"/>
                                             </Grid>
                                         </Border>
                                     </DataTemplate>
@@ -496,6 +515,8 @@
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="12">
                     <Button Content="{l:Localize Btn_OK}" 
                             Command="{Binding SaveCommand}"
+                            ToolTip.ShowOnDisabled="True"
+                            ToolTip.Tip="{Binding ValidationSummaryToolTip}"
                             Classes="accent"
                             Width="90" Height="34"
                             HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
@@ -506,6 +527,8 @@
                             HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
                     <Button Content="{l:Localize Btn_Apply}" 
                             Command="{Binding ApplyCommand}"
+                            ToolTip.ShowOnDisabled="True"
+                            ToolTip.Tip="{Binding ValidationSummaryToolTip}"
                             Classes="accent"
                             Width="90" Height="34"
                             HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>

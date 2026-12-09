@@ -17,6 +17,9 @@ public enum BacktestIndicatorViolationReason
 
     /// <summary>The indicator only works through <c>CalculateAsync</c>; the synchronous <c>Calculate</c> the engine uses returns an unsuccessful result.</summary>
     SynchronousCalculationUnsupported,
+
+    /// <summary>The indicator compares two symbols (with blank-symbol chart fallback) and cannot represent cross-ticker backtest causality.</summary>
+    CrossTickerUnsupported,
 }
 
 /// <summary>
@@ -72,11 +75,23 @@ public static class BacktestIndicatorEligibility
         IndicatorType.RollingRSquared,
     }.ToFrozenSet();
 
+    /// <summary>
+    /// Two-symbol indicators with an optional comparison symbol (which compute Price vs Volume synchronously when blank,
+    /// so <c>L2_IndicatorCausalityTests</c> still checks them, while backtest and ML training/prediction refuse them).
+    /// </summary>
+    public static IReadOnlyCollection<IndicatorType> CrossTickerUnsupportedTypes { get; } = new[]
+    {
+        IndicatorType.Correlation,
+        IndicatorType.CrossCorrelation,
+        IndicatorType.RankCorrelation,
+    }.ToFrozenSet();
+
     /// <summary>Type-level checks first, then series-level. <paramref name="outputName"/> may be null/blank (= the indicator's main series, never blocked at series level).</summary>
     public static BacktestIndicatorViolationReason Check(IndicatorType type, string? outputName)
     {
         if (NonCausalIndicatorTypes.Contains(type)) return BacktestIndicatorViolationReason.NonCausal;
         if (SynchronousCalculationUnsupportedTypes.Contains(type)) return BacktestIndicatorViolationReason.SynchronousCalculationUnsupported;
+        if (CrossTickerUnsupportedTypes.Contains(type)) return BacktestIndicatorViolationReason.CrossTickerUnsupported;
         if (IsNonCausalSeries(type, outputName)) return BacktestIndicatorViolationReason.NonCausal;
         return BacktestIndicatorViolationReason.None;
     }
@@ -94,7 +109,9 @@ public static class BacktestIndicatorEligibility
 
     /// <summary>True when the whole indicator is refused (used by the UI catalog; series-level blocks only hide that series).</summary>
     public static bool IsTypeBlocked(IndicatorType type)
-        => NonCausalIndicatorTypes.Contains(type) || SynchronousCalculationUnsupportedTypes.Contains(type);
+        => NonCausalIndicatorTypes.Contains(type)
+           || SynchronousCalculationUnsupportedTypes.Contains(type)
+           || CrossTickerUnsupportedTypes.Contains(type);
 
     /// <summary>
     /// Throws <see cref="InvalidOperationException"/> carrying <see cref="Describe"/> when the whole indicator is refused (main series, no output name).
@@ -120,6 +137,8 @@ public static class BacktestIndicatorEligibility
                 $"'{target}' cannot be used here: its value at a bar depends on later bars (look-ahead).",
             BacktestIndicatorViolationReason.SynchronousCalculationUnsupported =>
                 $"'{target}' cannot be used here: it has no usable synchronous calculation output.",
+            BacktestIndicatorViolationReason.CrossTickerUnsupported =>
+                $"'{target}' cannot be used here: it is a cross-ticker indicator, which this evaluation does not support.",
             _ => $"'{target}' is allowed.",
         };
     }

@@ -152,6 +152,17 @@ public class ServiceCollectionExtensionsTests
     }
 
     [Fact]
+    public async System.Threading.Tasks.Task AddCommonServices_RegistersTheEvaluatorOfTheDashboardSignals()
+    {
+        var services = new ServiceCollection();
+        services.AddCommonServices(new ConfigurationBuilder().Build());
+        await using var provider = services.BuildServiceProvider();
+
+        Assert.IsType<StockAnalyzer.Core.Services.Screener.SignalBundleEvaluator>(
+            provider.GetRequiredService<StockAnalyzer.Core.Services.Screener.ISignalBundleEvaluator>());
+    }
+
+    [Fact]
     public void AddCommonServices_RegistersIIndicatorFactory()
     {
         // Arrange

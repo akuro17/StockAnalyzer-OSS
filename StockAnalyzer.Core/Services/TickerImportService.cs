@@ -33,15 +33,16 @@ public class TickerImportService : ITickerImportService
     public async Task<IReadOnlyList<string>> ImportTickersAsync(Stream stream, CancellationToken ct = default)
     {
         if (stream == null) throw new ArgumentNullException(nameof(stream));
+        ct.ThrowIfCancellationRequested();
+
+        byte[] bytes = await Task.Run(() => BoundedFileReader.ReadAllBytes(stream, TickerImportLimits.MaxImportBytes, ct), ct).ConfigureAwait(false);
 
         var uniqueTickers = new HashSet<string>(StringComparer.Ordinal);
-        using var reader = new StreamReader(stream, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: ReaderBufferSize, leaveOpen: true);
+        using var reader = new StreamReader(new MemoryStream(bytes), System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: ReaderBufferSize);
 
-        while (!reader.EndOfStream)
+        while (await reader.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
         {
             ct.ThrowIfCancellationRequested();
-
-            string? line = await reader.ReadLineAsync(ct);
             if (string.IsNullOrWhiteSpace(line)) continue;
 
             ParseLine(line.AsSpan(), uniqueTickers);

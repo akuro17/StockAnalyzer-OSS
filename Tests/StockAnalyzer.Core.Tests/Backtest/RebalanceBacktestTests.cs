@@ -510,6 +510,66 @@ public sealed class RebalanceBacktestTests
         Assert.Equal(10_960m, result.FinalEquity);
     }
 
+    [Fact]
+    public async Task Rebalance_ExitThenReEntry_MaintainsAccurateWeeklyEquityAcrossEmptyHoldingPeriods()
+    {
+        // Jun (E1 = 2024-06-28): ALPHA close 110 (>80), X1 = 2024-07-01 @ open 100 -> qty=floor(10000/110)=90, cash=1000.
+        // Jul (E2 = 2024-07-31): ALPHA close 70 (<80 filter), X2 = 2024-08-01 @ open 120 -> sells 90, cash=11800, held={}.
+        // Aug (E3 = 2024-08-30): ALPHA close 110 (>80), X3 = 2024-09-02 @ open 100 -> qty=floor(11800/110)=107, cash=1100; Sep close 160 -> FinalEquity=1100+107*160=18220.
+        var alpha = new List<CandleData>();
+        var d = new DateTime(2024, 6, 1);
+        for (int i = 0; i < 122; i++)
+        {
+            var cur = d.AddDays(i);
+            decimal close = cur.Month switch
+            {
+                6 => 110m,
+                7 => 70m,
+                8 => 110m,
+                _ => 160m,
+            };
+            decimal open = cur.Month == 7 && cur.Day == 1 ? 100m
+                : cur.Month == 8 && cur.Day == 1 ? 120m
+                : cur.Month == 9 && cur.Day <= 3 ? 100m
+                : close;
+            alpha.Add(Bar(cur, open, close));
+        }
+
+        var beta = alpha.Select(b => Bar(b.Timestamp, 50m, 50m)).ToList(); // always below filter threshold 80
+        var data = new StubDataService(new Dictionary<string, IReadOnlyList<CandleData>> { ["ALPHA"] = alpha, ["BETA"] = beta });
+        var meta = new StubMetadataSource(new Dictionary<string, TickerMetadata?> { ["ALPHA"] = new TickerMetadata { Currency = "USD" }, ["BETA"] = new TickerMetadata { Currency = "USD" } });
+        var engine = CreateService(data, meta);
+
+        var filter = new ScreenerIndicatorEntry
+        {
+            IsEnabled = true,
+            LeftHand = new ScreenerIndicatorSideConfig { CategoryType = ScreenerItemCategoryType.Column, OutputName = "Close" },
+            Operator = ComparisonOperator.GreaterThan,
+            TargetMode = RightHandTargetMode.NumericValue,
+            RightNumericValue = 80m,
+        };
+
+        var request = new RebalanceBacktestRequest(
+            Symbols: new[] { "ALPHA", "BETA" },
+            Filter: filter,
+            RankBy: new[] { new RebalanceRankKey(ColumnSide("Close"), RebalanceSortDirection.Descending) },
+            Holdings: 1,
+            Frequency: RebalanceFrequency.Monthly,
+            Month: 6,
+            StartDate: new DateOnly(2024, 6, 1),
+            EndDate: new DateOnly(2024, 9, 30),
+            Account: new RebalanceAccountSettings(InitialCapital: 10_000m),
+            EquityCurveGranularity: RebalanceEquityCurveGranularity.Weekly);
+
+        RebalanceBacktestResult result = await engine.RunAsync(request);
+
+        Assert.Equal(18_220m, result.FinalEquity);
+        // After Aug 1 sell and before Aug 30 buy, weekly equity stays flat at cash = 11_800m with empty holdings.
+        var augPoints = result.EquityCurve.Where(p => p.Timestamp >= new DateTime(2024, 8, 5) && p.Timestamp <= new DateTime(2024, 8, 25)).ToArray();
+        Assert.NotEmpty(augPoints);
+        Assert.All(augPoints, p => Assert.Equal(11_800m, p.Equity));
+    }
+
     private static RebalanceBacktestService CreateService(
         IDataService data,
         IReadOnlyMarketDataSource? metadata = null,

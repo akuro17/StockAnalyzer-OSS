@@ -182,4 +182,31 @@ public class CoreAdxIndicatorTests
         Assert.Null(resNullPost[3]); // null at index 3
         Assert.Null(resNullPost[4]); // null after index 3
     }
+
+    [Fact]
+    public void CalculateWilderAdxSeries_HugePeriodNearIntMaxHalf_DoesNotOverflow()
+    {
+        var dx = new decimal?[] { 10m, 20m, 30m };
+        // Previously s = 2 * period - 2 overflowed int32 and caused negative index / crash.
+        var res = IndicatorCalculationHelper.CalculateWilderAdxSeries(dx, (int.MaxValue / 2) + 10);
+        Assert.Equal(3, res.Count);
+        Assert.All(res, v => Assert.Null(v));
+    }
+
+    [Fact]
+    public void CalculateWilderDmiSeries_InvertedFirstBarHighBelowLow_ClampsFirstTrToZero()
+    {
+        var start = DateTime.Today;
+        var candles = new List<CoreCandleData>
+        {
+            new(start, 100m, 95m, 105m, 100m, 1000), // High < Low on first bar
+            new(start.AddDays(1), 100m, 104m, 98m, 102m, 1000),
+            new(start.AddDays(2), 102m, 106m, 101m, 105m, 1000),
+        };
+
+        var (plusDi, minusDi, dx) = IndicatorCalculationHelper.CalculateWilderDmiSeries(candles, 2);
+        Assert.Equal(3, plusDi.Count);
+        Assert.Equal(3, minusDi.Count);
+        Assert.Equal(3, dx.Count);
+    }
 }

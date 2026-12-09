@@ -32,16 +32,17 @@ public enum FiledReason
 public readonly record struct FiledValue(
     decimal? Value,
     FiledReason Reason,
-    bool AssumedZero = false)
+    bool AssumedZero = false,
+    bool IsLowerBound = false)
 {
-    public static FiledValue Of(decimal value, bool assumedZero = false)
-        => new(value, FiledReason.None, assumedZero);
+    public static FiledValue Of(decimal value, bool assumedZero = false, bool isLowerBound = false)
+        => new(value, FiledReason.None, assumedZero, isLowerBound);
 
     public static FiledValue AssumedZeroValue()
-        => new(0m, FiledReason.None, true);
+        => new(0m, FiledReason.None, true, false);
 
     public static FiledValue Missing(FiledReason reason)
-        => new(null, reason, false);
+        => new(null, reason, false, false);
 }
 
 /// <summary>

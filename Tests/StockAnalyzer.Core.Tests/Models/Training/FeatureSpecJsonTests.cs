@@ -1,7 +1,14 @@
+using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Models.Training;
+using StockAnalyzer.Core.Services;
 using Xunit;
 
 namespace StockAnalyzer.Core.Tests.Models.Training;
@@ -239,5 +246,63 @@ public class FeatureSpecJsonTests
         Assert.NotNull(roundTripped.FeatureSpec);
         var row = Assert.Single(roundTripped.FeatureSpec!.Channels);
         Assert.Equal(type, row.Price);
+    }
+
+    [Fact]
+    public void AddStockAnalyzerSettingsOptions_ReplacesDefaultArraysAndBindsFeatureSpec()
+    {
+        var configData = new Dictionary<string, string?>
+        {
+            ["Python:EssentialPackages:0"] = "numpy",
+            ["Python:EssentialPackages:1"] = "pandas",
+            ["Prediction:WindowSize"] = "40",
+            ["Prediction:FeatureMode"] = nameof(PredictionFeatureMode.ComposedFeatures),
+            ["Prediction:ClassLabels:0"] = "Buy",
+            ["Prediction:ClassLabels:1"] = "Sell",
+            ["Prediction:FeatureSpec:SchemaVersion"] = "1",
+            ["Prediction:FeatureSpec:Channels:0:Kind"] = "Price",
+            ["Prediction:FeatureSpec:Channels:0:Price"] = "Close",
+            ["Prediction:FeatureSpec:Channels:0:Normalization"] = "WindowMinMax",
+            ["Prediction:FeatureSpec:Channels:1:Kind"] = "Indicator",
+            ["Prediction:FeatureSpec:Channels:1:Indicator"] = "RSI",
+            ["Prediction:FeatureSpec:Channels:1:Params:period"] = "14",
+            ["Prediction:FeatureSpec:Channels:1:Normalization"] = "None",
+            ["Prediction:FeatureSpec:Lags:0"] = "1",
+            ["Prediction:FeatureSpec:Lags:1"] = "5"
+        };
+
+        IConfiguration configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(configData)
+            .Build();
+
+        var services = new ServiceCollection();
+        services.AddStockAnalyzerSettingsOptions(configuration);
+
+        static T ResolveOptions<T>(IServiceCollection serviceCollection) where T : class, new()
+        {
+            IConfigureOptions<T>[] setups = serviceCollection
+                .Where(d => d.ServiceType == typeof(IConfigureOptions<T>))
+                .Select(d => Assert.IsAssignableFrom<IConfigureOptions<T>>(d.ImplementationInstance))
+                .ToArray();
+            Assert.NotEmpty(setups);
+            return new OptionsFactory<T>(setups, Array.Empty<IPostConfigureOptions<T>>()).Create(Options.DefaultName);
+        }
+
+        PythonSettings python = ResolveOptions<PythonSettings>(services);
+        Assert.Equal(new[] { "numpy", "pandas" }, python.EssentialPackages);
+
+        PredictionSettings prediction = ResolveOptions<PredictionSettings>(services);
+        Assert.Equal(40, prediction.WindowSize);
+        Assert.Equal(PredictionFeatureMode.ComposedFeatures, prediction.FeatureMode);
+        Assert.Equal(new[] { "Buy", "Sell" }, prediction.ClassLabels);
+        Assert.NotNull(prediction.FeatureSpec);
+        Assert.True(prediction.FeatureSpec!.IsValid(out string? error), error);
+        Assert.Equal(2, prediction.FeatureSpec.Channels.Count);
+        Assert.Equal(FeatureChannelKind.Price, prediction.FeatureSpec.Channels[0].Kind);
+        Assert.Equal(PriceType.Close, prediction.FeatureSpec.Channels[0].Price);
+        Assert.Equal(FeatureChannelKind.Indicator, prediction.FeatureSpec.Channels[1].Kind);
+        Assert.Equal(IndicatorType.RSI, prediction.FeatureSpec.Channels[1].Indicator);
+        Assert.Equal("14", prediction.FeatureSpec.Channels[1].Params["period"]);
+        Assert.Equal(new[] { 1, 5 }, prediction.FeatureSpec.Lags);
     }
 }

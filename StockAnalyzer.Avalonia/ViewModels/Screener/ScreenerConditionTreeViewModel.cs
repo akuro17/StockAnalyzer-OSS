@@ -82,7 +82,7 @@ public sealed partial class ScreenerConditionTreeViewModel : ObservableObject
     public event EventHandler<string>? EditRejected;
 
     /// <summary>
-    /// Raised when <see cref="Delete"/> removes a leaf (never for a group or a root clear). The single owner of "a Filter no
+    /// Raised for every leaf <see cref="Delete"/> removes (the node itself, or each comparison below a deleted group or a cleared root). The single owner of "a Filter no
     /// longer exists at all" stays <see cref="StockAnalyzer.Avalonia.ViewModels.IndicatorRegistrationViewModel.RegisteredEntries"/>;
     /// this lets that collection remove the entry too when the deletion is initiated from the tree's own context menu
     /// (Delete Node) - the only remaining removal path now that the flat list's own per-row delete button (and its
@@ -329,6 +329,8 @@ public sealed partial class ScreenerConditionTreeViewModel : ObservableObject
     {
         ArgumentNullException.ThrowIfNull(node);
         EnsureAttached(node);
+        var removed = new List<ScreenerIndicatorEntry>(); // collected before the tree changes: a cleared root has no children left
+        CollectEntries(node, removed);
         if (node is ScreenerConditionGroupViewModel { IsRoot: true } root)
         {
             foreach (ScreenerConditionNodeViewModel child in root.Children) child.Parent = null;
@@ -344,9 +346,21 @@ public sealed partial class ScreenerConditionTreeViewModel : ObservableObject
         if (SelectedNode is { } selected && !IsAttached(selected)) SelectedNode = null;
         RaiseCommandStates();
 
-        if (node is ScreenerConditionLeafViewModel deletedLeaf)
+        foreach (ScreenerIndicatorEntry entry in removed)
         {
-            LeafDeleted?.Invoke(this, deletedLeaf.Entry);
+            LeafDeleted?.Invoke(this, entry);
+        }
+    }
+
+    private static void CollectEntries(ScreenerConditionNodeViewModel node, List<ScreenerIndicatorEntry> entries)
+    {
+        if (node is ScreenerConditionLeafViewModel leaf)
+        {
+            entries.Add(leaf.Entry);
+        }
+        else if (node is ScreenerConditionGroupViewModel group)
+        {
+            foreach (ScreenerConditionNodeViewModel child in group.Children) CollectEntries(child, entries);
         }
     }
 

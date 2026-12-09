@@ -5,6 +5,7 @@ using StockAnalyzer.Core.Models.Analysis;
 using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Screener;
 using StockAnalyzer.Core.Services.Backtest.Engine;
+using StockAnalyzer.Core.Services.Screener;
 
 namespace StockAnalyzer.Core.Services.Analysis;
 
@@ -115,7 +116,7 @@ public static class ScatterMetricRules
             return ScatterMetricInvalidReason.UnknownIndicator;
         }
 
-        if (!BacktestIndicatorEligibility.IsAllowed(source.IndicatorType, source.OutputName))
+        if (ScreenerIndicatorEligibility.CheckForScatter(source.IndicatorType, source.OutputName) != BacktestIndicatorViolationReason.None)
         {
             return ScatterMetricInvalidReason.NotAllowedIndicator;
         }

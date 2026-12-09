@@ -165,9 +165,13 @@ namespace StockAnalyzer.Core.Services
                     // Ensure Python is set up
                     await PythonEmbeddedInstaller.SetupAsync(ct: cancellationToken);
 
-                    // Locate python executable (the pinned folder only, see PythonEmbeddedInstaller / PythonInterpreterLocator)
+                    // Locate python executable (pinned embedded folder on Windows; venv/PATH fallback via PythonInterpreterLocator on Unix)
                     var pythonExeName = PythonInterpreterLocator.ExecutableName;
-                    pythonExe = PythonEmbeddedInstaller.ExecutablePath(pythonExeName);
+                    pythonExe = OperatingSystem.IsWindows()
+                        ? PythonEmbeddedInstaller.ExecutablePath(pythonExeName)
+                        : (PythonInterpreterLocator.TryResolveExecutable(out var located)
+                            ? located
+                            : PythonEmbeddedInstaller.ExecutablePath(pythonExeName));
 
                     if (!File.Exists(pythonExe))
                     {
@@ -249,7 +253,7 @@ namespace StockAnalyzer.Core.Services
                 // Connect to Pipe
                 if (serverConnectTask == null)
                 {
-                    _pipeClient = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+                    _pipeClient = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
                 }
 
                 // Wait for connection with timeout

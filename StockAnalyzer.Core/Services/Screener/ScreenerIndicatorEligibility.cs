@@ -5,12 +5,13 @@ using StockAnalyzer.Core.Services.Backtest.Engine;
 namespace StockAnalyzer.Core.Services.Screener;
 
 /// <summary>
-/// The one entry point of the Screener for "may this indicator output be evaluated". Its rule is the one of <see cref="BacktestIndicatorEligibility"/> with ONE difference:
-/// an indicator that compares two symbols (<see cref="ICrossTickerIndicator"/>) or reads precomputed universe breadth (<see cref="IUniverseBreadthIndicator"/>)
-/// is not refused for being "synchronously unsupported". That refusal existed only because the L2 causality test calculates every indicator with default parameters,
-/// which carry no comparison symbol or universe group, so those indicators could not be evaluated there and had to be listed; look-ahead types/series and any remaining
-/// Python/placeholder types stay refused. The Backtest, the training export and the prediction validation keep using <see cref="BacktestIndicatorEligibility"/> and are untouched.
-/// No type names are listed here: the capability is read from the indicator itself.
+/// The rules for "may this indicator output be evaluated" outside the Backtest. Both start from <see cref="BacktestIndicatorEligibility"/> and lift a type-level refusal;
+/// look-ahead types and series and the remaining Python/placeholder types stay refused everywhere. The Screener (<see cref="Check"/>) lifts "synchronously unsupported" and
+/// "cross-ticker" for an indicator that compares two symbols (<see cref="ICrossTickerIndicator"/>) or reads precomputed universe breadth (<see cref="IUniverseBreadthIndicator"/>):
+/// it can hand both to the calculation, which the L2 causality test (default parameters, no comparison symbol or universe group) cannot.
+/// The Scatter registration (<see cref="CheckForScatter"/>) lifts "cross-ticker" only.
+/// The Backtest, the training export and the prediction validation keep using <see cref="BacktestIndicatorEligibility"/> and are untouched.
+/// No type names are listed here: the capability is read from the indicator itself or from the Backtest rule.
 /// </summary>
 public static class ScreenerIndicatorEligibility
 {
@@ -22,15 +23,10 @@ public static class ScreenerIndicatorEligibility
     public static BacktestIndicatorViolationReason Check(IndicatorType type, string? outputName)
     {
         BacktestIndicatorViolationReason reason = BacktestIndicatorEligibility.Check(type, outputName);
-        if (reason == BacktestIndicatorViolationReason.SynchronousCalculationUnsupported && IsScreenerPrecomputedExternalType(type))
-        {
-            // The type-level refusal is lifted; the series-level (look-ahead) rule still applies.
-            return BacktestIndicatorEligibility.IsNonCausalSeries(type, outputName)
-                ? BacktestIndicatorViolationReason.NonCausal
-                : BacktestIndicatorViolationReason.None;
-        }
-
-        return reason;
+        return reason is BacktestIndicatorViolationReason.SynchronousCalculationUnsupported or BacktestIndicatorViolationReason.CrossTickerUnsupported
+               && IsScreenerPrecomputedExternalType(type)
+            ? SeriesRuleOnly(type, outputName)
+            : reason;
     }
 
     /// <inheritdoc cref="BacktestIndicatorEligibility.IsAllowed(IndicatorType, string?)"/>
@@ -39,16 +35,23 @@ public static class ScreenerIndicatorEligibility
 
     /// <summary>True when the whole indicator is refused in the Screener (series-level blocks only hide that series).</summary>
     public static bool IsTypeBlocked(IndicatorType type)
-        => BacktestIndicatorEligibility.IsTypeBlocked(type)
-           && !(BacktestIndicatorEligibility.Check(type, null) == BacktestIndicatorViolationReason.SynchronousCalculationUnsupported && IsScreenerPrecomputedExternalType(type));
-
+        => Check(type, null) != BacktestIndicatorViolationReason.None;
 
     /// <summary>
-    /// True when the Screener evaluates <paramref name="type"/> although the Backtest refuses it (two-symbol indicators and universe-breadth indicators). A host that cannot hand
-    /// an evaluation the comparison symbol's bars or precomputed universe breadth offers the catalog without those types (<c>IScreenerCatalogProvider.GetCatalogItems</c>).
+    /// The rule of the Scatter registration: the Backtest rule, except that the two-symbol types with an optional comparison symbol
+    /// (<see cref="BacktestIndicatorEligibility.CrossTickerUnsupportedTypes"/>) are allowed. The Backtest, the training export and the prediction validation still refuse them.
     /// </summary>
-    public static bool IsScreenerOnlyType(IndicatorType type)
-        => BacktestIndicatorEligibility.IsTypeBlocked(type) && !IsTypeBlocked(type);
+    public static BacktestIndicatorViolationReason CheckForScatter(IndicatorType type, string? outputName)
+    {
+        BacktestIndicatorViolationReason reason = BacktestIndicatorEligibility.Check(type, outputName);
+        return reason == BacktestIndicatorViolationReason.CrossTickerUnsupported
+            ? SeriesRuleOnly(type, outputName)
+            : reason;
+    }
+
+    /// <summary>True when the whole indicator is left out of the catalog of the Scatter registration.</summary>
+    public static bool IsTypeBlockedForScatter(IndicatorType type)
+        => CheckForScatter(type, null) != BacktestIndicatorViolationReason.None;
 
     /// <summary>
     /// True when <paramref name="type"/> is an indicator that compares two symbols (<see cref="ICrossTickerIndicator"/>). The one definition of "two-symbol type" of the Screener, the Scatter
@@ -62,6 +65,12 @@ public static class ScreenerIndicatorEligibility
     /// </summary>
     public static bool IsUniverseBreadthType(IndicatorType type)
         => UniverseBreadthTypes.GetOrAdd(type, static t => IndicatorFactory.CreateStatic(t) is IUniverseBreadthIndicator);
+
+    // What is left once a type-level refusal is lifted: the series-level (look-ahead) rule.
+    private static BacktestIndicatorViolationReason SeriesRuleOnly(IndicatorType type, string? outputName)
+        => BacktestIndicatorEligibility.IsNonCausalSeries(type, outputName)
+            ? BacktestIndicatorViolationReason.NonCausal
+            : BacktestIndicatorViolationReason.None;
 
     private static bool IsScreenerPrecomputedExternalType(IndicatorType type)
         => IsTwoTickerType(type) || IsUniverseBreadthType(type);

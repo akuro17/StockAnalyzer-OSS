@@ -194,7 +194,7 @@ class StockDataProvider:
                     sample_dates.append(date_val.strftime('%Y-%m-%d') if hasattr(date_val, 'strftime') else str(date_val)[:10])
             logging.warning(
                 f"{symbol}: OHLCV imputation applied before writing 6-column Parquet contract: "
-                f"missing O/H/L filled from close in {missing_ohl_rows} row(s) "
+                f"missing O/H/L imputed (open from close, high/low from max/min of open and close) in {missing_ohl_rows} row(s) "
                 f"(open={missing_open_rows}, high={missing_high_rows}, low={missing_low_rows}), "
                 f"missing volume filled with 0 in {missing_vol_rows} row(s); "
                 f"sample dates: {', '.join(sample_dates) if sample_dates else 'N/A'}"
@@ -204,10 +204,13 @@ class StockDataProvider:
             df['volume'] = df['volume'].fillna(0)
         if 'open' in df.columns and 'close' in df.columns:
             df['open'] = df['open'].fillna(df['close'])
+        # Runs after the open fill: a missing high/low takes the larger/smaller of open and close (the rule of the C#
+        # Parquet readers), so the filled value never falls inside the bar's own body.
+        body_cols = [c for c in ('open', 'close') if c in df.columns]
         if 'high' in df.columns and 'close' in df.columns:
-            df['high'] = df['high'].fillna(df['close'])
+            df['high'] = df['high'].fillna(df[body_cols].max(axis=1))
         if 'low' in df.columns and 'close' in df.columns:
-            df['low'] = df['low'].fillna(df['close'])
+            df['low'] = df['low'].fillna(df[body_cols].min(axis=1))
 
         # Corporate-action columns (aligned on the cleaned rows; absent or NaN values get the documented defaults).
         for column in CORPORATE_ACTION_COLUMNS:

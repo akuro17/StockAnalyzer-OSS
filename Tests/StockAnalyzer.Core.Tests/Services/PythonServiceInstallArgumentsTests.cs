@@ -83,5 +83,53 @@ namespace StockAnalyzer.Core.Tests.Services
             await Assert.ThrowsAsync<System.ArgumentException>(() =>
                 service.RunUpdatePipelineAsync(invalidSymbol, config));
         }
+
+        [Theory]
+        [InlineData("-evil", false)]
+        [InlineData("--index-url=http://evil.invalid", false)]
+        [InlineData("-r", false)]
+        [InlineData("pkg-", false)]
+        [InlineData(".pkg", false)]
+        [InlineData("pandas foo", false)]
+        [InlineData("", false)]
+        [InlineData("a", true)]
+        [InlineData("pandas", true)]
+        [InlineData("scikit-learn", true)]
+        [InlineData("zope.interface", true)]
+        [InlineData("typing_extensions", true)]
+        public void IsValidPyPiPackageName_RejectsLeadingHyphenAndInvalidTokens(string name, bool expected)
+        {
+            Assert.Equal(expected, PythonService.IsValidPyPiPackageName(name));
+        }
+
+        [Theory]
+        [InlineData("--upgrade")]
+        [InlineData("-r")]
+        [InlineData("--index-url=https://evil.example")]
+        public void BuildInstallArgumentList_LeadingHyphenOptionInjection_ThrowsArgumentException(string badPackage)
+        {
+            Assert.Throws<System.ArgumentException>(() =>
+                PythonService.BuildInstallArgumentList(badPackage, null, shouldUpdate: false, forceUpgrade: false));
+        }
+
+        [Fact]
+        public async System.Threading.Tasks.Task ExecutePipAttemptWithResilienceAsync_TransientFailure_RetriesAndCompletesFreshAttempt()
+        {
+            var settings = new StubScreenerSettings();
+            await using var service = new PythonService(settings);
+            int attempts = 0;
+
+            await service.ExecutePipAttemptWithResilienceAsync(_ =>
+            {
+                attempts++;
+                if (attempts == 1)
+                {
+                    throw new System.IO.IOException("transient pipe failure");
+                }
+                return System.Threading.Tasks.Task.FromResult(0);
+            }, System.Threading.CancellationToken.None);
+
+            Assert.Equal(2, attempts);
+        }
     }
 }

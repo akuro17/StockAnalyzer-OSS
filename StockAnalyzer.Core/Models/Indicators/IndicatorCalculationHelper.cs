@@ -1329,7 +1329,7 @@ public static class IndicatorCalculationHelper
 
             if (i == 0)
             {
-                tr = candles[0].High - candles[0].Low;
+                tr = Math.Max(0m, candles[0].High - candles[0].Low);
             }
             else
             {
@@ -1406,14 +1406,16 @@ public static class IndicatorCalculationHelper
     {
         if (dx == null) return new List<decimal?>();
         int n = dx.Count;
-        int s = 2 * period - 2;
+        long sLong = 2L * period - 2L;
         var result = new List<decimal?>(n);
 
-        if (period <= 0 || n < s + 1)
+        if (period <= 0 || n < sLong + 1L)
         {
             for (int i = 0; i < n; i++) result.Add(null);
             return result;
         }
+
+        int s = (int)sLong;
 
         for (int i = 0; i < s; i++)
         {

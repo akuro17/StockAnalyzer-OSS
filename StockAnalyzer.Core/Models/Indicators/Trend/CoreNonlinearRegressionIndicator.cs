@@ -17,7 +17,7 @@ namespace StockAnalyzer.Core.Models.Indicators.Trend;
 /// every bar gets a fresh execution budget. Causal: bar t uses bars &lt;= t only.
 /// </summary>
 [StockAnalyzerIndicator(IndicatorType.NonlinearRegression)]
-public class CoreNonlinearRegressionIndicator : CoreIndicatorBase, IProfileAwareIndicator
+public class CoreNonlinearRegressionIndicator : CoreProfileAwareIndicatorBase
 {
     public const string ParameterBSeriesName = nameof(ParameterB);
     public const string RSquaredSeriesName = nameof(RSquared);
@@ -44,7 +44,7 @@ public class CoreNonlinearRegressionIndicator : CoreIndicatorBase, IProfileAware
         }
     }
 
-    public void ConfigureUnchecked(CoreIndicatorParameterBase parameters)
+    public override void ConfigureUnchecked(CoreIndicatorParameterBase parameters)
     {
         if (parameters is CoreNonlinearRegressionParameter p)
         {
@@ -53,15 +53,15 @@ public class CoreNonlinearRegressionIndicator : CoreIndicatorBase, IProfileAware
         }
     }
 
-    public IIndicatorResult CalculateWithProfile(
+    protected override IIndicatorResult CalculateProfileCore(
         IReadOnlyList<CoreCandleData> candles,
-        ResolvedPerformanceResources resources,
-        ICollection<string>? warnings = null,
-        CancellationToken cancellationToken = default)
-        => CalculateWithBudget(candles, CalculatorLimits.ResolveMaxExecutionOps(resources), cancellationToken);
-
-    protected override IIndicatorResult CalculateCore(IReadOnlyList<CoreCandleData> candles)
-        => CalculateWithBudget(candles, CalculatorLimits.Default.MaxExecutionOps);
+        ResolvedPerformanceResources? resources,
+        System.Collections.Generic.ICollection<string>? warnings,
+        CancellationToken cancellationToken)
+        => CalculateWithBudget(
+            candles,
+            resources is not null ? CalculatorLimits.ResolveMaxExecutionOps(resources) : CalculatorLimits.Default.MaxExecutionOps,
+            cancellationToken);
 
     private IIndicatorResult CalculateWithBudget(
         IReadOnlyList<CoreCandleData> candles,

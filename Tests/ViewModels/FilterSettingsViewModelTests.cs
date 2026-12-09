@@ -496,5 +496,459 @@ namespace StockAnalyzer.Tests.ViewModels
             Assert.Equal("Symbol", vm.Rules[0].Field);
             Assert.Equal("PER", vm.Rules[1].Field);
         }
+
+        [Fact]
+        public void Cancel_AfterApply_PreservesIndicatorComparisonMetadata()
+        {
+            var mockRegistry = new MockWatchlistColumnRegistry
+            {
+                Columns = new List<WatchlistColumnMetadata>
+                {
+                    new("Col_Price", "Close", "80", 1),
+                    new("Col_Open", "Open", "80", 2)
+                }
+            };
+            var settings = new FilterSettings
+            {
+                Name = "Gap",
+                Rules =
+                {
+                    new FilterRule
+                    {
+                        Field = "Close",
+                        Operator = ">",
+                        Value = "Open",
+                        IsCompareToField = true,
+                        CompareMode = "Indicator"
+                    }
+                }
+            };
+
+            var vm = new FilterSettingsViewModel(settings, _localizationService, mockRegistry, new FakeTemplateService());
+            FilterSettings? callbackRollback = null;
+            FilterSettings? eventRollback = null;
+            vm.OnApplyCallback = applied => callbackRollback = applied;
+            vm.RequestApply += (_, applied) => eventRollback = applied;
+
+            vm.ApplyCommand.Execute(null);
+            vm.CancelCommand.Execute(null);
+
+            Assert.NotNull(callbackRollback);
+            Assert.NotNull(eventRollback);
+            Assert.Single(callbackRollback!.Rules);
+            Assert.True(callbackRollback.Rules[0].IsCompareToField);
+            Assert.Equal("Indicator", callbackRollback.Rules[0].CompareMode);
+            Assert.Equal("Open", callbackRollback.Rules[0].Value);
+            Assert.True(eventRollback!.Rules[0].IsCompareToField);
+            Assert.Equal("Indicator", eventRollback.Rules[0].CompareMode);
+            Assert.Equal("Open", eventRollback.Rules[0].Value);
+        }
+
+        [Fact]
+        public void Cancel_AfterApply_RoundTripsNumericAndStringRules()
+        {
+            var mockRegistry = new MockWatchlistColumnRegistry
+            {
+                Columns = new List<WatchlistColumnMetadata>
+                {
+                    new("Col_Price", "Close", "80", 1),
+                    new("Col_Sector", "Sector", "80", 2)
+                }
+            };
+            var settings = new FilterSettings
+            {
+                Name = "Mixed",
+                Rules =
+                {
+                    new FilterRule { Field = "Close", Operator = ">=", Value = "100", IsCompareToField = false, CompareMode = "Numeric" },
+                    new FilterRule { Field = "Sector", Operator = "*=", Value = "Tech", IsCompareToField = false, CompareMode = "String" }
+                }
+            };
+
+            var vm = new FilterSettingsViewModel(settings, _localizationService, mockRegistry, new FakeTemplateService());
+            FilterSettings? callbackRollback = null;
+            vm.OnApplyCallback = applied => callbackRollback = applied;
+
+            vm.ApplyCommand.Execute(null);
+            vm.CancelCommand.Execute(null);
+
+            Assert.NotNull(callbackRollback);
+            Assert.Equal(2, callbackRollback!.Rules.Count);
+            Assert.Equal("Close", callbackRollback.Rules[0].Field);
+            Assert.Equal(">=", callbackRollback.Rules[0].Operator);
+            Assert.Equal("100", callbackRollback.Rules[0].Value);
+            Assert.False(callbackRollback.Rules[0].IsCompareToField);
+            Assert.Equal("Numeric", callbackRollback.Rules[0].CompareMode);
+            Assert.Equal("Sector", callbackRollback.Rules[1].Field);
+            Assert.Equal("*=", callbackRollback.Rules[1].Operator);
+            Assert.Equal("Tech", callbackRollback.Rules[1].Value);
+            Assert.False(callbackRollback.Rules[1].IsCompareToField);
+            Assert.Equal("String", callbackRollback.Rules[1].CompareMode);
+        }
+
+        [Fact]
+        public void TagRuleWithDefaultCompareMode_LoadsAsStringModeAndCanonicalContainsSymbol()
+        {
+            var mockRegistry = new MockWatchlistColumnRegistry();
+            var settings = new FilterSettings
+            {
+                Rules = { new FilterRule { Field = "Tag", Value = "Growth" } }
+            };
+
+            var vm = new FilterSettingsViewModel(settings, _localizationService, mockRegistry, new FakeTemplateService());
+            var ruleVM = Assert.Single(vm.Rules);
+
+            Assert.Equal("String", ruleVM.CompareMode);
+            Assert.True(ruleVM.IsStringMode);
+            Assert.Equal("*=", ruleVM.Operator);
+            Assert.Equal(new[] { "*=", "!*=", "==", "!=" }, ruleVM.OperatorsForField);
+        }
+
+        [Theory]
+        [InlineData("Close", "LessThan", false, "Numeric", "<")]
+        [InlineData("Sector", "NotContains", false, "String", "!*=")]
+        [InlineData("Close", "GreaterThan", true, "Indicator", ">")]
+        [InlineData("Tag", "ContainsTag", false, "String", "*=")]
+        public void AliasOperators_CanonicalizeOnLoadAndToModel(string field, string rawOp, bool isCompareToField, string expectedMode, string expectedOp)
+        {
+            var settings = new FilterSettings
+            {
+                Rules = { new FilterRule { Field = field, Operator = rawOp, Value = "10", IsCompareToField = isCompareToField, CompareMode = expectedMode } }
+            };
+
+            var vm = new FilterSettingsViewModel(settings, _localizationService, new MockWatchlistColumnRegistry(), new FakeTemplateService());
+            var ruleVM = Assert.Single(vm.Rules);
+
+            Assert.Equal(expectedMode, ruleVM.CompareMode);
+            Assert.Equal(expectedOp, ruleVM.Operator);
+            Assert.Equal(expectedOp, ruleVM.ToModel().Operator);
+        }
+
+        [Fact]
+        public void UnrecognizedOperator_IsPreservedVerbatimAcrossLoadAndFieldTransitions()
+        {
+            var settings = new FilterSettings
+            {
+                Rules = { new FilterRule { Field = "Close", Operator = "Foo", Value = "10" } }
+            };
+
+            var vm = new FilterSettingsViewModel(settings, _localizationService, new MockWatchlistColumnRegistry(), new FakeTemplateService());
+            var ruleVM = Assert.Single(vm.Rules);
+
+            Assert.Equal("Foo", ruleVM.Operator);
+
+            ruleVM.Field = "Sector";
+            Assert.Equal("Foo", ruleVM.Operator);
+            Assert.Equal("Foo", ruleVM.ToModel().Operator);
+        }
+
+        [Fact]
+        public void AddRuleForField_SetsDefaultModeAndCanonicalOperator()
+        {
+            var vm = new FilterSettingsViewModel(new FilterSettings(), _localizationService, new MockWatchlistColumnRegistry(), new FakeTemplateService());
+
+            vm.AddRuleForField("Close");
+            vm.AddRuleForField("Notes");
+
+            Assert.Equal(2, vm.Rules.Count);
+            Assert.Equal("Numeric", vm.Rules[0].CompareMode);
+            Assert.Equal("==", vm.Rules[0].Operator);
+            Assert.Equal("String", vm.Rules[1].CompareMode);
+            Assert.Equal("*=", vm.Rules[1].Operator);
+        }
+
+        [Theory]
+        [InlineData("Notes")]
+        [InlineData("IsLong")]
+        [InlineData("MetadataLastUpdated")]
+        public void CoreTextFieldsNotInLegacyList_DefaultToStringModeAndTextOperators(string fieldName)
+        {
+            var settings = new FilterSettings
+            {
+                Rules = { new FilterRule { Field = fieldName, Operator = "==", Value = "x" } }
+            };
+
+            var vm = new FilterSettingsViewModel(settings, _localizationService, new MockWatchlistColumnRegistry(), new FakeTemplateService());
+            var ruleVM = Assert.Single(vm.Rules);
+
+            Assert.Equal("String", ruleVM.CompareMode);
+            Assert.Equal(new[] { "*=", "!*=", "==", "!=" }, ruleVM.OperatorsForField);
+        }
+
+        [Fact]
+        public void IndicatorMode_OnTextField_UsesTextOperators()
+        {
+            var settings = new FilterSettings
+            {
+                Rules = { new FilterRule { Field = "Sector", Operator = "*=", Value = "Industry", IsCompareToField = true, CompareMode = "Indicator" } }
+            };
+
+            var vm = new FilterSettingsViewModel(settings, _localizationService, new MockWatchlistColumnRegistry(), new FakeTemplateService());
+            var ruleVM = Assert.Single(vm.Rules);
+
+            Assert.Equal("Indicator", ruleVM.CompareMode);
+            Assert.Equal(new[] { "*=", "!*=", "==", "!=" }, ruleVM.OperatorsForField);
+        }
+
+        [Fact]
+        public void KnownFieldModeButtons_DisableIncompatibleModeAndIgnoreCommand()
+        {
+            var settings = new FilterSettings
+            {
+                Rules =
+                {
+                    new FilterRule { Field = "Close", Operator = ">", Value = "10" },
+                    new FilterRule { Field = "Sector", Operator = "*=", Value = "Tech" }
+                }
+            };
+
+            var vm = new FilterSettingsViewModel(settings, _localizationService, new MockWatchlistColumnRegistry(), new FakeTemplateService());
+            var numericRule = vm.Rules[0];
+            var textRule = vm.Rules[1];
+
+            Assert.True(numericRule.CanSetNumericMode);
+            Assert.False(numericRule.CanSetStringMode);
+            numericRule.SetModeStringCommand.Execute(null);
+            Assert.Equal("Numeric", numericRule.CompareMode);
+            Assert.Equal(">", numericRule.Operator);
+
+            Assert.False(textRule.CanSetNumericMode);
+            Assert.True(textRule.CanSetStringMode);
+            textRule.SetModeNumericCommand.Execute(null);
+            Assert.Equal("String", textRule.CompareMode);
+            Assert.Equal("*=", textRule.Operator);
+        }
+
+        [Fact]
+        public void SetModeIndicator_PrefersSameKindTargetFieldOverLeadingTextColumn()
+        {
+            var mockRegistry = new MockWatchlistColumnRegistry
+            {
+                Columns = new List<WatchlistColumnMetadata>
+                {
+                    new("Col_Sector", "Sector", "80", 1),
+                    new("Col_Industry", "Industry", "80", 2),
+                    new("Col_Price", "Close", "80", 3),
+                    new("Col_Open", "Open", "80", 4)
+                }
+            };
+            var settings = new FilterSettings
+            {
+                Rules = { new FilterRule { Field = "Close", Operator = ">", Value = "100" } }
+            };
+
+            var vm = new FilterSettingsViewModel(settings, _localizationService, mockRegistry, new FakeTemplateService());
+            var ruleVM = Assert.Single(vm.Rules);
+
+            ruleVM.SetModeIndicatorCommand.Execute(null);
+
+            Assert.True(ruleVM.IsIndicatorMode);
+            Assert.Equal("Open", ruleVM.Value);
+        }
+
+        [Fact]
+        public void UnknownColumn_UsesFallbackHeuristicsWithoutThrowing()
+        {
+            var settings = new FilterSettings
+            {
+                Rules = { new FilterRule { Field = "CustomUnknownField", Operator = ">", Value = "5" } }
+            };
+
+            var vm = new FilterSettingsViewModel(settings, _localizationService, new MockWatchlistColumnRegistry(), new FakeTemplateService());
+            var ruleVM = Assert.Single(vm.Rules);
+
+            Assert.True(ruleVM.CanSetNumericMode);
+            Assert.True(ruleVM.CanSetStringMode);
+            Assert.Equal("Numeric", ruleVM.CompareMode);
+            ruleVM.SetModeStringCommand.Execute(null);
+            Assert.Equal("String", ruleVM.CompareMode);
+            Assert.Equal("*=", ruleVM.Operator);
+        }
+
+        [Theory]
+        [InlineData("UnknownFieldX", ">", "10", false, "FilterSettings_Problem_UnknownField")]
+        [InlineData("Close", "Foo", "10", false, "FilterSettings_Problem_OperatorNotValid")]
+        [InlineData("Close", ">", "abc", false, "FilterSettings_Problem_ValueNotNumber")]
+        [InlineData("Close", ">", "UnknownTargetX", true, "FilterSettings_Problem_TargetFieldUnknown")]
+        [InlineData("Close", ">", "Sector", true, "FilterSettings_Problem_TargetFieldKindMismatch")]
+        public void Validation_AllProblemBranches_ReportExpectedLocalizationKeyAndDisableSaveCommands(
+            string field, string op, string value, bool isCompareToField, string expectedKey)
+        {
+            var settings = new FilterSettings
+            {
+                Name = "TestFilter",
+                Rules =
+                {
+                    new FilterRule
+                    {
+                        Field = field,
+                        Operator = op,
+                        Value = value,
+                        IsCompareToField = isCompareToField,
+                        CompareMode = isCompareToField ? "Indicator" : "Numeric"
+                    }
+                }
+            };
+
+            var vm = new FilterSettingsViewModel(settings, _localizationService, new MockWatchlistColumnRegistry(), new FakeTemplateService());
+            var ruleVM = Assert.Single(vm.Rules);
+
+            Assert.True(ruleVM.HasProblem);
+            Assert.Equal(expectedKey, ruleVM.ProblemText);
+            Assert.False(vm.SaveCommand.CanExecute(null));
+            Assert.False(vm.ApplyCommand.CanExecute(null));
+            Assert.False(vm.SaveTemplateCommand.CanExecute(null));
+            Assert.Equal("FilterSettings_SaveDisabled_HasProblems", vm.ValidationSummaryToolTip);
+            Assert.Equal("FilterSettings_SaveDisabled_HasProblems", vm.SaveTemplateToolTip);
+        }
+
+        [Fact]
+        public async Task Validation_FixingDeletingOrLoadTemplateClearing_ReenablesCommandsAndPreventsSubscriptionLeaks()
+        {
+            var settings = new FilterSettings
+            {
+                Name = "TestFilter",
+                Rules = { new FilterRule { Field = "Close", Operator = ">", Value = "not-a-number" } }
+            };
+            var templateService = new FakeTemplateService();
+            var validTemplate = new FilterTemplate
+            {
+                Name = "Valid",
+                RootSettings = new FilterSettings { Rules = { new FilterRule { Field = "Close", Operator = ">", Value = "100" } } }
+            };
+            var vm = new FilterSettingsViewModel(settings, _localizationService, new MockWatchlistColumnRegistry(), templateService);
+            var brokenRule = vm.Rules[0];
+
+            Assert.False(vm.SaveCommand.CanExecute(null));
+            Assert.False(vm.ApplyCommand.CanExecute(null));
+            Assert.False(vm.SaveTemplateCommand.CanExecute(null));
+
+            // Fixing value enables commands immediately
+            brokenRule.Value = "50";
+            Assert.False(brokenRule.HasProblem);
+            Assert.True(vm.SaveCommand.CanExecute(null));
+            Assert.True(vm.ApplyCommand.CanExecute(null));
+            Assert.True(vm.SaveTemplateCommand.CanExecute(null));
+
+            // Re-break, then LoadTemplateCommand clears Rules (NotifyCollectionChangedAction.Reset)
+            brokenRule.Value = "bad";
+            Assert.False(vm.SaveCommand.CanExecute(null));
+
+            await ((IAsyncRelayCommand<FilterTemplate?>)vm.LoadTemplateCommand).ExecuteAsync(validTemplate);
+            Assert.Single(vm.Rules);
+            Assert.True(vm.SaveCommand.CanExecute(null));
+
+            // Mutating the evicted rule must NOT affect CanExecute (no subscription leak after Reset)
+            brokenRule.Value = "still-bad";
+            Assert.True(vm.SaveCommand.CanExecute(null));
+
+            // Blank Filter Name guard on Save/Apply remains unchanged when rules are valid
+            vm.Name = "   ";
+            bool applied = false;
+            vm.OnApplyCallback = _ => applied = true;
+            vm.ApplyCommand.Execute(null);
+            Assert.False(applied);
+        }
+
+        [Fact]
+        public void OperatorHintsAndDisabledModeTooltips_ResolveExpectedKeys()
+        {
+            var settings = new FilterSettings
+            {
+                Rules =
+                {
+                    new FilterRule { Field = "Close", Operator = ">", Value = "10" },
+                    new FilterRule { Field = "Sector", Operator = "*=", Value = "Tech" },
+                    new FilterRule { Field = "Tag", Operator = "*=", Value = "AI" }
+                }
+            };
+
+            var vm = new FilterSettingsViewModel(settings, _localizationService, new MockWatchlistColumnRegistry(), new FakeTemplateService());
+
+            Assert.Equal("FilterSettings_OperatorHint_Numeric", vm.Rules[0].OperatorHint);
+            Assert.Equal("FilterSettings_ToolTip_NumericInputMode", vm.Rules[0].NumericModeToolTip);
+            Assert.Equal("FilterSettings_ToolTip_TextModeDisabled", vm.Rules[0].TextModeToolTip);
+
+            Assert.Equal("FilterSettings_OperatorHint_Text", vm.Rules[1].OperatorHint);
+            Assert.Equal("FilterSettings_ToolTip_NumericModeDisabled", vm.Rules[1].NumericModeToolTip);
+            Assert.Equal("FilterSettings_ToolTip_TextInputMode", vm.Rules[1].TextModeToolTip);
+
+            Assert.Equal("FilterSettings_OperatorHint_Tag", vm.Rules[2].OperatorHint);
+            Assert.Equal("FilterSettings_ToolTip_NumericModeDisabled", vm.Rules[2].NumericModeToolTip);
+            Assert.Equal("FilterSettings_ToolTip_TextInputMode", vm.Rules[2].TextModeToolTip);
+        }
+
+        [Fact]
+        public void Operator_NullPushbackFromComboBox_IsIgnoredAndPreservesSpelling()
+        {
+            var settings = new FilterSettings
+            {
+                Rules =
+                {
+                    new FilterRule { Field = "Close", Operator = "==", Value = "100" },
+                    new FilterRule { Field = "Close", Operator = "Foo", Value = "100" }
+                }
+            };
+
+            var vm = new FilterSettingsViewModel(settings, _localizationService, new MockWatchlistColumnRegistry(), new FakeTemplateService());
+
+            vm.Rules[0].Operator = null!;
+            Assert.Equal("==", vm.Rules[0].Operator);
+            Assert.False(vm.Rules[0].HasProblem);
+
+            vm.Rules[1].Operator = null!;
+            Assert.Equal("Foo", vm.Rules[1].Operator);
+            Assert.Equal("FilterSettings_Problem_OperatorNotValid", vm.Rules[1].ProblemText);
+        }
+
+        [Fact]
+        public void ApplyKindTransition_NotifiesOperatorsForFieldBeforeOperator_AndRenotifiesSharedOperator()
+        {
+            var settings = new FilterSettings
+            {
+                Rules =
+                {
+                    new FilterRule { Field = "Close", Operator = ">", Value = "100" },
+                    new FilterRule { Field = "Close", Operator = "==", Value = "100" }
+                }
+            };
+
+            var vm = new FilterSettingsViewModel(settings, _localizationService, new MockWatchlistColumnRegistry(), new FakeTemplateService());
+
+            var events0 = new List<string>();
+            vm.Rules[0].PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName is nameof(FilterRuleViewModel.OperatorsForField) or nameof(FilterRuleViewModel.Operator))
+                {
+                    events0.Add(e.PropertyName);
+                }
+            };
+            vm.Rules[0].Field = "Sector";
+            Assert.Equal(new[] { nameof(FilterRuleViewModel.OperatorsForField), nameof(FilterRuleViewModel.Operator) }, events0);
+            Assert.Equal("*=", vm.Rules[0].Operator);
+
+            var events1 = new List<string>();
+            vm.Rules[1].PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName is nameof(FilterRuleViewModel.OperatorsForField) or nameof(FilterRuleViewModel.Operator))
+                {
+                    events1.Add(e.PropertyName);
+                }
+            };
+            vm.Rules[1].Field = "Sector";
+            Assert.Equal(new[] { nameof(FilterRuleViewModel.OperatorsForField), nameof(FilterRuleViewModel.Operator) }, events1);
+            Assert.Equal("==", vm.Rules[1].Operator);
+        }
+
+        [Theory]
+        [InlineData("")]
+        [InlineData("   ")]
+        public void AddRuleForField_NullOrWhitespace_ThrowsArgumentException(string invalidField)
+        {
+            var vm = new FilterSettingsViewModel(new FilterSettings(), _localizationService, new MockWatchlistColumnRegistry(), new FakeTemplateService());
+
+            Assert.Throws<ArgumentNullException>(() => vm.AddRuleForField(null!));
+            Assert.Throws<ArgumentException>(() => vm.AddRuleForField(invalidField));
+        }
     }
 }

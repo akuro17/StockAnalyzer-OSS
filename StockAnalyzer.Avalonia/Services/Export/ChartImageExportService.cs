@@ -352,11 +352,15 @@ public sealed class ChartImageExportService : IChartImageExportService, ILayered
                 desktop.MainWindow?.Clipboard != null)
             {
                 var clipboard = desktop.MainWindow.Clipboard;
-                using var stream = new MemoryStream(imageBytes);
-                using var bitmap = new global::Avalonia.Media.Imaging.Bitmap(stream);
+                string mimeType = format switch
+                {
+                    ImageExportFormat.Jpeg => "image/jpeg",
+                    ImageExportFormat.Webp => "image/webp",
+                    _ => "image/png"
+                };
 
                 var dataObject = new DataObject();
-                dataObject.Set("image/png", imageBytes);
+                dataObject.Set(mimeType, imageBytes);
                 await clipboard.SetDataObjectAsync(dataObject).ConfigureAwait(false);
                 return true;
             }

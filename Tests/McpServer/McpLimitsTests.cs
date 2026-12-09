@@ -481,4 +481,26 @@ public class McpLimitsTests
         }));
         Assert.Equal(expectedKey, ex.Key);
     }
+
+    [Theory]
+    [InlineData(0.1)]
+    [InlineData(0.5)]
+    [InlineData(1.0)]
+    public void HostMemoryShareRatio_AcceptsRangeEndpointsAndDefault(double ratio)
+    {
+        McpLimitsContract.Validate(new McpLimits { HostMemoryShareRatio = ratio });
+    }
+
+    [Theory]
+    [InlineData(0.099)]
+    [InlineData(1.001)]
+    [InlineData(0.0)]
+    [InlineData(-0.5)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public void HostMemoryShareRatio_RejectsOutOfRangeOrNonFiniteValues(double ratio)
+    {
+        var ex = Assert.Throws<McpLimitsException>(() => McpLimitsContract.Validate(new McpLimits { HostMemoryShareRatio = ratio }));
+        Assert.Equal(nameof(McpLimits.HostMemoryShareRatio), ex.Key);
+    }
 }

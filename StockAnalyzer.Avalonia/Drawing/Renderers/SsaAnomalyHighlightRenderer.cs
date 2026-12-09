@@ -9,8 +9,11 @@ using StockAnalyzer.Core.Models;
 
 namespace StockAnalyzer.Avalonia.Drawing.Renderers;
 
-public sealed class SsaAnomalyHighlightRenderer
+public sealed class SsaAnomalyHighlightRenderer : IDisposable
 {
+    private static readonly SKPathEffect BoundaryDashEffect = SKPathEffect.CreateDash(new float[] { 5f, 5f }, 0);
+
+    private readonly NativeResourceGate _gate = new();
     private SKRect _highlightRect;
     private readonly SKPaint _highlightPaint = new() { Style = SKPaintStyle.Fill, IsAntialias = true };
     private readonly SKPaint _linePaint = new() { Style = SKPaintStyle.Stroke, IsAntialias = true };
@@ -18,13 +21,13 @@ public sealed class SsaAnomalyHighlightRenderer
     {
         Style = SKPaintStyle.Stroke,
         IsAntialias = true,
-        PathEffect = SKPathEffect.CreateDash(new float[] { 5f, 5f }, 0)
+        PathEffect = BoundaryDashEffect
     };
     private readonly SKPaint _boundaryLowerPaint = new()
     {
         Style = SKPaintStyle.Stroke,
         IsAntialias = true,
-        PathEffect = SKPathEffect.CreateDash(new float[] { 5f, 5f }, 0)
+        PathEffect = BoundaryDashEffect
     };
     private readonly SKPaint _textPaint = new() { IsAntialias = true, TextSize = 11f, TextAlign = SKTextAlign.Center };
     private readonly SKPaint _badgeBgPaint = new() { Style = SKPaintStyle.Fill, IsAntialias = true };
@@ -35,12 +38,43 @@ public sealed class SsaAnomalyHighlightRenderer
 
     public void InvalidateCache()
     {
-        _structuralPath.Reset();
-        _upperBandPath.Reset();
-        _lowerBandPath.Reset();
+        lock (_gate.SyncRoot)
+        {
+            if (_gate.IsDisposed) return;
+            _structuralPath.Reset();
+            _upperBandPath.Reset();
+            _lowerBandPath.Reset();
+        }
     }
 
     public void Render(SKCanvas canvas, IChartObject obj, ICoordinateTransform transform, bool isSelected)
+    {
+        lock (_gate.SyncRoot)
+        {
+            if (_gate.IsDisposed) return;
+            RenderCore(canvas, obj, transform, isSelected);
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_gate.SyncRoot)
+        {
+            if (!_gate.TryMarkDisposed()) return;
+            _highlightPaint.Dispose();
+            _linePaint.Dispose();
+            _boundaryUpperPaint.Dispose();
+            _boundaryLowerPaint.Dispose();
+            _textPaint.Dispose();
+            _badgeBgPaint.Dispose();
+            _structuralPath.Dispose();
+            _upperBandPath.Dispose();
+            _lowerBandPath.Dispose();
+            _badgeRoundRect.Dispose();
+        }
+    }
+
+    private void RenderCore(SKCanvas canvas, IChartObject obj, ICoordinateTransform transform, bool isSelected)
     {
         if (obj is not SsaAnomalyHighlightObject drawing || drawing.Points.Count < 2) return;
 

@@ -22,7 +22,7 @@ public sealed class IndicatorRegistrationScreenerCatalogTests
 {
     private static IndicatorType[] ScreenerOnlyTypes()
         => IndicatorFactory.Default.GetRegisteredTypes()
-            .Where(type => type != IndicatorType.Price && BacktestIndicatorEligibility.IsTypeBlocked(type) && !ScreenerIndicatorEligibility.IsTypeBlocked(type))
+            .Where(type => type != IndicatorType.Price && ScreenerIndicatorEligibility.IsTypeBlockedForScatter(type) && !ScreenerIndicatorEligibility.IsTypeBlocked(type))
             .ToArray();
 
     private static IndicatorRegistrationViewModel Create(IScreenerCatalogProvider? catalogProvider = null)
@@ -63,28 +63,18 @@ public sealed class IndicatorRegistrationScreenerCatalogTests
     }
 
     [Fact]
-    public void WhenTheTwoSymbolIndicatorsOfTheScreenerAreNotOffered_TheMathGroupKeepsItsOlderList()
+    public void TheTickerDashboardOffersWhatTheScreenerOffers()
     {
-        IndicatorRegistrationViewModel vm = new(IndicatorFactory.Default, offersTwoSymbolIndicatorsOfTheScreener: false);
+        var dashboard = new StockAnalyzer.Avalonia.ViewModels.Dialogs.EditTickerNotesDialogViewModel("AAPL");
+        IndicatorRegistrationViewModel vm = dashboard.IndicatorRegistrationViewModel;
 
         HashSet<IndicatorType> math = OfferedIn(vm, "Math");
+        vm.SelectedGroupItem = vm.NavGroups.First(item => item.IsAllFilters);
 
+        Assert.All(ScreenerOnlyTypes(), type => Assert.Contains(type, math));
         Assert.Contains(IndicatorType.Correlation, math);
-        Assert.All(ScreenerOnlyTypes(), type => Assert.DoesNotContain(type, math));
-    }
-
-    [Fact]
-    public void TheTickerNotesDialogDoesNotOfferTheTypesItsEvaluationCannotCompute()
-    {
-        // The conditions of a note are evaluated without the bars of a comparison symbol (SignalEvaluationEngine): a type that needs one would never fire.
-        var notes = new StockAnalyzer.Avalonia.ViewModels.Dialogs.EditTickerNotesDialogViewModel("AAPL");
-
-        HashSet<IndicatorType> math = OfferedIn(notes.IndicatorRegistrationViewModel, "Math");
-
-        // 15 two-symbol indicators (11 earlier + TreynorRatio, InformationRatio, TrackingError, RollingCovariance of the DSL expansion run I-2) + 2 universe-breadth indicators (MarketBreadth, McClellanOscillator)
-        Assert.Equal(17, ScreenerOnlyTypes().Length);
-        Assert.All(ScreenerOnlyTypes(), type => Assert.DoesNotContain(type, math));
-        Assert.Contains(IndicatorType.Correlation, math);
+        Assert.Contains(vm.FilteredIndicators, item => item.ShortName == "Trailing P/E Percentile");
+        Assert.Equal(DataServiceTimeFrames.Supported, vm.AvailableTimeFrames.Select(item => item.Value));
     }
 
     [Fact]

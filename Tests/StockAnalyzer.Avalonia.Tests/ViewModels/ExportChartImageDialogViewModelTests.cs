@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Moq;
@@ -697,5 +698,70 @@ public class ExportChartImageDialogViewModelTests
 
         Assert.True(closedResult);
         failingSettings.Verify(s => s.UpdateAsync(It.IsAny<GlobalChartSettings>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task InitializeAsync_WhenDisposedDuringTemplateLoad_DoesNotMutateOrRenderPreview()
+    {
+        var (sut, mockExport, _, mockTemplate) = CreateSut();
+        var tcs = new TaskCompletionSource<IReadOnlyList<ThemeTemplate>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        mockTemplate
+            .Setup(t => t.GetAllAsync<ThemeTemplate>(TemplateType.Theme))
+            .Returns(tcs.Task);
+
+        var initTask = sut.InitializeAsync();
+        sut.Dispose();
+
+        tcs.SetResult(new List<ThemeTemplate>
+        {
+            new() { Id = Guid.NewGuid(), Name = "LateTheme", Colors = ThemeColors.Dark }
+        });
+        await initTask;
+
+        Assert.DoesNotContain(sut.AvailableThemes, t => t.Name == "LateTheme");
+        mockExport.Verify(s => s.RenderChartPreviewAsync(
+            It.IsAny<ChartDataSnapshot>(), It.IsAny<ChartLayoutContext>(), It.IsAny<ICoordinateTransform>(),
+            It.IsAny<ChartImageExportOptions>(), It.IsAny<IThemeManager>(), It.IsAny<ChartObjectManager>(),
+            It.IsAny<IChartRenderer>(), It.IsAny<IChartRenderConfig>(), It.IsAny<ChartType>(),
+            It.IsAny<RulerRenderer>(), It.IsAny<ChartImageMetadata>(), It.IsAny<int>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task RequestPreviewUpdate_WhenDisposedWhileRenderInFlight_DiscardsLatePreviewImage()
+    {
+        var (sut, mockExport, _, _) = CreateSut();
+        var renderTcs = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var renderStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        mockExport
+            .Setup(s => s.RenderChartPreviewAsync(
+                It.IsAny<ChartDataSnapshot>(), It.IsAny<ChartLayoutContext>(), It.IsAny<ICoordinateTransform>(),
+                It.IsAny<ChartImageExportOptions>(), It.IsAny<IThemeManager>(), It.IsAny<ChartObjectManager>(),
+                It.IsAny<IChartRenderer>(), It.IsAny<IChartRenderConfig>(), It.IsAny<ChartType>(),
+                It.IsAny<RulerRenderer>(), It.IsAny<ChartImageMetadata>(), It.IsAny<int>()))
+            .Callback(() => renderStarted.TrySetResult(true))
+            .Returns(renderTcs.Task);
+
+        var initTask = sut.InitializeAsync();
+        await renderStarted.Task;
+
+        sut.Dispose();
+        // Minimal valid 1x1 transparent PNG bytes
+        byte[] minimalPng =
+        [
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+            0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89,
+            0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54,
+            0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01,
+            0x0D, 0x0A, 0x2D, 0xB4,
+            0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44,
+            0xAE, 0x42, 0x60, 0x82
+        ];
+        renderTcs.SetResult(minimalPng);
+        await initTask;
+
+        Assert.Null(sut.PreviewImage);
     }
 }

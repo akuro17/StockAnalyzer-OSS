@@ -19,6 +19,7 @@ public static class FiledMetricsCalculator
 {
     public const string FinancialServicesSector = "Financial Services";
     public const int MaxPriceStalenessCalendarDays = 10;
+    public const int MaxFiscalOffset = 100;
 
     private static readonly HashSet<string> FinancialServicesAllowedMetrics = new(StringComparer.Ordinal)
     {
@@ -86,6 +87,7 @@ public static class FiledMetricsCalculator
         ArgumentNullException.ThrowIfNull(facts);
         ArgumentException.ThrowIfNullOrWhiteSpace(metricKey);
         ArgumentOutOfRangeException.ThrowIfNegative(fiscalOffset);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(fiscalOffset, MaxFiscalOffset);
         ArgumentOutOfRangeException.ThrowIfNegative(staleDays);
 
         var context = PointInTimeResolver.Prepare(facts, asOfDate, staleDays, hasStore);
@@ -102,6 +104,7 @@ public static class FiledMetricsCalculator
         ArgumentNullException.ThrowIfNull(context);
         ArgumentException.ThrowIfNullOrWhiteSpace(metricKey);
         ArgumentOutOfRangeException.ThrowIfNegative(fiscalOffset);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(fiscalOffset, MaxFiscalOffset);
 
         if (!ByKey.ContainsKey(metricKey))
         {
@@ -168,17 +171,27 @@ public static class FiledMetricsCalculator
             return FiledValue.Missing(FiledReason.SplitHistoryIncomplete);
         }
 
+        int lo = 0;
+        int hi = rows.Count;
+        while (lo < hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (rows[mid].Date <= basisDate)
+            {
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid;
+            }
+        }
+
         decimal factor = 1m;
         try
         {
-            for (int i = 0; i < rows.Count; i++)
+            for (int i = lo; i < rows.Count; i++)
             {
                 SplitDividendRow row = rows[i];
-                if (row.Date <= basisDate)
-                {
-                    continue;
-                }
-
                 if (!row.StockSplits.HasValue)
                 {
                     return FiledValue.Missing(FiledReason.SplitHistoryIncomplete);
@@ -207,17 +220,32 @@ public static class FiledMetricsCalculator
         }
 
         IReadOnlyList<SplitDividendRow> rows = history.Rows;
-        for (int i = rows.Count - 1; i >= 0; i--)
+        int lo = 0;
+        int hi = rows.Count;
+        while (lo < hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (rows[mid].Date <= asOfDate)
+            {
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid;
+            }
+        }
+
+        for (int i = lo - 1; i >= 0; i--)
         {
             SplitDividendRow row = rows[i];
-            if (row.Date > asOfDate || !row.Close.HasValue)
-            {
-                continue;
-            }
-
             if (asOfDate.DayNumber - row.Date.DayNumber > MaxPriceStalenessCalendarDays)
             {
                 return FiledValue.Missing(FiledReason.NoPriceAsOf);
+            }
+
+            if (!row.Close.HasValue)
+            {
+                continue;
             }
 
             return FiledValue.Of(row.Close.Value);
@@ -266,14 +294,11 @@ public static class FiledMetricsCalculator
         for (int year = asOfDate.Year - 1; year >= 1; year--)
         {
             var jan10 = new DateOnly(year, 1, 10);
-            if (firstStoredDate > jan10)
+            if (firstStoredDate > jan10 || !rowsByYear.TryGetValue(year, out var yearState))
             {
-                return FiledValue.Of(count);
-            }
-
-            if (!rowsByYear.TryGetValue(year, out var yearState))
-            {
-                return FiledValue.Of(count);
+                return count == 0
+                    ? FiledValue.Missing(FiledReason.DividendHistoryIncomplete)
+                    : FiledValue.Of(count, isLowerBound: true);
             }
 
             if (yearState.HasNullDividend)
@@ -342,10 +367,11 @@ public static class FiledMetricsCalculator
         FiledValue mcap = ComputeMarketCap(context, k, history, metadata);
         if (mcap.Reason != FiledReason.None) return mcap;
 
-        FiledValue totalDebt = ComputeTotalDebt(context, k, metadata);
+        string? currency = null;
+        FiledValue totalDebt = ComputeTotalDebt(context, k, metadata, ref currency);
         if (totalDebt.Reason != FiledReason.None) return totalDebt;
 
-        FiledValue nci = ResolveLiabilityZeroSubstituted(context, "NoncontrollingInterests", k, metadata);
+        FiledValue nci = ResolveLiabilityZeroSubstituted(context, "NoncontrollingInterests", k, metadata, ref currency);
         if (nci.Reason != FiledReason.None) return nci;
 
         FiledValue cash = ResolveMoneyWithOptionalCurrencyCheck(context, "CashAndEquivalents", k, metadata);
@@ -357,10 +383,11 @@ public static class FiledMetricsCalculator
 
     private static FiledValue ComputeWorkingCapital(PointInTimeContext context, int k)
     {
-        FiledValue ca = context.Resolve("CurrentAssets", k).Value;
+        string? currency = null;
+        FiledValue ca = ResolveMonetaryFact(context, "CurrentAssets", k, ref currency);
         if (ca.Reason != FiledReason.None) return ca;
 
-        FiledValue cl = context.Resolve("CurrentLiabilities", k).Value;
+        FiledValue cl = ResolveMonetaryFact(context, "CurrentLiabilities", k, ref currency);
         if (cl.Reason != FiledReason.None) return cl;
 
         return FiledValue.Of(ca.Value!.Value - cl.Value!.Value);
@@ -368,24 +395,29 @@ public static class FiledMetricsCalculator
 
     private static FiledValue ComputeCurrentRatio(PointInTimeContext context, int k)
     {
-        FiledValue ca = context.Resolve("CurrentAssets", k).Value;
+        string? currency = null;
+        FiledValue ca = ResolveMonetaryFact(context, "CurrentAssets", k, ref currency);
         if (ca.Reason != FiledReason.None) return ca;
 
-        FiledValue cl = context.Resolve("CurrentLiabilities", k).Value;
+        FiledValue cl = ResolveMonetaryFact(context, "CurrentLiabilities", k, ref currency);
         if (cl.Reason != FiledReason.None) return cl;
 
         return DividePositive(ca.Value!.Value, cl.Value!.Value);
     }
 
     private static FiledValue ComputeLongTermDebtTotal(PointInTimeContext context, int k)
-        => ComputeLongTermDebt(context, k, metadata: null);
+    {
+        string? currency = null;
+        return ComputeLongTermDebt(context, k, metadata: null, ref currency);
+    }
 
     private static FiledValue ComputeNcav(PointInTimeContext context, int k)
     {
-        FiledValue ca = context.Resolve("CurrentAssets", k).Value;
+        string? currency = null;
+        FiledValue ca = ResolveMonetaryFact(context, "CurrentAssets", k, ref currency);
         if (ca.Reason != FiledReason.None) return ca;
 
-        FiledValue tl = context.Resolve("TotalLiabilities", k).Value;
+        FiledValue tl = ResolveMonetaryFact(context, "TotalLiabilities", k, ref currency);
         if (tl.Reason != FiledReason.None) return tl;
 
         return FiledValue.Of(ca.Value!.Value - tl.Value!.Value);
@@ -412,10 +444,11 @@ public static class FiledMetricsCalculator
 
     private static FiledValue ComputeGrossProfitability(PointInTimeContext context, int k)
     {
-        FiledValue gp = context.Resolve("GrossProfit", k).Value;
+        string? currency = null;
+        FiledValue gp = ResolveMonetaryFact(context, "GrossProfit", k, ref currency);
         if (gp.Reason != FiledReason.None) return gp;
 
-        FiledValue ta = context.Resolve(PointInTimeResolver.TotalAssetsItemKey, k).Value;
+        FiledValue ta = ResolveMonetaryFact(context, PointInTimeResolver.TotalAssetsItemKey, k, ref currency);
         if (ta.Reason != FiledReason.None) return ta;
 
         return DividePercentPositive(gp.Value!.Value, ta.Value!.Value);
@@ -423,25 +456,26 @@ public static class FiledMetricsCalculator
 
     private static FiledValue ComputeReturnOnCapital(PointInTimeContext context, int k)
     {
-        FiledValue ebit = context.Resolve("OperatingIncome", k).Value;
+        string? currency = null;
+        FiledValue ebit = ResolveMonetaryFact(context, "OperatingIncome", k, ref currency);
         if (ebit.Reason != FiledReason.None) return ebit;
 
-        FiledValue ca = context.Resolve("CurrentAssets", k).Value;
+        FiledValue ca = ResolveMonetaryFact(context, "CurrentAssets", k, ref currency);
         if (ca.Reason != FiledReason.None) return ca;
 
-        FiledValue cash = context.Resolve("CashAndEquivalents", k).Value;
+        FiledValue cash = ResolveMonetaryFact(context, "CashAndEquivalents", k, ref currency);
         if (cash.Reason != FiledReason.None) return cash;
 
-        FiledValue cl = context.Resolve("CurrentLiabilities", k).Value;
+        FiledValue cl = ResolveMonetaryFact(context, "CurrentLiabilities", k, ref currency);
         if (cl.Reason != FiledReason.None) return cl;
 
-        FiledValue std = ResolveLiabilityZeroSubstituted(context, "ShortTermDebt", k);
+        FiledValue std = ResolveLiabilityZeroSubstituted(context, "ShortTermDebt", k, metadata: null, ref currency);
         if (std.Reason != FiledReason.None) return std;
 
-        FiledValue cpltd = ResolveLiabilityZeroSubstituted(context, "CurrentPortionLongTermDebt", k);
+        FiledValue cpltd = ResolveLiabilityZeroSubstituted(context, "CurrentPortionLongTermDebt", k, metadata: null, ref currency);
         if (cpltd.Reason != FiledReason.None) return cpltd;
 
-        FiledValue ppe = context.Resolve("PropertyPlantEquipmentNet", k).Value;
+        FiledValue ppe = ResolveMonetaryFact(context, "PropertyPlantEquipmentNet", k, ref currency);
         if (ppe.Reason != FiledReason.None) return ppe;
 
         decimal nwcRaw = (ca.Value!.Value - cash.Value!.Value) - (cl.Value!.Value - std.Value!.Value - cpltd.Value!.Value);
@@ -482,13 +516,14 @@ public static class FiledMetricsCalculator
 
     private static FiledValue ComputeRoce(PointInTimeContext context, int k)
     {
-        FiledValue ebit = context.Resolve("OperatingIncome", k).Value;
+        string? currency = null;
+        FiledValue ebit = ResolveMonetaryFact(context, "OperatingIncome", k, ref currency);
         if (ebit.Reason != FiledReason.None) return ebit;
 
-        FiledValue ta = context.Resolve(PointInTimeResolver.TotalAssetsItemKey, k).Value;
+        FiledValue ta = ResolveMonetaryFact(context, PointInTimeResolver.TotalAssetsItemKey, k, ref currency);
         if (ta.Reason != FiledReason.None) return ta;
 
-        FiledValue cl = context.Resolve("CurrentLiabilities", k).Value;
+        FiledValue cl = ResolveMonetaryFact(context, "CurrentLiabilities", k, ref currency);
         if (cl.Reason != FiledReason.None) return cl;
 
         return DividePercentPositive(ebit.Value!.Value, ta.Value!.Value - cl.Value!.Value);
@@ -496,10 +531,11 @@ public static class FiledMetricsCalculator
 
     private static FiledValue ComputeInterestCoverage(PointInTimeContext context, int k)
     {
-        FiledValue ebit = context.Resolve("OperatingIncome", k).Value;
+        string? currency = null;
+        FiledValue ebit = ResolveMonetaryFact(context, "OperatingIncome", k, ref currency);
         if (ebit.Reason != FiledReason.None) return ebit;
 
-        FiledValue interest = context.Resolve("InterestExpense", k).Value;
+        FiledValue interest = ResolveMonetaryFact(context, "InterestExpense", k, ref currency);
         if (interest.Reason != FiledReason.None) return interest;
 
         return DividePositive(ebit.Value!.Value, interest.Value!.Value);
@@ -507,17 +543,18 @@ public static class FiledMetricsCalculator
 
     private static FiledValue ComputeInterestBurden(PointInTimeContext context, int k)
     {
-        FiledValue interest = context.Resolve("InterestExpense", k).Value;
+        string? currency = null;
+        FiledValue interest = ResolveMonetaryFact(context, "InterestExpense", k, ref currency);
         if (interest.Reason != FiledReason.None) return interest;
 
-        FiledValue ebit = context.Resolve("OperatingIncome", k).Value;
+        FiledValue ebit = ResolveMonetaryFact(context, "OperatingIncome", k, ref currency);
         if (ebit.Reason != FiledReason.None) return ebit;
 
         if (ebit.Value!.Value <= 0m)
         {
             if (interest.Value!.Value == 0m)
             {
-                FiledValue debt = ComputeTotalDebt(context, k, metadata: null);
+                FiledValue debt = ComputeTotalDebt(context, k, metadata: null, ref currency);
                 if (debt.Reason == FiledReason.None && debt.Value!.Value == 0m)
                 {
                     return FiledValue.Of(0m, debt.AssumedZero);
@@ -532,10 +569,11 @@ public static class FiledMetricsCalculator
 
     private static FiledValue ComputeFreeCashFlow(PointInTimeContext context, int k)
     {
-        FiledValue ocf = context.Resolve("OperatingCashFlow", k).Value;
+        string? currency = null;
+        FiledValue ocf = ResolveMonetaryFact(context, "OperatingCashFlow", k, ref currency);
         if (ocf.Reason != FiledReason.None) return ocf;
 
-        FiledValue capex = context.Resolve("CapitalExpenditure", k).Value;
+        FiledValue capex = ResolveMonetaryFact(context, "CapitalExpenditure", k, ref currency);
         if (capex.Reason != FiledReason.None) return capex;
 
         return FiledValue.Of(ocf.Value!.Value - capex.Value!.Value);
@@ -543,13 +581,14 @@ public static class FiledMetricsCalculator
 
     private static FiledValue ComputeOwnerEarnings(PointInTimeContext context, int k)
     {
-        FiledValue ni = context.Resolve("NetIncomeParent", k).Value;
+        string? currency = null;
+        FiledValue ni = ResolveMonetaryFact(context, "NetIncomeParent", k, ref currency);
         if (ni.Reason != FiledReason.None) return ni;
 
-        FiledValue dep = context.Resolve("DepreciationAmortization", k).Value;
+        FiledValue dep = ResolveMonetaryFact(context, "DepreciationAmortization", k, ref currency);
         if (dep.Reason != FiledReason.None) return dep;
 
-        FiledValue capex = context.Resolve("CapitalExpenditure", k).Value;
+        FiledValue capex = ResolveMonetaryFact(context, "CapitalExpenditure", k, ref currency);
         if (capex.Reason != FiledReason.None) return capex;
 
         return FiledValue.Of(ni.Value!.Value + dep.Value!.Value - capex.Value!.Value);
@@ -679,7 +718,12 @@ public static class FiledMetricsCalculator
         for (int j = 1; ; j++)
         {
             FiledValue prior = context.Resolve("NetIncomeParent", k + j).Value;
-            if (prior.Reason != FiledReason.None || prior.Value!.Value <= 0m)
+            if (prior.Reason != FiledReason.None)
+            {
+                return FiledValue.Of(count, isLowerBound: true);
+            }
+
+            if (prior.Value!.Value <= 0m)
             {
                 return FiledValue.Of(count);
             }
@@ -702,16 +746,17 @@ public static class FiledMetricsCalculator
         int t = k;
         int t1 = k + 1;
         int t2 = k + 2;
+        string? currency = null;
 
-        FiledValue s1 = ComputeFScoreS1(context, t, t1);
-        FiledValue s2 = ComputeFScoreS2(context, t, t1);
-        FiledValue s3 = ComputeFScoreS3(context, t, t1, t2);
-        FiledValue s4 = ComputeFScoreS4(context, t);
-        FiledValue s5 = ComputeFScoreS5(context, t, t1, t2);
-        FiledValue s6 = ComputeFScoreS6(context, t, t1);
+        FiledValue s1 = ComputeFScoreS1(context, t, t1, ref currency);
+        FiledValue s2 = ComputeFScoreS2(context, t, t1, ref currency);
+        FiledValue s3 = ComputeFScoreS3(context, t, t1, t2, ref currency);
+        FiledValue s4 = ComputeFScoreS4(context, t, ref currency);
+        FiledValue s5 = ComputeFScoreS5(context, t, t1, t2, ref currency);
+        FiledValue s6 = ComputeFScoreS6(context, t, t1, ref currency);
         FiledValue s7 = ComputeFScoreS7(context, t, t1, history);
-        FiledValue s8 = ComputeFScoreS8(context, t, t1);
-        FiledValue s9 = ComputeFScoreS9(context, t, t1, t2);
+        FiledValue s8 = ComputeFScoreS8(context, t, t1, ref currency);
+        FiledValue s9 = ComputeFScoreS9(context, t, t1, t2, ref currency);
 
         FiledValue[] signals = [s1, s2, s3, s4, s5, s6, s7, s8, s9];
 
@@ -747,62 +792,62 @@ public static class FiledMetricsCalculator
         return FiledValue.Of(score, assumedZero);
     }
 
-    private static FiledValue ComputeFScoreS1(PointInTimeContext context, int t, int t1)
+    private static FiledValue ComputeFScoreS1(PointInTimeContext context, int t, int t1, ref string? currency)
     {
-        FiledValue roaT = ComputeRoa(context, t, t1);
+        FiledValue roaT = ComputeRoa(context, t, t1, ref currency);
         if (roaT.Reason != FiledReason.None) return roaT;
         return FiledValue.Of(roaT.Value!.Value > 0m ? 1m : 0m);
     }
 
-    private static FiledValue ComputeFScoreS2(PointInTimeContext context, int t, int t1)
+    private static FiledValue ComputeFScoreS2(PointInTimeContext context, int t, int t1, ref string? currency)
     {
-        FiledValue ocf = context.Resolve("OperatingCashFlow", t).Value;
+        FiledValue ocf = ResolveMonetaryFact(context, "OperatingCashFlow", t, ref currency);
         if (ocf.Reason != FiledReason.None) return ocf;
 
-        FiledValue ta1 = context.Resolve(PointInTimeResolver.TotalAssetsItemKey, t1).Value;
+        FiledValue ta1 = ResolveMonetaryFact(context, PointInTimeResolver.TotalAssetsItemKey, t1, ref currency);
         if (ta1.Reason != FiledReason.None) return ta1;
 
         FiledValue ratio = DividePositive(ocf.Value!.Value, ta1.Value!.Value);
         return ratio.Reason != FiledReason.None ? ratio : FiledValue.Of(ratio.Value!.Value > 0m ? 1m : 0m);
     }
 
-    private static FiledValue ComputeFScoreS3(PointInTimeContext context, int t, int t1, int t2)
+    private static FiledValue ComputeFScoreS3(PointInTimeContext context, int t, int t1, int t2, ref string? currency)
     {
-        FiledValue roaT = ComputeRoa(context, t, t1);
+        FiledValue roaT = ComputeRoa(context, t, t1, ref currency);
         if (roaT.Reason != FiledReason.None) return roaT;
 
-        FiledValue roaT1 = ComputeRoa(context, t1, t2);
+        FiledValue roaT1 = ComputeRoa(context, t1, t2, ref currency);
         if (roaT1.Reason != FiledReason.None) return roaT1;
 
         return FiledValue.Of(roaT.Value!.Value > roaT1.Value!.Value ? 1m : 0m);
     }
 
-    private static FiledValue ComputeFScoreS4(PointInTimeContext context, int t)
+    private static FiledValue ComputeFScoreS4(PointInTimeContext context, int t, ref string? currency)
     {
-        FiledValue ocf = context.Resolve("OperatingCashFlow", t).Value;
+        FiledValue ocf = ResolveMonetaryFact(context, "OperatingCashFlow", t, ref currency);
         if (ocf.Reason != FiledReason.None) return ocf;
 
-        FiledValue ni = context.Resolve("NetIncomeParent", t).Value;
+        FiledValue ni = ResolveMonetaryFact(context, "NetIncomeParent", t, ref currency);
         if (ni.Reason != FiledReason.None) return ni;
 
         return FiledValue.Of(ocf.Value!.Value > ni.Value!.Value ? 1m : 0m);
     }
 
-    private static FiledValue ComputeFScoreS5(PointInTimeContext context, int t, int t1, int t2)
+    private static FiledValue ComputeFScoreS5(PointInTimeContext context, int t, int t1, int t2, ref string? currency)
     {
-        FiledValue ltDebtT = ComputeLongTermDebt(context, t, metadata: null);
+        FiledValue ltDebtT = ComputeLongTermDebt(context, t, metadata: null, ref currency);
         if (ltDebtT.Reason != FiledReason.None) return ltDebtT;
 
-        FiledValue taT = context.Resolve(PointInTimeResolver.TotalAssetsItemKey, t).Value;
+        FiledValue taT = ResolveMonetaryFact(context, PointInTimeResolver.TotalAssetsItemKey, t, ref currency);
         if (taT.Reason != FiledReason.None) return taT;
 
-        FiledValue taT1 = context.Resolve(PointInTimeResolver.TotalAssetsItemKey, t1).Value;
+        FiledValue taT1 = ResolveMonetaryFact(context, PointInTimeResolver.TotalAssetsItemKey, t1, ref currency);
         if (taT1.Reason != FiledReason.None) return taT1;
 
-        FiledValue ltDebtT1 = ComputeLongTermDebt(context, t1, metadata: null);
+        FiledValue ltDebtT1 = ComputeLongTermDebt(context, t1, metadata: null, ref currency);
         if (ltDebtT1.Reason != FiledReason.None) return ltDebtT1;
 
-        FiledValue taT2 = context.Resolve(PointInTimeResolver.TotalAssetsItemKey, t2).Value;
+        FiledValue taT2 = ResolveMonetaryFact(context, PointInTimeResolver.TotalAssetsItemKey, t2, ref currency);
         if (taT2.Reason != FiledReason.None) return taT2;
 
         decimal avgT = (taT.Value!.Value + taT1.Value!.Value) / 2m;
@@ -826,21 +871,21 @@ public static class FiledMetricsCalculator
         return FiledValue.Of(levT.Value!.Value < levT1.Value!.Value ? 1m : 0m, assumedZero);
     }
 
-    private static FiledValue ComputeFScoreS6(PointInTimeContext context, int t, int t1)
+    private static FiledValue ComputeFScoreS6(PointInTimeContext context, int t, int t1, ref string? currency)
     {
-        FiledValue caT = context.Resolve("CurrentAssets", t).Value;
+        FiledValue caT = ResolveMonetaryFact(context, "CurrentAssets", t, ref currency);
         if (caT.Reason != FiledReason.None) return caT;
 
-        FiledValue clT = context.Resolve("CurrentLiabilities", t).Value;
+        FiledValue clT = ResolveMonetaryFact(context, "CurrentLiabilities", t, ref currency);
         if (clT.Reason != FiledReason.None) return clT;
 
         FiledValue crT = DivideNonZero(caT.Value!.Value, clT.Value!.Value);
         if (crT.Reason != FiledReason.None) return crT;
 
-        FiledValue caT1 = context.Resolve("CurrentAssets", t1).Value;
+        FiledValue caT1 = ResolveMonetaryFact(context, "CurrentAssets", t1, ref currency);
         if (caT1.Reason != FiledReason.None) return caT1;
 
-        FiledValue clT1 = context.Resolve("CurrentLiabilities", t1).Value;
+        FiledValue clT1 = ResolveMonetaryFact(context, "CurrentLiabilities", t1, ref currency);
         if (clT1.Reason != FiledReason.None) return clT1;
 
         FiledValue crT1 = DivideNonZero(caT1.Value!.Value, clT1.Value!.Value);
@@ -862,21 +907,21 @@ public static class FiledMetricsCalculator
             sharesT.AssumedZero || sharesT1.AssumedZero);
     }
 
-    private static FiledValue ComputeFScoreS8(PointInTimeContext context, int t, int t1)
+    private static FiledValue ComputeFScoreS8(PointInTimeContext context, int t, int t1, ref string? currency)
     {
-        FiledValue gpT = context.Resolve("GrossProfit", t).Value;
+        FiledValue gpT = ResolveMonetaryFact(context, "GrossProfit", t, ref currency);
         if (gpT.Reason != FiledReason.None) return gpT;
 
-        FiledValue revT = context.Resolve("Revenue", t).Value;
+        FiledValue revT = ResolveMonetaryFact(context, "Revenue", t, ref currency);
         if (revT.Reason != FiledReason.None) return revT;
 
         FiledValue gmT = DivideNonZero(gpT.Value!.Value, revT.Value!.Value);
         if (gmT.Reason != FiledReason.None) return gmT;
 
-        FiledValue gpT1 = context.Resolve("GrossProfit", t1).Value;
+        FiledValue gpT1 = ResolveMonetaryFact(context, "GrossProfit", t1, ref currency);
         if (gpT1.Reason != FiledReason.None) return gpT1;
 
-        FiledValue revT1 = context.Resolve("Revenue", t1).Value;
+        FiledValue revT1 = ResolveMonetaryFact(context, "Revenue", t1, ref currency);
         if (revT1.Reason != FiledReason.None) return revT1;
 
         FiledValue gmT1 = DivideNonZero(gpT1.Value!.Value, revT1.Value!.Value);
@@ -885,21 +930,21 @@ public static class FiledMetricsCalculator
         return FiledValue.Of(gmT.Value!.Value > gmT1.Value!.Value ? 1m : 0m);
     }
 
-    private static FiledValue ComputeFScoreS9(PointInTimeContext context, int t, int t1, int t2)
+    private static FiledValue ComputeFScoreS9(PointInTimeContext context, int t, int t1, int t2, ref string? currency)
     {
-        FiledValue revT = context.Resolve("Revenue", t).Value;
+        FiledValue revT = ResolveMonetaryFact(context, "Revenue", t, ref currency);
         if (revT.Reason != FiledReason.None) return revT;
 
-        FiledValue taT1 = context.Resolve(PointInTimeResolver.TotalAssetsItemKey, t1).Value;
+        FiledValue taT1 = ResolveMonetaryFact(context, PointInTimeResolver.TotalAssetsItemKey, t1, ref currency);
         if (taT1.Reason != FiledReason.None) return taT1;
 
         FiledValue turnT = DividePositive(revT.Value!.Value, taT1.Value!.Value);
         if (turnT.Reason != FiledReason.None) return turnT;
 
-        FiledValue revT1 = context.Resolve("Revenue", t1).Value;
+        FiledValue revT1 = ResolveMonetaryFact(context, "Revenue", t1, ref currency);
         if (revT1.Reason != FiledReason.None) return revT1;
 
-        FiledValue taT2 = context.Resolve(PointInTimeResolver.TotalAssetsItemKey, t2).Value;
+        FiledValue taT2 = ResolveMonetaryFact(context, PointInTimeResolver.TotalAssetsItemKey, t2, ref currency);
         if (taT2.Reason != FiledReason.None) return taT2;
 
         FiledValue turnT1 = DividePositive(revT1.Value!.Value, taT2.Value!.Value);
@@ -908,12 +953,12 @@ public static class FiledMetricsCalculator
         return FiledValue.Of(turnT.Value!.Value > turnT1.Value!.Value ? 1m : 0m);
     }
 
-    private static FiledValue ComputeRoa(PointInTimeContext context, int numOffset, int assetOffset)
+    private static FiledValue ComputeRoa(PointInTimeContext context, int numOffset, int assetOffset, ref string? currency)
     {
-        FiledValue ni = context.Resolve("NetIncomeParent", numOffset).Value;
+        FiledValue ni = ResolveMonetaryFact(context, "NetIncomeParent", numOffset, ref currency);
         if (ni.Reason != FiledReason.None) return ni;
 
-        FiledValue ta = context.Resolve(PointInTimeResolver.TotalAssetsItemKey, assetOffset).Value;
+        FiledValue ta = ResolveMonetaryFact(context, PointInTimeResolver.TotalAssetsItemKey, assetOffset, ref currency);
         if (ta.Reason != FiledReason.None) return ta;
 
         return DividePositive(ni.Value!.Value, ta.Value!.Value);
@@ -967,18 +1012,19 @@ public static class FiledMetricsCalculator
     {
         int t = k;
         int t1 = k + 1;
+        string? currency = null;
 
         // DSRI = (AR_t/Rev_t) / (AR_t1/Rev_t1)
-        FiledValue arT = context.Resolve("AccountsReceivable", t).Value;
+        FiledValue arT = ResolveMonetaryFact(context, "AccountsReceivable", t, ref currency);
         if (arT.Reason != FiledReason.None) return arT;
-        FiledValue revT = context.Resolve("Revenue", t).Value;
+        FiledValue revT = ResolveMonetaryFact(context, "Revenue", t, ref currency);
         if (revT.Reason != FiledReason.None) return revT;
         FiledValue arRevT = DivideNonZero(arT.Value!.Value, revT.Value!.Value);
         if (arRevT.Reason != FiledReason.None) return arRevT;
 
-        FiledValue arT1 = context.Resolve("AccountsReceivable", t1).Value;
+        FiledValue arT1 = ResolveMonetaryFact(context, "AccountsReceivable", t1, ref currency);
         if (arT1.Reason != FiledReason.None) return arT1;
-        FiledValue revT1 = context.Resolve("Revenue", t1).Value;
+        FiledValue revT1 = ResolveMonetaryFact(context, "Revenue", t1, ref currency);
         if (revT1.Reason != FiledReason.None) return revT1;
         FiledValue arRevT1 = DivideNonZero(arT1.Value!.Value, revT1.Value!.Value);
         if (arRevT1.Reason != FiledReason.None) return arRevT1;
@@ -987,12 +1033,12 @@ public static class FiledMetricsCalculator
         if (dsri.Reason != FiledReason.None) return dsri;
 
         // GMI = (GP_t1/Rev_t1) / (GP_t/Rev_t)
-        FiledValue gpT1 = context.Resolve("GrossProfit", t1).Value;
+        FiledValue gpT1 = ResolveMonetaryFact(context, "GrossProfit", t1, ref currency);
         if (gpT1.Reason != FiledReason.None) return gpT1;
         FiledValue gmT1 = DivideNonZero(gpT1.Value!.Value, revT1.Value!.Value);
         if (gmT1.Reason != FiledReason.None) return gmT1;
 
-        FiledValue gpT = context.Resolve("GrossProfit", t).Value;
+        FiledValue gpT = ResolveMonetaryFact(context, "GrossProfit", t, ref currency);
         if (gpT.Reason != FiledReason.None) return gpT;
         FiledValue gmT = DivideNonZero(gpT.Value!.Value, revT.Value!.Value);
         if (gmT.Reason != FiledReason.None) return gmT;
@@ -1001,20 +1047,20 @@ public static class FiledMetricsCalculator
         if (gmi.Reason != FiledReason.None) return gmi;
 
         // AQI = (1 - (CA_t+PPE_t)/TA_t) / (1 - (CA_t1+PPE_t1)/TA_t1)
-        FiledValue caT = context.Resolve("CurrentAssets", t).Value;
+        FiledValue caT = ResolveMonetaryFact(context, "CurrentAssets", t, ref currency);
         if (caT.Reason != FiledReason.None) return caT;
-        FiledValue ppeT = context.Resolve("PropertyPlantEquipmentNet", t).Value;
+        FiledValue ppeT = ResolveMonetaryFact(context, "PropertyPlantEquipmentNet", t, ref currency);
         if (ppeT.Reason != FiledReason.None) return ppeT;
-        FiledValue taT = context.Resolve(PointInTimeResolver.TotalAssetsItemKey, t).Value;
+        FiledValue taT = ResolveMonetaryFact(context, PointInTimeResolver.TotalAssetsItemKey, t, ref currency);
         if (taT.Reason != FiledReason.None) return taT;
         FiledValue hardRatioT = DivideNonZero(caT.Value!.Value + ppeT.Value!.Value, taT.Value!.Value);
         if (hardRatioT.Reason != FiledReason.None) return hardRatioT;
 
-        FiledValue caT1 = context.Resolve("CurrentAssets", t1).Value;
+        FiledValue caT1 = ResolveMonetaryFact(context, "CurrentAssets", t1, ref currency);
         if (caT1.Reason != FiledReason.None) return caT1;
-        FiledValue ppeT1 = context.Resolve("PropertyPlantEquipmentNet", t1).Value;
+        FiledValue ppeT1 = ResolveMonetaryFact(context, "PropertyPlantEquipmentNet", t1, ref currency);
         if (ppeT1.Reason != FiledReason.None) return ppeT1;
-        FiledValue taT1 = context.Resolve(PointInTimeResolver.TotalAssetsItemKey, t1).Value;
+        FiledValue taT1 = ResolveMonetaryFact(context, PointInTimeResolver.TotalAssetsItemKey, t1, ref currency);
         if (taT1.Reason != FiledReason.None) return taT1;
         FiledValue hardRatioT1 = DivideNonZero(caT1.Value!.Value + ppeT1.Value!.Value, taT1.Value!.Value);
         if (hardRatioT1.Reason != FiledReason.None) return hardRatioT1;
@@ -1029,12 +1075,12 @@ public static class FiledMetricsCalculator
         if (sgi.Reason != FiledReason.None) return sgi;
 
         // DEPI = (Dep_t1/(Dep_t1+PPE_t1)) / (Dep_t/(Dep_t+PPE_t))
-        FiledValue depT1 = context.Resolve("DepreciationAmortization", t1).Value;
+        FiledValue depT1 = ResolveMonetaryFact(context, "DepreciationAmortization", t1, ref currency);
         if (depT1.Reason != FiledReason.None) return depT1;
         FiledValue depRateT1 = DivideNonZero(depT1.Value!.Value, depT1.Value!.Value + ppeT1.Value!.Value);
         if (depRateT1.Reason != FiledReason.None) return depRateT1;
 
-        FiledValue depT = context.Resolve("DepreciationAmortization", t).Value;
+        FiledValue depT = ResolveMonetaryFact(context, "DepreciationAmortization", t, ref currency);
         if (depT.Reason != FiledReason.None) return depT;
         FiledValue depRateT = DivideNonZero(depT.Value!.Value, depT.Value!.Value + ppeT.Value!.Value);
         if (depRateT.Reason != FiledReason.None) return depRateT;
@@ -1043,12 +1089,12 @@ public static class FiledMetricsCalculator
         if (depi.Reason != FiledReason.None) return depi;
 
         // SGAI = (SGA_t/Rev_t) / (SGA_t1/Rev_t1)
-        FiledValue sgaT = context.Resolve("SellingGeneralAdmin", t).Value;
+        FiledValue sgaT = ResolveMonetaryFact(context, "SellingGeneralAdmin", t, ref currency);
         if (sgaT.Reason != FiledReason.None) return sgaT;
         FiledValue sgaRevT = DivideNonZero(sgaT.Value!.Value, revT.Value!.Value);
         if (sgaRevT.Reason != FiledReason.None) return sgaRevT;
 
-        FiledValue sgaT1 = context.Resolve("SellingGeneralAdmin", t1).Value;
+        FiledValue sgaT1 = ResolveMonetaryFact(context, "SellingGeneralAdmin", t1, ref currency);
         if (sgaT1.Reason != FiledReason.None) return sgaT1;
         FiledValue sgaRevT1 = DivideNonZero(sgaT1.Value!.Value, revT1.Value!.Value);
         if (sgaRevT1.Reason != FiledReason.None) return sgaRevT1;
@@ -1057,24 +1103,24 @@ public static class FiledMetricsCalculator
         if (sgai.Reason != FiledReason.None) return sgai;
 
         // TATA = (NetIncomeParent_t - OperatingCashFlow_t) / TA_t
-        FiledValue niT = context.Resolve("NetIncomeParent", t).Value;
+        FiledValue niT = ResolveMonetaryFact(context, "NetIncomeParent", t, ref currency);
         if (niT.Reason != FiledReason.None) return niT;
-        FiledValue ocfT = context.Resolve("OperatingCashFlow", t).Value;
+        FiledValue ocfT = ResolveMonetaryFact(context, "OperatingCashFlow", t, ref currency);
         if (ocfT.Reason != FiledReason.None) return ocfT;
         FiledValue tata = DivideNonZero(niT.Value!.Value - ocfT.Value!.Value, taT.Value!.Value);
         if (tata.Reason != FiledReason.None) return tata;
 
         // LVGI = ((LtDebt_t+CL_t)/TA_t) / ((LtDebt_t1+CL_t1)/TA_t1)
-        FiledValue ltDebtT = ComputeLongTermDebt(context, t, metadata: null);
+        FiledValue ltDebtT = ComputeLongTermDebt(context, t, metadata: null, ref currency);
         if (ltDebtT.Reason != FiledReason.None) return ltDebtT;
-        FiledValue clT = context.Resolve("CurrentLiabilities", t).Value;
+        FiledValue clT = ResolveMonetaryFact(context, "CurrentLiabilities", t, ref currency);
         if (clT.Reason != FiledReason.None) return clT;
         FiledValue levT = DivideNonZero(ltDebtT.Value!.Value + clT.Value!.Value, taT.Value!.Value);
         if (levT.Reason != FiledReason.None) return levT;
 
-        FiledValue ltDebtT1 = ComputeLongTermDebt(context, t1, metadata: null);
+        FiledValue ltDebtT1 = ComputeLongTermDebt(context, t1, metadata: null, ref currency);
         if (ltDebtT1.Reason != FiledReason.None) return ltDebtT1;
-        FiledValue clT1 = context.Resolve("CurrentLiabilities", t1).Value;
+        FiledValue clT1 = ResolveMonetaryFact(context, "CurrentLiabilities", t1, ref currency);
         if (clT1.Reason != FiledReason.None) return clT1;
         FiledValue levT1 = DivideNonZero(ltDebtT1.Value!.Value + clT1.Value!.Value, taT1.Value!.Value);
         if (levT1.Reason != FiledReason.None) return levT1;
@@ -1186,15 +1232,45 @@ public static class FiledMetricsCalculator
         return (FiledValue.Of(adj.Value), unitCurrency);
     }
 
+    private static FiledValue ResolveMonetaryFact(PointInTimeContext context, string item, int k, ref string? expectedCurrency)
+    {
+        FiledFactResolution res = context.Resolve(item, k);
+        if (res.Value.Reason != FiledReason.None)
+        {
+            return res.Value;
+        }
+
+        string unit = res.Fact!.Value.Unit?.Trim() ?? string.Empty;
+        if (!string.IsNullOrEmpty(unit))
+        {
+            if (string.IsNullOrEmpty(expectedCurrency))
+            {
+                expectedCurrency = unit;
+            }
+            else if (!string.Equals(unit, expectedCurrency, StringComparison.OrdinalIgnoreCase))
+            {
+                return FiledValue.Missing(FiledReason.CurrencyMismatch);
+            }
+        }
+
+        return res.Value;
+    }
+
     private static FiledValue ComputeTotalDebt(PointInTimeContext context, int k, TickerMetadata? metadata)
     {
-        FiledValue std = ResolveLiabilityZeroSubstituted(context, "ShortTermDebt", k, metadata);
+        string? currency = null;
+        return ComputeTotalDebt(context, k, metadata, ref currency);
+    }
+
+    private static FiledValue ComputeTotalDebt(PointInTimeContext context, int k, TickerMetadata? metadata, ref string? expectedCurrency)
+    {
+        FiledValue std = ResolveLiabilityZeroSubstituted(context, "ShortTermDebt", k, metadata, ref expectedCurrency);
         if (std.Reason != FiledReason.None) return std;
 
-        FiledValue cpltd = ResolveLiabilityZeroSubstituted(context, "CurrentPortionLongTermDebt", k, metadata);
+        FiledValue cpltd = ResolveLiabilityZeroSubstituted(context, "CurrentPortionLongTermDebt", k, metadata, ref expectedCurrency);
         if (cpltd.Reason != FiledReason.None) return cpltd;
 
-        FiledValue ltDebt = ComputeLongTermDebt(context, k, metadata);
+        FiledValue ltDebt = ComputeLongTermDebt(context, k, metadata, ref expectedCurrency);
         if (ltDebt.Reason != FiledReason.None) return ltDebt;
 
         return FiledValue.Of(
@@ -1204,10 +1280,16 @@ public static class FiledMetricsCalculator
 
     private static FiledValue ComputeLongTermDebt(PointInTimeContext context, int k, TickerMetadata? metadata)
     {
-        FiledValue ltd = ResolveLiabilityZeroSubstituted(context, "LongTermDebt", k, metadata);
+        string? currency = null;
+        return ComputeLongTermDebt(context, k, metadata, ref currency);
+    }
+
+    private static FiledValue ComputeLongTermDebt(PointInTimeContext context, int k, TickerMetadata? metadata, ref string? expectedCurrency)
+    {
+        FiledValue ltd = ResolveLiabilityZeroSubstituted(context, "LongTermDebt", k, metadata, ref expectedCurrency);
         if (ltd.Reason != FiledReason.None) return ltd;
 
-        FiledValue bonds = ResolveLiabilityZeroSubstituted(context, "BondsPayable", k, metadata);
+        FiledValue bonds = ResolveLiabilityZeroSubstituted(context, "BondsPayable", k, metadata, ref expectedCurrency);
         if (bonds.Reason != FiledReason.None) return bonds;
 
         return FiledValue.Of(
@@ -1219,22 +1301,27 @@ public static class FiledMetricsCalculator
         PointInTimeContext context,
         string item,
         int k,
-        TickerMetadata? metadata = null)
-        => ResolveZeroSubstituted(context, item, anchorItem: "TotalLiabilities", k, metadata);
+        TickerMetadata? metadata,
+        ref string? expectedCurrency)
+        => ResolveZeroSubstituted(context, item, anchorItem: "TotalLiabilities", k, metadata, ref expectedCurrency);
 
     private static FiledValue ResolveFinancingZeroSubstituted(
         PointInTimeContext context,
         string item,
         int k,
         TickerMetadata? metadata = null)
-        => ResolveZeroSubstituted(context, item, anchorItem: "OperatingCashFlow", k, metadata);
+    {
+        string? currency = null;
+        return ResolveZeroSubstituted(context, item, anchorItem: "OperatingCashFlow", k, metadata, ref currency);
+    }
 
     private static FiledValue ResolveZeroSubstituted(
         PointInTimeContext context,
         string item,
         string anchorItem,
         int k,
-        TickerMetadata? metadata)
+        TickerMetadata? metadata,
+        ref string? expectedCurrency)
     {
         FiledFactResolution resolved = context.Resolve(item, k);
         if (resolved.Value.Reason == FiledReason.None)
@@ -1242,6 +1329,19 @@ public static class FiledMetricsCalculator
             if (HasMetadataCurrency(metadata) && !MatchesMetadataCurrency(resolved.Fact!.Value.Unit, metadata!.Value))
             {
                 return FiledValue.Missing(FiledReason.CurrencyMismatch);
+            }
+
+            string unit = resolved.Fact!.Value.Unit?.Trim() ?? string.Empty;
+            if (!string.IsNullOrEmpty(unit))
+            {
+                if (string.IsNullOrEmpty(expectedCurrency))
+                {
+                    expectedCurrency = unit;
+                }
+                else if (!string.Equals(unit, expectedCurrency, StringComparison.OrdinalIgnoreCase))
+                {
+                    return FiledValue.Missing(FiledReason.CurrencyMismatch);
+                }
             }
 
             return resolved.Value;
@@ -1258,6 +1358,19 @@ public static class FiledMetricsCalculator
             if (HasMetadataCurrency(metadata) && !MatchesMetadataCurrency(anchor.Fact!.Value.Unit, metadata!.Value))
             {
                 return FiledValue.Missing(FiledReason.CurrencyMismatch);
+            }
+
+            string anchorUnit = anchor.Fact!.Value.Unit?.Trim() ?? string.Empty;
+            if (!string.IsNullOrEmpty(anchorUnit))
+            {
+                if (string.IsNullOrEmpty(expectedCurrency))
+                {
+                    expectedCurrency = anchorUnit;
+                }
+                else if (!string.Equals(anchorUnit, expectedCurrency, StringComparison.OrdinalIgnoreCase))
+                {
+                    return FiledValue.Missing(FiledReason.CurrencyMismatch);
+                }
             }
 
             return FiledValue.AssumedZeroValue();

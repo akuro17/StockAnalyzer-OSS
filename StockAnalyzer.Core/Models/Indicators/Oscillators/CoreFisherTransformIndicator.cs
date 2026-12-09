@@ -26,7 +26,6 @@ namespace StockAnalyzer.Core.Models.Indicators.Oscillators
         protected override IIndicatorResult CalculateCore(IReadOnlyList<CoreCandleData> candles)
         {
             Signal.Clear();
-            var candleDataList = candles.ToList();
             if (candles.Count < Period) { for (int i = 0; i < candles.Count; i++) { _values.Add(null); Signal.Add(null); } return CreateAutomaticResult(); }
 
             decimal prevValue = 0, prevFisher = 0;
@@ -39,7 +38,8 @@ namespace StockAnalyzer.Core.Models.Indicators.Oscillators
                 decimal range = high - low;
                 decimal v = range == 0 ? 0 : 0.66m * ((mid - low) / range - 0.5m) + 0.67m * prevValue;
                 v = Math.Max(-0.999m, Math.Min(0.999m, v));
-                decimal fisher = 0.5m * (decimal)Math.Log((double)((1 + v) / (1 - v))) + 0.5m * prevFisher;
+                decimal? logTerm = IndicatorCalculationHelper.ToDecimalOrNull(Math.Log((double)((1 + v) / (1 - v))));
+                decimal fisher = logTerm.HasValue ? 0.5m * logTerm.Value + 0.5m * prevFisher : prevFisher;
                 _values.Add(fisher);
                 Signal.Add(prevFisher);
                 prevValue = v; prevFisher = fisher;

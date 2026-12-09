@@ -78,7 +78,7 @@ public sealed class ResourceBudgetCoordinatorTests : IDisposable
     {
         using var coordinator = new ResourceBudgetCoordinator(explicitCeilingBytes: 1_000L);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(
+        await Assert.ThrowsAsync<ResourceBudgetExceededException>(
             () => coordinator.AcquireAsync(1_001L).AsTask());
 
         var lease1 = await coordinator.AcquireAsync(700L);

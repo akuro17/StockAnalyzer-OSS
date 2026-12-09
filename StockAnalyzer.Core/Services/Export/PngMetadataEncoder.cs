@@ -54,6 +54,8 @@ public static class PngMetadataEncoder
     /// </summary>
     public static byte[] InjectMetadata(ReadOnlySpan<byte> pngBytes, ChartImageMetadata metadata)
     {
+        ArgumentNullException.ThrowIfNull(metadata);
+
         if (pngBytes.Length < 8 || !pngBytes[..8].SequenceEqual(PngSignature))
         {
             return pngBytes.ToArray();
@@ -75,7 +77,13 @@ public static class PngMetadataEncoder
                 break;
             }
 
-            offset += (int)(12 + chunkLength);
+            long nextOffset = (long)offset + 12L + chunkLength;
+            if (nextOffset <= offset || nextOffset > pngBytes.Length)
+            {
+                break;
+            }
+
+            offset = (int)nextOffset;
         }
 
         if (iendOffset < 0)

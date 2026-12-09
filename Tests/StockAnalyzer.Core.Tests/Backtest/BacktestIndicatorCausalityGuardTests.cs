@@ -32,6 +32,7 @@ public class BacktestIndicatorCausalityGuardTests
 
     public static IEnumerable<object[]> NonCausalTypes() => BacktestIndicatorEligibility.NonCausalIndicatorTypes.Select(t => new object[] { t });
     public static IEnumerable<object[]> SynchronousUnsupportedTypes() => BacktestIndicatorEligibility.SynchronousCalculationUnsupportedTypes.Select(t => new object[] { t });
+    public static IEnumerable<object[]> CrossTickerUnsupportedTypes() => BacktestIndicatorEligibility.CrossTickerUnsupportedTypes.Select(t => new object[] { t });
 
     private sealed class RequestingStrategy : IBacktestStrategy
     {
@@ -65,6 +66,16 @@ public class BacktestIndicatorCausalityGuardTests
     {
         Assert.Equal(BacktestIndicatorViolationReason.SynchronousCalculationUnsupported, BacktestIndicatorEligibility.Check(type, null));
         Assert.True(BacktestIndicatorEligibility.IsTypeBlocked(type));
+    }
+
+    [Theory]
+    [MemberData(nameof(CrossTickerUnsupportedTypes))]
+    public void CrossTickerUnsupportedTypes_AreRefusedWithTheirOwnReason(IndicatorType type)
+    {
+        Assert.Equal(BacktestIndicatorViolationReason.CrossTickerUnsupported, BacktestIndicatorEligibility.Check(type, null));
+        Assert.Equal(BacktestIndicatorViolationReason.CrossTickerUnsupported, BacktestIndicatorEligibility.Check(type, "Main"));
+        Assert.True(BacktestIndicatorEligibility.IsTypeBlocked(type));
+        Assert.False(BacktestIndicatorEligibility.IsAllowed(type));
     }
 
     [Fact]
@@ -106,15 +117,19 @@ public class BacktestIndicatorCausalityGuardTests
         Assert.False(IsWritable(BacktestIndicatorEligibility.NonCausalIndicatorTypes));
         Assert.False(IsWritable(BacktestIndicatorEligibility.NonCausalSeries));
         Assert.False(IsWritable(BacktestIndicatorEligibility.SynchronousCalculationUnsupportedTypes));
+        Assert.False(IsWritable(BacktestIndicatorEligibility.CrossTickerUnsupportedTypes));
         Assert.False(BacktestIndicatorEligibility.NonCausalIndicatorTypes is IndicatorType[]);
         Assert.False(BacktestIndicatorEligibility.SynchronousCalculationUnsupportedTypes is IndicatorType[]);
+        Assert.False(BacktestIndicatorEligibility.CrossTickerUnsupportedTypes is IndicatorType[]);
     }
 
     [Fact]
     public void EveryOtherRegisteredIndicator_IsAllowed()
     {
         var blocked = BacktestIndicatorEligibility.NonCausalIndicatorTypes
-            .Concat(BacktestIndicatorEligibility.SynchronousCalculationUnsupportedTypes).ToHashSet();
+            .Concat(BacktestIndicatorEligibility.SynchronousCalculationUnsupportedTypes)
+            .Concat(BacktestIndicatorEligibility.CrossTickerUnsupportedTypes)
+            .ToHashSet();
         foreach (IndicatorType type in new IndicatorFactory().GetRegisteredTypes().Where(t => !blocked.Contains(t)))
         {
             Assert.True(BacktestIndicatorEligibility.IsAllowed(type), type.ToString());
@@ -138,6 +153,15 @@ public class BacktestIndicatorCausalityGuardTests
     {
         var ex = Assert.Throws<InvalidOperationException>(() => RunWith(new StrategyIndicatorRequest("k", type, null)));
         Assert.Contains("synchronous", ex.Message);
+    }
+
+    [Theory]
+    [MemberData(nameof(CrossTickerUnsupportedTypes))]
+    public void Engine_RefusesCrossTickerIndicator_EvenWithBlankComparisonSymbol(IndicatorType type)
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() => RunWith(new StrategyIndicatorRequest("k", type, null)));
+        Assert.Contains(type.ToString(), ex.Message);
+        Assert.Contains("cross-ticker", ex.Message);
     }
 
     [Fact]
@@ -329,6 +353,7 @@ public class BacktestIndicatorCausalityGuardTests
     [Theory]
     [MemberData(nameof(NonCausalTypes))]
     [MemberData(nameof(SynchronousUnsupportedTypes))]
+    [MemberData(nameof(CrossTickerUnsupportedTypes))]
     public void SavedConfig_WithBlockedIndicatorInACondition_IsAnError(IndicatorType type)
     {
         BacktestConfigurationLoadResult r = BacktestConfigurationValidation.Validate(Dto(EntryDto(type)));

@@ -115,10 +115,12 @@ public sealed class ResourceBudgetCoordinator : IResourceBudgetCoordinator, IDis
                     "Rejected working-memory reservation ({EstimatedBytes} bytes) exceeding 80% budget ceiling ({CeilingBytes} bytes).",
                     estimatedBytes,
                     ceiling);
-                throw new InvalidOperationException(
+                throw new ResourceBudgetExceededException(
                     string.Create(
                         CultureInfo.InvariantCulture,
-                        $"Requested working-memory reservation ({estimatedBytes:N0} bytes) exceeds 80% budget ceiling ({ceiling:N0} bytes)."));
+                        $"Requested working-memory reservation ({estimatedBytes:N0} bytes) exceeds 80% budget ceiling ({ceiling:N0} bytes)."),
+                    estimatedBytes,
+                    ceiling);
             }
 
             if (_waiters.Count == 0 && _reservedBytes + estimatedBytes <= ceiling)
@@ -182,10 +184,12 @@ public sealed class ResourceBudgetCoordinator : IResourceBudgetCoordinator, IDis
             if (head.Bytes > ceiling)
             {
                 _waiters.Dequeue();
-                head.Tcs.TrySetException(new InvalidOperationException(
+                head.Tcs.TrySetException(new ResourceBudgetExceededException(
                     string.Create(
                         CultureInfo.InvariantCulture,
-                        $"Requested working-memory reservation ({head.Bytes:N0} bytes) exceeds 80% budget ceiling ({ceiling:N0} bytes).")));
+                        $"Requested working-memory reservation ({head.Bytes:N0} bytes) exceeds 80% budget ceiling ({ceiling:N0} bytes)."),
+                    head.Bytes,
+                    ceiling));
                 continue;
             }
 

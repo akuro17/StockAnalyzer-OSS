@@ -188,6 +188,26 @@ class UpdateDailyOhlcCheckTests(unittest.TestCase):
         self.assertEqual(2, count)
         self.assertEqual(2, len([r for r in captured.records if r.levelno == logging.WARNING]))
 
+    def test_infinite_prices_are_flagged_by_filter_invalid_bars(self):
+        frame = pl.DataFrame({
+            "date": [datetime.date(2026, 11, 20), datetime.date(2026, 11, 21)],
+            "open": [100.0, float("-inf")],
+            "high": [float("inf"), 105.0],
+            "low": [95.0, 95.0],
+            "close": [100.0, 102.0],
+            "volume": [1000, 1000],
+        }).cast({
+            "date": pl.Date,
+            "open": pl.Float32,
+            "high": pl.Float32,
+            "low": pl.Float32,
+            "close": pl.Float32,
+            "volume": pl.Int64,
+        })
+        invalid = update_daily.filter_invalid_bars(frame)
+        self.assertEqual(2, invalid.height)
+        self.assertEqual(2, update_daily.count_invalid_bars(frame))
+
 
 if __name__ == "__main__":
     unittest.main()

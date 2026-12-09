@@ -24,7 +24,7 @@ public class IndicatorRegistrationViewModelTests
         { "Bearish Three-Line Strike", "Bullish Three-Line Strike" },
     };
 
-    // A host that evaluates every condition on daily bars (the ticker-notes dialog) must not be offered a frame it would silently ignore.
+    // Until a host that reads the bars of each side's own frame widens the list, only Day is offered: another frame would be silently ignored.
     [Fact]
     public void TimeFrameChoices_OfferOnlyTheDailyFrame()
     {

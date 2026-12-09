@@ -308,4 +308,47 @@ public sealed class PerformanceProfileServiceTests : IDisposable
         Assert.Equal(12, service.CapabilitySnapshot.ProcessorCount);
         Assert.Equal(24 * GiB, service.CapabilitySnapshot.TotalAvailableMemoryBytes);
     }
+
+    [Fact]
+    public async Task ReadOnlyPerformanceProfileService_ScalesResourcesWithHardFloor_AndRefusesMutationsWithoutWriting()
+    {
+        // Small-memory host (~128 MiB -> Standard ~64 MiB * 0.5 = 32 MiB) MUST clamp to MinWorkingMemoryHardBytes (64 MiB).
+        var lowMemSnapshot = new HardwareCapabilitySnapshot(8, 128 * MiB, Is64BitProcess: true);
+        var innerLow = new PerformanceProfileService(Path.Combine(_tempDir, "ro_low.json"), lowMemSnapshot);
+        var roLow = new ReadOnlyPerformanceProfileService(innerLow, hostMemoryShareRatio: 0.5);
+
+        var lowRes = roLow.ResolveEffectiveResources();
+        Assert.Equal(DynamicResourceBoundsCalculator.MinWorkingMemoryHardBytes, lowRes.MaxWorkingMemoryBudgetBytes.Value);
+        Assert.Equal(Math.Max(1, innerLow.ResolveEffectiveResources().EffectiveParallelism.Value / 2), lowRes.EffectiveParallelism.Value);
+
+        // Normal host with ratio = 0.5 scales both memory budget and parallelism; ratio = 1.0 preserves full standalone values.
+        var normalSnapshot = new HardwareCapabilitySnapshot(16, 32 * GiB, Is64BitProcess: true);
+        var innerNormal = new PerformanceProfileService(Path.Combine(_tempDir, "ro_normal.json"), normalSnapshot);
+        var roShared = new ReadOnlyPerformanceProfileService(innerNormal, hostMemoryShareRatio: 0.5);
+        var roStandalone = new ReadOnlyPerformanceProfileService(innerNormal, hostMemoryShareRatio: 1.0);
+
+        Assert.Equal(innerNormal.ResolveEffectiveResources().MaxWorkingMemoryBudgetBytes.Value, roStandalone.ResolveEffectiveResources().MaxWorkingMemoryBudgetBytes.Value);
+        Assert.Equal(innerNormal.ResolveEffectiveResources().EffectiveParallelism.Value, roStandalone.ResolveEffectiveResources().EffectiveParallelism.Value);
+        long expectedSharedBytes = Math.Max(
+            DynamicResourceBoundsCalculator.MinWorkingMemoryHardBytes,
+            DynamicResourceBoundsCalculator.AlignToWholeMiB((long)(innerNormal.ResolveEffectiveResources().MaxWorkingMemoryBudgetBytes.Value * 0.5)));
+        Assert.Equal(expectedSharedBytes, roShared.ResolveEffectiveResources().MaxWorkingMemoryBudgetBytes.Value);
+        Assert.Equal(innerNormal.ResolveEffectiveResources().EffectiveParallelism.Value / 2, roShared.ResolveEffectiveResources().EffectiveParallelism.Value);
+
+        // Out-of-range ratios rejected immediately.
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ReadOnlyPerformanceProfileService(innerNormal, 0.09));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ReadOnlyPerformanceProfileService(innerNormal, 1.01));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ReadOnlyPerformanceProfileService(innerNormal, double.NaN));
+
+        // All mutations throw InvalidOperationException and write nothing to disk.
+        string roPath = Path.Combine(_tempDir, "ro_normal.json");
+        Assert.False(File.Exists(roPath));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => roShared.SelectProfileAsync(PerformanceProfile.BuiltInEcoId));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => roShared.CreateCustomProfileAsync("X", PerformanceProfile.BuiltInStandardId, innerNormal.ActiveProfile.Parameters));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => roShared.UpdateCustomProfileAsync("x", "X", innerNormal.ActiveProfile.Parameters));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => roShared.DeleteCustomProfileAsync("x"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => roShared.SaveDraftAsync(PerformanceProfile.BuiltInStandardId, "X", innerNormal.ActiveProfile.Parameters));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => roShared.ResetToStandardPresetAsync());
+        Assert.False(File.Exists(roPath));
+    }
 }

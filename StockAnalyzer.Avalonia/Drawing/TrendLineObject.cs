@@ -41,6 +41,9 @@ public class TrendLineObject : RelativeGeometricRenderer, IDrawingCalculatedValu
     [ParameterTag(DrawingParameterTags.Analysis)]
     public LineExtendMode ExtendMode { get; set; } = LineExtendMode.None;
 
+    private static readonly SKPathEffect ProjectionDashEffect = SKPathEffect.CreateDash(
+        new float[] { ChartConstants.DefaultTrendProjectionDashInterval, ChartConstants.DefaultTrendProjectionDashInterval }, 0);
+
     // FR-39-9-03: ZeroAllocation cached paints for projection and labeling
     private readonly SKPaint _projectionPaint;
 
@@ -55,7 +58,7 @@ public class TrendLineObject : RelativeGeometricRenderer, IDrawingCalculatedValu
             Style = SKPaintStyle.Stroke,
             StrokeWidth = 1f,
             IsAntialias = true,
-            PathEffect = SKPathEffect.CreateDash(new float[] { ChartConstants.DefaultTrendProjectionDashInterval, ChartConstants.DefaultTrendProjectionDashInterval }, 0)
+            PathEffect = ProjectionDashEffect
         };
     }
 

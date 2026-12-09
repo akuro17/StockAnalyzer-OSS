@@ -12,6 +12,29 @@ public static class AxisRangeMath
 {
     private static readonly double MinLogPriceBound = Math.Log((double)ChartConstants.MinLogScalePrice);
     private static readonly double MaxLogPriceBound = Math.Log((double)ChartConstants.MaxManualPriceSpan);
+    private static readonly double MinSafeLogExpArg = Math.Log(1e-10);
+    private static readonly double MaxSafeLogExpArg = Math.Log(1e24);
+
+    /// <summary>
+    /// Converts a log-space value via <see cref="Math.Exp"/> clamped to a strictly positive
+    /// finite decimal range (<c>[1e-10, 1e24]</c>), returning <paramref name="fallback"/> if conversion fails.
+    /// </summary>
+    public static decimal ToSafePositiveLogDecimal(double logValue, decimal fallback)
+    {
+        if (!double.IsFinite(logValue))
+        {
+            return fallback > 0m ? fallback : ChartConstants.MinLogScalePrice;
+        }
+
+        double clamped = Math.Clamp(logValue, MinSafeLogExpArg, MaxSafeLogExpArg);
+        decimal? converted = IndicatorCalculationHelper.ToDecimalOrNull(Math.Exp(clamped));
+        if (converted.HasValue && converted.Value > 0m)
+        {
+            return converted.Value;
+        }
+
+        return fallback > 0m ? fallback : ChartConstants.MinLogScalePrice;
+    }
 
     /// <summary>
     /// Computes a new Y-axis range by scaling <paramref name="initialMin"/>..<paramref name="initialMax"/>

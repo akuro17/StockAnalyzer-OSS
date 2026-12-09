@@ -31,8 +31,20 @@ public static class FilterRuleEvaluator
     public static bool TryGetDecimalValue(object? value, out decimal result)
     {
         if (value is decimal d) { result = d; return true; }
-        if (value is double dbl) { result = (decimal)dbl; return true; }
-        if (value is float f) { result = (decimal)f; return true; }
+        if (value is double dbl)
+        {
+            var dec = Models.Indicators.IndicatorCalculationHelper.ToDecimalOrNull(dbl);
+            if (dec.HasValue) { result = dec.Value; return true; }
+            result = 0;
+            return false;
+        }
+        if (value is float f)
+        {
+            var dec = Models.Indicators.IndicatorCalculationHelper.ToDecimalOrNull(f);
+            if (dec.HasValue) { result = dec.Value; return true; }
+            result = 0;
+            return false;
+        }
         if (value is int i) { result = i; return true; }
         if (value is long l) { result = l; return true; }
         if (value is string s && decimal.TryParse(s, NumberStyles.Any, CultureInfo.InvariantCulture, out var p)) { result = p; return true; }
@@ -103,6 +115,10 @@ public static class FilterRuleEvaluator
                     }
                     else
                     {
+                        if (val is double or float || targetVal is double or float)
+                        {
+                            return false;
+                        }
                         var strVal = val.ToString() ?? string.Empty;
                         var targetStr = targetVal.ToString() ?? string.Empty;
                         return EvaluateTextOp(strVal, targetStr, rule.Operator);
@@ -119,6 +135,10 @@ public static class FilterRuleEvaluator
                     }
                     else
                     {
+                        if (val is double or float)
+                        {
+                            return false;
+                        }
                         var strVal = val.ToString() ?? string.Empty;
                         var filterStr = rule.Value ?? string.Empty;
                         return EvaluateTextOp(strVal, filterStr, rule.Operator);

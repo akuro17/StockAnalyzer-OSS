@@ -1,6 +1,7 @@
 using System.IO;
 using System.Diagnostics;
 using System.Text.Json;
+using DuckDB.NET.Data;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -12,6 +13,7 @@ using StockAnalyzer.Core.Models.Parameters;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services;
+using StockAnalyzer.Core.Tests.TestHelpers;
 using StockAnalyzer.TestSupport;
 
 namespace StockAnalyzer.Tests.ReadOnly;
@@ -46,6 +48,27 @@ public sealed class ReadOnlyCoreCompositionTests : IDisposable
     private ServiceProvider BuildProvider()
         => new ServiceCollection().AddStockAnalyzerReadOnlyCore(ConfigurationOf(_fixture.Settings)).BuildServiceProvider();
 
+    /// <summary>Rewrites the symbol's daily file as 20 bars from January of the year before the local date, each paying a dividend.</summary>
+    private void SeedPreviousYearDividends(string symbol)
+    {
+        var first = new DateTime(DateTime.Now.Year - 1, 1, 2);
+        var bars = Enumerable.Range(0, 20).Select(i => (first.AddDays(i), 100m + i)).ToList();
+        ParquetFixtureBuilder.SeedDailyOhlcvFromDatedCloses(_fixture.DailyDirectory, symbol, bars);
+
+        string file = Path.Combine(_fixture.DailyDirectory, symbol + ".parquet");
+        string withDividends = file + ".dividends";
+        using (var connection = new DuckDBConnection("DataSource=:memory:"))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = $"COPY (SELECT *, CAST(0.5 AS DOUBLE) AS dividends FROM read_parquet('{file.Replace('\\', '/')}')) " +
+                $"TO '{withDividends.Replace('\\', '/')}' (FORMAT PARQUET)";
+            command.ExecuteNonQuery();
+        }
+
+        File.Move(withDividends, file, overwrite: true);
+    }
+
     private static HashSet<int> PythonProcessIds()
         => Process.GetProcesses().Where(p => p.ProcessName.StartsWith("python", StringComparison.OrdinalIgnoreCase)).Select(p => p.Id).ToHashSet();
 
@@ -56,6 +79,8 @@ public sealed class ReadOnlyCoreCompositionTests : IDisposable
     {
         string sourceFile = PathDiscovery.ResolveSourceIndicatorsPathWithoutCreating(SourceIndicatorService.FileName);
         string driverFile = PathDiscovery.ResolveDynamicPeriodDriversPathWithoutCreating(DynamicPeriodDriverService.FileName);
+        // The filed dividend condition below needs a stored paid year: without one the value is Missing, wired or not.
+        SeedPreviousYearDividends("MSFT");
         var fixtureBefore = _fixture.Snapshot();
         var sourceBefore = SnapshotOfParentOf(sourceFile);
         var driverBefore = SnapshotOfParentOf(driverFile);
@@ -145,6 +170,7 @@ public sealed class ReadOnlyCoreCompositionTests : IDisposable
         Assert.Empty(registered.Intersect(ForbiddenServiceTypeNames));
         Assert.DoesNotContain(registered, name => name.EndsWith("Exporter", StringComparison.Ordinal));
         Assert.DoesNotContain(registered, name => name.EndsWith("SettingsManager", StringComparison.Ordinal));
+        Assert.Contains(nameof(IPerformanceProfileService), registered);
     }
 
     [Fact]
@@ -153,6 +179,8 @@ public sealed class ReadOnlyCoreCompositionTests : IDisposable
         using var provider = BuildProvider();
 
         Assert.NotNull(provider.GetRequiredService<IStockAnalyzerSettings>());
+        var profile = provider.GetRequiredService<IPerformanceProfileService>();
+        Assert.IsType<ReadOnlyPerformanceProfileService>(profile);
     }
 
     [Fact]

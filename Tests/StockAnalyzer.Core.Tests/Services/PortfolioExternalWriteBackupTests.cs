@@ -222,4 +222,41 @@ public sealed class PortfolioExternalWriteBackupTests : IDisposable
         Assert.Equal(beforeTx, await File.ReadAllBytesAsync(Path.Combine(PortfolioDir, UserPortfolioRepository.TransactionsFileName)));
         Assert.True(!Directory.Exists(BackupsDir) || Directory.GetDirectories(BackupsDir).Length == 0);
     }
+
+    [Fact]
+    public async Task SwapFailure_AfterEnteringSwap_PreservesCreatedBackupFolder_AndDisposeBlocksFurtherWrites()
+    {
+        await InitializeMarkerAsync();
+        using var writer = CreateWriter();
+        await writer.AddAsync(Deposit(1_000m, -2), "c");
+
+        if (OperatingSystem.IsWindows())
+        {
+            string cashPath = Path.Combine(PortfolioDir, UserPortfolioRepository.CashFileName);
+            FileStream? heldLock = null;
+            using var swapFailingWriter = new PortfolioExternalWriteService(
+                PortfoliosLocation.FromDirectory(PortfolioDir),
+                new PortfolioWriteSettings(),
+                new StubMarketDataSource(),
+                _dbManager)
+            {
+                UtcNowProvider = () => FixedNowUtc,
+                OnEnteringSwap = () => heldLock = new FileStream(cashPath, FileMode.Open, FileAccess.Read, FileShare.Read),
+            };
+
+            try
+            {
+                var result = await swapFailingWriter.AddAsync(Deposit(500m, -1), "c");
+                Assert.Equal(PortfolioWriteStatus.Unavailable, result.Status);
+                Assert.Single(Directory.GetDirectories(BackupsDir));
+            }
+            finally
+            {
+                heldLock?.Dispose();
+            }
+        }
+
+        writer.Dispose();
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => writer.AddAsync(Deposit(100m, -1), "c"));
+    }
 }

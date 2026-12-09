@@ -1,11 +1,13 @@
 using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Models;
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using StockAnalyzer.Core.Utilities;
 
@@ -26,9 +28,10 @@ public class ThemeManager : IThemeManager
 
     private readonly IThemeVariantDispatcher? _dispatcher;
     private readonly string _themeFilePath;
+    private readonly object _stateLock = new();
     private AppThemeMode _currentMode = AppThemeMode.Dark;
     private ThemeColors _currentTheme = ThemeColors.Dark;
-    private readonly Dictionary<ThemeColorKey, IndicatorColor> _colorsCache = new();
+    private FrozenDictionary<ThemeColorKey, IndicatorColor> _colorsCache = FrozenDictionary<ThemeColorKey, IndicatorColor>.Empty;
 
     public ThemeManager(IThemeVariantDispatcher? dispatcher = null)
         : this(dispatcher, DefaultThemeFilePath)
@@ -40,18 +43,33 @@ public class ThemeManager : IThemeManager
     {
         _dispatcher = dispatcher;
         _themeFilePath = themeFilePath;
-        UpdateCache();
+        Volatile.Write(ref _colorsCache, BuildColorsCache(_currentTheme));
     }
 
     public ThemeColors CurrentTheme
     {
-        get => _currentTheme;
+        get
+        {
+            lock (_stateLock)
+            {
+                return _currentTheme;
+            }
+        }
         private set
         {
-            if (_currentTheme != value)
+            bool changed = false;
+            lock (_stateLock)
             {
-                _currentTheme = value;
-                UpdateCache();
+                if (_currentTheme != value)
+                {
+                    _currentTheme = value;
+                    Volatile.Write(ref _colorsCache, BuildColorsCache(value));
+                    changed = true;
+                }
+            }
+
+            if (changed)
+            {
                 OnPropertyChanged();
             }
         }
@@ -59,48 +77,64 @@ public class ThemeManager : IThemeManager
 
     public AppThemeMode CurrentMode
     {
-        get => _currentMode;
+        get
+        {
+            lock (_stateLock)
+            {
+                return _currentMode;
+            }
+        }
         private set
         {
-            if (_currentMode != value)
+            bool changed = false;
+            lock (_stateLock)
             {
-                _currentMode = value;
+                if (_currentMode != value)
+                {
+                    _currentMode = value;
+                    changed = true;
+                }
+            }
+
+            if (changed)
+            {
                 OnPropertyChanged();
             }
         }
     }
 
-    private void UpdateCache()
-    {
-        _colorsCache[ThemeColorKey.TrainingPeriodTrain] = _currentTheme.TrainingPeriodTrain;
-        _colorsCache[ThemeColorKey.TrainingPeriodValidation] = _currentTheme.TrainingPeriodValidation;
-        _colorsCache[ThemeColorKey.TrainingPeriodOos] = _currentTheme.TrainingPeriodOos;
-        _colorsCache[ThemeColorKey.AttentionHeat] = _currentTheme.AttentionHeat;
-        _colorsCache[ThemeColorKey.Background] = _currentTheme.ChartBackground;
-        _colorsCache[ThemeColorKey.Grid] = _currentTheme.GridLine;
-        _colorsCache[ThemeColorKey.Axis] = _currentTheme.AxisText;
-        _colorsCache[ThemeColorKey.Crosshair] = _currentTheme.Crosshair;
-        _colorsCache[ThemeColorKey.Bullish] = _currentTheme.Bullish;
-        _colorsCache[ThemeColorKey.Bearish] = _currentTheme.Bearish;
-        _colorsCache[ThemeColorKey.Neutral] = _currentTheme.Neutral;
-        _colorsCache[ThemeColorKey.VolumeUp] = _currentTheme.VolumeUp;
-        _colorsCache[ThemeColorKey.VolumeDown] = _currentTheme.VolumeDown;
-        _colorsCache[ThemeColorKey.RulerFill] = _currentTheme.RulerFill;
-        _colorsCache[ThemeColorKey.RulerStroke] = _currentTheme.RulerStroke;
-        _colorsCache[ThemeColorKey.ShellBackground] = _currentTheme.ShellBackground;
-        _colorsCache[ThemeColorKey.ShellText] = _currentTheme.ShellText;
-        _colorsCache[ThemeColorKey.ShellSecondaryText] = _currentTheme.ShellSecondaryText;
-        _colorsCache[ThemeColorKey.ShellWarningText] = _currentTheme.ShellWarningText;
-        _colorsCache[ThemeColorKey.ShellAccent] = _currentTheme.ShellAccent;
-        _colorsCache[ThemeColorKey.ShellBorder] = _currentTheme.ShellBorder;
-        _colorsCache[ThemeColorKey.SemanticPlus] = _currentTheme.SemanticPlus;
-        _colorsCache[ThemeColorKey.SemanticMinus] = _currentTheme.SemanticMinus;
-        _colorsCache[ThemeColorKey.SemanticNeutral] = _currentTheme.SemanticNeutral;
-        _colorsCache[ThemeColorKey.ButtonBackground] = _currentTheme.ButtonBackground;
-        _colorsCache[ThemeColorKey.ButtonText] = _currentTheme.ButtonText;
-        _colorsCache[ThemeColorKey.ButtonHover] = _currentTheme.ButtonHover;
-        _colorsCache[ThemeColorKey.ButtonPressed] = _currentTheme.ButtonPressed;
-    }
+    private static FrozenDictionary<ThemeColorKey, IndicatorColor> BuildColorsCache(ThemeColors theme)
+        => new Dictionary<ThemeColorKey, IndicatorColor>(28)
+        {
+            [ThemeColorKey.TrainingPeriodTrain] = theme.TrainingPeriodTrain,
+            [ThemeColorKey.TrainingPeriodValidation] = theme.TrainingPeriodValidation,
+            [ThemeColorKey.TrainingPeriodOos] = theme.TrainingPeriodOos,
+            [ThemeColorKey.AttentionHeat] = theme.AttentionHeat,
+            [ThemeColorKey.Background] = theme.ChartBackground,
+            [ThemeColorKey.Grid] = theme.GridLine,
+            [ThemeColorKey.Axis] = theme.AxisText,
+            [ThemeColorKey.Crosshair] = theme.Crosshair,
+            [ThemeColorKey.Bullish] = theme.Bullish,
+            [ThemeColorKey.Bearish] = theme.Bearish,
+            [ThemeColorKey.Neutral] = theme.Neutral,
+            [ThemeColorKey.VolumeUp] = theme.VolumeUp,
+            [ThemeColorKey.VolumeDown] = theme.VolumeDown,
+            [ThemeColorKey.RulerFill] = theme.RulerFill,
+            [ThemeColorKey.RulerStroke] = theme.RulerStroke,
+            [ThemeColorKey.ShellBackground] = theme.ShellBackground,
+            [ThemeColorKey.ShellText] = theme.ShellText,
+            [ThemeColorKey.ShellSecondaryText] = theme.ShellSecondaryText,
+            [ThemeColorKey.ShellWarningText] = theme.ShellWarningText,
+            [ThemeColorKey.ShellAccent] = theme.ShellAccent,
+            [ThemeColorKey.ShellBorder] = theme.ShellBorder,
+            [ThemeColorKey.SemanticPlus] = theme.SemanticPlus,
+            [ThemeColorKey.SemanticMinus] = theme.SemanticMinus,
+            [ThemeColorKey.SemanticNeutral] = theme.SemanticNeutral,
+            [ThemeColorKey.ButtonBackground] = theme.ButtonBackground,
+            [ThemeColorKey.ButtonText] = theme.ButtonText,
+            [ThemeColorKey.ButtonHover] = theme.ButtonHover,
+            [ThemeColorKey.ButtonPressed] = theme.ButtonPressed,
+        }.ToFrozenDictionary();
 
     public void ChangeTheme(ThemeColors newTheme)
     {
@@ -148,7 +182,7 @@ public class ThemeManager : IThemeManager
 
     public IReadOnlyDictionary<ThemeColorKey, IndicatorColor> GetCurrentColors()
     {
-        return _colorsCache;
+        return Volatile.Read(ref _colorsCache);
     }
 
     public void SetThemeMode(AppThemeMode mode) => ApplyThemeMode(mode, forceApply: false);
@@ -190,11 +224,15 @@ public class ThemeManager : IThemeManager
     {
         try
         {
-            var data = new ThemePersistenceData
+            ThemePersistenceData data;
+            lock (_stateLock)
             {
-                Mode = CurrentMode,
-                Colors = CurrentTheme
-            };
+                data = new ThemePersistenceData
+                {
+                    Mode = _currentMode,
+                    Colors = _currentTheme
+                };
+            }
 
             using (await SerializedPathGate.AcquireAsync(_themeFilePath).ConfigureAwait(false))
             {

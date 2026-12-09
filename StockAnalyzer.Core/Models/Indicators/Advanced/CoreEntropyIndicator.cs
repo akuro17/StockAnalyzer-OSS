@@ -17,7 +17,7 @@ namespace StockAnalyzer.Core.Models.Indicators.Advanced;
 /// Causal: bar t uses bars &lt;= t only. Output length equals the candle count.
 /// </summary>
 [StockAnalyzerIndicator(IndicatorType.Entropy)]
-public class CoreEntropyIndicator : CoreIndicatorBase, IProfileAwareIndicator
+public class CoreEntropyIndicator : CoreProfileAwareIndicatorBase
 {
     public const string PermutationEntropySeriesName = nameof(PermutationEntropy);
     public const string SampleEntropySeriesName = nameof(SampleEntropy);
@@ -56,7 +56,7 @@ public class CoreEntropyIndicator : CoreIndicatorBase, IProfileAwareIndicator
         }
     }
 
-    public void ConfigureUnchecked(CoreIndicatorParameterBase parameters)
+    public override void ConfigureUnchecked(CoreIndicatorParameterBase parameters)
     {
         if (parameters is CoreEntropyParameter p)
         {
@@ -68,38 +68,10 @@ public class CoreEntropyIndicator : CoreIndicatorBase, IProfileAwareIndicator
         }
     }
 
-    public IndicatorResourceMetadata ResourceMetadata { get; } =
+    public override IndicatorResourceMetadata ResourceMetadata { get; } =
         new(IndicatorComplexityClass.Linear, BytesPerElement: 24);
 
-    public IIndicatorResult CalculateWithProfile(
-        IReadOnlyList<CoreCandleData> candles,
-        ResolvedPerformanceResources resources,
-        ICollection<string>? warnings = null,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(resources);
-        return CalculateGuardedWithProfile(
-            candles,
-            (c, ct) => CalculateInternal(c, resources, warnings, ct),
-            cancellationToken,
-            warnings);
-    }
-
-    public IIndicatorResult CalculateSeriesWithProfile(
-        IReadOnlyList<decimal?> series,
-        ResolvedPerformanceResources resources,
-        IReadOnlyList<decimal?>? dynamicPeriods = null,
-        ICollection<string>? warnings = null,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(resources);
-        return CalculateSeriesViaCandleRunner(series, c => CalculateWithProfile(c, resources, warnings, cancellationToken));
-    }
-
-    protected override IIndicatorResult CalculateCore(IReadOnlyList<CoreCandleData> candles)
-        => CalculateInternal(candles, resources: null, warnings: null, CancellationToken.None);
-
-    private IIndicatorResult CalculateInternal(
+    protected override IIndicatorResult CalculateProfileCore(
         IReadOnlyList<CoreCandleData> candles,
         ResolvedPerformanceResources? resources,
         ICollection<string>? warnings,

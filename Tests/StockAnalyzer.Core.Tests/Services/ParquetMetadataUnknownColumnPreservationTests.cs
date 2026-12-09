@@ -294,7 +294,7 @@ public sealed class ParquetMetadataUnknownColumnPreservationTests : IDisposable
 
         Assert.True(File.Exists(canonicalPath));
         Assert.Equal(corruptBytes, await File.ReadAllBytesAsync(canonicalPath));
-        Assert.False(File.Exists(canonicalPath + ".tmp"));
+        Assert.Empty(Directory.GetFiles(_metadataDir, "*.tmp"));
     }
 
     [Fact]
@@ -311,5 +311,75 @@ public sealed class ParquetMetadataUnknownColumnPreservationTests : IDisposable
         {
             Assert.Contains(col, ParquetMarketDataProvider.KnownMetadataColumns);
         }
+
+        Assert.Equal("VARCHAR", types["short_name"], ignoreCase: true);
+        Assert.Equal("DOUBLE", types["current_price"], ignoreCase: true);
+        Assert.Equal("DOUBLE", types["return_on_equity"], ignoreCase: true);
+        Assert.Equal("BIGINT", types["full_time_employees"], ignoreCase: true);
+        Assert.Equal("BOOLEAN", types["is_long"], ignoreCase: true);
+        Assert.Equal("VARCHAR", types["notes"], ignoreCase: true);
+        Assert.Equal("TIMESTAMP", types["metadata_last_updated"], ignoreCase: true);
+    }
+
+    [Fact]
+    public async Task SaveMetadataAsync_ConcurrentSaves_DoNotLeaveTempFilesOrLosePersistence()
+    {
+        var provider = CreateProvider();
+        var tasks = new Task[6];
+        for (int i = 0; i < tasks.Length; i++)
+        {
+            int idx = i;
+            tasks[i] = provider.SaveMetadataAsync(
+                "AAPL",
+                new TickerMetadata($"Apple-{idx}", "Apple Inc.", "US", "Technology", "Consumer Electronics", "USD", 200m + idx, 199m + idx)
+                {
+                    ReturnOnEquity = 15.5m + idx,
+                    FullTimeEmployees = 160000L + idx,
+                    IsLong = idx % 2 == 0,
+                    MetadataLastUpdated = new DateTime(2026, 12, 8, 12, 0, idx, DateTimeKind.Utc)
+                });
+        }
+
+        await Task.WhenAll(tasks);
+
+        Assert.Empty(Directory.GetFiles(_metadataDir, "*.tmp"));
+        var loaded = await provider.GetMetadataAsync("AAPL");
+        Assert.StartsWith("Apple-", loaded.ShortName, StringComparison.Ordinal);
+        Assert.NotNull(loaded.ReturnOnEquity);
+        Assert.NotNull(loaded.FullTimeEmployees);
+    }
+
+    [Fact]
+    public async Task GetMetadataAsync_DifferentMiddleColumnsWithSameCountAndEndpoints_DoesNotReuseStaleColumnMap()
+    {
+        string pathA = Path.Combine(_metadataDir, "COLMAPA.meta.parquet");
+        string pathB = Path.Combine(_metadataDir, "COLMAPB.meta.parquet");
+
+        ExecuteDuckDbCopy(
+            pathA,
+            @"
+                SELECT
+                    'Alpha'::VARCHAR AS short_name,
+                    12.5::DOUBLE AS return_on_equity,
+                    'first_extra'::VARCHAR AS col_x,
+                    'Alpha Corp'::VARCHAR AS long_name
+            ");
+
+        ExecuteDuckDbCopy(
+            pathB,
+            @"
+                SELECT
+                    'Beta'::VARCHAR AS short_name,
+                    'second_extra'::VARCHAR AS col_y,
+                    34.5::DOUBLE AS return_on_equity,
+                    'Beta Corp'::VARCHAR AS long_name
+            ");
+
+        var provider = CreateProvider();
+        var metaA = await provider.GetMetadataAsync("COLMAPA");
+        var metaB = await provider.GetMetadataAsync("COLMAPB");
+
+        Assert.Equal(1250m, metaA.ReturnOnEquity);
+        Assert.Equal(3450m, metaB.ReturnOnEquity);
     }
 }

@@ -17,31 +17,73 @@ namespace StockAnalyzer.Core.Services
             RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? "python.exe" : "python3";
 
         /// <summary>
-        /// Attempts to locate the embedded interpreter executable. Returns <c>false</c> (rather than
-        /// throwing) whenever the install root is unavailable or no interpreter is present, so
-        /// callers can degrade gracefully without provoking a Python setup.
+        /// Attempts to locate the interpreter executable. On Windows, checks only the pinned embedded
+        /// folder (never falling back to other Python installations). On non-Windows platforms where the
+        /// embedded bundle is not installed, resolves an existing <c>python3</c> binary from the active
+        /// virtual environment or <c>PATH</c> as a fully-qualified path.
         /// </summary>
         public static bool TryResolveExecutable(out string executablePath)
         {
             executablePath = string.Empty;
 
-            string candidate;
             try
             {
-                candidate = PythonEmbeddedInstaller.ExecutablePath(ExecutableName);
+                var embeddedCandidate = PythonEmbeddedInstaller.ExecutablePath(ExecutableName);
+                if (File.Exists(embeddedCandidate))
+                {
+                    executablePath = embeddedCandidate;
+                    return true;
+                }
             }
             catch
             {
-                return false;
+                if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+                {
+                    return false;
+                }
             }
 
-            if (!File.Exists(candidate))
+            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
             {
                 return false;
             }
 
-            executablePath = candidate;
-            return true;
+            var virtualEnv = Environment.GetEnvironmentVariable("VIRTUAL_ENV");
+            if (!string.IsNullOrWhiteSpace(virtualEnv))
+            {
+                var venvCandidate = Path.Combine(virtualEnv.Trim(), "bin", ExecutableName);
+                if (File.Exists(venvCandidate))
+                {
+                    executablePath = Path.GetFullPath(venvCandidate);
+                    return true;
+                }
+            }
+
+            var pathVar = Environment.GetEnvironmentVariable("PATH");
+            if (!string.IsNullOrEmpty(pathVar))
+            {
+                foreach (var rawDir in pathVar.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var dir = rawDir.Trim();
+                    if (dir.Length == 0) continue;
+
+                    try
+                    {
+                        var candidate = Path.Combine(dir, ExecutableName);
+                        if (File.Exists(candidate))
+                        {
+                            executablePath = Path.GetFullPath(candidate);
+                            return true;
+                        }
+                    }
+                    catch
+                    {
+                        // Skip malformed PATH entries.
+                    }
+                }
+            }
+
+            return false;
         }
     }
 }

@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using StockAnalyzer.Core.ReadOnly;
+using StockAnalyzer.Core.Services;
 using StockAnalyzer.McpServer.Limits;
 using StockAnalyzer.McpServer.Tools;
 
@@ -436,6 +437,16 @@ internal sealed class ToolExecutor
                 ToolErrorCodes.DataUnavailable,
                 message,
                 hint: "Retry in a moment."), effectiveFormat, effectiveMaxTokens);
+        }
+        catch (ResourceBudgetExceededException error)
+        {
+            string message = string.IsNullOrWhiteSpace(error.Message)
+                ? "Operation exceeds the active working-memory budget."
+                : error.Message;
+            return Fail(outcome, new ToolException(
+                ToolErrorCodes.LimitExceeded,
+                message,
+                hint: "Reduce the bar count, indicators, or request scope, or raise the active performance profile budget."), effectiveFormat, effectiveMaxTokens);
         }
         catch (Exception error)
         {

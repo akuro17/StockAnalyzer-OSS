@@ -189,7 +189,7 @@ public sealed class CatalogToolsTests
             .ToArray();
         Assert.Equal(15, twoSymbol.Length); // 11 earlier + the four two-symbol statistics of the DSL expansion run I-2
 
-        string filter = string.Join(",", twoSymbol.Concat(new[] { IndicatorType.RSI, IndicatorType.Correlation, IndicatorType.ZigZag }).Select(type => $"\"{type}\""));
+        string filter = string.Join(",", twoSymbol.Concat(new[] { IndicatorType.RSI, IndicatorType.Correlation, IndicatorType.CrossCorrelation, IndicatorType.RankCorrelation, IndicatorType.ZigZag }).Select(type => $"\"{type}\""));
         using var response = await CallCapabilitiesAsync($$"""{"indicatorTypeFilter":[{{filter}}]}""");
 
         foreach (IndicatorType type in twoSymbol)
@@ -200,13 +200,18 @@ public sealed class CatalogToolsTests
             Assert.True(entry.GetProperty("isCrossTicker").GetBoolean());
         }
 
-        Assert.Equal("NonCausal", Indicator(response, "ZigZag").GetProperty("screenerEligibility").GetString());
-        foreach (string type in new[] { "RSI", "Correlation" })
+        foreach (IndicatorType type in BacktestIndicatorEligibility.CrossTickerUnsupportedTypes)
         {
-            JsonElement entry = Indicator(response, type);
+            JsonElement entry = Indicator(response, type.ToString());
+            Assert.Equal("CrossTickerUnsupported", entry.GetProperty("backtestEligibility").GetString());
             Assert.Equal("Allowed", entry.GetProperty("screenerEligibility").GetString());
-            Assert.Equal(entry.GetProperty("backtestEligibility").GetString(), entry.GetProperty("screenerEligibility").GetString());
+            Assert.True(entry.GetProperty("isCrossTicker").GetBoolean());
         }
+
+        Assert.Equal("NonCausal", Indicator(response, "ZigZag").GetProperty("screenerEligibility").GetString());
+        JsonElement rsiEntry = Indicator(response, "RSI");
+        Assert.Equal("Allowed", rsiEntry.GetProperty("screenerEligibility").GetString());
+        Assert.Equal(rsiEntry.GetProperty("backtestEligibility").GetString(), rsiEntry.GetProperty("screenerEligibility").GetString());
     }
 
     [Fact]

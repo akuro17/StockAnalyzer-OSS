@@ -138,6 +138,11 @@ public static class McpLimitsContract
         Band(nameof(McpLimits.BacktestMinBarsForRatioMetrics), limits.BacktestMinBarsForRatioMetrics, 2, 1000);
         Band(nameof(McpLimits.BacktestSizingWarnRatio), limits.BacktestSizingWarnRatio, 0.0m, 1.0m);
         Band(nameof(McpLimits.BacktestMinTradesForConfidence), limits.BacktestMinTradesForConfidence, 1, 100000);
+        Band(
+            nameof(McpLimits.HostMemoryShareRatio),
+            limits.HostMemoryShareRatio,
+            DynamicResourceBoundsCalculator.MinHostMemoryShareRatio,
+            DynamicResourceBoundsCalculator.MaxHostMemoryShareRatio);
     }
 
     /// <summary>
@@ -182,6 +187,14 @@ public static class McpLimitsContract
     private static void Band(string key, decimal value, decimal minimum, decimal maximum)
     {
         if (value < minimum || value > maximum)
+        {
+            throw new McpLimitsException(key, FormattableString.Invariant($"= {value} is outside {minimum}..{maximum}."));
+        }
+    }
+
+    private static void Band(string key, double value, double minimum, double maximum)
+    {
+        if (!double.IsFinite(value) || value < minimum || value > maximum)
         {
             throw new McpLimitsException(key, FormattableString.Invariant($"= {value} is outside {minimum}..{maximum}."));
         }

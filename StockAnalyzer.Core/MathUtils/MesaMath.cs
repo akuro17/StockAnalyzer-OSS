@@ -123,7 +123,9 @@ public static class MesaMath
                 denominator += forward[j] * forward[j] + backward[j - 1] * backward[j - 1];
             }
 
-            double reflection = denominator != 0.0 ? -2.0 * numerator / denominator : 0.0;
+            double reflection = (double.IsFinite(denominator) && denominator > 0.0 && double.IsFinite(numerator))
+                ? Math.Clamp(-2.0 * numerator / denominator, -1.0, 1.0)
+                : 0.0;
 
             currentRow.Clear();
             currentRow[m] = reflection;
@@ -132,12 +134,12 @@ public static class MesaMath
                 currentRow[k] = previousRow[k] + reflection * previousRow[m - k];
             }
 
-            for (int j = m; j < window.Length; j++)
+            for (int j = window.Length - 1; j >= m; j--)
             {
                 double f = forward[j];
                 double b = backward[j - 1];
                 forward[j] = f + reflection * b;
-                backward[j - 1] = b + reflection * f;
+                backward[j] = b + reflection * f;
             }
 
             Span<double> swap = previousRow;
@@ -170,7 +172,11 @@ public static class MesaMath
 
         // Bin k sits at frequency k/(2·SpectrumPoints) cycles per bar, so the period is 2·SpectrumPoints/k bars.
         double period = 2.0 * SpectrumPoints / peakBin;
-        double alpha = 2.0 / (period + 1.0);
-        return Math.Max(slowLimit, Math.Min(fastLimit, alpha));
+        double safeSlow = double.IsFinite(slowLimit) ? slowLimit : 0.05;
+        double safeFast = double.IsFinite(fastLimit) ? fastLimit : 0.5;
+        double minLimit = Math.Min(safeSlow, safeFast);
+        double maxLimit = Math.Max(safeSlow, safeFast);
+        double alpha = double.IsFinite(period) ? 2.0 / (period + 1.0) : minLimit;
+        return Math.Max(minLimit, Math.Min(maxLimit, alpha));
     }
 }

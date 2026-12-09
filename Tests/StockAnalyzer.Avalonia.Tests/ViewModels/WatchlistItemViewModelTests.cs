@@ -36,7 +36,7 @@ namespace StockAnalyzer.Avalonia.Tests.ViewModels
         }
 
         [Fact]
-        public void RefreshNotes_PicksUpAnExternallyUpdatedCacheEntry_AndRaisesDisplayNotesChanged()
+        public void ReloadStrategyMetadata_PicksUpAnExternallyUpdatedCacheEntry_AndRaisesDisplayNotesChanged()
         {
             // Regression test (sa_minimal_fix): previously a Notes-tab-driven cache update to an
             // already-displayed row's ticker was never reflected until an app restart, because
@@ -53,7 +53,7 @@ namespace StockAnalyzer.Avalonia.Tests.ViewModels
             var raisedProperties = new System.Collections.Generic.List<string?>();
             vm.PropertyChanged += (s, e) => raisedProperties.Add(e.PropertyName);
 
-            vm.RefreshNotes();
+            vm.ReloadStrategyMetadata();
 
             Assert.Equal("latest article preview", vm.Notes);
             Assert.Equal("latest article preview", vm.DisplayNotes);

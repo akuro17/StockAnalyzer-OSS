@@ -33,8 +33,11 @@ namespace StockAnalyzer.Core.Services
                 System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
         private static readonly System.Text.RegularExpressions.Regex ValidPyPiPackageNameRegex =
-            new(@"^[A-Za-z0-9._-]+$",
+            new(@"^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$",
                 System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+        internal static bool IsValidPyPiPackageName(string? packageName) =>
+            !string.IsNullOrWhiteSpace(packageName) && ValidPyPiPackageNameRegex.IsMatch(packageName);
 
         private void LogSyncActivity(string message, LogLevel level = LogLevel.Information)
         {
@@ -259,12 +262,22 @@ namespace StockAnalyzer.Core.Services
                     await EnsurePipSecureAsync(ct);
 
                     var packages = _settings.PythonEssentialPackages;
+                    var probeNames = new System.Collections.Generic.List<string>(packages.Count);
+                    for (int i = 0; i < packages.Count; i++)
+                    {
+                        if (!string.IsNullOrWhiteSpace(packages[i]))
+                        {
+                            probeNames.Add(MapPackageToImportName(packages[i]));
+                        }
+                    }
+                    var probedStates = await ProbeModulesAsync(probeNames, ct);
 
                     for (int i = 0; i < packages.Count; i++)
                     {
                         var pkg = packages[i];
                         ((IProgress<string>)initProgress).Report($"Installing library: {pkg} ({i + 1}/{packages.Count})...");
-                        await InstallPackage(pkg, forceUpgrade: false, ct);
+                        ModuleInstallState? preProbed = probedStates.TryGetValue(MapPackageToImportName(pkg), out var s) ? s : null;
+                        await InstallPackage(pkg, forceUpgrade: false, ct, preProbed);
                         ct.ThrowIfCancellationRequested();
                     }
                 }
@@ -799,7 +812,7 @@ namespace StockAnalyzer.Core.Services
             name = sys.argv[1]
             request_timeout = float(sys.argv[2])
             try:
-                if not re.fullmatch(r'[A-Za-z0-9._-]+', name):
+                if not re.fullmatch(r'[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?', name):
                     raise ValueError(f'Invalid package name: {name!r}')
                 installed = importlib.metadata.version(name)
                 encoded_name = urllib.parse.quote(name, safe='')
@@ -855,31 +868,32 @@ namespace StockAnalyzer.Core.Services
             return await UpdateCheckProbe.RunAsync(pythonExe, arguments.ToArray(), UpdateCheckScript, _settings.PythonUpdateCheckTimeout, ct);
         }
 
+        internal static string MapPackageToImportName(string packageName) => packageName switch
+        {
+            "pandas-ta" => "pandas_ta",
+            "scikit-learn" => "sklearn",
+            _ => packageName
+        };
+
         public async Task<bool> IsPackageInstalledAsync(string packageName, CancellationToken ct = default)
         {
-            string importName = packageName switch
-            {
-                "pandas-ta" => "pandas_ta",
-                "scikit-learn" => "sklearn",
-                _ => packageName
-            };
+            string importName = MapPackageToImportName(packageName);
             return await ProbeModuleAsync(importName, ct) == ModuleInstallState.Installed;
         }
 
-        private async Task InstallPackage(string packageName, bool forceUpgrade, CancellationToken ct)
+        private async Task InstallPackage(string packageName, bool forceUpgrade, CancellationToken ct, ModuleInstallState? preProbedState = null)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(packageName);
+            if (!IsValidPyPiPackageName(packageName))
+            {
+                throw new ArgumentException($"Invalid package name '{packageName}'.", nameof(packageName));
+            }
+
             LogSyncActivity($"InstallPackage START: {packageName} (forceUpgrade={forceUpgrade})");
 
-            // Map pip package names to import names for those that differ
-            string importName = packageName switch
-            {
-                "pandas-ta" => "pandas_ta",
-                "scikit-learn" => "sklearn",
-                _ => packageName
-            };
+            string importName = MapPackageToImportName(packageName);
 
-            var state = await ProbeModuleAsync(importName, ct);
+            var state = preProbedState ?? await ProbeModuleAsync(importName, ct);
             if (!ModuleInstallProbe.IsConclusive(state))
             {
                 LogSyncActivity($"Import check for {packageName} ended as {state}. The installed version is kept; pip is not run.", LogLevel.Warning);
@@ -946,6 +960,10 @@ namespace StockAnalyzer.Core.Services
             string packageName, string? pinnedVersion, bool shouldUpdate, bool forceUpgrade)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(packageName);
+            if (!IsValidPyPiPackageName(packageName))
+            {
+                throw new ArgumentException($"Invalid package name '{packageName}'.", nameof(packageName));
+            }
 
             var args = new System.Collections.Generic.List<string>(PythonPackageSets.PipInstallPrefixTokens);
             bool upgrade = shouldUpdate || forceUpgrade;
@@ -1083,13 +1101,24 @@ namespace StockAnalyzer.Core.Services
         {
             await EnsurePipReadyAsync(ct);
 
-            var packageList = packageNames.ToList();
+            var packageList = System.Linq.Enumerable.ToList(packageNames);
+            var probeNames = new System.Collections.Generic.List<string>(packageList.Count);
+            for (int i = 0; i < packageList.Count; i++)
+            {
+                if (!string.IsNullOrWhiteSpace(packageList[i]))
+                {
+                    probeNames.Add(MapPackageToImportName(packageList[i]));
+                }
+            }
+            var probedStates = await ProbeModulesAsync(probeNames, ct);
+
             for (int i = 0; i < packageList.Count; i++)
             {
                 var pkg = packageList[i];
                 var action = forceUpgrade ? "Upgrading" : "Installing";
                 progress?.Report($"{action} library: {pkg} ({i + 1}/{packageList.Count})...");
-                await InstallPackage(pkg, forceUpgrade, ct);
+                ModuleInstallState? preProbed = probedStates.TryGetValue(MapPackageToImportName(pkg), out var s) ? s : null;
+                await InstallPackage(pkg, forceUpgrade, ct, preProbed);
                 ct.ThrowIfCancellationRequested();
             }
         }
@@ -1097,44 +1126,40 @@ namespace StockAnalyzer.Core.Services
         public Task RunPipCommandAsync(System.Collections.Generic.IReadOnlyList<string> arguments, CancellationToken ct = default)
         {
             ArgumentNullException.ThrowIfNull(arguments);
-            return ExecutePipProcessAsync(startInfo =>
-            {
-                foreach (var arg in arguments)
-                {
-                    startInfo.ArgumentList.Add(arg);
-                }
-            }, ct);
+            return ExecutePipProcessAsync(arguments, ct);
         }
 
-        [Obsolete("Use RunPipCommandAsync(IReadOnlyList<string>, CancellationToken) so arguments use ProcessStartInfo.ArgumentList.")]
-        public Task RunPipCommandAsync(string arguments, CancellationToken ct = default)
-            => ExecutePipProcessAsync(startInfo => startInfo.Arguments = arguments, ct);
+        internal Task<int> ExecutePipAttemptWithResilienceAsync(Func<CancellationToken, Task<int>> runAttempt, CancellationToken ct)
+            => _resiliencePipeline.ExecuteAsync(async innerCt => await runAttempt(innerCt), ct).AsTask();
 
-        private async Task ExecutePipProcessAsync(Action<System.Diagnostics.ProcessStartInfo> configureArguments, CancellationToken ct)
+        private async Task ExecutePipProcessAsync(System.Collections.Generic.IReadOnlyList<string> arguments, CancellationToken ct)
         {
             var pythonExe = ResolvePythonExecutable();
 
             if (!System.IO.File.Exists(pythonExe))
                 throw new System.IO.FileNotFoundException("Python executable not found for pip install.", pythonExe);
 
-            var startInfo = new System.Diagnostics.ProcessStartInfo
+            int exitCode = await ExecutePipAttemptWithResilienceAsync(async innerCt =>
             {
-                FileName = pythonExe,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true
-            };
-            configureArguments(startInfo);
+                var startInfo = new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = pythonExe,
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true
+                };
+                foreach (var arg in arguments)
+                {
+                    startInfo.ArgumentList.Add(arg);
+                }
 
-            using var process = new System.Diagnostics.Process { StartInfo = startInfo };
-            process.OutputDataReceived += (s, e) => { if (e.Data != null) LogSyncActivity($"[PIP OUT] {e.Data}", LogLevel.Debug); };
-            process.ErrorDataReceived += (s, e) => { if (e.Data != null) LogSyncActivity($"[PIP ERR] {e.Data}", LogLevel.Debug); };
+                using var process = new System.Diagnostics.Process { StartInfo = startInfo };
+                process.OutputDataReceived += (s, e) => { if (e.Data != null) LogSyncActivity($"[PIP OUT] {e.Data}", LogLevel.Debug); };
+                process.ErrorDataReceived += (s, e) => { if (e.Data != null) LogSyncActivity($"[PIP ERR] {e.Data}", LogLevel.Debug); };
 
-            using var reg = ct.Register(() => { try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { } });
+                await using var reg = innerCt.Register(() => { try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { } });
 
-            await _resiliencePipeline.ExecuteAsync(async innerCt =>
-            {
                 process.Start();
                 // One Job Object per launch attempt (a retry starts the process again): if this app is killed abruptly, Windows closes the
                 // handle and ends the pip child too. Disposed when the attempt ends, i.e. after the process has exited or been killed.
@@ -1150,25 +1175,69 @@ namespace StockAnalyzer.Core.Services
                     try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
                     throw;
                 }
+
+                return process.ExitCode;
             }, ct);
 
-            if (process.ExitCode != 0)
-                throw new InvalidOperationException($"Pip command failed with exit code {process.ExitCode}");
+            if (exitCode != 0)
+                throw new InvalidOperationException($"Pip command failed with exit code {exitCode}");
+        }
+
+        /// <summary>The import check of multiple packages in one Python process; its time limit is <c>PythonImportProbeTimeout</c>.</summary>
+        private async Task<System.Collections.Generic.IReadOnlyDictionary<string, ModuleInstallState>> ProbeModulesAsync(
+            System.Collections.Generic.IEnumerable<string> importNames,
+            CancellationToken ct)
+        {
+            var results = new System.Collections.Generic.Dictionary<string, ModuleInstallState>(StringComparer.Ordinal);
+            var validNames = new System.Collections.Generic.List<string>();
+
+            foreach (var name in importNames)
+            {
+                if (string.IsNullOrWhiteSpace(name) || !ValidPythonModuleNameRegex.IsMatch(name))
+                {
+                    if (name != null)
+                    {
+                        results[name] = ModuleInstallState.Failed;
+                    }
+                    continue;
+                }
+
+                if (!results.ContainsKey(name))
+                {
+                    results[name] = ModuleInstallState.Failed;
+                    validNames.Add(name);
+                }
+            }
+
+            if (validNames.Count == 0)
+            {
+                return results;
+            }
+
+            var pythonExe = ResolvePythonExecutable();
+            if (!System.IO.File.Exists(pythonExe))
+            {
+                foreach (var name in validNames)
+                {
+                    results[name] = ModuleInstallState.Missing;
+                }
+                return results;
+            }
+
+            var batch = await ModuleInstallProbe.RunBatchAsync(pythonExe, validNames, _settings.PythonImportProbeTimeout, ct);
+            foreach (var kvp in batch)
+            {
+                results[kvp.Key] = kvp.Value;
+            }
+
+            return results;
         }
 
         /// <summary>The import check of one package; its time limit is <c>PythonImportProbeTimeout</c> (heavy packages must not be reported as missing because the check timed out).</summary>
         private async Task<ModuleInstallState> ProbeModuleAsync(string importName, CancellationToken ct)
         {
-            var pythonExe = ResolvePythonExecutable();
-
-            if (!System.IO.File.Exists(pythonExe)) return ModuleInstallState.Missing;
-
-            if (string.IsNullOrWhiteSpace(importName) || !ValidPythonModuleNameRegex.IsMatch(importName))
-            {
-                return ModuleInstallState.Failed;
-            }
-
-            return await ModuleInstallProbe.RunWithArgumentsAsync(pythonExe, ["-c", $"import {importName}"], _settings.PythonImportProbeTimeout, ct);
+            var batch = await ProbeModulesAsync(new[] { importName }, ct);
+            return batch.TryGetValue(importName, out var state) ? state : ModuleInstallState.Failed;
         }
 
         public void Run(Action<PyModule> action)

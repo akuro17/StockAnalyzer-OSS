@@ -216,9 +216,9 @@ public class LocalizationKeyCoverageTests
     }
 
     /// <summary>
-    /// <c>ScreenerViewModel</c> resolves its status messages from code (<c>LocalizationManager.Instance["..."]</c>), which the XAML scan never sees. The four messages of a scan
-    /// of indicators that compare two symbols (a refusal, or a comparison symbol without bars) are the ones this was added for; the literal keys are scanned from the source,
-    /// so keys added later are covered without editing this test.
+    /// <c>ScreenerViewModel</c> resolves its status messages from code (<c>LocalizationManager.Instance["..."]</c>), which the XAML scan never sees; the literal keys are
+    /// scanned from the source, so keys added later are covered without editing this test. The refusals of a condition come from <c>ScreenerUnavailableText</c> (shared with
+    /// the Ticker Dashboard) and are covered by their reason.
     /// </summary>
     [Fact]
     public void ScreenerViewModel_CodeReferencedLocalizationKeys_ResolveInEveryLocale()
@@ -232,15 +232,37 @@ public class LocalizationKeyCoverageTests
             .OrderBy(k => k, StringComparer.Ordinal)
             .ToList();
 
-        // Sentinels: the scan itself must work, and the two-symbol messages must be part of it.
-        Assert.True(keys.Count >= 6, $"Expected to scan >=6 Instance[\"...\"] keys from ScreenerViewModel.cs, found {keys.Count}.");
-        Assert.Contains("Screener_Status_TwoTickerOnlyDaily", keys);
-        Assert.Contains("Screener_Status_TwoTickerWithOtherFrames", keys);
-        Assert.Contains("Screener_Status_TwoTickerTooManySymbols", keys);
+        // Sentinel: the scan itself must work, and the one two-symbol message the view model still names must be part of it.
         Assert.Contains("Screener_Status_ComparisonSymbolMissing", keys);
-        Assert.Contains("Screener_Status_TwoTickerNeedsSymbol", keys);
 
         AssertKeysResolveInEveryLocale(keys, "ScreenerViewModel.cs");
+    }
+
+    [Fact]
+    public void FilterSettingsViewModel_CodeReferencedLocalizationKeys_ResolveInEveryLocale()
+    {
+        var source = File.ReadAllText(
+            Path.Combine(TestSolution.Root, "StockAnalyzer.Avalonia", "ViewModels", "Dialogs", "FilterSettingsViewModel.cs"));
+
+        var keys = Regex.Matches(source, @"""(FilterSettings_[A-Za-z0-9_]+)""")
+            .Select(m => m.Groups[1].Value)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(k => k, StringComparer.Ordinal)
+            .ToList();
+
+        Assert.True(keys.Count >= 11, $"Expected >= 11 FilterSettings_* keys in FilterSettingsViewModel.cs, found {keys.Count}.");
+        AssertKeysResolveInEveryLocale(keys, "FilterSettingsViewModel.cs");
+    }
+
+    [Fact]
+    public void EveryReasonAConditionCannotBeEvaluated_HasAMessageInEveryLocale()
+    {
+        var keys = Enum.GetValues<StockAnalyzer.Core.Services.Screener.ScreenerUnavailableReason>()
+            .Select(StockAnalyzer.Avalonia.Common.ScreenerUnavailableText.KeyOf)
+            .ToList();
+
+        Assert.Equal(keys.Count, keys.Distinct(StringComparer.Ordinal).Count());
+        AssertKeysResolveInEveryLocale(keys, "ScreenerUnavailableText.cs");
     }
 
     [Fact]

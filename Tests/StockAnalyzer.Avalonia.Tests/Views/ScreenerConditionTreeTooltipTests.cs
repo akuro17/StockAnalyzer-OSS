@@ -5,7 +5,7 @@ using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Threading;
 using StockAnalyzer.Avalonia.ViewModels.Screener;
-using StockAnalyzer.Avalonia.Views;
+using StockAnalyzer.Avalonia.Views.Screener;
 using StockAnalyzer.Core.Models.Screener;
 using Xunit;
 
@@ -26,8 +26,8 @@ public class ScreenerConditionTreeTooltipTests
     [AvaloniaFact]
     public void EmptyList_HasNoRowTooltip_AndTheContextMenuKeepsItsOwn()
     {
-        var screener = new ScreenerWindow();
-        var template = screener.DataTemplates.OfType<TreeDataTemplate>().Single(t => t.DataType == typeof(ScreenerConditionGroupViewModel));
+        var view = new ScreenerConditionTreeView();
+        var template = view.DataTemplates.OfType<TreeDataTemplate>().Single(t => t.DataType == typeof(ScreenerConditionGroupViewModel));
         var tree = new ScreenerConditionTreeViewModel(maxDepth: 4, maxNodes: 6, maxNameLength: 16);
         var row = (Border)template.Build(tree.Root)!;
         row.DataContext = tree.Root;
@@ -52,7 +52,6 @@ public class ScreenerConditionTreeTooltipTests
         finally
         {
             host.Close();
-            screener.Close();
         }
     }
 }

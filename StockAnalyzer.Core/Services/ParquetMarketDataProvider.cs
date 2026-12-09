@@ -175,111 +175,111 @@ public class ParquetMarketDataProvider : IMarketDataProvider
     };
 
     private const string KnownMetadataSelectSql = $@"
-                            ? as {ColShortName}, 
-                            ? as {ColLongName}, 
-                            ? as {ColRegion}, 
-                            ? as {ColSector}, 
-                            ? as {ColIndustry}, 
-                            ? as {ColCurrency}, 
-                            ? as {ColCurrentPrice}, 
-                            ? as {ColLastClose},
-                            ? as {ColReturnOnEquity},
-                            ? as {ColReturnOnAssets},
-                            ? as {ColGrossMargins},
-                            ? as {ColOperatingMargins},
-                            ? as {ColProfitMargins},
-                            ? as {ColCurrentRatio},
-                            ? as {ColDebtToEquity},
-                            ? as {ColEbitda},
-                            ? as {ColFreeCashflow},
-                            ? as {ColOperatingCashflow},
-                            ? as {ColTrailingPE},
-                            ? as {ColForwardPE},
-                            ? as {ColPriceToBook},
-                            ? as {ColTrailingEps},
-                            ? as {ColForwardEps},
-                            ? as {ColBookValue},
-                            ? as {ColSharesOutstanding},
-                            ? as {ColFloatShares},
-                            ? as {ColShortRatio},
-                            ? as {ColShortPercentOfFloat},
-                            ? as {ColHeldPercentInsiders},
-                            ? as {ColHeldPercentInstitutions},
-                            ? as {ColLongBusinessSummary},
-                            ? as {ColFullTimeEmployees},
-                            ? as {ColFiftyTwoWeekHigh},
-                            ? as {ColFiftyTwoWeekLow},
-                            ? as {ColRevenueGrowth},
-                            ? as {ColEarningsGrowth},
-                            ? as {ColEnterpriseValue},
-                            ? as {ColEnterpriseToEbitda},
-                            ? as {ColBeta},
-                            ? as {ColPayoutRatio},
-                            ? as {ColDividendRate},
-                            ? as {ColDividendYield},
-                            ? as {ColTotalDebt},
-                            ? as {ColTotalCash},
-                            ? as {ColTotalRevenue},
-                            ? as {ColMarketCap},
-                            ? as {ColPbrCalculated},
-                            ? as {ColDividendYieldCalculated},
-                            ? as {ColEarningsYield},
-                            ? as {ColFcfYield},
-                            ? as {ColFcfMargin},
-                            ? as {ColNetDebt},
-                            ? as {ColNetDebtToEbitda},
-                            ? as {ColDividendCoverage},
-                            ? as {ColPctFromFiftyTwoWeekHigh},
-                            ? as {ColFloatRatio},
-                            ? as {ColMarketCapPerEmployee},
-                            ? as {ColPegRatio},
-                            ? as {ColOperatingCashFlowYield},
-                            ? as {ColNetCashRatio},
-                            ? as {ColPriceToSalesTrailing12Months},
-                            ? as {ColEnterpriseToRevenue},
-                            ? as {ColEbitdaMargins},
-                            ? as {ColQuickRatio},
-                            ? as {ColAverageVolume},
-                            ? as {ColPriceToCashFlowRatio},
-                            ? as {ColNetDebtEquityRatio},
-                            ? as {ColFiftyTwoWeekRangePosition},
-                            ? as {ColDailyTurnoverRate},
-                            ? as {ColAverageTurnoverRate},
-                            ? as {ColDailyFloatShareTurnoverRatio},
-                            ? as {ColAverageFloatTurnover},
-                            ? as {ColQuoteType},
-                            ? as {ColExchangeTimezoneName},
-                            ? as {ColGmtOffSetMilliseconds},
-                            ? as {ColExDividendDate},
-                            ? as {ColLastFiscalYearEnd},
-                            ? as {ColMostRecentQuarter},
-                            ? as {ColTargetHighPrice},
-                            ? as {ColTargetLowPrice},
-                            ? as {ColTargetMeanPrice},
-                            ? as {ColTargetMedianPrice},
-                            ? as {ColRecommendationKey},
-                            ? as {ColRecommendationMean},
-                            ? as {ColNumberOfAnalystOpinions},
+                            CAST(? AS VARCHAR) as {ColShortName},
+                            CAST(? AS VARCHAR) as {ColLongName},
+                            CAST(? AS VARCHAR) as {ColRegion},
+                            CAST(? AS VARCHAR) as {ColSector},
+                            CAST(? AS VARCHAR) as {ColIndustry},
+                            CAST(? AS VARCHAR) as {ColCurrency},
+                            CAST(? AS DOUBLE) as {ColCurrentPrice},
+                            CAST(? AS DOUBLE) as {ColLastClose},
+                            CAST(? AS DOUBLE) as {ColReturnOnEquity},
+                            CAST(? AS DOUBLE) as {ColReturnOnAssets},
+                            CAST(? AS DOUBLE) as {ColGrossMargins},
+                            CAST(? AS DOUBLE) as {ColOperatingMargins},
+                            CAST(? AS DOUBLE) as {ColProfitMargins},
+                            CAST(? AS DOUBLE) as {ColCurrentRatio},
+                            CAST(? AS DOUBLE) as {ColDebtToEquity},
+                            CAST(? AS DOUBLE) as {ColEbitda},
+                            CAST(? AS DOUBLE) as {ColFreeCashflow},
+                            CAST(? AS DOUBLE) as {ColOperatingCashflow},
+                            CAST(? AS DOUBLE) as {ColTrailingPE},
+                            CAST(? AS DOUBLE) as {ColForwardPE},
+                            CAST(? AS DOUBLE) as {ColPriceToBook},
+                            CAST(? AS DOUBLE) as {ColTrailingEps},
+                            CAST(? AS DOUBLE) as {ColForwardEps},
+                            CAST(? AS DOUBLE) as {ColBookValue},
+                            CAST(? AS DOUBLE) as {ColSharesOutstanding},
+                            CAST(? AS DOUBLE) as {ColFloatShares},
+                            CAST(? AS DOUBLE) as {ColShortRatio},
+                            CAST(? AS DOUBLE) as {ColShortPercentOfFloat},
+                            CAST(? AS DOUBLE) as {ColHeldPercentInsiders},
+                            CAST(? AS DOUBLE) as {ColHeldPercentInstitutions},
+                            CAST(? AS VARCHAR) as {ColLongBusinessSummary},
+                            CAST(? AS BIGINT) as {ColFullTimeEmployees},
+                            CAST(? AS DOUBLE) as {ColFiftyTwoWeekHigh},
+                            CAST(? AS DOUBLE) as {ColFiftyTwoWeekLow},
+                            CAST(? AS DOUBLE) as {ColRevenueGrowth},
+                            CAST(? AS DOUBLE) as {ColEarningsGrowth},
+                            CAST(? AS DOUBLE) as {ColEnterpriseValue},
+                            CAST(? AS DOUBLE) as {ColEnterpriseToEbitda},
+                            CAST(? AS DOUBLE) as {ColBeta},
+                            CAST(? AS DOUBLE) as {ColPayoutRatio},
+                            CAST(? AS DOUBLE) as {ColDividendRate},
+                            CAST(? AS DOUBLE) as {ColDividendYield},
+                            CAST(? AS DOUBLE) as {ColTotalDebt},
+                            CAST(? AS DOUBLE) as {ColTotalCash},
+                            CAST(? AS DOUBLE) as {ColTotalRevenue},
+                            CAST(? AS DOUBLE) as {ColMarketCap},
+                            CAST(? AS DOUBLE) as {ColPbrCalculated},
+                            CAST(? AS DOUBLE) as {ColDividendYieldCalculated},
+                            CAST(? AS DOUBLE) as {ColEarningsYield},
+                            CAST(? AS DOUBLE) as {ColFcfYield},
+                            CAST(? AS DOUBLE) as {ColFcfMargin},
+                            CAST(? AS DOUBLE) as {ColNetDebt},
+                            CAST(? AS DOUBLE) as {ColNetDebtToEbitda},
+                            CAST(? AS DOUBLE) as {ColDividendCoverage},
+                            CAST(? AS DOUBLE) as {ColPctFromFiftyTwoWeekHigh},
+                            CAST(? AS DOUBLE) as {ColFloatRatio},
+                            CAST(? AS DOUBLE) as {ColMarketCapPerEmployee},
+                            CAST(? AS DOUBLE) as {ColPegRatio},
+                            CAST(? AS DOUBLE) as {ColOperatingCashFlowYield},
+                            CAST(? AS DOUBLE) as {ColNetCashRatio},
+                            CAST(? AS DOUBLE) as {ColPriceToSalesTrailing12Months},
+                            CAST(? AS DOUBLE) as {ColEnterpriseToRevenue},
+                            CAST(? AS DOUBLE) as {ColEbitdaMargins},
+                            CAST(? AS DOUBLE) as {ColQuickRatio},
+                            CAST(? AS DOUBLE) as {ColAverageVolume},
+                            CAST(? AS DOUBLE) as {ColPriceToCashFlowRatio},
+                            CAST(? AS DOUBLE) as {ColNetDebtEquityRatio},
+                            CAST(? AS DOUBLE) as {ColFiftyTwoWeekRangePosition},
+                            CAST(? AS DOUBLE) as {ColDailyTurnoverRate},
+                            CAST(? AS DOUBLE) as {ColAverageTurnoverRate},
+                            CAST(? AS DOUBLE) as {ColDailyFloatShareTurnoverRatio},
+                            CAST(? AS DOUBLE) as {ColAverageFloatTurnover},
+                            CAST(? AS VARCHAR) as {ColQuoteType},
+                            CAST(? AS VARCHAR) as {ColExchangeTimezoneName},
+                            CAST(? AS BIGINT) as {ColGmtOffSetMilliseconds},
+                            CAST(? AS BIGINT) as {ColExDividendDate},
+                            CAST(? AS BIGINT) as {ColLastFiscalYearEnd},
+                            CAST(? AS BIGINT) as {ColMostRecentQuarter},
+                            CAST(? AS DOUBLE) as {ColTargetHighPrice},
+                            CAST(? AS DOUBLE) as {ColTargetLowPrice},
+                            CAST(? AS DOUBLE) as {ColTargetMeanPrice},
+                            CAST(? AS DOUBLE) as {ColTargetMedianPrice},
+                            CAST(? AS VARCHAR) as {ColRecommendationKey},
+                            CAST(? AS DOUBLE) as {ColRecommendationMean},
+                            CAST(? AS BIGINT) as {ColNumberOfAnalystOpinions},
                             CAST(? AS TIMESTAMP) as {ColMetadataLastUpdated},
-                            ? as {ColTag},
-                            ? as {ColLongPrice},
-                            ? as {ColExitLong},
-                            ? as {ColStopLossLong},
-                            ? as {ColShortPrice},
-                            ? as {ColExitShort},
-                            ? as {ColStopLossShort},
-                            ? as {ColEntryPrice},
-                            ? as {ColTargetPrice},
-                            ? as {ColStopLoss},
-                            ? as {ColNotes},
-                            ? as {ColReminder},
-                            ? as {ColIsLong},
-                            ? as {ColIsTPLong},
-                            ? as {ColIsSLLong},
-                            ? as {ColIsShort},
-                            ? as {ColIsTPShort},
-                            ? as {ColIsSLShort},
-                            ? as {ColMetadataVersion}";
+                            CAST(? AS VARCHAR) as {ColTag},
+                            CAST(? AS DOUBLE) as {ColLongPrice},
+                            CAST(? AS DOUBLE) as {ColExitLong},
+                            CAST(? AS DOUBLE) as {ColStopLossLong},
+                            CAST(? AS DOUBLE) as {ColShortPrice},
+                            CAST(? AS DOUBLE) as {ColExitShort},
+                            CAST(? AS DOUBLE) as {ColStopLossShort},
+                            CAST(? AS DOUBLE) as {ColEntryPrice},
+                            CAST(? AS DOUBLE) as {ColTargetPrice},
+                            CAST(? AS DOUBLE) as {ColStopLoss},
+                            CAST(? AS VARCHAR) as {ColNotes},
+                            CAST(? AS VARCHAR) as {ColReminder},
+                            CAST(? AS BOOLEAN) as {ColIsLong},
+                            CAST(? AS BOOLEAN) as {ColIsTPLong},
+                            CAST(? AS BOOLEAN) as {ColIsSLLong},
+                            CAST(? AS BOOLEAN) as {ColIsShort},
+                            CAST(? AS BOOLEAN) as {ColIsTPShort},
+                            CAST(? AS BOOLEAN) as {ColIsSLShort},
+                            CAST(? AS BIGINT) as {ColMetadataVersion}";
 
     public ParquetMarketDataProvider(
         DuckDBConnectionManager dbManager,
@@ -649,6 +649,7 @@ public class ParquetMarketDataProvider : IMarketDataProvider
         {
             await _resiliencePipeline.ExecuteAsync(async ct =>
             {
+                candles.Clear();
                 var sw = Stopwatch.StartNew();
                 var connection = _dbManager.GetConnection();
 
@@ -884,6 +885,7 @@ public class ParquetMarketDataProvider : IMarketDataProvider
             var sw = Stopwatch.StartNew();
             await _resiliencePipeline.ExecuteAsync(async ct =>
             {
+                results.Clear();
                 var connection = _dbManager.GetConnection();
                 if (connection is not DbConnection dbConnection)
                 {
@@ -1127,8 +1129,11 @@ public class ParquetMarketDataProvider : IMarketDataProvider
             {
                 await SaveMetadataToDiskAsync(canonical, meta);
             }
+            else
+            {
+                _metadataCache[canonical] = (meta, DateTime.UtcNow);
+            }
 
-            _metadataCache[canonical] = (meta, DateTime.UtcNow);
             return meta;
         }
         finally
@@ -1145,6 +1150,9 @@ public class ParquetMarketDataProvider : IMarketDataProvider
             _logger.LogWarning("Cannot save strategy metadata: Invalid ticker symbol '{Ticker}'", ticker);
             throw new ArgumentException($"Invalid ticker symbol '{ticker}'.", nameof(ticker));
         }
+
+        var finalPath = GetCanonicalMetadataFilePath(canonical);
+        using var gate = await Common.SerializedPathGate.AcquireAsync(finalPath);
 
         var loadResult = await TryLoadStoredMetadataAsync(canonical);
         if (loadResult.ReadFailed)
@@ -1173,7 +1181,7 @@ public class ParquetMarketDataProvider : IMarketDataProvider
             IsTPShort = isTPShort ?? existing.IsTPShort,
             IsSLShort = isSLShort ?? existing.IsSLShort
         };
-        await SaveMetadataAsync(canonical, updated);
+        await SaveMetadataToDiskUnlockedAsync(canonical, updated, updateTagCache: true);
     }
 
     public async Task SaveStrategyMetadataAsync(string ticker, decimal? entryPrice, decimal? targetPrice, decimal? stopLoss, string? notes)
@@ -1181,21 +1189,21 @@ public class ParquetMarketDataProvider : IMarketDataProvider
         await SaveStrategyMetadataAsync(ticker, entryPrice, targetPrice, stopLoss, null, null, null, notes);
     }
 
-    public Task SaveMetadataAsync(string ticker, TickerMetadata meta)
+    public async Task SaveMetadataAsync(string ticker, TickerMetadata meta)
     {
         if (!TryNormalizeMetadataSymbol(ticker, out var canonical))
         {
             _logger.LogWarning("Cannot save metadata: Invalid ticker symbol '{Ticker}'", ticker);
-            return Task.CompletedTask;
+            return;
         }
 
-        if (meta.Tag != null)
-        {
-            _userTags[canonical] = meta.Tag;
-        }
-        _metadataCache[canonical] = (meta, DateTime.UtcNow);
-        return SaveMetadataToDiskAsync(canonical, meta);
+        var finalPath = GetCanonicalMetadataFilePath(canonical);
+        using var gate = await Common.SerializedPathGate.AcquireAsync(finalPath);
+        await SaveMetadataToDiskUnlockedAsync(canonical, meta, updateTagCache: true);
     }
+
+    private string GetCanonicalMetadataFilePath(string canonical) =>
+        Path.Combine(_metadataPath, $"{canonical}{ReinforcementLearning.RlLocalParquetReader.MetadataFileSuffix}");
 
     private async Task SaveMetadataToDiskAsync(string ticker, TickerMetadata meta)
     {
@@ -1205,7 +1213,15 @@ public class ParquetMarketDataProvider : IMarketDataProvider
             return;
         }
 
-        if (string.IsNullOrEmpty(meta.Tag))
+        var finalPath = GetCanonicalMetadataFilePath(canonical);
+        using var gate = await Common.SerializedPathGate.AcquireAsync(finalPath);
+        await SaveMetadataToDiskUnlockedAsync(canonical, meta, updateTagCache: false);
+    }
+
+    private async Task SaveMetadataToDiskUnlockedAsync(string canonical, TickerMetadata meta, bool updateTagCache)
+    {
+        string? explicitTag = meta.Tag;
+        if (explicitTag == null)
         {
             if (_userTags.TryGetValue(canonical, out var userTag) && !string.IsNullOrEmpty(userTag))
             {
@@ -1215,10 +1231,6 @@ public class ParquetMarketDataProvider : IMarketDataProvider
             {
                 meta = meta with { Tag = cached.Meta.Tag };
             }
-        }
-        else
-        {
-            _userTags[canonical] = meta.Tag;
         }
 
         var strategy = UserStrategyMetadataRepository.Instance.GetCachedStrategy(canonical);
@@ -1250,8 +1262,8 @@ public class ParquetMarketDataProvider : IMarketDataProvider
         {
             try { Directory.CreateDirectory(_metadataPath); } catch { /* Ignore creation errors, will fail on save */ }
         }
-        var finalPath = Path.Combine(_metadataPath, $"{canonical}{ReinforcementLearning.RlLocalParquetReader.MetadataFileSuffix}");
-        var tempPath = finalPath + ".tmp";
+        var finalPath = GetCanonicalMetadataFilePath(canonical);
+        var tempPath = $"{finalPath}.{Guid.NewGuid():N}.tmp";
         var duckDbPath = tempPath.Replace("\\", "/");
 
         try
@@ -1401,6 +1413,16 @@ public class ParquetMarketDataProvider : IMarketDataProvider
                     {
                         File.Move(tempPath, finalPath);
                     }
+
+                    if (updateTagCache || !string.IsNullOrEmpty(explicitTag))
+                    {
+                        if (explicitTag != null)
+                        {
+                            _userTags[canonical] = explicitTag;
+                        }
+                    }
+                    _metadataCache[canonical] = (meta, DateTime.UtcNow);
+
                     _logger.LogTrace("Saved metadata for {Ticker} to disk.", canonical);
 
                     // Post-commit cleanup only: remove superseded dot-alias file once the canonical file is safely committed.
@@ -1424,9 +1446,11 @@ public class ParquetMarketDataProvider : IMarketDataProvider
         }
         catch (Exception ex)
         {
-            // Cleanup incomplete temp file
-            try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
             _logger.LogError(ex, "Failed to save metadata to disk for {Ticker}", canonical);
+        }
+        finally
+        {
+            Common.BestEffortFile.TryDelete(tempPath);
         }
     }
 
@@ -1762,9 +1786,13 @@ public class ParquetMarketDataProvider : IMarketDataProvider
                     var result = await command.ExecuteScalarAsync();
                     if (result != null && result != DBNull.Value)
                     {
-                        if (DateTime.TryParse(result.ToString(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var dt))
+                        if (DateTime.TryParse(
+                                result.ToString(),
+                                System.Globalization.CultureInfo.InvariantCulture,
+                                System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal,
+                                out var dt))
                         {
-                            return new System.DateTimeOffset(dt, TimeSpan.Zero);
+                            return new System.DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc));
                         }
                     }
                 }
@@ -1786,26 +1814,13 @@ public class ParquetMarketDataProvider : IMarketDataProvider
         }
     }
 
-    private static volatile Dictionary<string, int>? _cachedMetadataColumnMap;
-
     private static Dictionary<string, int> GetColumnMap(DbDataReader reader)
     {
-        var cached = _cachedMetadataColumnMap;
-        if (cached != null && cached.Count == reader.FieldCount && reader.FieldCount > 0)
-        {
-            if (cached.TryGetValue(reader.GetName(0), out int idx0) && idx0 == 0 &&
-                cached.TryGetValue(reader.GetName(reader.FieldCount - 1), out int idxLast) && idxLast == reader.FieldCount - 1)
-            {
-                return cached;
-            }
-        }
-
         var map = new Dictionary<string, int>(reader.FieldCount, StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < reader.FieldCount; i++)
         {
             map[reader.GetName(i)] = i;
         }
-        _cachedMetadataColumnMap = map;
         return map;
     }
 

@@ -316,4 +316,11 @@ public sealed class McpLimits
     /// Defaults to <see cref="BacktestReport.SqnWarningMinTrades"/>, the rule the report's own SQN warning uses. Standard value: 30.
     /// </summary>
     public int BacktestMinTradesForConfidence { get; set; } = BacktestReport.SqnWarningMinTrades;
+
+    /// <summary>
+    /// Share of the active performance profile's working-memory budget and parallelism allocated to the read-only / MCP host
+    /// when co-hosted with the GUI (<c>0.5</c> by default; validated strictly within <c>[0.1, 1.0]</c>). Set to <c>1.0</c> in
+    /// admin <c>appsettings.json</c> for standalone MCP-only deployments. Blocked from <c>user_mcpserver_settings.json</c>.
+    /// </summary>
+    public double HostMemoryShareRatio { get; set; } = DynamicResourceBoundsCalculator.DefaultReadOnlyHostMemoryShareRatio;
 }

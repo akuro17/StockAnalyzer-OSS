@@ -272,4 +272,18 @@ public class CoreArimaIndicatorTests
         Assert.InRange(selectedP[29]!.Value, 0m, 2m);
         Assert.NotNull(result.MainValues[29]);
     }
+
+    [Fact]
+    public void Calculate_ExtremePriceMagnitude_DoesNotThrowOverflowException()
+    {
+        var indicator = new CoreArimaIndicator();
+        indicator.Configure(new CoreArimaParameter { Period = 15, P = 1, D = 1, Q = 0 });
+
+        var candles = GenerateCandles(25, startPrice: 1_000_000_000_000_000m, seed: 7);
+        var result = indicator.Calculate(candles);
+
+        Assert.True(result.IsSuccessful);
+        Assert.Equal(25, result.MainValues.Count);
+        Assert.True(result.MainValues.Skip(14).All(v => v.HasValue));
+    }
 }

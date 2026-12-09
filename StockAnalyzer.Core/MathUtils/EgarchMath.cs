@@ -138,7 +138,11 @@ public static class EgarchMath
             weight *= BackcastDecay;
         }
         double backcast = weighted / weightSum;
-        if (!(backcast > 0.0))
+        double minVariance = meanSquare / MinVarianceDivisor;
+        double maxVariance = MaxVarianceMultiplier * (1.0 + maxSquare);
+        if (!(backcast > 0.0) || !double.IsFinite(backcast)
+            || !(minVariance > 0.0) || !double.IsFinite(minVariance)
+            || !(maxVariance > minVariance) || !double.IsFinite(maxVariance))
         {
             return false;
         }
@@ -146,8 +150,8 @@ public static class EgarchMath
         initialization = new EgarchInitialization(
             Math.Log(backcast),
             Math.Log(meanSquare),
-            meanSquare / MinVarianceDivisor,
-            MaxVarianceMultiplier * (1.0 + maxSquare));
+            minVariance,
+            maxVariance);
         return true;
     }
 
@@ -213,6 +217,10 @@ public static class EgarchMath
         }
 
         int k = ParameterCount(p, q);
+        if (k > MathBufferLimits.StackAllocThreshold)
+        {
+            throw new ArgumentOutOfRangeException(nameof(p), $"Total EGARCH parameter count {k} exceeds threshold {MathBufferLimits.StackAllocThreshold}.");
+        }
         if (theta.Length != k)
         {
             throw new ArgumentException($"theta must have length {k}.", nameof(theta));
@@ -369,6 +377,11 @@ public static class EgarchMath
                 ln += theta[betaStart + j] * (t - 1 - j < 0 ? init.LogBackcast : lnSigma2[t - 1 - j]);
             }
 
+            if (!double.IsFinite(ln))
+            {
+                return double.NegativeInfinity;
+            }
+
             ln = Math.Min(ln, LogVarianceCeiling);
             double variance = Math.Exp(ln);
             if (variance <= init.MinVariance)
@@ -381,6 +394,8 @@ public static class EgarchMath
                 variance = init.MaxVariance + Math.Log(variance) - Math.Log(init.MaxVariance);
                 RecordGuard(t, guardCheckFrom, ref firstGuardedIndex);
             }
+            // Taken from the variance even when no bound applied: log(exp(x)) can differ from x in the last bits, and the
+            // fitted values (pinned by ScreenerDefaultParameterCacheParityTests) depend on it.
             ln = Math.Log(variance);
             lnSigma2[t] = ln;
 

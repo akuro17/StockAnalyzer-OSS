@@ -27,6 +27,8 @@ public class PolylineObject : RelativeGeometricRenderer, IDrawingCalculatedValue
     public bool IsSmooth { get; set; } = false;
     public double Tension { get; set; } = BezierSplineMath.DefaultTension;
 
+    private static readonly SKTypeface LabelTypeface = SKTypeface.FromFamilyName("Arial", SKFontStyle.Bold);
+
     private readonly SKPaint _cachedTextPaint;
 
     public PolylineObject()
@@ -36,7 +38,7 @@ public class PolylineObject : RelativeGeometricRenderer, IDrawingCalculatedValue
         _cachedTextPaint = new SKPaint
         {
             IsAntialias = true,
-            Typeface = SKTypeface.FromFamilyName("Arial", SKFontStyle.Bold)
+            Typeface = LabelTypeface
         };
     }
 

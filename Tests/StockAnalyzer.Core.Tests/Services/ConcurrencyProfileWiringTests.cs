@@ -154,6 +154,8 @@ public sealed class ConcurrencyProfileWiringTests : IDisposable
 
         Assert.Equal(8, ReadOnlyDuckDbConnectionPool.ResolveProfilePoolSize(baseResources, processorCountOverride: 4));
         Assert.Equal(32, ReadOnlyDuckDbConnectionPool.ResolveProfilePoolSize(baseResources, processorCountOverride: 64));
+        Assert.Equal(16, ReadOnlyDuckDbConnectionPool.ResolveProfilePoolSize(baseResources, processorCountOverride: 64, hostMemoryShareRatio: 0.5));
+        Assert.Equal(ReadOnlyDuckDbConnectionPool.MinDefaultPoolSize, ReadOnlyDuckDbConnectionPool.ResolveProfilePoolSize(baseResources, processorCountOverride: 4, hostMemoryShareRatio: 0.1));
 
         var snapshot = new HardwareCapabilitySnapshot(ProcessorCount: 32, TotalAvailableMemoryBytes: 32L * 1024 * 1024 * 1024, Is64BitProcess: true);
         var profileService = CreateProfileService(snapshot);

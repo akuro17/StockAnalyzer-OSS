@@ -90,6 +90,8 @@ public class TimeAtPriceObject : IChartObject, IDisposable, IDrawingCalculatedVa
     public SKColor SkiaPocColor => new SKColor(EffectivePocColor.R, EffectivePocColor.G, EffectivePocColor.B, (byte)(255 * Opacity));
     public SKColor SkiaFillColor => new SKColor(FillColor.R, FillColor.G, FillColor.B, (byte)Math.Clamp((int)(255 * (FillOpacity / 100.0)), 0, 255));
 
+    private static readonly SKPathEffect PreviewDashEffect = SKPathEffect.CreateDash(new float[] { 4, 4 }, 0);
+
     // Reused across Render() calls (ZeroAllocation Render Loop)
     private readonly SKPaint _previewPaint = new SKPaint { Style = SKPaintStyle.Stroke, IsAntialias = true };
     private readonly SKPaint _profilePaint = new SKPaint { Style = SKPaintStyle.Fill };
@@ -346,7 +348,7 @@ public class TimeAtPriceObject : IChartObject, IDisposable, IDrawingCalculatedVa
 
         _previewPaint.Color = new SKColor(Color.R, Color.G, Color.B, 120);
         _previewPaint.StrokeWidth = (float)Thickness;
-        _previewPaint.PathEffect = SKPathEffect.CreateDash(new float[] { 4, 4 }, 0);
+        _previewPaint.PathEffect = PreviewDashEffect;
 
         canvas.DrawLine(left, clip.Top, left, clip.Bottom, _previewPaint);
         canvas.DrawLine(right, clip.Top, right, clip.Bottom, _previewPaint);

@@ -16,8 +16,10 @@ public sealed class MonitoringSharedDefinitionsTests
     [Theory]
     [InlineData(32, true)]                    // ERROR_SHARING_VIOLATION
     [InlineData(33, true)]                    // ERROR_LOCK_VIOLATION
-    [InlineData(11, true)]                    // EAGAIN
+    [InlineData(11, true)]                    // EAGAIN (Linux)
+    [InlineData(35, true)]                    // EAGAIN / EWOULDBLOCK (macOS)
     [InlineData(unchecked((int)0x80070020), true)]   // the same code as an HRESULT
+    [InlineData(34, false)]
     [InlineData(5, false)]                    // access denied is not "held by another owner"
     [InlineData(0, false)]
     public void FileLockViolation_RecognizesTheHeldFileCodes_AsTheOneSharedPredicate(int hresult, bool held) =>

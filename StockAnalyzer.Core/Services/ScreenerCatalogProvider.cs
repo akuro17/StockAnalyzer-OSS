@@ -22,7 +22,7 @@ public class ScreenerCatalogProvider : IScreenerCatalogProvider
     private readonly ConcurrentDictionary<IndicatorType, CoreIndicatorSettings> _defaultSettingsCache = new();
 
     public IReadOnlyList<ScreenerCatalogItem> GetCatalogItems(IIndicatorFactory? indicatorFactory = null)
-        => BuildCatalogItems(indicatorFactory, BacktestIndicatorEligibility.IsTypeBlocked);
+        => BuildCatalogItems(indicatorFactory, ScreenerIndicatorEligibility.IsTypeBlockedForScatter);
 
     /// <inheritdoc />
     public IReadOnlyList<ScreenerCatalogItem> GetCatalogItemsForScreener(IIndicatorFactory? indicatorFactory = null)

@@ -70,7 +70,6 @@ public partial class IndicatorRegistrationViewModel : ViewModelBase, IDisposable
     private static readonly ConcurrentDictionary<Type, PropertyInfo[]> _propertyCache = new();
     private readonly IIndicatorFactory? _indicatorFactory;
     private readonly IScreenerCatalogProvider _catalogProvider;
-    private readonly bool _offersTwoSymbolIndicatorsOfTheScreener;
     private readonly ILocalizationService _localizationService;
     private readonly ILogger<IndicatorRegistrationViewModel> _logger;
     private readonly ITemplateService? _templateService;
@@ -79,6 +78,13 @@ public partial class IndicatorRegistrationViewModel : ViewModelBase, IDisposable
     private readonly IDialogService? _dialogService;
     private CancellationTokenSource? _searchDebounceTokenSource;
     private bool _isDisposed;
+
+    /// <summary>The messages of this registration surface (refused conditions and templates, limits); shown by <c>IndicatorRegistrationView</c>, or by the host when
+    /// it clears <see cref="IsToastOverlayVisible"/>.</summary>
+    public IToastNotificationService? ToastService => _toastService;
+
+    /// <summary>False for a host that shows <see cref="ToastService"/> itself.</summary>
+    public bool IsToastOverlayVisible { get; set; } = true;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsNotTemplatesSelected))]
@@ -376,8 +382,52 @@ public partial class IndicatorRegistrationViewModel : ViewModelBase, IDisposable
         return true;
     }
 
+    // True while LoadConditionTree fills RegisteredEntries from the tree it has just loaded: those changes must not be mirrored back into it.
+    private bool _isLoadingConditionTree;
+
+    /// <summary>
+    /// Replaces the Filters tree with <paramref name="tree"/> and <see cref="RegisteredEntries"/> with its entries, in depth-first order. A tree over the depth or node
+    /// limit changes nothing, shows the limit message and returns false.
+    /// </summary>
+    public bool LoadConditionTree(ScreenerConditionGroup tree)
+    {
+        ArgumentNullException.ThrowIfNull(tree);
+        try
+        {
+            ConditionTree.Load(tree);
+        }
+        catch (ArgumentException ex)
+        {
+            _logger.LogWarning(ex, "A condition tree exceeds the limits and was not loaded");
+            _toastService?.ShowNotification(ConditionLimitText());
+            return false;
+        }
+
+        _isLoadingConditionTree = true;
+        try
+        {
+            RegisteredEntries.Clear();
+            foreach (ScreenerIndicatorEntry entry in EntriesOf(tree))
+            {
+                RegisteredEntries.Add(entry);
+            }
+        }
+        finally
+        {
+            _isLoadingConditionTree = false;
+        }
+
+        RegisterIndicatorCommand.NotifyCanExecuteChanged();
+        return true;
+    }
+
+    private static IEnumerable<ScreenerIndicatorEntry> EntriesOf(ScreenerConditionGroup group) =>
+        group.Children.SelectMany(child => child is ScreenerConditionLeaf leaf ? new[] { leaf.Entry } : EntriesOf((ScreenerConditionGroup)child));
+
     private void OnRegisteredEntriesChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
     {
+        if (_isLoadingConditionTree) return;
+
         switch (e.Action)
         {
             case System.Collections.Specialized.NotifyCollectionChangedAction.Add:
@@ -442,8 +492,8 @@ public partial class IndicatorRegistrationViewModel : ViewModelBase, IDisposable
     // ===== Common Available TimeFrames =====
 
     /// <summary>
-    /// The frames a condition can be registered on. By default only Day: a host that evaluates every condition on daily bars (the ticker-notes dialog) would store but
-    /// ignore a weekly or monthly choice - a "[W1]" label must mean weekly data. The Screener, which reads the bars of each side's own frame, widens the list with
+    /// The frames a condition can be registered on. By default only Day: a host that evaluated every condition on daily bars would store but ignore a weekly or monthly
+    /// choice - a "[W1]" label must mean weekly data. The Screener and the Ticker Dashboard, which read the bars of each side's own frame, widen the list with
     /// <see cref="UseSideTimeFrames"/>.
     /// </summary>
     public IReadOnlyList<TimeFrameItem> AvailableTimeFrames { get; private set; } = new[]
@@ -486,12 +536,10 @@ public partial class IndicatorRegistrationViewModel : ViewModelBase, IDisposable
         ITemplateService? templateService = null,
         IToastNotificationService? toastService = null,
         StockAnalyzer.Core.Services.IStockAnalyzerSettings? settings = null,
-        IDialogService? dialogService = null,
-        bool offersTwoSymbolIndicatorsOfTheScreener = true)
+        IDialogService? dialogService = null)
     {
         _indicatorFactory = indicatorFactory ?? App.Current?.Services?.GetService<IIndicatorFactory>();
         _catalogProvider = catalogProvider ?? new ScreenerCatalogProvider();
-        _offersTwoSymbolIndicatorsOfTheScreener = offersTwoSymbolIndicatorsOfTheScreener;
         _localizationService = localizationService
             ?? App.Current?.Services?.GetService<ILocalizationService>()
             ?? (LocalizationManager.Instance != null ? new LocalizationService() : NullLocalizationService.Instance);
@@ -587,9 +635,7 @@ public partial class IndicatorRegistrationViewModel : ViewModelBase, IDisposable
     private void BuildCatalog()
     {
         _allCatalogItems.Clear();
-        var items = _offersTwoSymbolIndicatorsOfTheScreener
-            ? _catalogProvider.GetCatalogItemsForScreener(_indicatorFactory)
-            : _catalogProvider.GetCatalogItems(_indicatorFactory);
+        var items = _catalogProvider.GetCatalogItemsForScreener(_indicatorFactory);
         _allCatalogItems.AddRange(items.Where(item => item.CategoryType != ScreenerItemCategoryType.Criteria));
         ApplyFilters();
     }
@@ -1052,46 +1098,6 @@ public partial class IndicatorRegistrationViewModel : ViewModelBase, IDisposable
     }
 
     /// <summary>True (after telling the user) when the template carries an Offset outside the accepted range; the template is then not applied at all.</summary>
-    /// <summary>
-    /// The localized error naming the first template condition that uses an indicator this host does not offer (the Screener-only two-symbol indicators when
-    /// <c>offersTwoSymbolIndicatorsOfTheScreener</c> is false), or null when there is none. The right side counts only when the condition compares against an indicator.
-    /// </summary>
-    private string? FindTemplateIndicatorNotOffered(ScreenerIndicatorTemplate template)
-    {
-        if (_offersTwoSymbolIndicatorsOfTheScreener)
-            return null;
-
-        for (int i = 0; i < template.Entries.Count; i++)
-        {
-            var entry = template.Entries[i];
-            ScreenerIndicatorSideConfig? named = IsScreenerOnlyIndicator(entry.LeftHand) ? entry.LeftHand
-                : entry.TargetMode == RightHandTargetMode.Indicator && IsScreenerOnlyIndicator(entry.RightHand) ? entry.RightHand
-                : null;
-            if (named != null)
-            {
-                return _localizationService.GetFormattedString(
-                    "Screener_Template_IndicatorNotOffered",
-                    "Template not applied: condition {0} uses {1}, which is not available here because it needs the bars of a comparison symbol.",
-                    i + 1, named.IndicatorType.GetDescription());
-            }
-        }
-
-        return null;
-    }
-
-    private static bool IsScreenerOnlyIndicator(ScreenerIndicatorSideConfig? side)
-        => side is { CategoryType: ScreenerItemCategoryType.Indicator } && ScreenerIndicatorEligibility.IsScreenerOnlyType(side.IndicatorType);
-
-    private bool RejectTemplateIndicatorsNotOffered(ScreenerIndicatorTemplate template)
-    {
-        string? violation = FindTemplateIndicatorNotOffered(template);
-        if (violation == null) return false;
-
-        _logger.LogWarning("Cannot apply screener template '{Name}': {Reason}", template.Name, violation);
-        _toastService?.ShowNotification(violation);
-        return true;
-    }
-
     private bool RejectTemplateOffsets(ScreenerIndicatorTemplate template)
     {
         string? violation = FindTemplateOffsetViolation(template);
@@ -1106,7 +1112,7 @@ public partial class IndicatorRegistrationViewModel : ViewModelBase, IDisposable
     private async Task LoadTemplateAsync(ScreenerIndicatorTemplate? template)
     {
         if (_isDisposed || _templateCrud == null || _templateCrud.IsBusy || template == null) return;
-        if (RejectTemplateOffsets(template) || RejectTemplateIndicatorsNotOffered(template)) return;
+        if (RejectTemplateOffsets(template)) return;
 
         bool allFit = true;
         await _templateCrud.ApplyAsync(
@@ -1130,7 +1136,7 @@ public partial class IndicatorRegistrationViewModel : ViewModelBase, IDisposable
     private async Task AppendTemplateAsync(ScreenerIndicatorTemplate? template)
     {
         if (_isDisposed || _templateCrud == null || _templateCrud.IsBusy || template == null) return;
-        if (RejectTemplateOffsets(template) || RejectTemplateIndicatorsNotOffered(template)) return;
+        if (RejectTemplateOffsets(template)) return;
 
         bool allFit = true;
         await _templateCrud.ApplyAsync(

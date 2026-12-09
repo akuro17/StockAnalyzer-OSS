@@ -41,6 +41,8 @@ public class GannBoxObject : IChartObject, IDrawingCalculatedValuesProvider
     public int Priority { get; set; } = 0;
     public int AnchorPointIndex { get; set; } = 0;
 
+    private static readonly SKPathEffect GridDashEffect = SKPathEffect.CreateDash(new float[] { 2, 2 }, 0);
+
     // Ratios for grid lines (Standard Gann 8ths)
     private readonly double[] _gridRatios = GannBoxValues.GridRatios.ToArray();
 
@@ -80,7 +82,7 @@ public class GannBoxObject : IChartObject, IDrawingCalculatedValuesProvider
             StrokeWidth = 1,
             IsAntialias = true,
             Style = SKPaintStyle.Stroke,
-            PathEffect = SKPathEffect.CreateDash(new float[] { 2, 2 }, 0)
+            PathEffect = GridDashEffect
         };
 
         // Draw Outer Box

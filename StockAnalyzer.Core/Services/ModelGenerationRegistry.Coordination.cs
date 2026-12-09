@@ -52,48 +52,172 @@ public sealed partial class ModelGenerationRegistry
         public void Dispose() => Interlocked.Exchange(ref _release, null)?.Invoke();
     }
 
+    private IDisposable CreateStoreRelease()
+    {
+        return new Release(() =>
+        {
+            lock (_gate)
+                if (--_storeDepth == 0) { _storeHandle!.Dispose(); _storeHandle = null; }
+        });
+    }
+
     private IDisposable EnterStore(CancellationToken ct = default)
     {
-        lock (_gate)
+        RequireStorePath(_root);
+        string directory = Path.Combine(_root, Coordination.Folder);
+        RequireStorePath(directory);
+        string file = Path.Combine(directory, Coordination.LockFile);
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+
+        while (true)
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_storeHandle is null)
+            lock (_gate)
             {
-                try
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                if (_storeHandle is not null)
                 {
-                    RequireStorePath(_root);
-                    string directory = Path.Combine(_root, Coordination.Folder);
-                    RequireStorePath(directory); Directory.CreateDirectory(directory);
-                    string file = Path.Combine(directory, Coordination.LockFile);
-                    var elapsed = System.Diagnostics.Stopwatch.StartNew();
-                    while (true)
-                    {
-                        ct.ThrowIfCancellationRequested(); RequireStorePath(file);
-                        try { _storeHandle = new FileStream(file, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); break; }
-                        catch (IOException error) when (FileLockViolation.IsHeldByAnotherOwner(error))
-                        {
-                            if (elapsed.Elapsed >= StoreLockTimeout) throw new TimeoutException("Registry transaction ownership timed out.", error);
-                            if (ct.WaitHandle.WaitOne(Coordination.Poll)) ct.ThrowIfCancellationRequested();
-                        }
-                    }
-                    string stamp = SnapshotStamp();
-                    if (_storeStamp != stamp)
-                    {
-                        LoadSupervisedSnapshot(); _rlLoaded = false; _storeStamp = stamp;
-                    }
-                }
-                catch (Exception error)
-                {
-                    _storeHandle?.Dispose(); _storeHandle = null;
-                    RecordStoreFailure("transaction", error); throw;
+                    _storeDepth++;
+                    return CreateStoreRelease();
                 }
             }
-            _storeDepth++;
-            return new Release(() =>
+
+            FileStream? opened = null;
+            try
+            {
+                Directory.CreateDirectory(directory);
+                ct.ThrowIfCancellationRequested();
+                RequireStorePath(file);
+                opened = new FileStream(file, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException error) when (FileLockViolation.IsHeldByAnotherOwner(error))
+            {
+                if (elapsed.Elapsed >= StoreLockTimeout)
+                {
+                    var timeout = new TimeoutException("Registry transaction ownership timed out.", error);
+                    RecordStoreFailure("transaction", timeout);
+                    throw timeout;
+                }
+                if (ct.WaitHandle.WaitOne(Coordination.Poll)) ct.ThrowIfCancellationRequested();
+                continue;
+            }
+            catch (Exception error)
+            {
+                RecordStoreFailure("transaction", error);
+                throw;
+            }
+
+            try
             {
                 lock (_gate)
-                    if (--_storeDepth == 0) { _storeHandle!.Dispose(); _storeHandle = null; }
-            });
+                {
+                    ObjectDisposedException.ThrowIf(_disposed, this);
+                    if (_storeHandle is null)
+                    {
+                        _storeHandle = opened;
+                        opened = null;
+                        string stamp = SnapshotStamp();
+                        if (_storeStamp != stamp)
+                        {
+                            LoadSupervisedSnapshot(); _rlLoaded = false; _storeStamp = stamp;
+                        }
+                    }
+                    _storeDepth++;
+                    return CreateStoreRelease();
+                }
+            }
+            catch (Exception error)
+            {
+                lock (_gate)
+                {
+                    if (_storeDepth == 0) { _storeHandle?.Dispose(); _storeHandle = null; }
+                }
+                RecordStoreFailure("transaction", error);
+                throw;
+            }
+            finally
+            {
+                opened?.Dispose();
+            }
+        }
+    }
+
+    private async Task<IDisposable> EnterStoreAsync(CancellationToken ct = default)
+    {
+        RequireStorePath(_root);
+        string directory = Path.Combine(_root, Coordination.Folder);
+        RequireStorePath(directory);
+        string file = Path.Combine(directory, Coordination.LockFile);
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+
+        while (true)
+        {
+            lock (_gate)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                if (_storeHandle is not null)
+                {
+                    _storeDepth++;
+                    return CreateStoreRelease();
+                }
+            }
+
+            FileStream? opened = null;
+            try
+            {
+                Directory.CreateDirectory(directory);
+                ct.ThrowIfCancellationRequested();
+                RequireStorePath(file);
+                opened = new FileStream(file, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException error) when (FileLockViolation.IsHeldByAnotherOwner(error))
+            {
+                if (elapsed.Elapsed >= StoreLockTimeout)
+                {
+                    var timeout = new TimeoutException("Registry transaction ownership timed out.", error);
+                    RecordStoreFailure("transaction", timeout);
+                    throw timeout;
+                }
+                await Task.Delay(Coordination.Poll, ct).ConfigureAwait(false);
+                continue;
+            }
+            catch (Exception error)
+            {
+                RecordStoreFailure("transaction", error);
+                throw;
+            }
+
+            try
+            {
+                lock (_gate)
+                {
+                    ObjectDisposedException.ThrowIf(_disposed, this);
+                    if (_storeHandle is null)
+                    {
+                        _storeHandle = opened;
+                        opened = null;
+                        string stamp = SnapshotStamp();
+                        if (_storeStamp != stamp)
+                        {
+                            LoadSupervisedSnapshot(); _rlLoaded = false; _storeStamp = stamp;
+                        }
+                    }
+                    _storeDepth++;
+                    return CreateStoreRelease();
+                }
+            }
+            catch (Exception error)
+            {
+                lock (_gate)
+                {
+                    if (_storeDepth == 0) { _storeHandle?.Dispose(); _storeHandle = null; }
+                }
+                RecordStoreFailure("transaction", error);
+                throw;
+            }
+            finally
+            {
+                opened?.Dispose();
+            }
         }
     }
 

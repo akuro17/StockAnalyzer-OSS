@@ -412,6 +412,27 @@ public sealed class UserPortfolioRepository : IUserPortfolioRepository, IPortfol
     public const string ExternalChangesFileName = "external_changes.json";
     private const string BackupSuffix = ".bak";
 
+    /// <summary>Core Parquet and external change journal filenames backed up and recovered together.</summary>
+    internal static readonly string[] BackupAndRecoveryFileNames =
+    {
+        PositionsFileName,
+        TransactionsFileName,
+        CashFileName,
+        CashBalancesFileName,
+        ExternalChangesFileName,
+    };
+
+    /// <summary>Every file in the portfolio directory whose presence indicates an existing ledger.</summary>
+    internal static readonly string[] AllLedgerFileNames =
+    {
+        PositionsFileName,
+        TransactionsFileName,
+        CashFileName,
+        CashBalancesFileName,
+        ExternalChangesFileName,
+        SwapMarkerFileName,
+    };
+
     // Every stored amount, quantity, price and rate is DECIMAL(precision, scale); the SQL type text is built from these two numbers only.
     private const int DecimalPrecision = 28;
     private const int DecimalScale = 10;
@@ -512,14 +533,8 @@ public sealed class UserPortfolioRepository : IUserPortfolioRepository, IPortfol
         if (!Directory.Exists(directory)) return;   // nothing was ever saved here
 
         string swapMarkerPath = Path.Combine(directory, SwapMarkerFileName);
-        var targets = new[]
-            {
-                Path.Combine(directory, PositionsFileName),
-                Path.Combine(directory, TransactionsFileName),
-                Path.Combine(directory, CashFileName),
-                Path.Combine(directory, CashBalancesFileName),
-                Path.Combine(directory, ExternalChangesFileName),
-            }
+        var targets = BackupAndRecoveryFileNames
+            .Select(name => Path.Combine(directory, name))
             .ToDictionary(path => Path.GetFileName(path), path => path, StringComparer.OrdinalIgnoreCase);
 
         if (File.Exists(swapMarkerPath))
@@ -624,7 +639,7 @@ public sealed class UserPortfolioRepository : IUserPortfolioRepository, IPortfol
     }
 
     private Task WriteAndSwapPortfolioAsync(Portfolio portfolio, CancellationToken ct)
-        => WriteAndSwapPortfolioInDirectoryAsync(_dbManager, _portfolioDir, portfolio, _logger, extraSwapMember: null, beforeSwapAsync: null, ct);
+        => WriteAndSwapPortfolioInDirectoryAsync(_dbManager, _portfolioDir, portfolio, _logger, extraSwapMember: null, beforeSwapAsync: null, onEnteringSwap: null, ct);
 
     internal static async Task WriteAndSwapPortfolioInDirectoryAsync(
         DuckDBConnectionManager dbManager,
@@ -633,6 +648,7 @@ public sealed class UserPortfolioRepository : IUserPortfolioRepository, IPortfol
         ILogger logger,
         (string TempPath, string TargetPath)? extraSwapMember,
         Func<CancellationToken, Task>? beforeSwapAsync,
+        Action? onEnteringSwap,
         CancellationToken ct)
     {
         string positionsPath = Path.Combine(portfolioDirectory, PositionsFileName);
@@ -845,6 +861,7 @@ public sealed class UserPortfolioRepository : IUserPortfolioRepository, IPortfol
                 pairs.Add(extra);
             }
 
+            onEnteringSwap?.Invoke();
             SwapInTemporaryFiles(portfolioDirectory, pairs, logger);
         }
         catch (Exception ex)

@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Input;
@@ -11,6 +13,7 @@ using StockAnalyzer.Core.Interfaces;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Models.Templates;
 using StockAnalyzer.Core.Models.Watchlist;
+using StockAnalyzer.Core.Services.Watchlist;
 
 namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
 {
@@ -25,6 +28,10 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
         private readonly Guid _parentId;
         private readonly FilterSettings _initialSettings;
         private readonly ITemplateService _templateService;
+        private readonly RelayCommand _saveCommand;
+        private readonly RelayCommand _applyCommand;
+        private readonly AsyncRelayCommand _saveTemplateCommand;
+        private readonly HashSet<FilterRuleViewModel> _trackedRules = new();
         private bool _hasApplied;
         private bool _isTemplateBusy;
 
@@ -142,28 +149,29 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
                 Id = settings.Id,
                 ParentId = settings.ParentId,
                 Name = settings.Name,
-                Rules = settings.Rules.Select(r => new FilterRule
-                {
-                    Field = r.Field,
-                    Operator = r.Operator,
-                    Value = r.Value
-                }).ToList()
+                Rules = settings.Rules.Select(CloneRule).ToList()
             };
+
+            Rules.CollectionChanged += (_, _) => SyncRuleSubscriptions();
 
             foreach (var rule in settings.Rules)
             {
-                var ruleVM = new FilterRuleViewModel(rule, AvailableFields);
+                var ruleVM = new FilterRuleViewModel(rule, AvailableFields, _localizationService);
                 Rules.Add(ruleVM);
             }
+            SyncRuleSubscriptions();
 
             UpdateFilteredItems();
 
             DeleteRuleCommand = new RelayCommand<FilterRuleViewModel>(DeleteRule);
-            SaveCommand = new RelayCommand(Save);
+            _saveCommand = new RelayCommand(Save, CanSaveOrApply);
+            SaveCommand = _saveCommand;
             CancelCommand = new RelayCommand(Cancel);
-            ApplyCommand = new RelayCommand(Apply);
+            _applyCommand = new RelayCommand(Apply, CanSaveOrApply);
+            ApplyCommand = _applyCommand;
 
-            SaveTemplateCommand = new AsyncRelayCommand(SaveTemplateAsync);
+            _saveTemplateCommand = new AsyncRelayCommand(SaveTemplateAsync, CanSaveOrApply);
+            SaveTemplateCommand = _saveTemplateCommand;
             LoadTemplateCommand = new AsyncRelayCommand<FilterTemplate?>(LoadTemplateAsync);
             AppendTemplateCommand = new AsyncRelayCommand<FilterTemplate?>(AppendTemplateAsync);
             DeleteTemplateCommand = new AsyncRelayCommand<FilterTemplate?>(DeleteTemplateAsync);
@@ -193,7 +201,7 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
         private void AddTemplateRule(FilterRule? rule)
         {
             if (rule == null) return;
-            Rules.Add(new FilterRuleViewModel(CloneRule(rule), AvailableFields));
+            Rules.Add(new FilterRuleViewModel(CloneRule(rule), AvailableFields, _localizationService));
         }
 
         private async Task LoadTemplatesAsync()
@@ -218,7 +226,7 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
         /// <summary>Saves the currently-edited Rules (this dialog has no Children to capture) as a named FilterTemplate, sharing the same store as the tree-level subtree templates.</summary>
         private async Task SaveTemplateAsync()
         {
-            if (_isTemplateBusy || string.IsNullOrWhiteSpace(NewTemplateName)) return;
+            if (_isTemplateBusy || string.IsNullOrWhiteSpace(NewTemplateName) || !CanSaveOrApply()) return;
 
             _isTemplateBusy = true;
             try
@@ -264,7 +272,7 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
             Rules.Clear();
             foreach (var rule in template.RootSettings.Rules)
             {
-                Rules.Add(new FilterRuleViewModel(CloneRule(rule), AvailableFields));
+                Rules.Add(new FilterRuleViewModel(CloneRule(rule), AvailableFields, _localizationService));
             }
             return Task.CompletedTask;
         }
@@ -276,7 +284,7 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
 
             foreach (var rule in template.RootSettings.Rules)
             {
-                Rules.Add(new FilterRuleViewModel(CloneRule(rule), AvailableFields));
+                Rules.Add(new FilterRuleViewModel(CloneRule(rule), AvailableFields, _localizationService));
             }
             return Task.CompletedTask;
         }
@@ -336,6 +344,76 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
             {
                 Rules.Remove(rule);
             }
+        }
+
+        /// <summary>
+        /// Adds a new rule for <paramref name="fieldName"/> initialized with the canonical default mode and operator for its field kind.
+        /// </summary>
+        public void AddRuleForField(string fieldName)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(fieldName);
+            var kind = FilterRuleViewModel.ResolveFieldKind(fieldName);
+            var mode = kind == FilterFieldKind.Numeric ? "Numeric" : "String";
+            var defaultOperator = FilterOperatorCatalog.EditorOperatorsFor(kind)[0];
+            var rule = new FilterRule
+            {
+                Field = fieldName,
+                Operator = defaultOperator,
+                Value = string.Empty,
+                IsCompareToField = false,
+                CompareMode = mode
+            };
+            Rules.Add(new FilterRuleViewModel(rule, AvailableFields, _localizationService));
+        }
+
+        private void SyncRuleSubscriptions()
+        {
+            var current = new HashSet<FilterRuleViewModel>(Rules);
+            foreach (var tracked in _trackedRules.ToList())
+            {
+                if (!current.Contains(tracked))
+                {
+                    tracked.PropertyChanged -= OnRulePropertyChanged;
+                    _trackedRules.Remove(tracked);
+                }
+            }
+
+            foreach (var rule in Rules)
+            {
+                if (_trackedRules.Add(rule))
+                {
+                    rule.PropertyChanged += OnRulePropertyChanged;
+                }
+            }
+
+            RefreshValidationCommands();
+        }
+
+        private void OnRulePropertyChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(FilterRuleViewModel.HasProblem))
+            {
+                RefreshValidationCommands();
+            }
+        }
+
+        private bool CanSaveOrApply() => Rules.All(r => !r.HasProblem);
+
+        public string? ValidationSummaryToolTip =>
+            CanSaveOrApply() ? null : _localizationService.GetString("FilterSettings_SaveDisabled_HasProblems");
+
+        public string SaveTemplateToolTip =>
+            CanSaveOrApply()
+                ? _localizationService.GetString("ColumnChooser_Btn_SaveTemplate")
+                : _localizationService.GetString("FilterSettings_SaveDisabled_HasProblems");
+
+        private void RefreshValidationCommands()
+        {
+            _saveCommand?.NotifyCanExecuteChanged();
+            _applyCommand?.NotifyCanExecuteChanged();
+            _saveTemplateCommand?.NotifyCanExecuteChanged();
+            OnPropertyChanged(nameof(ValidationSummaryToolTip));
+            OnPropertyChanged(nameof(SaveTemplateToolTip));
         }
 
         private void Save()
@@ -411,6 +489,7 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
         private string _field = "Tag";
 
         private readonly IReadOnlyList<ColumnItemViewModel> _availableFields;
+        private readonly ILocalizationService _localizationService;
 
         public ColumnItemViewModel? SelectedField
         {
@@ -425,8 +504,28 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
             }
         }
 
-        [ObservableProperty]
         private string _operator = "*=";
+
+        public string Operator
+        {
+            get => _operator;
+            set
+            {
+                // Avalonia ComboBox clears SelectedItem to null during ItemsSource swaps or when binding
+                // an unrecognized spelling; ignore null so the underlying rule spelling is preserved.
+                if (value is null || string.Equals(_operator, value, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                _operator = value;
+                OnPropertyChanged();
+                if (!_isInitializing)
+                {
+                    Revalidate();
+                }
+            }
+        }
 
         [ObservableProperty]
         private string _value = string.Empty;
@@ -446,21 +545,92 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
         [ObservableProperty]
         private bool _isIndicatorMode = false;
 
+        [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(HasProblem))]
+        private string? _problemText;
+
+        public bool HasProblem => !string.IsNullOrEmpty(ProblemText);
+
+        public string OperatorHint
+        {
+            get
+            {
+                if (ResolveFieldKind(Field) == FilterFieldKind.Tag && !IsNumericMode)
+                {
+                    return _localizationService.GetString("FilterSettings_OperatorHint_Tag");
+                }
+
+                return EffectiveKind() == FilterFieldKind.Numeric
+                    ? _localizationService.GetString("FilterSettings_OperatorHint_Numeric")
+                    : _localizationService.GetString("FilterSettings_OperatorHint_Text");
+            }
+        }
+
+        public string NumericModeToolTip => CanSetNumericMode
+            ? _localizationService.GetString("FilterSettings_ToolTip_NumericInputMode")
+            : _localizationService.GetString("FilterSettings_ToolTip_NumericModeDisabled");
+
+        public string TextModeToolTip => CanSetStringMode
+            ? _localizationService.GetString("FilterSettings_ToolTip_TextInputMode")
+            : _localizationService.GetString("FilterSettings_ToolTip_TextModeDisabled");
+
         private bool _isModeSetByUser = false;
+        private readonly bool _isInitializing;
+        private bool _isTransitioning;
+        private FilterFieldKind _activeKind;
+
+        /// <summary>
+        /// Resolves the <see cref="FilterFieldKind"/> via Core SSoT, falling back to <see cref="DefaultTextColumnNames"/>
+        /// only when the field name is unknown to <see cref="TickerRow"/>.
+        /// </summary>
+        public static FilterFieldKind ResolveFieldKind(string? field)
+        {
+            if (FilterRuleValidator.TryGetFieldKind(field, out var knownKind))
+            {
+                return knownKind;
+            }
+
+            return !string.IsNullOrEmpty(field) && DefaultTextColumnNames.Contains(field)
+                ? FilterFieldKind.Text
+                : FilterFieldKind.Numeric;
+        }
+
+        private FilterFieldKind EffectiveKind()
+        {
+            if (IsIndicatorMode)
+            {
+                return ResolveFieldKind(Field);
+            }
+
+            if (FilterRuleValidator.TryGetFieldKind(Field, out var knownKind))
+            {
+                return knownKind;
+            }
+
+            return IsStringMode ? FilterFieldKind.Text : FilterFieldKind.Numeric;
+        }
+
+        public bool CanSetNumericMode => !FilterRuleValidator.TryGetFieldKind(Field, out var knownKind) || knownKind == FilterFieldKind.Numeric;
+
+        public bool CanSetStringMode => !FilterRuleValidator.TryGetFieldKind(Field, out var knownKind) || knownKind != FilterFieldKind.Numeric;
 
         partial void OnCompareModeChanged(string value)
         {
-            IsNumericMode = string.Equals(value, "Numeric", StringComparison.OrdinalIgnoreCase);
-            IsStringMode = string.Equals(value, "String", StringComparison.OrdinalIgnoreCase);
-            IsIndicatorMode = string.Equals(value, "Indicator", StringComparison.OrdinalIgnoreCase);
-            IsCompareToField = IsIndicatorMode;
-
-            var allowed = OperatorsForField;
-            if (!allowed.Contains(Operator))
+            SyncModeFlags(value);
+            if (_isInitializing || _isTransitioning)
             {
-                Operator = allowed.FirstOrDefault() ?? "==";
+                return;
             }
-            OnPropertyChanged(nameof(OperatorsForField));
+
+            ApplyKindTransition();
+        }
+
+        private void SyncModeFlags(string mode)
+        {
+            IsNumericMode = string.Equals(mode, "Numeric", StringComparison.OrdinalIgnoreCase);
+            IsStringMode = string.Equals(mode, "String", StringComparison.OrdinalIgnoreCase);
+            IsIndicatorMode = string.Equals(mode, "Indicator", StringComparison.OrdinalIgnoreCase);
+            IsCompareToField = IsIndicatorMode;
         }
 
         public ColumnItemViewModel? SelectedTargetField
@@ -476,63 +646,203 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
             }
         }
 
-        private static readonly List<string> NumericOperators = new() { "==", "!=", ">", ">=", "<", "<=" };
-        private static readonly List<string> TextOperators = new() { "*=", "!*=", "==", "!=" };
-
+        /// <summary>
+        /// Fallback set of text column names used only when a field is not registered on <see cref="TickerRow"/>.
+        /// </summary>
         public static readonly HashSet<string> DefaultTextColumnNames = new(StringComparer.OrdinalIgnoreCase)
         {
             "Symbol", "Name", "Sector", "Industry", "Region", "Tag", "QuoteType", "RecommendationKey"
         };
 
-        public List<string> OperatorsForField =>
-            (IsStringMode || (CompareMode != "Indicator" && DefaultTextColumnNames.Contains(Field)))
-                ? TextOperators
-                : NumericOperators;
+        public IReadOnlyList<string> OperatorsForField => FilterOperatorCatalog.EditorOperatorsFor(EffectiveKind());
 
         partial void OnFieldChanged(string value)
         {
-            if (DefaultTextColumnNames.Contains(value) && !IsIndicatorMode && !_isModeSetByUser)
+            if (_isInitializing)
             {
-                CompareMode = "String";
+                return;
             }
-            var allowed = OperatorsForField;
-            if (!allowed.Contains(Operator))
+
+            if (!IsIndicatorMode)
             {
-                Operator = allowed.FirstOrDefault() ?? "==";
+                if (FilterRuleValidator.TryGetFieldKind(value, out var knownKind))
+                {
+                    string targetMode = knownKind == FilterFieldKind.Numeric ? "Numeric" : "String";
+                    if (!string.Equals(CompareMode, targetMode, StringComparison.Ordinal))
+                    {
+                        _isTransitioning = true;
+                        try
+                        {
+                            CompareMode = targetMode;
+                        }
+                        finally
+                        {
+                            _isTransitioning = false;
+                        }
+                    }
+                }
+                else if (!_isModeSetByUser && DefaultTextColumnNames.Contains(value)
+                         && !string.Equals(CompareMode, "String", StringComparison.OrdinalIgnoreCase))
+                {
+                    _isTransitioning = true;
+                    try
+                    {
+                        CompareMode = "String";
+                    }
+                    finally
+                    {
+                        _isTransitioning = false;
+                    }
+                }
             }
+
+            ApplyKindTransition();
             OnPropertyChanged(nameof(SelectedField));
+            OnPropertyChanged(nameof(CanSetNumericMode));
+            OnPropertyChanged(nameof(CanSetStringMode));
+            OnPropertyChanged(nameof(NumericModeToolTip));
+            OnPropertyChanged(nameof(TextModeToolTip));
+        }
+
+        private void ApplyKindTransition()
+        {
+            FilterFieldKind previousKind = _activeKind;
+            FilterFieldKind nextKind = EffectiveKind();
+            bool kindChanged = previousKind != nextKind;
+            string targetOperator = _operator;
+
+            if (kindChanged)
+            {
+                IReadOnlyList<string> previousOps = FilterOperatorCatalog.EditorOperatorsFor(previousKind);
+                IReadOnlyList<string> nextOps = FilterOperatorCatalog.EditorOperatorsFor(nextKind);
+                string mappedForNext = FilterOperatorCatalog.ToEditorOperator(_operator, nextKind);
+
+                if (nextOps.Contains(mappedForNext, StringComparer.Ordinal))
+                {
+                    targetOperator = mappedForNext;
+                }
+                else
+                {
+                    string mappedForPrev = FilterOperatorCatalog.ToEditorOperator(_operator, previousKind);
+                    if (previousOps.Contains(mappedForPrev, StringComparer.Ordinal))
+                    {
+                        targetOperator = nextOps[0];
+                    }
+                }
+            }
+
+            // Update ItemsSource before Operator so Avalonia ComboBox never sees an operator missing
+            // from its active list, and re-notify shared operators (e.g., "==") to restore selection.
+            _activeKind = nextKind;
             OnPropertyChanged(nameof(OperatorsForField));
+            OnPropertyChanged(nameof(OperatorHint));
+
+            if (!string.Equals(_operator, targetOperator, StringComparison.Ordinal))
+            {
+                _operator = targetOperator;
+                OnPropertyChanged(nameof(Operator));
+            }
+            else if (kindChanged)
+            {
+                OnPropertyChanged(nameof(Operator));
+            }
+
+            Revalidate();
         }
 
         partial void OnValueChanged(string value)
         {
             OnPropertyChanged(nameof(SelectedTargetField));
+            if (!_isInitializing)
+            {
+                Revalidate();
+            }
         }
 
-        public FilterRuleViewModel(FilterRule model, IReadOnlyList<ColumnItemViewModel> availableFields)
+        public FilterRuleViewModel(FilterRule model, IReadOnlyList<ColumnItemViewModel> availableFields, ILocalizationService? localizationService = null)
         {
             _availableFields = availableFields;
-            Field = model.Field;
-            Operator = model.Operator;
-            Value = model.Value;
-            IsCompareToField = model.IsCompareToField;
+            _localizationService = localizationService ?? NullLocalizationService.Instance;
+            _isInitializing = true;
+            try
+            {
+                string field = model.Field ?? string.Empty;
+                string initialMode;
+                if (model.IsCompareToField)
+                {
+                    initialMode = "Indicator";
+                }
+                else if (FilterRuleValidator.TryGetFieldKind(field, out var knownKind))
+                {
+                    initialMode = knownKind == FilterFieldKind.Numeric ? "Numeric" : "String";
+                }
+                else if (string.Equals(model.CompareMode, "String", StringComparison.OrdinalIgnoreCase))
+                {
+                    initialMode = "String";
+                }
+                else if (string.Equals(model.CompareMode, "Numeric", StringComparison.OrdinalIgnoreCase))
+                {
+                    initialMode = "Numeric";
+                }
+                else if (DefaultTextColumnNames.Contains(field) || IsTextOperatorSpelling(model.Operator))
+                {
+                    initialMode = "String";
+                }
+                else
+                {
+                    initialMode = "Numeric";
+                }
 
-            if (model.IsCompareToField)
-            {
-                CompareMode = "Indicator";
+                _field = field;
+                _value = model.Value ?? string.Empty;
+                _compareMode = initialMode;
+                _isNumericMode = string.Equals(initialMode, "Numeric", StringComparison.Ordinal);
+                _isStringMode = string.Equals(initialMode, "String", StringComparison.Ordinal);
+                _isIndicatorMode = string.Equals(initialMode, "Indicator", StringComparison.Ordinal);
+                _isCompareToField = _isIndicatorMode;
+
+                FilterFieldKind kind = EffectiveKind();
+                _operator = FilterOperatorCatalog.ToEditorOperator(model.Operator, kind);
+                _activeKind = kind;
+                Revalidate();
             }
-            else if (!string.IsNullOrEmpty(model.CompareMode))
+            finally
             {
-                CompareMode = model.CompareMode;
+                _isInitializing = false;
             }
-            else if (DefaultTextColumnNames.Contains(model.Field) || model.Operator == "*=" || model.Operator == "!*=")
+        }
+
+        private void Revalidate()
+        {
+            FilterRuleProblem? problem = FilterRuleValidator.Validate(ToModel());
+            if (problem == null)
             {
-                CompareMode = "String";
+                ProblemText = null;
+                return;
             }
-            else
+
+            ProblemText = problem.Part switch
             {
-                CompareMode = "Numeric";
-            }
+                FilterRuleProblemPart.Field => FormatProblem("FilterSettings_Problem_UnknownField", Field),
+                FilterRuleProblemPart.Operator => FormatProblem("FilterSettings_Problem_OperatorNotValid", Operator, Field),
+                FilterRuleProblemPart.Value when !IsCompareToField => FormatProblem("FilterSettings_Problem_ValueNotNumber", Value, Field),
+                FilterRuleProblemPart.Value when IsCompareToField && !TickerRow.TryGetFieldType(Value, out _)
+                    => FormatProblem("FilterSettings_Problem_TargetFieldUnknown", Value),
+                FilterRuleProblemPart.Value => FormatProblem("FilterSettings_Problem_TargetFieldKindMismatch", Field, Value),
+                _ => null
+            };
+        }
+
+        private string FormatProblem(string key, params object?[] args)
+        {
+            string template = _localizationService.GetString(key);
+            return args.Length == 0 ? template : string.Format(CultureInfo.CurrentUICulture, template, args);
+        }
+
+        private static bool IsTextOperatorSpelling(string? op)
+        {
+            string mapped = FilterOperatorCatalog.ToEditorOperator(op, FilterFieldKind.Tag);
+            return mapped == "*=" || mapped == "!*=";
         }
 
         [RelayCommand]
@@ -556,6 +866,11 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
         [RelayCommand]
         private void SetModeNumeric()
         {
+            if (!CanSetNumericMode)
+            {
+                return;
+            }
+
             _isModeSetByUser = true;
             CompareMode = "Numeric";
         }
@@ -563,6 +878,11 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
         [RelayCommand]
         private void SetModeString()
         {
+            if (!CanSetStringMode)
+            {
+                return;
+            }
+
             _isModeSetByUser = true;
             CompareMode = "String";
         }
@@ -574,7 +894,12 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
             CompareMode = "Indicator";
             if (SelectedTargetField == null)
             {
-                var defaultField = _availableFields.FirstOrDefault(f => f.MemberName != Field) ?? _availableFields.FirstOrDefault();
+                FilterFieldKind leftKind = ResolveFieldKind(Field);
+                ColumnItemViewModel? defaultField = leftKind == FilterFieldKind.Tag
+                    ? _availableFields.FirstOrDefault(f => f.MemberName != Field)
+                    : _availableFields.FirstOrDefault(f => f.MemberName != Field && ResolveFieldKind(f.MemberName) == leftKind)
+                      ?? _availableFields.FirstOrDefault(f => f.MemberName != Field);
+                defaultField ??= _availableFields.FirstOrDefault();
                 if (defaultField != null)
                 {
                     Value = defaultField.MemberName;
@@ -587,8 +912,10 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
         {
             if (isCompareToField)
                 SetModeIndicator();
-            else
+            else if (CanSetNumericMode)
                 SetModeNumeric();
+            else
+                SetModeString();
         }
 
         public FilterRule ToModel()
@@ -596,7 +923,7 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
             return new FilterRule
             {
                 Field = Field,
-                Operator = Operator,
+                Operator = FilterOperatorCatalog.ToEditorOperator(Operator, EffectiveKind()),
                 Value = Value,
                 IsCompareToField = IsIndicatorMode,
                 CompareMode = CompareMode

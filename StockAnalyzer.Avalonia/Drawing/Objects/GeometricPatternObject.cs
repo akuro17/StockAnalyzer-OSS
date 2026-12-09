@@ -59,6 +59,8 @@ public class GeometricPatternObject : IChartObject, IDrawingCalculatedValuesProv
     public bool ShowPennantsAndFlags { get => _showPennantsAndFlags; set { _showPennantsAndFlags = value; InvalidateCalculatedValues(); } }
     public bool ShowMegaphone { get => _showMegaphone; set { _showMegaphone = value; InvalidateCalculatedValues(); } }
 
+    private static readonly SKPathEffect FormationDashEffect = SKPathEffect.CreateDash(new float[] { 5, 5 }, 0);
+
     // Detection Settings
     /// <summary>
     /// If set to a value, overrides multi-scale detection and uses this fixed threshold.
@@ -139,7 +141,7 @@ public class GeometricPatternObject : IChartObject, IDrawingCalculatedValuesProv
             StrokeWidth = 2,
             Style = SKPaintStyle.Stroke,
             IsAntialias = true,
-            PathEffect = SKPathEffect.CreateDash(new float[] { 5, 5 }, 0)
+            PathEffect = FormationDashEffect
         })
         {
             canvas.DrawLine((float)resStartScreen.X, (float)resStartScreen.Y, (float)resEndScreen.X, (float)resEndScreen.Y, resPaint);
@@ -152,7 +154,7 @@ public class GeometricPatternObject : IChartObject, IDrawingCalculatedValuesProv
             StrokeWidth = 2,
             Style = SKPaintStyle.Stroke,
             IsAntialias = true,
-            PathEffect = SKPathEffect.CreateDash(new float[] { 5, 5 }, 0)
+            PathEffect = FormationDashEffect
         })
         {
             canvas.DrawLine((float)supStartScreen.X, (float)supStartScreen.Y, (float)supEndScreen.X, (float)supEndScreen.Y, supPaint);

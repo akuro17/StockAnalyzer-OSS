@@ -18,6 +18,9 @@ namespace StockAnalyzer.Core.Services
         /// <summary>Longest text kept from the pip version read (a version number such as <c>26.2.2</c>).</summary>
         public const int PipVersionKeptChars = 64;
 
+        /// <summary>Longest text kept from the batched module availability probe JSON output.</summary>
+        public const int BatchModuleProbeKeptChars = 16384;
+
         /// <summary>Size of one read of a process stream.</summary>
         public const int ReadChunkChars = 1024;
     }

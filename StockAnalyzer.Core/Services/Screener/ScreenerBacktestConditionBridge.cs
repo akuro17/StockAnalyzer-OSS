@@ -320,7 +320,7 @@ public static class ScreenerBacktestConditionBridge
                 ConditionConversionIssueCode.IneligibleIndicatorNonCausal,
                 $"{sidePath}: {BacktestIndicatorEligibility.Describe(side.IndicatorType, side.OutputName, violation)}"));
         }
-        else if (violation == BacktestIndicatorViolationReason.SynchronousCalculationUnsupported)
+        else if (violation is BacktestIndicatorViolationReason.SynchronousCalculationUnsupported or BacktestIndicatorViolationReason.CrossTickerUnsupported)
         {
             issues.Add(new ConditionConversionIssue(
                 sidePath,

@@ -101,12 +101,26 @@ public sealed class FiledMetricsGoldenTests
             splitMap[d] = ratio;
         }
 
-        DateOnly historyStart = new(2023, 1, 1);
+        var divMap = new Dictionary<DateOnly, decimal>();
+        if (c.TryGetProperty("dividends", out JsonElement divsEl))
+        {
+            foreach (JsonElement dEl in divsEl.EnumerateArray())
+            {
+                DateOnly d = DateOnly.Parse(dEl.GetProperty("date").GetString()!, CultureInfo.InvariantCulture);
+                decimal amount = decimal.Parse(dEl.GetProperty("dividend").GetString()!, CultureInfo.InvariantCulture);
+                divMap[d] = amount;
+            }
+        }
+
+        DateOnly historyStart = c.TryGetProperty("historyStart", out JsonElement hsEl)
+            ? DateOnly.Parse(hsEl.GetString()!, CultureInfo.InvariantCulture)
+            : new DateOnly(2023, 1, 1);
         var rows = new List<SplitDividendRow>();
         for (DateOnly d = historyStart; d <= asOfDate; d = d.AddDays(1))
         {
+            decimal divVal = divMap.TryGetValue(d, out decimal divAmount) ? divAmount : 0m;
             decimal splitVal = splitMap.TryGetValue(d, out decimal ratio) ? ratio : 0m;
-            rows.Add(new SplitDividendRow(d, 0m, splitVal, closeAsOf));
+            rows.Add(new SplitDividendRow(d, divVal, splitVal, closeAsOf));
         }
 
         var history = new SplitDividendHistory(Exists: true, IsReadable: true, Rows: rows);
@@ -177,4 +191,94 @@ public sealed class FiledMetricsGoldenTests
         Assert.Equal("NotApplicableSector", fin.GetProperty("FiledRoce").GetProperty("reason").GetString());
         Assert.Equal("NotApplicableSector", fin.GetProperty("FiledShareholderYield").GetProperty("reason").GetString());
     }
+
+    [Fact]
+    public void ConsecutiveDividendAndProfitGoldenBoundaries_ZeroTruncationMissingVsLowerBoundVsExactBreak()
+    {
+        var asOf = new DateOnly(2026, 6, 15);
+        static SplitDividendHistory MakeDivHistory(DateOnly start, DateOnly end, params (DateOnly Date, decimal Div)[] divs)
+        {
+            var map = divs.ToDictionary(x => x.Date, x => x.Div);
+            var rows = new List<SplitDividendRow>();
+            for (DateOnly d = start; d <= end; d = d.AddDays(1))
+            {
+                rows.Add(new SplitDividendRow(d, map.TryGetValue(d, out decimal v) ? v : 0m, 0m, 50m));
+            }
+            return new SplitDividendHistory(true, true, rows);
+        }
+
+        // Case 1: Recent IPO with < 1 covered complete calendar year -> count == 0 at truncation -> DividendHistoryIncomplete
+        var zeroTruncatedHistory = MakeDivHistory(new DateOnly(2025, 4, 1), asOf, (new DateOnly(2025, 9, 1), 1.5m));
+        FiledValue zeroDiv = FiledMetricsCalculator.EvaluateMetric(Array.Empty<FiledFact>(), asOf, "FiledConsecutiveDividendYears", 0, zeroTruncatedHistory);
+        Assert.Null(zeroDiv.Value);
+        Assert.Equal(FiledReason.DividendHistoryIncomplete, zeroDiv.Reason);
+        Assert.False(zeroDiv.IsLowerBound);
+
+        // Case 2: 2 covered complete calendar years (2025, 2024), both paid dividends, history truncates before 2023 -> 2m with IsLowerBound = true
+        var lowerBoundDivHistory = MakeDivHistory(
+            new DateOnly(2023, 7, 1),
+            asOf,
+            (new DateOnly(2025, 6, 1), 1.5m),
+            (new DateOnly(2024, 6, 1), 1.5m));
+        FiledValue lowerBoundDiv = FiledMetricsCalculator.EvaluateMetric(Array.Empty<FiledFact>(), asOf, "FiledConsecutiveDividendYears", 0, lowerBoundDivHistory);
+        Assert.Equal(FiledReason.None, lowerBoundDiv.Reason);
+        Assert.Equal(2m, lowerBoundDiv.Value);
+        Assert.True(lowerBoundDiv.IsLowerBound);
+
+        // Case 3: 3 covered complete calendar years (2025, 2024, 2023), 2023 has 0m dividend -> exact 2m with IsLowerBound = false
+        var exactDivHistory = MakeDivHistory(
+            new DateOnly(2023, 1, 1),
+            asOf,
+            (new DateOnly(2025, 6, 1), 1.5m),
+            (new DateOnly(2024, 6, 1), 1.5m));
+        FiledValue exactDiv = FiledMetricsCalculator.EvaluateMetric(Array.Empty<FiledFact>(), asOf, "FiledConsecutiveDividendYears", 0, exactDivHistory);
+        Assert.Equal(FiledReason.None, exactDiv.Reason);
+        Assert.Equal(2m, exactDiv.Value);
+        Assert.False(exactDiv.IsLowerBound);
+
+        // Case 4: ConsecutiveProfitYears mirrors lower-bound vs exact break semantics
+        var factsTruncated = new[]
+        {
+            MakeFact("TEST", "TotalAssets", new DateOnly(2025, 12, 31), new DateOnly(2026, 2, 15), 1000m),
+            MakeFact("TEST", "NetIncomeParent", new DateOnly(2025, 12, 31), new DateOnly(2026, 2, 15), 100m),
+            MakeFact("TEST", "TotalAssets", new DateOnly(2024, 12, 31), new DateOnly(2025, 2, 15), 900m),
+            MakeFact("TEST", "NetIncomeParent", new DateOnly(2024, 12, 31), new DateOnly(2025, 2, 15), 80m),
+        };
+        FiledValue profitTruncated = FiledMetricsCalculator.EvaluateMetric(factsTruncated, asOf, "FiledConsecutiveProfitYears", 0, exactDivHistory);
+        Assert.Equal(2m, profitTruncated.Value);
+        Assert.True(profitTruncated.IsLowerBound);
+
+        var factsExact = new[]
+        {
+            MakeFact("TEST", "TotalAssets", new DateOnly(2025, 12, 31), new DateOnly(2026, 2, 15), 1000m),
+            MakeFact("TEST", "NetIncomeParent", new DateOnly(2025, 12, 31), new DateOnly(2026, 2, 15), 100m),
+            MakeFact("TEST", "TotalAssets", new DateOnly(2024, 12, 31), new DateOnly(2025, 2, 15), 900m),
+            MakeFact("TEST", "NetIncomeParent", new DateOnly(2024, 12, 31), new DateOnly(2025, 2, 15), 80m),
+            MakeFact("TEST", "TotalAssets", new DateOnly(2023, 12, 31), new DateOnly(2024, 2, 15), 800m),
+            MakeFact("TEST", "NetIncomeParent", new DateOnly(2023, 12, 31), new DateOnly(2024, 2, 15), -10m),
+        };
+        FiledValue profitExact = FiledMetricsCalculator.EvaluateMetric(factsExact, asOf, "FiledConsecutiveProfitYears", 0, exactDivHistory);
+        Assert.Equal(2m, profitExact.Value);
+        Assert.False(profitExact.IsLowerBound);
+    }
+
+    private static FiledFact MakeFact(string symbol, string item, DateOnly periodEnd, DateOnly filedDate, decimal value)
+        => new(
+            SchemaVersion: FundamentalItemsCatalog.ExpectedSchemaVersion,
+            MappingVersion: 1,
+            Symbol: symbol,
+            Item: item,
+            PeriodStart: periodEnd.AddDays(-364),
+            PeriodEnd: periodEnd,
+            SplitBasisDate: periodEnd,
+            Value: value,
+            Unit: "USD",
+            Consolidation: "Consolidated",
+            Standard: "USGAAP",
+            Source: "TEST",
+            DocId: $"DOC-{periodEnd:yyyyMMdd}",
+            Form: "10-K",
+            Element: $"test:{item}",
+            FiledDate: filedDate,
+            IngestedAt: new DateTime(2026, 7, 1, 0, 0, 0, DateTimeKind.Utc));
 }

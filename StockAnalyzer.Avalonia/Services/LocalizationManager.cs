@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace StockAnalyzer.Avalonia.Services;
 
@@ -10,7 +11,7 @@ namespace StockAnalyzer.Avalonia.Services;
 /// Singleton service that manages UI localization strings.
 /// Loads strings from JSON resource files and provides lookup by key.
 /// </summary>
-public sealed class LocalizationManager
+public sealed partial class LocalizationManager
 {
     private static readonly Lazy<LocalizationManager> _instance = new(() => new LocalizationManager());
 
@@ -136,20 +137,31 @@ public sealed class LocalizationManager
         }
     }
 
+    [GeneratedRegex(@"^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$", RegexOptions.CultureInvariant)]
+    private static partial Regex ValidLanguageCodeRegex();
+
+    private static readonly StringComparison PathComparison =
+        OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
     private string? ResolveLocaleFilePath(string languageCode, string? customResourcePath, Assembly assembly)
     {
+        if (string.IsNullOrWhiteSpace(languageCode) || !ValidLanguageCodeRegex().IsMatch(languageCode))
+        {
+            return null;
+        }
+
         var fileName = $"{languageCode}.json";
 
         // 1. Try custom path if provided
         if (!string.IsNullOrWhiteSpace(customResourcePath))
         {
-            var customPath = Path.Combine(customResourcePath, fileName);
-            if (File.Exists(customPath))
+            if (TryResolveLocaleInDirectory(customResourcePath, fileName, out var customPath))
                 return customPath;
 
             // Also try relative to base directory
-            var baseDirCustomPath = Path.Combine(AppContext.BaseDirectory, customResourcePath, fileName);
-            if (File.Exists(baseDirCustomPath))
+            if (TryResolveLocaleInDirectory(Path.Combine(AppContext.BaseDirectory, customResourcePath), fileName, out var baseDirCustomPath))
                 return baseDirCustomPath;
         }
 
@@ -157,15 +169,33 @@ public sealed class LocalizationManager
         var defaultResourcePath = Path.Combine("Resources", "Locales");
 
         var assemblyLocation = Path.GetDirectoryName(assembly.Location) ?? AppContext.BaseDirectory;
-        var defaultPath1 = Path.Combine(assemblyLocation, defaultResourcePath, fileName);
-        if (File.Exists(defaultPath1))
+        if (TryResolveLocaleInDirectory(Path.Combine(assemblyLocation, defaultResourcePath), fileName, out var defaultPath1))
             return defaultPath1;
 
-        var defaultPath2 = Path.Combine(defaultResourcePath, fileName);
-        if (File.Exists(defaultPath2))
+        if (TryResolveLocaleInDirectory(defaultResourcePath, fileName, out var defaultPath2))
             return defaultPath2;
 
         return null;
+    }
+
+    private static bool TryResolveLocaleInDirectory(string baseDirectory, string fileName, out string resolvedPath)
+    {
+        resolvedPath = string.Empty;
+        if (string.IsNullOrWhiteSpace(baseDirectory))
+        {
+            return false;
+        }
+
+        string normalizedBase = Path.GetFullPath(baseDirectory)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        string candidate = Path.GetFullPath(Path.Combine(normalizedBase, fileName));
+        if (!candidate.StartsWith(normalizedBase, PathComparison) || !File.Exists(candidate))
+        {
+            return false;
+        }
+
+        resolvedPath = candidate;
+        return true;
     }
 
     private void ParseJson(string json)

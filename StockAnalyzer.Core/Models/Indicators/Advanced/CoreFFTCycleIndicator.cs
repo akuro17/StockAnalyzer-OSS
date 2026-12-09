@@ -8,18 +8,18 @@ using System.Threading;
 namespace StockAnalyzer.Core.Models.Indicators.Advanced;
 
 [StockAnalyzerIndicator(IndicatorType.FFTCycle)]
-public class CoreFFTCycleIndicator : CoreIndicatorBase, IProfileAwareIndicator
+public class CoreFFTCycleIndicator : CoreProfileAwareIndicatorBase
 {
     public int WindowSize { get; set; } = IndicatorDefaultConstants.FftCycleDefaultWindowSize;
     public override string Name => $"FFT Cycle ({WindowSize})";
     public override bool IsOverlay => false;
 
-    public IndicatorResourceMetadata ResourceMetadata { get; } =
+    public override IndicatorResourceMetadata ResourceMetadata { get; } =
         new(IndicatorComplexityClass.LogLinear, BytesPerElement: 64, SafePeriodHardCap: 16_384);
 
     public override void Configure(CoreIndicatorParameterBase parameters) => ConfigureUnchecked(parameters);
 
-    public void ConfigureUnchecked(CoreIndicatorParameterBase parameters)
+    public override void ConfigureUnchecked(CoreIndicatorParameterBase parameters)
     {
         if (parameters is CoreFFTCycleParameter p)
         {
@@ -30,17 +30,13 @@ public class CoreFFTCycleIndicator : CoreIndicatorBase, IProfileAwareIndicator
     public List<decimal?> CycleStrength { get; } = new();
     public List<decimal?> Oscillator { get; } = new();
 
-    protected override IIndicatorResult CalculateCore(IReadOnlyList<CoreCandleData> candles)
-        => CalculateFromSamples(candles, CancellationToken.None);
-
-    public IIndicatorResult CalculateWithProfile(
+    protected override IIndicatorResult CalculateProfileCore(
         IReadOnlyList<CoreCandleData> candles,
-        ResolvedPerformanceResources resources,
-        ICollection<string>? warnings = null,
-        CancellationToken cancellationToken = default)
+        ResolvedPerformanceResources? resources,
+        ICollection<string>? warnings,
+        CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(resources);
-        return CalculateGuardedWithProfile(candles, (c, ct) =>
+        if (resources is not null)
         {
             var parameters = new CoreFFTCycleParameter { WindowSize = WindowSize };
             try
@@ -64,20 +60,9 @@ public class CoreFFTCycleIndicator : CoreIndicatorBase, IProfileAwareIndicator
             {
                 return IndicatorResult.Failure(budgetError!);
             }
+        }
 
-            return CalculateFromSamples(c, ct);
-        }, cancellationToken, warnings);
-    }
-
-    public IIndicatorResult CalculateSeriesWithProfile(
-        IReadOnlyList<decimal?> series,
-        ResolvedPerformanceResources resources,
-        IReadOnlyList<decimal?>? dynamicPeriods = null,
-        ICollection<string>? warnings = null,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(resources);
-        return CalculateSeriesViaCandleRunner(series, c => CalculateWithProfile(c, resources, warnings, cancellationToken));
+        return CalculateFromSamples(candles, cancellationToken);
     }
 
     private IIndicatorResult CalculateFromSamples(IReadOnlyList<CoreCandleData> candles, CancellationToken cancellationToken)

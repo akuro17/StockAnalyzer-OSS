@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
-using System.Collections.Specialized;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -16,6 +15,7 @@ using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Models.Screener;
 using StockAnalyzer.Core.Services;
+using StockAnalyzer.Core.Services.Screener;
 
 namespace StockAnalyzer.Avalonia.ViewModels.Dialogs;
 
@@ -100,14 +100,27 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
     public string TargetPriceText { get => ExitLongText; set => ExitLongText = value; }
     public string StopLossText { get => StopLossLongText; set => StopLossLongText = value; }
 
+    /// <summary>
+    /// True once the stored strategy of <see cref="Symbol"/> is on screen. Save and Apply write every field, so they stay disabled until then: an empty field
+    /// that has not been filled yet would overwrite the stored value.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(SaveCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ApplyCommand))]
+    private bool _isStrategyLoaded;
+
+    /// <summary>True when the stored strategy of <see cref="Symbol"/> exists but cannot be read (Save and Apply stay disabled).</summary>
+    [ObservableProperty]
+    private bool _isStrategyLoadFailed;
+
+    private int _strategyLoadGeneration;
+
     public Action<bool>? CloseAction { get; set; }
-    public Action<decimal?, decimal?, decimal?, decimal?, decimal?, decimal?, string?>? OnApplyCallback { get; set; }
+    /// <summary>Called after Save and after Apply have stored the shown symbol.</summary>
+    public Action? OnApplyCallback { get; set; }
 
     // Embedded Indicator Registration VM (reusing exact Screener catalog & controls)
     public IndicatorRegistrationViewModel IndicatorRegistrationViewModel { get; }
-
-    // Draft list of individual conditions selected before bundling
-    public ObservableCollection<ScreenerIndicatorEntry> DraftConditions { get; } = new();
 
     // Registered Bundled Conditions
     public ObservableCollection<BundledSignalCondition> BundledConditions { get; } = new();
@@ -148,7 +161,8 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
 
     partial void OnSelectedSignalOptionChanged(SignalTargetOption value)
     {
-        if (value == null) return;
+        // A selection made by the evaluation only shows the first hit; the user's own selection sets the six flags.
+        if (value == null || _isApplyingSignalFlags) return;
 
         IsLong = value.Type == SignalTargetType.Long;
         IsTPLong = value.Type == SignalTargetType.ExitLong;
@@ -175,6 +189,15 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
     private readonly IDialogService? _dialogService;
     private readonly ITickerSyncService? _tickerSyncService;
 
+    // Null when the view model is built without services: the bundles then keep their saved status.
+    private readonly ISignalBundleEvaluator? _signalEvaluator;
+    private CancellationTokenSource? _evaluationCts;
+    private int _evaluationGeneration;
+    private bool _isApplyingSignalFlags;
+
+    /// <summary>The evaluation of the signal bundles started last; completed when none is running.</summary>
+    public Task PendingEvaluation { get; private set; } = Task.CompletedTask;
+
     /// <summary>OHLCV rows for the History tab, kept sorted newest-first, mirroring _candles.</summary>
     public ObservableCollection<CandleData> HistoryRows { get; } = new();
 
@@ -194,13 +217,16 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
         decimal? exitShort = null,
         decimal? stopLossShort = null,
         string? reminder = null,
-        Action<decimal?, decimal?, decimal?, decimal?, decimal?, decimal?, string?>? onApplyCallback = null,
+        Action? onApplyCallback = null,
         IMarketDataProvider? marketDataProvider = null,
         IDialogService? dialogService = null,
         ITickerSyncService? tickerSyncService = null,
         ILocalizationService? localizationService = null,
-        IIndicatorFactory? indicatorFactory = null)
+        IIndicatorFactory? indicatorFactory = null,
+        ISignalBundleEvaluator? signalEvaluator = null,
+        IToastNotificationService? toastService = null)
     {
+        _signalEvaluator = signalEvaluator;
         _marketDataProvider = marketDataProvider;
         _dialogService = dialogService;
         _tickerSyncService = tickerSyncService;
@@ -217,14 +243,14 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
         _reminder = reminder ?? string.Empty;
         OnApplyCallback = onApplyCallback;
 
-        // The conditions of a ticker note are evaluated without the bars of a comparison symbol (SignalEvaluationEngine), so the indicators that need one would never fire: not offered here.
-        IndicatorRegistrationViewModel = new IndicatorRegistrationViewModel(indicatorFactory, localizationService: localizationService, offersTwoSymbolIndicatorsOfTheScreener: false);
+        // The signals are evaluated like Screener conditions (ISignalBundleEvaluator), so the same indicators, columns and side time frames are offered.
+        IndicatorRegistrationViewModel = new IndicatorRegistrationViewModel(indicatorFactory, localizationService: localizationService, toastService: toastService);
+        IndicatorRegistrationViewModel.UseSideTimeFrames(DataServiceTimeFrames.Supported);
         // Hide Screener logical join AND/OR buttons and Operator/Mode headers specifically in Dashboard
         IndicatorRegistrationViewModel.IsLogicalJoinVisible = false;
         IndicatorRegistrationViewModel.IsHeaderRowVisible = false;
-
-        // Auto-transfer newly added indicators from catalog Add button directly into DraftConditions
-        IndicatorRegistrationViewModel.RegisteredEntries.CollectionChanged += OnCatalogEntriesCollectionChanged;
+        // The Dashboard shows the registration messages itself: the registration view is only one part of a scrolling tab.
+        IndicatorRegistrationViewModel.IsToastOverlayVisible = false;
 
         // Default MUST be Long per user specification
         var longOption = SignalOptions.FirstOrDefault(o => o.Type == SignalTargetType.Long) ?? SignalOptions[1];
@@ -255,33 +281,6 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
 
         // Load available tickers for the AutoCompleteBox
         _ = LoadAvailableTickersAsync();
-    }
-
-    private void OnCatalogEntriesCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
-    {
-        if (e.Action == NotifyCollectionChangedAction.Add && e.NewItems != null)
-        {
-            foreach (ScreenerIndicatorEntry entry in e.NewItems)
-            {
-                if (!DraftConditions.Contains(entry))
-                {
-                    DraftConditions.Add(entry);
-                }
-            }
-            EvaluateSignals();
-        }
-    }
-
-    public EditTickerNotesDialogViewModel(
-        string ticker,
-        decimal? entryPrice,
-        decimal? targetPrice,
-        decimal? stopLoss,
-        string? reminder,
-        Action<decimal?, decimal?, decimal?, string?>? legacyCallback)
-        : this(ticker, entryPrice, targetPrice, stopLoss, null, null, null, reminder,
-            (l, el, sll, s, es, sls, n) => legacyCallback?.Invoke(l, el, sll, n))
-    {
     }
 
     private void InitializeMatrixColumns()
@@ -365,41 +364,7 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
         IsTPShort = null;
         IsSLShort = null;
         BundledConditions.Clear();
-        DraftConditions.Clear();
-
-        // Load price fields and signal flags from repository for the new symbol
-        var strategy = UserStrategyMetadataRepository.Instance.GetStrategy(symbol);
-        if (strategy != null)
-        {
-            _longText = strategy.EffectiveLong?.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
-            OnPropertyChanged(nameof(LongText));
-            _exitLongText = strategy.EffectiveExitLong?.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
-            OnPropertyChanged(nameof(ExitLongText));
-            _stopLossLongText = strategy.EffectiveStopLossLong?.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
-            OnPropertyChanged(nameof(StopLossLongText));
-            _shortText = strategy.Short?.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
-            OnPropertyChanged(nameof(ShortText));
-            _exitShortText = strategy.ExitShort?.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
-            OnPropertyChanged(nameof(ExitShortText));
-            _stopLossShortText = strategy.StopLossShort?.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
-            OnPropertyChanged(nameof(StopLossShortText));
-            _reminder = strategy.Reminder ?? string.Empty;
-            OnPropertyChanged(nameof(Reminder));
-            IsLong = strategy.IsLong;
-            IsTPLong = strategy.IsTPLong;
-            IsSLLong = strategy.IsSLLong;
-            IsShort = strategy.IsShort;
-            IsTPShort = strategy.IsTPShort;
-            IsSLShort = strategy.IsSLShort;
-
-            if (IsLong == true) SelectedSignalOption = SignalOptions.FirstOrDefault(o => o.Type == SignalTargetType.Long) ?? SignalOptions[1];
-            else if (IsTPLong == true) SelectedSignalOption = SignalOptions.FirstOrDefault(o => o.Type == SignalTargetType.ExitLong) ?? SignalOptions[1];
-            else if (IsSLLong == true) SelectedSignalOption = SignalOptions.FirstOrDefault(o => o.Type == SignalTargetType.StopLossLong) ?? SignalOptions[1];
-            else if (IsShort == true) SelectedSignalOption = SignalOptions.FirstOrDefault(o => o.Type == SignalTargetType.Short) ?? SignalOptions[1];
-            else if (IsTPShort == true) SelectedSignalOption = SignalOptions.FirstOrDefault(o => o.Type == SignalTargetType.ExitShort) ?? SignalOptions[1];
-            else if (IsSLShort == true) SelectedSignalOption = SignalOptions.FirstOrDefault(o => o.Type == SignalTargetType.StopLossShort) ?? SignalOptions[1];
-            else SelectedSignalOption = SignalOptions.FirstOrDefault(o => o.Type == SignalTargetType.Long) ?? SignalOptions[1];
-        }
+        IndicatorRegistrationViewModel.RegisteredEntries.Clear();
 
         var savedBundles = UserStrategyMetadataRepository.Instance.GetSignalBundles(symbol);
         if (savedBundles != null && savedBundles.Count > 0)
@@ -409,62 +374,13 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
         }
 
         InitializeMatrixColumns();
+        _ = LoadStrategyAsync(symbol);
         _ = LoadTickerCandlesAsync();
     }
 
     private void LoadExistingStrategyMetadata()
     {
         if (string.IsNullOrWhiteSpace(Symbol)) return;
-
-        var strategy = UserStrategyMetadataRepository.Instance.GetStrategy(Symbol);
-        if (strategy != null)
-        {
-            if (string.IsNullOrEmpty(_longText) && strategy.EffectiveLong.HasValue)
-            {
-                _longText = strategy.EffectiveLong.Value.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
-                OnPropertyChanged(nameof(LongText));
-            }
-            if (string.IsNullOrEmpty(_exitLongText) && strategy.EffectiveExitLong.HasValue)
-            {
-                _exitLongText = strategy.EffectiveExitLong.Value.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
-                OnPropertyChanged(nameof(ExitLongText));
-            }
-            if (string.IsNullOrEmpty(_stopLossLongText) && strategy.EffectiveStopLossLong.HasValue)
-            {
-                _stopLossLongText = strategy.EffectiveStopLossLong.Value.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
-                OnPropertyChanged(nameof(StopLossLongText));
-            }
-            if (string.IsNullOrEmpty(_shortText) && strategy.Short.HasValue)
-            {
-                _shortText = strategy.Short.Value.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
-                OnPropertyChanged(nameof(ShortText));
-            }
-            if (string.IsNullOrEmpty(_exitShortText) && strategy.ExitShort.HasValue)
-            {
-                _exitShortText = strategy.ExitShort.Value.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
-                OnPropertyChanged(nameof(ExitShortText));
-            }
-            if (string.IsNullOrEmpty(_stopLossShortText) && strategy.StopLossShort.HasValue)
-            {
-                _stopLossShortText = strategy.StopLossShort.Value.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
-                OnPropertyChanged(nameof(StopLossShortText));
-            }
-
-            IsLong = strategy.IsLong;
-            IsTPLong = strategy.IsTPLong;
-            IsSLLong = strategy.IsSLLong;
-            IsShort = strategy.IsShort;
-            IsTPShort = strategy.IsTPShort;
-            IsSLShort = strategy.IsSLShort;
-
-            if (IsLong == true) SelectedSignalOption = SignalOptions.FirstOrDefault(o => o.Type == SignalTargetType.Long) ?? SignalOptions[1];
-            else if (IsTPLong == true) SelectedSignalOption = SignalOptions.FirstOrDefault(o => o.Type == SignalTargetType.ExitLong) ?? SignalOptions[1];
-            else if (IsSLLong == true) SelectedSignalOption = SignalOptions.FirstOrDefault(o => o.Type == SignalTargetType.StopLossLong) ?? SignalOptions[1];
-            else if (IsShort == true) SelectedSignalOption = SignalOptions.FirstOrDefault(o => o.Type == SignalTargetType.Short) ?? SignalOptions[1];
-            else if (IsTPShort == true) SelectedSignalOption = SignalOptions.FirstOrDefault(o => o.Type == SignalTargetType.ExitShort) ?? SignalOptions[1];
-            else if (IsSLShort == true) SelectedSignalOption = SignalOptions.FirstOrDefault(o => o.Type == SignalTargetType.StopLossShort) ?? SignalOptions[1];
-            else SelectedSignalOption = SignalOptions.FirstOrDefault(o => o.Type == SignalTargetType.Long) ?? SignalOptions[1]; // Default Long
-        }
 
         var savedBundles = UserStrategyMetadataRepository.Instance.GetSignalBundles(Symbol);
         if (savedBundles != null && savedBundles.Count > 0)
@@ -474,6 +390,77 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
             {
                 BundledConditions.Add(b);
             }
+        }
+
+        UpdateMatrixColumns();
+        _ = LoadStrategyAsync(Symbol);
+    }
+
+    /// <summary>
+    /// Reads the stored strategy of <paramref name="symbol"/>, waiting for it when it is not in memory yet (<see cref="UserStrategyMetadataRepository.GetStrategyAsync"/>,
+    /// the read a caller that writes back must use), shows it and then enables Save and Apply. Completes synchronously when the data is already in memory.
+    /// The result of a read that a later symbol change has replaced is not applied.
+    /// </summary>
+    private async Task LoadStrategyAsync(string symbol)
+    {
+        int generation = ++_strategyLoadGeneration;
+        IsStrategyLoaded = false;
+        IsStrategyLoadFailed = false;
+
+        UserStrategyItem? stored;
+        try
+        {
+            stored = await UserStrategyMetadataRepository.Instance.GetStrategyAsync(symbol);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Failed to read the stored strategy of {symbol}: {ex.Message}");
+            if (!_isDisposed && generation == _strategyLoadGeneration) IsStrategyLoadFailed = true;
+            return;
+        }
+
+        if (_isDisposed || generation != _strategyLoadGeneration) return;
+        if (stored != null) ShowStoredStrategy(stored);
+        IsStrategyLoaded = true;
+    }
+
+    /// <summary>Fills what is still empty: a value handed over by the caller or typed while the read was running stays.</summary>
+    private void ShowStoredStrategy(UserStrategyItem strategy)
+    {
+        static string Format(decimal? value) => value?.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
+
+        if (string.IsNullOrEmpty(LongText)) LongText = Format(strategy.EffectiveLong);
+        if (string.IsNullOrEmpty(ExitLongText)) ExitLongText = Format(strategy.EffectiveExitLong);
+        if (string.IsNullOrEmpty(StopLossLongText)) StopLossLongText = Format(strategy.EffectiveStopLossLong);
+        if (string.IsNullOrEmpty(ShortText)) ShortText = Format(strategy.Short);
+        if (string.IsNullOrEmpty(ExitShortText)) ExitShortText = Format(strategy.ExitShort);
+        if (string.IsNullOrEmpty(StopLossShortText)) StopLossShortText = Format(strategy.StopLossShort);
+        if (string.IsNullOrEmpty(Reminder)) Reminder = strategy.Reminder ?? string.Empty;
+
+        IsLong ??= strategy.IsLong;
+        IsTPLong ??= strategy.IsTPLong;
+        IsSLLong ??= strategy.IsSLLong;
+        IsShort ??= strategy.IsShort;
+        IsTPShort ??= strategy.IsTPShort;
+        IsSLShort ??= strategy.IsSLShort;
+
+        SignalTargetType first = IsLong == true ? SignalTargetType.Long
+            : IsTPLong == true ? SignalTargetType.ExitLong
+            : IsSLLong == true ? SignalTargetType.StopLossLong
+            : IsShort == true ? SignalTargetType.Short
+            : IsTPShort == true ? SignalTargetType.ExitShort
+            : IsSLShort == true ? SignalTargetType.StopLossShort
+            : SignalTargetType.Long;
+
+        // Showing the stored flags is not a selection by the user, which would clear the other five.
+        _isApplyingSignalFlags = true;
+        try
+        {
+            SelectedSignalOption = SignalOptions.FirstOrDefault(o => o.Type == first) ?? SignalOptions[1];
+        }
+        finally
+        {
+            _isApplyingSignalFlags = false;
         }
 
         UpdateMatrixColumns();
@@ -638,53 +625,26 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
         }
     }
 
-    [RelayCommand]
-    private void AddIndicatorToDraft()
-    {
-        if (IndicatorRegistrationViewModel != null && IndicatorRegistrationViewModel.RegisteredEntries.Count > 0)
-        {
-            foreach (var entry in IndicatorRegistrationViewModel.RegisteredEntries)
-            {
-                if (!DraftConditions.Contains(entry))
-                {
-                    DraftConditions.Add(entry);
-                }
-            }
-            EvaluateSignals();
-        }
-    }
-
-    [RelayCommand]
-    private void RemoveDraftCondition(ScreenerIndicatorEntry? entry)
-    {
-        if (entry != null)
-        {
-            DraftConditions.Remove(entry);
-            EvaluateSignals();
-        }
-    }
-
-    [RelayCommand]
-    private void ClearDraftConditions()
-    {
-        DraftConditions.Clear();
-        EvaluateSignals();
-    }
-
+    /// <summary>
+    /// Saves the draft AND/OR tree (<see cref="IndicatorRegistrationViewModel.ConditionTree"/>) as a signal set and empties the draft. A draft without an enabled
+    /// condition saves nothing.
+    /// </summary>
     [RelayCommand]
     private void BundleConditions()
     {
-        if (DraftConditions.Count == 0) return;
+        ScreenerConditionGroup tree = IndicatorRegistrationViewModel.ConditionTree.Build();
+        if (!ScreenerConditionTreeEvaluator.HasActiveLeaf(tree)) return;
 
         string bundleName = string.IsNullOrWhiteSpace(NewBundleName)
             ? $"Condition Set {BundledConditions.Count + 1}"
             : NewBundleName.Trim();
 
         SignalTargetType targetType = SelectedTargetForBundleOption?.Type ?? SignalTargetType.Long;
-        var bundle = new BundledSignalCondition(bundleName, targetType, DraftConditions);
+        var bundle = new BundledSignalCondition(bundleName, targetType);
+        SignalBundleStructure.Store(bundle, tree);
         BundledConditions.Add(bundle);
 
-        DraftConditions.Clear();
+        IndicatorRegistrationViewModel.RegisteredEntries.Clear();
         NewBundleName = $"Condition Set {BundledConditions.Count + 1}";
 
         EvaluateSignals();
@@ -705,38 +665,29 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
     {
         if (bundle == null) return;
 
-        DraftConditions.Clear();
-        if (IndicatorRegistrationViewModel != null)
+        // The set returns to the draft as a whole; one that cannot be loaded (unreadable structure, over the limits) stays registered and the draft is left as it is.
+        if (SignalBundleStructure.ToTree(bundle) is not { } tree)
         {
-            IndicatorRegistrationViewModel.RegisteredEntries.Clear();
+            IndicatorRegistrationViewModel.ToastService?.ShowNotification(ScreenerUnavailableText.Format(ScreenerUnavailableReason.ConditionLimit, null));
+            return;
         }
 
-        if (bundle.Conditions != null)
+        if (!IndicatorRegistrationViewModel.LoadConditionTree(tree)) return;
+
+        var firstCond = bundle.Conditions?.FirstOrDefault();
+        if (firstCond?.LeftHand != null)
         {
-            foreach (var cond in bundle.Conditions)
+            var allGroup = IndicatorRegistrationViewModel.NavGroups.FirstOrDefault(g => g.IsAllFilters);
+            if (allGroup != null)
             {
-                DraftConditions.Add(cond);
-                if (IndicatorRegistrationViewModel != null && !IndicatorRegistrationViewModel.RegisteredEntries.Contains(cond))
-                {
-                    IndicatorRegistrationViewModel.RegisteredEntries.Add(cond);
-                }
+                IndicatorRegistrationViewModel.SelectedGroupItem = allGroup;
             }
 
-            var firstCond = bundle.Conditions.FirstOrDefault();
-            if (firstCond?.LeftHand != null && IndicatorRegistrationViewModel != null)
+            var indType = firstCond.LeftHand.IndicatorType;
+            var match = IndicatorRegistrationViewModel.FilteredIndicators.FirstOrDefault(i => i.IndicatorType == indType);
+            if (match != null)
             {
-                var allGroup = IndicatorRegistrationViewModel.NavGroups.FirstOrDefault(g => g.IsAllFilters);
-                if (allGroup != null)
-                {
-                    IndicatorRegistrationViewModel.SelectedGroupItem = allGroup;
-                }
-
-                var indType = firstCond.LeftHand.IndicatorType;
-                var match = IndicatorRegistrationViewModel.FilteredIndicators.FirstOrDefault(i => i.IndicatorType == indType);
-                if (match != null)
-                {
-                    IndicatorRegistrationViewModel.SelectedIndicator = match;
-                }
+                IndicatorRegistrationViewModel.SelectedIndicator = match;
             }
         }
 
@@ -750,60 +701,117 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
         EvaluateSignals();
     }
 
+    /// <summary>
+    /// Starts the evaluation of the saved bundles for <see cref="Symbol"/>; a running one is cancelled and its result is never applied. The statuses keep their previous text
+    /// until the result arrives (<see cref="PendingEvaluation"/>).
+    /// </summary>
     public void EvaluateSignals()
     {
-        if (_candles == null || _candles.Count == 0) return;
+        CancelEvaluation();
+        int generation = ++_evaluationGeneration;
+        UpdateMatrixColumns();
 
-        foreach (var bundle in BundledConditions)
+        if (_isDisposed || _signalEvaluator is null || BundledConditions.Count == 0)
         {
-            bool isHit = SignalEvaluationEngine.EvaluateBundle(bundle, _candles, _metadata);
-            bundle.IsHit = isHit;
-            bundle.StatusText = isHit ? "True" : "False";
+            PendingEvaluation = Task.CompletedTask;
+            return;
         }
 
-        var longBundles = BundledConditions.Where(b => b.TargetType == SignalTargetType.Long).ToList();
-        if (longBundles.Count > 0)
+        var cts = new CancellationTokenSource();
+        _evaluationCts = cts;
+        List<BundledSignalCondition> bundles = BundledConditions.ToList();
+        List<IScreeningCondition> conditions = bundles.Select(bundle => (IScreeningCondition)SignalBundleConditions.From(bundle)).ToList();
+        PendingEvaluation = RunEvaluationAsync(_signalEvaluator, generation, Symbol, bundles, conditions, cts.Token);
+    }
+
+    // A running evaluation keeps its token, which stays cancelled after the source is disposed.
+    private void CancelEvaluation()
+    {
+        CancellationTokenSource? previous = Interlocked.Exchange(ref _evaluationCts, null);
+        previous?.Cancel();
+        previous?.Dispose();
+    }
+
+    private async Task RunEvaluationAsync(
+        ISignalBundleEvaluator evaluator,
+        int generation,
+        string symbol,
+        List<BundledSignalCondition> bundles,
+        List<IScreeningCondition> conditions,
+        CancellationToken ct)
+    {
+        IReadOnlyList<SignalOutcome> outcomes;
+        try
         {
-            IsLong = longBundles.Any(b => b.IsHit);
-            if (IsLong == true) SelectedSignalOption = SignalOptions.FirstOrDefault(o => o.Type == SignalTargetType.Long) ?? SelectedSignalOption;
+            outcomes = await Task.Run(() => evaluator.EvaluateAsync(symbol, conditions, ct), ct);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Failed to evaluate the signals of {symbol}: {ex.Message}");
+            outcomes = bundles.Select(_ => SignalOutcome.NotEvaluated(ScreenerUnavailableReason.EvaluationFailed)).ToList();
         }
 
-        var exitLongBundles = BundledConditions.Where(b => b.TargetType == SignalTargetType.ExitLong).ToList();
-        if (exitLongBundles.Count > 0)
+        if (_isDisposed || generation != _evaluationGeneration || !string.Equals(Symbol, symbol, StringComparison.OrdinalIgnoreCase)) return;
+
+        for (int i = 0; i < bundles.Count && i < outcomes.Count; i++)
         {
-            IsTPLong = exitLongBundles.Any(b => b.IsHit);
-            if (IsTPLong == true) SelectedSignalOption = SignalOptions.FirstOrDefault(o => o.Type == SignalTargetType.ExitLong) ?? SelectedSignalOption;
+            SignalOutcome outcome = outcomes[i];
+            bundles[i].IsHit = outcome.IsHit;
+            bundles[i].StatusText = outcome.Unavailable is not null ? "-" : outcome.IsHit ? "True" : "False";
+            bundles[i].StatusReason = outcome.Unavailable is { } reason ? ScreenerUnavailableText.Format(reason, outcome.Argument) : null;
         }
 
-        var slLongBundles = BundledConditions.Where(b => b.TargetType == SignalTargetType.StopLossLong).ToList();
-        if (slLongBundles.Count > 0)
+        ApplySignalFlags();
+    }
+
+    /// <summary>
+    /// Sets the flag of every target that has a bundle to "any of its bundles is met" and selects the first met target, without letting that selection reset the other flags.
+    /// A target without a bundle keeps the value the user chose.
+    /// </summary>
+    private void ApplySignalFlags()
+    {
+        SignalTargetOption? firstHit = null;
+        foreach (SignalTargetOption target in BundleTargetOptions)
         {
-            IsSLLong = slLongBundles.Any(b => b.IsHit);
-            if (IsSLLong == true) SelectedSignalOption = SignalOptions.FirstOrDefault(o => o.Type == SignalTargetType.StopLossLong) ?? SelectedSignalOption;
+            List<BundledSignalCondition> ofTarget = BundledConditions.Where(b => b.TargetType == target.Type).ToList();
+            if (ofTarget.Count == 0) continue;
+
+            bool isHit = ofTarget.Any(b => b.IsHit);
+            SetFlag(target.Type, isHit);
+            if (isHit) firstHit ??= SignalOptions.FirstOrDefault(o => o.Type == target.Type);
         }
 
-        var shortBundles = BundledConditions.Where(b => b.TargetType == SignalTargetType.Short).ToList();
-        if (shortBundles.Count > 0)
+        if (firstHit is not null)
         {
-            IsShort = shortBundles.Any(b => b.IsHit);
-            if (IsShort == true) SelectedSignalOption = SignalOptions.FirstOrDefault(o => o.Type == SignalTargetType.Short) ?? SelectedSignalOption;
-        }
-
-        var exitShortBundles = BundledConditions.Where(b => b.TargetType == SignalTargetType.ExitShort).ToList();
-        if (exitShortBundles.Count > 0)
-        {
-            IsTPShort = exitShortBundles.Any(b => b.IsHit);
-            if (IsTPShort == true) SelectedSignalOption = SignalOptions.FirstOrDefault(o => o.Type == SignalTargetType.ExitShort) ?? SelectedSignalOption;
-        }
-
-        var slShortBundles = BundledConditions.Where(b => b.TargetType == SignalTargetType.StopLossShort).ToList();
-        if (slShortBundles.Count > 0)
-        {
-            IsSLShort = slShortBundles.Any(b => b.IsHit);
-            if (IsSLShort == true) SelectedSignalOption = SignalOptions.FirstOrDefault(o => o.Type == SignalTargetType.StopLossShort) ?? SelectedSignalOption;
+            _isApplyingSignalFlags = true;
+            try
+            {
+                SelectedSignalOption = firstHit;
+            }
+            finally
+            {
+                _isApplyingSignalFlags = false;
+            }
         }
 
         UpdateMatrixColumns();
+    }
+
+    private void SetFlag(SignalTargetType target, bool value)
+    {
+        switch (target)
+        {
+            case SignalTargetType.Long: IsLong = value; break;
+            case SignalTargetType.ExitLong: IsTPLong = value; break;
+            case SignalTargetType.StopLossLong: IsSLLong = value; break;
+            case SignalTargetType.Short: IsShort = value; break;
+            case SignalTargetType.ExitShort: IsTPShort = value; break;
+            case SignalTargetType.StopLossShort: IsSLShort = value; break;
+        }
     }
 
     private void UpdateMatrixColumns()
@@ -861,27 +869,44 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
         return Task.CompletedTask;
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(IsStrategyLoaded))]
     private async Task SaveAsync()
     {
+        if (_isDisposed || !IsStrategyLoaded) return;
+
+        await PersistWithEvaluationAsync();
         if (_isDisposed) return;
 
-        await PersistStrategyAsync();
-        if (_isDisposed) return;
-
-        OnApplyCallback?.Invoke(Long, ExitLong, StopLossLong, Short, ExitShort, StopLossShort, Reminder);
+        OnApplyCallback?.Invoke();
         CloseAction?.Invoke(true);
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(IsStrategyLoaded))]
     private async Task ApplyAsync()
     {
+        if (_isDisposed || !IsStrategyLoaded) return;
+
+        await PersistWithEvaluationAsync();
         if (_isDisposed) return;
 
+        OnApplyCallback?.Invoke();
+    }
+
+    /// <summary>
+    /// Saves what the dialog shows now, then, if an evaluation is running, waits for it and saves its statuses and flags too. The first save is not delayed: the symbol can
+    /// change while waiting, which replaces the fields on screen.
+    /// </summary>
+    private async Task PersistWithEvaluationAsync()
+    {
         await PersistStrategyAsync();
-        if (_isDisposed) return;
 
-        OnApplyCallback?.Invoke(Long, ExitLong, StopLossLong, Short, ExitShort, StopLossShort, Reminder);
+        Task pending = PendingEvaluation;
+        if (pending.IsCompleted) return;
+
+        string symbol = Symbol;
+        await pending;
+        if (_isDisposed || !string.Equals(Symbol, symbol, StringComparison.OrdinalIgnoreCase)) return;
+        await PersistStrategyAsync();
     }
 
     [RelayCommand]
@@ -898,6 +923,7 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
     public void Dispose()
     {
         _isDisposed = true;
+        CancelEvaluation();
         WeakReferenceMessenger.Default.Unregister<TickerSelectedMessage>(this);
     }
 }

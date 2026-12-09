@@ -141,11 +141,18 @@ public sealed class ScreenerBacktestConditionBridgeTests
             "EntryLong.children[0].left",
             ConditionConversionIssueCode.IneligibleIndicatorNonCausal);
 
-        // 7. IneligibleIndicatorSynchronousUnsupported
+        // 7. IneligibleIndicatorSynchronousUnsupported (covers both SynchronousCalculationUnsupported and CrossTickerUnsupported)
         AssertSingleIssue(
             ScreenerBacktestConditionBridge.Convert(Leaf(IndicatorSide(IndicatorType.PairRatio)), TimeFrame.D1, BacktestConditionSection.Entry, TradeSide.Long, limits),
             "EntryLong.children[0].left",
             ConditionConversionIssueCode.IneligibleIndicatorSynchronousUnsupported);
+        foreach (IndicatorType crossTicker in BacktestIndicatorEligibility.CrossTickerUnsupportedTypes)
+        {
+            AssertSingleIssue(
+                ScreenerBacktestConditionBridge.Convert(Leaf(IndicatorSide(crossTicker)), TimeFrame.D1, BacktestConditionSection.Entry, TradeSide.Long, limits),
+                "EntryLong.children[0].left",
+                ConditionConversionIssueCode.IneligibleIndicatorSynchronousUnsupported);
+        }
 
         // 8. FinerTimeframeThanPrimary
         AssertSingleIssue(

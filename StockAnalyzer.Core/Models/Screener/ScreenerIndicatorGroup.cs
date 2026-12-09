@@ -132,7 +132,7 @@ public class ScreenerIndicatorGroup
             new("Math", new[]
             {
                 IndicatorType.LinearRegression, IndicatorType.RegressionSlope,
-                IndicatorType.Correlation,
+                IndicatorType.Correlation, IndicatorType.CrossCorrelation,
                 IndicatorType.CrossTickerDtw, IndicatorType.PACF, IndicatorType.RankCorrelation,
                 IndicatorType.ZScore, IndicatorType.FourierTransform,
                 IndicatorType.FFTCycle, IndicatorType.HilbertTransform,

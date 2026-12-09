@@ -32,12 +32,13 @@ public sealed class PortfolioExternalWriteService : IPortfolioExternalWriteServi
     private readonly DuckDBConnectionManager _dbManager;
     private readonly ILogger<PortfolioExternalWriteService> _logger;
     private readonly SemaphoreSlim _ioLock = new(1, 1);
-    private bool _disposed;
+    private int _disposed;
 
     internal Func<DateTimeOffset> UtcNowProvider { get; init; } = static () => DateTimeOffset.UtcNow;
     internal TimeSpan LockTimeout { get; init; } = PortfolioStorageLimits.ExternalLockTimeout;
     internal Func<string, CancellationToken, Task>? BeforeSwapAsync { get; init; }
     internal Action<string, string>? BackupCopyFileOverride { get; init; }
+    internal Action? OnEnteringSwap { get; init; }
 
     public PortfolioExternalWriteService(
         PortfoliosLocation location,
@@ -55,7 +56,7 @@ public sealed class PortfolioExternalWriteService : IPortfolioExternalWriteServi
 
     public async Task<PortfolioWriteResult> AddAsync(PortfolioAddRequest request, string? clientName, CancellationToken ct = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ArgumentNullException.ThrowIfNull(request);
 
         if (request.Id == Guid.Empty)
@@ -161,7 +162,7 @@ public sealed class PortfolioExternalWriteService : IPortfolioExternalWriteServi
 
     public async Task<PortfolioWriteResult> UpdateAsync(PortfolioUpdateRequest request, string? clientName, CancellationToken ct = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ArgumentNullException.ThrowIfNull(request);
 
         if (request.Id == Guid.Empty)
@@ -331,7 +332,7 @@ public sealed class PortfolioExternalWriteService : IPortfolioExternalWriteServi
 
     public Task<PortfolioWriteResult> DeleteAsync(Guid id, string expectedRevision, string? clientName, CancellationToken ct = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (id == Guid.Empty)
         {
             return Task.FromResult(Invalid("transactionId", "Argument 'transactionId' must be a non-empty UUID."));
@@ -389,7 +390,7 @@ public sealed class PortfolioExternalWriteService : IPortfolioExternalWriteServi
 
     public async Task<PortfolioGetResult> GetAsync(Guid id, CancellationToken ct = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (id == Guid.Empty)
         {
             return new PortfolioGetResult(PortfolioWriteStatus.InvalidArgument, null);
@@ -543,6 +544,7 @@ public sealed class PortfolioExternalWriteService : IPortfolioExternalWriteServi
                     string? createdBackupDir = PortfolioBackupManager.CreateBackupIfAnyCoreExists(
                         portfolioDir, UtcNowProvider(), _logger, BackupCopyFileOverride);
 
+                    bool swapEntered = false;
                     string tempJournalPath = journalPath + ".tmp";
                     try
                     {
@@ -555,11 +557,20 @@ public sealed class PortfolioExternalWriteService : IPortfolioExternalWriteServi
                             _logger,
                             extraSwapMember: (tempJournalPath, journalPath),
                             beforeSwapAsync: BeforeSwapAsync is { } hook ? token => hook(portfolioDir, token) : null,
+                            onEnteringSwap: () =>
+                            {
+                                swapEntered = true;
+                                OnEnteringSwap?.Invoke();
+                            },
                             ct).ConfigureAwait(false);
                     }
                     catch
                     {
-                        PortfolioBackupManager.DeleteBackupBestEffort(createdBackupDir, _logger);
+                        // Pre-swap faults left target files untouched; once SwapInTemporaryFiles begins, retain the backup for recovery.
+                        if (!swapEntered)
+                        {
+                            PortfolioBackupManager.DeleteBackupBestEffort(createdBackupDir, _logger);
+                        }
                         throw;
                     }
 
@@ -711,9 +722,13 @@ public sealed class PortfolioExternalWriteService : IPortfolioExternalWriteServi
 
     public void Dispose()
     {
-        if (_disposed) return;
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+
+        if (_ioLock.Wait(TimeSpan.FromSeconds(5)))
+        {
+            _ioLock.Release();
+        }
         _ioLock.Dispose();
-        _disposed = true;
     }
 }
 

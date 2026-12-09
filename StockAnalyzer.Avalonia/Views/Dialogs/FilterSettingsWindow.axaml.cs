@@ -43,8 +43,7 @@ namespace StockAnalyzer.Avalonia.Views.Dialogs
             {
                 if (DataContext is FilterSettingsViewModel vm)
                 {
-                    var newRule = new FilterRuleViewModel(new StockAnalyzer.Core.Models.Settings.FilterRule { Field = selectedField.MemberName }, vm.AvailableFields);
-                    vm.Rules.Add(newRule);
+                    vm.AddRuleForField(selectedField.MemberName);
                 }
                 global::Avalonia.Threading.Dispatcher.UIThread.Post(() => listBox.SelectedIndex = -1);
             }

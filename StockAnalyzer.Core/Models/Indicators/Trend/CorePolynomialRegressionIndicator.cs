@@ -15,7 +15,7 @@ namespace StockAnalyzer.Core.Models.Indicators.Trend;
 /// of the parameters, like the other statistical indicators).
 /// </summary>
 [StockAnalyzerIndicator(IndicatorType.PolynomialRegression)]
-public class CorePolynomialRegressionIndicator : CoreIndicatorBase, IProfileAwareIndicator
+public class CorePolynomialRegressionIndicator : CoreProfileAwareIndicatorBase
 {
     public override bool IsOverlay => true;
 
@@ -38,7 +38,7 @@ public class CorePolynomialRegressionIndicator : CoreIndicatorBase, IProfileAwar
         }
     }
 
-    public void ConfigureUnchecked(CoreIndicatorParameterBase parameters)
+    public override void ConfigureUnchecked(CoreIndicatorParameterBase parameters)
     {
         if (parameters is CorePolynomialRegressionParameter p)
         {
@@ -48,15 +48,15 @@ public class CorePolynomialRegressionIndicator : CoreIndicatorBase, IProfileAwar
         }
     }
 
-    public IIndicatorResult CalculateWithProfile(
+    protected override IIndicatorResult CalculateProfileCore(
         IReadOnlyList<CoreCandleData> candles,
-        ResolvedPerformanceResources resources,
-        ICollection<string>? warnings = null,
-        CancellationToken cancellationToken = default)
-        => CalculateWithBudget(candles, CalculatorLimits.ResolveMaxExecutionOps(resources), cancellationToken);
-
-    protected override IIndicatorResult CalculateCore(IReadOnlyList<CoreCandleData> candles)
-        => CalculateWithBudget(candles, CalculatorLimits.Default.MaxExecutionOps);
+        ResolvedPerformanceResources? resources,
+        System.Collections.Generic.ICollection<string>? warnings,
+        CancellationToken cancellationToken)
+        => CalculateWithBudget(
+            candles,
+            resources is not null ? CalculatorLimits.ResolveMaxExecutionOps(resources) : CalculatorLimits.Default.MaxExecutionOps,
+            cancellationToken);
 
     private IIndicatorResult CalculateWithBudget(
         IReadOnlyList<CoreCandleData> candles,
