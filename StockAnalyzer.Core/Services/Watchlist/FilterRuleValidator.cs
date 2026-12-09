@@ -28,8 +28,25 @@ public enum FilterRuleProblemPart
     Value,
 }
 
+/// <summary>The specific cause of a <see cref="FilterRuleProblem"/>, for callers that show their own message.</summary>
+public enum FilterRuleProblemReason
+{
+    UnknownField,
+    OperatorNotValid,
+    ValueNotNumber,
+    TargetFieldUnknown,
+    TargetFieldKindMismatch,
+    EmptyPattern,
+    UnaryCompareNotAllowed,
+    UnaryValueMustBeEmpty,
+    BetweenCompareNotAllowed,
+    BetweenBoundsInvalid,
+    InCompareNotAllowed,
+    InListEmpty,
+}
+
 /// <summary>Why a rule cannot be evaluated meaningfully.</summary>
-public sealed record FilterRuleProblem(FilterRuleProblemPart Part, string Message);
+public sealed record FilterRuleProblem(FilterRuleProblemPart Part, string Message, FilterRuleProblemReason? Reason = null);
 
 /// <summary>
 /// Strict check of a <see cref="FilterRule"/> before it is evaluated. <see cref="FilterRuleEvaluator"/> is lenient on purpose (a saved filter
@@ -88,7 +105,7 @@ public static class FilterRuleValidator
 
         if (!TryGetFieldKind(rule.Field, out FilterFieldKind kind))
         {
-            return new FilterRuleProblem(FilterRuleProblemPart.Field, $"'{rule.Field}' is not a known ticker field.");
+            return new FilterRuleProblem(FilterRuleProblemPart.Field, $"'{rule.Field}' is not a known ticker field.", FilterRuleProblemReason.UnknownField);
         }
 
         string op = rule.Operator?.Trim() ?? string.Empty;
@@ -96,14 +113,28 @@ public static class FilterRuleValidator
         {
             return new FilterRuleProblem(
                 FilterRuleProblemPart.Operator,
-                $"Operator '{rule.Operator}' is not valid for the {kind.ToString().ToLowerInvariant()} field '{rule.Field}'. Valid: {string.Join(", ", OperatorsFor(kind))}.");
+                $"Operator '{rule.Operator}' is not valid for the {kind.ToString().ToLowerInvariant()} field '{rule.Field}'. Valid: {string.Join(", ", OperatorsFor(kind))}.",
+                FilterRuleProblemReason.OperatorNotValid);
+        }
+
+        switch (FilterOperatorCatalog.GetArity(op))
+        {
+            case FilterOperatorArity.Unary:
+                return ValidateUnary(rule);
+            case FilterOperatorArity.Range:
+                return ValidateRange(rule);
+        }
+
+        if (FilterOperatorCatalog.IsListOperator(op))
+        {
+            return ValidateList(rule);
         }
 
         if (rule.IsCompareToField)
         {
             if (!TickerRow.TryGetFieldType(rule.Value, out Type targetType))
             {
-                return new FilterRuleProblem(FilterRuleProblemPart.Value, $"'{rule.Value}' is not a known ticker field to compare with.");
+                return new FilterRuleProblem(FilterRuleProblemPart.Value, $"'{rule.Value}' is not a known ticker field to compare with.", FilterRuleProblemReason.TargetFieldUnknown);
             }
 
             bool targetIsNumeric = NumericTypes.Contains(targetType);
@@ -111,18 +142,64 @@ public static class FilterRuleValidator
             {
                 return new FilterRuleProblem(
                     FilterRuleProblemPart.Value,
-                    $"'{rule.Field}' is a {kind.ToString().ToLowerInvariant()} field and '{rule.Value}' is not; compare fields of the same kind.");
+                    $"'{rule.Field}' is a {kind.ToString().ToLowerInvariant()} field and '{rule.Value}' is not; compare fields of the same kind.",
+                    FilterRuleProblemReason.TargetFieldKindMismatch);
             }
 
             return null;
         }
 
+        // A blank prefix or suffix would match every value, so it is refused; other blanks are part of the pattern.
+        if (FilterOperatorCatalog.IsExtendedOperator(op, kind) && string.IsNullOrWhiteSpace(rule.Value))
+        {
+            return new FilterRuleProblem(FilterRuleProblemPart.Value, $"Operator '{rule.Operator}' needs a non-blank pattern.", FilterRuleProblemReason.EmptyPattern);
+        }
+
         if (kind == FilterFieldKind.Numeric
             && !decimal.TryParse(rule.Value, NumberStyles.Any, CultureInfo.InvariantCulture, out _))
         {
-            return new FilterRuleProblem(FilterRuleProblemPart.Value, $"'{rule.Value}' is not a number, but '{rule.Field}' is a numeric field.");
+            return new FilterRuleProblem(FilterRuleProblemPart.Value, $"'{rule.Value}' is not a number, but '{rule.Field}' is a numeric field.", FilterRuleProblemReason.ValueNotNumber);
         }
 
         return null;
+    }
+
+    private static FilterRuleProblem? ValidateRange(FilterRule rule)
+    {
+        if (rule.IsCompareToField)
+        {
+            return new FilterRuleProblem(FilterRuleProblemPart.Value, $"Operator '{rule.Operator}' cannot compare with another field.", FilterRuleProblemReason.BetweenCompareNotAllowed);
+        }
+
+        return FilterRuleExtendedEvaluator.TryParseRange(rule, out _, out _)
+            ? null
+            : new FilterRuleProblem(
+                FilterRuleProblemPart.Value,
+                $"Operator '{rule.Operator}' needs a number in value (lower bound) and in secondaryValue (upper bound), with the lower bound not above the upper bound; got '{rule.Value}' and '{rule.SecondaryValue}'.",
+                FilterRuleProblemReason.BetweenBoundsInvalid);
+    }
+
+    private static FilterRuleProblem? ValidateList(FilterRule rule)
+    {
+        if (rule.IsCompareToField)
+        {
+            return new FilterRuleProblem(FilterRuleProblemPart.Value, $"Operator '{rule.Operator}' cannot compare with another field.", FilterRuleProblemReason.InCompareNotAllowed);
+        }
+
+        return FilterRuleExtendedEvaluator.SplitList(rule.Value).Length > 0
+            ? null
+            : new FilterRuleProblem(FilterRuleProblemPart.Value, $"Operator '{rule.Operator}' needs at least one value, separated by ',' or ';'.", FilterRuleProblemReason.InListEmpty);
+    }
+
+    private static FilterRuleProblem? ValidateUnary(FilterRule rule)
+    {
+        if (rule.IsCompareToField)
+        {
+            return new FilterRuleProblem(FilterRuleProblemPart.Value, $"Operator '{rule.Operator}' cannot compare with another field.", FilterRuleProblemReason.UnaryCompareNotAllowed);
+        }
+
+        return string.IsNullOrWhiteSpace(rule.Value)
+            ? null
+            : new FilterRuleProblem(FilterRuleProblemPart.Value, $"Operator '{rule.Operator}' takes no value; leave it empty instead of '{rule.Value}'.", FilterRuleProblemReason.UnaryValueMustBeEmpty);
     }
 }

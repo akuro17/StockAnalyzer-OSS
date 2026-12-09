@@ -111,7 +111,7 @@ Every template inherits from `TemplateBase` and includes these top-level fields:
 ### 3.3. Filter Condition Template (`TemplateType.Filter` / `4`)
 - **Storage Path**: `Data/Templates/Filter/{guid}.json`
 - **Model**: `StockAnalyzer.Core.Models.Templates.FilterTemplate`
-- **Purpose**: Saves reusable boolean filter rule trees (`FilterSettings`) for screener scans.
+- **Purpose**: Saves a reusable Tickers-tab filter: a tree of `FilterSettings` nodes whose rules must all hold (AND).
 
 ```json
 {
@@ -129,7 +129,7 @@ Every template inherits from `TemplateBase` and includes these top-level fields:
     "Rules": [
       {
         "Field": "Sector",
-        "Operator": "Equals",
+        "Operator": "==",
         "Value": "Technology",
         "IsCompareToField": false,
         "CompareMode": "String"
@@ -142,11 +142,32 @@ Every template inherits from `TemplateBase` and includes these top-level fields:
 
 | `FilterRule` Property | Type | Description |
 |---|---|---|
-| `Field` | `string` | Target column or field (e.g. `"Sector"`, `"Industry"`, `"Tag"`, `"Price"`). |
-| `Operator` | `string` | Comparison operator (`"Equals"`, `"NotEquals"`, `"Contains"`, `"NotContains"`). |
-| `Value` | `string` | String representation of filter value. |
-| `IsCompareToField` | `boolean` | `true` if comparing against another field instead of a literal value. |
-| `CompareMode` | `string` | Evaluation mode (`"Numeric"`, `"String"`, `"Indicator"`). |
+| `Field` | `string` | Ticker column name or alias (e.g. `"Sector"`, `"Industry"`, `"Tag"`, `"Close"`). |
+| `Operator` | `string` | Operator for the field kind (see the table below). |
+| `Value` | `string` | The operand: a number or text, the lower bound for `Between`/`NotBetween`, a `,` or `;` separated list for `In`/`NotIn`, or a field name when `IsCompareToField` is `true`. `""` for `IsEmpty`/`IsNotEmpty`. |
+| `SecondaryValue` | `string?` | Upper bound of `Between`/`NotBetween`. Omitted for every other operator. |
+| `IsCompareToField` | `boolean` | `true` if `Value` names another field of the same kind. Not available for `IsEmpty`, `IsNotEmpty`, `Between`, `NotBetween`, `In` or `NotIn`. |
+| `CompareMode` | `string` | Input mode of the filter editor (`"Numeric"`, `"String"`, `"Indicator"`); evaluation ignores it. Use `"Indicator"` with `IsCompareToField: true`. |
+
+| Operator | Field kind | Meaning |
+|---|---|---|
+| `==`, `!=` | numeric, text, tag | Equal, not equal. On `Tag` the whole tag string is compared. |
+| `>`, `>=`, `<`, `<=` | numeric | Greater or less than. |
+| `*=`, `!*=` | text, tag | Contains, does not contain. On `Tag` it matches a whole tag. |
+| `StartsWith` (`^=`), `EndsWith` (`$=`) | text, tag | Prefix or suffix. On `Tag` each tag is tested. |
+| `IsEmpty`, `IsNotEmpty` | all | The field has no value, or has one. `0` and `false` are values. |
+| `Between`, `NotBetween` | numeric | Inside or outside the range; both bounds are inclusive. |
+| `In`, `NotIn` | text, tag | The text equals one of the listed entries, or none of them. On `Tag`, any of its tags counts. |
+
+Text comparisons ignore case. Spelled-out names such as `Equals`, `NotEquals`, `Contains`, `NotContains`, `GreaterThan` and `LessThan` are also accepted.
+
+A price column without data counts as no value: it matches `IsEmpty` and no comparison. This is the case for a symbol without stored price history; if a current price is stored for it, `Close`, `Change` and `ChangePercent` still have a value. This applies to `Open`, `High`, `Low`, `Close`, `Volume`, `Change` and `ChangePercent`; a volume or change of `0` on a symbol with price data is a real value.
+
+A range rule looks like this:
+
+```json
+{ "Field": "Close", "Operator": "Between", "Value": "100", "SecondaryValue": "200", "IsCompareToField": false, "CompareMode": "Numeric" }
+```
 
 ---
 

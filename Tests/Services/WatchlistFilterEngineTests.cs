@@ -69,5 +69,21 @@ namespace StockAnalyzer.Tests.Services
             var rule4 = new FilterRule { Field = "ROA", Operator = ">", Value = "15" };
             Assert.False(filterEngine.EvaluateRule(item, rule4));
         }
+
+        [Fact]
+        public void ARowWithoutPriceData_MatchesNoPriceRule_AndStillShowsADash()
+        {
+            var item = new WatchlistItemViewModel("NOBARS", "No Bars", "Tech", "Hardware", 0m, 0m, 0m, 0m, 0, 0)
+            {
+                StopLossLong = 90m
+            };
+            var filterEngine = new WatchlistFilterEngine();
+
+            Assert.False(filterEngine.EvaluateRule(item, new FilterRule { Field = "StopLossLong", Operator = ">", Value = "Close", IsCompareToField = true }));
+            Assert.False(filterEngine.EvaluateRule(item, new FilterRule { Field = "Change %", Operator = "<=", Value = "0" }));
+            Assert.True(filterEngine.EvaluateRule(item, new FilterRule { Field = "Close", Operator = "IsEmpty" }));
+            Assert.Equal("-", item.DisplayClose);
+            Assert.Equal(0m, item.GetRawValue("Close"));
+        }
     }
 }

@@ -33,6 +33,7 @@ internal sealed class FilterTickersTool : IMcpTool
     private const string FieldKey = "field";
     private const string OperatorKey = "operator";
     private const string ValueKey = "value";
+    private const string SecondaryValueKey = "secondaryValue";
     private const string IsCompareToFieldKey = "isCompareToField";
 
     private readonly IReadOnlyStockAnalyzerGateway _gateway;
@@ -94,7 +95,8 @@ internal sealed class FilterTickersTool : IMcpTool
             ToolSchema.Object()
                 .String(FieldKey, "Ticker column name or alias, for example Close, Sector, Tag, TrailingPE.", required: true)
                 .String(OperatorKey, "Comparison operator valid for the field kind (see the tool description).", required: true)
-                .String(ValueKey, "Number or text to compare with; the name of another field when isCompareToField is true.", required: true)
+                .String(ValueKey, "Operand; Between: lower bound; In: comma list; or a field name. Omit only for IsEmpty/IsNotEmpty.")
+                .String(SecondaryValueKey, "Between/NotBetween upper bound.")
                 .Boolean(IsCompareToFieldKey, "True when value names another field of the same kind. Default false."))
         .NestedObject(
             ScreenerArgument,
@@ -228,7 +230,8 @@ internal sealed class FilterTickersTool : IMcpTool
                     foreach (string field in includeFields)
                     {
                         writer.WritePropertyName(field);
-                        WriteFieldValue(writer, rows[symbol].GetPropertyValue(field));
+                        // The value a rule on this column reads: null for a price column that was never filled (the symbol has no bars).
+                        WriteFieldValue(writer, FilterRuleEvaluator.GetPropertyValue(rows[symbol], field));
                     }
 
                     writer.WriteEndObject();
@@ -269,18 +272,34 @@ internal sealed class FilterTickersTool : IMcpTool
         int index = 0;
         foreach (JsonElement item in array.EnumerateArray())
         {
+            string? value = ToolArgs.String(item, ValueKey);
             var rule = new FilterRule
             {
                 Field = ToolArgs.String(item, FieldKey)!,
                 Operator = ToolArgs.String(item, OperatorKey)!,
-                Value = ToolArgs.String(item, ValueKey)!,
+                Value = value ?? string.Empty,
                 IsCompareToField = ToolArgs.Boolean(item, IsCompareToFieldKey) ?? false,
+                SecondaryValue = ToolArgs.String(item, SecondaryValueKey),
             };
 
             FilterRuleProblem? problem = FilterRuleValidator.Validate(rule);
+            // Only a unary operator may omit the value: an empty text is a legal operand elsewhere and would match silently.
+            if (problem is null && value is null && FilterOperatorCatalog.GetArity(rule.Operator) != FilterOperatorArity.Unary)
+            {
+                problem = new FilterRuleProblem(FilterRuleProblemPart.Value, $"Operator '{rule.Operator}' needs a value.");
+            }
+
+            // An upper bound no operator reads would be dropped without a word.
+            string? unusedKey = null;
+            if (problem is null && !string.IsNullOrWhiteSpace(rule.SecondaryValue) && FilterOperatorCatalog.GetArity(rule.Operator) != FilterOperatorArity.Range)
+            {
+                unusedKey = SecondaryValueKey;
+                problem = new FilterRuleProblem(FilterRuleProblemPart.Value, $"Operator '{rule.Operator}' takes no {SecondaryValueKey}.");
+            }
+
             if (problem is not null)
             {
-                string key = problem.Part switch
+                string key = unusedKey ?? problem.Part switch
                 {
                     FilterRuleProblemPart.Field => FieldKey,
                     FilterRuleProblemPart.Operator => OperatorKey,

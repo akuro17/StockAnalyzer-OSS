@@ -15,6 +15,7 @@ using StockAnalyzer.Avalonia.Services;
 using StockAnalyzer.Core.Interfaces;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Settings;
+using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Models.Watchlist;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Services;
@@ -89,6 +90,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
     private bool _isDisposed;
 
     private CancellationTokenSource? _hydrationCts;
+    private CancellationTokenSource? _filterRowLoadCts;
     private CancellationTokenSource? _syncCts;
     private CancellationTokenSource? _statusCts;
     private CancellationTokenSource? _importCts;
@@ -1474,6 +1476,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
 
         // GetTickersForNode already returns a fresh, detached List<string> snapshot - no separate
         // "freeze before dialog" step needed beyond what this call already does.
+        await LoadFilterRowsAsync(node);
         var symbols = GetTickersForNode(node);
         if (symbols.Count == 0)
         {
@@ -1511,6 +1514,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
     {
         if (node == null) return;
 
+        await LoadFilterRowsAsync(node);
         var symbols = GetTickersForNode(node);
         if (symbols.Count == 0)
         {
@@ -2885,17 +2889,8 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             Id = source.Id,
             Name = source.Name,
             ParentId = source.ParentId,
-            Rules = new List<StockAnalyzer.Core.Models.Settings.FilterRule>()
+            Rules = CloneFilterRules(source.Rules)
         };
-        foreach (var rule in source.Rules)
-        {
-            clone.Rules.Add(new StockAnalyzer.Core.Models.Settings.FilterRule
-            {
-                Field = rule.Field,
-                Operator = rule.Operator,
-                Value = rule.Value
-            });
-        }
         return clone;
     }
 
@@ -3114,14 +3109,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
 
     private static List<StockAnalyzer.Core.Models.Settings.FilterRule> CloneFilterRules(List<StockAnalyzer.Core.Models.Settings.FilterRule> rules)
     {
-        return rules.Select(r => new StockAnalyzer.Core.Models.Settings.FilterRule
-        {
-            Field = r.Field,
-            Operator = r.Operator,
-            Value = r.Value,
-            IsCompareToField = r.IsCompareToField,
-            CompareMode = r.CompareMode
-        }).ToList();
+        return rules.Select(r => r.Clone()).ToList();
     }
 
     public void RefreshNodes()
@@ -3688,6 +3676,9 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         }
 
         PublishActiveTickerGroup();
+
+        // Last: when the rows are already in memory the load completes at once and applies the filter again.
+        if (SelectedNode is FilterNode shownFilter) FilterRowLoad = RefilterWhenRowsAreLoadedAsync(shownFilter);
     }
 
     /// <inheritdoc/>
@@ -3809,17 +3800,16 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             return tickers;
         }
 
+        bool readsBars = TickerFilterEvaluator.NeedsCandles(settings.Rules);
         var result = new List<string>();
         foreach (var ticker in tickers)
         {
-            if (!_viewModelCache.TryGetValue(ticker, out var item))
-            {
-                item = new WatchlistItemViewModel(ticker, ticker, "", "", 0, 0, 0, 0, 0, 0);
-                item.PropertyChanged += OnItemPropertyChanged;
-                _viewModelCache[ticker] = item;
-            }
+            var item = GetOrCreateViewModelCacheItem(ticker);
 
             EnsureMetadataLoaded(item);
+
+            // Before its bars are read, the zeros of a row would answer as "empty"; it joins when LoadFilterRowsAsync has read them.
+            if (readsBars && !item.AreBarsRead) continue;
 
             if (_filterEngine.EvaluateSettings(item, settings))
             {
@@ -3827,6 +3817,63 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             }
         }
         return result;
+    }
+
+    /// <inheritdoc/>
+    public async Task<bool> LoadFilterRowsAsync(TickerGroupNode? node, CancellationToken cancellationToken = default)
+    {
+        if (node is not FilterNode filterNode) return false;
+
+        // A filter under a filter reads the rows its parent let through, so the parent is loaded first.
+        var parentNode = FindParentNode(Groups, filterNode);
+        bool loaded = await LoadFilterRowsAsync(parentNode, cancellationToken);
+        if (!TickerFilterEvaluator.NeedsCandles(filterNode.Settings.Rules)) return loaded;
+
+        var unread = GetTickersForNode(parentNode).Select(GetOrCreateViewModelCacheItem).Where(static item => !item.AreBarsRead).ToList();
+        if (unread.Count == 0) return loaded;
+
+        foreach (var item in unread)
+        {
+            // A failed or cancelled row (for example of a sync) cannot go straight back to loading.
+            _dispatcherService.Post(static row =>
+            {
+                if (row.Status is LoadStatus.Failed or LoadStatus.Canceled) row.ResetToPending();
+            }, item);
+            // Off the UI thread, like StartHydration: reading the stored bars can block.
+            await Task.Run(() => HydrateItemAsync(item, cancellationToken), cancellationToken);
+        }
+
+        // HydrateItemAsync posts the values to the UI thread; wait until they have been applied.
+        await _dispatcherService.PostAsync(static _ => Task.CompletedTask, this);
+        return true;
+    }
+
+    /// <summary>The row load started by the last applied filter (internal so that tests can await it).</summary>
+    internal Task FilterRowLoad { get; private set; } = Task.CompletedTask;
+
+    private async Task RefilterWhenRowsAreLoadedAsync(FilterNode node)
+    {
+        _filterRowLoadCts?.Cancel();
+        _filterRowLoadCts = new CancellationTokenSource();
+        var ct = _filterRowLoadCts.Token;
+
+        try
+        {
+            if (!await LoadFilterRowsAsync(node, ct) || ct.IsCancellationRequested) return;
+
+            _dispatcherService.Post(static state =>
+            {
+                if (!state.vm._isDisposed && ReferenceEquals(state.vm.SelectedNode, state.node)) state.vm.ApplyFilter();
+            }, (vm: this, node));
+        }
+        catch (OperationCanceledException)
+        {
+            // Another filter was applied meanwhile, or the view model was disposed.
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to load the rows of filter {Filter}", node.DisplayName);
+        }
     }
 
     private void EnsureMetadataLoaded(WatchlistItemViewModel item)
@@ -4510,6 +4557,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
                     state.vm.ApplyTimeSeriesDataToItem(state.item, state.candles);
                     state.item.LastUpdatedUtc = state.lastUpdated;
                 }
+                state.item.MarkBarsRead();
                 state.item.MarkSuccess();
             }, (vm: this, item, meta, candles, lastUpdated, ct));
         }
@@ -4521,7 +4569,12 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         catch (Exception ex)
         {
             _logger.LogError(ex, "Hydration failed for {Symbol}", item.Symbol);
-            _dispatcherService.Post(static state => state.Item.MarkFailed("HYDRATION_ERROR", state.Ex.Message), (Item: item, Ex: ex));
+            _dispatcherService.Post(static state =>
+            {
+                // Read once even on failure, so a filter that waits for this row does not ask for it again and again.
+                state.Item.MarkBarsRead();
+                state.Item.MarkFailed("HYDRATION_ERROR", state.Ex.Message);
+            }, (Item: item, Ex: ex));
         }
         finally
         {
@@ -4542,125 +4595,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
     {
         if (item != null && meta != null)
         {
-            item.IsMetadataLoaded = true;
-
-            var row = TickerRowCalculator.Compute(
-                item.Symbol,
-                meta,
-                item.Close != 0
-                    ? new[] { new Core.Models.CandleData(item.LastUpdatedUtc?.DateTime ?? DateTime.UtcNow, item.Open, item.High, item.Low, item.Close, item.Volume) }
-                    : null);
-
-            item.Name = row.Name;
-            item.Sector = row.Sector;
-            item.Industry = row.Industry;
-            if (!string.IsNullOrEmpty(row.Tag) || string.IsNullOrEmpty(item.Tag))
-            {
-                item.Tag = row.Tag;
-            }
-
-            item.ReturnOnEquity = row.ReturnOnEquity;
-            item.ReturnOnAssets = row.ReturnOnAssets;
-            item.GrossMargins = row.GrossMargins;
-            item.OperatingMargins = row.OperatingMargins;
-            item.ProfitMargins = row.ProfitMargins;
-            item.CurrentRatio = row.CurrentRatio;
-            item.DebtToEquity = row.DebtToEquity;
-            item.Ebitda = row.Ebitda;
-            item.FreeCashflow = row.FreeCashflow;
-            item.OperatingCashflow = row.OperatingCashflow;
-            item.TrailingPE = row.TrailingPE;
-            item.ForwardPE = row.ForwardPE;
-            item.PriceToBook = row.PriceToBook;
-            item.TrailingEps = row.TrailingEps;
-            item.ForwardEps = row.ForwardEps;
-            item.BookValue = row.BookValue;
-            item.SharesOutstanding = row.SharesOutstanding;
-            item.FloatShares = row.FloatShares;
-            item.ShortRatio = row.ShortRatio;
-            item.ShortPercentOfFloat = row.ShortPercentOfFloat;
-            item.HeldPercentInsiders = row.HeldPercentInsiders;
-            item.HeldPercentInstitutions = row.HeldPercentInstitutions;
-            item.LongBusinessSummary = row.LongBusinessSummary;
-            item.FullTimeEmployees = row.FullTimeEmployees;
-            item.FiftyTwoWeekHigh = row.FiftyTwoWeekHigh;
-            item.FiftyTwoWeekLow = row.FiftyTwoWeekLow;
-            item.RevenueGrowth = row.RevenueGrowth;
-            item.EarningsGrowth = row.EarningsGrowth;
-            item.EnterpriseValue = row.EnterpriseValue;
-            item.EnterpriseToEbitda = row.EnterpriseToEbitda;
-            item.Beta = row.Beta;
-            item.PayoutRatio = row.PayoutRatio;
-            item.DividendRate = row.DividendRate;
-            item.DividendYield = row.DividendYield;
-            item.TotalDebt = row.TotalDebt;
-            item.TotalCash = row.TotalCash;
-            item.TotalRevenue = row.TotalRevenue;
-            item.MarketCap = row.MarketCap;
-            item.PbrCalculated = row.PbrCalculated;
-            item.DividendYieldCalculated = row.DividendYieldCalculated;
-            item.EarningsYield = row.EarningsYield;
-            item.FcfYield = row.FcfYield;
-            item.FcfMargin = row.FcfMargin;
-            item.NetDebt = row.NetDebt;
-            item.NetDebtToEbitda = row.NetDebtToEbitda;
-            item.DividendCoverage = row.DividendCoverage;
-            item.PctFromFiftyTwoWeekHigh = row.PctFromFiftyTwoWeekHigh;
-            item.FloatRatio = row.FloatRatio;
-            item.MarketCapPerEmployee = row.MarketCapPerEmployee;
-            item.PegRatio = row.PegRatio;
-            item.OperatingCashFlowYield = row.OperatingCashFlowYield;
-            item.NetCashRatio = row.NetCashRatio;
-            item.PriceToSalesTrailing12Months = row.PriceToSalesTrailing12Months;
-            item.EnterpriseToRevenue = row.EnterpriseToRevenue;
-            item.EbitdaMargins = row.EbitdaMargins;
-            item.QuickRatio = row.QuickRatio;
-            item.AverageVolume = row.AverageVolume;
-            item.PriceToCashFlowRatio = row.PriceToCashFlowRatio;
-            item.NetDebtEquityRatio = row.NetDebtEquityRatio;
-            item.FiftyTwoWeekRangePosition = row.FiftyTwoWeekRangePosition;
-            item.AverageTurnoverRate = row.AverageTurnoverRate;
-            item.AverageFloatTurnover = row.AverageFloatTurnover;
-
-            item.Region = row.Region;
-            item.QuoteType = row.QuoteType;
-            item.ExchangeTimezoneName = row.ExchangeTimezoneName;
-            item.GmtOffSetMilliseconds = row.GmtOffSetMilliseconds;
-            item.ExDividendDate = row.ExDividendDate;
-            item.LastFiscalYearEnd = row.LastFiscalYearEnd;
-            item.MostRecentQuarter = row.MostRecentQuarter;
-            item.TargetHighPrice = row.TargetHighPrice;
-            item.TargetLowPrice = row.TargetLowPrice;
-            item.TargetMeanPrice = row.TargetMeanPrice;
-            item.TargetMedianPrice = row.TargetMedianPrice;
-            item.RecommendationKey = row.RecommendationKey;
-            item.RecommendationMean = row.RecommendationMean;
-            item.NumberOfAnalystOpinions = row.NumberOfAnalystOpinions;
-
-            if (row.DailyTurnoverRate.HasValue) item.DailyTurnoverRate = row.DailyTurnoverRate;
-            if (row.DailyFloatShareTurnoverRatio.HasValue) item.DailyFloatShareTurnoverRatio = row.DailyFloatShareTurnoverRatio;
-
-            if (item.Close == 0 && row.Close != 0)
-            {
-                item.Close = row.Close;
-                item.Change = row.Change;
-                item.ChangePercent = row.ChangePercent;
-            }
-
-            if (row.Long.HasValue) item.Long = row.Long;
-            if (row.ExitLong.HasValue) item.ExitLong = row.ExitLong;
-            if (row.StopLossLong.HasValue) item.StopLossLong = row.StopLossLong;
-            if (row.Short.HasValue) item.Short = row.Short;
-            if (row.ExitShort.HasValue) item.ExitShort = row.ExitShort;
-            if (row.StopLossShort.HasValue) item.StopLossShort = row.StopLossShort;
-            if (row.IsLong.HasValue) item.IsLong = row.IsLong;
-            if (row.IsTPLong.HasValue) item.IsTPLong = row.IsTPLong;
-            if (row.IsSLLong.HasValue) item.IsSLLong = row.IsSLLong;
-            if (row.IsShort.HasValue) item.IsShort = row.IsShort;
-            if (row.IsTPShort.HasValue) item.IsTPShort = row.IsTPShort;
-            if (row.IsSLShort.HasValue) item.IsSLShort = row.IsSLShort;
-
-            item.MetadataLastUpdated = row.MetadataLastUpdated;
+            item.ApplyStoredMetadata(meta.Value);
         }
     }
 
@@ -4685,6 +4620,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             item.Volume = 0;
             item.Change = 0;
             item.ChangePercent = 0;
+            item.MarkBarsRead();
             return;
         }
 
@@ -4792,6 +4728,8 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         {
             _hydrationCts?.Cancel();
             _hydrationCts?.Dispose();
+            _filterRowLoadCts?.Cancel();
+            _filterRowLoadCts?.Dispose();
             _syncCts?.Cancel();
             _syncCts?.Dispose();
             _statusCts?.Cancel();

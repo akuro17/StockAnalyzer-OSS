@@ -184,7 +184,11 @@ public sealed class TickerSourceResolver : ITickerSourceResolver
         var parentNode = parentProfile is null && settings.ParentId != Guid.Empty && settings.ParentId != AllTickersNode.StaticId
             ? FindNode<TickerGroupNode>(settings.ParentId) : null;
         if (parentProfile is not null) candidates = parentProfile.Items.Select(i => i.Ticker).ToList();
-        else if (parentNode is not null) candidates = _store.GetTickersForNode(parentNode);
+        else if (parentNode is not null)
+        {
+            await _store.LoadFilterRowsAsync(parentNode, ct);
+            candidates = _store.GetTickersForNode(parentNode);
+        }
         else candidates = await CandidatesAsync();
         var candidateSet = new HashSet<string>(candidates, StringComparer.OrdinalIgnoreCase);
         IReadOnlyDictionary<string, decimal>? latest = null;
@@ -199,29 +203,13 @@ public sealed class TickerSourceResolver : ITickerSourceResolver
             // Rules are always evaluated on stored metadata and latest prices, never on a displayed row: a row whose
             // asynchronous hydration has not finished would silently fail every rule. Only a live, non-empty row tag overrides the stored one.
             string? liveTag = display.TryGetValue(ticker, out var row) ? row.Tag : null;
-            var item = new WatchlistItemViewModel(ticker, meta.ShortName ?? ticker, meta.Sector ?? "", meta.Industry ?? "", 0, 0, 0, 0, 0, 0, 0)
-            {
-                Tag = !string.IsNullOrEmpty(liveTag) ? liveTag : meta.Tag,
-                Sector = meta.Sector ?? "",
-                Industry = meta.Industry ?? "",
-                ReturnOnEquity = meta.ReturnOnEquity,
-                ReturnOnAssets = meta.ReturnOnAssets,
-                GrossMargins = meta.GrossMargins,
-                OperatingMargins = meta.OperatingMargins,
-                ProfitMargins = meta.ProfitMargins,
-                CurrentRatio = meta.CurrentRatio,
-                QuickRatio = meta.QuickRatio,
-                DebtToEquity = meta.DebtToEquity,
-                MarketCap = meta.MarketCap,
-                EnterpriseValue = meta.EnterpriseValue,
-                TrailingPE = meta.TrailingPE,
-                ForwardPE = meta.ForwardPE,
-                PegRatio = meta.PegRatio,
-                PriceToSalesTrailing12Months = meta.PriceToSalesTrailing12Months,
-                PriceToBook = meta.PriceToBook,
-            };
+            var item = new WatchlistItemViewModel(ticker, meta.ShortName ?? ticker, meta.Sector ?? "", meta.Industry ?? "", 0, 0, 0, 0, 0, 0, 0);
             if (latest is not null && latest.TryGetValue(ticker, out decimal price) && price > 0) item.Close = price;
-            if (_filters.EvaluateSettings(item, settings)) result.Add(ticker);
+            // The same stored columns as a grid row; the stored tag wins in the applier, so the live tag of a shown row is set after it.
+            item.ApplyStoredMetadata(meta);
+            if (!string.IsNullOrEmpty(liveTag)) item.Tag = liveTag;
+            var evaluated = await WatchlistFilterEngine.WithDailyBarsAsync(item, meta, _market, settings.Rules);
+            if (_filters.EvaluateSettings(evaluated, settings)) result.Add(ticker);
         }
         return result;
     }

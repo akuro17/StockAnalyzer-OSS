@@ -149,7 +149,7 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
                 Id = settings.Id,
                 ParentId = settings.ParentId,
                 Name = settings.Name,
-                Rules = settings.Rules.Select(CloneRule).ToList()
+                Rules = settings.Rules.Select(r => r.Clone()).ToList()
             };
 
             Rules.CollectionChanged += (_, _) => SyncRuleSubscriptions();
@@ -201,7 +201,7 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
         private void AddTemplateRule(FilterRule? rule)
         {
             if (rule == null) return;
-            Rules.Add(new FilterRuleViewModel(CloneRule(rule), AvailableFields, _localizationService));
+            Rules.Add(new FilterRuleViewModel(rule.Clone(), AvailableFields, _localizationService));
         }
 
         private async Task LoadTemplatesAsync()
@@ -272,7 +272,7 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
             Rules.Clear();
             foreach (var rule in template.RootSettings.Rules)
             {
-                Rules.Add(new FilterRuleViewModel(CloneRule(rule), AvailableFields, _localizationService));
+                Rules.Add(new FilterRuleViewModel(rule.Clone(), AvailableFields, _localizationService));
             }
             return Task.CompletedTask;
         }
@@ -284,19 +284,10 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
 
             foreach (var rule in template.RootSettings.Rules)
             {
-                Rules.Add(new FilterRuleViewModel(CloneRule(rule), AvailableFields, _localizationService));
+                Rules.Add(new FilterRuleViewModel(rule.Clone(), AvailableFields, _localizationService));
             }
             return Task.CompletedTask;
         }
-
-        private static FilterRule CloneRule(FilterRule rule) => new()
-        {
-            Field = rule.Field,
-            Operator = rule.Operator,
-            Value = rule.Value,
-            IsCompareToField = rule.IsCompareToField,
-            CompareMode = rule.CompareMode
-        };
 
         private async Task DeleteTemplateAsync(FilterTemplate? template)
         {
@@ -518,10 +509,21 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
                     return;
                 }
 
+                // Choosing an offered operator while the old one was only kept for display: drop the old one from the list.
+                bool leavesUnofferedOperator = !IsOffered(_operator) && IsOffered(value);
                 _operator = value;
                 OnPropertyChanged();
+                NotifyOperatorDependents();
+                if (leavesUnofferedOperator)
+                {
+                    // Swap the list first, then re-notify the selection so that the ComboBox does not lose it.
+                    OnPropertyChanged(nameof(OperatorsForField));
+                    OnPropertyChanged();
+                }
+
                 if (!_isInitializing)
                 {
+                    DiscardUnusedOperands();
                     Revalidate();
                 }
             }
@@ -530,6 +532,10 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
         [ObservableProperty]
         private string _value = string.Empty;
 
+        /// <summary>Upper bound of a range operator; the lower bound is <see cref="Value"/>.</summary>
+        [ObservableProperty]
+        private string? _secondaryValue;
+
         [ObservableProperty]
         private bool _isCompareToField;
 
@@ -537,12 +543,15 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
         private string _compareMode = "Numeric"; // "Numeric", "String", "Indicator"
 
         [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(IsNumericValueVisible))]
         private bool _isNumericMode = true;
 
         [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(IsStringValueVisible))]
         private bool _isStringMode = false;
 
         [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(IsRangeValueVisible))]
         private bool _isIndicatorMode = false;
 
         [ObservableProperty]
@@ -574,10 +583,52 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
             ? _localizationService.GetString("FilterSettings_ToolTip_TextInputMode")
             : _localizationService.GetString("FilterSettings_ToolTip_TextModeDisabled");
 
+        public bool IsUnaryOperator => FilterOperatorCatalog.GetArity(Operator) == FilterOperatorArity.Unary;
+
+        public bool IsRangeOperator => FilterOperatorCatalog.GetArity(Operator) == FilterOperatorArity.Range;
+
+        public bool CanSetIndicatorMode => FilterOperatorCatalog.SupportsFieldComparison(Operator);
+
+        public bool IsNumericValueVisible => IsNumericMode && !IsUnaryOperator && !IsRangeOperator;
+
+        public bool IsStringValueVisible => IsStringMode && !IsUnaryOperator && !IsRangeOperator;
+
+        public bool IsRangeValueVisible => IsRangeOperator && !IsIndicatorMode;
+
+        public string IndicatorModeToolTip => CanSetIndicatorMode
+            ? _localizationService.GetString("FilterSettings_ToolTip_IndicatorCompareMode")
+            : _localizationService.GetString("FilterSettings_ToolTip_IndicatorModeDisabled");
+
+        // An operand the operator does not use has no input on screen, so it must not survive unseen.
+        private void DiscardUnusedOperands()
+        {
+            if (IsUnaryOperator)
+            {
+                Value = string.Empty;
+            }
+
+            if (!IsRangeOperator)
+            {
+                SecondaryValue = null;
+            }
+        }
+
+        private void NotifyOperatorDependents()
+        {
+            OnPropertyChanged(nameof(IsUnaryOperator));
+            OnPropertyChanged(nameof(IsRangeOperator));
+            OnPropertyChanged(nameof(IsRangeValueVisible));
+            OnPropertyChanged(nameof(CanSetIndicatorMode));
+            OnPropertyChanged(nameof(IsNumericValueVisible));
+            OnPropertyChanged(nameof(IsStringValueVisible));
+            OnPropertyChanged(nameof(IndicatorModeToolTip));
+        }
+
         private bool _isModeSetByUser = false;
         private readonly bool _isInitializing;
         private bool _isTransitioning;
         private FilterFieldKind _activeKind;
+        private bool _activeIsIndicatorMode;
 
         /// <summary>
         /// Resolves the <see cref="FilterFieldKind"/> via Core SSoT, falling back to <see cref="DefaultTextColumnNames"/>
@@ -654,7 +705,27 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
             "Symbol", "Name", "Sector", "Industry", "Region", "Tag", "QuoteType", "RecommendationKey"
         };
 
-        public IReadOnlyList<string> OperatorsForField => FilterOperatorCatalog.EditorOperatorsFor(EffectiveKind());
+        /// <summary>
+        /// The operators of the active kind and mode. The operator of the rule is always in the list, even when the mode does not offer it
+        /// (a stored rule keeps the operator it was saved with, next to its problem text): a ComboBox shows nothing for a selection its list lacks.
+        /// </summary>
+        public IReadOnlyList<string> OperatorsForField
+        {
+            get
+            {
+                IReadOnlyList<string> offered = EditorOperators(EffectiveKind(), IsIndicatorMode);
+                return string.IsNullOrEmpty(_operator) || offered.Contains(_operator, StringComparer.Ordinal)
+                    ? offered
+                    : new List<string>(offered) { _operator };
+            }
+        }
+
+        private bool IsOffered(string op) => EditorOperators(EffectiveKind(), IsIndicatorMode).Contains(op, StringComparer.Ordinal);
+
+        // Indicator mode offers only the operators whose operand may name another field.
+        private static IReadOnlyList<string> EditorOperators(FilterFieldKind kind, bool isIndicatorMode) => isIndicatorMode
+            ? FilterOperatorCatalog.BinaryEditorOperatorsFor(kind)
+            : FilterOperatorCatalog.EditorOperatorsFor(kind);
 
         partial void OnFieldChanged(string value)
         {
@@ -708,13 +779,14 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
         {
             FilterFieldKind previousKind = _activeKind;
             FilterFieldKind nextKind = EffectiveKind();
-            bool kindChanged = previousKind != nextKind;
+            bool previousIsIndicatorMode = _activeIsIndicatorMode;
+            bool listChanged = previousKind != nextKind || previousIsIndicatorMode != IsIndicatorMode;
             string targetOperator = _operator;
 
-            if (kindChanged)
+            if (listChanged)
             {
-                IReadOnlyList<string> previousOps = FilterOperatorCatalog.EditorOperatorsFor(previousKind);
-                IReadOnlyList<string> nextOps = FilterOperatorCatalog.EditorOperatorsFor(nextKind);
+                IReadOnlyList<string> previousOps = EditorOperators(previousKind, previousIsIndicatorMode);
+                IReadOnlyList<string> nextOps = EditorOperators(nextKind, IsIndicatorMode);
                 string mappedForNext = FilterOperatorCatalog.ToEditorOperator(_operator, nextKind);
 
                 if (nextOps.Contains(mappedForNext, StringComparer.Ordinal))
@@ -734,6 +806,7 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
             // Update ItemsSource before Operator so Avalonia ComboBox never sees an operator missing
             // from its active list, and re-notify shared operators (e.g., "==") to restore selection.
             _activeKind = nextKind;
+            _activeIsIndicatorMode = IsIndicatorMode;
             OnPropertyChanged(nameof(OperatorsForField));
             OnPropertyChanged(nameof(OperatorHint));
 
@@ -741,13 +814,23 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
             {
                 _operator = targetOperator;
                 OnPropertyChanged(nameof(Operator));
+                NotifyOperatorDependents();
+                DiscardUnusedOperands();
             }
-            else if (kindChanged)
+            else if (listChanged)
             {
                 OnPropertyChanged(nameof(Operator));
             }
 
             Revalidate();
+        }
+
+        partial void OnSecondaryValueChanged(string? value)
+        {
+            if (!_isInitializing)
+            {
+                Revalidate();
+            }
         }
 
         partial void OnValueChanged(string value)
@@ -767,8 +850,9 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
             try
             {
                 string field = model.Field ?? string.Empty;
+                bool isUnary = FilterOperatorCatalog.GetArity(model.Operator) == FilterOperatorArity.Unary;
                 string initialMode;
-                if (model.IsCompareToField)
+                if (model.IsCompareToField && !isUnary)
                 {
                     initialMode = "Indicator";
                 }
@@ -794,7 +878,8 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
                 }
 
                 _field = field;
-                _value = model.Value ?? string.Empty;
+                _value = isUnary ? string.Empty : model.Value ?? string.Empty;
+                _secondaryValue = FilterOperatorCatalog.GetArity(model.Operator) == FilterOperatorArity.Range ? model.SecondaryValue : null;
                 _compareMode = initialMode;
                 _isNumericMode = string.Equals(initialMode, "Numeric", StringComparison.Ordinal);
                 _isStringMode = string.Equals(initialMode, "String", StringComparison.Ordinal);
@@ -804,6 +889,7 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
                 FilterFieldKind kind = EffectiveKind();
                 _operator = FilterOperatorCatalog.ToEditorOperator(model.Operator, kind);
                 _activeKind = kind;
+                _activeIsIndicatorMode = _isIndicatorMode;
                 Revalidate();
             }
             finally
@@ -815,21 +901,37 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
         private void Revalidate()
         {
             FilterRuleProblem? problem = FilterRuleValidator.Validate(ToModel());
-            if (problem == null)
-            {
-                ProblemText = null;
-                return;
-            }
+            ProblemText = problem == null ? null : DescribeProblem(problem);
+        }
 
-            ProblemText = problem.Part switch
+        /// <summary>The localized message for a validator problem.</summary>
+        internal string DescribeProblem(FilterRuleProblem problem)
+        {
+            // A problem without a reason is classified from the part of the rule it is about.
+            FilterRuleProblemReason reason = problem.Reason ?? problem.Part switch
             {
-                FilterRuleProblemPart.Field => FormatProblem("FilterSettings_Problem_UnknownField", Field),
-                FilterRuleProblemPart.Operator => FormatProblem("FilterSettings_Problem_OperatorNotValid", Operator, Field),
-                FilterRuleProblemPart.Value when !IsCompareToField => FormatProblem("FilterSettings_Problem_ValueNotNumber", Value, Field),
-                FilterRuleProblemPart.Value when IsCompareToField && !TickerRow.TryGetFieldType(Value, out _)
-                    => FormatProblem("FilterSettings_Problem_TargetFieldUnknown", Value),
-                FilterRuleProblemPart.Value => FormatProblem("FilterSettings_Problem_TargetFieldKindMismatch", Field, Value),
-                _ => null
+                FilterRuleProblemPart.Field => FilterRuleProblemReason.UnknownField,
+                FilterRuleProblemPart.Operator => FilterRuleProblemReason.OperatorNotValid,
+                _ when !IsCompareToField => FilterRuleProblemReason.ValueNotNumber,
+                _ when !TickerRow.TryGetFieldType(Value, out _) => FilterRuleProblemReason.TargetFieldUnknown,
+                _ => FilterRuleProblemReason.TargetFieldKindMismatch
+            };
+
+            return reason switch
+            {
+                FilterRuleProblemReason.UnknownField => FormatProblem("FilterSettings_Problem_UnknownField", Field),
+                FilterRuleProblemReason.OperatorNotValid => FormatProblem("FilterSettings_Problem_OperatorNotValid", Operator, Field),
+                FilterRuleProblemReason.ValueNotNumber => FormatProblem("FilterSettings_Problem_ValueNotNumber", Value, Field),
+                FilterRuleProblemReason.TargetFieldUnknown => FormatProblem("FilterSettings_Problem_TargetFieldUnknown", Value),
+                FilterRuleProblemReason.TargetFieldKindMismatch => FormatProblem("FilterSettings_Problem_TargetFieldKindMismatch", Field, Value),
+                FilterRuleProblemReason.EmptyPattern => FormatProblem("FilterSettings_Problem_EmptyPattern", Operator),
+                FilterRuleProblemReason.UnaryCompareNotAllowed => FormatProblem("FilterSettings_Problem_UnaryCompareNotAllowed", Operator),
+                FilterRuleProblemReason.UnaryValueMustBeEmpty => FormatProblem("FilterSettings_Problem_UnaryValueMustBeEmpty", Operator),
+                FilterRuleProblemReason.BetweenCompareNotAllowed => FormatProblem("FilterSettings_Problem_BetweenCompareNotAllowed", Operator),
+                FilterRuleProblemReason.BetweenBoundsInvalid => FormatProblem("FilterSettings_Problem_BetweenBoundsInvalid", Operator),
+                FilterRuleProblemReason.InCompareNotAllowed => FormatProblem("FilterSettings_Problem_InCompareNotAllowed", Operator),
+                FilterRuleProblemReason.InListEmpty => FormatProblem("FilterSettings_Problem_InListEmpty", Operator),
+                _ => problem.Message
             };
         }
 
@@ -890,6 +992,11 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
         [RelayCommand]
         private void SetModeIndicator()
         {
+            if (!CanSetIndicatorMode)
+            {
+                return;
+            }
+
             _isModeSetByUser = true;
             CompareMode = "Indicator";
             if (SelectedTargetField == null)
@@ -920,12 +1027,14 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
 
         public FilterRule ToModel()
         {
+            bool isUnary = IsUnaryOperator;
             return new FilterRule
             {
                 Field = Field,
                 Operator = FilterOperatorCatalog.ToEditorOperator(Operator, EffectiveKind()),
-                Value = Value,
-                IsCompareToField = IsIndicatorMode,
+                Value = isUnary ? string.Empty : Value,
+                SecondaryValue = IsRangeOperator ? SecondaryValue : null,
+                IsCompareToField = !isUnary && IsIndicatorMode,
                 CompareMode = CompareMode
             };
         }

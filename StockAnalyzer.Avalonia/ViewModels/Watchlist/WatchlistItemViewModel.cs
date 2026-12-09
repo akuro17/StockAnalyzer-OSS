@@ -664,6 +664,140 @@ namespace StockAnalyzer.Avalonia.ViewModels.Watchlist
             OnPropertyChanged(nameof(Tag));
         }
 
+        /// <summary>
+        /// Applies the stored metadata of this symbol to the row: every metadata column, the columns derived from it and a stored strategy value
+        /// (a missing stored value never clears one the row already holds). The tag of the metadata replaces the row tag unless it is empty.
+        /// </summary>
+        internal void ApplyStoredMetadata(StockAnalyzer.Core.Models.Portfolio.TickerMetadata meta)
+        {
+            IsMetadataLoaded = true;
+
+            var row = StockAnalyzer.Core.Services.Watchlist.TickerRowCalculator.Compute(
+                Symbol,
+                meta,
+                Close != 0
+                    ? new[] { new StockAnalyzer.Core.Models.CandleData(LastUpdatedUtc?.DateTime ?? DateTime.UtcNow, Open, High, Low, Close, Volume) }
+                    : null);
+
+            Name = row.Name;
+            Sector = row.Sector;
+            Industry = row.Industry;
+            if (!string.IsNullOrEmpty(row.Tag) || string.IsNullOrEmpty(Tag))
+            {
+                Tag = row.Tag;
+            }
+
+            ReturnOnEquity = row.ReturnOnEquity;
+            ReturnOnAssets = row.ReturnOnAssets;
+            GrossMargins = row.GrossMargins;
+            OperatingMargins = row.OperatingMargins;
+            ProfitMargins = row.ProfitMargins;
+            CurrentRatio = row.CurrentRatio;
+            DebtToEquity = row.DebtToEquity;
+            Ebitda = row.Ebitda;
+            FreeCashflow = row.FreeCashflow;
+            OperatingCashflow = row.OperatingCashflow;
+            TrailingPE = row.TrailingPE;
+            ForwardPE = row.ForwardPE;
+            PriceToBook = row.PriceToBook;
+            TrailingEps = row.TrailingEps;
+            ForwardEps = row.ForwardEps;
+            BookValue = row.BookValue;
+            SharesOutstanding = row.SharesOutstanding;
+            FloatShares = row.FloatShares;
+            ShortRatio = row.ShortRatio;
+            ShortPercentOfFloat = row.ShortPercentOfFloat;
+            HeldPercentInsiders = row.HeldPercentInsiders;
+            HeldPercentInstitutions = row.HeldPercentInstitutions;
+            LongBusinessSummary = row.LongBusinessSummary;
+            FullTimeEmployees = row.FullTimeEmployees;
+            FiftyTwoWeekHigh = row.FiftyTwoWeekHigh;
+            FiftyTwoWeekLow = row.FiftyTwoWeekLow;
+            RevenueGrowth = row.RevenueGrowth;
+            EarningsGrowth = row.EarningsGrowth;
+            EnterpriseValue = row.EnterpriseValue;
+            EnterpriseToEbitda = row.EnterpriseToEbitda;
+            Beta = row.Beta;
+            PayoutRatio = row.PayoutRatio;
+            DividendRate = row.DividendRate;
+            DividendYield = row.DividendYield;
+            TotalDebt = row.TotalDebt;
+            TotalCash = row.TotalCash;
+            TotalRevenue = row.TotalRevenue;
+            MarketCap = row.MarketCap;
+            PbrCalculated = row.PbrCalculated;
+            DividendYieldCalculated = row.DividendYieldCalculated;
+            EarningsYield = row.EarningsYield;
+            FcfYield = row.FcfYield;
+            FcfMargin = row.FcfMargin;
+            NetDebt = row.NetDebt;
+            NetDebtToEbitda = row.NetDebtToEbitda;
+            DividendCoverage = row.DividendCoverage;
+            PctFromFiftyTwoWeekHigh = row.PctFromFiftyTwoWeekHigh;
+            FloatRatio = row.FloatRatio;
+            MarketCapPerEmployee = row.MarketCapPerEmployee;
+            PegRatio = row.PegRatio;
+            OperatingCashFlowYield = row.OperatingCashFlowYield;
+            NetCashRatio = row.NetCashRatio;
+            PriceToSalesTrailing12Months = row.PriceToSalesTrailing12Months;
+            EnterpriseToRevenue = row.EnterpriseToRevenue;
+            EbitdaMargins = row.EbitdaMargins;
+            QuickRatio = row.QuickRatio;
+            AverageVolume = row.AverageVolume;
+            PriceToCashFlowRatio = row.PriceToCashFlowRatio;
+            NetDebtEquityRatio = row.NetDebtEquityRatio;
+            FiftyTwoWeekRangePosition = row.FiftyTwoWeekRangePosition;
+            AverageTurnoverRate = row.AverageTurnoverRate;
+            AverageFloatTurnover = row.AverageFloatTurnover;
+
+            Region = row.Region;
+            QuoteType = row.QuoteType;
+            ExchangeTimezoneName = row.ExchangeTimezoneName;
+            GmtOffSetMilliseconds = row.GmtOffSetMilliseconds;
+            ExDividendDate = row.ExDividendDate;
+            LastFiscalYearEnd = row.LastFiscalYearEnd;
+            MostRecentQuarter = row.MostRecentQuarter;
+            TargetHighPrice = row.TargetHighPrice;
+            TargetLowPrice = row.TargetLowPrice;
+            TargetMeanPrice = row.TargetMeanPrice;
+            TargetMedianPrice = row.TargetMedianPrice;
+            RecommendationKey = row.RecommendationKey;
+            RecommendationMean = row.RecommendationMean;
+            NumberOfAnalystOpinions = row.NumberOfAnalystOpinions;
+
+            if (row.DailyTurnoverRate.HasValue) DailyTurnoverRate = row.DailyTurnoverRate;
+            if (row.DailyFloatShareTurnoverRatio.HasValue) DailyFloatShareTurnoverRatio = row.DailyFloatShareTurnoverRatio;
+
+            if (Close == 0 && row.Close != 0)
+            {
+                Close = row.Close;
+                Change = row.Change;
+                ChangePercent = row.ChangePercent;
+            }
+
+            if (row.Long.HasValue) Long = row.Long;
+            if (row.ExitLong.HasValue) ExitLong = row.ExitLong;
+            if (row.StopLossLong.HasValue) StopLossLong = row.StopLossLong;
+            if (row.Short.HasValue) Short = row.Short;
+            if (row.ExitShort.HasValue) ExitShort = row.ExitShort;
+            if (row.StopLossShort.HasValue) StopLossShort = row.StopLossShort;
+            if (row.IsLong.HasValue) IsLong = row.IsLong;
+            if (row.IsTPLong.HasValue) IsTPLong = row.IsTPLong;
+            if (row.IsSLLong.HasValue) IsSLLong = row.IsSLLong;
+            if (row.IsShort.HasValue) IsShort = row.IsShort;
+            if (row.IsTPShort.HasValue) IsTPShort = row.IsTPShort;
+            if (row.IsSLShort.HasValue) IsSLShort = row.IsSLShort;
+
+            MetadataLastUpdated = row.MetadataLastUpdated;
+        }
+
+        private bool _barsRead;
+
+        /// <summary>True once the daily bars of this row were read, or found missing. A row that holds a bar counts as read.</summary>
+        internal bool AreBarsRead => _barsRead || StockAnalyzer.Core.Services.Watchlist.FilterRuleEvaluator.HasPriceBar(this);
+
+        internal void MarkBarsRead() => _barsRead = true;
+
         public object? GetPropertyValue(string propertyName)
         {
             if (string.IsNullOrEmpty(propertyName)) return null;

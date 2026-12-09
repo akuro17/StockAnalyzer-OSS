@@ -12,15 +12,52 @@ namespace StockAnalyzer.Core.Services.Watchlist;
 /// </summary>
 public static class FilterRuleEvaluator
 {
+    /// <summary>The value a rule compares; null when the row has none, including a price column that was never filled.</summary>
     public static object? GetPropertyValue(IFilterableSymbol item, string? propertyName)
     {
         if (item == null || string.IsNullOrEmpty(propertyName)) return null;
-        var val = item.GetPropertyValue(propertyName);
-        if (val != null) return val;
-
-        var prop = item.GetType().GetProperty(propertyName);
-        return prop?.GetValue(item);
+        var val = item.GetPropertyValue(propertyName) ?? item.GetType().GetProperty(propertyName)?.GetValue(item);
+        return val != null && IsUnfilledPriceColumn(item, propertyName, val) ? null : val;
     }
+
+    // A price or volume column that was never filled holds 0. A price of 0 is never a measurement (the grid shows it as "-");
+    // a volume or change of 0 is one as long as the row has a bar.
+    private static bool IsUnfilledPriceColumn(IFilterableSymbol item, string propertyName, object value)
+    {
+        // Most values are not zero: answer before resolving the column name.
+        if (!IsZero(value)) return false;
+
+        string? column = TickerRow.PriceColumnOf(propertyName);
+        if (column is null) return false;
+
+        return column is nameof(TickerRow.Open) or nameof(TickerRow.High) or nameof(TickerRow.Low) or nameof(TickerRow.Close)
+            || !HasPriceBar(item);
+    }
+
+    /// <summary>
+    /// True when the row holds a daily bar: its open, high or low is not zero. A row whose three prices are all zero has none,
+    /// so its volume and change columns hold no value either. The single definition used by the filter and by the app rows
+    /// that decide whether a row has been loaded.
+    /// </summary>
+    public static bool HasPriceBar(IFilterableSymbol item) =>
+        !(IsZero(item.GetPropertyValue(nameof(TickerRow.Open)))
+          && IsZero(item.GetPropertyValue(nameof(TickerRow.High)))
+          && IsZero(item.GetPropertyValue(nameof(TickerRow.Low))));
+
+    private static bool IsZero(object? value) => value is 0m or 0L or 0d;
+
+    /// <summary>
+    /// The text a value is compared as by the text operators (equals, contains, starts with, ends with, in, compare to field).
+    /// It never depends on the culture of the calling thread: the GUI sets en-US as its default culture and the MCP server does not,
+    /// so a date would otherwise read differently in the two. The culture is <see cref="StockAnalyzer.Core.Drawing.DrawingValueFormat.Culture"/>,
+    /// the one definition of the culture the GUI formats value texts with.
+    /// </summary>
+    internal static string ToFilterText(object? value) => value switch
+    {
+        null => string.Empty,
+        IFormattable formattable => formattable.ToString(null, StockAnalyzer.Core.Drawing.DrawingValueFormat.Culture),
+        _ => value.ToString() ?? string.Empty
+    };
 
     /// <summary>
     /// True when <paramref name="targetTag"/> is one of the comma- or semicolon-separated tokens of <paramref name="tags"/>.
@@ -70,6 +107,7 @@ public static class FilterRuleEvaluator
     public static bool EvaluateRule(IFilterableSymbol item, FilterRule? rule)
     {
         if (item == null || rule == null) return false;
+        if (FilterRuleExtendedEvaluator.TryEvaluate(item, rule, out bool extendedResult)) return extendedResult;
 
         if (string.Equals(rule.Field, "Tag", StringComparison.OrdinalIgnoreCase))
         {
@@ -77,7 +115,7 @@ public static class FilterRuleEvaluator
             var filterVal = rule.Value ?? string.Empty;
             if (rule.IsCompareToField)
             {
-                filterVal = GetPropertyValue(item, rule.Value)?.ToString() ?? string.Empty;
+                filterVal = ToFilterText(GetPropertyValue(item, rule.Value));
             }
 
             var op = FilterRuleValidator.NormalizeOperator(rule.Operator);
@@ -119,8 +157,8 @@ public static class FilterRuleEvaluator
                         {
                             return false;
                         }
-                        var strVal = val.ToString() ?? string.Empty;
-                        var targetStr = targetVal.ToString() ?? string.Empty;
+                        var strVal = ToFilterText(val);
+                        var targetStr = ToFilterText(targetVal);
                         return EvaluateTextOp(strVal, targetStr, rule.Operator);
                     }
                 }
@@ -139,7 +177,7 @@ public static class FilterRuleEvaluator
                         {
                             return false;
                         }
-                        var strVal = val.ToString() ?? string.Empty;
+                        var strVal = ToFilterText(val);
                         var filterStr = rule.Value ?? string.Empty;
                         return EvaluateTextOp(strVal, filterStr, rule.Operator);
                     }

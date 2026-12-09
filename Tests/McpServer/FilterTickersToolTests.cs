@@ -176,6 +176,55 @@ public sealed class FilterTickersToolTests : IDisposable
         Assert.Equal(new[] { Msft }, Symbols(McpTestSupport.Structured(response)));
     }
 
+    [Theory]
+    [InlineData("""{"field":"Tag","operator":"IsEmpty"}""", "NOBARS")]
+    [InlineData("""{"field":"Tag","operator":"isnull","value":""}""", "NOBARS")]
+    [InlineData("""{"field":"Tag","operator":"IsNotEmpty"}""", "AAPL,MSFT,NVDA")]
+    [InlineData("""{"field":"Close","operator":"IsEmpty"}""", "NOBARS")]
+    [InlineData("""{"field":"Close","operator":"<","value":"60"}""", "NVDA")]
+    [InlineData("""{"field":"Sector","operator":"StartsWith","value":"tech"}""", "AAPL,MSFT,NOBARS")]
+    [InlineData("""{"field":"Sector","operator":"$=","value":"conductors"}""", "NVDA")]
+    [InlineData("""{"field":"Tag","operator":"EndsWith","value":"oud"}""", "MSFT")]
+    [InlineData("""{"field":"Close","operator":"Between","value":"55","secondaryValue":"110"}""", "MSFT,NVDA")]
+    [InlineData("""{"field":"Close","operator":"NotBetween","value":"55","secondaryValue":"110"}""", "AAPL")]
+    [InlineData("""{"field":"Sector","operator":"In","value":"semiconductors; Energy"}""", "NVDA")]
+    [InlineData("""{"field":"Tag","operator":"NotIn","value":"AI"}""", "AAPL,NOBARS")]
+    public async Task UnaryAndAffixOperators_FilterThroughTheTool(string rule, string expected)
+    {
+        await SeedMetadataAsync();
+        var dispatcher = await StartAsync();
+
+        using var response = await CallAsync(dispatcher, $$"""{"symbols":["MSFT","AAPL","NVDA","NOBARS"],"rules":[{{rule}}]}""");
+
+        Assert.False(McpTestSupport.IsError(response), McpTestSupport.Structured(response).ToString());
+        Assert.Equal(expected.Split(',', StringSplitOptions.RemoveEmptyEntries), Symbols(McpTestSupport.Structured(response)));
+    }
+
+    [Theory]
+    [InlineData("""{"field":"Tag","operator":"IsEmpty","value":"false"}""", "rules[0].value")]
+    [InlineData("""{"field":"Close","operator":"IsEmpty","value":"Open","isCompareToField":true}""", "rules[0].value")]
+    [InlineData("""{"field":"Sector","operator":"StartsWith","value":" "}""", "rules[0].value")]
+    [InlineData("""{"field":"Sector","operator":"StartsWith"}""", "rules[0].value")]
+    [InlineData("""{"field":"Sector","operator":"=="}""", "rules[0].value")]
+    [InlineData("""{"field":"Sector","operator":"*="}""", "rules[0].value")]
+    [InlineData("""{"field":"Tag","operator":"!*="}""", "rules[0].value")]
+    [InlineData("""{"field":"Close","operator":"StartsWith","value":"1"}""", "rules[0].operator")]
+    [InlineData("""{"field":"Close","operator":"Between","value":"1"}""", "rules[0].value")]
+    [InlineData("""{"field":"Close","operator":"Between","value":"2","secondaryValue":"1"}""", "rules[0].value")]
+    [InlineData("""{"field":"Close","operator":"Between","secondaryValue":"1"}""", "rules[0].value")]
+    [InlineData("""{"field":"Sector","operator":"In"}""", "rules[0].value")]
+    [InlineData("""{"field":"Sector","operator":"In","value":" , "}""", "rules[0].value")]
+    [InlineData("""{"field":"Close","operator":">","value":"1","secondaryValue":"2"}""", "rules[0].secondaryValue")]
+    [InlineData("""{"field":"Close","operator":"IsEmpty","secondaryValue":"2"}""", "rules[0].secondaryValue")]
+    public async Task AValueThatDoesNotFitTheOperatorIsRefused(string rule, string parameter)
+    {
+        var dispatcher = await StartAsync();
+
+        using var response = await CallAsync(dispatcher, $$"""{"symbols":["MSFT"],"rules":[{{rule}}]}""");
+
+        AssertError(response, "INVALID_ARGUMENT", parameter);
+    }
+
     [Fact]
     public async Task NoSymbolsAndNoGroup_FiltersEveryRegisteredSymbol_AndASymbolWithoutBarsMatchesNoPriceRule()
     {
@@ -417,9 +466,12 @@ public sealed class FilterTickersToolTests : IDisposable
         Assert.Equal(JsonValueKind.String, apple.GetProperty("LastUpdatedUtc").ValueKind);
         Assert.Equal(JsonValueKind.Null, apple.GetProperty("IsLong").ValueKind);
 
-        // A symbol without stored bars: price columns are the row's zero values or null, never an error.
+        // A symbol without stored bars: its price columns are null (the value a rule on them reads), never a zero and never an error.
         JsonElement empty = matches[1].GetProperty("fields");
         Assert.Equal("Technology", empty.GetProperty("Sector").GetString());
+        Assert.Equal(JsonValueKind.Null, empty.GetProperty("Close").ValueKind);
+        Assert.Equal(JsonValueKind.Null, empty.GetProperty("Volume").ValueKind);
+        Assert.Equal(JsonValueKind.Null, empty.GetProperty("ChangePercent").ValueKind);
         Assert.Equal(JsonValueKind.Null, empty.GetProperty("LastUpdatedUtc").ValueKind);
     }
 

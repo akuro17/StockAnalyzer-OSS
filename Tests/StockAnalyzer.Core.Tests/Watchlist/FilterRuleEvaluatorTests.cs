@@ -208,4 +208,101 @@ public class FilterRuleEvaluatorTests
 
         Assert.False(FilterRuleEvaluator.EvaluateRule(item, rule));
     }
+
+    private static bool Matches(IFilterableSymbol item, string field, string op, string value = "", string? secondary = null, bool compareToField = false)
+        => FilterRuleEvaluator.EvaluateRule(item, new FilterRule { Field = field, Operator = op, Value = value, SecondaryValue = secondary, IsCompareToField = compareToField });
+
+    [Fact]
+    public void ASymbolWithoutPriceData_MatchesNoPriceRule_AndItsPricesAreEmpty()
+    {
+        var row = new TickerRow { Symbol = "X", Long = 100m, StopLossLong = 90m };
+
+        Assert.False(Matches(row, "Long", ">", "Close", compareToField: true));
+        Assert.False(Matches(row, "StopLossLong", ">", "Close", compareToField: true));
+        Assert.False(Matches(row, "Close", "<", "100"));
+        Assert.False(Matches(row, "close", "!=", "5"));
+        Assert.False(Matches(row, "Close", "NotBetween", "55", "110"));
+        Assert.False(Matches(row, "Volume", "<", "10"));
+        Assert.False(Matches(row, "Change", "==", "0"));
+        Assert.False(Matches(row, "Change %", "<=", "0"));
+        foreach (string field in new[] { "Open", "High", "Low", "Close", "Volume", "Change", "ChangePercent" })
+        {
+            Assert.True(Matches(row, field, "IsEmpty"), field);
+            Assert.False(Matches(row, field, "IsNotEmpty"), field);
+        }
+    }
+
+    [Fact]
+    public void AZeroOfASymbolWithABar_IsStillAValue()
+    {
+        var row = new TickerRow { Symbol = "X", Open = 100m, High = 101m, Low = 99m, Close = 100m };
+
+        Assert.True(Matches(row, "Volume", "==", "0"));
+        Assert.True(Matches(row, "Change", "==", "0"));
+        Assert.True(Matches(row, "ChangePercent", "Between", "-1", "1"));
+        Assert.False(Matches(row, "Volume", "IsEmpty"));
+    }
+
+    [Fact]
+    public void APriceKnownWithoutABar_CountsOnItsOwn()
+    {
+        var row = new TickerRow { Symbol = "X", Close = 100m };
+
+        Assert.True(Matches(row, "Close", ">", "50"));
+        Assert.False(Matches(row, "Open", "<", "10"));
+        Assert.False(Matches(row, "Volume", "==", "0"));
+        Assert.True(Matches(row, "Open", "IsEmpty"));
+    }
+
+    [Theory]
+    [InlineData("IsEmpty")]
+    [InlineData("IsNotEmpty")]
+    public void AUnaryOperatorOnAnUnknownField_MatchesNothing(string op)
+    {
+        Assert.False(Matches(new TickerRow { Symbol = "X" }, "NoSuchColumn", op));
+    }
+
+    [Theory]
+    [InlineData(0, 0, 0, false)]
+    [InlineData(1, 0, 0, true)]
+    [InlineData(0, 1, 0, true)]
+    [InlineData(0, 0, 1, true)]
+    public void ARowHasABar_WhenItsOpenHighOrLowIsNotZero(int open, int high, int low, bool expected)
+    {
+        var row = new TickerRow { Symbol = "X", Open = open, High = high, Low = low, Volume = 500 };
+
+        Assert.Equal(expected, FilterRuleEvaluator.HasPriceBar(row));
+    }
+
+    [Fact]
+    public void ARowThatDoesNotListItsPrices_HasABar()
+    {
+        // A missing price is not a zero: only three zeros mean that the bars were never read.
+        Assert.True(FilterRuleEvaluator.HasPriceBar(new DummyFilterable()));
+    }
+
+    [Theory]
+    [InlineData("en-US")]
+    [InlineData("ja-JP")]
+    [InlineData("de-DE")]
+    public void ADateIsComparedAsText_TheSameWhateverTheThreadCulture(string cultureName)
+    {
+        var updated = new DateTimeOffset(2026, 12, 9, 15, 4, 5, TimeSpan.Zero);
+        var row = new TickerRow { Symbol = "X", LastUpdatedUtc = updated };
+        var previous = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo(cultureName);
+
+            // The text the GUI has always compared (its default culture is en-US).
+            Assert.True(Matches(row, "LastUpdatedUtc", "StartsWith", "12/9/2026 3:04:05 PM"));
+            Assert.True(Matches(row, "LastUpdatedUtc", "*=", "12/9/2026"));
+            Assert.True(Matches(row, "LastUpdatedUtc", "In", "12/9/2026 3:04:05 PM +00:00"));
+            Assert.False(Matches(row, "LastUpdatedUtc", "StartsWith", "2026/12/09"));
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = previous;
+        }
+    }
 }

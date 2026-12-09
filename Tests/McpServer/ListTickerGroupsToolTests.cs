@@ -169,6 +169,44 @@ public sealed class ListTickerGroupsToolTests : IDisposable
     }
 
     [Fact]
+    public async Task ARangeRuleOfASavedFilterIsListedWithItsUpperBound()
+    {
+        var watchlistId = Guid.NewGuid();
+        var workspace = new WorkspaceSettings
+        {
+            WatchlistProfiles = new List<WatchlistProfile>
+            {
+                new(watchlistId, "Tech", IndicatorColor.FromRgb(0, 0, 255), isPortfolio: false, new[] { new WatchlistItem("MSFT", DateTimeOffset.UtcNow) })
+            },
+            TagFilters = new List<FilterSettings>
+            {
+                new()
+                {
+                    Id = Guid.NewGuid(),
+                    Name = "Range",
+                    ParentId = watchlistId,
+                    Rules = new List<FilterRule>
+                    {
+                        new() { Field = "Close", Operator = "Between", Value = "100", SecondaryValue = "200" },
+                        new() { Field = "Close", Operator = ">", Value = "1" }
+                    }
+                }
+            }
+        };
+        await new WorkspaceSerializationService().SaveAsync(workspace, _workspacePath);
+        var dispatcher = await StartAsync();
+
+        using var response = await CallAsync(dispatcher, """{"includeRules":true}""");
+
+        Assert.False(McpTestSupport.IsError(response), McpTestSupport.Structured(response).ToString());
+        JsonElement[] rules = McpTestSupport.Structured(response).GetProperty("groups").EnumerateArray()
+            .Single(g => g.GetProperty("kind").GetString() == "filter")
+            .GetProperty("rules").EnumerateArray().ToArray();
+        Assert.Equal("200", rules[0].GetProperty("secondaryValue").GetString());
+        Assert.False(rules[1].TryGetProperty("secondaryValue", out _));
+    }
+
+    [Fact]
     public async Task WhenGroupCountExceedsMaxGroupNodes_ReturnsLimitExceeded()
     {
         // Override MaxGroupNodes to 2 (fewer than the 3 fixed roots)

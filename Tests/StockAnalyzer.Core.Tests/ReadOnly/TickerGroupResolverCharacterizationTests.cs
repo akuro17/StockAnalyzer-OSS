@@ -175,7 +175,7 @@ public sealed class TickerGroupResolverCharacterizationTests
             Candles = new() { ["OK"] = new() { Bar(5m) } },
             CandleFailure = symbol => symbol == "BAD" ? new ArgumentException("not a symbol") : null,
         };
-        var resolver = ResolverFor(gateway, Filter(id, TickerGroupIds.AllTickers, new FilterRule { Field = "Close", Operator = "==", Value = "0" }));
+        var resolver = ResolverFor(gateway, Filter(id, TickerGroupIds.AllTickers, new FilterRule { Field = "Close", Operator = "IsEmpty" }));
 
         var result = await resolver.ResolveAsync(id, 1000);
 

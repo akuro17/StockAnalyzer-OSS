@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json.Serialization;
 
 namespace StockAnalyzer.Core.Models.Settings
 {
@@ -19,5 +20,14 @@ namespace StockAnalyzer.Core.Models.Settings
         public string Value { get; set; } = string.Empty;
         public bool IsCompareToField { get; set; } = false;
         public string CompareMode { get; set; } = "Numeric"; // "Numeric", "String", "Indicator"
+
+        /// <summary>
+        /// Upper bound of a range operator (Between/NotBetween), whose lower bound is <see cref="Value"/>; null for every other operator.
+        /// </summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? SecondaryValue { get; set; }
+
+        /// <summary>A copy carrying every property. Copy rules through this so that no property is left behind.</summary>
+        public FilterRule Clone() => (FilterRule)MemberwiseClone();
     }
 }

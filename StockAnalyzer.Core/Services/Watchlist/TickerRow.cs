@@ -150,6 +150,10 @@ public sealed record TickerRow : IFilterableSymbol
     private static readonly HashSet<Func<TickerRow, object?>> _candleDependentGetters;
     private static readonly Dictionary<Func<TickerRow, object?>, Type> _fieldTypeByGetter;
     private static readonly IReadOnlyList<string> _knownFieldNames;
+    private static readonly string[] _priceColumns =
+    {
+        nameof(Open), nameof(High), nameof(Low), nameof(Close), nameof(Volume), nameof(Change), nameof(ChangePercent)
+    };
 
     static TickerRow()
     {
@@ -289,15 +293,9 @@ public sealed record TickerRow : IFilterableSymbol
         _fieldTypeByGetter = fieldTypes;
         _knownFieldNames = getters.Keys.OrderBy(name => name, StringComparer.Ordinal).ToList();
 
-        string[] candleDependentProps =
+        // The price and volume columns (the single list above) come first, then the other columns derived from the bars.
+        string[] candleDependentProps = _priceColumns.Concat(new[]
         {
-            nameof(Open),
-            nameof(High),
-            nameof(Low),
-            nameof(Close),
-            nameof(Volume),
-            nameof(Change),
-            nameof(ChangePercent),
             nameof(LastUpdatedUtc),
             nameof(DailyTurnoverRate),
             nameof(DailyFloatShareTurnoverRatio),
@@ -314,7 +312,7 @@ public sealed record TickerRow : IFilterableSymbol
             nameof(FiftyTwoWeekRangePosition),
             nameof(TrailingPE),
             nameof(ForwardPE)
-        };
+        }).ToArray();
 
         var candleGetters = new HashSet<Func<TickerRow, object?>>(ReferenceEqualityComparer.Instance);
         foreach (var propName in candleDependentProps)
@@ -382,6 +380,23 @@ public sealed record TickerRow : IFilterableSymbol
         if (!_fieldTypeByGetter.TryGetValue(getter, out var type)) return false;
         fieldType = type;
         return true;
+    }
+
+    /// <summary>The price or volume column a field name or alias reads; null for every other name.</summary>
+    internal static string? PriceColumnOf(string propertyName)
+    {
+        if (!_propertyGetters.TryGetValue(propertyName, out var getter)
+            && !_normalizedGetters.TryGetValue(NormalizePropertyName(propertyName), out getter))
+        {
+            return null;
+        }
+
+        foreach (string column in _priceColumns)
+        {
+            if (ReferenceEquals(_propertyGetters[column], getter)) return column;
+        }
+
+        return null;
     }
 
     public object? GetPropertyValue(string propertyName)

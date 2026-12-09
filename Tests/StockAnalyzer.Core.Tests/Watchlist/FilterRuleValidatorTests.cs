@@ -35,6 +35,15 @@ public sealed class FilterRuleValidatorTests
         ["LessThan"] = "FFT",
         ["<="] = "FTT",
         ["LessThanOrEqual"] = "FTT",
+        ["IsEmpty"] = "FFF",
+        ["Empty"] = "FFF",
+        ["IsNull"] = "FFF",
+        ["IsNotEmpty"] = "TTT",
+        ["NotEmpty"] = "TTT",
+        ["IsNotNull"] = "TTT",
+        // No upper bound is probed here, so neither range operator matches; FilterRuleExtendedEvaluatorTests covers the bounds.
+        ["Between"] = "FFF",
+        ["NotBetween"] = "FFF",
     };
 
     private static readonly Dictionary<string, string> TextVectors = new(StringComparer.OrdinalIgnoreCase)
@@ -52,6 +61,18 @@ public sealed class FilterRuleValidatorTests
         ["!="] = "TFT",
         ["NotEquals"] = "TFT",
         ["NotEqual"] = "TFT",
+        ["StartsWith"] = "TTF",
+        ["^="] = "TTF",
+        ["EndsWith"] = "FTF",
+        ["$="] = "FTF",
+        ["IsEmpty"] = "FFF",
+        ["Empty"] = "FFF",
+        ["IsNull"] = "FFF",
+        ["IsNotEmpty"] = "TTT",
+        ["NotEmpty"] = "TTT",
+        ["IsNotNull"] = "TTT",
+        ["In"] = "FTF",
+        ["NotIn"] = "TFT",
     };
 
     private static readonly Dictionary<string, string> TagVectors = new(StringComparer.OrdinalIgnoreCase)
@@ -70,6 +91,18 @@ public sealed class FilterRuleValidatorTests
         ["!="] = "TFT",
         ["NotEquals"] = "TFT",
         ["NotEqual"] = "TFT",
+        ["StartsWith"] = "TFF",
+        ["^="] = "TFF",
+        ["EndsWith"] = "TFF",
+        ["$="] = "TFF",
+        ["IsEmpty"] = "FFF",
+        ["Empty"] = "FFF",
+        ["IsNull"] = "FFF",
+        ["IsNotEmpty"] = "TTT",
+        ["NotEmpty"] = "TTT",
+        ["IsNotNull"] = "TTT",
+        ["In"] = "TTF",
+        ["NotIn"] = "FFT",
     };
 
     private static string Vector(string field, string op, params string[] values)

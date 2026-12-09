@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using StockAnalyzer.Avalonia.Services;
 using StockAnalyzer.Core.Models.Settings;
+using StockAnalyzer.Core.Services.Watchlist;
 
 namespace StockAnalyzer.Avalonia.Common;
 
@@ -12,7 +13,13 @@ namespace StockAnalyzer.Avalonia.Common;
 /// </summary>
 public static class FilterTemplateFormatting
 {
-    public static string FormatRule(FilterRule rule) => $"{rule.Field} {rule.Operator} {rule.Value}";
+    public static string FormatRule(FilterRule rule)
+        => FilterOperatorCatalog.GetArity(rule.Operator) switch
+        {
+            FilterOperatorArity.Unary => $"{rule.Field} {rule.Operator}",
+            FilterOperatorArity.Range => $"{rule.Field} {rule.Operator} {rule.Value} .. {rule.SecondaryValue}",
+            _ => $"{rule.Field} {rule.Operator} {rule.Value}"
+        };
 
     public static List<string> ToRuleLines(FilterSettings? rootSettings)
     {

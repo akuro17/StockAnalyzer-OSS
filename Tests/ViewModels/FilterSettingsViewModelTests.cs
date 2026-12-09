@@ -9,6 +9,7 @@ using StockAnalyzer.Core.Interfaces;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Models.Templates;
 using StockAnalyzer.Core.Models.Watchlist;
+using StockAnalyzer.Core.Services.Watchlist;
 using StockAnalyzer.Avalonia.ViewModels.Dialogs;
 using StockAnalyzer.Avalonia.ViewModels.Watchlist;
 using StockAnalyzer.Avalonia.ViewModels;
@@ -601,7 +602,7 @@ namespace StockAnalyzer.Tests.ViewModels
             Assert.Equal("String", ruleVM.CompareMode);
             Assert.True(ruleVM.IsStringMode);
             Assert.Equal("*=", ruleVM.Operator);
-            Assert.Equal(new[] { "*=", "!*=", "==", "!=" }, ruleVM.OperatorsForField);
+            Assert.Equal(new[] { "*=", "!*=", "==", "!=", "StartsWith", "EndsWith", "IsEmpty", "IsNotEmpty", "In", "NotIn" }, ruleVM.OperatorsForField);
         }
 
         [Theory]
@@ -672,7 +673,7 @@ namespace StockAnalyzer.Tests.ViewModels
             var ruleVM = Assert.Single(vm.Rules);
 
             Assert.Equal("String", ruleVM.CompareMode);
-            Assert.Equal(new[] { "*=", "!*=", "==", "!=" }, ruleVM.OperatorsForField);
+            Assert.Equal(new[] { "*=", "!*=", "==", "!=", "StartsWith", "EndsWith", "IsEmpty", "IsNotEmpty", "In", "NotIn" }, ruleVM.OperatorsForField);
         }
 
         [Fact]
@@ -687,7 +688,7 @@ namespace StockAnalyzer.Tests.ViewModels
             var ruleVM = Assert.Single(vm.Rules);
 
             Assert.Equal("Indicator", ruleVM.CompareMode);
-            Assert.Equal(new[] { "*=", "!*=", "==", "!=" }, ruleVM.OperatorsForField);
+            Assert.Equal(new[] { "*=", "!*=", "==", "!=", "StartsWith", "EndsWith" }, ruleVM.OperatorsForField);
         }
 
         [Fact]
@@ -938,6 +939,317 @@ namespace StockAnalyzer.Tests.ViewModels
             vm.Rules[1].Field = "Sector";
             Assert.Equal(new[] { nameof(FilterRuleViewModel.OperatorsForField), nameof(FilterRuleViewModel.Operator) }, events1);
             Assert.Equal("==", vm.Rules[1].Operator);
+        }
+
+        private FilterSettingsViewModel CreateWithRule(string field, string op, string value, bool isCompareToField = false)
+        {
+            var settings = new FilterSettings
+            {
+                Name = "TestFilter",
+                Rules =
+                {
+                    new FilterRule
+                    {
+                        Field = field,
+                        Operator = op,
+                        Value = value,
+                        IsCompareToField = isCompareToField,
+                        CompareMode = isCompareToField ? "Indicator" : "Numeric"
+                    }
+                }
+            };
+            return new FilterSettingsViewModel(settings, _localizationService, new MockWatchlistColumnRegistry(), new FakeTemplateService());
+        }
+
+        [Theory]
+        [InlineData(FilterRuleProblemReason.UnknownField, "FilterSettings_Problem_UnknownField")]
+        [InlineData(FilterRuleProblemReason.OperatorNotValid, "FilterSettings_Problem_OperatorNotValid")]
+        [InlineData(FilterRuleProblemReason.ValueNotNumber, "FilterSettings_Problem_ValueNotNumber")]
+        [InlineData(FilterRuleProblemReason.TargetFieldUnknown, "FilterSettings_Problem_TargetFieldUnknown")]
+        [InlineData(FilterRuleProblemReason.TargetFieldKindMismatch, "FilterSettings_Problem_TargetFieldKindMismatch")]
+        [InlineData(FilterRuleProblemReason.EmptyPattern, "FilterSettings_Problem_EmptyPattern")]
+        [InlineData(FilterRuleProblemReason.UnaryCompareNotAllowed, "FilterSettings_Problem_UnaryCompareNotAllowed")]
+        [InlineData(FilterRuleProblemReason.UnaryValueMustBeEmpty, "FilterSettings_Problem_UnaryValueMustBeEmpty")]
+        [InlineData(FilterRuleProblemReason.BetweenCompareNotAllowed, "FilterSettings_Problem_BetweenCompareNotAllowed")]
+        [InlineData(FilterRuleProblemReason.BetweenBoundsInvalid, "FilterSettings_Problem_BetweenBoundsInvalid")]
+        [InlineData(FilterRuleProblemReason.InCompareNotAllowed, "FilterSettings_Problem_InCompareNotAllowed")]
+        [InlineData(FilterRuleProblemReason.InListEmpty, "FilterSettings_Problem_InListEmpty")]
+        public void DescribeProblem_MapsEveryReasonToItsOwnLocalizationKey(FilterRuleProblemReason reason, string expectedKey)
+        {
+            var ruleVM = Assert.Single(CreateWithRule("Close", ">", "1").Rules);
+
+            Assert.Equal(expectedKey, ruleVM.DescribeProblem(new FilterRuleProblem(FilterRuleProblemPart.Value, "ignored", reason)));
+        }
+
+        [Fact]
+        public void DescribeProblem_CoversEveryDeclaredReason()
+        {
+            var ruleVM = Assert.Single(CreateWithRule("Close", ">", "1").Rules);
+
+            Assert.All(Enum.GetValues<FilterRuleProblemReason>(), reason =>
+                Assert.Equal($"FilterSettings_Problem_{reason}", ruleVM.DescribeProblem(new FilterRuleProblem(FilterRuleProblemPart.Value, "ignored", reason))));
+        }
+
+        [Theory]
+        [InlineData("Sector", "StartsWith", "")]
+        [InlineData("Sector", "EndsWith", "   ")]
+        [InlineData("Tag", "StartsWith", "")]
+        public void BlankPattern_ReportsEmptyPatternAndDisablesSave(string field, string op, string value)
+        {
+            var vm = CreateWithRule(field, op, value);
+
+            Assert.Equal("FilterSettings_Problem_EmptyPattern", Assert.Single(vm.Rules).ProblemText);
+            Assert.False(vm.SaveCommand.CanExecute(null));
+        }
+
+        [Fact]
+        public void UnaryOperator_ClearsValueHidesInputAndDisablesIndicatorMode()
+        {
+            var vm = CreateWithRule("Close", ">", "100");
+            var ruleVM = Assert.Single(vm.Rules);
+            var notified = new List<string>();
+            ruleVM.PropertyChanged += (_, e) => notified.Add(e.PropertyName!);
+
+            ruleVM.Operator = "IsEmpty";
+
+            Assert.True(ruleVM.IsUnaryOperator);
+            Assert.Equal(string.Empty, ruleVM.Value);
+            Assert.False(ruleVM.IsNumericValueVisible);
+            Assert.False(ruleVM.CanSetIndicatorMode);
+            Assert.Equal("FilterSettings_ToolTip_IndicatorModeDisabled", ruleVM.IndicatorModeToolTip);
+            Assert.False(ruleVM.HasProblem);
+            Assert.True(vm.SaveCommand.CanExecute(null));
+            Assert.Contains(nameof(FilterRuleViewModel.IsNumericValueVisible), notified);
+            Assert.Contains(nameof(FilterRuleViewModel.CanSetIndicatorMode), notified);
+            Assert.Contains(nameof(FilterRuleViewModel.IndicatorModeToolTip), notified);
+
+            ruleVM.SetModeIndicatorCommand.Execute(null);
+            ruleVM.SetCompareToFieldCommand.Execute(true);
+
+            Assert.Equal("Numeric", ruleVM.CompareMode);
+            Assert.Equal("IsEmpty", ruleVM.Operator);
+            Assert.Equal(string.Empty, ruleVM.Value);
+
+            ruleVM.Operator = ">";
+
+            Assert.True(ruleVM.IsNumericValueVisible);
+            Assert.True(ruleVM.CanSetIndicatorMode);
+            Assert.Equal("FilterSettings_ToolTip_IndicatorCompareMode", ruleVM.IndicatorModeToolTip);
+        }
+
+        [Fact]
+        public void ProgrammaticIndicatorSwitch_ResetsUnaryOperatorEvenWhenFieldKindIsUnchanged()
+        {
+            var ruleVM = Assert.Single(CreateWithRule("Close", "IsEmpty", "").Rules);
+
+            ruleVM.CompareMode = "Indicator";
+
+            Assert.Equal("==", ruleVM.Operator);
+            Assert.Equal(new[] { "==", "!=", ">", ">=", "<", "<=" }, ruleVM.OperatorsForField);
+            Assert.True(ruleVM.CanSetIndicatorMode);
+
+            ruleVM.CompareMode = "Numeric";
+
+            Assert.Equal(new[] { "==", "!=", ">", ">=", "<", "<=", "IsEmpty", "IsNotEmpty", "Between", "NotBetween" }, ruleVM.OperatorsForField);
+        }
+
+        [Fact]
+        public void UnaryOperator_SurvivesAFieldKindChange()
+        {
+            var ruleVM = Assert.Single(CreateWithRule("Close", "IsNotEmpty", "").Rules);
+
+            ruleVM.Field = "Sector";
+
+            Assert.Equal("IsNotEmpty", ruleVM.Operator);
+            Assert.False(ruleVM.IsStringValueVisible);
+            Assert.False(ruleVM.HasProblem);
+        }
+
+        [Theory]
+        [InlineData("Close", "IsNull", "false", false, "IsEmpty", "Numeric")]
+        [InlineData("Sector", "NotEmpty", "Industry", true, "IsNotEmpty", "String")]
+        public void StoredUnaryRule_LoadsWithoutLeftoverValueOrFieldComparison(
+            string field, string op, string value, bool isCompareToField, string expectedOp, string expectedMode)
+        {
+            var ruleVM = Assert.Single(CreateWithRule(field, op, value, isCompareToField).Rules);
+
+            Assert.Equal(expectedOp, ruleVM.Operator);
+            Assert.Equal(expectedMode, ruleVM.CompareMode);
+            Assert.Equal(string.Empty, ruleVM.Value);
+            Assert.False(ruleVM.HasProblem);
+
+            FilterRule model = ruleVM.ToModel();
+            Assert.Equal(string.Empty, model.Value);
+            Assert.False(model.IsCompareToField);
+        }
+
+        [Fact]
+        public void SelectedTemplate_UnaryRulePreview_OmitsTheValue()
+        {
+            var template = new FilterTemplate
+            {
+                Name = "Preview",
+                RootSettings = new FilterSettings { Rules = { new FilterRule { Field = "Notes", Operator = "IsEmpty", Value = "" } } }
+            };
+            var templateService = new FakeTemplateService();
+            templateService.StoredFilterTemplates.Add(template);
+            var vm = new FilterSettingsViewModel(new FilterSettings(), _localizationService, new MockWatchlistColumnRegistry(), templateService);
+
+            vm.SelectedTemplate = template;
+
+            Assert.Equal("Notes IsEmpty", Assert.Single(vm.SelectedTemplateRulesPreview).DisplayText);
+        }
+
+        private static FilterRule Between(string minimum, string? maximum, string op = "Between")
+            => new() { Field = "Close", Operator = op, Value = minimum, SecondaryValue = maximum, CompareMode = "Numeric" };
+
+        private FilterSettingsViewModel CreateWith(FilterRule rule, FakeTemplateService? templateService = null)
+            => new(new FilterSettings { Name = "TestFilter", Rules = { rule } }, _localizationService, new MockWatchlistColumnRegistry(), templateService ?? new FakeTemplateService());
+
+        [Fact]
+        public void RangeOperator_ShowsTwoInputsDisablesIndicatorModeAndKeepsBothBounds()
+        {
+            var ruleVM = Assert.Single(CreateWith(Between("100", "200")).Rules);
+
+            Assert.True(ruleVM.IsRangeValueVisible);
+            Assert.False(ruleVM.IsNumericValueVisible);
+            Assert.False(ruleVM.CanSetIndicatorMode);
+            Assert.False(ruleVM.HasProblem);
+            FilterRule model = ruleVM.ToModel();
+            Assert.Equal("100", model.Value);
+            Assert.Equal("200", model.SecondaryValue);
+
+            ruleVM.SetModeIndicatorCommand.Execute(null);
+            Assert.Equal("Numeric", ruleVM.CompareMode);
+
+            ruleVM.Operator = "NotBetween";
+            Assert.Equal("200", ruleVM.SecondaryValue);
+        }
+
+        [Theory]
+        [InlineData("200", "100")]
+        [InlineData("100", null)]
+        [InlineData("", "100")]
+        [InlineData("a", "100")]
+        public void RangeOperator_UnusableBounds_ReportAndDisableSaveUntilFixed(string minimum, string? maximum)
+        {
+            var vm = CreateWith(Between(minimum, maximum));
+            var ruleVM = Assert.Single(vm.Rules);
+
+            Assert.Equal("FilterSettings_Problem_BetweenBoundsInvalid", ruleVM.ProblemText);
+            Assert.False(vm.SaveCommand.CanExecute(null));
+
+            ruleVM.Value = "1";
+            ruleVM.SecondaryValue = "2";
+
+            Assert.False(ruleVM.HasProblem);
+            Assert.True(vm.SaveCommand.CanExecute(null));
+        }
+
+        [Fact]
+        public void LeavingARangeOperator_DiscardsTheUpperBound_ByOperatorOrByFieldKind()
+        {
+            var byOperator = Assert.Single(CreateWith(Between("100", "200")).Rules);
+            byOperator.Operator = ">=";
+
+            Assert.Null(byOperator.SecondaryValue);
+            Assert.True(byOperator.IsNumericValueVisible);
+            Assert.False(byOperator.IsRangeValueVisible);
+            Assert.Null(byOperator.ToModel().SecondaryValue);
+
+            var byField = Assert.Single(CreateWith(Between("100", "200")).Rules);
+            byField.Field = "Sector";
+
+            Assert.Equal("*=", byField.Operator);
+            Assert.Null(byField.SecondaryValue);
+            Assert.False(byField.IsRangeValueVisible);
+        }
+
+        [Fact]
+        public void ListOperator_DisablesIndicatorModeAndIsResetByAProgrammaticSwitch()
+        {
+            var ruleVM = Assert.Single(CreateWith(new FilterRule { Field = "Sector", Operator = "In", Value = "Tech, Energy" }).Rules);
+
+            Assert.True(ruleVM.IsStringValueVisible);
+            Assert.False(ruleVM.CanSetIndicatorMode);
+            Assert.False(ruleVM.HasProblem);
+            ruleVM.SetModeIndicatorCommand.Execute(null);
+            Assert.Equal("String", ruleVM.CompareMode);
+
+            ruleVM.CompareMode = "Indicator";
+
+            Assert.Equal("*=", ruleVM.Operator);
+            Assert.DoesNotContain("In", ruleVM.OperatorsForField);
+            Assert.DoesNotContain("NotIn", ruleVM.OperatorsForField);
+        }
+
+        [Theory]
+        [InlineData("Sector", "In", "Industry", "FilterSettings_Problem_InCompareNotAllowed")]
+        [InlineData("Close", "Between", "Open", "FilterSettings_Problem_BetweenCompareNotAllowed")]
+        public void StoredFieldComparisonOnAListOrRangeOperator_IsReportedAndCanBeLeft(string field, string op, string target, string expectedKey)
+        {
+            var ruleVM = Assert.Single(CreateWithRule(field, op, target, isCompareToField: true).Rules);
+
+            Assert.Equal(expectedKey, ruleVM.ProblemText);
+
+            ruleVM.SetCompareToFieldCommand.Execute(false);
+
+            Assert.False(ruleVM.IsCompareToField);
+            Assert.Equal(op, ruleVM.Operator);
+        }
+
+        // A ComboBox shows nothing for a selection that its list lacks, so the list always holds the operator of the rule.
+        [Fact]
+        public void StoredOperatorTheModeDoesNotOffer_StaysInTheListUntilAnotherOneIsChosen()
+        {
+            var ruleVM = Assert.Single(CreateWithRule("Close", "Between", "Open", isCompareToField: true).Rules);
+            var comparisons = new[] { "==", "!=", ">", ">=", "<", "<=" };
+
+            Assert.Equal("Between", ruleVM.Operator);
+            Assert.Equal(comparisons.Append("Between"), ruleVM.OperatorsForField);
+
+            var events = new List<string>();
+            ruleVM.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName is nameof(FilterRuleViewModel.OperatorsForField) or nameof(FilterRuleViewModel.Operator)) events.Add(e.PropertyName);
+            };
+            ruleVM.Operator = "==";
+
+            Assert.Equal(comparisons, ruleVM.OperatorsForField);
+            Assert.Equal(new[] { nameof(FilterRuleViewModel.Operator), nameof(FilterRuleViewModel.OperatorsForField), nameof(FilterRuleViewModel.Operator) }, events);
+        }
+
+        [Fact]
+        public void UnrecognizedStoredOperator_IsListedWithItsProblem_AndAnOfferedOperatorGetsTheSharedList()
+        {
+            var unknown = Assert.Single(CreateWithRule("Close", "Foo", "10").Rules);
+            var offered = Assert.Single(CreateWithRule("Close", ">", "10").Rules);
+
+            Assert.Equal("FilterSettings_Problem_OperatorNotValid", unknown.ProblemText);
+            Assert.Equal(FilterOperatorCatalog.EditorOperatorsFor(FilterFieldKind.Numeric).Append("Foo"), unknown.OperatorsForField);
+            Assert.Same(FilterOperatorCatalog.EditorOperatorsFor(FilterFieldKind.Numeric), offered.OperatorsForField);
+        }
+
+        [Fact]
+        public async Task UpperBound_SurvivesApplyCancelAndTemplateLoad()
+        {
+            var template = new FilterTemplate { Name = "Range", RootSettings = new FilterSettings { Rules = { Between("1", "2", "NotBetween") } } };
+            var templateService = new FakeTemplateService();
+            templateService.StoredFilterTemplates.Add(template);
+            var vm = CreateWith(Between("100", "200"), templateService);
+            FilterSettings? restored = null;
+            vm.OnApplyCallback = applied => restored = applied;
+
+            vm.ApplyCommand.Execute(null);
+            vm.CancelCommand.Execute(null);
+
+            Assert.Equal("200", Assert.Single(restored!.Rules).SecondaryValue);
+
+            vm.SelectedTemplate = template;
+            Assert.Equal("Close NotBetween 1 .. 2", Assert.Single(vm.SelectedTemplateRulesPreview).DisplayText);
+
+            await ((IAsyncRelayCommand<FilterTemplate?>)vm.LoadTemplateCommand).ExecuteAsync(template);
+            Assert.Equal("2", Assert.Single(vm.Rules).SecondaryValue);
         }
 
         [Theory]

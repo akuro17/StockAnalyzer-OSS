@@ -75,8 +75,10 @@ public sealed class TickerListViewModelRsRatingTests
     }
 
     /// <summary>
-    /// The synchronous dispatcher, except that while <see cref="DeferPosts"/> is set every stateful Post is queued instead of run, so a test can decide when a result
-    /// "reaches the UI thread" (the real dispatcher runs it later, after anything that happened in between).
+    /// The synchronous dispatcher, except that while <see cref="DeferPosts"/> is set a stateful Post for which <see cref="DeferWhen"/> holds is queued instead of run,
+    /// so a test can decide when a result "reaches the UI thread" (the real dispatcher runs it later, after anything that happened in between).
+    /// Other posts (the view model also posts, from background work that ends at an arbitrary moment, for example the refresh of the existing tags) run at once,
+    /// so the number of queued posts is the number of results the test is holding back.
     /// </summary>
     private sealed class DeferringDispatcherService : IDispatcherService
     {
@@ -85,6 +87,9 @@ public sealed class TickerListViewModelRsRatingTests
         private readonly object _gate = new();
 
         public volatile bool DeferPosts;
+
+        /// <summary>Which posts are held back while <see cref="DeferPosts"/> is set; every one by default.</summary>
+        public Func<object?, bool> DeferWhen { get; init; } = static _ => true;
 
         public int DeferredCount { get { lock (_gate) return _deferred.Count; } }
 
@@ -107,7 +112,7 @@ public sealed class TickerListViewModelRsRatingTests
 
         public void Post<T>(Action<T> action, T state)
         {
-            if (!DeferPosts)
+            if (!DeferPosts || !DeferWhen(state))
             {
                 _inner.Post(action, state);
                 return;
@@ -231,12 +236,21 @@ public sealed class TickerListViewModelRsRatingTests
         return (vm, rsProvider, time);
     }
 
+    /// <summary>
+    /// How long a test waits for an outcome of a background run. A run takes milliseconds; under a starved thread pool (many test processes at once)
+    /// it took more than the 5 s this used to be, so the ceiling is far above the normal duration and is only ever reached when the assertion would fail.
+    /// </summary>
+    private static readonly TimeSpan OutcomeCeiling = TimeSpan.FromSeconds(60);
+
+    private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(25);
+
     private static async Task<bool> WaitUntilAsync(Func<bool> condition)
     {
-        for (int i = 0; i < 200; i++)
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (clock.Elapsed < OutcomeCeiling)
         {
             if (condition()) return true;
-            await Task.Delay(25);
+            await Task.Delay(PollInterval);
         }
 
         return condition();
@@ -247,7 +261,7 @@ public sealed class TickerListViewModelRsRatingTests
     {
         for (int i = 0; i < count; i++)
         {
-            Assert.True(await time.TimerArmed.WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.True(await time.TimerArmed.WaitAsync(OutcomeCeiling));
         }
     }
 
@@ -379,7 +393,11 @@ public sealed class TickerListViewModelRsRatingTests
     [Fact]
     public async Task ARefreshResultThatReachesTheUiThreadAfterANewerMessage_IsDropped()
     {
-        var dispatcher = new DeferringDispatcherService();
+        // Only the post that applies the ratings is held back (its state: the view model, rows, ratings, universe, token and the "is still the newest" check).
+        var dispatcher = new DeferringDispatcherService
+        {
+            DeferWhen = static state => state is ValueTuple<TickerListViewModel, IReadOnlyList<WatchlistItemViewModel>, IReadOnlyDictionary<string, int>, IReadOnlyList<string>, CancellationToken, Func<bool>>
+        };
         var (vm, provider, time) = await CreateHydratedViewModelAsync(refreshDebounceMilliseconds: 500, dispatcher);
         using (vm)
         {
@@ -391,7 +409,9 @@ public sealed class TickerListViewModelRsRatingTests
             vm.Receive(new TickerDataRefreshedMessage("NVDA"));
             await WaitForArmedPausesAsync(time, 1);
             time.Advance(TimeSpan.FromMilliseconds(500));
-            Assert.True(await WaitUntilAsync(() => provider.CallCount == callsBefore + 1 && dispatcher.DeferredCount == 1));
+            Assert.True(
+                await WaitUntilAsync(() => provider.CallCount == callsBefore + 1 && dispatcher.DeferredCount == 1),
+                $"calls={provider.CallCount - callsBefore} deferred={dispatcher.DeferredCount}");
             await Task.Delay(100); // the run ends and gives up its source
 
             // A newer message arrives before the queued result runs; nothing is left to cancel, so only the request counter can tell the result is outdated.
@@ -1015,15 +1035,16 @@ public sealed class TickerListViewModelRsRatingTests
 
     private static async Task WaitForRsRatingHydrationAsync(TickerListViewModel vm, Task batchCompletedTask, string probeSymbol)
     {
-        await Task.WhenAny(batchCompletedTask, Task.Delay(5000));
-        for (int i = 0; i < 200; i++)
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        await Task.WhenAny(batchCompletedTask, Task.Delay(OutcomeCeiling));
+        while (clock.Elapsed < OutcomeCeiling)
         {
             var probe = vm.DisplayItems.FirstOrDefault(x => string.Equals(x.Symbol, probeSymbol, StringComparison.OrdinalIgnoreCase));
             if (!vm.IsHydrating && probe?.RsRating != null)
             {
                 return;
             }
-            await Task.Delay(25);
+            await Task.Delay(PollInterval);
         }
     }
 }

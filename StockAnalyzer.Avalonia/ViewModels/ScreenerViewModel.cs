@@ -662,37 +662,21 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
                         }
                         else
                         {
-                            itemVm = new WatchlistItemViewModel(ticker, meta.ShortName ?? ticker, meta.Sector ?? "", meta.Industry ?? "", 0, 0, 0, 0, 0, 0, 0)
-                            {
-                                Tag = finalTag,
-                                Sector = meta.Sector ?? "",
-                                Industry = meta.Industry ?? "",
-                                ReturnOnEquity = meta.ReturnOnEquity,
-                                ReturnOnAssets = meta.ReturnOnAssets,
-                                GrossMargins = meta.GrossMargins,
-                                OperatingMargins = meta.OperatingMargins,
-                                ProfitMargins = meta.ProfitMargins,
-                                CurrentRatio = meta.CurrentRatio,
-                                QuickRatio = meta.QuickRatio,
-                                DebtToEquity = meta.DebtToEquity,
-                                MarketCap = meta.MarketCap,
-                                EnterpriseValue = meta.EnterpriseValue,
-                                TrailingPE = meta.TrailingPE,
-                                ForwardPE = meta.ForwardPE,
-                                PegRatio = meta.PegRatio,
-                                PriceToSalesTrailing12Months = meta.PriceToSalesTrailing12Months,
-                                PriceToBook = meta.PriceToBook
-                            };
+                            var newVm = new WatchlistItemViewModel(ticker, meta.ShortName ?? ticker, meta.Sector ?? "", meta.Industry ?? "", 0, 0, 0, 0, 0, 0, 0);
                             if (latestPrices != null && latestPrices.TryGetValue(ticker, out var price) && price > 0)
                             {
-                                if (itemVm is WatchlistItemViewModel wlVm)
-                                {
-                                    wlVm.Close = price;
-                                }
+                                newVm.Close = price;
                             }
+
+                            // The same stored columns as a grid row (no row is shown for this symbol, so the stored tag is the tag).
+                            newVm.ApplyStoredMetadata(meta);
+
+                            itemVm = newVm;
                         }
 
-                        if (filterEngine.EvaluateSettings(itemVm, source.FilterSettings))
+                        var evaluated = await WatchlistFilterEngine.WithDailyBarsAsync(itemVm, meta, _marketDataProvider, source.FilterSettings.Rules);
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (filterEngine.EvaluateSettings(evaluated, source.FilterSettings))
                         {
                             staged.Add(ticker);
                         }

@@ -109,6 +109,11 @@ internal sealed class ListTickerGroupsTool : IMcpTool
                                 writer.WriteString("field", rule.Field);
                                 writer.WriteString("operator", rule.Operator);
                                 writer.WriteString("value", rule.Value);
+                                if (rule.SecondaryValue is not null)
+                                {
+                                    writer.WriteString("secondaryValue", rule.SecondaryValue);
+                                }
+
                                 writer.WriteBoolean("isCompareToField", rule.IsCompareToField);
                                 writer.WriteString("compareMode", rule.CompareMode);
                                 writer.WriteEndObject();

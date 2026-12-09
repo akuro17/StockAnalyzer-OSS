@@ -1,4 +1,6 @@
 using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 using StockAnalyzer.Avalonia.ViewModels.TickerList;
 using StockAnalyzer.Core.Models.Screener;
 
@@ -21,5 +23,11 @@ namespace StockAnalyzer.Avalonia.Services
         /// calling it never affects the Tickers tab's own grid/UI.
         /// </summary>
         IReadOnlyList<string> GetTickersForNode(TickerGroupNode? node);
+
+        /// <summary>
+        /// Reads the daily bars that the filter of <paramref name="node"/> (and of its parent filters) needs and no row holds yet;
+        /// await it before <see cref="GetTickersForNode"/> for a complete membership. True when something was read.
+        /// </summary>
+        Task<bool> LoadFilterRowsAsync(TickerGroupNode? node, CancellationToken cancellationToken = default) => Task.FromResult(false);
     }
 }

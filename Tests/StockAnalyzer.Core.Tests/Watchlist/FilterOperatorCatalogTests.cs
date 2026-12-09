@@ -92,9 +92,9 @@ public sealed class FilterOperatorCatalogTests
         Assert.Same(FilterOperatorCatalog.EditorOperatorsFor(FilterFieldKind.Text), FilterOperatorCatalog.EditorOperatorsFor(FilterFieldKind.Text));
         Assert.Same(FilterOperatorCatalog.EditorOperatorsFor(FilterFieldKind.Tag), FilterOperatorCatalog.EditorOperatorsFor(FilterFieldKind.Tag));
 
-        Assert.Equal(new[] { "==", "!=", ">", ">=", "<", "<=" }, FilterOperatorCatalog.EditorOperatorsFor(FilterFieldKind.Numeric));
-        Assert.Equal(new[] { "*=", "!*=", "==", "!=" }, FilterOperatorCatalog.EditorOperatorsFor(FilterFieldKind.Text));
-        Assert.Equal(new[] { "*=", "!*=", "==", "!=" }, FilterOperatorCatalog.EditorOperatorsFor(FilterFieldKind.Tag));
+        Assert.Equal(new[] { "==", "!=", ">", ">=", "<", "<=", "IsEmpty", "IsNotEmpty", "Between", "NotBetween" }, FilterOperatorCatalog.EditorOperatorsFor(FilterFieldKind.Numeric));
+        Assert.Equal(new[] { "*=", "!*=", "==", "!=", "StartsWith", "EndsWith", "IsEmpty", "IsNotEmpty", "In", "NotIn" }, FilterOperatorCatalog.EditorOperatorsFor(FilterFieldKind.Text));
+        Assert.Equal(new[] { "*=", "!*=", "==", "!=", "StartsWith", "EndsWith", "IsEmpty", "IsNotEmpty", "In", "NotIn" }, FilterOperatorCatalog.EditorOperatorsFor(FilterFieldKind.Tag));
     }
 
     [Fact]
