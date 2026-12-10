@@ -6,6 +6,7 @@ import logging
 import argparse
 import polars as pl
 from data_provider import StockDataProvider
+from user_series_guard import is_user_series, read_registry_symbols, warn_protected
 from symbol_validator import (
     canonicalize_ticker,
     is_plain_file_stem,
@@ -710,6 +711,11 @@ def main():
     if canonical_symbol is None:
         logger.error(f"Invalid ticker symbol: {args.ticker!r}")
         sys.exit(1)
+
+    # An imported user series keeps the metadata the owner imported; the vendor must not overwrite it. Refused with a warning and exit code 0.
+    if is_user_series(canonical_symbol, read_registry_symbols(os.path.join(DEFAULT_METADATA_ROOT, "..", "Daily"))):
+        warn_protected("update_metadata.py", [canonical_symbol])
+        return
 
     success = update_ticker_metadata(canonical_symbol, impute_missing=args.impute_missing)
     if not success:

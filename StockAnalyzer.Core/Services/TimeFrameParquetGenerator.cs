@@ -250,7 +250,8 @@ public sealed class TimeFrameParquetGenerator : ITimeFrameParquetGenerator
         }
     }
 
-    private static async Task WriteTimeFrameParquetAsync(
+    // internal (was private): the user time-series import writes its daily file with this same writer; no behaviour changed.
+    internal static async Task WriteTimeFrameParquetAsync(
         DbConnection connection,
         IReadOnlyList<CandleData> bars,
         TimeFrame timeFrame,
@@ -296,7 +297,8 @@ public sealed class TimeFrameParquetGenerator : ITimeFrameParquetGenerator
         }
     }
 
-    private static async Task<bool> VerifyWrittenBarsAsync(
+    // internal (was private): shared with the user time-series import; no behaviour changed.
+    internal static async Task<bool> VerifyWrittenBarsAsync(
         DbConnection connection,
         string parquetPath,
         IReadOnlyList<CandleData> expectedBars,
@@ -388,7 +390,8 @@ public sealed class TimeFrameParquetGenerator : ITimeFrameParquetGenerator
         }
     }
 
-    private static void AtomicReplaceWithRetry(string tempPath, string targetPath, int maxRetries = 3)
+    // internal (was private): shared with the user time-series import; no behaviour changed.
+    internal static void AtomicReplaceWithRetry(string tempPath, string targetPath, int maxRetries = 3)
     {
         for (int attempt = 0; ; attempt++)
         {

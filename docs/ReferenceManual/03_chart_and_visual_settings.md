@@ -282,3 +282,21 @@ Controls the Markdown note editor and timeline view styles for Dark and Light th
 
 ### Persisted Export Preferences (`user_chart_settings.json`)
 On each successful image save (when `Data/` is writable), the dialog persists your last-used export preferences in `Data/Config/user_chart_settings.json` (`exportImageDirectory`, `exportImageFormat`, `exportImageSizeMode`, `exportImageCustomWidth`, `exportImageCustomHeight`, `exportImageLockAspectRatio`, `exportImageQuality`, `exportImageThemeName`, `exportImageIncludeVisualHeader`, header item flags, `exportImageEmbedFileMetadata`, `exportImageIncludeCrosshair`). If `Data/` is read-only, image export to an external folder still succeeds without error.
+
+---
+
+## 6. Temporary Axis Scaling with Held Keys (`Alt+1` / `Alt+2` / `Alt+3`)
+
+This is a preview: it changes the view only while the keys are held. These keys are fixed and have no setting.
+
+| Hold | Dragging with the left button scales |
+|---|---|
+| `Alt+1` | the horizontal (date) axis |
+| `Alt+2` | the vertical (value) axis of the panel under the pointer |
+| `Alt+3` | both axes |
+
+- Click the chart first so that it has the keyboard focus. Use the digit keys above the letters, not the numeric keypad.
+- Dragging to the right zooms the horizontal axis in; dragging down zooms the vertical axis out.
+- Releasing the digit key or `Alt` restores the view you had before. An axis that was on Auto Fit returns to Auto Fit.
+- A zoom with the mouse wheel made while the keys are held is undone as well.
+- If the symbol, chart type, time frame or price scale changes while the keys are held, the mode ends and nothing is restored.

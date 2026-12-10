@@ -252,9 +252,9 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
     }
 
     /// <summary>
-    /// Loads the bars of one symbol and calculates the requested indicators on them exactly as sa_calculate_indicators does (partial-bar rule, comparison alignment, own time frames).
+    /// Loads the bars of one symbol and calculates the requested indicators on them exactly as sa_calculate_indicators does (partial-bar rule, comparison bars, own time frames).
     /// <paramref name="comparisonData"/> lets a caller that evaluates many symbols hand in the data service the comparison symbols are read through for a given window end
-    /// (the one the call would build itself when null); the primary symbol is read through it too.
+    /// (the one the call would build itself when null).
     /// </summary>
     internal async Task<IndicatorEvaluation> EvaluateAsync(
         string symbol,
@@ -324,7 +324,7 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
         List<RequestedIndicator> ownBarRequests = requests.Where(r => r.OwnTimeFrame is null).ToList();
         List<string> callFrameComparisonSymbols = CollectComparisonSymbols(ownBarRequests);
         IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData?>>? secondary =
-            await AlignComparisonAsync(symbol, callFrameComparisonSymbols, timeFrame, candles.Count, windowEnd, warnings, comparisonData, cancellationToken).ConfigureAwait(false);
+            await LoadComparisonAsync(symbol, candles, callFrameComparisonSymbols, timeFrame, windowEnd, warnings, comparisonData, cancellationToken).ConfigureAwait(false);
 
         var excluded = new HashSet<string>(
             callFrameComparisonSymbols.Where(c => secondary is null || !secondary.ContainsKey(c)),
@@ -370,7 +370,7 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
 
                     IReadOnlyList<CandleData> compBars = loadOwnFrameComparisonAsync is not null
                         ? await loadOwnFrameComparisonAsync(compSym, frame.Key, dailyWindowEnd, cancellationToken).ConfigureAwait(false)
-                        : await _loader.LoadUpToAsync(compSym, frame.Key, dailyWindowEnd, _limits.MaxCandlesPerRequest, cancellationToken).ConfigureAwait(false);
+                        : await LoadComparisonUpToAsync(compSym, frame.Key, dailyWindowEnd, cancellationToken).ConfigureAwait(false);
 
                     if (compBars.Count == 0)
                     {
@@ -482,7 +482,7 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
             }
         }
 
-        // The primary symbol itself costs no extra load (the aligner binds it to the primary bars), so it does not count against the limit.
+        // The primary symbol itself costs no extra load (it is bound to the primary bars), so it does not count against the limit.
         if (symbols.Count(c => !SymbolHelper.IsSameSymbol(c, primary)) > _limits.MaxSecondarySymbolsPerCall)
         {
             throw new ToolException(
@@ -520,23 +520,31 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
         return symbols;
     }
 
-    internal async Task<IReadOnlyList<CandleData>> LoadUpToAsync(
+    /// <summary>
+    /// The bars, up to <paramref name="endDate"/>, of the comparison symbol of an indicator with its own time frame: the single-symbol tool and the batch
+    /// tool (which caches them) both read them here.
+    /// </summary>
+    internal async Task<IReadOnlyList<CandleData>> LoadComparisonUpToAsync(
         string symbol,
         TimeFrame timeFrame,
         DateOnly endDate,
         CancellationToken cancellationToken)
-        => await _loader.LoadUpToAsync(symbol, timeFrame, endDate, _limits.MaxCandlesPerRequest, cancellationToken).ConfigureAwait(false);
+        => await _loader.LoadUpToAsync(symbol, timeFrame, endDate, McpLimitsContract.ComparisonHistoryBars, cancellationToken).ConfigureAwait(false);
 
     /// <summary>The data service the comparison symbols (and the primary symbol) are read through for a window that ends at <paramref name="endDate"/> (the latest bars when null).</summary>
     internal IDataService CreateComparisonDataService(DateOnly? endDate)
         => endDate is null ? new WindowedDataService(_loader) : new EndDateAwareDataService(_loader, endDate);
 
-    /// <summary>Aligns the comparison symbols to the primary timeline exactly as the chart does (carry-forward of gaps, fragmented series excluded).</summary>
-    private async Task<IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData?>>?> AlignComparisonAsync(
+    /// <summary>
+    /// The comparison symbols' own bars of the call's time frame, as the chart supplies them: nothing is filled in, and the pipeline calculates on the dates both
+    /// symbols have. Up to <see cref="McpLimitsContract.ComparisonHistoryBars"/> bars are read, so a symbol that trades on more days than the primary still covers the
+    /// whole window. A comparison symbol equal to the primary is bound to the primary bars. A symbol without bars, or whose read fails, is left out with a warning.
+    /// </summary>
+    private async Task<IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData?>>?> LoadComparisonAsync(
         string symbol,
+        List<CoreCandleData> primary,
         List<string> comparisonSymbols,
         TimeFrame timeFrame,
-        int barCount,
         DateOnly? endDate,
         List<string> warnings,
         Func<DateOnly?, IDataService>? comparisonData,
@@ -547,16 +555,48 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
             return null;
         }
 
+        var secondary = new Dictionary<string, IReadOnlyList<CoreCandleData?>>(StringComparer.OrdinalIgnoreCase);
+        var external = new List<string>();
+        foreach (string comparison in comparisonSymbols)
+        {
+            if (SymbolHelper.IsSameSymbol(comparison, symbol))
+            {
+                secondary[comparison] = primary.Select(bar => (CoreCandleData?)bar).ToList();
+            }
+            else
+            {
+                external.Add(comparison);
+            }
+        }
+
+        if (external.Count == 0)
+        {
+            return secondary;
+        }
+
         // With an end date every symbol is cut at the same day; without one the loader is the unchanged latest-bars path.
         IDataService data = comparisonData?.Invoke(endDate) ?? CreateComparisonDataService(endDate);
-        var aligner = new ComparisonDataAligner(data) { MaxComparisonSymbols = _limits.MaxSecondarySymbolsPerCall };
-        ComparisonAlignedData aligned = await aligner.AlignAsync(symbol, comparisonSymbols, timeFrame, barCount, cancellationToken).ConfigureAwait(false);
-        warnings.AddRange(aligned.Warnings.Select(_sanitizer.Sanitize));
+        var failed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        ScreenerSecondaryCandles loaded = await ScreenerSecondaryCandles.LoadAsync(
+            data,
+            external,
+            timeFrame,
+            McpLimitsContract.ComparisonHistoryBars,
+            cancellationToken,
+            onSymbolError: (name, _) => failed.Add(name)).ConfigureAwait(false);
 
-        var secondary = new Dictionary<string, IReadOnlyList<CoreCandleData?>>(StringComparer.OrdinalIgnoreCase);
-        foreach ((string name, CandleData?[] bars) in aligned.Series)
+        foreach (string comparison in external)
         {
-            secondary[name] = bars.Select(b => b is { } bar ? ToCore(bar) : null).ToList();
+            if (loaded.Get(comparison) is { } bars)
+            {
+                secondary[comparison] = bars;
+            }
+            else
+            {
+                warnings.Add(_sanitizer.Sanitize(failed.Contains(comparison)
+                    ? $"Failed to load {comparison}. Comparison skipped for this ticker."
+                    : $"No data found for {comparison}. Excluded from comparison."));
+            }
         }
 
         return secondary;
@@ -770,7 +810,7 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
         {
             if (request.OwnTimeFrame is null && excludedComparisons.Contains(comparison))
             {
-                error = $"Comparison symbol '{comparison}' was excluded (no stored data, or too many gaps against the primary symbol); see warnings.";
+                error = $"Comparison symbol '{comparison}' was excluded (no stored data, or it could not be read); see warnings.";
             }
             else if (request.OwnTimeFrame is { } ownFrame
                 && ownFrameExcludedComparisons?.Contains((ownFrame, SymbolHelper.NormalizeSymbol(comparison))) == true)

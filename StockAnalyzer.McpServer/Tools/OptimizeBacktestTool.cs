@@ -61,6 +61,7 @@ internal sealed class OptimizeBacktestTool : IMcpTool
     public string Description =>
         $"Grid search over sa_run_backtest parameters using {{\"$param\": \"name\"}} placeholders and parameterRanges (at most {_limits.MaxOptimizationParameters} ranges, {_limits.MaxOptimizationCombinations} combinations), ranked by objective (call sa_get_capabilities for metrics). " +
         $"Supports minTrades (default {_limits.DefaultMinInSampleTrades}), outOfSampleStartDate, and {BacktestReportJson.CompactReportArgument}. Read-only; never mutates Data. " +
+        BacktestComparisonSupport.TimingNote + " " +
         ToolJson.DocLink(Name);
 
     public bool IsHeavy => true;
@@ -116,6 +117,7 @@ internal sealed class OptimizeBacktestTool : IMcpTool
         string symbol = resolved.Symbol;
         IReadOnlyList<string> symbolWarnings = resolved.Warnings;
         IReadOnlyList<CandleData> stored = resolved.StoredBars;
+        IReadOnlyList<string> comparisonWarnings = await _sweep.ResolveComparisonSymbolsAsync(arguments, bound, cancellationToken).ConfigureAwait(false);
 
         DateOnly effectiveStart = requestedStart ?? DateOnly.FromDateTime(stored[0].Timestamp);
         DateOnly effectiveEnd = requestedEnd ?? DateOnly.FromDateTime(stored[^1].Timestamp);
@@ -158,7 +160,11 @@ internal sealed class OptimizeBacktestTool : IMcpTool
         int valid = objectiveValues.Count(value => value is not null);
         int infinite = inSample.Count(run => BacktestSweep.IsPositiveInfinity(run.Report, objective));
         var warnings = new List<string>(symbolWarnings);
+        warnings.AddRange(comparisonWarnings);
         warnings.AddRange(bound.Warnings);
+        // One run of each part states the counts; the in-sample and out-of-sample parts share no bar.
+        warnings.AddRange(BacktestComparisonSupport.Sentences(BacktestComparisonSupport.Sum(
+            BacktestComparisonSupport.FirstEvaluated(inSample), BacktestComparisonSupport.FirstEvaluated(outOfSample))));
         if (valid == 0)
         {
             string cause = belowMinimumCount > 0 ? $" ({belowMinimumCount} combination(s) made fewer than minTrades = {minTrades} trades)" : string.Empty;

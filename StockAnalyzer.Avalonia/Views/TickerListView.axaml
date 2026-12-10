@@ -25,6 +25,8 @@
                     <ContextMenu>
                         <MenuItem Header="{l:Localize TickerList_AddTicker}"
                                   Command="{Binding $parent[UserControl].DataContext.AddTickerToMasterCommand}" ToolTip.Tip="{Binding $parent[UserControl].DataContext.StorageDisabledToolTip}" ToolTip.ShowOnDisabled="True"/>
+                        <MenuItem Header="{l:Localize UserSeriesImport_Menu}" AutomationProperties.AutomationId="TreeMenu_ImportUserSeries"
+                                  Command="{Binding $parent[UserControl].DataContext.ImportUserSeriesCommand}" ToolTip.Tip="{Binding $parent[UserControl].DataContext.StorageDisabledToolTip}" ToolTip.ShowOnDisabled="True"/>
                         <MenuItem Header="{l:Localize TickerList_AddFilter}"
                                   Command="{Binding $parent[UserControl].DataContext.AddFilterCommand}"
                                   CommandParameter="{Binding}"/>
@@ -65,6 +67,8 @@
                     <ContextMenu>
                         <MenuItem Header="{l:Localize TickerList_AddTicker}"
                                   Command="{Binding $parent[UserControl].DataContext.AddTickerToMasterCommand}" ToolTip.Tip="{Binding $parent[UserControl].DataContext.StorageDisabledToolTip}" ToolTip.ShowOnDisabled="True"/>
+                        <MenuItem Header="{l:Localize UserSeriesImport_Menu}" AutomationProperties.AutomationId="TreeMenu_ImportUserSeries"
+                                  Command="{Binding $parent[UserControl].DataContext.ImportUserSeriesCommand}" ToolTip.Tip="{Binding $parent[UserControl].DataContext.StorageDisabledToolTip}" ToolTip.ShowOnDisabled="True"/>
                         <MenuItem Header="{l:Localize TickerList_AddFilter}"
                                   Command="{Binding $parent[UserControl].DataContext.AddFilterCommand}"
                                   CommandParameter="{Binding}"/>
@@ -102,6 +106,8 @@
                     <ContextMenu>
                         <MenuItem Header="{l:Localize TickerList_AddTicker}"
                                   Command="{Binding $parent[UserControl].DataContext.AddTickerToMasterCommand}" ToolTip.Tip="{Binding $parent[UserControl].DataContext.StorageDisabledToolTip}" ToolTip.ShowOnDisabled="True"/>
+                        <MenuItem Header="{l:Localize UserSeriesImport_Menu}" AutomationProperties.AutomationId="TreeMenu_ImportUserSeries"
+                                  Command="{Binding $parent[UserControl].DataContext.ImportUserSeriesCommand}" ToolTip.Tip="{Binding $parent[UserControl].DataContext.StorageDisabledToolTip}" ToolTip.ShowOnDisabled="True"/>
                         <MenuItem Header="{l:Localize TickerList_AddFilter}"
                                   Command="{Binding $parent[UserControl].DataContext.AddFilterCommand}"
                                   CommandParameter="{Binding}"/>
@@ -144,6 +150,8 @@
                     <ContextMenu>
                         <MenuItem Header="{l:Localize TickerList_AddTicker}"
                                   Command="{Binding $parent[UserControl].DataContext.AddTickerToMasterCommand}" ToolTip.Tip="{Binding $parent[UserControl].DataContext.StorageDisabledToolTip}" ToolTip.ShowOnDisabled="True"/>
+                        <MenuItem Header="{l:Localize UserSeriesImport_Menu}" AutomationProperties.AutomationId="TreeMenu_ImportUserSeries"
+                                  Command="{Binding $parent[UserControl].DataContext.ImportUserSeriesCommand}" ToolTip.Tip="{Binding $parent[UserControl].DataContext.StorageDisabledToolTip}" ToolTip.ShowOnDisabled="True"/>
                         <MenuItem Header="{l:Localize TickerList_AddFilter}"
                                   Command="{Binding $parent[UserControl].DataContext.AddFilterCommand}"
                                   CommandParameter="{Binding}"/>
@@ -177,6 +185,71 @@
                     <PathIcon Data="{x:Static node:TickerGroupIconGeometries.Portfolio}" Width="12" Height="12" Foreground="{DynamicResource Brush.Accent.Primary}"/>
                     <TextBlock Text="{Binding DisplayName}" VerticalAlignment="Center" />
                 </StackPanel>
+            </Border>
+        </TreeDataTemplate>
+
+        <!-- Imported user time series: the fourth top-level root (below Portfolios), built like node:CategoryNode (text only, no icon). Its children are the
+             user lists and the filters; no Add Ticker and no Sync All (a user series is never synced). The series are the rows of the grid. -->
+        <TreeDataTemplate DataType="node:UserSeriesNode" ItemsSource="{Binding Children}">
+            <Border Background="Transparent" HorizontalAlignment="Stretch" Margin="-100,0,0,0" Padding="100,0,0,0">
+                <Border.ContextMenu>
+                    <ContextMenu>
+                        <MenuItem Header="{l:Localize UserSeriesImport_Menu}" AutomationProperties.AutomationId="TreeMenu_ImportUserSeries"
+                                  Command="{Binding $parent[UserControl].DataContext.ImportUserSeriesCommand}" ToolTip.Tip="{Binding $parent[UserControl].DataContext.StorageDisabledToolTip}" ToolTip.ShowOnDisabled="True"/>
+                        <MenuItem Header="{l:Localize TickerList_AddFilter}"
+                                  Command="{Binding $parent[UserControl].DataContext.AddFilterCommand}"
+                                  CommandParameter="{Binding}"/>
+                        <MenuItem Header="{l:Localize TickerList_FilterTemplates}"
+                                  Command="{Binding $parent[UserControl].DataContext.OpenFilterTemplatePickerForNewFilterCommand}"
+                                  CommandParameter="{Binding}"/>
+                        <MenuItem Header="{l:Localize TickerList_CreateUserSeriesList}" AutomationProperties.AutomationId="TreeMenu_CreateUserSeriesList"
+                                  Command="{Binding $parent[UserControl].DataContext.AddUserSeriesListCommand}" ToolTip.Tip="{Binding $parent[UserControl].DataContext.StorageDisabledToolTip}" ToolTip.ShowOnDisabled="True"/>
+                        <Separator />
+                        <MenuItem Header="{l:Localize TickerList_ExportData}">
+                            <MenuItem Header="{l:Localize TickerList_ExportTickerCodes}"
+                                      Command="{Binding $parent[UserControl].DataContext.ExportGroupTickerCodesCommand}"
+                                      CommandParameter="{Binding}"/>
+                            <MenuItem Header="{l:Localize TickerList_ExportColumnData}"
+                                      Command="{Binding $parent[UserControl].DataContext.ExportGroupColumnDataCommand}"
+                                      CommandParameter="{Binding}"/>
+                        </MenuItem>
+                    </ContextMenu>
+                </Border.ContextMenu>
+                <TextBlock Text="{Binding DisplayName}" VerticalAlignment="Center" />
+            </Border>
+        </TreeDataTemplate>
+
+        <!-- A user time series list (child of node:UserSeriesNode): Add Filter / Filter Templates / Rename / Export / Delete; no import, no sync. -->
+        <TreeDataTemplate DataType="node:UserSeriesListNode" ItemsSource="{Binding Children}">
+            <Border Background="Transparent" HorizontalAlignment="Stretch" Margin="-100,0,0,0" Padding="100,0,0,0">
+                <Border.ContextMenu>
+                    <ContextMenu>
+                        <MenuItem Header="{l:Localize TickerList_AddFilter}"
+                                  Command="{Binding $parent[UserControl].DataContext.AddFilterCommand}"
+                                  CommandParameter="{Binding}"/>
+                        <MenuItem Header="{l:Localize TickerList_FilterTemplates}"
+                                  Command="{Binding $parent[UserControl].DataContext.OpenFilterTemplatePickerForNewFilterCommand}"
+                                  CommandParameter="{Binding}"/>
+                        <Separator />
+                        <MenuItem Header="{l:Localize TickerList_Rename}"
+                                  Command="{Binding $parent[UserControl].DataContext.RenameNodeCommand}"
+                                  CommandParameter="{Binding}"/>
+                        <Separator />
+                        <MenuItem Header="{l:Localize TickerList_ExportData}">
+                            <MenuItem Header="{l:Localize TickerList_ExportTickerCodes}"
+                                      Command="{Binding $parent[UserControl].DataContext.ExportGroupTickerCodesCommand}"
+                                      CommandParameter="{Binding}"/>
+                            <MenuItem Header="{l:Localize TickerList_ExportColumnData}"
+                                      Command="{Binding $parent[UserControl].DataContext.ExportGroupColumnDataCommand}"
+                                      CommandParameter="{Binding}"/>
+                        </MenuItem>
+                        <Separator />
+                        <MenuItem Header="{l:Localize TickerList_Delete}"
+                                  Command="{Binding $parent[UserControl].DataContext.DeleteNodeCommand}"
+                                  CommandParameter="{Binding}"/>
+                    </ContextMenu>
+                </Border.ContextMenu>
+                <TextBlock Text="{Binding DisplayName}" VerticalAlignment="Center" />
             </Border>
         </TreeDataTemplate>
 
@@ -214,6 +287,8 @@
                     <ContextMenu>
                         <MenuItem Header="{l:Localize TickerList_AddTicker}"
                                   Command="{Binding $parent[UserControl].DataContext.AddTickerToMasterCommand}" ToolTip.Tip="{Binding $parent[UserControl].DataContext.StorageDisabledToolTip}" ToolTip.ShowOnDisabled="True"/>
+                        <MenuItem Header="{l:Localize UserSeriesImport_Menu}" AutomationProperties.AutomationId="TreeMenu_ImportUserSeries"
+                                  Command="{Binding $parent[UserControl].DataContext.ImportUserSeriesCommand}" ToolTip.Tip="{Binding $parent[UserControl].DataContext.StorageDisabledToolTip}" ToolTip.ShowOnDisabled="True"/>
                         <MenuItem Header="{l:Localize TickerList_AddFilter}"
                                   Command="{Binding $parent[UserControl].DataContext.AddFilterCommand}"
                                   CommandParameter="{Binding}"/>
@@ -260,6 +335,8 @@
                     <ContextMenu>
                         <MenuItem Header="{l:Localize TickerList_AddTicker}"
                                   Command="{Binding $parent[UserControl].DataContext.AddTickerToMasterCommand}" ToolTip.Tip="{Binding $parent[UserControl].DataContext.StorageDisabledToolTip}" ToolTip.ShowOnDisabled="True"/>
+                        <MenuItem Header="{l:Localize UserSeriesImport_Menu}" AutomationProperties.AutomationId="TreeMenu_ImportUserSeries"
+                                  Command="{Binding $parent[UserControl].DataContext.ImportUserSeriesCommand}" ToolTip.Tip="{Binding $parent[UserControl].DataContext.StorageDisabledToolTip}" ToolTip.ShowOnDisabled="True"/>
                         <MenuItem Header="{l:Localize TickerList_AddFilter}"
                                   Command="{Binding $parent[UserControl].DataContext.AddFilterCommand}"
                                   CommandParameter="{Binding}"/>
@@ -586,6 +663,19 @@
                                 </Style>
                             </MenuItem.Styles>
                         </MenuItem>
+                        <MenuItem Header="{l:Localize TickerList_AddToUserSeriesList}"
+                                  AutomationProperties.AutomationId="GridMenu_AddToUserSeriesList"
+                                  ItemsSource="{Binding UserSeriesLists}"
+                                  IsVisible="{Binding IsUserSeriesGridMenuVisible}"
+                                  x:CompileBindings="False">
+                            <MenuItem.Styles>
+                                <Style Selector="MenuItem > MenuItem">
+                                    <Setter Property="Header" Value="{Binding Name}"/>
+                                    <Setter Property="Command" Value="{Binding $parent[UserControl].DataContext.AddToUserSeriesListCommand}"/>
+                                    <Setter Property="CommandParameter" Value="{Binding}"/>
+                                </Style>
+                            </MenuItem.Styles>
+                        </MenuItem>
                         <MenuItem Header="{l:Localize TickerList_AssignToCustomCategory}"
                                   ItemsSource="{Binding AssignableCategoryGroups}"
                                   x:CompileBindings="False">
@@ -627,7 +717,12 @@
                         <!-- Category 4: Delete/Remove -->
                         <MenuItem Header="{l:Localize TickerList_RemoveSelected}"
                                   Command="{Binding BulkRemoveCommand}"
-                                  IsVisible="{Binding !IsAllTickersSelected}"/>
+                                  IsVisible="{Binding IsPlainRemoveVisible}"/>
+                        <MenuItem Header="{l:Localize UserSeriesDelete_Menu}"
+                                  AutomationProperties.AutomationId="TreeMenu_DeleteUserSeries"
+                                  Command="{Binding DeleteUserSeriesCommand}"
+                                  IsVisible="{Binding IsUserSeriesNodeSelected}"
+                                  ToolTip.Tip="{Binding StorageDisabledToolTip}" ToolTip.ShowOnDisabled="True"/>
                         <Separator IsVisible="{Binding !IsAllTickersSelected}"/>
                         <MenuItem Header="{l:Localize TickerList_DeleteFromMaster}"
                                   Command="{Binding DeleteFromMasterListCommand}" ToolTip.Tip="{Binding StorageDisabledToolTip}" ToolTip.ShowOnDisabled="True"/>

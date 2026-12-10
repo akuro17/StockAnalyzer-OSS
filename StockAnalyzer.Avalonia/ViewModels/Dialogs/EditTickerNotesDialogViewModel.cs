@@ -188,6 +188,7 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
     private readonly IMarketDataProvider? _marketDataProvider;
     private readonly IDialogService? _dialogService;
     private readonly ITickerSyncService? _tickerSyncService;
+    private readonly IUserSeriesGuard? _userSeriesGuard;
 
     // Null when the view model is built without services: the bundles then keep their saved status.
     private readonly ISignalBundleEvaluator? _signalEvaluator;
@@ -224,8 +225,10 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
         ILocalizationService? localizationService = null,
         IIndicatorFactory? indicatorFactory = null,
         ISignalBundleEvaluator? signalEvaluator = null,
-        IToastNotificationService? toastService = null)
+        IToastNotificationService? toastService = null,
+        IUserSeriesGuard? userSeriesGuard = null)
     {
+        _userSeriesGuard = userSeriesGuard;
         _signalEvaluator = signalEvaluator;
         _marketDataProvider = marketDataProvider;
         _dialogService = dialogService;
@@ -550,6 +553,15 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
         var symbol = Symbol;
         var countToDelete = HistoryRows.Count(r => r.Timestamp >= cutoff);
         if (countToDelete == 0) return;
+
+        // An imported user series keeps exactly the bars the owner imported: a cut would be permanent, because the vendor sync never refills a user series.
+        if (_userSeriesGuard != null && _dialogService != null && await _userSeriesGuard.IsUserSeriesAsync(symbol))
+        {
+            await _dialogService.ShowAlertAsync(
+                LocalizationManager.Instance["History_ConfirmDelete_Title"],
+                string.Format(LocalizationManager.Instance["History_DeleteBlockedUserSeries"], symbol));
+            return;
+        }
 
         if (_dialogService == null)
         {

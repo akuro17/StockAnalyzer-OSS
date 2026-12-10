@@ -41,6 +41,12 @@ public sealed class BacktestInput
     /// </summary>
     public ImmutableDictionary<TimeFrame, ImmutableArray<CandleData>>? AdditionalTimeframeBars { get; }
 
+    /// <summary>
+    /// The comparison symbols' daily bars for the two-symbol indicators of the run. Null when no indicator names a comparison symbol; a run that has
+    /// such an indicator and no data for it fails instead of evaluating it to "no value".
+    /// </summary>
+    public BacktestComparisonData? ComparisonData { get; }
+
     public BacktestInput(
         ImmutableArray<CandleData> bars,
         string symbol,
@@ -50,7 +56,8 @@ public sealed class BacktestInput
         DateTime evaluationEndUtc,
         int historyStartIndex,
         int tradingStartIndex,
-        IReadOnlyDictionary<TimeFrame, ImmutableArray<CandleData>>? additionalTimeframeBars = null)
+        IReadOnlyDictionary<TimeFrame, ImmutableArray<CandleData>>? additionalTimeframeBars = null,
+        BacktestComparisonData? comparisonData = null)
     {
         // Step 1: null / default-struct checks.
         if (symbol is null) throw new ArgumentNullException(nameof(symbol));
@@ -122,6 +129,7 @@ public sealed class BacktestInput
         HistoryStartIndex = historyStartIndex;
         TradingStartIndex = tradingStartIndex;
         AdditionalTimeframeBars = SnapshotAdditionalBars(additionalTimeframeBars);
+        ComparisonData = comparisonData;
     }
 
     private static ImmutableDictionary<TimeFrame, ImmutableArray<CandleData>>? SnapshotAdditionalBars(
@@ -176,5 +184,5 @@ public sealed class BacktestInput
     /// Creates a new <see cref="BacktestInput"/> with adjusted bars while preserving all other properties and metadata.
     /// </summary>
     public BacktestInput WithBars(ImmutableArray<CandleData> bars)
-        => new(bars, Symbol, Frame, DataVersion, EvaluationStartUtc, EvaluationEndUtc, HistoryStartIndex, TradingStartIndex, AdditionalTimeframeBars);
+        => new(bars, Symbol, Frame, DataVersion, EvaluationStartUtc, EvaluationEndUtc, HistoryStartIndex, TradingStartIndex, AdditionalTimeframeBars, ComparisonData);
 }

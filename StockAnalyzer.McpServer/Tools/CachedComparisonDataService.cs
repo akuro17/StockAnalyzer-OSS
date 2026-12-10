@@ -5,9 +5,9 @@ using StockAnalyzer.Core.Services;
 namespace StockAnalyzer.McpServer.Tools;
 
 /// <summary>
-/// An <see cref="IDataService"/> for a call that aligns the same comparison symbols against many primary symbols (sa_calculate_indicators_batch): each comparison symbol is read
-/// from the wrapped service once, at the call's window length, and every later request for it is served from memory as the latest bars of that window. A request for any other
-/// symbol (the primary symbol), another time frame or a longer window goes to the wrapped service unchanged, so the bars an indicator sees are the bars the single-symbol call reads.
+/// An <see cref="IDataService"/> for a call that compares many primary symbols with the same comparison symbols (sa_calculate_indicators_batch): each comparison symbol is read
+/// from the wrapped service once, at the cached length, and every later request for it is served from memory as the latest bars of that window. A request for any other
+/// symbol, another time frame or a longer window goes to the wrapped service unchanged, so the bars an indicator sees are the bars the single-symbol call reads.
 /// </summary>
 internal sealed class CachedComparisonDataService : IDataService
 {
@@ -32,12 +32,22 @@ internal sealed class CachedComparisonDataService : IDataService
         }
     }
 
-    /// <summary>Reads every comparison symbol now, so that the first primary symbol does not pay for it and a missing comparison symbol shows up before any symbol is evaluated.</summary>
+    /// <summary>
+    /// Reads every comparison symbol now, so that the first primary symbol does not pay for it. A read that fails does not end the call here and keeps no bars:
+    /// the evaluation that needs the symbol reads it again and reports the failure for that symbol alone.
+    /// </summary>
     public async Task PreloadAsync()
     {
         foreach (string symbol in _cached.Keys.ToList())
         {
-            await BarsAsync(symbol).ConfigureAwait(false);
+            try
+            {
+                await BarsAsync(symbol).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Reported by the evaluation that reads the symbol again.
+            }
         }
     }
 
@@ -64,7 +74,7 @@ internal sealed class CachedComparisonDataService : IDataService
         }
         catch
         {
-            // A failed read is not kept: the next request reads again (the aligner retries a failed read).
+            // A failed read is not kept: the next request reads again.
             _cached.TryUpdate(symbol, null!, loading);
             throw;
         }

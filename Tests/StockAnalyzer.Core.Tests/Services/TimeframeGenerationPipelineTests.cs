@@ -80,7 +80,7 @@ public sealed class TimeframeGenerationPipelineTests
         try
         {
             // The weekly and monthly files are written by the C# TimeFrameParquetGenerator after the pipeline; a generator script next to the pipeline must stay unused.
-            foreach (string script in new[] { "update_pipeline.py", "symbol_validator.py" })
+            foreach (string script in new[] { "update_pipeline.py", "symbol_validator.py", "symbol_contract.json", "user_series_guard.py", "user_series_contract.json" })
             {
                 File.Copy(Path.Combine(root, "StockAnalyzer.Python", script), Path.Combine(folder, script));
             }

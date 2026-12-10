@@ -509,19 +509,18 @@ public sealed partial class RunBacktestToolTests : IDisposable
         Assert.Equal(parameter, Param(response));
     }
 
-    [Fact]
-    public async Task ACrossTickerIndicatorIsRefused()
+    [Theory]
+    [InlineData("MarketBreadth")]
+    [InlineData("McClellanOscillator")]
+    public async Task AnIndicatorOverAWholeUniverseIsRefused(string type)
     {
         var dispatcher = await StartAsync();
-        string crossTicker = Factory.GetRegisteredTypes().First(type => Factory.Create(type) is ICrossTickerIndicator).ToString();
 
-        using JsonDocument response = await RunAsync(dispatcher, "{\"entryLong\":{\"left\":{\"indicator\":\"" + crossTicker + "\"},\"comparison\":\"GreaterThan\",\"right\":1}}", Period);
+        using JsonDocument response = await RunAsync(dispatcher, "{\"entryLong\":{\"left\":{\"indicator\":\"" + type + "\"},\"comparison\":\"GreaterThan\",\"right\":1}}", Period);
 
         Assert.Equal("INVALID_ARGUMENT", Code(response));
-        Assert.Contains("two symbols", McpTestSupport.Structured(response).GetProperty("message").GetString());
+        Assert.Contains(type, McpTestSupport.Structured(response).GetProperty("message").GetString());
     }
-
-    private static readonly IndicatorFactory Factory = new();
 
     [Fact]
     public async Task TheTreeLimitsAreTheApplicationsBacktestSettings()

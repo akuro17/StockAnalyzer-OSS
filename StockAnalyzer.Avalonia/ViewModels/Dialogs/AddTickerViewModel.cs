@@ -123,7 +123,7 @@ public partial class AddTickerViewModel : ViewModelBase, IDisposable
             var profiles = _watchlistManager.GetAllProfiles();
 
             var watchlists = System.Linq.Enumerable.OrderBy(
-                System.Linq.Enumerable.Where(profiles, p => !p.IsPortfolio),
+                System.Linq.Enumerable.Where(profiles, p => p.IsWatchlist),
                 p => p.Name, StringComparer.OrdinalIgnoreCase);
 
             var portfolios = System.Linq.Enumerable.OrderBy(
@@ -289,7 +289,9 @@ public partial class AddTickerViewModel : ViewModelBase, IDisposable
                     else
                     {
                         // Allow adding as a new ticker when the text is non-empty and within the dialog length bound (no character class is checked here)
-                        bool isPotentialSymbol = state.normalized.Length > 0 && state.normalized.Length <= StockAnalyzer.Core.Models.TickerSymbolLimits.DialogMaxLength;
+                        // The reserved prefix belongs to imported user series: never offered as a new vendor ticker.
+                        bool isPotentialSymbol = state.normalized.Length > 0 && state.normalized.Length <= StockAnalyzer.Core.Models.TickerSymbolLimits.DialogMaxLength
+                            && !StockAnalyzer.Core.Services.UserSeries.UserSeriesSymbolPolicy.IsReserved(StockAnalyzer.Core.Models.TickerSymbol.Canonicalize(state.normalized));
                         state.vm.State = isPotentialSymbol ? ValidationState.NewTicker : ValidationState.Invalid;
                     }
                 }

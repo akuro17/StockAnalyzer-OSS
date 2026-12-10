@@ -48,6 +48,7 @@ internal sealed class RunBacktestTool : IMcpTool
     private readonly IReadOnlyStockAnalyzerGateway _gateway;
     private readonly SymbolResolver _symbols;
     private readonly BacktestConditionBinder _conditions;
+    private readonly ScreenerComparisonSymbolResolver _comparisonSymbols;
     private readonly McpLimits _limits;
     private readonly bool _compactDefaults;
 
@@ -56,6 +57,7 @@ internal sealed class RunBacktestTool : IMcpTool
         _gateway = gateway;
         _symbols = symbols;
         _conditions = conditions;
+        _comparisonSymbols = new ScreenerComparisonSymbolResolver(gateway, symbols, limits);
         _limits = limits;
         _compactDefaults = compactDefaults;
     }
@@ -65,6 +67,7 @@ internal sealed class RunBacktestTool : IMcpTool
     public string Description =>
         $"Executes an in-memory backtest on stored bars ({string.Join("/", ReadOnlyGatewayContract.SupportedBacktestTimeFrames)}, Legacy model) using conditions ({string.Join(", ", BacktestConditionBinder.RootKeys)}) or saved templateId. " +
         $"Call sa_get_capabilities first; supports {string.Join(", ", ConditionOperatorExpander.ExpandedComparisonNames)}, per-side frame, account, riskManagement, diagnostics, {BacktestReportJson.CompactReportArgument}, and {CompactRowsArgument}. " +
+        BacktestComparisonSupport.TimingNote + " " +
         ToolJson.DocLink(Name);
 
     public bool IsHeavy => true;
@@ -168,7 +171,14 @@ internal sealed class RunBacktestTool : IMcpTool
         bool allowUnregistered = ToolArgs.Boolean(arguments, SymbolResolver.AllowUnregisteredArgument) ?? false;
         ResolvedSymbol resolved = await _symbols.ResolveAsync(ToolArgs.String(arguments, SymbolArgument)!, SymbolArgument, allowUnregistered, cancellationToken).ConfigureAwait(false);
         string symbol = resolved.Symbol;
-        IReadOnlyList<string> symbolWarnings = resolved.IsRegistered ? Array.Empty<string>() : new[] { SymbolResolver.OffListWarning(new[] { symbol }) };
+        var symbolWarnings = new List<string>();
+        if (!resolved.IsRegistered)
+        {
+            symbolWarnings.Add(SymbolResolver.OffListWarning(new[] { symbol }));
+        }
+
+        string conditionSource = templateText is null ? ConditionsArgument : TemplateIdArgument;
+        await _comparisonSymbols.ResolveAsync(conditions.ComparisonSymbols, conditionSource, allowUnregistered, symbolWarnings, cancellationToken).ConfigureAwait(false);
         IReadOnlyList<CandleData> stored = await _gateway.GetCandlesAsync(symbol, timeFrame, _limits.MaxCandlesPerRequest, cancellationToken).ConfigureAwait(false);
         if (stored.Count == 0)
         {
@@ -215,6 +225,10 @@ internal sealed class RunBacktestTool : IMcpTool
         catch (OverflowException)
         {
             throw BacktestOverflowReport.ForSingleRun(snapshot.Symbol, snapshot.Configuration);
+        }
+        catch (ComparisonDataUnavailableException error)
+        {
+            throw BacktestComparisonSupport.MissingData(error, conditionSource);
         }
         catch (ArgumentException error)
         {

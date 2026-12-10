@@ -37,6 +37,13 @@ public static class McpLimitsContract
     /// <summary>Hard maximum of <see cref="McpLimits.MaxCandlesPerRequest"/>; also the ceiling of every default that is a window length within it.</summary>
     private const int MaxCandlesPerRequestBandMaximum = 50000;
 
+    /// <summary>
+    /// How many bars of a comparison symbol an indicator that compares two symbols reads: its whole history in practice. It is not
+    /// <see cref="McpLimits.MaxCandlesPerRequest"/>, because a symbol that trades on more days than the evaluated one needs more bars to cover the
+    /// same dates, and the bars of the comparison symbol are never returned to the client.
+    /// </summary>
+    public const int ComparisonHistoryBars = MaxCandlesPerRequestBandMaximum;
+
     /// <summary>Hard lower end of <see cref="McpLimits.MaxChartImageWidth"/>: narrower than this, the plot area (after the fixed margins) is too small to hold any bar.</summary>
     private const int MinChartImageWidthBand = 320;
 

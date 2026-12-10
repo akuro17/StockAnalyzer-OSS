@@ -160,6 +160,7 @@ Stored in the root array `WatchlistProfiles`:
 | `Name` | `string` | Yes | Human-readable title of the watchlist (max 64 characters). |
 | `Color` | `string (Hex)` | Yes | Accent badge color encoded as `#AARRGGBB` (e.g. `"#FF336699"`). |
 | `IsPortfolio` | `boolean` | Yes | `true` if this profile is managed as a portfolio position set. |
+| `IsUserSeriesList` | `boolean` | No | Default `false` (a missing property reads as `false`). `true` if this profile is a list of imported user time series (shown under the User Time Series node, not under Watchlists or Portfolios). It is never `true` together with `IsPortfolio`. A profile with both flags `false` is a watchlist. |
 | `Items` | `array of WatchlistItem` | Yes | Ordered items enrolled in this profile. |
 
 ### `WatchlistItem` Properties

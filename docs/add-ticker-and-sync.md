@@ -160,3 +160,83 @@ Click Close to close the window. Your chart and Tickers panel automatically disp
 ### Viewing detailed error logs
 - Open Tools > Diagnostic Logs from the top menu bar.
 - Make sure "Enable Diagnostic Logging" is checked, check "Errors Only" or type the ticker symbol into "Search:" to locate failure details, and use "Copy Details" or "Export" if needed.
+
+## 6. Importing Your Own Time Series (Tools > Import Time Series)
+
+Use this when you have daily price bars from somewhere other than Yahoo Finance (an index you calculated yourself, a spreadsheet export, a forecast) and want to chart and analyze them like any other ticker.
+
+### What you get
+
+- Each imported series is saved as a daily file, and weekly and monthly files are generated from it, exactly like a synced ticker. The series works in the chart, the Data tab, indicators, and the weekly and monthly timeframes.
+- Its symbol always starts with the fixed prefix `USR-` (you type `NIKKEI`, it is saved as `USR-NIKKEI`), so it can never be mistaken for a market ticker. The name after the prefix is 1 to 12 letters, digits, `-` or `.`.
+- Imported series are listed under their own node, User Time Series, in the left-side Tickers panel (below Portfolios). They are not part of All Tickers or the master list. A Watchlist may hold them, but syncing that Watchlist skips them.
+- Imported series are protected from market data sync: Sync Progress, "Sync Symbols", "Sync All", and "Delete latest bars" skip them and tell you so, because a sync would replace your data with Yahoo Finance data of a different instrument.
+- Only daily data is imported. Weekly and monthly files are always built from the daily bars. Imported series are not offered as a comparison symbol in the chart's compare feature.
+
+### Step-by-step instructions
+
+1. Open the window: Tools > Import Time Series (directly below Add Ticker), or right-click an item in the Tickers panel and choose Import Time Series (directly below Add Ticker). The item is grayed out in read-only mode.
+2. Type a name in "File Name". The saved symbol (for example `USR-NIKKEI`) is shown under the top row.
+3. Press "Import" at the bottom of the window (left of "Check File", "Save", and "Cancel") and choose the time series file. The window shows the first 100 rows in a table with every column of the file, including columns that are not imported (for example `adj_close`, `dividends`, `stock_splits`). A column that is empty in the whole file is not shown; when fewer than six columns remain, blank columns fill the table. Every column starts with the same width; drag a column border to change it, and scroll sideways when the columns do not fit.
+4. Check the list above each column. It says what the column is used for: (none), Date, Open, High, Low, Close, or Volume. When the top row of the file names the columns (for example `date,open,high,low,close,volume`), that row is shown first in the table and StockAnalyzer picks the roles from it; columns it does not recognize are set to (none). When the top row already holds values (it starts with a date, or has four or more numbers), it is read as data and the columns are taken to be Date, Open, High, Low, Close, Volume in this order (without Date when the first column is a number). To use another column, for example an adjusted close as Close, open the list above that column and choose Close; the column that had that role is set to (none). A cell that cannot be read is shown in red with its original text.
+5. If the file has no usable dates, set the Date role to (none) (or leave it so): a "Start Date" box appears to the right of "File Name" and an "Oldest First" check box to the right of "Skip Bad Rows", and a column of generated dates is added (see "Files without dates" below). Check "Oldest First" when the file lists the oldest row first.
+6. Optionally check "Skip Bad Rows" to leave out rows that cannot be read instead of refusing the file.
+7. Optionally press "Check File" to test the file without saving it. The result appears under the top row: how many bars can be saved and from which date to which, how many rows will be left out, or why the check failed: how many rows cannot be read and the line where the first one is (the item number for a JSON file). In the table, which shows the first 100 rows, a cell that cannot be read is red. The bottom bar shows the first problem found (with "(+n)" when there are more).
+8. Press "Save". The file is checked and, when nothing is wrong, stored; the window closes and the series is selected in the Tickers panel.
+
+The window has no other sections: there is no option to add bars to an existing series, no metadata file, and no position choice. A name that already exists is refused; delete the series first (see below) or choose another name.
+
+### File formats
+
+| Item | Rule |
+|---|---|
+| File types | CSV, TSV, TXT (comma or tab separated), or JSON (an array of objects with the keys date, open, high, low, close, and optionally volume). |
+| Encoding | UTF-8 (with or without BOM) or UTF-16 with BOM. |
+| Columns | Date, Open, High, Low, Close, and optionally Volume. An empty or missing volume is stored as 0. |
+| Dates | `YYYY-MM-DD` or `YYYY/MM/DD`. A time of day or an offset is ignored: the calendar day written in the file is the day that is stored. Dates must be between 1900-01-01 and 2100-12-31. |
+| Prices | Open, High, Low, and Close must be greater than 0 and consistent (High is not below Open, Close, or Low; Low is not above Open, Close, or High). |
+| Order | Nothing is sorted or repaired. A date that appears twice in the file, or dates out of order, are reported with their line numbers. |
+| Size | Up to 16 MiB and 75,000 rows per file; up to 1,000 imported series. |
+| Bad rows | By default one bad row rejects the whole file and the window shows the first problem. Check "Skip Bad Rows" to import the valid rows; the notes show how many were left out. |
+
+### Notes shown before saving
+
+| Note | Meaning |
+|---|---|
+| Time of day was discarded. | The file has times of day (for example `2026-01-05 09:30`) but one row per day. The time is dropped and the date is kept. |
+| Intraday data is not supported yet | The same day appears on several rows (minute or hourly bars). Times are dropped and the rows get provisional dates, one day per row going back from the start date: from the top row, or from the bottom row with "Oldest First". |
+| The file has no dates | There is no date column. The rows get provisional dates, one day per row going back from the start date: from the top row, or from the bottom row with "Oldest First". |
+| Rows left out, empty volumes, ignored columns | Counts of rows skipped, empty volume cells read as 0, and columns that match no value. |
+
+### Files without dates (provisional dates)
+
+When the dates are missing or cannot be used, set no column to Date. The start date is the date of the newest row, and every older row gets the calendar day before it (weekends included).
+
+| Your file | Setting | Which row gets the start date |
+|---|---|---|
+| Newest row first (like the price list of a ticker) | "Oldest First" off (default) | The top row. With the start date 2026-01-01 the second row is 2025-12-31. |
+| Oldest row first | "Oldest First" on | The bottom row. With the start date 2026-01-01 the row above it is 2025-12-31. |
+
+If the setting does not match the file, the chart runs backwards. The result is only a stand-in so the bars can be charted in order; the series is marked as having provisional dates. The start date defaults to the date written in the top row of the file, or today when there is none; with "Oldest First", change it to the date of your newest row.
+
+### Lists of imported series
+
+- Right-click the User Time Series node for: Import Time Series, Add Filter, Filter Templates, Create List, and Export. There is no Add Ticker and no Sync All because imported series are never synced.
+- "Create List" makes an empty user time series list under the node. A list holds imported series only; right-click one or more rows (on the node or in a list) and choose "Add to User Time Series List" and the list. Symbols that are not imported series are refused with a message.
+- Right-click a list for: Add Filter, Filter Templates, Rename, Export, and Delete. Selecting a list shows its series; "Remove Selected" takes the checked rows out of the list only and keeps the series.
+- Filters can be added to the node and to a list, like on any other list, and are saved and restored with the workspace.
+- Lists are never offered by the other screens (training, screener, replay, universe suggestions) and are not part of the group list that external AI tools (MCP) can read.
+
+### Deleting an imported series
+
+Select the User Time Series node, select one or more series (checkboxes or the highlighted row), right-click, and choose "Delete Time Series". After you confirm, the series' price files, weekly and monthly files, and metadata are deleted, and the series is removed from every Watchlist, Portfolio, user time series list, and folder. This cannot be undone. If a file is in use by another program, the window names it; close that program and import the same name again to replace the leftover file.
+
+### Troubleshooting
+
+- Import is grayed out: StockAnalyzer is in read-only mode (see section 5).
+- "Check File" or "Save" is grayed out: the name must be valid, a file must be chosen, and Open, High, Low, and Close each need a column (Date needs a column or the start date; Volume may stay (none)). Save is also grayed out while the file has a row that cannot be read and "Skip Bad Rows" is off. After a change, both buttons stay grayed out for a moment while a large file is read again.
+- The columns look wrong: change the list above that column; the table and notes update at once.
+- A series does not appear in the Tickers panel: select the User Time Series node; imported series are never listed under All Tickers.
+- Sync skips the series: this is intentional. To change the data, delete the series and import the corrected file.
+- The name is refused: use 1 to 12 ASCII letters, digits, `-` or `.`. A name that already exists as a series is refused.
+- External AI tools (MCP): the daily bars of an imported series can be read with the `allowUnregistered` argument (see the MCP server command reference). They are not listed by the ticker tools.

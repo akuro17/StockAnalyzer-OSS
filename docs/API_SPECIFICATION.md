@@ -655,7 +655,7 @@ definition:
   - subject: Interfaces
     value: '`ICrossTickerIndicator`, `ICrossTickerParameter` (implemented by `CoreRatiocatorParameter`)'
   - subject: Alignment
-    value: 'The comparison symbol''s bars are matched to the chart bars by calendar date (`PriceDataHelper.ExtractDateAlignedPriceSeries`, as PairRatio and PairSpread do): no look-ahead, no fill, a missing date gives no value. The chart and `sa_calculate_indicators` pass the output of `ComparisonDataAligner` (forward fill of at most 30 bars, outside the indicator), for which this is the same series as before. An explicit series (`_explicitSeriesB`, `CalculateSeriesCore`) has no dates and stays end-aligned by position. `NormalizedRatio` takes `R_0` from the first bar the indicator is given (the Screener reads the full stored history for it). Pinned by `CoreRatiocatorAlignmentTests`. Available in the Screener (api_specification_0210).'
+    value: 'The comparison symbol''s bars are matched to the chart bars by calendar date (`PriceDataHelper.ExtractDateAlignedPriceSeries`, as PairRatio and PairSpread do): no look-ahead, no fill, a missing date gives no value. Every consumer passes the shared dates of both symbols (`CrossTickerCommonDateCalculator`, `indicators_formulas_0611`). An explicit series (`_explicitSeriesB`, `CalculateSeriesCore`) has no dates and stays end-aligned by position. `NormalizedRatio` takes `R_0` from the first bar the indicator is given (the Screener reads the full stored history for it). Pinned by `CoreRatiocatorAlignmentTests`. Available in the Screener (api_specification_0210).'
 ```
 
 ---
@@ -1892,7 +1892,7 @@ definition:
     - subject: Numerical Invariant
       value: 'Computed via 2-pass centered statistics (`CalculateRollingBetaStats`). If benchmark variance $S_{xx} < 10^{-12}$, returns null. Overflow protected via `checked` blocks returning null.'
     - subject: Alignment Invariant
-      value: 'Preserves chronological order, tail-aligns secondary candles, with LOCF alignment upstream via `ComparisonDataAligner`.'
+      value: 'Preserves chronological order; consumers give it the shared dates of both symbols (`CrossTickerCommonDateCalculator`, `indicators_formulas_0611`), nothing forward filled.'
 ```
 
 ### Rolling R-Squared
@@ -1926,7 +1926,7 @@ definition:
     - subject: Numerical Invariant
       value: 'Computed via 2-pass centered statistics (`CalculateRollingBetaStats`). Returns null when $t < W$ (warm-up), $S_{xx} < 10^{-12}$ (benchmark variance degenerate), or $S_{yy} < 10^{-12}$ (target variance degenerate).'
     - subject: Alignment Invariant
-      value: 'Preserves chronological order, tail-aligns secondary candles, with LOCF alignment upstream via `ComparisonDataAligner`.'
+      value: 'Preserves chronological order; consumers give it the shared dates of both symbols (`CrossTickerCommonDateCalculator`, `indicators_formulas_0611`), nothing forward filled.'
 ```
 
 ### Cointegration Spread
@@ -1992,11 +1992,11 @@ definition:
     - subject: Formula Invariant
       value: 'The two formulas are `ComparisonSeriesCalculator.RatioValue` and `SpreadValue` called with the roles (A, B); no copy exists. PairRatio has no value where B = 0; both have no value where A or B is missing or on a decimal overflow of that bar. Specification: `docs/indicators_formulas.md` (indicators_formulas_0538 to 0541).'
     - subject: Alignment Invariant
-      value: 'B is matched to the chart bar by calendar date (`PriceDataHelper.ExtractDateAlignedPriceSeries`); no look-ahead; the indicator fills nothing. The chart and `sa_calculate_indicators` pass the output of `ComparisonDataAligner`, which on W1 and MN1 has already matched the comparison bar of the same ISO week or calendar month and re-dated it to the chart bar.'
+      value: 'B is matched to the chart bar by calendar date (`PriceDataHelper.ExtractDateAlignedPriceSeries`); no look-ahead; the indicator fills nothing. Consumers give it the shared bars of both symbols (`CrossTickerCommonDateCalculator`), which on W1 and MN1 matches the same ISO week or calendar month and re-dates the comparison bar to the chart bar.'
     - subject: Display Name
       value: 'Built by `PairIndicatorLabel.Format` for both the parameter (`GetDisplayName`) and the indicator (`Name`): the type description, then (SYMBOL, A:price, B:price) with A: and B: only for a price type other than Close.'
     - subject: Availability
-      value: 'Chart and `sa_calculate_indicators`. Both types are in `BacktestIndicatorEligibility.SynchronousCalculationUnsupportedTypes`, so the Backtest, the scatter metrics and the Training Wizard feature picker do not offer them, and the training export (`IndicatorChannelExporter`) refuses them. The Screener (the tab and `sa_run_screener`) accepts both through `ScreenerIndicatorEligibility` and requires a comparison symbol (api_specification_0210).'
+      value: 'Chart, `sa_calculate_indicators` and the Backtest (api_specification_two_symbol_backtest_0001). Both types are in `BacktestIndicatorEligibility.SynchronousCalculationUnsupportedTypes`, so the scatter metrics and the Training Wizard feature picker do not offer them, and the training export (`IndicatorChannelExporter`) refuses them. The Screener (the tab and `sa_run_screener`) accepts both through `ScreenerIndicatorEligibility` and requires a comparison symbol (api_specification_0210).'
 ```
 
 ### Cross-Ticker DTW
@@ -2030,7 +2030,7 @@ definition:
     - subject: Output Series
       value: Main series (`Values`), plus auxiliary series `NormalizedDistance` and `SimilarityScore`. Chart rendering suppresses auxiliary series via `IndicatorChartSuppression`.
     - subject: Availability
-      value: 'Listed in `BacktestIndicatorEligibility.SynchronousCalculationUnsupportedTypes`. Lifted in Screener via `ScreenerIndicatorEligibility`.'
+      value: 'Listed in `BacktestIndicatorEligibility.SynchronousCalculationUnsupportedTypes`. Lifted in Screener via `ScreenerIndicatorEligibility` and in the Backtest via `BacktestRunIndicatorEligibility`.'
 ```
 
 ### PACF (Partial Autocorrelation Function)
@@ -2122,7 +2122,7 @@ definition:
     - subject: Output Series
       value: 'One main series (`Values`), zero-centered percentage (`IncludeZeroBaseline = true`, `RsiColor`): `ratio_i = A_i / B_i`, `baseline_i = SMA(ratio, Period)`, `Main_i = (ratio_i / baseline_i - 1) * 100` in `decimal` precision. Null when `ratio_i` or any window bar is missing, `B_i == 0`, `baseline_i == 0`, or on `OverflowException`. `GetRequiredWarmupBars() = Period - 1`.'
     - subject: Availability
-      value: 'Chart and `sa_calculate_indicators` (with `ComparisonDataAligner` external forward-fill); listed in `BacktestIndicatorEligibility.SynchronousCalculationUnsupportedTypes`; lifted in Screener (`ScreenerIndicatorGroup` `"Math"`) via `ScreenerIndicatorEligibility` (`ComparisonSymbol` required, daily bars only). `FeatureChannelNormalizationDefaults` assigns `UnitStable`.'
+      value: 'Chart and `sa_calculate_indicators` (shared dates only, `CrossTickerCommonDateCalculator`); listed in `BacktestIndicatorEligibility.SynchronousCalculationUnsupportedTypes`; lifted in Screener (`ScreenerIndicatorGroup` `"Math"`) via `ScreenerIndicatorEligibility` and in the Backtest via `BacktestRunIndicatorEligibility` (both: `ComparisonSymbol` required, daily bars only). `FeatureChannelNormalizationDefaults` assigns `UnitStable`.'
 ```
 
 ### Universe Market Breadth Indicators (McClellanOscillator / MarketBreadth)
@@ -4548,7 +4548,7 @@ definition:
     - 'When IPerformanceProfileService is active, CreateIndicatorForSetting falls back to IProfileAwareIndicator.ConfigureUnchecked on static range rejection across SameAsChart, Aligned multi-timeframe (IndicatorTimeframeCalculator.CalculateAsync), and chained paths (CalculateChainedIndicatorAsync / CalculateSeriesWithProfile), acquiring FIFO reservations from optional IResourceBudgetCoordinator (0.80 * MaxWorkingMemoryBudgetBytes ceiling) without blocking async ThreadPool workers, while logging non-blocking soft warnings and aggregating runtime slow warnings (>= 500 ms) via CalculateIndicatorsWithDiagnosticsAsync (6-arg and additive 7-arg rawSecondaryCandlesBySymbol overloads) and IndicatorWorkloadEstimator.'
     postconditions:
     - 'An Aligned indicator is calculated on the completed higher-frame bars (leading period dropped) and every named series is carried onto the chart bars with TimeframeAlignment.Align, so the value at a chart bar is that of the last closed period; the result is TimeframeAlignedIndicatorResult (CustomData and SignalProvider null; a series longer than the bars, such as the Ichimoku projection, is cut).'
-    - 'For Aligned cross-ticker indicators with non-blank ComparisonSymbol, IndicatorTimeframeFrameCache.GetSecondary causally cuts raw daily comparison bars at primaryEndDate.Date, aggregates via TimeFrameAggregator.AggregateToPeriodStart without forward-fill, drops the leading period, and injects the result (or empty array when <= 1 period exists) via the additive 8-arg IndicatorTimeframeCalculator.CalculateAsync, overriding any D1 secondaryCandlesBySymbol entry and matching by PeriodStart (PriceDataHelper.ExtractDateAlignedPriceSeries).'
+    - 'For Aligned cross-ticker indicators with non-blank ComparisonSymbol, IndicatorTimeframeFrameCache.GetSecondary causally cuts raw daily comparison bars at primaryEndDate.Date, aggregates via TimeFrameAggregator.AggregateToPeriodStart without forward-fill, drops the leading period, and injects the result (or empty array when <= 1 period exists) via the additive 8-arg IndicatorTimeframeCalculator.CalculateAsync, overriding any D1 secondaryCandlesBySymbol entry; both sides are joined by CrossTickerCommonDateCalculator on the effective frame.'
   - subject: Persistence and normalisation
     clauses:
     - fact: 'DefaultCoreIndicatorSettings.AutoHeal resets Timeframe to SameAsChart for an undefined value, a type the setting does not apply to, or an indicator that reads another indicator; WorkspaceSettingsNormalizer resets the indicators that are read (one Cosmetic warning per reset, with its reason); IndicatorUserDefaultService and IndicatorListStore always store and return SameAsChart.'
@@ -4716,7 +4716,7 @@ definition:
     - value: Sub-window oscillator with fixed range $[-1.0, 1.0]$ and zero baseline ($0.00$).
     - value: Evaluates rolling Pearson correlation on raw series or log returns ($R_t = \ln(P_t / P_{t-1})$).
     - value: Emits `null` on zero variance ($\text{denom} \le 0$) or window nulls without throwing exceptions.
-  - value: '`ComparisonDataAligner` (`StockAnalyzer.Core.Services`):'
+  - value: '`ComparisonDataAligner` (`StockAnalyzer.Core.Services`; Relative Performance lines and synthetic symbols only, no two-symbol indicator reads its output):'
     items:
     - value: Polly exponential-backoff retry pipeline.
     - clauses:
@@ -4725,10 +4725,20 @@ definition:
       - fact: Emits `null` beyond `ForwardFillLimit` bars or before the first valid bar.
     - clauses:
       - fact: 'For `TimeFrame.W1` and `TimeFrame.MN1` (`TimeFrameAggregator.IsPeriodFrame`) a comparison bar is matched to the primary bar of the same ISO week or calendar month (`TimeFrameAggregator.GetPeriodKey`) and re-dated to that primary bar timestamp (prices and volume unchanged; `AlignSeriesByPeriod`, then the unchanged `AlignSeries`). Every other time frame matches by the exact timestamp.'
-      - fact: 'The Screener two-symbol indicators do not use this class and match by exact date; since every W1 and MN1 bar is dated by the period start, the same ISO week or calendar month has the same date for both symbols and the Screener matches the same periods (commit c85ad1ef9); see `SA_AI_INTEGRATION.md` sa_ai_integration_0010.'
+      - fact: 'Two-symbol indicators do not use this class on any path; they use `CrossTickerCommonDateCalculator`.'
     - value: Normalizes caret (`^`) and dot/hyphen (`.`/`-`) ticker aliases automatically.
     - value: Directly binds `snapshotCandles` on identical symbol comparisons, ensuring $r \equiv 1.0$ across all timeframes
         (D1, W1, MN1).
+  - value: '`CrossTickerCommonDateCalculator` (`StockAnalyzer.Core.Services.Analysis`, static): how every indicator that compares two symbols reads their bars (contract: `indicators_formulas_0611`).'
+    items:
+    - subject: Calculate
+      value: '`IIndicatorResult Calculate(ICoreIndicator indicator, IReadOnlyList<CoreCandleData> primary, IReadOnlyList<CoreCandleData?>? comparison, TimeFrame timeFrame, int maxGapBars)`. `ArgumentException` when the indicator is not `ICrossTickerIndicator`, `ArgumentOutOfRangeException` when `maxGapBars < 1`. Every output series has one value per primary bar. It sets the comparison bars of the indicator itself.'
+    - subject: CountUnmatched
+      value: '`int CountUnmatched(primary, comparison, timeFrame, int startIndex[, out int firstUnmatchedIndex])`: primary bars from `startIndex` without a comparison bar.'
+    - subject: CrossTickerAlignmentSettings
+      value: '`StockAnalyzer.Core.Models.Settings`, section `CrossTickerAlignment`, `MaxGapBars` (default 30, range 1..10000, outside it 30 and one logged warning). `AnalysisPipelineService`, `ScreenerService`, `BacktestRunPreparationService` and `ReadOnlyStockAnalyzerGateway` take `IOptions<CrossTickerAlignmentSettings>?`. Each executable reads the `appsettings.json` next to itself.'
+    - subject: Loading comparison bars
+      value: '`ScreenerSecondaryCandles.LoadAsync` / `LoadForSpellingsAsync` accept `int maxGapBars = 30` and `Action<string, Exception>? onSymbolError = null` (null: a failed read throws; otherwise that symbol is left out and the others are read; a cancellation always propagates). The chart reads the whole stored history of a comparison symbol; The Screener and Scatter loads also read the whole history (count 0); the MCP tools read up to `McpLimitsContract.ComparisonHistoryBars` (50000) bars, independently of `MaxCandlesPerRequest`. `IScreenerSecondaryCandles.MaxGapBars` is a default interface member (30).'
 ```
 
 ### Synthetic Symbol Data Services (Virtual Custom Formula Symbols)
@@ -4740,7 +4750,7 @@ scope: 10. AI & Infrastructure Services / Synthetic Symbol Data Services
 definition:
   items:
   - subject: SyntheticSymbolParser (StockAnalyzer.Core.Helpers)
-    value: Parses and canonicalizes binary custom formula expressions (+, -, /; * rejected). Disambiguates hyphen-delimited Japanese 4-digit spreads and ticker suffixes, and slash-delimited division formulas from relative path traversal segments (requiring whitespace or valid ticker pairs; rejecting single-character or path-like strings such as 'a/b').
+    value: Parses and canonicalizes binary custom formula expressions (+, -, /; * rejected). Disambiguates hyphen-delimited Japanese 4-digit spreads and ticker suffixes, and slash-delimited division formulas from relative path traversal segments (requiring whitespace or valid ticker pairs; rejecting single-character or path-like strings such as 'a/b'). The symbol of an imported user series (reserved prefix USR-) is one ticker even when it holds several hyphens; written without whitespace it is never read as a spread, and it can be a leg of an expression whose operator has whitespace around it (for example 'USR-7203-T / AAPL'). Any other leg holds at most one hyphen.
   - subject: SyntheticCandleCalculator (StockAnalyzer.Core.Services)
     value: Evaluates synthetic OHLCV candles from aligned series. Implements rigorous interval arithmetic bounds for Subtraction (H = max(H_A - L_B, max(O, C)), L = min(L_A - H_B, min(O, C))) and Division (H = max(H_A / L_B, max(O, C)), L = min(L_A / H_B, min(O, C))) to eliminate wick collapse. Preserves non-negative leg liquidity volume.
   - subject: SyntheticSymbolDataService (StockAnalyzer.Core.Services)
@@ -6782,6 +6792,14 @@ definition:
         (Gate G2), and immediately before a normal return. A requested cancellation throws `OperationCanceledException`.'
     - fact: 'DI (Avalonia composition root): `IBacktestEngine` -> `BacktestEngine` singleton; `IBacktestDiagnosticEngine` (`RunWithDiagnostics`, see Run diagnostics) resolves to the SAME instance, never a
         second registration (owner decision 2026-09-20, G3). No ViewModel uses `IBacktestDiagnosticEngine` yet - UI adoption is deferred; `BacktestWindowViewModel` still calls `IBacktestEngine.Run`.'
+    - conditional_rule: 'Working memory guard (`AcquireWorkingMemoryBudgetLease`, before the indicators are prepared; skipped when
+        neither `IPerformanceProfileService` nor `IResourceBudgetCoordinator` is injected): the run throws `ResourceBudgetExceededException`
+        (derived from `InvalidOperationException`) when the estimated indicator working memory exceeds the budget of the active
+        performance profile (`MaxWorkingMemoryBudgetBytes`), or, with a coordinator, exceeds the coordinator ceiling (80% of that
+        budget, `ResourceBudgetCoordinator.BudgetUtilizationRatio`). The application and the MCP server both inject a coordinator,
+        so their effective limit is 80%; without one, an estimate above 80% only logs a warning. An estimate within the ceiling waits
+        while other work holds the budget. The MCP server answers `LIMIT_EXCEEDED`, and its budget is the profile budget scaled by
+        `AiIntegration:HostMemoryShareRatio`.'
   - subject: IBacktestStrategy
     clauses:
     - fact: '`string Name { get; }`'
@@ -6830,12 +6848,12 @@ definition:
       position is irrelevant; what matters is when the information could be known.
   - subject: SSoT
     clauses:
-    - fact: '`BacktestIndicatorEligibility` (`StockAnalyzer.Core.Services.Backtest.Engine`) is the only list of refused outputs.'
+    - fact: '`BacktestIndicatorEligibility` (`StockAnalyzer.Core.Services.Backtest.Engine`) is the only list of refused outputs. A condition-based backtest run reads it through `BacktestRunIndicatorEligibility`, which allows the two-symbol types (api_specification_two_symbol_backtest_0001).'
     - fact: '`NonCausalIndicatorTypes` = `MarketStructureShift`, `TimeAtPrice`, `VolumeProfile`, `ZigZag` (whole-range distributions / repainting pivots; every series). `MarketStructureShift` paints its shift lines back to a pivot that later bars confirm.'
     - fact: '`NonCausalSeries` = `Ichimoku` / `CoreIchimokuIndicator.ChikouSpanSeriesName` (single series; the rest of the indicator is causal).'
     - fact: '`SynchronousCalculationUnsupportedTypes` = `CointegrationSpread`, `CrossTickerDtw`, `MansfieldRS`, `MarketBreadth`, `McClellanOscillator`, `PairRatio`, `PairSpread`, `Ratiocator`, `RollingAlpha`, `RollingBeta`, `RollingRSquared` (no usable synchronous calculation result on default parameters: the two-symbol indicators and the universe-breadth indicators, which have no value without a comparison symbol or precomputed universe breadth and are therefore not evaluable by the L2 causality test; Python/async-only or placeholder-only types belong here too). `Entropy`, `Garch11` and `HurstExponent` were placeholders that returned only nulls; WebAiExpansion plan 04 implemented them (2026-11-14) and removed them from the list.'
     - fact: 'The L2 causality test (`L2_IndicatorCausalityTests`) fails when an entry of either type-level list no longer matches the indicator (a listed indicator that is now causal or now computes synchronously must be removed from the list), so a list cannot go stale unnoticed. `ThreeLineBreakSignal` was removed from `SynchronousCalculationUnsupportedTypes` once it computed synchronously.'
-    - fact: '`ScreenerIndicatorEligibility` (`StockAnalyzer.Core.Services.Screener`) is the one eligibility entry of the Screener (the tab, `sa_run_screener`, the MCP side resolver and template advisor, `sa_get_capabilities` `screenerEligibility`). Its rule is the Backtest rule with one exception: the `SynchronousCalculationUnsupported` and `CrossTickerUnsupported` reasons are lifted for `ICrossTickerIndicator` and `IUniverseBreadthIndicator` types (`IsScreenerPrecomputedExternalType`, cached per type), and the series-level `NonCausal` rule still applies; `BacktestIndicatorEligibility`, the Backtest, L2, training and inference refuse `CrossTickerUnsupportedTypes` (`Correlation`, `CrossCorrelation`, `RankCorrelation`); the Scatter rules and registration use `CheckForScatter` / `IsTypeBlockedForScatter` (the Ticker Dashboard signals use the Screener rule), which lift only `CrossTickerUnsupported` (`IScreenerCatalogProvider.GetCatalogItems` therefore lists the three and the Backtest selection filters them out itself). The two-symbol exception is backed by `L2_TwoTickerIndicatorCausalityTests` (the primary and the comparison bars are poisoned separately for all two-ticker types), while `L2_IndicatorCausalityTests` still exercises blank-symbol Price-vs-Volume causality.'
+    - fact: '`ScreenerIndicatorEligibility` (`StockAnalyzer.Core.Services.Screener`) is the one eligibility entry of the Screener (the tab, `sa_run_screener`, the MCP side resolver and template advisor, `sa_get_capabilities` `screenerEligibility`). Its rule is the Backtest rule with one exception: the `SynchronousCalculationUnsupported` and `CrossTickerUnsupported` reasons are lifted for `ICrossTickerIndicator` and `IUniverseBreadthIndicator` types (`IsScreenerPrecomputedExternalType`, cached per type), and the series-level `NonCausal` rule still applies; `BacktestIndicatorEligibility`, L2, training and inference refuse `CrossTickerUnsupportedTypes` (`Correlation`, `CrossCorrelation`, `RankCorrelation`), which the Backtest accepts through `BacktestRunIndicatorEligibility`; the Scatter rules and registration use `CheckForScatter` / `IsTypeBlockedForScatter` (the Ticker Dashboard signals use the Screener rule), which lift only `CrossTickerUnsupported` (`IScreenerCatalogProvider.GetCatalogItems` therefore lists the three; the Backtest selection uses `GetCatalogItemsForBacktest`). The two-symbol exception is backed by `L2_TwoTickerIndicatorCausalityTests` (the primary and the comparison bars are poisoned separately for all two-ticker types), while `L2_IndicatorCausalityTests` still exercises blank-symbol Price-vs-Volume causality.'
     - fact: '`Check(type, outputName)` returns `BacktestIndicatorViolationReason{None, NonCausal, SynchronousCalculationUnsupported, CrossTickerUnsupported}`; series names compare case-insensitively; a blank output name is the main series and is never blocked at series level. Helpers: `IsAllowed`, `IsTypeBlocked`, `Describe`, `IsNonCausalSeries(type, outputName)` (the series-level rule alone; also used by the analysis pipeline for a dynamic-period driver, where a Chikou driver falls back to Close).'
     - fact: 'The three lists are immutable at runtime (`FrozenSet` / `ImmutableArray` behind `IReadOnlyCollection`). Ichimoku series names are constants on `CoreIchimokuIndicator` (`TenkanSenSeriesName`, `KijunSenSeriesName`, `SenkouSpanASeriesName`, `SenkouSpanBSeriesName`, `ChikouSpanSeriesName`).'
   - subject: Ichimoku
@@ -6843,7 +6861,7 @@ definition:
       `Close[t + Displacement]` (a future bar) and is refused; use the Price indicator with an Offset instead (Close vs Close at Offset N).'
   - subject: Enforcement points
     clauses:
-    - fact: '`BacktestEngine.Run` (indicator batch preparation) throws `InvalidOperationException` for a refused request before anything is calculated, for both the same-frame and the foreign-frame path.'
+    - fact: '`BacktestEngine.Run` (indicator batch preparation) throws `InvalidOperationException` for a request refused by `BacktestRunIndicatorEligibility` before anything is calculated, for both the same-frame and the foreign-frame path.'
     - fact: '`BacktestConfigurationManager.ValidateDeserializedConfiguration` returns `Error` for a refused `SelectedIndicators` entry or condition side; a Right side is checked only when `TargetMode` is `Indicator`.'
     - fact: The backtest indicator selection UI hides refused indicators from the catalog and refused series from the output picker (the shared Screener catalog is unchanged).
     - fact: 'sa_render_chart_image (MCP) applies the same list as a refusal, not as a backtest check: an indicator whose catalogue entry lists a non-causal series (IndicatorCatalogEntry.NonCausalSeries, derived from BacktestIndicatorEligibility.Check), or whose sourceIndicatorId / dynamicPeriodIndicatorId input does (IndicatorChainPlan.NonCausalCauseOf, the chain rule of sa_calculate_indicators), is INVALID_ARGUMENT with the param of the key that carries the cause. The tool keeps no list of its own (SA_AI_INTEGRATION.md, sa_ai_integration_0010 render_chart_image, look_ahead).'
@@ -7000,8 +7018,76 @@ definition:
     clauses:
     - fact: 'Version 2 additionally requires `ConditionTree`, rejects a leaf with a `Name`, a named root, a name above `Backtest:MaxConditionGroupNameLength`, and a tree above `Backtest:MaxConditionTreeDepth` / `Backtest:MaxConditionTreeNodes` (`BacktestConditionTreeDtoMapper.ResolveTree`); the run applies the same limits (`BacktestConditionValidator.SnapshotTree`), including the cross-validation invariant that depth must not exceed nodes.'
     - fact: 'Rejects null, an unknown `SchemaVersion`, undefined enums, non-UTC or reversed evaluation bounds, null collections/elements/Left, invalid configuration/risk/bootstrap domains, unsupported comparison operators/target modes, or an Indicator target with no Right. `SaveAsync` applies the same validation before any file I/O.'
-    - fact: 'Each selected indicator and active condition side validates type/frame/price source, `Offset` (including the configured upper bound), and `BacktestIndicatorEligibility`.'
+    - fact: 'Each selected indicator and active condition side validates type/frame/price source, `Offset` (including the configured upper bound), and `BacktestRunIndicatorEligibility`; an active two-symbol side also needs a daily frame and, except for the three correlation types, a comparison symbol.'
     - fact: 'The Left side is always evaluated; the Right side is evaluated only when `TargetMode` is `Indicator` (an unused Right side is checked only structurally).'
+```
+
+### Two-Symbol Conditions in the Backtest
+
+```yaml
+id: api_specification_two_symbol_backtest_0001
+kind: api
+scope: 22. Backtest Simulation Engine (P1) / Two-Symbol Conditions in the Backtest
+definition:
+  items:
+  - subject: Scope
+    clauses:
+    - fact: 'All 18 `ICrossTickerIndicator` types can be a condition side: the Backtest window, the ticker-list batch run, `sa_run_backtest`, `sa_run_portfolio_backtest`, `sa_optimize_backtest`, `sa_run_walk_forward_analysis` and `sa_extract_signal_events`.'
+    - fact: 'Still refused: universe-breadth types (`MarketBreadth`, `McClellanOscillator`), `sa_run_rebalance_backtest`, the training export, the prediction validation and `sa_detect_divergences`.'
+  - subject: BacktestRunIndicatorEligibility
+    signature: 'static BacktestIndicatorViolationReason Check(IndicatorType type, string? outputName); static bool IsAllowed(IndicatorType type, string? outputName = null); static bool IsTypeBlocked(IndicatorType type)'
+    postconditions:
+    - 'The result of BacktestIndicatorEligibility.Check, except that SynchronousCalculationUnsupported and CrossTickerUnsupported are lifted for two-symbol types (ScreenerIndicatorEligibility.IsTwoTickerType); a non-causal series stays NonCausal.'
+  - subject: Rules of a two-symbol side
+    clauses:
+    - fact: 'Daily bars only: a side `Frame` other than null or D1 is an `ArgumentException` of `BacktestConditionValidator`, and a run whose own frame is not D1 is a `BacktestComparisonRuleException` (`BacktestComparisonRequests.Validate`). Single-symbol sides of the same D1 run may use W1 or MN1; the Screener refuses that mix.'
+    - fact: '`ComparisonSymbol` is required, except for `Correlation`, `CrossCorrelation` and `RankCorrelation`, where blank means Price vs Volume.'
+    - fact: 'A run names at most `WatchlistConstants.MaxRelativePerformanceTargets` different instruments.'
+    - fact: 'A request that names a symbol for which no comparison data were supplied throws `InvalidOperationException`; it never yields a series without values.'
+  - subject: BacktestComparisonRequests
+    signature: 'static BacktestComparisonRule? FirstSideViolation(IndicatorType type, CoreIndicatorParameterBase? parameters, TimeFrame? frame); static IReadOnlyList<BacktestComparisonInstrument> Validate(IReadOnlyList<StrategyIndicatorRequest> requests, TimeFrame primaryFrame); static Task<BacktestComparisonData?> LoadDataAsync(IReadOnlyList<BacktestComparisonInstrument> instruments, Func<string, Task<ImmutableArray<CandleData>?>> loadBars, int maxGapBars, CancellationToken cancellationToken); static IReadOnlyList<(BacktestComparisonCoverage Coverage, int FirstMissingBar)> MeasureCoverage(IReadOnlyList<CandleData> primary, BacktestComparisonData comparisonData, IEnumerable<string> symbols, int startIndex); static string MissingBarsPrefix(string symbol); static string DescribeMissingBars(BacktestComparisonCoverage coverage)'
+    postconditions:
+    - 'FirstSideViolation: null for a single-symbol type; DailyFrameOnly for a frame other than null or D1; else SymbolRequired for a blank symbol of a type that needs one. BacktestConditionValidator, Validate, the Backtest condition editor and the MCP BacktestConditionBinder use it.'
+    - 'LoadDataAsync: null without instruments; each instrument is read once and registered under every spelling. loadBars returns null for a symbol without any stored daily bar, and all such symbols are named by one ComparisonDataUnavailableException; an empty array is not an error. The run preparation and sa_extract_signal_events use it.'
+    - 'MeasureCoverage: one entry per instrument with supplied bars, in first-use order. The engine and sa_extract_signal_events count with it; every warning about missing comparison bars begins with MissingBarsPrefix.'
+  - subject: BacktestComparisonRuleException
+    signature: 'enum BacktestComparisonRule { DailyRunRequired, DailyFrameOnly, SymbolRequired, TooManySymbols }; sealed class BacktestComparisonRuleException : InvalidOperationException { BacktestComparisonRule Rule; IndicatorType? IndicatorType; int SymbolCount }'
+    errors:
+    - 'Validate throws it for a run that is not D1 (DailyRunRequired, IndicatorType set) and for too many instruments (TooManySymbols, SymbolCount set). A request that is not daily or lacks its symbol stays a plain InvalidOperationException.'
+  - subject: BacktestComparisonData
+    signature: 'BacktestComparisonData(IReadOnlyDictionary<string, ImmutableArray<CandleData>> barsBySymbol, int maxGapBars); BacktestInput(..., BacktestComparisonData? comparisonData = null)'
+    preconditions:
+    - 'Every timestamp is UTC and no timestamp is earlier than the one before it. Equal timestamps are allowed (the first bar of a date is used) and prices are not validated.'
+    postconditions:
+    - 'BacktestInput.WithBars carries ComparisonData. The bars are used as stored: the split handling of the traded symbol (CorporateActionHandlingMode) is not applied to a comparison symbol.'
+  - subject: Loading (BacktestRunPreparationService)
+    clauses:
+    - fact: 'The daily bars of each comparison symbol are read once and cut at the end of the evaluation period.'
+    - fact: 'A symbol without any stored daily bar throws `ComparisonDataUnavailableException : InvalidOperationException` (`Symbols`; message `No stored daily bars for comparison symbol(s): {list}.`). A symbol whose bars all lie after the period is not an error.'
+  - subject: Calculation
+    clauses:
+    - fact: '`ConditionSeriesEvaluator.PrepareIndicators(..., CancellationToken cancellationToken = default, BacktestComparisonData? comparisonData = null)` calculates a two-symbol request with a named symbol through `CrossTickerCommonDateCalculator` on D1 (`indicators_formulas_0611`).'
+    - fact: 'On a bar without a value the condition that reads it is false; stop-loss, take-profit and dynamic exits work as usual.'
+    - fact: 'Both symbols are paired by date and no offset is added. When the comparison market closes after the next open of the traded market, the fill uses information that was not available then; the Backtest window and the MCP tool descriptions say so.'
+  - subject: Warning
+    clauses:
+    - fact: '`WarningCode.ComparisonBarsMissing` (value 8, append-only): one `BacktestWarning` per two-symbol request whose comparison symbol lacks at least one evaluation bar, at the first such bar.'
+    - fact: 'Text: `Comparison data missing: {symbol} has no daily bar on {M} of {N} evaluation bars; {Type}.{OutputName} has no value on {V} of {N} evaluation bars (warm-up included).`'
+  - subject: BacktestResult.ComparisonCoverage
+    signature: 'ImmutableArray<BacktestComparisonCoverage> ComparisonCoverage; record BacktestComparisonCoverage(string Symbol, int MissingBars, int EvaluationBars)'
+    postconditions:
+    - 'One entry per comparison instrument in first-use order, also with MissingBars 0; empty for a run without comparison data. Not part of ReproducibilityHash.'
+  - subject: Run fingerprint
+    clauses:
+    - fact: 'Only when `BacktestInput.ComparisonData` is present, a section is appended after the foreign-frame map: the tag `ComparisonData/1`, `MaxGapBars`, the symbol count, then each symbol and its bars in ordinal symbol order. `SchemaVersion` stays 2, and the fingerprint and `ReproducibilityHash` of a run without comparison data are unchanged.'
+  - subject: GUI and conversion
+    clauses:
+    - fact: 'The Backtest indicator selection lists `IScreenerCatalogProvider.GetCatalogItemsForBacktest`; `BacktestConfigurationManager` validates saved configurations with `BacktestRunIndicatorEligibility`.'
+    - fact: '`ComparisonDataUnavailableException` is shown as `Backtest_Error_ComparisonDataMissing`, and `BacktestComparisonRuleException` as `Backtest_Error_TwoTickerNeedsDailyRun` or `Backtest_Error_TooManyComparisonSymbols`.'
+    - fact: 'The condition editor does not add, and does not load or append from a template, a side for which `FirstSideViolation` is not null (SA_UI_INTERACTION 33.1). `TemplateCrudHelper<T>.ApplyAsync(..., Func<Exception, string?>? describeError = null)`: a non-null result replaces the standard load or append error notification.'
+verification:
+- 'Tests/StockAnalyzer.Core.Tests/Backtest/BacktestTwoSymbolTests.cs'
+- 'Tests/McpServer/BacktestTwoSymbolToolTests.cs'
 ```
 
 ### Domain Models
@@ -7177,7 +7263,7 @@ definition:
     clauses:
     - fact: '`BacktestRunFingerprintBuilder.Freeze(input, configuration, strategy)` encodes the input identity before the run and `Seal(result, diagnostic)` adds the
         output: H = SHA256(domain tag, schema version, execution-semantics version (`BacktestExecutionSemantics.Version`), every bar, evaluation bounds and start
-        indices, the foreign-frame map sorted by frame, every `BacktestConfiguration` property (SchemaVersion 2, below), the strategy manifest, all Order/Fill/Trade/EquityPoint/Signal fields, run status,
+        indices, the foreign-frame map sorted by frame, the comparison-data section when present (api_specification_two_symbol_backtest_0001), every `BacktestConfiguration` property (SchemaVersion 2, below), the strategy manifest, all Order/Fill/Trade/EquityPoint/Signal fields, run status,
         InsufficientData flag and the diagnostic). Fixed field order, little-endian integers, null markers and counts, length-prefixed UTF-8, UTC ticks, decimals
         via decimal.GetBits (scale is part of the encoding; no semantic normalization). The hash fields themselves are excluded and the legacy ReproducibilityHash
         and its Golden fixtures are unchanged.'
@@ -8202,7 +8288,7 @@ definition:
     clauses:
     - fact: 'ScatterEvaluationResult { Items (ScatterEvaluationItem(Ticker, X, Y), same order and count as tickers, NaN = no value), TotalCount, ValidCount (X and Y finite), FailedCount, XFixedRange, YFixedRange (AxisRange?), MissingComparisonSymbols (IReadOnlyList<string>, init, default empty: the comparison symbols of a Day two-ticker metric for which no daily bars are stored; that metric has no value for any ticker, the evaluation goes on) }. The result has no text: the scatter view model builds the localized status line from the counts (keys Scatter_Status_Evaluated, Scatter_Status_EvaluatedWithFailures, Scatter_Status_NoTickers).'
     - fact: 'An x or y that fails ScatterMetricRules.Validate throws ArgumentException. Per ticker (Parallel.ForEachAsync, ScatterMetrics:MaxParallelism): one IDataService.LoadCandlesAsync(ticker, time frame, count) per time frame of the two metrics. The count of a metric is ScreenerHistoryRequirements.GetRequiredCandleCount, in bars of its own time frame (0 = all history). Two metrics on the same time frame share one load of the larger count (all history when either needs it) and read the very same list; metrics on different time frames load separately, each with its own count, so the value of a D1 metric never depends on a partner on another time frame, and D1 with D1 is exactly the former single daily load. Metadata is read only when a side is a Column. IScreenerValueExtractor.ExtractValueNullable is called for X and Y without an await between them; the extractor fails closed on a time frame other than D1, so a Week or Month metric is read through a copy of its Source whose TimeFrame is D1, made once per call, over the bars of its own time frame (the metric keeps W1 or MN1). The evaluator never aggregates bars. The decimal to double conversion happens once, in the evaluator. A metric whose time frame has no candles for a ticker (no file) is NaN and not a failure; a ticker with no candles on either time frame is skipped before the metadata read; any other exception is a Warning log, NaN for both values and FailedCount + 1; cancellation propagates. The status text names no time frame.'
-    - fact: 'Comparison symbols (two-ticker metrics): the sources of the metrics whose TimeFrame is D1 go to ScreenerComparisonSymbols.Inspect(IEnumerable<ScreenerIndicatorSideConfig>) (the same judgement as for a Screener condition); when it names a symbol, ONE ScreenerSecondaryCandles.LoadForSpellingsAsync(dataService, spellings, D1, count, ct) runs per ComputeAsync call, after the empty-ticker return and before the ticker loop, never cached between calls; count is the larger RequiredCount of the two Day metrics (0 = all history when either asks for it, the rule of the shared load); two spellings of one instrument (7203.T and 7203-T) share one load. The 4-argument ExtractValueNullable(source, candles, metadata, secondary) is called only for a metric whose original TimeFrame is D1 and for which NeedsDailyComparisonBars holds; every other call stays the 3-argument call, so a Week or Month metric never receives daily comparison bars (the weekly stamp date would be matched against daily bars and give a wrong value silently; ScatterMetricRules refuses such a metric first and this is the second guard) and a metric that does not compare two symbols is unchanged. A group without stored bars is listed in MissingComparisonSymbols (one spelling per instrument, upper case, first-seen order). A failure of the shared load propagates out of ComputeAsync (the per-ticker catch does not cover it); the scatter view model catches it and shows Scatter_Status_EvaluationFailed. The status line appends Scatter_Status_ComparisonSymbolMissing when MissingComparisonSymbols is not empty. Pinned by ScatterMetricEvaluatorTests and ScreenerComparisonSymbolsInspectTests.'
+    - fact: 'Comparison symbols (two-ticker metrics): the sources of the metrics whose TimeFrame is D1 go to ScreenerComparisonSymbols.Inspect(IEnumerable<ScreenerIndicatorSideConfig>) (the same judgement as for a Screener condition); when it names a symbol, ONE ScreenerSecondaryCandles.LoadForSpellingsAsync(dataService, spellings, D1, count, ct) runs per ComputeAsync call, after the empty-ticker return and before the ticker loop, never cached between calls; count is 0 (the whole history of the comparison symbol, whatever the Day metrics need of the ticker); two spellings of one instrument (7203.T and 7203-T) share one load. The 4-argument ExtractValueNullable(source, candles, metadata, secondary) is called only for a metric whose original TimeFrame is D1 and for which NeedsDailyComparisonBars holds; every other call stays the 3-argument call, so a Week or Month metric never receives daily comparison bars (the weekly stamp date would be matched against daily bars and give a wrong value silently; ScatterMetricRules refuses such a metric first and this is the second guard) and a metric that does not compare two symbols is unchanged. A group without stored bars is listed in MissingComparisonSymbols (one spelling per instrument, upper case, first-seen order). A failure of the shared load propagates out of ComputeAsync (the per-ticker catch does not cover it); the scatter view model catches it and shows Scatter_Status_EvaluationFailed. The status line appends Scatter_Status_ComparisonSymbolMissing when MissingComparisonSymbols is not empty. Pinned by ScatterMetricEvaluatorTests and ScreenerComparisonSymbolsInspectTests.'
   - subject: Week and Month data read by the scatter (facts measured 2026-10-22, 127 tickers)
     clauses:
     - fact: 'Source of the bars: Day = Data/Daily, Week = Data/Weekly, Month = Data/Monthly Parquet files (canonical 6 columns that every time frame has: date, open, high, low, close as Float32, volume as Int64; SMA_20 and RSI_14 removed; the Daily file may also hold the 3 provider columns adj_close, dividends, stock_splits as Float64, which this reader never reads, and a 6-column Daily file stays valid - the rule owner is SA_PYTHON_IPC.md, id sa_python_ipc_0006; the Weekly and Monthly files hold exactly the 6), through ParquetDataService (decimal conversion with Convert.ToDecimal). The Weekly and Monthly files are made authoritatively by C# TimeFrameParquetGenerator (ITimeFrameParquetGenerator, invoked via PythonService.RunUpdatePipelineAsync right after daily sync); the prediction monitoring reads the same Weekly and Monthly files through ParquetDataService (MonitoringTimeframes, ParquetMonitoringObservationTests).'
@@ -8430,7 +8516,7 @@ definition:
     - subject: Saved templates
       value: '`ScreenerIndicatorTemplate.CurrentSchemaVersion` is 2 (a new template is written as 2). When a file with `SchemaVersion` < 2 is read and ANY of its entries (enabled or not) has a bar-reading side on a frame other than D1 (`ScreenerSideFrames.UsesNonDailyBars(entry)`), the WHOLE template is discarded (owner decision Q-1, 2026-10-29): `TemplateBase.IsDiscardedLegacy` is true (set in `IJsonOnDeserialized.OnDeserialized`) and the readers `TemplateService.GetAsync` / `GetAllAsync` and `ReadOnlyTemplateFolder` (MCP: counted as an unreadable file, not found by id) skip it with a warning log; the file on disk is never changed or deleted. Any other v1 template is read as v2. A file without a schema number reads as current. The Tickers-tab template filter runs a template whose enabled entries read a frame other than D1 through `IScreenerTemplateEvaluator.EvaluateWithSideFramesAsync` (the same fold as `EvaluateAsync`, each entry through `ScreenWithSideFramesAsync`; `EvaluateWithSideFramesReportAsync` returns the merged per-frame reports) with `ScreenerBarSelection(null, ScreenerBarSelection.DefaultCompleteBarsOnly)`: the filter has no complete-bars check box, so it always leaves out an unfinished last week or month, whatever the Screener tab''s check box says; a daily-only template keeps the unchanged `EvaluateAsync(..., D1, ...)`.'
     - subject: Not in the tab
-      value: 'No as-of date. Comparison-symbol bars are daily only: every two-symbol (`ICrossTickerIndicator`) type with a named ComparisonSymbol are evaluated in the tab on the stored daily bars of that symbol, read once before the scan (`ScreenerComparisonSymbols.Inspect`, `IScreenerService.LoadComparisonCandlesAsync`, the 6-argument `ScreenAsync`), the same way as `sa_run_screener`; the tab refuses a scan whose two-ticker side is on a frame other than D1, or that names a comparison symbol together with any weekly or monthly side, or that names more than `WatchlistConstants.MaxRelativePerformanceTargets` different instruments, and stops when a named symbol has no stored daily bars (the previous results are kept in each case); a blank ComparisonSymbol keeps the chart behaviour (Price vs Volume) for `Correlation`, `CrossCorrelation` and `RankCorrelation` only (`ICrossTickerParameter.ComparisonSymbolOptional`); for every other two-symbol type the tab refuses the scan before it starts (`Screener_Status_TwoTickerNeedsSymbol`, the previous results are kept). On a weekly or monthly side the extractor still has no definition (owner decision D-e; the tab refuses it before the scan). The other two-symbol types stay in `BacktestIndicatorEligibility.SynchronousCalculationUnsupportedTypes` and `Correlation`, `CrossCorrelation`, `RankCorrelation` are in `BacktestIndicatorEligibility.CrossTickerUnsupportedTypes`, so all two-symbol types are refused by the Backtest, the training export, the prediction validation and `sa_detect_divergences` (while retaining MTF support); `ScatterMetricRules` refuses all of them except these three; `ScreenerIndicatorEligibility` (the one eligibility entry of the Screener) lifts both reasons for the two-symbol types only, and the registration dialog lists them in the group Math through `IScreenerCatalogProvider.GetCatalogItemsForScreener` (`GetCatalogItems`, used by the Scatter registration, lists only `Correlation`, `CrossCorrelation` and `RankCorrelation` of them; the Backtest selection also reads it and filters those three out). A date the comparison symbol lacks gives no value in the Screener (no fill; the chart forward-fills before the indicator, so symbols with different holidays can differ). The complete-bars choice is not saved with templates (the frames are: each side stores its own).'
+      value: 'No as-of date. Comparison-symbol bars are daily only: every two-symbol (`ICrossTickerIndicator`) type with a named ComparisonSymbol are evaluated in the tab on the stored daily bars of that symbol, read once before the scan (`ScreenerComparisonSymbols.Inspect`, `IScreenerService.LoadComparisonCandlesAsync`, the 6-argument `ScreenAsync`), the same way as `sa_run_screener`; the tab refuses a scan whose two-ticker side is on a frame other than D1, or that names a comparison symbol together with any weekly or monthly side, or that names more than `WatchlistConstants.MaxRelativePerformanceTargets` different instruments, and stops when a named symbol has no stored daily bars (the previous results are kept in each case); a blank ComparisonSymbol keeps the chart behaviour (Price vs Volume) for `Correlation`, `CrossCorrelation` and `RankCorrelation` only (`ICrossTickerParameter.ComparisonSymbolOptional`); for every other two-symbol type the tab refuses the scan before it starts (`Screener_Status_TwoTickerNeedsSymbol`, the previous results are kept). On a weekly or monthly side the extractor still has no definition (owner decision D-e; the tab refuses it before the scan). The other two-symbol types stay in `BacktestIndicatorEligibility.SynchronousCalculationUnsupportedTypes` and `Correlation`, `CrossCorrelation`, `RankCorrelation` are in `BacktestIndicatorEligibility.CrossTickerUnsupportedTypes`, so all two-symbol types are refused by the training export, the prediction validation and `sa_detect_divergences` (while retaining MTF support); the Backtest accepts them through `BacktestRunIndicatorEligibility`; `ScatterMetricRules` refuses all of them except these three; `ScreenerIndicatorEligibility` (the one eligibility entry of the Screener) lifts both reasons for the two-symbol types only, and the registration dialog lists them in the group Math through `IScreenerCatalogProvider.GetCatalogItemsForScreener` (`GetCatalogItems`, used by the Scatter registration, lists only `Correlation`, `CrossCorrelation` and `RankCorrelation` of them; the Backtest selection uses `GetCatalogItemsForBacktest`, which lists all of them). A date the comparison symbol lacks gives no value, and the calculation reads shared dates only, on the chart and in the Screener alike (`indicators_formulas_0611`). The complete-bars choice is not saved with templates (the frames are: each side stores its own).'
   - subject: Target bar (rule 1)
     items:
     - subject: Definition
@@ -8524,7 +8610,7 @@ definition:
     - subject: Criteria UI retirement and MCP migration hints (Run V2-12, U-W02, U-W10)
       value: 'The registration UI (`IndicatorRegistrationViewModel`) no longer exposes Section 4 ("Chart Patterns (Criteria)") or `ScreenerItemCategoryType.Criteria` catalog items (neither in group browsing nor in "All Filters"); new pattern conditions use the 63 pattern flag `IndicatorType` entries (57 original entries plus 6 causal SMC entries under `"Market Structure"`) under the `"Indicator"` groups (`ScreenerIndicatorGroup.GetDefaultGroups()` omits `"Criteria"` groups; includes `MarketStructureLlLh` added in U-W10 as the bearish mirror of `MarketStructureHhHl`). Saved templates containing `Criteria` sides continue to evaluate via `ScreenerValueExtractor` / `ScreenerCatalogProvider.AddCriteriaCatalogItems`. In MCP, `sa_get_capabilities` (`includeScreenerCatalog: true`) and `stockanalyzer://catalog/screener` emit optional `suggestedIndicator` on the 56 `screener.criteria[]` entries (`LegacyCriteriaNameMap`, omitted on `columns`, `prices`, and v2-native `MarketStructureLlLh` / SMC entries), and `sa_run_screener` emits optional top-level `legacyCriteria` (`[{ "name", "suggestedIndicator" }]` in first-use order, omitted when unused) while keeping `warnings` unchanged. `sortBy.criteria` is rejected with `INVALID_ARGUMENT`; when `LegacyCriteriaNameMap.TryResolve` matches the criteria name, the error hint guides callers to `conditionTree` with `indicator: "<suggested>"` and to numeric indicators/prices/columns or `Direction`/`RuleCode` for `sortBy`, falling back to `"Sort by an indicator, a price or a numeric column."` when unresolved (`ScreenerConditionBinder.BindSortSide`).'
     - subject: ScreenerBacktestConditionBridge (StockAnalyzer.Core.Services.Screener, Phase 1 Core-only)
-      value: 'Pure Strict converter `Convert(IScreenerConditionNode? root, TimeFrame primaryFrame, BacktestConditionSection section, TradeSide side, BacktestSettings limits)` -> `ScreenerToBacktestConversionResult(Success, Tree, Issues)`. Validates `limits.Validate()` first (propagating `InvalidOperationException` unchanged), checks `primaryFrame` in `DataServiceTimeFrames.Supported` (D1, W1, MN1; `UnsupportedPrimaryFrame` otherwise), maps `null` -> `NullInput`, wraps a bare leaf in an And group, drops disabled leaves (`IsEnabled == false`) immediately as ABSENT (preserving sibling source indices) and collapses empty nested groups (`EmptyResultingTree` when root collapses). Per enabled leaf: enforces numeric target mode (`UnsupportedTargetMode`) and comparison operator (`UnsupportedOperator`), throws `ArgumentException` on null `LeftHand` (or null `RightHand` when `TargetMode == Indicator`), checks Left (and Right in `Indicator` mode) for `Indicator` category only (`UnsupportedCategory`; no Column OHLC mapping in Phase 1), throws `ArgumentOutOfRangeException` on undefined `IndicatorType`, checks `frame >= primaryFrame` in `Supported` (`UnsupportedTimeframe` / `FinerTimeframeThanPrimary`), `BacktestIndicatorEligibility.Check` (`IneligibleIndicatorNonCausal` / `IneligibleIndicatorSynchronousUnsupported`), `BacktestConditionOffsetRule` against `limits.MaxConditionOffset` (`InvalidOffsetNegative` / `OffsetExceedsLimit`), and if all pass binds parameters via `ScreenerValueExtractor.Default.CreateConfiguredParameterObject` + `Validate()` (`ParameterBindingFailed`, ignoring unknown keys/nulls as Screener does). Normalizes `OutputName` via `IndicatorOutputSeriesResolver.Normalize` (`IndicatorResult.MainSeriesName` for `IndicatorType.Price` using `ScreenerValueExtractor.ResolveSidePriceType`), sets `Frame = (frame == primaryFrame ? null : frame)` and `OffsetUnit = (frame > primaryFrame ? SideFrameBar : BaseBar)`, and validates the assembled `BacktestConditionTree` with `BacktestConditionValidator.SnapshotTree` (`TreeLimitExceeded` on `ArgumentException`). Complete Screener-parity guarantee (`ScreenerBacktestParityTests`) applies ONLY when `primaryFrame == D1` and `CompleteBarsOnly == true`; intentionally has zero production callers in Phase 1 (groundwork for backlog B-2).'
+      value: 'Pure Strict converter `Convert(IScreenerConditionNode? root, TimeFrame primaryFrame, BacktestConditionSection section, TradeSide side, BacktestSettings limits)` -> `ScreenerToBacktestConversionResult(Success, Tree, Issues)`. Validates `limits.Validate()` first (propagating `InvalidOperationException` unchanged), checks `primaryFrame` in `DataServiceTimeFrames.Supported` (D1, W1, MN1; `UnsupportedPrimaryFrame` otherwise), maps `null` -> `NullInput`, wraps a bare leaf in an And group, drops disabled leaves (`IsEnabled == false`) immediately as ABSENT (preserving sibling source indices) and collapses empty nested groups (`EmptyResultingTree` when root collapses). Per enabled leaf: enforces numeric target mode (`UnsupportedTargetMode`) and comparison operator (`UnsupportedOperator`), throws `ArgumentException` on null `LeftHand` (or null `RightHand` when `TargetMode == Indicator`), checks Left (and Right in `Indicator` mode) for `Indicator` category only (`UnsupportedCategory`; no Column OHLC mapping in Phase 1), throws `ArgumentOutOfRangeException` on undefined `IndicatorType`, checks `frame >= primaryFrame` in `Supported` (`UnsupportedTimeframe` / `FinerTimeframeThanPrimary`), `BacktestRunIndicatorEligibility.Check` (`IneligibleIndicatorNonCausal` / `IneligibleIndicatorSynchronousUnsupported`; a two-symbol side with a `primaryFrame` or side frame other than D1 is `UnsupportedTimeframe`, a blank required comparison symbol is `ParameterBindingFailed`), `BacktestConditionOffsetRule` against `limits.MaxConditionOffset` (`InvalidOffsetNegative` / `OffsetExceedsLimit`), and if all pass binds parameters via `ScreenerValueExtractor.Default.CreateConfiguredParameterObject` + `Validate()` (`ParameterBindingFailed`, ignoring unknown keys/nulls as Screener does). Normalizes `OutputName` via `IndicatorOutputSeriesResolver.Normalize` (`IndicatorResult.MainSeriesName` for `IndicatorType.Price` using `ScreenerValueExtractor.ResolveSidePriceType`), sets `Frame = (frame == primaryFrame ? null : frame)` and `OffsetUnit = (frame > primaryFrame ? SideFrameBar : BaseBar)`, and validates the assembled `BacktestConditionTree` with `BacktestConditionValidator.SnapshotTree` (`TreeLimitExceeded` on `ArgumentException`). Complete Screener-parity guarantee (`ScreenerBacktestParityTests`) applies ONLY when `primaryFrame == D1` and `CompleteBarsOnly == true`; intentionally has zero production callers in Phase 1 (groundwork for backlog B-2).'
 verification:
 - 'Tests/StockAnalyzer.Core.Tests/ScreenerValueExtractorTests.cs'
 - 'Tests/StockAnalyzer.Core.Tests/ScreenerDefaultParameterCacheParityTests.cs'
@@ -9270,4 +9356,72 @@ verification:
 - 'Tests/StockAnalyzer.Avalonia.Tests/ViewModels/EditTickerNotesDialogConditionTreeTests.cs'
 - 'Tests/StockAnalyzer.Avalonia.Tests/ViewModels/TickerListViewModelTests.cs'
 - 'Tests/StockAnalyzer.Avalonia.Tests/ViewModels/EditTickerNotesDialogStrategyLoadTests.cs'
+```
+
+## 45. User Time Series Import (IUserSeriesImportService)
+
+```yaml
+id: api_specification_0235
+kind: api
+scope: Import, merge, metadata save, deletion and registry of user time series (symbols with the reserved prefix USR-); the parser contract and the error codes
+source:
+- 'StockAnalyzer.Core/Interfaces/IUserSeriesImportService.cs'
+- 'StockAnalyzer.Core/Interfaces/IUserSeriesImportParser.cs'
+- 'StockAnalyzer.Core/Interfaces/IUserSeriesMergeEngine.cs'
+- 'StockAnalyzer.Core/Interfaces/IUserSeriesRegistry.cs'
+- 'StockAnalyzer.Core/Interfaces/IUserSeriesRegistryReader.cs'
+- 'StockAnalyzer.Core/Interfaces/IUserSeriesGuard.cs'
+- 'StockAnalyzer.Core/Models/UserSeries/UserSeriesPersistenceModels.cs'
+- 'StockAnalyzer.Core/Models/UserSeries/UserSeriesImportModels.cs'
+- 'StockAnalyzer.Core/Models/UserSeries/UserSeriesMergeModels.cs'
+- 'StockAnalyzer.Core/Models/UserSeries/UserSeriesErrorCode.cs'
+- 'StockAnalyzer.Core/Models/UserSeries/UserSeriesImportLimits.cs'
+- 'StockAnalyzer.Core/Models/UserSeries/UserSeriesPreviewModels.cs'
+- 'StockAnalyzer.Core/Services/UserSeries/UserSeriesImportParser.cs'
+- 'StockAnalyzer.Core/Services/UserSeries/UserSeriesTablePreview.cs'
+- 'StockAnalyzer.Core/Interfaces/IWatchlistManager.cs'
+definition:
+  rule: 'A user series is a daily series the owner imports: a file written by the application only, never fetched. The symbol is `USR-` plus a name of 1 to 12 characters (`UserSeriesSymbolPolicy.TryNormalize`: canonical upper case, plain symbol format, safe file name). The bars live in the daily file, with weekly and monthly files generated from them, and an optional metadata file, like a synced ticker; the series is known by the registry Data/Config/user_series_registry.json, not by the master ticker list.'
+  signature:
+    - subject: PreviewAsync
+      value: '`Task<UserSeriesImportPlan> PreviewAsync(UserSeriesImportRequest, CancellationToken)`: reads the registry and the stored daily file, writes nothing, takes no lock; the plan carries `CanApply`, `Symbol`, `ErrorCodes`, `Errors`, `Merge` (`UserSeriesMergePreview`) and `Fingerprint` (`ExistingSeriesFingerprint`: Exists, FileLength, LastWriteUtcTicks, RowCount, FirstDate, LastDate).'
+    - subject: ImportAsync
+      value: '`Task<UserSeriesImportResult> ImportAsync(UserSeriesImportRequest, CancellationToken)`: throws `DataStorageReadOnlyException` first in a read-only data folder; refusals are `UserSeriesImportStatus.Rejected` with codes and change no file; `ExpectedFingerprint` differing from the one taken under the locks is `ERR_EXISTING_SERIES_CHANGED`. Statuses: Succeeded, SucceededMetadataFailed, SucceededRegistryFailed, RolledBack (weekly/monthly generation failed, the daily file is put back), Rejected.'
+    - subject: UserSeriesImportRequest
+      value: '`SymbolInput`, `Mode` (NewSeries | AppendToExisting), `Bars`, `InsertOptions` (`UserSeriesInsertMode` ByTimestamp | Prepend | Append | AtIndex | BeforeTimestamp | AfterTimestamp; `UserSeriesAdjustment` StrictValidate | ShiftSuffix | InterpolateGap; `UserSeriesConflictPolicy` Fail | SkipIncoming | OverwriteExisting; `Index`, `AnchorDate`), `Metadata` (`UserSeriesMetadataInput`: ShortName, LongName, Region, Sector, Industry, Currency, Tag, Notes, Reminder; null fields keep the stored value), `ExpectedFingerprint`, `ProvisionalDates` (the dates of `Bars` were generated, not read; the registry entry is marked when the stored entry or the request says so).'
+    - subject: SaveMetadataAsync
+      value: '`Task<UserSeriesMetadataSaveResult> SaveMetadataAsync(string symbolInput, UserSeriesMetadataInput, CancellationToken)`: only for a registered series (`ERR_NOT_USER_OWNED_SERIES` otherwise); writes through `SaveMetadataAsync` of the provider and reads the file back.'
+    - subject: DeleteSeriesAsync
+      value: '`Task<UserSeriesDeleteResult> DeleteSeriesAsync(string symbolInput, CancellationToken)`: registered series only; removes the registry entry first, then the D1, W1, MN1 and metadata files. Status Deleted | DeletedWithLeftovers (the file names that could not be removed) | Rejected (registry unreadable or not writable, not registered, invalid name). Never touches the master list or any watchlist.'
+    - subject: Parser
+      value: '`IUserSeriesImportParser.ParseFileAsync/Parse(UserSeriesParseOptions)` reads CSV, TSV, TXT and JSON (UTF-8, UTF-16 with a byte order mark); it validates every cell and never repairs; bars with dates read from the file stay in file order; the date is the calendar day written (a time part is read and dropped); volume is optional (empty = 0); the headers adjclose, adjustedclose, dividends, stocksplits and splits are ignored; `UserSeriesColumnMapping` chooses columns by index (`UserSeriesColumnMapping.GeneratedDateColumn` = -1 means no date column, valid only with `ProvisionalStartDate`).'
+    - subject: Parser - top row and files without a header
+      value: 'With `HasHeader` null, the top row is data when its first cell is a date, when it holds four or more plain numbers, or when it holds only numbers, dates and blanks; otherwise it is the header. Without a header the columns that hold something are Date, Open, High, Low, Close[, Volume] in this order; when the first of them is a plain number there is no date column (Open, High, Low, Close[, Volume]) and a start date is required.'
+    - subject: Parser - generated (provisional) dates
+      value: '`ProvisionalStartDate` replaces every date. It is the day of the newest row: by default the top valid row gets it and the k-th valid row below gets start - k calendar days; with `ProvisionalOldestFirst` true the bottom valid row gets it and every valid row above is one day earlier. `Bars` are returned oldest first in both cases. Rows left out do not use a day. A generated day outside the allowed range is `ERR_DATE_OUT_OF_RANGE` (position 0 with `ProvisionalOldestFirst`).'
+    - subject: Parse result facts about dates
+      value: '`DatesGenerated`; `HasTimeOfDay`; `IsIntraday` (a day repeats among rows with a time of day); `FirstDateCell` (the date written in the top valid row).'
+    - subject: UserSeriesTablePreview
+      value: '`UserSeriesRawTable? ReadRaw(content, format, hasHeader, maxRows)`: the first rows as text with `Headers`, `ColumnCount` and `EmptyColumns` (empty in the whole file); null for JSON, undecodable or malformed content. `Build(raw, columns, provisionalStart = null, oldestFirstRowCount = null)`: per cell whether it can be read, with the same rules as the parser; `oldestFirstRowCount` (readable rows of the whole file) dates an oldest-first file from its bottom.'
+    - subject: User time series lists
+      value: '`WatchlistProfile IWatchlistManager.CreateUserSeriesList(string name, IndicatorColor color)` creates a profile with `IsUserSeriesList` true; `WatchlistProfile.IsWatchlist` (derived, not stored) is true only for a profile that is neither a portfolio nor a user series list.'
+    - subject: Guard
+      value: '`IUserSeriesGuard.IsReserved(symbol)` (prefix) and `IsUserSeriesAsync(symbol, ct)` (prefix or registry; an unreadable registry leaves the prefix).'
+  terms:
+    - subject: Safety bounds (`UserSeriesImportLimits`, not configurable)
+      value: 'Dates 1900-01-01 to 2100-12-31; 75,000 rows per file and per series; 16 MiB per file; 1,000 series; metadata file 4 MiB, 256 characters per field and 10,000 for Notes; 100 listed row errors; JSON depth 8.'
+    - subject: Error codes
+      value: 'Text form `ERR_` plus the upper snake case of `UserSeriesErrorCode` (FormatUnknown, EncodingInvalid, ImportSizeExceeded, RowLimitExceeded, SeriesRowLimitExceeded, CsvMalformed, JsonMalformed, MappingMissingColumn, MappingAmbiguous, RowColumnCount, DateFormat, DateOutOfRange, NumberFormat, CellEmpty, OhlcvInvariant, NoValidRows, DuplicateIncomingTimestamp, IncomingNotSorted, SymbolInvalid, SymbolConflictMarketData, SymbolExists, NotUserOwnedSeries, ExistingSeriesReadFailed, ExistingSeriesChanged, InvalidOptionCombination, TargetIndexOutOfRange, InsertTimestampOrder, DuplicateTimestamp, TimestampUnderflow, TimestampOverflow, InsertGapInsufficient, InsertGapNotApplicable, StorageReadOnly, RegistryUnreadable, UserSeriesLimit, WriteVerifyFailed, TimeframeGenerationFailed, MetadataWriteFailed, MetadataFieldInvalid).'
+    - subject: Registry file
+      value: '`{ "schemaVersion": 1, "series": [ { symbol, createdUtc, updatedUtc, rowCount, firstDate, lastDate, provisionalDates } ] }`, symbol in ordinal order, written atomically; `provisionalDates` is always written and a missing value reads as false; a missing file is an empty registry; an unreadable file or an invalid schema makes writers refuse (`ERR_REGISTRY_UNREADABLE`).'
+  precondition:
+    - 'Every writer holds the gate of the registry file, then the gate of the daily file; none takes the metadata gate while holding it except through `SaveMetadataAsync` and `DeleteStoredMetadataAsync`.'
+  postcondition:
+    - 'A user series is never synchronized: the application and the Python update scripts refuse it (see SA_ARCHITECTURE_RULES section 14).'
+verification:
+- 'Tests/StockAnalyzer.Core.Tests/Services/UserSeries/'
+- 'Tests/StockAnalyzer.Avalonia.Tests/ViewModels/UserTimeSeriesImportViewModelTests.cs'
+- 'Tests/StockAnalyzer.Avalonia.Tests/ViewModels/TickerListViewModelUserSeriesNodeTests.cs'
+- 'Tests/StockAnalyzer.Avalonia.Tests/ViewModels/TickerListViewModelUserSeriesListTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Services/WatchlistUserSeriesListTests.cs'
 ```

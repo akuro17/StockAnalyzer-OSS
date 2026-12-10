@@ -759,8 +759,9 @@ public class ScreenerValueExtractor : IScreenerValueExtractor
                     }
                 }
 
-                // An indicator that compares two tickers reads the comparison symbol's bars from the scan's shared set. Without a set (or a symbol) it is
-                // given none: the instance is cached per thread, so a set an earlier scan gave it must not outlive that scan.
+                // An indicator that compares two tickers reads the comparison symbol's bars from the scan's shared set, on the dates both symbols have.
+                // Without a set (or a symbol) it is given none: the instance is cached per thread, so a set an earlier scan gave it must not outlive that scan.
+                string? comparisonSymbol = null;
                 if (indicator is ICrossTickerIndicator crossTicker)
                 {
                     if (config.TimeFrame != TimeFrame.D1)
@@ -770,7 +771,14 @@ public class ScreenerValueExtractor : IScreenerValueExtractor
                         return null;
                     }
 
-                    crossTicker.SetSecondaryCandles(!string.IsNullOrWhiteSpace(crossTicker.ComparisonSymbol) ? secondary?.Get(crossTicker.ComparisonSymbol) : null);
+                    if (string.IsNullOrWhiteSpace(crossTicker.ComparisonSymbol))
+                    {
+                        crossTicker.SetSecondaryCandles(null);
+                    }
+                    else
+                    {
+                        comparisonSymbol = crossTicker.ComparisonSymbol;
+                    }
                 }
 
                 // An indicator that consumes universe breadth reads the pre-fetched breadth result from the scan's shared context.
@@ -793,7 +801,15 @@ public class ScreenerValueExtractor : IScreenerValueExtractor
                     universeBreadth.SetUniverseBreadth(breadthResult, effectiveTimeFrame);
                 }
 
-                var result = indicator.Calculate(candles);
+                // The bars are matched by date: weekly and monthly bars carry their period start, so that is also a match by period.
+                var result = comparisonSymbol is null
+                    ? indicator.Calculate(candles)
+                    : CrossTickerCommonDateCalculator.Calculate(
+                        indicator,
+                        candles,
+                        secondary?.Get(comparisonSymbol),
+                        TimeFrame.D1,
+                        secondary?.MaxGapBars ?? Models.Settings.CrossTickerAlignmentSettings.DefaultMaxGapBars);
                 if (result != null && result.IsSuccessful)
                 {
                     if (!IndicatorOutputSeriesResolver.TryResolveSeries(result, config.IndicatorType, config.OutputName, (PriceType?)null, out var series))

@@ -195,7 +195,8 @@ public static class IndicatorTimeframeCalculator
 
     /// <summary>
     /// Runs <paramref name="indicator"/> on the bars of <paramref name="effectiveFrame"/> from <paramref name="cache"/>,
-    /// binding <paramref name="secondaryHigherFrameCandles"/> onto cross-ticker indicators before execution when provided,
+    /// calculating a cross-ticker indicator on the periods it shares with <paramref name="secondaryHigherFrameCandles"/> when provided
+    /// (<see cref="CrossTickerCommonDateCalculator"/>, restarting after more than <paramref name="maxGapBars"/> unshared periods),
     /// and aligns the result onto the chart.
     /// </summary>
     public static async Task<IIndicatorResult> CalculateAsync(
@@ -206,7 +207,8 @@ public static class IndicatorTimeframeCalculator
         IReadOnlyList<CoreCandleData>? secondaryHigherFrameCandles,
         ResolvedPerformanceResources? profileResources = null,
         ICollection<string>? profileWarnings = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        int maxGapBars = CrossTickerAlignmentSettings.DefaultMaxGapBars)
     {
         var own = cache.Get(effectiveFrame);
         if (own is null)
@@ -214,29 +216,20 @@ public static class IndicatorTimeframeCalculator
             return IndicatorResult.Failure(IndicatorTimeframeMessages.InsufficientAggregatedBars);
         }
 
+        IIndicatorResult ownResult;
         if (secondaryHigherFrameCandles is not null
             && indicator is ICrossTickerIndicator crossInd
             && !string.IsNullOrWhiteSpace(crossInd.ComparisonSymbol))
         {
-            CoreCandleData?[] wrapped;
-            if (secondaryHigherFrameCandles.Count == 0)
+            var wrapped = new CoreCandleData?[secondaryHigherFrameCandles.Count];
+            for (int i = 0; i < wrapped.Length; i++)
             {
-                wrapped = System.Array.Empty<CoreCandleData?>();
-            }
-            else
-            {
-                wrapped = new CoreCandleData?[secondaryHigherFrameCandles.Count];
-                for (int i = 0; i < secondaryHigherFrameCandles.Count; i++)
-                {
-                    wrapped[i] = secondaryHigherFrameCandles[i];
-                }
+                wrapped[i] = secondaryHigherFrameCandles[i];
             }
 
-            crossInd.SetSecondaryCandles(wrapped);
+            ownResult = CrossTickerCommonDateCalculator.Calculate(indicator, own.Candles, wrapped, effectiveFrame, maxGapBars);
         }
-
-        IIndicatorResult ownResult;
-        if (profileResources is not null && indicator is IProfileAwareIndicator profileAware)
+        else if (profileResources is not null && indicator is IProfileAwareIndicator profileAware)
         {
             ownResult = profileAware.CalculateWithProfile(own.Candles, profileResources, profileWarnings, cancellationToken);
         }

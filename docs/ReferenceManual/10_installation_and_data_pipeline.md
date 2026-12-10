@@ -159,6 +159,8 @@ python verify_data.py AAPL
 The canonical form of a symbol is: trimmed, upper case, with every `.` replaced by `-`. Examples: `7203.T` becomes `7203-T`; `brk.b` becomes `BRK-B`.
 
 - The scripts also append `-T` to a bare 4-character Japanese code (a digit followed by three digits or upper-case letters, such as `7203` or `285A`).
+- A symbol is validated **before** it is converted to the canonical form, and the converted result is validated again. A symbol that fails either check is rejected.
+- In a request to the data provider, a trailing `-` suffix of one to three letters is sent with a `.` (`7203-T` is requested as `7203.T`). Some names contain the hyphen themselves (the share class `BRK-B`), so when the dotted spelling returns nothing (no daily bars, or for metadata no `shortName`), the script tries the hyphenated spelling once. If that also returns nothing, it tries the dotted spelling with a leading `^` (index symbols) once.
 - Parquet file names use the canonical form: `Data/Daily/7203-T.parquet`, `Data/Metadata/7203-T.meta.parquet`.
 - A leading `^` (index symbols such as `^GSPC`) and a `=` (currency pairs such as `JPY=X`) are kept.
 - When a file with the old dotted name exists (for example `7203.T.parquet`), the scripts still find it: a lookup tries the canonical name, the name with and without the leading `^`, and the `.` / `-` spellings of both.
@@ -196,7 +198,7 @@ A metadata file holds one row per symbol. Twelve columns hold **percentages** an
 - `update_metadata.py` writes the values as the provider returns them (ratios, without conversion) and **does not write `metadata_version`**: the column is never carried over from an existing file. A file written by the script is therefore read as version 1 and shown correctly.
 - Therefore never copy the `metadata_version` column, or the twelve columns alone, from one file to another: a value in the wrong scale is displayed 100 times too small or 100 times too large.
 - All other numeric columns (for example `debt_to_equity`) are not scaled by the version.
-- **`metadata_last_updated`** is a timestamp without a time zone, stored with microsecond precision (Parquet `Timestamp(us)`, not UTC-adjusted). `update_metadata.py` writes it as null. When the application loads a metadata file whose value is null, it fills in the current UTC time and saves the file.
+- **`metadata_last_updated`** is a timestamp without a time zone, stored with microsecond precision (Parquet `Timestamp(us)`, not UTC-adjusted). `update_metadata.py` writes the UTC time of the fetch. When the application reads a metadata file whose value is null, it does not fill it in and does not write the file back.
 - A file written by an older version can hold this column as an all-null integer or null-typed column. It is rewritten with the timestamp type the next time `update_metadata.py`, the legacy-dot migration or the 52-week refresh of `update_daily.py` writes the file; there is no bulk conversion. A value that is not null is never converted.
 - When `update_metadata.py` refreshes a file it keeps every column that is not provider-managed (the user columns such as `tag`, notes, reminders, strategy prices and flags) from the existing file, using the first row. `tag` is stored as text.
 
@@ -220,10 +222,21 @@ How each step treats an invalid bar:
 
 | Step | Treatment |
 |---|---|
-| Download (`update_daily.py`) | Checks the bars it has just fetched. Logs a warning for the first 5 invalid bars of the batch (date, open, high, low, close, volume, reasons) and a count for the rest. **Keeps every row** ("stored as fetched"); nothing is repaired or removed. |
+| Download (`update_daily.py`) | Checks the bars it has just fetched, after the cleaning described below this table. Logs a warning for the first 5 invalid bars of the batch (date, open, high, low, close, volume, reasons) and a count for the rest. The check **keeps every row** ("stored as fetched"); it repairs and removes nothing. |
 | `verify_data.py` | Prints `Invalid OHLCV bars: N` for the whole stored file. |
 | MCP tool `sa_get_symbol_coverage` | Reports `invalidBarCount` per time frame and `firstInvalidBarDate` (the oldest invalid bar). |
 | Backtest tools | Refuse to run when a stored bar of the symbol is invalid: the error `INVALID_ARGUMENT` names the symbol, the first invalid bar and its violation codes. The message advises checking `sa_get_symbol_coverage` and re-fetching the symbol's history. No automatic repair is made. |
+
+### Cleaning of fetched rows
+
+Before the check, the download changes some of the rows it has fetched:
+
+1. A row without a date or without a close is dropped.
+2. A missing open takes the close.
+3. A missing high takes the larger of open and close, and a missing low takes the smaller.
+4. A missing volume becomes 0.
+
+When an open, high, low or volume had to be filled, a warning gives the number of affected rows and sample dates. Dropped rows are not reported.
 
 Check `invalidBarCount` with `sa_get_symbol_coverage` before you run a backtest on a symbol.
 

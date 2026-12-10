@@ -8,6 +8,8 @@ Grid search over the numbers of one backtest: runs every combination of paramete
 
 Fill rules: see the Execution model section of sa_run_backtest; minTrades defaults to 1, so raise it for edge validation. profitFactor swings widely when lossTrades is very small; read it together with lossTrades, winRate and payoffRatio.
 
+**Two-ticker conditions**: all 18 indicators with isCrossTicker can be a side. The run must be D1 (otherwise UNSUPPORTED_TIMEFRAME) and such a side takes no other frame (INVALID_ARGUMENT); other sides may use W1 or MN1. ComparisonSymbol is required (INVALID_ARGUMENT) except for Correlation, CrossCorrelation and RankCorrelation, where blank means Price vs Volume. It must be stored (SYMBOL_NOT_FOUND), at most 4 different ones per call (LIMIT_EXCEEDED), and one without any daily bar is INSUFFICIENT_MARKET_DATA. The indicator is calculated on the dates both symbols have; on other bars the condition is false. warnings has one sentence per comparison symbol with a missing bar: "Comparison data missing: {symbol} has no daily bar on {M} of {N} evaluation bars." With outOfSampleStartDate, M and N add the in-sample and out-of-sample bars (in-sample alone when nothing was ranked), so N differs from the out-of-sample bar count. Both symbols are paired by date: a comparison market that closes after the next open of the traded market gives look-ahead.
+
 ## Arguments (`inputSchema`)
 
 | Argument | Type | Req | Constraints / Default | Description |

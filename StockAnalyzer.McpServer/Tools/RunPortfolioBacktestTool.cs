@@ -45,6 +45,7 @@ internal sealed class RunPortfolioBacktestTool : IMcpTool
     private readonly ITickerGroupResolver _groupResolver;
     private readonly SymbolResolver _symbols;
     private readonly BacktestConditionBinder _conditions;
+    private readonly ScreenerComparisonSymbolResolver _comparisonSymbols;
     private readonly McpLimits _limits;
     private readonly McpResultHandleStore _resultHandles;
     private readonly bool _compactDefaults;
@@ -62,6 +63,7 @@ internal sealed class RunPortfolioBacktestTool : IMcpTool
         _groupResolver = groupResolver;
         _symbols = symbols;
         _conditions = conditions;
+        _comparisonSymbols = new ScreenerComparisonSymbolResolver(gateway, symbols, limits);
         _limits = limits;
         _resultHandles = resultHandles ?? new McpResultHandleStore();
         _compactDefaults = compactDefaults;
@@ -71,6 +73,7 @@ internal sealed class RunPortfolioBacktestTool : IMcpTool
 
     public string Description =>
         $"Runs an independent-sleeves equal-capital portfolio backtest across 1..{_limits.MaxPortfolioBacktestSymbols} symbols (symbols, groupId, or {McpResultHandleStore.SymbolsFromResultIdArgument}) using conditions or templateId; supports {BacktestReportJson.CompactReportArgument}. Read-only (heavy). " +
+        BacktestComparisonSupport.TimingNote + " " +
         ToolJson.DocLink(Name);
 
     public bool IsHeavy => true;
@@ -209,6 +212,9 @@ internal sealed class RunPortfolioBacktestTool : IMcpTool
             settings = settings with { RiskManagement = BacktestSettingsBinder.FromTemplate(saved.RiskManagement) };
         }
 
+        string conditionSource = templateText is null ? ConditionsArgument : TemplateIdArgument;
+        await _comparisonSymbols.ResolveAsync(conditions.ComparisonSymbols, conditionSource, allowUnregistered, universeWarnings, cancellationToken).ConfigureAwait(false);
+
         // 6. Capital Allocation per Sleeve (D-11c: exact decimal division)
         decimal totalCapital = settings.Configuration.InitialCapital;
         decimal sleeveCapital = totalCapital / symbolCount;
@@ -300,6 +306,10 @@ internal sealed class RunPortfolioBacktestTool : IMcpTool
                 // Without a valid index the failing symbol is unknown: say so rather than naming the first one.
                 BacktestRunSnapshot? failing = index is { } at && at >= 0 && at < snapshotsToRun.Count ? snapshotsToRun[at] : null;
                 throw BacktestOverflowReport.ForSingleRun(failing?.Symbol, failing?.Configuration);
+            }
+            catch (ComparisonDataUnavailableException error)
+            {
+                throw BacktestComparisonSupport.MissingData(error, conditionSource);
             }
             catch (ArgumentException error)
             {
@@ -449,6 +459,8 @@ internal sealed class RunPortfolioBacktestTool : IMcpTool
             advisoryWarnings.Add(sampleAdvisory);
         }
         BacktestAdvisory.AppendBacktestAdvisories(advisoryWarnings, settings.Configuration);
+        advisoryWarnings.AddRange(BacktestComparisonSupport.SentencesAcross(
+            sleeveHolders.Where(h => h.Artifact is not null).Select(h => h.Artifact!.Result.ComparisonCoverage), "symbols"));
 
         return ToolJson.Build(writer =>
         {

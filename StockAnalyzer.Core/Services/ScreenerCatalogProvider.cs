@@ -32,8 +32,12 @@ public class ScreenerCatalogProvider : IScreenerCatalogProvider
     public IReadOnlyList<ScreenerCatalogItem> GetCatalogItemsForScreener(IIndicatorFactory? indicatorFactory, bool includeFiledColumns)
         => BuildCatalogItems(indicatorFactory, ScreenerIndicatorEligibility.IsTypeBlocked, includeCrossSectionalColumns: true, includeFiledColumns: includeFiledColumns);
 
+    /// <inheritdoc />
+    public IReadOnlyList<ScreenerCatalogItem> GetCatalogItemsForBacktest(IIndicatorFactory? indicatorFactory = null)
+        => BuildCatalogItems(indicatorFactory, BacktestRunIndicatorEligibility.IsTypeBlocked);
+
     /// <summary>
-    /// The one catalog builder; the two public members differ only in which indicator types they leave out and in the cross-sectional columns
+    /// The one catalog builder; the public catalog members differ only in which indicator types they leave out and in the cross-sectional columns
     /// (<see cref="ScreenerCrossSectionalColumns"/>), which only the Screener offers: they need the scan's universe, which a backtest or a scatter metric does not have.
     /// </summary>
     private IReadOnlyList<ScreenerCatalogItem> BuildCatalogItems(

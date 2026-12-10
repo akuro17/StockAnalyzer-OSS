@@ -26,6 +26,11 @@ public interface IWatchlistManager
     WatchlistProfile CreateProfile(string name, IndicatorColor color, bool isPortfolio = false);
 
     /// <summary>
+    /// Creates a new list of imported user time series (<see cref="WatchlistProfile.IsUserSeriesList"/>). A separate member so that <see cref="CreateProfile"/> keeps its meaning.
+    /// </summary>
+    WatchlistProfile CreateUserSeriesList(string name, IndicatorColor color);
+
+    /// <summary>
     /// Updates the name of a watchlist profile.
     /// </summary>
     void UpdateProfileName(Guid profileId, string name);

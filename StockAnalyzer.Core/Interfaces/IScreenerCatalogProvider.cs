@@ -22,8 +22,8 @@ public interface IScreenerCatalogProvider
 
     /// <summary>
     /// The catalog of the Screener itself (the Screener tab and the MCP screener): <see cref="GetCatalogItems"/> plus the indicators that compare two symbols and that the
-    /// Screener evaluates although the Backtest refuses them (<c>ScreenerIndicatorEligibility</c>). The Backtest selection and the Scatter registration keep using
-    /// <see cref="GetCatalogItems"/>, which also lists the optional-comparison types (the Backtest selection filters those out itself).
+    /// Screener evaluates (<c>ScreenerIndicatorEligibility</c>). The Scatter registration keeps using <see cref="GetCatalogItems"/>, which of those only lists the
+    /// optional-comparison types; the Backtest selection uses <see cref="GetCatalogItemsForBacktest"/>.
     /// A provider written before this member existed answers with <see cref="GetCatalogItems"/>.
     /// </summary>
     /// <param name="indicatorFactory">Optional indicator factory for dynamic settings generation.</param>
@@ -35,6 +35,13 @@ public interface IScreenerCatalogProvider
     /// </summary>
     IReadOnlyList<ScreenerCatalogItem> GetCatalogItemsForScreener(IIndicatorFactory? indicatorFactory, bool includeFiledColumns)
         => GetCatalogItemsForScreener(indicatorFactory);
+
+    /// <summary>
+    /// The catalog of the Backtest condition selection: every indicator a backtest run accepts (<c>BacktestRunIndicatorEligibility</c>), the ones that compare
+    /// two symbols included. A provider written before this member existed answers with <see cref="GetCatalogItems"/>.
+    /// </summary>
+    /// <param name="indicatorFactory">Optional indicator factory for dynamic settings generation.</param>
+    IReadOnlyList<ScreenerCatalogItem> GetCatalogItemsForBacktest(IIndicatorFactory? indicatorFactory = null) => GetCatalogItems(indicatorFactory);
 
     /// <summary>
     /// Gets default indicator settings for a specified indicator type.

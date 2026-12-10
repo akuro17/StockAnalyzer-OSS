@@ -11,7 +11,7 @@ Adds one transaction to the portfolio ledger under `portfolio.lock` and records 
 - **Tickers tab**: a transaction of a new ticker appears in the aggregate portfolio view of the application and is not added to the Watchlist/Tickers-tab portfolio profiles.
 - **Currency rule**: trade rows (`Long`, `ExitLong`, `Short`, `ExitShort`) for the same stored ticker spelling and side (`Long`/`ExitLong` vs `Short`/`ExitShort`) across full history must use one currency.
 - **Non-USD currency**: requires `exchangeRateToUsd` (> 0). `USD` transactions must omit `exchangeRateToUsd`.
-- **Requires protocol marker**: `portfolio.protocol.json` must already exist from running the current StockAnalyzer application.
+- **Requires protocol marker**: `portfolio.protocol.json` must already exist in the data folder. The current StockAnalyzer application creates it when it loads or saves the portfolio (with the default panel layout the portfolio is loaded at startup; if your layout has no Portfolio tab, open one). For a data folder that has no saved portfolio, a person can instead run the MCP server with `--init-portfolio`. The MCP session and its tools never create it.
 
 Output: `{"status": "added" | "alreadyExists", "transactionId": string, "revision": string}`.
 

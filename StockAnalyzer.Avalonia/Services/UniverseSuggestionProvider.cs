@@ -79,7 +79,7 @@ public interface IUniverseSuggestionProvider
 /// <summary>
 /// In-memory synchronous provider over <see cref="ITickerStateStore.Groups"/> for <c>UniverseGroupId</c>.
 /// Excludes <see cref="AllTickersNode"/>, <see cref="CategoryNode"/>, <see cref="CustomCategoryNode"/>, <see cref="ActionNode"/>,
-/// and ticker metadata Tags per owner specification.
+/// the whole <see cref="UserSeriesNode"/> subtree (user lists and the filters below them), and ticker metadata Tags per owner specification.
 /// </summary>
 public sealed class UniverseSuggestionProvider : IUniverseSuggestionProvider
 {
@@ -183,6 +183,9 @@ public sealed class UniverseSuggestionProvider : IUniverseSuggestionProvider
         foreach (var node in nodes)
         {
             if (node == null) continue;
+
+            // The user time series node, its lists and the filters below them are not offered as a universe (like the other screens).
+            if (node is UserSeriesNode) continue;
 
             if (TryCreateSuggestion(node, parentNode, out var suggestion) && visited.Add(node.Id))
             {

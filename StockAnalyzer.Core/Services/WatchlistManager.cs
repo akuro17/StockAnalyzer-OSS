@@ -67,6 +67,17 @@ public class WatchlistManager : IWatchlistManager
         return newProfile;
     }
 
+    public WatchlistProfile CreateUserSeriesList(string name, IndicatorColor color)
+    {
+        var newProfile = new WatchlistProfile(Guid.NewGuid(), name, color, isUserSeriesList: true);
+        lock (_lock)
+        {
+            _profiles.Add(newProfile);
+        }
+        OnWatchlistsChanged();
+        return newProfile;
+    }
+
     public void UpdateProfileName(Guid profileId, string name)
     {
         if (string.IsNullOrWhiteSpace(name)) return;

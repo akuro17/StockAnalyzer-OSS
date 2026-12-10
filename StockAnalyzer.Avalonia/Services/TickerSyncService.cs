@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using CommunityToolkit.Mvvm.Messaging;
 using StockAnalyzer.Avalonia.Common;
 using StockAnalyzer.Avalonia.ViewModels;
+using StockAnalyzer.Core.Interfaces;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Services;
 
@@ -23,6 +24,7 @@ public class TickerSyncService : ITickerSyncService
     private readonly IMessenger _messenger;
     private readonly ILogger<TickerSyncService> _logger;
     private readonly StorageFeatureGate _storageGate;
+    private readonly IUserSeriesGuard? _userSeriesGuard;
 
     public TickerSyncService(
         IPythonService pythonService,
@@ -33,8 +35,10 @@ public class TickerSyncService : ITickerSyncService
         IMessenger? messenger = null,
         ILogger<TickerSyncService>? logger = null,
         StockAnalyzer.Core.Common.IDataStorageState? dataStorageState = null,
-        StockAnalyzer.Core.Services.Analysis.IMarketBreadthSeriesProvider? marketBreadthSeriesProvider = null)
+        StockAnalyzer.Core.Services.Analysis.IMarketBreadthSeriesProvider? marketBreadthSeriesProvider = null,
+        IUserSeriesGuard? userSeriesGuard = null)
     {
+        _userSeriesGuard = userSeriesGuard;
         _storageGate = new StorageFeatureGate(dataStorageState);
         _pythonService = pythonService;
         _dialogService = dialogService;
@@ -46,10 +50,24 @@ public class TickerSyncService : ITickerSyncService
         _logger = logger ?? NullLogger<TickerSyncService>.Instance;
     }
 
-    public Task SyncSingleTickerAsync(string symbol, Func<Task>? onSyncedAsync = null)
+    public async Task SyncSingleTickerAsync(string symbol, Func<Task>? onSyncedAsync = null)
     {
-        if (string.IsNullOrEmpty(symbol)) return Task.CompletedTask;
+        if (string.IsNullOrEmpty(symbol)) return;
 
+        // An imported user series is never fetched, trimmed or replaced by the vendor sync: say so before the progress window opens (before any bar is deleted).
+        if (_userSeriesGuard != null && await _userSeriesGuard.IsUserSeriesAsync(symbol))
+        {
+            await _dialogService.ShowAlertAsync(
+                LocalizationManager.Instance["Dialog_Error"] ?? "Error",
+                string.Format(LocalizationManager.Instance["TickerSync_UserSeriesProtected"], symbol));
+            return;
+        }
+
+        await StartSingleTickerSyncAsync(symbol, onSyncedAsync);
+    }
+
+    private Task StartSingleTickerSyncAsync(string symbol, Func<Task>? onSyncedAsync)
+    {
         // The callers are buttons of other windows (chart sync, ticker notes) that do not know the storage state: refuse here, before the
         // progress window opens, and say why instead of letting every item fail with a write error.
         if (!_storageGate.IsAvailable)

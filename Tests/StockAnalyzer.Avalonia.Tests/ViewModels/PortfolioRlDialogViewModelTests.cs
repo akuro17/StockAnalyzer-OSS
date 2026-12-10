@@ -288,6 +288,24 @@ public sealed class PortfolioRlDialogViewModelTests : IDisposable
     }
 
     [Fact]
+    public async Task TheUserSeriesNode_AndEverythingBelowIt_IsNotASource()
+    {
+        var (vm, _, _, store) = Create();
+        store.Groups.AddRange(UserSeriesTreeOtherScreensTests.TreeWithUserSeries(out var watchlistNode).Groups);
+
+        await vm.InitializeAsync();
+
+        static IEnumerable<PortfolioSourceTreeItem> Flatten(IEnumerable<PortfolioSourceTreeItem> items) =>
+            items.SelectMany(i => new[] { i }.Concat(Flatten(i.Children)));
+        var names = Flatten(vm.SourceTree).Select(i => i.Name).ToList();
+        Assert.Contains(watchlistNode.DisplayName, names);
+        Assert.Empty(names.Intersect(UserSeriesTreeOtherScreensTests.HiddenNames));
+        Assert.DoesNotContain(vm.Sources, s => s.Name.Contains(UserSeriesTreeOtherScreensTests.ListName) || s.Name.Contains(UserSeriesTreeOtherScreensTests.FilterUnderListName)
+            || s.Name.Contains(UserSeriesTreeOtherScreensTests.FilterUnderParentName));
+        Assert.DoesNotContain(vm.Sources, s => s.Descriptor.Kind == RlSourceKind.SavedFilter);
+    }
+
+    [Fact]
     public async Task SelectingASourceChecksTheSelectionOnce()
     {
         var (vm, _, resolver, store) = Create();

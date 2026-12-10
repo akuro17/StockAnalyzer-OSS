@@ -368,7 +368,7 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
             sources.Add(new ScreenerTargetSource(TargetSourceType.AllTickers, allTickersLabel));
 
             var profiles = _watchlistManager.GetAllProfiles();
-            var watchlists = profiles.Where(p => !p.IsPortfolio).OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToList();
+            var watchlists = profiles.Where(p => p.IsWatchlist).OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToList();
             if (watchlists.Count > 0)
             {
                 string wlHeader = LocalizationManager.Instance["TargetSource_WatchlistHeader"] ?? "Watchlists";
@@ -580,7 +580,7 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
                     {
                         // Parent category selection ("Watchlists" or "Portfolios")
                         var isPortfolioCategory = (source.Type == TargetSourceType.Portfolio);
-                        var profiles = _watchlistManager.GetAllProfiles().Where(p => p.IsPortfolio == isPortfolioCategory);
+                        var profiles = _watchlistManager.GetAllProfiles().Where(p => isPortfolioCategory ? p.IsPortfolio : p.IsWatchlist);
                         var categoryTickers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                         foreach (var profile in profiles)
                         {

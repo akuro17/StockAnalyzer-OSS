@@ -89,7 +89,7 @@ public sealed record TickerGroupTree(
         };
         roots.Add(allTickersRoot);
 
-        // 2. Watchlists root and sorted children (!IsPortfolio)
+        // 2. Watchlists root and sorted children (IsWatchlist)
         var watchlistsRoot = new MutableNode
         {
             Id = TickerGroupIds.Watchlists,
@@ -100,7 +100,7 @@ public sealed record TickerGroupTree(
             Rules = null
         };
         var watchlistProfiles = (settings.WatchlistProfiles ?? new List<WatchlistProfile>())
-            .Where(p => !p.IsPortfolio)
+            .Where(p => p.IsWatchlist)
             .OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
             .ThenBy(p => p.Id)
             .ToList();
@@ -251,11 +251,26 @@ public sealed record TickerGroupTree(
 
         if (settings.TagFilters != null)
         {
+            // The user time series node and its lists are not part of this tree; a filter saved under one of them is left out on purpose (it is not a dropped filter).
+            var userSeriesParentIds = new HashSet<Guid> { TickerGroupIds.UserSeries };
+            foreach (var profile in settings.WatchlistProfiles ?? new List<WatchlistProfile>())
+            {
+                if (profile.IsUserSeriesList)
+                {
+                    userSeriesParentIds.Add(profile.Id);
+                }
+            }
+
             foreach (var filter in settings.TagFilters)
             {
                 if (filter.ParentId == Guid.Empty)
                 {
                     droppedFilterCount++;
+                    continue;
+                }
+
+                if (userSeriesParentIds.Contains(filter.ParentId))
+                {
                     continue;
                 }
 

@@ -6,6 +6,7 @@
              xmlns:vm="using:StockAnalyzer.Avalonia.ViewModels.Backtest"
              xmlns:models="using:StockAnalyzer.Core.Models.Screener"
              xmlns:controls="using:StockAnalyzer.Avalonia.Views.Controls"
+             xmlns:ui="using:StockAnalyzer.Avalonia.Common"
              xmlns:converters="using:StockAnalyzer.Avalonia.Converters"
              xmlns:c="clr-namespace:StockAnalyzer.Avalonia.Common;assembly=StockAnalyzer.Avalonia"
              xmlns:templates="using:StockAnalyzer.Core.Models.Templates"
@@ -431,12 +432,35 @@
                                             Classes="ModeSwitch" Height="36" Padding="0" Margin="-1,0,0,0" CornerRadius="0,4,4,0"
                                             Theme="{Binding IsTargetPositionShort, Converter={x:Static converters:BoolToButtonThemeConverter.Instance}}"/>
                                 </Grid>
-                                <Button Content="{l:Localize Btn_ConditionRoleEntry}" Command="{Binding AddEntryConditionCommand}" Width="80" Height="36" FontSize="{DynamicResource BaseFontSize}" Theme="{DynamicResource PrimaryButtonStyle}"
+                                <!-- The theme's padding (15,8) leaves too little room for the label in an 80x36 button, so it was cut off; MinWidth lets a longer label widen it. -->
+                                <Button Content="{l:Localize Btn_ConditionRoleEntry}" Command="{Binding AddEntryConditionCommand}" MinWidth="80" Height="36" Padding="4,0" FontSize="{DynamicResource BaseFontSize}" Theme="{DynamicResource PrimaryButtonStyle}"
+                                        ToolTip.Tip="{Binding ConditionBlockedReason}" ToolTip.ShowOnDisabled="True"
                                         AutomationProperties.AutomationId="Backtest_Condition_AddEntry"/>
-                                <Button Content="{l:Localize Btn_ConditionRoleExit}" Command="{Binding AddExitConditionCommand}" Width="80" Height="36" FontSize="{DynamicResource BaseFontSize}" Theme="{DynamicResource PrimaryButtonStyle}"
+                                <Button Content="{l:Localize Btn_ConditionRoleExit}" Command="{Binding AddExitConditionCommand}" MinWidth="80" Height="36" Padding="4,0" FontSize="{DynamicResource BaseFontSize}" Theme="{DynamicResource PrimaryButtonStyle}"
+                                        ToolTip.Tip="{Binding ConditionBlockedReason}" ToolTip.ShowOnDisabled="True"
                                         AutomationProperties.AutomationId="Backtest_Condition_AddExit"/>
-                                <Button Content="{l:Localize Btn_ConditionRoleBoth}" Command="{Binding AddBothConditionCommand}" Width="80" Height="36" FontSize="{DynamicResource BaseFontSize}" Theme="{DynamicResource PrimaryButtonStyle}"/>
+                                <Button Content="{l:Localize Btn_ConditionRoleBoth}" Command="{Binding AddBothConditionCommand}" MinWidth="80" Height="36" Padding="4,0" FontSize="{DynamicResource BaseFontSize}" Theme="{DynamicResource PrimaryButtonStyle}"
+                                        ToolTip.Tip="{Binding ConditionBlockedReason}" ToolTip.ShowOnDisabled="True"/>
                             </StackPanel>
+
+                            <!-- Why the three Add buttons are disabled for a two-symbol indicator (also their tooltip, section 29 of SA_UI_INTERACTION). -->
+                            <TextBlock Text="{Binding ConditionBlockedReason}" TextWrapping="Wrap"
+                                       IsVisible="{Binding ConditionBlockedReason, Converter={x:Static ObjectConverters.IsNotNull}}"
+                                       FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Semantic.Warning}"
+                                       AutomationProperties.AutomationId="Backtest_Condition_BlockedReason"/>
+
+                            <!-- Market time difference of a two-symbol indicator, once for both sides: the caution stays visible, the "?" only holds the explanation and an example. -->
+                            <Grid ColumnDefinitions="*,Auto" AutomationProperties.AutomationId="Backtest_Condition_TimingNote">
+                                <Grid.IsVisible>
+                                    <MultiBinding Converter="{x:Static BoolConverters.Or}">
+                                        <Binding Path="IsLeftConditionTimingNoteVisible"/>
+                                        <Binding Path="IsRightConditionTimingNoteVisible"/>
+                                    </MultiBinding>
+                                </Grid.IsVisible>
+                                <TextBlock Grid.Column="0" Text="{l:Localize Backtest_TwoTicker_TimingNote}" TextWrapping="Wrap"
+                                           FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Semantic.Warning}" VerticalAlignment="Center"/>
+                                <controls:HelpTip Grid.Column="1" Margin="{x:Static ui:HelpTipUiLayout.LabelGapMargin}" Text="{l:Localize Backtest_TwoTicker_TimingHelp}"/>
+                            </Grid>
                         </StackPanel>
                     </Border>
 

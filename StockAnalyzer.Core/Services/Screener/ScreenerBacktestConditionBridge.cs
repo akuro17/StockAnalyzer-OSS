@@ -312,7 +312,23 @@ public static class ScreenerBacktestConditionBridge
                 $"{sidePath}: TimeFrame '{frame}' is finer than primaryFrame '{primaryFrame}'."));
         }
 
-        BacktestIndicatorViolationReason violation = BacktestIndicatorEligibility.Check(side.IndicatorType, side.OutputName);
+        bool comparesTwoSymbols = ScreenerIndicatorEligibility.IsTwoTickerType(side.IndicatorType);
+        if (comparesTwoSymbols && primaryFrame != TimeFrame.D1)
+        {
+            issues.Add(new ConditionConversionIssue(
+                sidePath,
+                ConditionConversionIssueCode.UnsupportedTimeframe,
+                $"{sidePath}: {BacktestComparisonRequests.DailyRunRequiredMessage(side.IndicatorType)}"));
+        }
+        else if (comparesTwoSymbols && frame != TimeFrame.D1)
+        {
+            issues.Add(new ConditionConversionIssue(
+                sidePath,
+                ConditionConversionIssueCode.UnsupportedTimeframe,
+                $"{sidePath}: {BacktestComparisonRequests.DailyFrameOnlyMessage(side.IndicatorType, frame)}"));
+        }
+
+        BacktestIndicatorViolationReason violation = BacktestRunIndicatorEligibility.Check(side.IndicatorType, side.OutputName);
         if (violation == BacktestIndicatorViolationReason.NonCausal)
         {
             issues.Add(new ConditionConversionIssue(
@@ -360,6 +376,17 @@ public static class ScreenerBacktestConditionBridge
                 sidePath,
                 ConditionConversionIssueCode.ParameterBindingFailed,
                 $"{sidePath}: {ex.GetType().Name}: {ex.Message}"));
+            return null;
+        }
+
+        if (comparesTwoSymbols
+            && BacktestComparisonRequests.NamedSymbol(configuredParameters) is null
+            && !ScreenerComparisonSymbols.IsComparisonSymbolOptional(side.IndicatorType))
+        {
+            issues.Add(new ConditionConversionIssue(
+                sidePath,
+                ConditionConversionIssueCode.ParameterBindingFailed,
+                $"{sidePath}: {BacktestComparisonRequests.SymbolRequiredMessage(side.IndicatorType)}"));
             return null;
         }
 

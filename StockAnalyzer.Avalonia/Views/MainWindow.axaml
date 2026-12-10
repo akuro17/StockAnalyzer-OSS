@@ -249,6 +249,7 @@
                         <Separator/>
                         <MenuItem Header="{l:Localize Menu_AddChartPanel}" Command="{Binding AddPanelChartCommand}"/>
                         <MenuItem Header="{l:Localize TickerList_AddTicker}" AutomationProperties.AutomationId="Menu_AddTicker" Command="{Binding TickerListViewModel.AddTickerToMasterCommand}" ToolTip.Tip="{Binding TickerListViewModel.StorageDisabledToolTip}" ToolTip.ShowOnDisabled="True"/>
+                        <MenuItem Header="{l:Localize UserSeriesImport_Menu}" AutomationProperties.AutomationId="Menu_ImportUserSeries" Command="{Binding TickerListViewModel.ImportUserSeriesCommand}" ToolTip.Tip="{Binding TickerListViewModel.StorageDisabledToolTip}" ToolTip.ShowOnDisabled="True"/>
                         <Separator/>
                         <MenuItem Header="{l:Localize Menu_McpServer}" AutomationProperties.AutomationId="Menu_McpServer" Command="{Binding StartMcpServerCommand}"/>
                         <MenuItem Header="{l:Localize Menu_ThemeSettings}" AutomationProperties.AutomationId="Menu_ThemeSettings" Command="{Binding OpenThemeSettingsCommand}"/>

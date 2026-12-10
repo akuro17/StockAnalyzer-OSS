@@ -1178,7 +1178,6 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         var extendedCandlesSnapshot = _extendedCalculationCandles;
         var extendedLookbackSnapshot = _extendedLookbackBarCount;
         var dispatcher = _dispatcherService;
-        var alignerService = _comparisonDataAligner;
         var dataService = _dataService;
 
         if (snapshotCandles.Count == 0 || snapshotSettings.Count == 0)
@@ -1338,42 +1337,35 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                         }
 
 
-                        // 2. Align external comparison symbols (if any)
+                        // 2. Load external comparison symbols (if any): their own stored bars, the whole history (a symbol that trades on more days than the
+                        // chart's needs more bars to cover the same dates). The pipeline calculates on the dates both symbols have; nothing is filled in.
                         if (externalSymbols.Count > 0)
                         {
-                            var aligner = alignerService ?? new ComparisonDataAligner(dataService);
+                            var requested = externalSymbols
+                                .Distinct(StringComparer.OrdinalIgnoreCase)
+                                .Take(Core.Models.Watchlist.WatchlistConstants.MaxRelativePerformanceTargets)
+                                .ToList();
                             try
                             {
-                                int alignCandleCount = extensionActive ? targetCandles.Count : snapshotCandles.Count;
-                                var alignedData = await aligner.AlignAsync(symbol, externalSymbols, coreTimeFrame, alignCandleCount, cts.Token).ConfigureAwait(false);
-                                if (alignedData != null && alignedData.Series.Count > 0)
+                                var loaded = await ScreenerSecondaryCandles.LoadForSpellingsAsync(
+                                    dataService,
+                                    requested,
+                                    coreTimeFrame,
+                                    0,
+                                    cts.Token,
+                                    onSymbolError: static (sym, ex) => System.Diagnostics.Debug.WriteLine($"Error loading indicator comparison data for {sym}: {ex.Message}")).ConfigureAwait(false);
+                                foreach (var sym in requested)
                                 {
-                                    foreach (var sym in externalSymbols)
+                                    if (loaded.Get(sym) is { } bars)
                                     {
-                                        if (alignedData.Series.TryGetValue(sym, out var candleArray) && candleArray != null)
-                                        {
-                                            var coreCandles = new List<CoreCandleData?>(candleArray.Length);
-                                            for (int i = 0; i < candleArray.Length; i++)
-                                            {
-                                                var c = candleArray[i];
-                                                if (c.HasValue)
-                                                {
-                                                    coreCandles.Add(new CoreCandleData(c.Value.Timestamp, c.Value.Open, c.Value.High, c.Value.Low, c.Value.Close, c.Value.Volume));
-                                                }
-                                                else
-                                                {
-                                                    coreCandles.Add(null);
-                                                }
-                                            }
-                                            secondaryCandlesBySymbol[sym] = coreCandles;
-                                        }
+                                        secondaryCandlesBySymbol[sym] = bars;
                                     }
                                 }
                             }
                             catch (OperationCanceledException) { return; }
                             catch (Exception ex)
                             {
-                                System.Diagnostics.Debug.WriteLine($"Error aligning indicator comparison data: {ex.Message}");
+                                System.Diagnostics.Debug.WriteLine($"Error loading indicator comparison data: {ex.Message}");
                             }
                         }
                     }

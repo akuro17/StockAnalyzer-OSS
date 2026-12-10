@@ -36,6 +36,7 @@ public static class StockAnalyzerOptionsServiceCollectionExtensions
         services.Configure<PythonPackageCheckSettings>(configuration.GetSection(PythonPackageCheckSettings.SectionName));
         services.Configure<DrawingInteractionSettings>(configuration.GetSection("DrawingInteraction"));
         services.Configure<RenderingSettings>(configuration.GetSection(RenderingSettings.SectionName));
+        services.Configure<CrossTickerAlignmentSettings>(configuration.GetSection(CrossTickerAlignmentSettings.SectionName));
         return services;
     }
 

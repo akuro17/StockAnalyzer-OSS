@@ -141,18 +141,11 @@ public sealed class ScreenerBacktestConditionBridgeTests
             "EntryLong.children[0].left",
             ConditionConversionIssueCode.IneligibleIndicatorNonCausal);
 
-        // 7. IneligibleIndicatorSynchronousUnsupported (covers both SynchronousCalculationUnsupported and CrossTickerUnsupported)
+        // 7. IneligibleIndicatorSynchronousUnsupported (a market-wide indicator has no value for one symbol)
         AssertSingleIssue(
-            ScreenerBacktestConditionBridge.Convert(Leaf(IndicatorSide(IndicatorType.PairRatio)), TimeFrame.D1, BacktestConditionSection.Entry, TradeSide.Long, limits),
+            ScreenerBacktestConditionBridge.Convert(Leaf(IndicatorSide(IndicatorType.MarketBreadth)), TimeFrame.D1, BacktestConditionSection.Entry, TradeSide.Long, limits),
             "EntryLong.children[0].left",
             ConditionConversionIssueCode.IneligibleIndicatorSynchronousUnsupported);
-        foreach (IndicatorType crossTicker in BacktestIndicatorEligibility.CrossTickerUnsupportedTypes)
-        {
-            AssertSingleIssue(
-                ScreenerBacktestConditionBridge.Convert(Leaf(IndicatorSide(crossTicker)), TimeFrame.D1, BacktestConditionSection.Entry, TradeSide.Long, limits),
-                "EntryLong.children[0].left",
-                ConditionConversionIssueCode.IneligibleIndicatorSynchronousUnsupported);
-        }
 
         // 8. FinerTimeframeThanPrimary
         AssertSingleIssue(
@@ -497,6 +490,46 @@ public sealed class ScreenerBacktestConditionBridgeTests
             withDisabledCorrupt, TimeFrame.D1, BacktestConditionSection.Entry, TradeSide.Long, limits);
         Assert.True(converted.Success);
         Assert.Single(converted.Tree!.EntryLong.Children);
+    }
+
+    [Fact]
+    public void TwoSymbolSide_ConvertsWithItsComparisonSymbol_AndReportsWhatABacktestCannotRun()
+    {
+        BacktestSettings limits = SmallLimits();
+        const string path = "EntryLong.children[0].left";
+        Dictionary<string, object> Spy() => new() { ["ComparisonSymbol"] = "SPY" };
+        ScreenerToBacktestConversionResult Convert(ScreenerConditionLeaf leaf, TimeFrame primaryFrame = TimeFrame.D1)
+            => ScreenerBacktestConditionBridge.Convert(leaf, primaryFrame, BacktestConditionSection.Entry, TradeSide.Long, limits);
+
+        ScreenerToBacktestConversionResult converted = Convert(Leaf(IndicatorSide(IndicatorType.PairRatio, parameters: Spy())));
+        Assert.True(converted.Success);
+        var convertedLeaf = Assert.IsType<BacktestConditionLeaf>(Assert.Single(converted.Tree!.EntryLong.Children));
+        Assert.Equal("SPY", Assert.IsType<CorePairRatioParameter>(convertedLeaf.Comparison.Left.Parameters).ComparisonSymbol);
+
+        // Without a symbol the correlations compare Price with Volume; every other two-symbol indicator needs one.
+        foreach (IndicatorType correlation in BacktestIndicatorEligibility.CrossTickerUnsupportedTypes)
+        {
+            Assert.True(Convert(Leaf(IndicatorSide(correlation))).Success, correlation.ToString());
+        }
+
+        ScreenerToBacktestConversionResult blank = Convert(Leaf(IndicatorSide(IndicatorType.PairRatio)));
+        AssertSingleIssue(blank, path, ConditionConversionIssueCode.ParameterBindingFailed);
+        Assert.Contains("'PairRatio' needs a ComparisonSymbol.", blank.Issues[0].Message);
+
+        ScreenerToBacktestConversionResult weeklySide = Convert(Leaf(IndicatorSide(IndicatorType.PairRatio, frame: TimeFrame.W1, parameters: Spy())));
+        AssertSingleIssue(weeklySide, path, ConditionConversionIssueCode.UnsupportedTimeframe);
+        Assert.Contains("daily bars only", weeklySide.Issues[0].Message);
+
+        ScreenerToBacktestConversionResult weeklyRun = Convert(
+            Leaf(IndicatorSide(IndicatorType.PairRatio, frame: TimeFrame.W1, parameters: Spy())), TimeFrame.W1);
+        AssertSingleIssue(weeklyRun, path, ConditionConversionIssueCode.UnsupportedTimeframe);
+        Assert.Contains("needs a daily (D1) backtest", weeklyRun.Issues[0].Message);
+
+        // A daily two-symbol side beside a weekly single-symbol side converts.
+        Assert.True(Convert(Leaf(
+            IndicatorSide(IndicatorType.PairRatio, parameters: Spy()),
+            targetMode: RightHandTargetMode.Indicator,
+            right: IndicatorSide(IndicatorType.SMA, frame: TimeFrame.W1))).Success);
     }
 
     private static void AssertSingleIssue(

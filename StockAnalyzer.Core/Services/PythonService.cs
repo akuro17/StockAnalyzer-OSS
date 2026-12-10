@@ -6,6 +6,8 @@ using Polly;
 using Polly.Retry;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using StockAnalyzer.Core.Interfaces;
+using StockAnalyzer.Core.Models.UserSeries;
 
 namespace StockAnalyzer.Core.Services
 {
@@ -57,14 +59,17 @@ namespace StockAnalyzer.Core.Services
 
         private readonly Common.IDataStorageState? _dataStorageState;
         private readonly IPerformanceProfileService? _performanceProfileService;
+        private readonly IUserSeriesGuard? _userSeriesGuard;
 
         public PythonService(
             IStockAnalyzerSettings settings,
             ILogger<PythonService>? logger = null,
             ITimeFrameParquetGenerator? timeframeGenerator = null,
             Common.IDataStorageState? dataStorageState = null,
-            IPerformanceProfileService? performanceProfileService = null)
+            IPerformanceProfileService? performanceProfileService = null,
+            IUserSeriesGuard? userSeriesGuard = null)
         {
+            _userSeriesGuard = userSeriesGuard;
             _dataStorageState = dataStorageState;
             _performanceProfileService = performanceProfileService;
             _settings = settings;
@@ -485,6 +490,8 @@ namespace StockAnalyzer.Core.Services
             if (!string.IsNullOrEmpty(symbol) && (!AttestedFileNames.IsPlain(symbol) || symbol.Contains(' ') || symbol.StartsWith('-')))
                 throw new ArgumentException($"Invalid ticker symbol '{symbol}'.", nameof(symbol));
 
+            await ThrowIfUserSeriesAsync(symbol, ct).ConfigureAwait(false);
+
             LogSyncActivity($"RunUpdatePipelineAsync START for {symbol}");
 
             await ExecuteUpdatePipelineCoreAsync(
@@ -499,6 +506,28 @@ namespace StockAnalyzer.Core.Services
                 "RunUpdatePipelineAsync",
                 progress,
                 ct).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Refuses a user series before any process starts (defence in depth: the GUI excludes user series from its sync lists first). Thrown outside the retry
+        /// pipeline, because that pipeline re-runs an <see cref="InvalidOperationException"/>. Without a guard (read-only host, tests) nothing is refused.
+        /// </summary>
+        private async Task ThrowIfUserSeriesAsync(string? symbol, CancellationToken ct)
+        {
+            if (_userSeriesGuard == null || string.IsNullOrEmpty(symbol))
+            {
+                return;
+            }
+
+            // The Python scripts accept a comma separated list, so each part is judged on its own.
+            foreach (string part in symbol.Split(','))
+            {
+                if (await _userSeriesGuard.IsUserSeriesAsync(part, ct).ConfigureAwait(false))
+                {
+                    LogSyncActivity($"RunUpdatePipelineAsync refused: '{part.Trim()}' is a user series.", LogLevel.Warning);
+                    throw new UserSeriesProtectedException(part.Trim());
+                }
+            }
         }
 
         /// <summary>
@@ -569,6 +598,8 @@ namespace StockAnalyzer.Core.Services
 
             if (!string.IsNullOrEmpty(symbol) && (!AttestedFileNames.IsPlain(symbol) || symbol.Contains(' ') || symbol.StartsWith('-')))
                 throw new ArgumentException($"Invalid ticker symbol '{symbol}'.", nameof(symbol));
+
+            await ThrowIfUserSeriesAsync(symbol, ct).ConfigureAwait(false);
 
             LogSyncActivity($"RunUpdatePipelineAsync (Config) START for {symbol}");
 

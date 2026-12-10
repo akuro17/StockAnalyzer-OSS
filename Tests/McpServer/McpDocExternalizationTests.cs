@@ -72,7 +72,9 @@ public sealed class McpDocExternalizationTests
         int defaultBytes = Encoding.UTF8.GetByteCount(defaultJson);
         // V-3 (2026-12-07 Run 8): adding sa_run_rebalance_backtest increased default tools/list from 113,593 to 116,137 bytes (+2,544 B;
         // +3,855 B cumulative over pre-Run-6 112,282 B); ceiling raised to nearest 500-B step (116,500 B <= 120,000 B cumulative limit).
-        Assert.True(defaultBytes < 116_500, $"Expected default tools/list under 116,500 bytes, got {defaultBytes} bytes.");
+        // Two-symbol backtests (2026-12-10): the look-ahead note in the four backtest tool descriptions raised it from 116,482 to 116,990 bytes
+        // (+508 B; +4,708 B cumulative over 112,282 B); ceiling raised to the next 500-B step (117,000 B).
+        Assert.True(defaultBytes < 117_000, $"Expected default tools/list under 117,000 bytes, got {defaultBytes} bytes.");
 
         int defaultDescriptionBytes = 0;
         foreach (JsonElement tool in defaultTools.EnumerateArray())

@@ -5,9 +5,9 @@ using StockAnalyzer.McpServer.Limits;
 namespace StockAnalyzer.McpServer.Tools;
 
 /// <summary>
-/// The one definition of how the comparison symbols a screener condition names are checked (shared by sa_run_screener and sa_filter_tickers):
+/// The one definition of how the comparison symbols a condition names are checked (shared by sa_run_screener, sa_filter_tickers and the backtest tools):
 /// each must be a stored symbol, there are at most <see cref="McpLimits.MaxSecondarySymbolsPerCall"/> different ones, and a symbol that is also
-/// screened is allowed (it is compared with itself). With allowUnregistered a symbol that is not in the ticker list is accepted when it has stored daily bars.
+/// evaluated is allowed (it is compared with itself). With allowUnregistered a symbol that is not in the ticker list is accepted when it has stored daily bars.
 /// </summary>
 internal sealed class ScreenerComparisonSymbolResolver
 {

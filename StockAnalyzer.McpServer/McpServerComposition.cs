@@ -494,10 +494,14 @@ internal static class McpServerComposition
                 new SearchNotesTool(services.GetRequiredService<IReadOnlyNoteSource>(), limits, compactDefaults),
                 new ListUpcomingCatalystsTool(services.GetRequiredService<IReadOnlyNoteSource>(), limits, timeProvider),
                 activeWorkspaceTool,
-                new RunScreenerTool(gateway, groupResolver, screenerBinder, ScreenerValueExtractor.Default, templateAdvisor, settings, limits, resultHandles),
+                new RunScreenerTool(
+                    gateway, groupResolver, screenerBinder, ScreenerValueExtractor.Default, templateAdvisor, settings, limits, resultHandles,
+                    services.GetService<IOptions<StockAnalyzer.Core.Models.Settings.CrossTickerAlignmentSettings>>()),
                 new ListTemplatesTool(gateway, templateAdvisor, backtestBinder),
                 new RunBacktestTool(gateway, symbols, backtestBinder, limits, compactDefaults),
-                new ExtractSignalEventsTool(gateway, symbols, backtestBinder, factory, limits, compactDefaults),
+                new ExtractSignalEventsTool(
+                    gateway, symbols, backtestBinder, factory, limits, compactDefaults,
+                    services.GetService<IOptions<StockAnalyzer.Core.Models.Settings.CrossTickerAlignmentSettings>>()),
                 new DetectDivergencesTool(gateway, symbols, catalog, indicatorBinder, factory, limits),
                 new OptimizeBacktestTool(gateway, symbols, backtestBinder, limits, compactDefaults),
                 new RunWalkForwardTool(gateway, symbols, backtestBinder, limits, compactDefaults),

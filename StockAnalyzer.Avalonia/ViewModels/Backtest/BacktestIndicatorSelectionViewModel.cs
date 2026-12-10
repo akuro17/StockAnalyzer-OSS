@@ -14,6 +14,7 @@ using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Backtest.Configuration;
 using StockAnalyzer.Core.Models.Backtest.Engine;
 using StockAnalyzer.Core.Models.Indicators;
+using StockAnalyzer.Core.Models.Parameters;
 using StockAnalyzer.Core.Models.Screener;
 using StockAnalyzer.Core.Models.Templates;
 using StockAnalyzer.Core.Services;
@@ -276,6 +277,7 @@ public partial class BacktestIndicatorSelectionViewModel : ViewModelBase
     {
         IsConditionRightNumericMode = value == RightHandTargetMode.NumericValue;
         IsConditionRightIndicatorMode = value == RightHandTargetMode.Indicator;
+        RefreshConditionAvailability();
     }
 
     [RelayCommand]
@@ -303,6 +305,112 @@ public partial class BacktestIndicatorSelectionViewModel : ViewModelBase
 
     [ObservableProperty]
     private CoreIndicatorSettings? _leftConditionSettings;
+
+    /// <summary>True while the left side's indicator names a comparison symbol: the note about market time differences below the Add buttons is shown while either side does.</summary>
+    [ObservableProperty]
+    private bool _isLeftConditionTimingNoteVisible;
+
+    /// <summary>The right side's counterpart of <see cref="IsLeftConditionTimingNoteVisible"/>.</summary>
+    [ObservableProperty]
+    private bool _isRightConditionTimingNoteVisible;
+
+    partial void OnLeftConditionSettingsChanged(CoreIndicatorSettings? oldValue, CoreIndicatorSettings? newValue)
+        => FollowComparisonSymbol(oldValue, newValue);
+
+    partial void OnRightConditionSettingsChanged(CoreIndicatorSettings? oldValue, CoreIndicatorSettings? newValue)
+        => FollowComparisonSymbol(oldValue, newValue);
+
+    // The parameter form edits the parameter object in place, so the note follows that object, not only the selection.
+    private void FollowComparisonSymbol(CoreIndicatorSettings? previous, CoreIndicatorSettings? current)
+    {
+        if (previous?.ParameterObject is { } oldParameters) oldParameters.PropertyChanged -= OnConditionParameterChanged;
+        if (current?.ParameterObject is { } newParameters) newParameters.PropertyChanged += OnConditionParameterChanged;
+        RefreshTimingNotes();
+        RefreshConditionAvailability();
+    }
+
+    private void OnConditionParameterChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(ICrossTickerParameter.ComparisonSymbol)) return;
+        RefreshTimingNotes();
+        RefreshConditionAvailability();
+    }
+
+    /// <summary>
+    /// Why the configured comparison cannot be added (a two-symbol indicator without its comparison symbol, or on a weekly or monthly frame), or null.
+    /// A run whose own bars are not daily is refused when it is run, because the run's time frame can change after the condition was added.
+    /// </summary>
+    [ObservableProperty]
+    private string? _conditionBlockedReason;
+
+    private void RefreshConditionAvailability()
+    {
+        ConditionBlockedReason = DescribeBlockedCondition();
+        AddEntryConditionCommand.NotifyCanExecuteChanged();
+        AddExitConditionCommand.NotifyCanExecuteChanged();
+        AddBothConditionCommand.NotifyCanExecuteChanged();
+    }
+
+    private string? DescribeBlockedCondition()
+        => DescribeBlockedSide(LeftConditionCatalogItem, LeftConditionSettings, LeftConditionFrame)
+            ?? (ConditionTargetMode == RightHandTargetMode.Indicator
+                ? DescribeBlockedSide(RightConditionCatalogItem, RightConditionSettings, RightConditionFrame)
+                : null);
+
+    private string? DescribeBlockedSide(ScreenerCatalogItem? item, CoreIndicatorSettings? settings, BacktestConditionFrameOption? frame)
+        => item?.IndicatorType is IndicatorType type
+            ? DescribeBlockedSide(type, settings?.ParameterObject, frame?.Value, item.DisplayName)
+            : null;
+
+    private string? DescribeBlockedSide(IndicatorType type, CoreIndicatorParameterBase? parameters, TimeFrame? frame, string displayName)
+        => BacktestComparisonRequests.FirstSideViolation(type, parameters, frame) switch
+        {
+            BacktestComparisonRule.DailyFrameOnly => _localizationService.GetFormattedString(
+                "Backtest_Condition_TwoTickerOnlyDaily",
+                "{0} compares two symbols and reads daily bars only. Set its time frame to D1 or the same as the run.",
+                displayName),
+            BacktestComparisonRule.SymbolRequired => _localizationService.GetFormattedString(
+                "Backtest_Condition_TwoTickerNeedsSymbol",
+                "{0} needs a comparison symbol. Enter it in the parameters.",
+                displayName),
+            _ => null,
+        };
+
+    /// <summary>A saved template holds a side the editor would not let the user add (for example a file edited by hand).</summary>
+    private sealed class BlockedTemplateException : InvalidOperationException
+    {
+        public BlockedTemplateException(string reason) : base(reason)
+        {
+        }
+    }
+
+    private void ThrowIfASideIsBlocked(BacktestConditionTree tree)
+    {
+        foreach ((BacktestConditionSection section, TradeSide tradeSide) in BacktestConditionTree.CanonicalRoots)
+        {
+            foreach (BacktestConditionSide side in ConditionSeriesEvaluator.CollectActiveSides(tree.Root(section, tradeSide)))
+            {
+                string displayName = _allIndicatorItems.FirstOrDefault(i => i.IndicatorType == side.IndicatorType)?.DisplayName
+                    ?? side.IndicatorType.ToString();
+                if (DescribeBlockedSide(side.IndicatorType, side.Parameters, side.Frame, displayName) is { } reason)
+                {
+                    throw new BlockedTemplateException(reason);
+                }
+            }
+        }
+    }
+
+    private static string? DescribeTemplateError(Exception error) => (error as BlockedTemplateException)?.Message;
+
+    partial void OnLeftConditionFrameChanged(BacktestConditionFrameOption value) => RefreshConditionAvailability();
+
+    partial void OnRightConditionFrameChanged(BacktestConditionFrameOption value) => RefreshConditionAvailability();
+
+    private void RefreshTimingNotes()
+    {
+        IsLeftConditionTimingNoteVisible = BacktestComparisonRequests.NamedSymbol(LeftConditionSettings?.ParameterObject) is not null;
+        IsRightConditionTimingNoteVisible = BacktestComparisonRequests.NamedSymbol(RightConditionSettings?.ParameterObject) is not null;
+    }
 
     public ObservableCollection<string> LeftConditionAvailableOutputs { get; } = new();
 
@@ -495,10 +603,10 @@ public partial class BacktestIndicatorSelectionViewModel : ViewModelBase
 
     private void LoadCatalog()
     {
-        var items = _catalogProvider.GetCatalogItems(_indicatorFactory);
+        var items = _catalogProvider.GetCatalogItemsForBacktest(_indicatorFactory);
         _allIndicatorItems = items
             .Where(i => i.CategoryType == ScreenerItemCategoryType.Indicator)
-            .Where(i => i.IndicatorType is not IndicatorType type || !BacktestIndicatorEligibility.IsTypeBlocked(type))
+            .Where(i => i.IndicatorType is not IndicatorType type || !BacktestRunIndicatorEligibility.IsTypeBlocked(type))
             .ToList();
 
         NavGroups.Clear();
@@ -621,9 +729,9 @@ public partial class BacktestIndicatorSelectionViewModel : ViewModelBase
         else
         {
             settings = _catalogProvider.GetDefaultSettings(type, _indicatorFactory);
-            // Causality guard: hide series a backtest must not use (e.g. Ichimoku's ChikouSpan) - see BacktestIndicatorEligibility.
+            // Causality guard: hide series a backtest must not use (e.g. Ichimoku's ChikouSpan) - see BacktestRunIndicatorEligibility.
             outputs = _catalogProvider.GetOutputSeriesNames(type, _indicatorFactory)
-                .Where(outputName => BacktestIndicatorEligibility.IsAllowed(type, outputName))
+                .Where(outputName => BacktestRunIndicatorEligibility.IsAllowed(type, outputName))
                 .ToList();
         }
 
@@ -649,7 +757,8 @@ public partial class BacktestIndicatorSelectionViewModel : ViewModelBase
 
     private bool CanAddCondition() =>
         LeftConditionCatalogItem?.IndicatorType is not null &&
-        (ConditionTargetMode != RightHandTargetMode.Indicator || RightConditionCatalogItem?.IndicatorType is not null);
+        (ConditionTargetMode != RightHandTargetMode.Indicator || RightConditionCatalogItem?.IndicatorType is not null) &&
+        DescribeBlockedCondition() is null;
 
     /// <summary>2026-09-18: the separate "Add" button + Role picker were replaced with three
     /// direct action buttons (Entry/Exit/Both) - each commits the currently-configured Left/Right target
@@ -970,10 +1079,12 @@ public partial class BacktestIndicatorSelectionViewModel : ViewModelBase
             apply: t =>
             {
                 BacktestConditionTree domainTree = BacktestConditionTreeDtoMapper.ToTree(t.ConditionTree, ConditionTree.MaxDepth);
+                ThrowIfASideIsBlocked(domainTree);
                 ConditionTree.Load(domainTree);
                 ReplaceRiskManagementSettings(t.RiskManagement);
                 return Task.CompletedTask;
-            });
+            },
+            describeError: DescribeTemplateError);
     }
 
     [RelayCommand]
@@ -987,6 +1098,7 @@ public partial class BacktestIndicatorSelectionViewModel : ViewModelBase
             apply: t =>
             {
                 BacktestConditionTree incomingTree = BacktestConditionTreeDtoMapper.ToTree(t.ConditionTree, ConditionTree.MaxDepth);
+                ThrowIfASideIsBlocked(incomingTree);
 
                 // Check bounds before applying
                 foreach ((BacktestConditionSection section, TradeSide side) in BacktestConditionTree.CanonicalRoots)
@@ -1020,7 +1132,8 @@ public partial class BacktestIndicatorSelectionViewModel : ViewModelBase
                 }
 
                 return Task.CompletedTask;
-            });
+            },
+            describeError: DescribeTemplateError);
     }
 
     private static void AppendNodeToGroup(BacktestConditionGroupViewModel targetGroup, IBacktestConditionNode sourceNode)

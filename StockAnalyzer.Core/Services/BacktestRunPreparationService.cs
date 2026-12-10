@@ -9,6 +9,7 @@ using Microsoft.Extensions.Options;
 using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Backtest.Engine;
+using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Backtest.Engine;
 using StockAnalyzer.Core.Services.Backtest.Evaluation;
@@ -68,16 +69,34 @@ public sealed class YFinanceApproximateSourceUnavailableException : NotSupported
     }
 }
 
+/// <summary>A comparison symbol named by a two-symbol indicator has no stored daily bar at all, so the indicator could never have a value.</summary>
+public sealed class ComparisonDataUnavailableException : InvalidOperationException
+{
+    public ComparisonDataUnavailableException(IReadOnlyList<string> symbols)
+        : base($"No stored daily bars for comparison symbol(s): {string.Join(", ", symbols)}.")
+    {
+        Symbols = symbols;
+    }
+
+    /// <summary>The symbols without stored daily bars, in the spelling the strategy uses.</summary>
+    public IReadOnlyList<string> Symbols { get; }
+}
+
 /// <summary>Loads and validates every bar series using one owned button-time snapshot.</summary>
 public sealed class BacktestRunPreparationService : IBacktestRunPreparationService
 {
     private readonly IDataService _dataService;
     private readonly MarketDataSettings _marketDataSettings;
+    private readonly int _comparisonMaxGapBars;
 
-    public BacktestRunPreparationService(IDataService dataService, IOptions<MarketDataSettings>? marketDataSettings = null)
+    public BacktestRunPreparationService(
+        IDataService dataService,
+        IOptions<MarketDataSettings>? marketDataSettings = null,
+        IOptions<CrossTickerAlignmentSettings>? crossTickerSettings = null)
     {
         _dataService = dataService ?? throw new ArgumentNullException(nameof(dataService));
         _marketDataSettings = marketDataSettings?.Value ?? new MarketDataSettings();
+        _comparisonMaxGapBars = CrossTickerAlignmentSettings.Resolve(crossTickerSettings);
     }
 
     public Task<PreparedBacktestRun> PrepareAsync(BacktestRunSnapshot snapshot, CancellationToken cancellationToken)
@@ -156,6 +175,9 @@ public sealed class BacktestRunPreparationService : IBacktestRunPreparationServi
             activeRequests = ownedRequests;
         }
 
+        IReadOnlyList<BacktestComparisonInstrument> comparisonInstruments =
+            BacktestComparisonRequests.Validate(activeRequests, snapshot.Frame);
+
         HashSet<TimeFrame> foreignFrames = activeRequests
             .Where(request => request.Frame is { } frame && frame != snapshot.Frame)
             .Select(request => request.Frame!.Value)
@@ -179,6 +201,12 @@ public sealed class BacktestRunPreparationService : IBacktestRunPreparationServi
             }
         }
 
+        BacktestComparisonData? comparisonData = await LoadComparisonDataAsync(
+            comparisonInstruments,
+            snapshot.EvaluationEndUtc,
+            loadBars,
+            cancellationToken).ConfigureAwait(false);
+
         var input = new BacktestInput(
             bars,
             snapshot.Symbol,
@@ -188,7 +216,8 @@ public sealed class BacktestRunPreparationService : IBacktestRunPreparationServi
             snapshot.EvaluationEndUtc,
             evaluationStartIndex,
             evaluationStartIndex,
-            additionalBars);
+            additionalBars,
+            comparisonData);
 
         int? builtInPeriods = BacktestReportDefaults.BuiltIn.AnnualPeriodsByFrame.TryGetValue(snapshot.Frame, out int builtInValue)
             ? builtInValue
@@ -215,6 +244,26 @@ public sealed class BacktestRunPreparationService : IBacktestRunPreparationServi
         cancellationToken.ThrowIfCancellationRequested();
         return new PreparedBacktestRun(input, snapshot.Configuration, strategy, reportOptions, evaluationStartIndex, strategySpecification);
     }
+
+    // The daily bars of every comparison symbol up to the end of the evaluation period. A symbol without any stored bar is an error; a symbol whose
+    // bars all lie after the period is not: the run reports on how many bars the comparison was missing.
+    private Task<BacktestComparisonData?> LoadComparisonDataAsync(
+        IReadOnlyList<BacktestComparisonInstrument> instruments,
+        DateTime evaluationEndUtc,
+        Func<string, TimeFrame, Task<IReadOnlyList<CandleData>>> loadBars,
+        CancellationToken cancellationToken)
+        => BacktestComparisonRequests.LoadDataAsync(
+            instruments,
+            async symbol =>
+            {
+                IReadOnlyList<CandleData> stored = await loadBars(symbol, TimeFrame.D1).ConfigureAwait(false);
+                if (stored.Count == 0) return null;
+
+                ImmutableArray<CandleData> all = ImmutableArray.CreateRange(stored);
+                return all[..UpperBound(all, evaluationEndUtc)];
+            },
+            _comparisonMaxGapBars,
+            cancellationToken);
 
     private void EnsureYFinanceDailySource(TimeFrame frame)
     {

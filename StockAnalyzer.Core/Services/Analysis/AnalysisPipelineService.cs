@@ -6,12 +6,14 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using StockAnalyzer.Core.Analysis;
 using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Interfaces;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Analysis;
 using StockAnalyzer.Core.Models.Indicators;
+using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Utilities;
 
 namespace StockAnalyzer.Core.Services.Analysis;
@@ -46,6 +48,7 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
     private readonly IPerformanceProfileService? _performanceProfileService;
     private readonly IResourceBudgetCoordinator? _resourceBudgetCoordinator;
     private readonly ILogger<AnalysisPipelineService> _logger;
+    private readonly int _crossTickerMaxGapBars;
 
     public AnalysisPipelineService(
         IPythonService? pythonService = null,
@@ -55,8 +58,10 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
         IDynamicPeriodDriverService? dynamicPeriodDriverService = null,
         IMarketBreadthSeriesProvider? marketBreadthProvider = null,
         IPerformanceProfileService? performanceProfileService = null,
-        IResourceBudgetCoordinator? resourceBudgetCoordinator = null)
+        IResourceBudgetCoordinator? resourceBudgetCoordinator = null,
+        IOptions<CrossTickerAlignmentSettings>? crossTickerAlignment = null)
     {
+        _crossTickerMaxGapBars = CrossTickerAlignmentSettings.Resolve(crossTickerAlignment, logger);
         _reverseWatchService = new ReverseWatchAnalysisService();
         _pythonService = pythonService;
         _indicatorFactory = indicatorFactory ?? IndicatorFactory.Default;
@@ -80,8 +85,10 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
         IDynamicPeriodDriverService? dynamicPeriodDriverService = null,
         IMarketBreadthSeriesProvider? marketBreadthProvider = null,
         IPerformanceProfileService? performanceProfileService = null,
-        IResourceBudgetCoordinator? resourceBudgetCoordinator = null)
+        IResourceBudgetCoordinator? resourceBudgetCoordinator = null,
+        IOptions<CrossTickerAlignmentSettings>? crossTickerAlignment = null)
     {
+        _crossTickerMaxGapBars = CrossTickerAlignmentSettings.Resolve(crossTickerAlignment, logger);
         _pythonService = pythonService;
         _reverseWatchService = reverseWatchService;
         _indicatorFactory = indicatorFactory ?? IndicatorFactory.Default;
@@ -461,6 +468,10 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
                                 rawSecondaryCandlesBySymbol: null,
                                 CancellationToken.None)).GetAwaiter().GetResult();
                         }
+                        else if (indicator is ICrossTickerIndicator { ComparisonSymbol: var comparisonSymbol } && !string.IsNullOrWhiteSpace(comparisonSymbol))
+                        {
+                            indicatorResult = CalculateOnCommonDates(indicator, candles, secondaryCandlesBySymbol, comparisonSymbol, resolvedTimeFrame);
+                        }
                         else
                         {
                             if (indicator is IProfileAwareIndicator profileAware && _performanceProfileService is not null)
@@ -742,6 +753,10 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
                                 cancellationToken,
                                 indicatorWarnings).ConfigureAwait(false);
                         }
+                        else if (indicator is ICrossTickerIndicator { ComparisonSymbol: var comparisonSymbol } && !string.IsNullOrWhiteSpace(comparisonSymbol))
+                        {
+                            indicatorResult = CalculateOnCommonDates(indicator, candles, secondaryCandlesBySymbol, comparisonSymbol, timeFrame);
+                        }
                         else
                         {
                             if (indicator is IProfileAwareIndicator profileAware && _performanceProfileService is not null)
@@ -809,6 +824,16 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
 
         return result;
     }
+
+    /// <summary>An indicator that names a comparison symbol is calculated on the dates both symbols have (<see cref="CrossTickerCommonDateCalculator"/>).</summary>
+    private IIndicatorResult CalculateOnCommonDates(
+        ICoreIndicator indicator,
+        IReadOnlyList<CoreCandleData> candles,
+        IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData?>>? secondaryCandlesBySymbol,
+        string comparisonSymbol,
+        TimeFrame timeFrame)
+        => CrossTickerCommonDateCalculator.Calculate(
+            indicator, candles, ResolveSecondaryCandles(secondaryCandlesBySymbol, comparisonSymbol), timeFrame, _crossTickerMaxGapBars);
 
     /// <summary>
     /// The settings-level time-frame decision of one non-chained indicator. Cheap for the common case: Same as Chart without a self-owned frame returns
@@ -1163,7 +1188,8 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
             secondaryHigherFrameCandles,
             profileResources,
             profileWarnings,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            _crossTickerMaxGapBars).ConfigureAwait(false);
 
         if (profileWarnings is { Count: > 0 })
         {

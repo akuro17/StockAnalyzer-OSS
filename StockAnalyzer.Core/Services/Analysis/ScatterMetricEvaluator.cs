@@ -5,12 +5,14 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using StockAnalyzer.Core.Interfaces;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Analysis;
 using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Models.Screener;
+using StockAnalyzer.Core.Models.Settings;
 
 namespace StockAnalyzer.Core.Services.Analysis;
 
@@ -29,6 +31,7 @@ public sealed class ScatterMetricEvaluator : IScatterMetricEvaluator
     private readonly IScreenerCatalogProvider _catalogProvider;
     private readonly IIndicatorFactory _indicatorFactory;
     private readonly ILogger<ScatterMetricEvaluator> _logger;
+    private readonly int _crossTickerMaxGapBars;
 
     public ScatterMetricEvaluator(
         IDataService dataService,
@@ -37,8 +40,10 @@ public sealed class ScatterMetricEvaluator : IScatterMetricEvaluator
         IStockAnalyzerSettings settings,
         IScreenerCatalogProvider catalogProvider,
         IIndicatorFactory? indicatorFactory = null,
-        ILogger<ScatterMetricEvaluator>? logger = null)
+        ILogger<ScatterMetricEvaluator>? logger = null,
+        IOptions<CrossTickerAlignmentSettings>? crossTickerAlignment = null)
     {
+        _crossTickerMaxGapBars = CrossTickerAlignmentSettings.Resolve(crossTickerAlignment, logger);
         _dataService = dataService ?? throw new ArgumentNullException(nameof(dataService));
         _marketDataProviders = marketDataProviders ?? Array.Empty<IMarketDataProvider>();
         _extractor = extractor ?? throw new ArgumentNullException(nameof(extractor));
@@ -182,7 +187,7 @@ public sealed class ScatterMetricEvaluator : IScatterMetricEvaluator
 
     /// <summary>
     /// The comparison-symbol bars of the Day metrics: one load per call of every instrument the Day metrics name (<see cref="ScreenerComparisonSymbols.Inspect(IEnumerable{ScreenerIndicatorSideConfig?})"/>),
-    /// <see cref="TimeFrame.D1"/>, with the larger of the two Day metrics' Screener requirements (0 = all history when either asks for it: the rule of <see cref="LoadPlan.Create"/>).
+    /// <see cref="TimeFrame.D1"/>, their whole history (count 0): a comparison symbol that trades on more days than a ticker needs more bars to cover the same dates.
     /// </summary>
     private async Task<ComparisonBars> LoadComparisonBarsAsync(ScatterMetricDefinition x, ScatterMetricDefinition y, CancellationToken ct)
     {
@@ -193,9 +198,8 @@ public sealed class ScatterMetricEvaluator : IScatterMetricEvaluator
             return ComparisonBars.None;
         }
 
-        int count = dayMetrics.Any(metric => RequiredCount(metric) == 0) ? 0 : dayMetrics.Max(RequiredCount);
         IScreenerSecondaryCandles secondary = await ScreenerSecondaryCandles
-            .LoadForSpellingsAsync(_dataService, requirement.Spellings, TimeFrame.D1, count, ct)
+            .LoadForSpellingsAsync(_dataService, requirement.Spellings, TimeFrame.D1, 0, ct, _crossTickerMaxGapBars)
             .ConfigureAwait(false);
         string[] missing = requirement.Symbols.Where(symbol => secondary.Get(symbol) is null).ToArray();
         return new ComparisonBars(secondary, missing);

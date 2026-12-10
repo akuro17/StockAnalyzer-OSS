@@ -196,7 +196,8 @@ public sealed class TemplateCrudHelper<TTemplate>
         Action<TemplateValidationResult>? onInvalid = null,
         Action<Exception>? onError = null,
         Action? onApplied = null,
-        bool reportErrors = true)
+        bool reportErrors = true,
+        Func<Exception, string?>? describeError = null)
     {
         ArgumentNullException.ThrowIfNull(template);
         ArgumentNullException.ThrowIfNull(apply);
@@ -224,7 +225,7 @@ public sealed class TemplateCrudHelper<TTemplate>
         catch (Exception ex) when (reportErrors)
         {
             onError?.Invoke(ex);
-            _toastService?.ShowNotification(LocalizationManager.Instance[append ? MsgAppendError : MsgLoadError]);
+            _toastService?.ShowNotification(describeError?.Invoke(ex) ?? LocalizationManager.Instance[append ? MsgAppendError : MsgLoadError]);
         }
         finally
         {

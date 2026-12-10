@@ -14,6 +14,7 @@ from symbol_validator import (
     validate_and_canonicalize_ticker,
 )
 from update_metadata import normalize_metadata_last_updated
+from user_series_guard import split_user_series, warn_protected
 import argparse
 import json
 
@@ -474,6 +475,11 @@ def main():
     if args.ticker:
         # Support multiple comma separated tickers just in case, or just one
         tickers = [t for t in args.ticker.split(",") if t.strip()]
+        # An imported user series is never a sync target (its file would be fetched into or replaced): skip it, and do nothing at all when nothing else was asked for.
+        tickers, protected = split_user_series(tickers, DATA_ROOT)
+        warn_protected("update_daily.py", protected)
+        if protected and not tickers:
+            return
     else:
         tickers = load_tickers()
 

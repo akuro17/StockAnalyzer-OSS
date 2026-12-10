@@ -181,9 +181,9 @@ public sealed class CatalogToolsTests
     }
 
     [Fact]
-    public async Task ScreenerEligibilityIsReportedBesideTheUnchangedBacktestEligibility_AndOnlyTheTwoSymbolTypesDiffer()
+    public async Task ScreenerEligibilityIsReportedBesideBacktestEligibility_AndBothAllowTheTwoSymbolTypes()
     {
-        // G-1 / G1-T4b: the new field follows the Screener's rule; backtestEligibility is the Backtest's and does not change.
+        // G-1 / G1-T4b: the new field follows the Screener's rule. Two-symbol backtests (D-1): the Backtest runs these types too.
         IndicatorType[] twoSymbol = BacktestIndicatorEligibility.SynchronousCalculationUnsupportedTypes
             .Where(type => Factory.IsRegistered(type) && Factory.Create(type) is ICrossTickerIndicator)
             .ToArray();
@@ -195,7 +195,7 @@ public sealed class CatalogToolsTests
         foreach (IndicatorType type in twoSymbol)
         {
             JsonElement entry = Indicator(response, type.ToString());
-            Assert.Equal("SynchronousCalculationUnsupported", entry.GetProperty("backtestEligibility").GetString());
+            Assert.Equal("Allowed", entry.GetProperty("backtestEligibility").GetString());
             Assert.Equal("Allowed", entry.GetProperty("screenerEligibility").GetString());
             Assert.True(entry.GetProperty("isCrossTicker").GetBoolean());
         }
@@ -203,7 +203,7 @@ public sealed class CatalogToolsTests
         foreach (IndicatorType type in BacktestIndicatorEligibility.CrossTickerUnsupportedTypes)
         {
             JsonElement entry = Indicator(response, type.ToString());
-            Assert.Equal("CrossTickerUnsupported", entry.GetProperty("backtestEligibility").GetString());
+            Assert.Equal("Allowed", entry.GetProperty("backtestEligibility").GetString());
             Assert.Equal("Allowed", entry.GetProperty("screenerEligibility").GetString());
             Assert.True(entry.GetProperty("isCrossTicker").GetBoolean());
         }

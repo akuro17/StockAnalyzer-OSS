@@ -1405,6 +1405,7 @@ public class TrainingWizardViewModelTests : IDisposable
         public IReadOnlyList<WatchlistProfile> GetAllProfiles() => _profiles;
         public WatchlistProfile? GetProfileById(Guid profileId) => _profiles.FirstOrDefault(p => p.Id == profileId);
         public WatchlistProfile CreateProfile(string name, IndicatorColor color, bool isPortfolio = false) => throw new NotImplementedException();
+        public WatchlistProfile CreateUserSeriesList(string name, IndicatorColor color) => throw new NotImplementedException();
         public void UpdateProfileName(Guid profileId, string name) { }
         public void DeleteProfile(Guid profileId) { }
         public void AddTickerToProfile(Guid profileId, string ticker) { }

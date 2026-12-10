@@ -42,6 +42,12 @@ public enum WarningCode
     /// One warning per cancelled order, at the bar whose close names the cancellation (breach bar + 1). Diagnostic count only: it never changes a fill, a trade or a fingerprint. Append-only.
     /// </summary>
     StaleBreachOrderCancelled = 7,
+
+    /// <summary>
+    /// A comparison symbol of a two-symbol indicator has no daily bar on some evaluation bars, where the indicator therefore has no value (the condition using it is false there).
+    /// One warning per affected indicator request, at the first such bar. It never changes a fingerprint. Append-only.
+    /// </summary>
+    ComparisonBarsMissing = 8,
 }
 
 /// <summary>

@@ -5,6 +5,7 @@ import logging
 import argparse
 import threading
 from symbol_validator import is_well_formed_ticker
+from user_series_guard import split_user_series, warn_protected
 
 # Setup Logging
 logging.basicConfig(
@@ -136,6 +137,16 @@ def main():
             if not is_well_formed_ticker(t):
                 logging.error(f"Invalid ticker in --ticker: {t!r}")
                 sys.exit(1)
+
+        # An imported user series is never a sync target. When nothing else was asked for the pipeline has nothing to do and succeeds. The pipeline knows no data folder, so it judges by the reserved prefix (the registry lists only prefixed symbols); the scripts it starts read the registry themselves.
+        kept, protected = split_user_series([t for t in args.ticker.split(",") if t.strip()])
+        warn_protected("update_pipeline.py", protected)
+        if protected:
+            if not kept:
+                print("PROGRESS:100")
+                sys.stdout.flush()
+                return
+            args.ticker = ",".join(kept)
 
     print("PROGRESS:0")
     sys.stdout.flush()

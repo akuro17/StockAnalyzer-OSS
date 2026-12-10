@@ -10,6 +10,8 @@ By default only notes created through sa_create_note can be changed. The owner c
 
 `expectedRevision` must be the unchanged `revision` from sa_get_note or from the last write. If the note was changed meanwhile (also in the application) the call is CONFLICT and writes nothing. A call whose values already equal the stored ones answers `unchanged`, even with an old revision. If the text holds image tokens (`[[note-image:...]]`), the new text must hold the same ones. The previous content is kept in the change journal until the note is deleted for good; there is no undo screen.
 
+A revision is an opaque 64-character lowercase hexadecimal string; pass it back as you received it. A date-time revision obtained from version 1.0.261206-1 or earlier is not accepted (`CONFLICT` for a call that would change the note); read the note again to get the current one.
+
 Output: `{"status": "updated" | "unchanged", "noteId": string, "revision": string, "updatedAt": "yyyy-MM-ddTHH:mm:ss", "hashtagCount": int, "linkUrlCount": int}`.
 
 ## Arguments (`inputSchema`)
@@ -32,7 +34,7 @@ At least one field or `clearFields` entry is required; a field cannot be set and
 ```json
 {
   "noteId": "3f2b8c1e-5d4a-4e7f-9b6c-1a2d3e4f5a6b",
-  "expectedRevision": "2026-12-05T10:20:30.1234567+09:00",
+  "expectedRevision": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
   "body": "Revised view #earnings"
 }
 ```

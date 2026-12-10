@@ -17,7 +17,7 @@ namespace StockAnalyzer.Avalonia.Tests;
 [Collection("LocalizationSharedState")]
 public class MainWindowToolsMenuTests
 {
-    /// <summary>The Tools menu in the owner's order: 3 tools, the two model groups, the tab and ticker actions, then the application's own windows; 3 separators, 4 groups.</summary>
+    /// <summary>The Tools menu in the owner's order: 3 tools, the two model groups, the tab and ticker actions, then the application's own windows; 3 separators, 4 groups. Import Time Series sits directly below Add Ticker (owner placement, user time series T6).</summary>
     [AvaloniaFact]
     public void ToolsMenu_HasTheFourGroupsInTheOwnerOrder()
     {
@@ -44,22 +44,23 @@ public class MainWindowToolsMenuTests
             "-",
             ToolsMenuUiConstants.ModelTraining, ToolsMenuUiConstants.ModelExecution,
             "-",
-            "TabWindow", "Menu_AddTicker",
+            "TabWindow", "Menu_AddTicker", "Menu_ImportUserSeries",
             "-",
             "Menu_McpServer", "Menu_ThemeSettings", "DiagnosticLogs",
         };
 
-        Assert.Equal(14, children.Count);                                   // 11 items + 3 separators
+        Assert.Equal(15, children.Count);                                   // 12 items + 3 separators
         Assert.Equal(expected, children.Select(Identify));
-        Assert.Equal(new[] { 4, 7, 10 }, children.Select((c, i) => (c, i)).Where(t => t.c is Separator).Select(t => t.i));   // none first, last or adjacent
+        Assert.Equal(new[] { 4, 7, 11 }, children.Select((c, i) => (c, i)).Where(t => t.c is Separator).Select(t => t.i));   // none first, last or adjacent
 
         Assert.Equal("DSL Workbench", LocalizationManager.Instance.Get("Menu_DslWorkbench"));
         Assert.Equal("DSL Workbench", LocalizationManager.Instance.Get("DslWorkbench_Title"));
 
-        // Add Ticker stays right after Tab Window and right before a separator.
+        // Add Ticker stays right after Tab Window; the import item is directly below it and right before a separator.
         int addTicker = expected.ToList().IndexOf("Menu_AddTicker");
         Assert.Equal("TabWindow", Identify(children[addTicker - 1]));
-        Assert.IsType<Separator>(children[addTicker + 1]);
+        Assert.Equal("Menu_ImportUserSeries", Identify(children[addTicker + 1]));
+        Assert.IsType<Separator>(children[addTicker + 2]);
     }
 
     [AvaloniaFact]

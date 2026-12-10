@@ -457,6 +457,6 @@ This section is written by hand and is not part of the generated catalog above.
 - **Value**: `RSI = 100 - 100 / (1 + avgGain / avgLoss)`. When `avgLoss` is 0, the value is 100 if `avgGain` is greater than 0, and 50 if `avgGain` is 0 as well.
 - **Unit**: oscillator, range 0 to 100, calculated in `decimal`.
 - **Missing prices**: a bar whose price or whose previous price is missing outputs no value. Before the first average is complete, a missing price restarts the count of the first `Period` changes; after the first average is complete, the averages are kept and the calculation continues at the next bar whose price and previous price are both present.
-- **Long series**: the calculation can be split into segments that run in parallel. A segment that does not start at bar 0 begins `5 * Period` bars before its first output bar to warm up its averages.
+- **Long series**: the calculation runs in one sequential pass from the first bar of the series; it is not split into segments that run in parallel.
 - **One definition**: the `RSI` type is implemented by one class. Every consumer that creates the indicator through the indicator factory (chart, Screener conditions, backtest conditions, MCP indicator tools) uses this definition.
 - **Legacy SQL path**: the obsolete DuckDB SQL translation of Screener criteria (`SqlConditionTranslator`) uses a rolling simple-window approximation and is not part of this definition. The GUI and the MCP Screener use the factory definition above. Use the factory when exact Wilder smoothing is required.

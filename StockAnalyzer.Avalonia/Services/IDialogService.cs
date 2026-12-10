@@ -27,6 +27,13 @@ public interface IDialogService
     Task<bool> ShowConfirmationAsync(string title, string message);
     Task<string?> ShowInputAsync(string title, string message, string defaultValue = "");
     Task<AddTickerResult> ShowAddTickerDialogAsync(Guid targetProfileId);
+
+    /// <summary>
+    /// Opens the Import Time Series dialog, modal to the main window; it creates a new series. <paramref name="preselectedSymbol"/> is kept for compatibility and is ignored
+    /// (adding bars to an existing series is not part of this dialog). Returns the outcome after a stored import, or null when the dialog was cancelled or could not be opened.
+    /// </summary>
+    Task<StockAnalyzer.Avalonia.ViewModels.Dialogs.UserSeriesImportDialogResult?> ShowUserTimeSeriesImportDialogAsync(string? preselectedSymbol = null)
+        => Task.FromResult<StockAnalyzer.Avalonia.ViewModels.Dialogs.UserSeriesImportDialogResult?>(null);
     Task<Transaction?> ShowEditTransactionDialogAsync(EditTransactionDialogViewModel viewModel);
     Task<(string Text, double FontSize)?> ShowTextDialogAsync(string title, string defaultText = "", double defaultFontSize = 12);
     Task<DrawingSettingsResult> ShowDrawingSettingsDialogAsync(StockAnalyzer.Avalonia.Drawing.IChartObject drawing, Action<StockAnalyzer.Avalonia.Drawing.IChartObject>? onApply = null, StockAnalyzer.Avalonia.Services.Drawing.IDrawingEditCoordinator? coordinator = null, IReadOnlyList<CoreCandleData>? candles = null);

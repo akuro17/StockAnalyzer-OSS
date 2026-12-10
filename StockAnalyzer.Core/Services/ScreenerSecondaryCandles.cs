@@ -10,6 +10,7 @@ using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Parameters;
 using StockAnalyzer.Core.Models.Screener;
+using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Services.Analysis;
 using StockAnalyzer.Core.Services.Screener;
 
@@ -24,10 +25,16 @@ public sealed class ScreenerSecondaryCandles : IScreenerSecondaryCandles
 {
     private readonly IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData?>> _bySymbol;
 
-    public ScreenerSecondaryCandles(IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData?>> bySymbol)
+    public ScreenerSecondaryCandles(
+        IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData?>> bySymbol,
+        int maxGapBars = CrossTickerAlignmentSettings.DefaultMaxGapBars)
     {
         _bySymbol = bySymbol ?? throw new ArgumentNullException(nameof(bySymbol));
+        MaxGapBars = CrossTickerAlignmentSettings.Resolve(maxGapBars);
     }
+
+    /// <inheritdoc />
+    public int MaxGapBars { get; }
 
     public IReadOnlyList<CoreCandleData?>? Get(string comparisonSymbol)
         => AnalysisPipelineService.ResolveSecondaryCandles(_bySymbol, comparisonSymbol);
@@ -35,13 +42,17 @@ public sealed class ScreenerSecondaryCandles : IScreenerSecondaryCandles
     /// <summary>
     /// Loads the bars of every symbol in <paramref name="symbols"/> (each once) with <paramref name="requiredCount"/> bars (0 = the whole history),
     /// the way the Screener loads the bars of the symbols it evaluates. A symbol with no bars is left out, so its sides have no value.
+    /// A failed read ends the load, unless <paramref name="onSymbolError"/> is given: it is told, that symbol is left out and the others are still read.
+    /// A cancellation always ends the load.
     /// </summary>
     public static async Task<ScreenerSecondaryCandles> LoadAsync(
         IDataService dataService,
         IEnumerable<string> symbols,
         TimeFrame timeFrame,
         int requiredCount,
-        CancellationToken ct)
+        CancellationToken ct,
+        int maxGapBars = CrossTickerAlignmentSettings.DefaultMaxGapBars,
+        Action<string, Exception>? onSymbolError = null)
     {
         ArgumentNullException.ThrowIfNull(dataService);
         ArgumentNullException.ThrowIfNull(symbols);
@@ -50,14 +61,24 @@ public sealed class ScreenerSecondaryCandles : IScreenerSecondaryCandles
         foreach (string symbol in symbols.Where(s => !string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.OrdinalIgnoreCase))
         {
             ct.ThrowIfCancellationRequested();
-            IReadOnlyList<CandleData> bars = await dataService.LoadCandlesAsync(symbol, timeFrame, requiredCount).ConfigureAwait(false);
+            IReadOnlyList<CandleData> bars;
+            try
+            {
+                bars = await dataService.LoadCandlesAsync(symbol, timeFrame, requiredCount).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (onSymbolError is not null && ex is not OperationCanceledException)
+            {
+                onSymbolError(symbol, ex);
+                continue;
+            }
+
             if (bars is { Count: > 0 })
             {
                 loaded[symbol] = bars.Select(bar => (CoreCandleData?)new CoreCandleData(bar.Timestamp, bar.Open, bar.High, bar.Low, bar.Close, bar.Volume)).ToList();
             }
         }
 
-        return new ScreenerSecondaryCandles(loaded);
+        return new ScreenerSecondaryCandles(loaded, maxGapBars);
     }
 
     /// <summary>
@@ -72,7 +93,9 @@ public sealed class ScreenerSecondaryCandles : IScreenerSecondaryCandles
         IReadOnlyList<string> spellings,
         TimeFrame timeFrame,
         int requiredCount,
-        CancellationToken ct)
+        CancellationToken ct,
+        int maxGapBars = CrossTickerAlignmentSettings.DefaultMaxGapBars,
+        Action<string, Exception>? onSymbolError = null)
     {
         ArgumentNullException.ThrowIfNull(dataService);
         ArgumentNullException.ThrowIfNull(spellings);
@@ -91,7 +114,7 @@ public sealed class ScreenerSecondaryCandles : IScreenerSecondaryCandles
             }
         }
 
-        ScreenerSecondaryCandles loaded = await LoadAsync(dataService, groups.Select(g => g[0]), timeFrame, requiredCount, ct).ConfigureAwait(false);
+        ScreenerSecondaryCandles loaded = await LoadAsync(dataService, groups.Select(g => g[0]), timeFrame, requiredCount, ct, maxGapBars, onSymbolError).ConfigureAwait(false);
 
         var bySymbol = new Dictionary<string, IReadOnlyList<CoreCandleData?>>(StringComparer.OrdinalIgnoreCase);
         foreach (List<string> group in groups)
@@ -108,7 +131,7 @@ public sealed class ScreenerSecondaryCandles : IScreenerSecondaryCandles
             }
         }
 
-        return new ScreenerSecondaryCandles(bySymbol);
+        return new ScreenerSecondaryCandles(bySymbol, maxGapBars);
     }
 }
 

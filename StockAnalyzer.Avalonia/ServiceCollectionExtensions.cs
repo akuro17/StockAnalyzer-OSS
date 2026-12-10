@@ -352,6 +352,26 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<Core.Services.IMarketDataProvider, Core.Services.ParquetMarketDataProvider>();
         services.AddSingleton<Core.Interfaces.ITickerImportService, Core.Services.TickerImportService>();
 
+        // User time series (import, registry, guard). The read-only gateway host registers none of them: it does not list user series (the market registry stays as it is).
+        services.AddSingleton<Core.Interfaces.IUserSeriesImportParser, Core.Services.UserSeries.UserSeriesImportParser>();
+        services.AddSingleton<Core.Interfaces.IUserSeriesMergeEngine, Core.Services.UserSeries.UserSeriesMergeEngine>();
+        services.AddSingleton<Core.Interfaces.IUserSeriesRegistry>(_ => Core.Services.UserSeries.UserSeriesRegistry.CreateDefault());
+        services.AddSingleton<Core.Interfaces.IUserSeriesRegistryReader>(sp => sp.GetRequiredService<Core.Interfaces.IUserSeriesRegistry>());
+        services.AddSingleton<Core.Interfaces.IUserSeriesGuard, Core.Services.UserSeries.UserSeriesGuard>();
+        services.AddSingleton<Core.Interfaces.IUserSeriesImportService>(sp => new Core.Services.UserSeries.UserSeriesImportService(
+            sp.GetRequiredService<Core.Services.IMarketDataProvider>(),
+            sp.GetRequiredService<Core.Services.ITimeFrameParquetGenerator>(),
+            sp.GetRequiredService<Core.Interfaces.IUserSeriesMergeEngine>(),
+            sp.GetRequiredService<Core.Interfaces.IUserSeriesImportParser>(),
+            sp.GetRequiredService<Core.Interfaces.IUserSeriesRegistry>(),
+            sp.GetRequiredService<Core.Services.DuckDBConnectionManager>(),
+            sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<Core.Models.MarketDataSettings>>(),
+            sp.GetService<Core.Services.ITimeFrameManager>(),
+            sp.GetService<Core.Services.Analysis.IMarketBreadthSeriesProvider>(),
+            sp.GetService<Core.Common.IDataStorageState>(),
+            sp.GetService<TimeProvider>(),
+            sp.GetService<ILogger<Core.Services.UserSeries.UserSeriesImportService>>()));
+
         // Ticker Notes (SQLite)
         services.AddSingleton<Core.Services.Notes.NoteDatabaseConnectionManager>();
         services.AddSingleton<Core.Services.Notes.NoteSchemaInitializer>();
@@ -392,6 +412,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<Core.Services.Analysis.IScatterMetricRegistry, Core.Services.Analysis.ScatterMetricRegistry>();
         services.AddSingleton<Core.Services.Analysis.IScatterMetricEvaluator, Core.Services.Analysis.ScatterMetricEvaluator>();
         services.AddTransient<ViewModels.Dialogs.ScatterMetricRegistrationViewModel>();
+        services.AddTransient<ViewModels.Dialogs.UserTimeSeriesImportViewModel>(); // Tools > Import Time Series (the user-series services are registered above)
 
         // Backtest (P3)
         services.AddSingleton<Core.Services.Backtest.Engine.IBacktestEngine, Core.Services.Backtest.Engine.BacktestEngine>();

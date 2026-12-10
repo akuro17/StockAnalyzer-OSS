@@ -153,9 +153,9 @@ public sealed class TickerSourceResolver : ITickerSourceResolver
         if (source.Id is { } id)
         {
             var profile = _watchlists.GetProfileById(id);
-            return profile is not null && profile.IsPortfolio == portfolio ? profile.Items.Select(i => i.Ticker).ToList() : null;
+            return profile is not null && (portfolio ? profile.IsPortfolio : profile.IsWatchlist) ? profile.Items.Select(i => i.Ticker).ToList() : null;
         }
-        return _watchlists.GetAllProfiles().Where(p => p.IsPortfolio == portfolio).SelectMany(p => p.Items.Select(i => i.Ticker)).ToList();
+        return _watchlists.GetAllProfiles().Where(p => portfolio ? p.IsPortfolio : p.IsWatchlist).SelectMany(p => p.Items.Select(i => i.Ticker)).ToList();
     }
 
     /// <summary>The Screener's tag candidate set: provider tickers, every profile's tickers and the displayed rows; a live row tag wins over stored metadata.</summary>

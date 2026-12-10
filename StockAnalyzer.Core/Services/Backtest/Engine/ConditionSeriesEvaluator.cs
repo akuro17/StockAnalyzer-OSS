@@ -8,6 +8,7 @@ using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Backtest.Engine;
 using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Screener;
+using StockAnalyzer.Core.Services.Analysis;
 
 namespace StockAnalyzer.Core.Services.Backtest.Engine;
 
@@ -84,6 +85,9 @@ public static class ConditionSeriesEvaluator
     /// <summary>
     /// Prepares all indicator series for the given requests across primary and foreign timeframe bars,
     /// enforcing causality guards and foreign timeframe alignment.
+    /// A two-symbol indicator that names a comparison symbol is calculated on the dates both symbols have
+    /// (<see cref="CrossTickerCommonDateCalculator"/>) from <paramref name="comparisonData"/>; missing data for it is an error,
+    /// never a series without values.
     /// </summary>
     public static IndicatorSeriesSet PrepareIndicators(
         IIndicatorFactory indicatorFactory,
@@ -91,7 +95,8 @@ public static class ConditionSeriesEvaluator
         TimeFrame primaryFrame,
         IReadOnlyList<StrategyIndicatorRequest> requests,
         IReadOnlyDictionary<TimeFrame, IReadOnlyList<CandleData>>? additionalTimeframeBars = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        BacktestComparisonData? comparisonData = null)
     {
         ArgumentNullException.ThrowIfNull(indicatorFactory);
         ArgumentNullException.ThrowIfNull(primaryBars);
@@ -100,12 +105,10 @@ public static class ConditionSeriesEvaluator
         var series = new Dictionary<string, ImmutableArray<decimal?>>(requests.Count);
         if (requests.Count == 0) return new IndicatorSeriesSet(series);
 
-        var coreCandles = new CoreCandleData[primaryBars.Count];
-        for (int i = 0; i < coreCandles.Length; i++)
-        {
-            CandleData bar = primaryBars[i];
-            coreCandles[i] = new CoreCandleData(bar.Timestamp, bar.Open, bar.High, bar.Low, bar.Close, bar.Volume);
-        }
+        BacktestComparisonRequests.Validate(requests, primaryFrame);
+
+        CoreCandleData[] coreCandles = ToCoreCandles(primaryBars);
+        var comparisonCandlesBySymbol = new Dictionary<string, CoreCandleData[]>(StringComparer.OrdinalIgnoreCase);
 
         ImmutableArray<CandleData> baseBarsImmutable = primaryBars as ImmutableArray<CandleData>?
             ?? primaryBars.ToImmutableArray();
@@ -116,7 +119,7 @@ public static class ConditionSeriesEvaluator
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            BacktestIndicatorViolationReason violation = BacktestIndicatorEligibility.Check(request.Type, request.OutputName);
+            BacktestIndicatorViolationReason violation = BacktestRunIndicatorEligibility.Check(request.Type, request.OutputName);
             if (violation != BacktestIndicatorViolationReason.None)
             {
                 throw new InvalidOperationException(
@@ -139,7 +142,15 @@ public static class ConditionSeriesEvaluator
                         $"StrategyIndicatorRequest '{request.Key}': SideFrameBar offset needs a coarser Frame than the run frame ({primaryFrame}).");
                 }
 
-                IIndicatorResult result = indicator.Calculate(coreCandles);
+                string? comparisonSymbol = BacktestComparisonRequests.SymbolOf(request);
+                IIndicatorResult result = comparisonSymbol is null
+                    ? indicator.Calculate(coreCandles)
+                    : CrossTickerCommonDateCalculator.Calculate(
+                        indicator,
+                        coreCandles,
+                        ComparisonCandles(request, comparisonSymbol, comparisonData, comparisonCandlesBySymbol),
+                        TimeFrame.D1,
+                        comparisonData!.MaxGapBars);
                 EnsureCalculationSucceeded(request, result);
                 series[request.Key] = ExtractRequestedSeries(result, request.OutputName, request.StrictOutputName).ToImmutableArray();
                 continue;
@@ -158,12 +169,7 @@ public static class ConditionSeriesEvaluator
 
             if (!foreignCoreCandlesByFrame.TryGetValue(foreignFrame, out CoreCandleData[]? foreignCoreCandles))
             {
-                foreignCoreCandles = new CoreCandleData[foreignBarsImmutable.Length];
-                for (int i = 0; i < foreignCoreCandles.Length; i++)
-                {
-                    CandleData bar = foreignBarsImmutable[i];
-                    foreignCoreCandles[i] = new CoreCandleData(bar.Timestamp, bar.Open, bar.High, bar.Low, bar.Close, bar.Volume);
-                }
+                foreignCoreCandles = ToCoreCandles(foreignBarsImmutable);
                 foreignCoreCandlesByFrame[foreignFrame] = foreignCoreCandles;
             }
 
@@ -185,6 +191,37 @@ public static class ConditionSeriesEvaluator
         }
 
         return new IndicatorSeriesSet(series);
+    }
+
+    internal static CoreCandleData[] ToCoreCandles(IReadOnlyList<CandleData> bars)
+    {
+        var candles = new CoreCandleData[bars.Count];
+        for (int i = 0; i < candles.Length; i++)
+        {
+            CandleData bar = bars[i];
+            candles[i] = new CoreCandleData(bar.Timestamp, bar.Open, bar.High, bar.Low, bar.Close, bar.Volume);
+        }
+
+        return candles;
+    }
+
+    private static CoreCandleData[] ComparisonCandles(
+        StrategyIndicatorRequest request,
+        string symbol,
+        BacktestComparisonData? comparisonData,
+        Dictionary<string, CoreCandleData[]> cache)
+    {
+        if (cache.TryGetValue(symbol, out CoreCandleData[]? cached)) return cached;
+
+        if (!BacktestComparisonRequests.TryGetBars(comparisonData, symbol, out ImmutableArray<CandleData> bars))
+        {
+            throw new InvalidOperationException(
+                $"StrategyIndicatorRequest '{request.Key}' compares with '{symbol}', but its daily bars were not supplied.");
+        }
+
+        CoreCandleData[] candles = ToCoreCandles(bars);
+        cache[symbol] = candles;
+        return candles;
     }
 
     /// <summary>Evaluates the condition node across a bar index range, returning the boolean series.</summary>

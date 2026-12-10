@@ -854,7 +854,8 @@ public partial class TrainingWizardViewModel : ViewModelBase, INotifyDataErrorIn
 
     private void AddSourceNode(TickerGroupNode node, ObservableCollection<TrainingSourceTreeItem> into, HashSet<TickerGroupNode> visited, HashSet<Guid> kept, bool first)
     {
-        if (node is ActionNode || !visited.Add(node))
+        // The imported user series are not a training source (the model trains on market data; the node would only be an inert line).
+        if (node is ActionNode or UserSeriesNode || !visited.Add(node))
         {
             return;
         }

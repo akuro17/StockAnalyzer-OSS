@@ -181,6 +181,17 @@ Reinforcement learning multi-asset portfolio training defaults (`RlPortfolioSett
 - **`MinimumValidationBars`** (`integer`, default `192`): Minimum bars required for validation segment.
 - **`MinimumTestBars`** (`integer`, default `192`): Minimum bars required for testing segment.
 
+### `NotesExternalSync` & `PortfoliosExternalSync`
+How often the application looks for changes that another program (such as the MCP server) made to notes or to the portfolio.
+- **`NotesExternalSync:PollSeconds`** (`integer`, default `5`, range `[1, 3600]`): Seconds between two checks for changed notes. A value that is not an integer or is outside the range is reported as a warning and replaced by the default.
+- **`PortfoliosExternalSync:PollSeconds`** (`integer`, default `5`, range `[1, 3600]`): The same for the portfolio.
+
+### `AiIntegration` (MCP server)
+These settings are read by the MCP server from the `appsettings.json` in its own folder, not by the application. Only a part of the section is listed here; see `MCP_SERVER_COMMAND_REFERENCE.md` for the options and limits of the server.
+- **`AiIntegration:PortfolioWrite:AllowModifyAppTransactions`** (`boolean`, default `false`): With `false`, the portfolio tools (`--enable-portfolio-write`) can update or delete only the transactions that were created through the MCP server. `true` also allows the transactions created in the application.
+- **`AiIntegration:NotesWrite:AllowModifyAppNotes`** (`boolean`, default `false`): The same for notes and the note tools (`--enable-notes-write`).
+- **`AiIntegration:HostMemoryShareRatio`** (`double`, default `0.5`, range `[0.1, 1.0]`): The share of the performance profile's working memory budget and parallelism that the MCP server uses.
+
 ---
 
 ## 3. Cross-Field Constraints & Validation Invariants

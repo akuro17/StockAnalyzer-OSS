@@ -13,6 +13,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using StockAnalyzer.Avalonia.Common;
 using StockAnalyzer.Avalonia.Services;
 using StockAnalyzer.Core.Interfaces;
+using StockAnalyzer.Core.Models.UserSeries;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.ReadOnly;
@@ -55,6 +56,12 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
     private readonly IDispatcherService _dispatcherService;
     private readonly IDialogService _dialogService;
     private readonly StorageFeatureGate _storageGate;
+    private readonly IUserSeriesGuard? _userSeriesGuard;
+    private readonly IUserSeriesRegistryReader? _userSeriesRegistry;
+    private readonly IUserSeriesImportService? _userSeriesImport;
+
+    /// <summary>The imported user series (registry order: ordinal, case-insensitive), the rows of <see cref="UserSeriesNode"/>. Empty until the registry was read; they are never part of the master list.</summary>
+    private IReadOnlyList<string> _userSeriesSymbols = Array.Empty<string>();
 
     /// <summary>Read-only mode (the Data folder is not writable): sync and "add ticker" write below Data and the master ticker list, so they stay disabled.</summary>
     public bool IsStorageWritable => _storageGate.IsAvailable;
@@ -359,6 +366,10 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
     public static readonly Guid AllTickersId = TickerGroupIds.AllTickers;
     public static readonly Guid WatchlistsCategoryId = TickerGroupIds.Watchlists;
     public static readonly Guid PortfoliosCategoryId = TickerGroupIds.Portfolios;
+    public static readonly Guid UserSeriesNodeId = TickerGroupIds.UserSeries;
+
+    /// <summary>The position of <see cref="UserSeriesNode"/> in <see cref="Groups"/>: right after All Tickers (0), Watchlists (1) and Portfolios (2).</summary>
+    private const int UserSeriesNodeIndex = 3;
 
     public BulkObservableCollection<string> AvailableTickers { get; } = new();
 
@@ -370,12 +381,25 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(SelectedWatchlist))]
     [NotifyPropertyChangedFor(nameof(IsAllTickersSelected))]
+    [NotifyPropertyChangedFor(nameof(IsUserSeriesNodeSelected))]
+    [NotifyPropertyChangedFor(nameof(IsUserSeriesGridMenuVisible))]
+    [NotifyPropertyChangedFor(nameof(IsPlainRemoveVisible))]
     private TickerGroupNode? _selectedNode;
 
     // Compatibility property for layout saving
     public WatchlistProfile? SelectedWatchlist => (SelectedNode as WatchlistNode)?.Profile ?? (SelectedNode as PortfolioNode)?.Profile;
 
     public bool IsAllTickersSelected => SelectedNode?.Id == AllTickersId || SelectedNode is AllTickersNode;
+
+    /// <summary>True on the user-series node, where "remove selected" means "delete the series" and the grid menu shows the delete item instead.</summary>
+    public bool IsUserSeriesNodeSelected => SelectedNode is UserSeriesNode;
+
+    /// <summary>True where the rows are user series (the user-series node or one of its lists): the grid menu then offers "Add to User Time Series List".</summary>
+    public bool IsUserSeriesGridMenuVisible => SelectedNode is UserSeriesNode or UserSeriesListNode;
+
+    /// <summary>The plain "remove from list" item: not on All Tickers (it deletes from the master list there) and not on the user-series node (it deletes the series there).
+    /// On a user list it is shown: it takes the rows out of the list only.</summary>
+    public bool IsPlainRemoveVisible => !IsAllTickersSelected && !IsUserSeriesNodeSelected;
 
     [ObservableProperty]
     private double _sidebarGridWidth = 200.0;
@@ -608,11 +632,17 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
 
     public IEnumerable<WatchlistProfile> OtherWatchlists =>
         (_watchlistManager.GetAllProfiles() ?? Enumerable.Empty<WatchlistProfile>())
-            .Where(p => !p.IsPortfolio && p.Id != (SelectedWatchlist?.Id ?? Guid.Empty));
+            .Where(p => p.IsWatchlist && p.Id != (SelectedWatchlist?.Id ?? Guid.Empty));
 
     public IEnumerable<WatchlistProfile> AllPortfolios =>
         (_watchlistManager.GetAllProfiles() ?? Enumerable.Empty<WatchlistProfile>())
             .Where(p => p.IsPortfolio);
+
+    /// <summary>The user time series lists, the targets of "Add to User Time Series List" (name order, case-insensitive). Re-read on every <c>WatchlistsChanged</c>.</summary>
+    public IEnumerable<WatchlistProfile> UserSeriesLists =>
+        (_watchlistManager.GetAllProfiles() ?? Enumerable.Empty<WatchlistProfile>())
+            .Where(p => p.IsUserSeriesList)
+            .OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase);
 
     public IEnumerable<TickerGroupNode> PortfolioNodes =>
         Groups.FirstOrDefault(n => n.Id == PortfoliosCategoryId)?.Children ?? Enumerable.Empty<TickerGroupNode>();
@@ -1225,8 +1255,14 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         StockAnalyzer.Core.Services.Analysis.IMarketBreadthSeriesProvider? marketBreadthSeriesProvider = null,
         IStockAnalyzerSettings? settings = null,
         TimeProvider? timeProvider = null,
-        StockAnalyzer.Core.Services.IPerformanceProfileService? performanceProfileService = null)
+        StockAnalyzer.Core.Services.IPerformanceProfileService? performanceProfileService = null,
+        IUserSeriesGuard? userSeriesGuard = null,
+        IUserSeriesRegistryReader? userSeriesRegistry = null,
+        IUserSeriesImportService? userSeriesImport = null)
     {
+        _userSeriesGuard = userSeriesGuard;
+        _userSeriesRegistry = userSeriesRegistry;
+        _userSeriesImport = userSeriesImport;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _performanceProfileService = performanceProfileService;
         _rsRatingRefreshDebounceMilliseconds = settings?.RsRatingRefreshDebounceMilliseconds
@@ -1314,6 +1350,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             RefreshNodes();
 
             _ = InitializeTickersAsync();
+            _ = RefreshUserSeriesAsync();
 
             SelectedNode = Groups.FirstOrDefault(n => n.Id == AllTickersId);
 
@@ -1675,6 +1712,14 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             items = new List<WatchlistItemViewModel> { SelectedItem };
         }
 
+        // A user series is not in the master list (tickers.json): removing it here would only strip it from every watchlist. Its deletion is its own action.
+        var deletable = await ExcludeUserSeriesAsync(items.Select(x => x.Symbol));
+        if (deletable.Excluded > 0)
+        {
+            var kept = new HashSet<string>(deletable.Kept, StringComparer.OrdinalIgnoreCase);
+            items = items.Where(x => kept.Contains(x.Symbol)).ToList();
+        }
+
         if (items.Count == 0) return;
 
         var title = LocalizationManager.Instance["TickerList_DeleteFromMasterConfirm_Title"];
@@ -1700,25 +1745,118 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             // Cascade deletion to all watchlists/portfolios
             await Task.Run(() => _watchlistManager.RemoveTickersFromAllProfiles(symbols));
 
-            // Cascade deletion to every custom category's list folders too, so a permanently
-            // deleted ticker doesn't keep showing as a ghost entry in ChildTickers.
-            var deletedSymbols = new HashSet<string>(symbols, StringComparer.OrdinalIgnoreCase);
-            bool anyFolderChanged = false;
-            foreach (var category in _customCategorySettings)
-            {
-                foreach (var folder in category.Folders)
-                {
-                    anyFolderChanged |= folder.ChildTickers.RemoveAll(deletedSymbols.Contains) > 0;
-                }
-            }
-            if (anyFolderChanged)
-            {
-                NotifyCustomTickerCategoriesChanged();
-            }
+            RemoveSymbolsFromCustomFolders(symbols);
 
             await InitializeTickersAsync();
             SelectAll = false;
             OnPropertyChanged(nameof(SelectAll));
+        }
+    }
+
+    /// <summary>
+    /// Cascade deletion to every custom category's list folders, so a permanently deleted ticker
+    /// doesn't keep showing as a ghost entry in ChildTickers.
+    /// </summary>
+    private void RemoveSymbolsFromCustomFolders(IEnumerable<string> symbols)
+    {
+        var deletedSymbols = new HashSet<string>(symbols, StringComparer.OrdinalIgnoreCase);
+        bool anyFolderChanged = false;
+        foreach (var category in _customCategorySettings)
+        {
+            foreach (var folder in category.Folders)
+            {
+                anyFolderChanged |= folder.ChildTickers.RemoveAll(deletedSymbols.Contains) > 0;
+            }
+        }
+        if (anyFolderChanged)
+        {
+            NotifyCustomTickerCategoriesChanged();
+        }
+    }
+
+    /// <summary>Deletes the checked user series (or the selected row) on the user-series node; disabled while the data folder is read-only.</summary>
+    [RelayCommand(CanExecute = nameof(IsStorageWritable))]
+    private async Task DeleteUserSeries()
+    {
+        if (SelectedNode is not UserSeriesNode) return;
+
+        var items = DisplayItems.Where(x => x.IsChecked).ToList();
+        if (items.Count == 0 && SelectedItem != null)
+        {
+            items = new List<WatchlistItemViewModel> { SelectedItem };
+        }
+
+        await DeleteUserSeriesAsync(items.Select(x => x.Symbol).ToList());
+    }
+
+    /// <summary>
+    /// "Remove selected" on the user-series node deletes the series (plan §5.8): confirm with the count and the symbols, delete each series through the import service
+    /// (registry entry first, then the four files), then take the symbols out of every watchlist, portfolio and custom folder. A series that could not be deleted stays
+    /// everywhere it was; a series whose files could not all be removed is reported (the reserved prefix keeps protecting the leftovers).
+    /// </summary>
+    private async Task DeleteUserSeriesAsync(IReadOnlyList<string> symbols)
+    {
+        var loc = LocalizationManager.Instance;
+        if (!IsStorageWritable)
+        {
+            await _dialogService.ShowAlertAsync(loc["Dialog_Error"] ?? "Error", StorageDisabledToolTip ?? string.Empty);
+            return;
+        }
+
+        if (_userSeriesImport == null || symbols.Count == 0) return;
+
+        string listed = symbols.Count <= UserTimeSeriesImportUiLayout.MaxSymbolsListedInDeleteConfirmation
+            ? string.Join(", ", symbols)
+            : string.Join(", ", symbols.Take(UserTimeSeriesImportUiLayout.MaxSymbolsListedInDeleteConfirmation)) + ", ...";
+        if (!await _dialogService.ShowConfirmationAsync(
+                loc["UserSeriesDelete_ConfirmTitle"],
+                string.Format(loc["UserSeriesDelete_ConfirmMessage"], symbols.Count, listed)))
+        {
+            return;
+        }
+
+        var deleted = new List<string>();
+        var problems = new List<string>();
+        foreach (string symbol in symbols)
+        {
+            try
+            {
+                UserSeriesDeleteResult result = await _userSeriesImport.DeleteSeriesAsync(symbol);
+                if (result.IsDeleted)
+                {
+                    deleted.Add(result.Symbol);
+                    if (result.Status == UserSeriesDeleteStatus.DeletedWithLeftovers)
+                    {
+                        problems.Add(string.Format(loc["UserSeriesDelete_Leftovers"], result.Symbol, string.Join(", ", result.LeftoverFiles)));
+                    }
+                }
+                else
+                {
+                    problems.Add(string.Format(loc["UserSeriesDelete_Failed"], symbol, result.ErrorCode is { } code ? $"{UserSeriesErrorCodes.ToCode(code)} {result.Detail}" : result.Detail));
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to delete user series {Symbol}", symbol);
+                problems.Add(string.Format(loc["UserSeriesDelete_Failed"], symbol, ex.Message));
+            }
+        }
+
+        if (deleted.Count > 0)
+        {
+            // Same cascade as removing a ticker from the master list: nothing that was deleted may stay listed anywhere.
+            await Task.Run(() => _watchlistManager.RemoveTickersFromAllProfiles(deleted));
+            RemoveSymbolsFromCustomFolders(deleted);
+            StatusMessage = string.Format(loc["UserSeriesDelete_Done"], deleted.Count);
+            await RefreshUserSeriesAsync();
+        }
+
+        SelectAll = false;
+        OnPropertyChanged(nameof(SelectAll));
+
+        if (problems.Count > 0)
+        {
+            await _dialogService.ShowAlertAsync(loc["UserSeriesDelete_ConfirmTitle"], string.Join(Environment.NewLine, problems));
         }
     }
 
@@ -1739,6 +1877,13 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         if (SelectedNode?.Id == AllTickersId)
         {
             await DeleteFromMasterList();
+            return;
+        }
+
+        // The user-series node has no list to remove from: here the action is the deletion of the series themselves.
+        if (SelectedNode is UserSeriesNode)
+        {
+            await DeleteUserSeriesAsync(items.Select(x => x.Symbol).ToList());
             return;
         }
 
@@ -1765,9 +1910,17 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             return;
         }
 
-        if (SelectedWatchlist == null) return;
-
-        var profileId = SelectedWatchlist.Id;
+        // A user list: "remove selected" takes the rows out of the list only; the series themselves stay (deleting them is the user-series node's action).
+        Guid profileId;
+        if (SelectedNode is UserSeriesListNode userListNode)
+        {
+            profileId = userListNode.Profile.Id;
+        }
+        else
+        {
+            if (SelectedWatchlist == null) return;
+            profileId = SelectedWatchlist.Id;
+        }
 
         await Task.Run(() =>
         {
@@ -2020,6 +2173,65 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         {
             ApplyFilter();
         }
+    }
+
+    /// <summary>
+    /// Adds the checked rows (or the selected row) to a user time series list. A list holds user series only: a symbol that does not start with the reserved user-series
+    /// prefix is refused with a toast and the others are still added. Disabled while the data folder is read-only (the list is a stored profile).
+    /// </summary>
+    [RelayCommand(CanExecute = nameof(IsStorageWritable))]
+    private async Task AddToUserSeriesList(WatchlistProfile? targetProfile)
+    {
+        if (targetProfile is not { IsUserSeriesList: true }) return;
+        var items = DisplayItems.Where(x => x.IsChecked).ToList();
+
+        if (items.Count == 0 && SelectedItem != null)
+        {
+            items = new List<WatchlistItemViewModel> { SelectedItem };
+        }
+
+        if (items.Count == 0) return;
+
+        var accepted = new List<string>();
+        var rejected = new List<string>();
+        foreach (var item in items)
+        {
+            if (_userSeriesGuard?.IsReserved(item.Symbol) == true) accepted.Add(item.Symbol);
+            else rejected.Add(item.Symbol);
+        }
+
+        if (rejected.Count > 0)
+        {
+            string refusal = string.Format(LocalizationManager.Instance["TickerList_UserSeriesListRejected"], string.Join(", ", rejected));
+            if (ToastService != null) ToastService.ShowNotification(refusal);
+            else StatusMessage = refusal;
+        }
+
+        if (accepted.Count == 0) return;
+
+        var profileId = targetProfile.Id;
+        await Task.Run(() =>
+        {
+            _watchlistManager.AddTickersToProfile(profileId, accepted);
+        });
+
+        if (SelectedNode is UserSeriesListNode listNode && listNode.Profile.Id == profileId)
+        {
+            ApplyFilter();
+        }
+    }
+
+    /// <summary>Creates an empty user time series list (the "Create List" item of the user-series node). Disabled while the data folder is read-only.</summary>
+    [RelayCommand(CanExecute = nameof(IsStorageWritable))]
+    private async Task AddUserSeriesListAsync()
+    {
+        var name = await _dialogService.ShowInputAsync(
+            LocalizationManager.Instance["TickerList_CreateUserSeriesList_Title"],
+            LocalizationManager.Instance["TickerList_EnterName"],
+            LocalizationManager.Instance["TickerList_CreateUserSeriesList_DefaultName"]);
+        if (string.IsNullOrWhiteSpace(name)) return;
+
+        await Task.Run(() => _watchlistManager.CreateUserSeriesList(name, IndicatorColor.Gray));
     }
 
     [RelayCommand]
@@ -2276,6 +2488,31 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         await RunSyncSessionAsync(symbols, _syncCts.Token);
     }
 
+    /// <summary>
+    /// Opens the user time-series import dialog (Tools menu and the context menus of the Tickers tree), which creates a new series. After a stored import the
+    /// registry is read again, the series is selected and the chart and grid rows of that symbol are refreshed; a partial success (metadata or registry not
+    /// written) is shown in a dialog.
+    /// </summary>
+    [RelayCommand(CanExecute = nameof(IsStorageWritable))]
+    private async Task ImportUserSeries()
+    {
+        var result = await _dialogService.ShowUserTimeSeriesImportDialogAsync();
+        if (result is null) return;
+
+        string message = StockAnalyzer.Avalonia.ViewModels.Dialogs.UserTimeSeriesImportViewModel.DescribeSuccess(result.Import);
+        _logger.LogInformation("User series {Symbol} imported with status {Status}.", result.Symbol, result.Import.Status);
+        StatusMessage = message;
+
+        // Caches were dropped by the import; this refreshes the row, the chart and every other listener of the symbol.
+        _messenger.Send(new TickerDataRefreshedMessage(result.Symbol));
+        await RefreshUserSeriesAsync(result.Symbol);
+
+        if (result.HasWarning)
+        {
+            await _dialogService.ShowAlertAsync(LocalizationManager.Instance["UserSeriesImport_Title"], message);
+        }
+    }
+
     [RelayCommand(CanExecute = nameof(IsStorageWritable))]
     private async Task AddTickerToMaster()
     {
@@ -2391,7 +2628,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             _syncCts?.Cancel();
             _syncCts?.Dispose();
             _syncCts = new CancellationTokenSource();
-            _ = RunSyncSessionAsync(new[] { symbol }, _syncCts.Token, rollbackOnFailure: false, targetProfileId: syncTargetId);
+            await RunSyncSessionAsync(new[] { symbol }, _syncCts.Token, rollbackOnFailure: false, targetProfileId: syncTargetId);
         }
         catch (Exception ex)
         {
@@ -2452,8 +2689,41 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         }
     }
 
-    private Task RunSyncSessionAsync(IEnumerable<string> symbols, CancellationToken ct, bool rollbackOnFailure = false, Guid? targetProfileId = null)
+    /// <summary>
+    /// Splits the symbols into those the market-data sync may touch and the user series (imported by the owner; the vendor must never fetch into, trim or replace
+    /// them). The exclusion is reported in the status line. Without a guard (no user-series support registered) nothing is excluded.
+    /// </summary>
+    private async Task<(List<string> Kept, int Excluded)> ExcludeUserSeriesAsync(IEnumerable<string> symbols)
     {
+        var kept = new List<string>();
+        int excluded = 0;
+        foreach (var symbol in symbols)
+        {
+            if (_userSeriesGuard != null && await _userSeriesGuard.IsUserSeriesAsync(symbol))
+            {
+                excluded++;
+            }
+            else
+            {
+                kept.Add(symbol);
+            }
+        }
+
+        if (excluded > 0)
+        {
+            _logger.LogInformation("Excluded {Count} user series from the operation (imported data is never synchronized or removed with the master list).", excluded);
+            StatusMessage = string.Format(LocalizationManager.Instance["TickerList_UserSeriesExcluded"], excluded);
+        }
+
+        return (kept, excluded);
+    }
+
+    private async Task RunSyncSessionAsync(IEnumerable<string> symbols, CancellationToken ct, bool rollbackOnFailure = false, Guid? targetProfileId = null)
+    {
+        var allowed = await ExcludeUserSeriesAsync(symbols);
+        if (allowed.Excluded > 0 && allowed.Kept.Count == 0) return;
+        symbols = allowed.Kept;
+
         var syncSession = _dialogService.CreateMultiSyncProgressSession();
         var vm = syncSession.ViewModel;
 
@@ -2563,6 +2833,12 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
                         IsImputeMissingMetadataEnabled: vm.IsImputeMissingMetadataEnabled
                     );
 
+                    // Re-checked per item: the list was filtered when the session was built, the trim below must never reach a user series.
+                    if (_userSeriesGuard != null && await _userSeriesGuard.IsUserSeriesAsync(symbol, linkedCts.Token))
+                    {
+                        throw new StockAnalyzer.Core.Models.UserSeries.UserSeriesProtectedException(symbol);
+                    }
+
                     if (vm.DeleteLatestBarsCount > 0)
                     {
                         await _marketDataProvider.DeleteLatestTickerDataAsync(symbol, vm.DeleteLatestBarsCount);
@@ -2669,8 +2945,6 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             try { sessionCts.Cancel(); } catch { }
             sessionCts.Dispose();
         };
-
-        return Task.CompletedTask;
     }
 
     [RelayCommand]
@@ -2730,7 +3004,8 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
     [RelayCommand]
     private async Task RenameNode(object? parameter)
     {
-        var profile = parameter as WatchlistProfile ?? (parameter as WatchlistNode)?.Profile ?? (parameter as PortfolioNode)?.Profile ?? SelectedWatchlist;
+        var profile = parameter as WatchlistProfile ?? (parameter as WatchlistNode)?.Profile ?? (parameter as PortfolioNode)?.Profile ?? (parameter as UserSeriesListNode)?.Profile
+            ?? SelectedWatchlist ?? (SelectedNode as UserSeriesListNode)?.Profile;
         if (profile == null || profile.Id == AllTickersId) return;
 
         var title = LocalizationManager.Instance["TickerList_RenameList_Title"];
@@ -2753,14 +3028,17 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
 
         if (profile == null && wlNode != null) profile = wlNode.Profile;
         if (profile == null && pNode != null) profile = pNode.Profile;
-        if (profile == null && parameter == null) profile = SelectedWatchlist;
+        if (profile == null && parameter is UserSeriesListNode uNode) profile = uNode.Profile;
+        if (profile == null && parameter == null) profile = SelectedWatchlist ?? (SelectedNode as UserSeriesListNode)?.Profile;
 
         if (profile != null)
         {
             if (profile.Id == AllTickersId) return;
             var typeName = profile.IsPortfolio
                 ? LocalizationManager.Instance["TickerList_TypeName_Portfolio"]
-                : LocalizationManager.Instance["TickerList_TypeName_Watchlist"];
+                : profile.IsUserSeriesList
+                    ? LocalizationManager.Instance["TickerList_TypeName_UserSeriesList"]
+                    : LocalizationManager.Instance["TickerList_TypeName_Watchlist"];
 
             var title = string.Format(LocalizationManager.Instance["TickerList_DeleteConfirm_Title"], typeName);
             var message = string.Format(LocalizationManager.Instance["TickerList_DeleteConfirm_Message"], profile.Name);
@@ -2775,6 +3053,10 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
                     SelectedNode = Groups.FirstOrDefault(n => n.Id == AllTickersId);
                 }
                 else if (SelectedNode is PortfolioNode pn && pn.Profile.Id == profileId)
+                {
+                    SelectedNode = Groups.FirstOrDefault(n => n.Id == AllTickersId);
+                }
+                else if (SelectedNode is UserSeriesListNode uln && uln.Profile.Id == profileId)
                 {
                     SelectedNode = Groups.FirstOrDefault(n => n.Id == AllTickersId);
                 }
@@ -3128,6 +3410,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             EnsureCategoryOrder(AllTickersId, 0);
             EnsureCategoryOrder(WatchlistsCategoryId, 1);
             EnsureCategoryOrder(PortfoliosCategoryId, 2);
+            SyncUserSeriesNode();
 
             // 2. Sync Watchlists
             var allProfiles = _watchlistManager.GetAllProfiles();
@@ -3135,7 +3418,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             _syncBuffer.Clear();
             foreach (var p in allProfiles)
             {
-                if (!p.IsPortfolio)
+                if (p.IsWatchlist)
                 {
                     _syncBuffer.Add(new WatchlistNode(p));
                 }
@@ -3155,6 +3438,24 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             }
             _syncBuffer.Sort((a, b) => string.Compare(a.DisplayName, b.DisplayName, StringComparison.OrdinalIgnoreCase));
             SyncChildren(pCategory, _syncBuffer);
+
+            // 2b. Sync the user time series lists under the user-series node (absent when the host registered no user-series registry). The filters added to the node
+            // are its children too and stay.
+            var userSeriesNode = Groups.FirstOrDefault(n => n.Id == UserSeriesNodeId);
+            if (userSeriesNode != null)
+            {
+                _syncBuffer.Clear();
+                foreach (var p in allProfiles)
+                {
+                    if (p.IsUserSeriesList)
+                    {
+                        _syncBuffer.Add(new UserSeriesListNode(p));
+                    }
+                }
+                _syncBuffer.Sort((a, b) => string.Compare(a.DisplayName, b.DisplayName, StringComparison.OrdinalIgnoreCase));
+                SyncChildren(userSeriesNode, _syncBuffer, keepFilterNodes: true);
+            }
+            OnPropertyChanged(nameof(UserSeriesLists));
 
             // 3. Sync custom categories (always after the 3 fixed categories)
             SyncCustomCategoryNodes();
@@ -3177,6 +3478,81 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
 
         // Trigger grid refresh if the selected node was affected by the sync
         ApplyFilter();
+    }
+
+    /// <summary>
+    /// Keeps the user-series root as the fourth top-level node (below Portfolios, not inside it). It exists only when the application registered the user-series
+    /// registry, so a host without user-series support keeps the three fixed roots exactly as before.
+    /// </summary>
+    private void SyncUserSeriesNode()
+    {
+        if (_userSeriesRegistry == null) return;
+
+        string name = LocalizationManager.Instance["TickerList_Category_UserSeries"];
+        var existing = Groups.FirstOrDefault(n => n.Id == UserSeriesNodeId);
+        if (existing == null)
+        {
+            Groups.Add(new UserSeriesNode(name));
+        }
+        else
+        {
+            existing.DisplayName = name;
+        }
+
+        EnsureCategoryOrder(UserSeriesNodeId, UserSeriesNodeIndex);
+    }
+
+    /// <summary>The imported user series, as listed in the registry when it was last read.</summary>
+    public IReadOnlyList<string> UserSeriesSymbols => _userSeriesSymbols;
+
+    /// <summary>
+    /// Reads the registry (off the UI thread, it is a file) and shows the series under <see cref="UserSeriesNode"/>. An unreadable registry shows an empty list and
+    /// logs; it never throws. <paramref name="selectSymbol"/> selects that series in the grid once it is listed (after an import).
+    /// </summary>
+    public async Task RefreshUserSeriesAsync(string? selectSymbol = null)
+    {
+        if (_userSeriesRegistry == null) return;
+
+        IReadOnlyList<string> symbols;
+        try
+        {
+            symbols = await Task.Run(() => _userSeriesRegistry.GetSymbolsAsync());
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "The user-series registry could not be read for the Tickers tab.");
+            symbols = Array.Empty<string>();
+        }
+
+        _dispatcherService.Post(static state => state.vm.ApplyUserSeries(state.symbols, state.selectSymbol), (vm: this, symbols, selectSymbol));
+    }
+
+    private void ApplyUserSeries(IReadOnlyList<string> symbols, string? selectSymbol)
+    {
+        if (_isDisposed) return;
+
+        var sorted = symbols.OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToList();
+        bool changed = !sorted.SequenceEqual(_userSeriesSymbols, StringComparer.OrdinalIgnoreCase);
+        _userSeriesSymbols = sorted;
+        SyncUserSeriesNode();
+
+        if (changed)
+        {
+            TickerTagFilter.RebuildAvailableSuggestions();
+            _ = RefreshExistingTagsAsync();
+        }
+
+        if (selectSymbol != null)
+        {
+            SelectNodeById(UserSeriesNodeId);
+            ApplyFilter(); // the selection change only schedules the rebuild; the row must exist before it is selected
+            SelectedItem = DisplayItems.FirstOrDefault(i => string.Equals(i.Symbol, selectSymbol, StringComparison.OrdinalIgnoreCase));
+            SelectedTicker = SelectedItem?.Symbol ?? selectSymbol;
+        }
+        else if (changed && SelectedNode is UserSeriesNode)
+        {
+            ApplyFilter();
+        }
     }
 
     private void EnsureCategoryOrder(Guid id, int targetIndex)
@@ -3209,13 +3585,15 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         return existing;
     }
 
-    private void SyncChildren(TickerGroupNode parent, List<TickerGroupNode> newChildren)
+    /// <param name="keepFilterNodes">True for a parent whose <see cref="FilterNode"/> children are not part of <paramref name="newChildren"/> (the user-series node): they are kept, after the synced nodes.</param>
+    private void SyncChildren(TickerGroupNode parent, List<TickerGroupNode> newChildren, bool keepFilterNodes = false)
     {
         var currentChildren = parent.Children!;
 
         // 1. Remove gone (Manual reverse loop to avoid allocations and collection modification issues)
         for (int i = currentChildren.Count - 1; i >= 0; i--)
         {
+            if (keepFilterNodes && currentChildren[i] is FilterNode) continue;
             var currentId = currentChildren[i].Id;
             bool existsInNew = false;
             for (int j = 0; j < newChildren.Count; j++)
@@ -3269,6 +3647,10 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
                 else if (existing is PortfolioNode existingP && newNode is PortfolioNode newP)
                 {
                     existingP.UpdateProfile(newP.Profile);
+                }
+                else if (existing is UserSeriesListNode existingU && newNode is UserSeriesListNode newU)
+                {
+                    existingU.UpdateProfile(newU.Profile);
                 }
                 else if (existing is TickerListFolderNode existingF && newNode is TickerListFolderNode newF)
                 {
@@ -3510,7 +3892,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         {
             var trimmed = filterText.Trim();
             var matches = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var ticker in _allTickers)
+            foreach (var ticker in _allTickers.Concat(_userSeriesSymbols))
             {
                 if (ticker.Contains(trimmed, StringComparison.OrdinalIgnoreCase))
                 {
@@ -3587,6 +3969,21 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             foreach (var ticker in tickers)
             {
                 _tickerSortBuffer.Add(ticker);
+            }
+        }
+        else if (SelectedNode is UserSeriesNode)
+        {
+            for (int i = 0; i < _userSeriesSymbols.Count; i++)
+            {
+                _tickerSortBuffer.Add(_userSeriesSymbols[i]);
+            }
+        }
+        else if (SelectedNode is UserSeriesListNode userSeriesListNode)
+        {
+            var items = userSeriesListNode.Profile.Items;
+            for (int i = 0; i < items.Count; i++)
+            {
+                _tickerSortBuffer.Add(items[i].Ticker);
             }
         }
         // else: _tickerSortBuffer remains empty (action node)
@@ -3697,6 +4094,14 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         if (node is AllTickersNode || node.Id == AllTickersId)
         {
             return _allTickers;
+        }
+        if (node is UserSeriesNode)
+        {
+            return _userSeriesSymbols;
+        }
+        if (node is UserSeriesListNode userSeriesListNode)
+        {
+            return userSeriesListNode.Profile.Items.Select(x => x.Ticker).ToList();
         }
         if (node is FilterNode filterNode)
         {
@@ -3963,7 +4368,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
     {
         try
         {
-            var tickers = _allTickers.ToList();
+            var tickers = _allTickers.Concat(_userSeriesSymbols).ToList();
             var (uniqueTags, tickerTags) = await Task.Run(async () =>
             {
                 var tags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

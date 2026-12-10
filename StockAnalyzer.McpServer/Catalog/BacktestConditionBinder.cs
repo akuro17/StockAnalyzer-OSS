@@ -4,12 +4,14 @@ using System.Text.Json;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Backtest.Engine;
 using StockAnalyzer.Core.Models.Indicators;
+using StockAnalyzer.Core.Models.Parameters;
 using StockAnalyzer.Core.Models.Screener;
 using StockAnalyzer.Core.Models.Templates;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Backtest.Configuration;
 using StockAnalyzer.Core.Services.Backtest.Engine;
+using StockAnalyzer.Core.Services.Screener;
 using StockAnalyzer.McpServer.Tools;
 using static StockAnalyzer.McpServer.Catalog.ConditionJson;
 
@@ -18,8 +20,17 @@ namespace StockAnalyzer.McpServer.Catalog;
 /// <summary>One of the six condition roots of the bound tree, as the result echoes it.</summary>
 internal sealed record BacktestRootSummary(string Name, int ComparisonCount, string Text);
 
-/// <summary>The tree as the engine runs it, the roots that carry conditions, and the advisory notes for the client.</summary>
-internal sealed record BoundBacktestConditions(BacktestConditionTree Tree, IReadOnlyList<BacktestRootSummary> Roots, IReadOnlyList<string> Warnings);
+/// <summary>
+/// The tree as the engine runs it, the roots that carry conditions, the advisory notes for the client, and the comparison symbols its two-symbol
+/// indicators name (canonical form; the tool checks that they are stored).
+/// </summary>
+internal sealed record BoundBacktestConditions(
+    BacktestConditionTree Tree,
+    IReadOnlyList<BacktestRootSummary> Roots,
+    IReadOnlyList<string> Warnings)
+{
+    public IReadOnlyList<ScreenerComparisonSymbol> ComparisonSymbols { get; init; } = Array.Empty<ScreenerComparisonSymbol>();
+}
 
 /// <summary>
 /// Turns the client's conditions object into the engine's <see cref="BacktestConditionTree"/> (six roots, groups and comparisons).
@@ -86,6 +97,7 @@ internal sealed class BacktestConditionBinder
         RejectUnknownKeys(conditions, path, RootKeys.ToArray());
 
         var summaries = new List<BacktestRootSummary>();
+        var comparisonSymbols = new List<ScreenerComparisonSymbol>();
         BacktestConditionTree tree = BacktestConditionTree.Create((section, side) =>
         {
             string name = BacktestConditionTree.RootName(section, side);
@@ -96,7 +108,7 @@ internal sealed class BacktestConditionBinder
             }
 
             string rootPath = $"{path}.{key}";
-            var state = new State(evaluatedTimeFrame);
+            var state = new State(evaluatedTimeFrame, comparisonSymbols);
             BacktestConditionGroup group = IsGroup(root)
                 ? BindGroup(root, rootPath, 1, state)
                 : SingleLeafRoot(root, rootPath, state);
@@ -115,17 +127,21 @@ internal sealed class BacktestConditionBinder
 
         ValidateTree(tree, path);
 
-        return new BoundBacktestConditions(tree, summaries, EntryWarnings(tree));
+        return new BoundBacktestConditions(tree, summaries, EntryWarnings(tree)) { ComparisonSymbols = comparisonSymbols };
     }
 
     /// <summary>
     /// Turns a single condition (a root group or a single leaf comparison) into an <see cref="IBacktestConditionNode"/>,
     /// checking syntax, parameter ranges and tree limits.
     /// </summary>
-    public IBacktestConditionNode BindSingleCondition(JsonElement condition, string path, TimeFrame evaluatedTimeFrame = TimeFrame.D1)
+    /// <param name="comparisonSymbols">Receives the comparison symbols the condition names; the caller checks that they are stored.
+    /// Required when the condition names one: without it that check would be skipped.</param>
+    public IBacktestConditionNode BindSingleCondition(
+        JsonElement condition, string path, TimeFrame evaluatedTimeFrame = TimeFrame.D1,
+        ICollection<ScreenerComparisonSymbol>? comparisonSymbols = null)
     {
         RequireObject(condition, path);
-        var state = new State(evaluatedTimeFrame);
+        var state = new State(evaluatedTimeFrame, comparisonSymbols);
         BacktestConditionGroup group = IsGroup(condition)
             ? BindGroup(condition, path, 1, state)
             : SingleLeafRoot(condition, path, state);
@@ -184,8 +200,20 @@ internal sealed class BacktestConditionBinder
         }
 
         CheckIndicatorParameters(tree, path);
+
+        // The mapper gives the tree its own parameter objects, so writing the canonical symbol into them does not touch the stored template.
+        var comparisonSymbols = new List<ScreenerComparisonSymbol>();
+        foreach (BacktestConditionSide side in CanonicalRootsOf(tree).SelectMany(root => ConditionSeriesEvaluator.CollectActiveSides(root)))
+        {
+            if (ScreenerIndicatorEligibility.IsTwoTickerType(side.IndicatorType))
+            {
+                RequireDailyRun(side.IndicatorType, evaluatedTimeFrame, path);
+                CanonicalizeComparisonSymbol(side.Parameters, path, comparisonSymbols);
+            }
+        }
+
         ValidateTree(tree, path);
-        return Summarize(tree);
+        return Summarize(tree, comparisonSymbols);
     }
 
     /// <summary>
@@ -237,7 +265,7 @@ internal sealed class BacktestConditionBinder
     }
 
     /// <summary>The six roots of a tree in the client's spelling, each with the comparisons it holds (roots without comparisons are omitted).</summary>
-    public BoundBacktestConditions Summarize(BacktestConditionTree tree)
+    public BoundBacktestConditions Summarize(BacktestConditionTree tree, IReadOnlyList<ScreenerComparisonSymbol>? comparisonSymbols = null)
     {
         var summaries = new List<BacktestRootSummary>();
         foreach ((BacktestConditionSection section, TradeSide side) in BacktestConditionTree.CanonicalRoots)
@@ -252,7 +280,10 @@ internal sealed class BacktestConditionBinder
             summaries.Add(new BacktestRootSummary(name, AllComparisons(root).Count(), BacktestConditionText.Describe(root)));
         }
 
-        return new BoundBacktestConditions(tree, summaries, EntryWarnings(tree));
+        return new BoundBacktestConditions(tree, summaries, EntryWarnings(tree))
+        {
+            ComparisonSymbols = comparisonSymbols ?? Array.Empty<ScreenerComparisonSymbol>(),
+        };
     }
 
     /// <summary>Checks a tree against the configured Backtest limits (offset, depth, node count), as the client's conditions are checked.</summary>
@@ -417,7 +448,7 @@ internal sealed class BacktestConditionBinder
     {
         state.Leaves++;
 
-        BacktestConditionSide left = BindSide(Require(node, "left", path, JsonValueKind.Object), $"{path}.left", state.EvaluatedTimeFrame);
+        BacktestConditionSide left = BindSide(Require(node, "left", path, JsonValueKind.Object), $"{path}.left", state);
         ComparisonOperator op = ParseEnum<ComparisonOperator>(Require(node, "comparison", path, JsonValueKind.String), $"{path}.comparison", ComparisonNames);
         JsonElement right = Require(node, "right", path);
         string rightPath = $"{path}.right";
@@ -444,7 +475,7 @@ internal sealed class BacktestConditionBinder
                     Left = left,
                     Operator = op,
                     TargetMode = RightHandTargetMode.Indicator,
-                    Right = BindSide(right, rightPath, state.EvaluatedTimeFrame),
+                    Right = BindSide(right, rightPath, state),
                 });
 
             default:
@@ -456,7 +487,7 @@ internal sealed class BacktestConditionBinder
         }
     }
 
-    private BacktestConditionSide BindSide(JsonElement side, string path, TimeFrame evaluatedTimeFrame)
+    private BacktestConditionSide BindSide(JsonElement side, string path, State state)
     {
         RequireObject(side, path);
         RejectUnknownKeys(side, path, SideKeys);
@@ -485,7 +516,7 @@ internal sealed class BacktestConditionBinder
             }
         }
 
-        TimeFrame? frame = BindFrame(side, path, evaluatedTimeFrame);
+        TimeFrame? frame = BindFrame(side, path, state.EvaluatedTimeFrame);
 
         string kind = kinds[0];
         string name = Require(side, kind, path, JsonValueKind.String).GetString()!;
@@ -507,15 +538,78 @@ internal sealed class BacktestConditionBinder
             };
         }
 
-        ResolvedIndicatorSide resolved = _indicatorSides.Resolve(side, name, "a backtest", path);
+        ResolvedIndicatorSide resolved = _indicatorSides.Resolve(
+            side, name, "a backtest", path, allowCrossTicker: true, eligibility: BacktestRunIndicatorEligibility.Check);
+        CoreIndicatorParameterBase? parameters = resolved.Settings.ParameterObject?.Clone();
+        if (ScreenerIndicatorEligibility.IsTwoTickerType(resolved.Type))
+        {
+            BindTwoSymbolSide(resolved.Type, parameters, frame, path, state);
+        }
+
         return new BacktestConditionSide
         {
             IndicatorType = resolved.Type,
-            Parameters = resolved.Settings.ParameterObject?.Clone(),
+            Parameters = parameters,
             OutputName = resolved.Series,
             Offset = offset,
             Frame = frame,
         };
+    }
+
+    /// <summary>
+    /// The rules of a side whose indicator compares two symbols: the run and the side read daily bars, and a comparison symbol is given unless the
+    /// indicator can do without one (<see cref="ScreenerComparisonSymbols.IsComparisonSymbolOptional"/>: the correlations, which then compare Price with Volume).
+    /// </summary>
+    private static void BindTwoSymbolSide(IndicatorType type, CoreIndicatorParameterBase? parameters, TimeFrame? frame, string path, State state)
+    {
+        RequireDailyRun(type, state.EvaluatedTimeFrame, $"{path}.indicator");
+        string symbolPath = $"{path}.parameters.{nameof(ICrossTickerParameter.ComparisonSymbol)}";
+        switch (BacktestComparisonRequests.FirstSideViolation(type, parameters, frame))
+        {
+            case BacktestComparisonRule.DailyFrameOnly:
+                throw new ToolException(
+                    ToolErrorCodes.InvalidArgument,
+                    BacktestComparisonRequests.DailyFrameOnlyMessage(type, frame!.Value),
+                    $"{path}.{FrameKey}",
+                    "Use frame D1 (or none) on this side.");
+            case BacktestComparisonRule.SymbolRequired:
+                throw new ToolException(
+                    ToolErrorCodes.InvalidArgument,
+                    BacktestComparisonRequests.SymbolRequiredMessage(type),
+                    symbolPath,
+                    "Set it to a symbol from sa_list_tickers.");
+        }
+
+        CanonicalizeComparisonSymbol(parameters, symbolPath, state.ComparisonSymbols);
+    }
+
+    private static void RequireDailyRun(IndicatorType type, TimeFrame evaluatedTimeFrame, string path)
+    {
+        if (evaluatedTimeFrame != TimeFrame.D1)
+        {
+            throw new ToolException(
+                ToolErrorCodes.UnsupportedTimeFrame,
+                BacktestComparisonRequests.DailyRunRequiredMessage(type),
+                path,
+                "Use timeFrame D1, or remove the indicator that compares two symbols.");
+        }
+    }
+
+    /// <summary>Writes the named comparison symbol back in canonical form, as the other tools do, and records it. A blank one is left alone.</summary>
+    private static void CanonicalizeComparisonSymbol(CoreIndicatorParameterBase? parameters, string path, ICollection<ScreenerComparisonSymbol>? symbols)
+    {
+        if (parameters is not ICrossTickerParameter cross || string.IsNullOrWhiteSpace(cross.ComparisonSymbol))
+        {
+            return;
+        }
+
+        if (symbols is null)
+        {
+            throw new InvalidOperationException("The condition names a comparison symbol, but the caller does not collect them to check that they are stored.");
+        }
+
+        cross.ComparisonSymbol = SymbolResolver.Canonical(cross.ComparisonSymbol, path);
+        symbols.Add(new ScreenerComparisonSymbol(cross.ComparisonSymbol, path));
     }
 
     /// <summary>
@@ -565,9 +659,16 @@ internal sealed class BacktestConditionBinder
 
     private sealed class State
     {
-        public State(TimeFrame evaluatedTimeFrame) => EvaluatedTimeFrame = evaluatedTimeFrame;
+        public State(TimeFrame evaluatedTimeFrame, ICollection<ScreenerComparisonSymbol>? comparisonSymbols)
+        {
+            EvaluatedTimeFrame = evaluatedTimeFrame;
+            ComparisonSymbols = comparisonSymbols;
+        }
 
         public TimeFrame EvaluatedTimeFrame { get; }
+
+        /// <summary>The comparison symbols named so far, shared by every root of one call.</summary>
+        public ICollection<ScreenerComparisonSymbol>? ComparisonSymbols { get; }
 
         public int Nodes { get; private set; }
 

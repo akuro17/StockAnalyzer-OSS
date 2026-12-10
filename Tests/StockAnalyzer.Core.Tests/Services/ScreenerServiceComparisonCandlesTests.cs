@@ -57,7 +57,7 @@ public sealed class ScreenerServiceComparisonCandlesTests
     }
 
     [Fact]
-    public async Task TheBarsAreReadWithTheHistoryTheConditionNeedsInTheGivenTimeFrame()
+    public async Task TheWholeHistoryIsReadInTheGivenTimeFrame_NotOnlyAsManyBarsAsTheConditionNeeds()
     {
         (ScreenerService service, RecordingDataService data) = Service("SPY");
         ScreenerConditionTreeCondition condition = Tree(Correlation("SPY"));
@@ -67,8 +67,9 @@ public sealed class ScreenerServiceComparisonCandlesTests
         (string symbol, TimeFrame frame, int count) = Assert.Single(data.Requests);
         Assert.Equal("SPY", symbol);
         Assert.Equal(TimeFrame.D1, frame);
-        Assert.Equal(ScreenerHistoryRequirements.GetRequiredCandleCount(condition), count);
-        Assert.True(count > 0);
+        // A comparison symbol that trades on more days than a screened symbol needs more bars to cover the same dates.
+        Assert.True(ScreenerHistoryRequirements.GetRequiredCandleCount(condition) > 0);
+        Assert.Equal(0, count);
     }
 
     [Fact]

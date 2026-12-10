@@ -115,7 +115,7 @@ definition:
     value: Displays key performance indicators computed from the latest candle (Parquet data) of each individual symbol.
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0003
@@ -185,7 +185,7 @@ definition:
     value: Each point uses only the past period bars up to that day (does not reference future bars).
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0534
@@ -233,7 +233,7 @@ definition:
     value: A method that draws 2 moving average lines (MAMA, FAMA) dynamically adapting to changes in market cycle, capturing trend turning points and trend continuation.
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0007
@@ -273,7 +273,7 @@ definition:
   - value: Breakout decision via price crosses and slope changes
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0009
@@ -391,7 +391,7 @@ definition:
   - value: Breakout decision via price crosses and slope changes
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0016
@@ -521,7 +521,7 @@ definition:
     - fact: In addition, because ER has no upward or downward direction (even a monotonic decline yields $ER=1.0$), determining trend direction requires combining it with price change or the slope of a moving average.
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0023
@@ -620,7 +620,7 @@ definition:
   - value: Base calculation for other indicators
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0029
@@ -728,7 +728,7 @@ definition:
   - value: Influence of older data decays exponentially
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0035
@@ -842,7 +842,7 @@ definition:
     value: Period - 1 (MA calculation waiting period)
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0041
@@ -900,7 +900,7 @@ definition:
     value: Center line - σ × standard deviation
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0045
@@ -999,7 +999,7 @@ definition:
   - value: Decision criteria for Mean Reversion trading
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0051
@@ -1072,7 +1072,7 @@ definition:
     value: Computes the price difference (Spread) between 2 symbols and visualizes divergence and convergence trends.
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0055
@@ -1118,7 +1118,7 @@ definition:
     value: Compares the "rate of change (%)" of multiple symbols on the same chart to evaluate relative performance.
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0058
@@ -1200,6 +1200,7 @@ kind: formula
 scope: Relative Comparison Mode (Relative Performance Chart) / Symbol Alignment
 definition:
   source: 'StockAnalyzer.Core/Services/ComparisonDataAligner.cs'
+  applies_to: 'the Relative Performance comparison lines (chart and sa_calculate_relative_performance) and, with limit 0, synthetic symbols. Indicators that compare two symbols do not use it (indicators_formulas_0611)'
   timeline: the bars of the primary symbol, oldest first; every other symbol is matched to it by the exact bar timestamp (W1 and MN1 by ISO week or calendar month, see weekly_monthly_note)
   gap_fill: 'a missing bar repeats the previous close (open = high = low = close, volume 0) for at most 30 consecutive bars; beyond that the bar stays missing'
   exclusion: 'a comparison symbol with more than 50 % missing bars over the whole timeline is left out and a warning is returned'
@@ -1207,12 +1208,48 @@ definition:
   symbol_count_decision_record:
     decided: '2026-10-28, owner (option M2-a): the default of ComparisonDataAligner.MaxComparisonSymbols was 5 and is now WatchlistConstants.MaxRelativePerformanceTargets (10)'
     reason: 'the settings dialog lets a user register 10 comparison symbols, but the chart aligned only the first 5 and dropped the rest without a message; the standard value now equals what the dialog allows, and sa_calculate_relative_performance (MaxComparisonTargets) uses the same number'
-    affected_callers: 'ChartViewModel Relative Performance alignment (targets 6 to 10 are now drawn) and ChartViewModel secondary-symbol alignment for cross-ticker indicators (up to 10 external symbols instead of 5); both use the default. sa_calculate_indicators sets its own limit (McpLimits.MaxSecondarySymbolsPerCall) and is not affected'
+    affected_callers: 'ChartViewModel Relative Performance alignment (targets 6 to 10 are now drawn) and ChartViewModel secondary-symbol alignment for cross-ticker indicators (up to 10 external symbols instead of 5; since 2026-12-10 that path no longer aligns, it loads raw bars of up to the same 10 symbols, indicators_formulas_0611); both used the default. sa_calculate_indicators sets its own limit (McpLimits.MaxSecondarySymbolsPerCall) and is not affected'
     unchanged: 'the alignment rules above (matching, 30-bar carry, 50 % exclusion) and the order of the symbols kept (first MaxComparisonSymbols distinct ones)'
     pinned_by: 'Tests/StockAnalyzer.Core.Tests/Services/ComparisonDataAlignerTests.cs (AlignAsync_StandardLimit_IsWhatTheSettingsDialogAllows; the older limit test now sets 5 explicitly) and Tests/McpServer/EndDateAwareDataServiceTests.cs (MaxComparisonTargets equals the aligner default)'
   weekly_monthly_note: 'W1 and MN1 bars are dated by the period start (the Monday, the 1st) since 2026-11-08, so markets with different holidays date the same period alike; a source that dates a bar by its first trading day (the legacy aggregation) would date it differently. For these two frames a comparison bar is matched to the primary bar of the same ISO week or calendar month (TimeFrameAggregator.GetPeriodKey) and re-dated to that primary bar timestamp (prices and volume unchanged; no change for bars of the period start label); gap_fill and exclusion above apply unchanged. Other frames still match by the exact timestamp. Bars read from the weekly and monthly Parquet files are dated by the period start on every market and are not changed by this rule'
   weekly_monthly_decision_record: '2026-11-01, owner decision: the two labels stay (chart and MCP: first trading day; Parquet: period start); the Screener two-symbol path keeps the exact-date match (sa_ai_integration_0010 weekly_monthly, W-2 = A); only the matching of comparison symbols on W1 and MN1 changed from the exact timestamp to the period. Pair values of markets with different holidays on W1 and MN1 change; pairs whose labels were equal and all D1 values do not. Superseded in part: since 2026-11-08 (commit c85ad1ef9; owner decision U-1 = A, 2026-11-18) every W1 and MN1 bar, chart and MCP included, is dated by the period start, and the Screener exact-date match (W-2) matches the same periods as the chart'
   verification: Tests/McpServer/EndDateAwareDataServiceTests.cs and CalculateRelativePerformanceToolTests.cs
+```
+
+```yaml
+id: indicators_formulas_0611
+kind: formula
+scope: Indicators That Compare Two Symbols / Common-Date Calculation
+definition:
+  source: 'StockAnalyzer.Core/Services/Analysis/CrossTickerCommonDateCalculator.cs'
+  applies_to:
+    indicators: [Correlation, CrossCorrelation, RankCorrelation, PairRatio, PairSpread, Ratiocator, MansfieldRS, RollingBeta, RollingAlpha, RollingRSquared, RollingCovariance, TreynorRatio, InformationRatio, TrackingError, CointegrationSpread, JohansenCointegration, GrangerCausality, CrossTickerDtw]
+    consumers: 'chart (including an indicator with a coarser time frame of its own), sa_calculate_indicators and sa_calculate_indicators_batch, Screener and Dashboard, Scatter, Backtest, sa_extract_signal_events'
+    not_applied: 'Relative Performance comparison lines (indicators_formulas_0536); a blank ComparisonSymbol (Price vs Volume of Correlation, CrossCorrelation, RankCorrelation); a chained input (CalculateSeries), which reads no comparison bars'
+  rules:
+    shared_date: 'the calculation uses only the bars of the chart symbol A whose date also has a bar of the comparison symbol B'
+    match_key: 'W1 and MN1: ISO week or calendar month; both series intraday: exact timestamp; otherwise calendar date'
+    duplicate_comparison_bar: 'the first bar of a key is used'
+    unmatched_bar_of_a: 'no value in every output; nothing is carried forward'
+    no_shared_bar: 'every output has no value'
+    equal_calendars: 'the result is the indicator calculation on the two series, unchanged'
+    period_unit: 'Period, lags, warm-up and recursive smoothing count shared bars (not chart bars, not calendar days)'
+    previous_bar_price_types: 'HeikinAshiOpen/High/Low/Close, TrueHigh and TrueLow read the previous shared bar'
+    gap_restart: 'more than MaxGapBars consecutive bars of A without a bar of B split the shared bars there; the calculation, warm-up included, starts again in each segment'
+    ratiocator_normalized_ratio: 'the base is the first valid ratio of the first segment of the loaded range, and a new base is taken at each segment start'
+  max_gap_bars:
+    key: 'CrossTickerAlignment:MaxGapBars'
+    default: 30
+    range: '[1, 10000]; a value outside it is replaced by 30 and logged once'
+    unit: bars of A
+    file: 'appsettings.json next to each executable (the application and the MCP server each read the file next to themselves)'
+  causality: 'the value at bar t depends only on bars of A and of B dated at or before bar t'
+  test_cases:
+  - {id: V1, a_close: [10, 11, 12, 13, 15], b_close: [20, 22, null, 26, 30], b_close_null_means: 'B has no bar on that date', pair_spread: [-10, -11, null, -13, -15], correlation_period_3_price_level: [null, null, null, 1, 1]}
+  - {id: V2, setup: '40 bars of A; Correlation Period 3; MaxGapBars 30', b_present: 'bar indexes 0..4 and 35..39 (30 bars without B)', result: 'a value at index 35'}
+  - {id: V3, setup: 'as V2', b_present: 'bar indexes 0..3 and 35..39 (31 bars without B)', result: 'no value at indexes 35 and 36; a value at index 37'}
+  decision_record: '2026-12-10, owner: whether a stored series is complete cannot be determined and exchange calendars are not fetched, so a gap is not refused; the calculation uses shared dates only (D-4 to D-7, U-2, U-3, U-4, U-6). Before this, the chart and sa_calculate_indicators carried the previous close forward with ComparisonDataAligner and the Screener passed raw bars'
+  verification: 'Tests/StockAnalyzer.Core.Tests/Services/Analysis/CrossTickerCommonDateCalculatorTests.cs'
 ```
 
 ---
@@ -1236,7 +1273,7 @@ definition:
     value: Buy signal (bottom zone)
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0061
@@ -1272,7 +1309,7 @@ definition:
     value: Neutral
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0063
@@ -1395,7 +1432,7 @@ definition:
     value: MACD Line - Signal Line
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0071
@@ -1502,7 +1539,7 @@ definition:
     value: Displays the width of the band (volatility) as a ratio
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0078
@@ -1542,7 +1579,7 @@ definition:
     value: Evaluates the balance of power between buyers and sellers
 ```
 
-### 🧮 Formulas
+### Formulas
 [indicators_formulas_resource_054](formula_code_reference_policy.md#indicators_formulas_resource_054)
 
 ```yaml
@@ -1577,7 +1614,7 @@ definition:
     value: Measures the deviation of price from its statistical mean deviation
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0083
@@ -1639,7 +1676,7 @@ definition:
     value: Momentum indicator using the difference between upward and downward price changes over the period
 ```
 
-### 🧮 Formulas
+### Formulas
 [indicators_formulas_resource_059](formula_code_reference_policy.md#indicators_formulas_resource_059)
 
 ---
@@ -1658,7 +1695,7 @@ definition:
     value: Momentum indicator for detecting long-term buying opportunity signals
 ```
 
-### 🧮 Formulas
+### Formulas
 [indicators_formulas_resource_060](formula_code_reference_policy.md#indicators_formulas_resource_060)
 
 ```yaml
@@ -1689,7 +1726,7 @@ definition:
     value: Measures the underlying bullish and bearish pressure in the market
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0091
@@ -1740,7 +1777,7 @@ definition:
     value: Extracts the dominant cycle of price fluctuations using Fast Fourier Transform (FFT) or Discrete Fourier Transform (DFT)
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0095
@@ -1784,7 +1821,7 @@ definition:
     value: "A separate indicator. Entropy is the entropy of the distribution of log return values (count proportions in equal-width bins), and the ordering inside the window does not affect the result. SSAEntropy is the entropy of the eigenvalue spectrum of the price trajectory covariance matrix, and reflects temporal order (lag structure)."
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0097
@@ -1818,7 +1855,7 @@ definition:
     value: "Implemented (IndicatorType.HurstExponent, CoreHurstExponentIndicator, registered in IndicatorFactory, WebAiExpansion plan 04 T4). Detailed definitions, parameters, and missing rules are held in the Hurst Exponent section (indicators_formulas_0220 to 0222)."
 ```
 
-### 🧮 Formulas (Rescaled Range Analysis)
+### Formulas (Rescaled Range Analysis)
 
 ```yaml
 id: indicators_formulas_0099
@@ -2026,7 +2063,7 @@ definition:
     value: Brings the price distribution closer to a normal distribution to identify clear turning points
 ```
 
-### 🧮 Formulas (Ehlers)
+### Formulas (Ehlers)
 
 ```yaml
 id: indicators_formulas_0106
@@ -2075,7 +2112,7 @@ definition:
     value: Displays the divergence (expansion and convergence) of the 3 lines of the Alligator indicator
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0109
@@ -2115,7 +2152,7 @@ definition:
     value: Displays how far the current price is from the moving average as a %
 ```
 
-### 🧮 Formulas
+### Formulas
 [indicators_formulas_resource_071](formula_code_reference_policy.md#indicators_formulas_resource_071)
 
 ```yaml
@@ -2145,7 +2182,7 @@ definition:
     value: "This single-symbol approximation concept is not implemented as a standalone indicator. The registered IndicatorType.McClellanOscillator is implemented as a universe market advance/decline indicator (CoreMcClellanOscillatorIndicator), and the canonical definition is in the McClellanOscillator section (indicators_formulas_0581 to 0584)."
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0114
@@ -2179,7 +2216,7 @@ definition:
     value: RSI that accounts for volume (Volume-weighted RSI)
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0116
@@ -2225,7 +2262,7 @@ definition:
     value: Measures the rate of change of price
 ```
 
-### 🧮 Formulas
+### Formulas
 [indicators_formulas_resource_075](formula_code_reference_policy.md#indicators_formulas_resource_075)
 
 ---
@@ -2244,7 +2281,7 @@ definition:
     value: Analyzes open and close trends using the average of candlestick bodies
 ```
 
-### 🧮 Formulas
+### Formulas
 [indicators_formulas_resource_076](formula_code_reference_policy.md#indicators_formulas_resource_076)
 
 ---
@@ -2263,7 +2300,7 @@ definition:
     value: Correlation between "date rank" and "price rank" (Spearman rank correlation coefficient)
 ```
 
-### 🧮 Formulas
+### Formulas
 [indicators_formulas_resource_077](formula_code_reference_policy.md#indicators_formulas_resource_077)
 
 ```yaml
@@ -2294,7 +2331,7 @@ definition:
     value: Price rate of change per period (%)
 ```
 
-### 🧮 Formulas
+### Formulas
 [indicators_formulas_resource_078](formula_code_reference_policy.md#indicators_formulas_resource_078)
 
 ---
@@ -2313,7 +2350,7 @@ definition:
     value: Applies double stochastic calculation to MACD to clarify trend cycles
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0124
@@ -2384,7 +2421,7 @@ definition:
     - fact: 'Signal line = EMA of SMI over `SignalPeriod`; first value at index `Period + Smooth1 + Smooth2 + SignalPeriod - 4` (23 with the defaults, `SignalPeriod` 5). `SignalPeriod` is not part of the minimum series length.'
 ```
 
-### 🧮 Formulas (Blau)
+### Formulas (Blau)
 [indicators_formulas_resource_082](formula_code_reference_policy.md#indicators_formulas_resource_082)
 
 ---
@@ -2403,7 +2440,7 @@ definition:
     value: Position of the current price within the past range (%)
 ```
 
-### 🧮 Formulas
+### Formulas
 [indicators_formulas_resource_083](formula_code_reference_policy.md#indicators_formulas_resource_083)
 
 ```yaml
@@ -2431,7 +2468,7 @@ definition:
     value: Oscillator using the rate of change of a 3-times smoothed EMA
 ```
 
-### 🧮 Formulas
+### Formulas
 [indicators_formulas_resource_084](formula_code_reference_policy.md#indicators_formulas_resource_084)
 <!-- slide -->
 
@@ -2451,7 +2488,7 @@ definition:
     value: Oscillator using the weighted average of 3 different periods (short-term, medium-term, long-term)
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0133
@@ -2489,7 +2526,7 @@ definition:
     value: Contrarian oscillator similar to Stochastic (displayed from 0~-100)
 ```
 
-### 🧮 Formulas
+### Formulas
 [indicators_formulas_resource_086](formula_code_reference_policy.md#indicators_formulas_resource_086)
 
 
@@ -2852,7 +2889,7 @@ definition:
     - subject: '**Price vs Volume Mode** (when `ComparisonSymbol` is unspecified / empty)'
       value: Computes the correlation between the primary price series $X$ and the volume series $Y = \text{Volume}$.
     - subject: '**Cross-Ticker Mode** (when `ComparisonSymbol` is specified)'
-      value: Computes the correlation between the primary price series $X$ and the comparison symbol price series $Y$ time-aligned by `ComparisonDataAligner`.
+      value: Computes the correlation between the primary price series $X$ and the comparison symbol price series $Y$ on the dates both symbols have (indicators_formulas_0611).
   - step: '2.'
     subject: '**Rate of Return Conversion Mode** (`CorrelationCalculationMode`)'
     items:
@@ -6332,7 +6369,7 @@ definition:
     value: "Settings saved with an explicit IsPopulation remain unchanged. Saves without the IsPopulation key (saved prior to the key introduction date 2026-10-05) are read as the new default (population). This loading behavior is fixed by a characterization test in CoreStandardDeviationIndicatorTests."
 ```
 
-### 🧮 Formulas
+### Formulas
 [indicators_formulas_resource_164](formula_code_reference_policy.md#indicators_formulas_resource_164)
 
 ```yaml
@@ -6484,7 +6521,7 @@ definition:
     value: Tracks trend continuation and reversal points (Stop And Reverse) across both time and price
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0387
@@ -6551,7 +6588,7 @@ definition:
     - fact: Used to observe pure oscillation while ignoring long-term trend noise.
 ```
 
-### 🧮 Formulas
+### Formulas
 [indicators_formulas_resource_142](formula_code_reference_policy.md#indicators_formulas_resource_142)
 
 ---
@@ -6571,7 +6608,7 @@ definition:
   - value: Similar to Stochastic, but differs by smoothing the ratio of the daily "close and open range" to the "high and low range".
 ```
 
-### 🧮 Formulas
+### Formulas
 [indicators_formulas_resource_143](formula_code_reference_policy.md#indicators_formulas_resource_143)
 
 ```yaml
@@ -6601,7 +6638,7 @@ definition:
     - fact: Confirms the reliability of price movement.
 ```
 
-### 🧮 Formulas
+### Formulas
 [indicators_formulas_resource_144](formula_code_reference_policy.md#indicators_formulas_resource_144)
 
 ---
@@ -6636,7 +6673,7 @@ definition:
     value: CoreVwapParameter (ResetPeriod, ShowBands, StdDevMultiplier). The default SeriesColors are Main = Cyan, and UpperBand and LowerBand = the same colors as the upper and lower bands of Bollinger Bands.
 ```
 
-### 🧮 Formulas
+### Formulas
 [indicators_formulas_resource_145](formula_code_reference_policy.md#indicators_formulas_resource_145)
 
 ---
@@ -6657,7 +6694,7 @@ definition:
     - fact: Similar to OBV (On Balance Volume), but because it multiplies volume by the "percentage (%)" of close change, it has the effect of lowering the volume weight on days when price changes only slightly.
 ```
 
-### 🧮 Formulas
+### Formulas
 [indicators_formulas_resource_146](formula_code_reference_policy.md#indicators_formulas_resource_146)
 
 ---
@@ -6678,7 +6715,7 @@ definition:
     value: "Implemented (IndicatorType.Garch11, CoreGarch11Indicator, WebAiExpansion plan 04 T3). The estimation method, unit, parameters, and missing rules are in the Garch11 section (indicators_formulas_0274 to 0276)."
 ```
 
-### 🧮 Formulas
+### Formulas
 [indicators_formulas_resource_147](formula_code_reference_policy.md#indicators_formulas_resource_147)
 
 ```yaml
@@ -6713,7 +6750,7 @@ definition:
     - fact: Computed natively in C# (`EgarchMath` / `NelderMeadOptimizer`). Formulas and initialization match arch 8.0.0 definitions (Python not required).
 ```
 
-### 🧮 Formulas
+### Formulas
 [indicators_formulas_resource_148](formula_code_reference_policy.md#indicators_formulas_resource_148)
 
 ```yaml
@@ -6742,7 +6779,7 @@ definition:
     value: A method that statistically tests whether a long-term equilibrium relationship (cointegration relationship) exists among 2 or more non-stationary price series (such as pair trading).
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0400
@@ -6785,7 +6822,7 @@ definition:
     value: Adaptively overlays 1-step-ahead price forecasts on the main chart while maintaining time-series causality using a Box-Jenkins model that integrates autocorrelation of past observed prices (AR component), stationarization via differencing (I component), and past shocks and forecast residuals (MA component).
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0403
@@ -6875,7 +6912,7 @@ definition:
     value: Mathematically and relatively defines traditional Japanese Sakata Five Methods and classical candlestick patterns (reversal and continuation types) to detect trend reversals and strong trend continuation signals.
 ```
 
-### 🧮 Formulas and Decision Criteria
+### Formulas and Decision Criteria
 
 ```yaml
 id: indicators_formulas_0407
@@ -6959,7 +6996,7 @@ definition:
     value: Uses a C# native implementation (`DtwMath`, no Python required) of the DTW (Dynamic Time Warping) algorithm to detect classical chart patterns such as "Head & Shoulders" and "Double Top" via template matching while tolerating time-axis shifts and distortions.
 ```
 
-### 🧮 Formulas
+### Formulas
 [indicators_formulas_resource_152](formula_code_reference_policy.md#indicators_formulas_resource_152)
 
 ```yaml
@@ -7050,7 +7087,7 @@ definition:
     value: When the window contains \(P \le 10^{-12}\) or non-finite values (NaN/Inf), treats the output for that window as invalid (`null`) to prevent variance distortion from artificial zero-return contamination.
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0413
@@ -8062,7 +8099,7 @@ definition:
     - fact: Dynamically scales the EMA smoothing coefficient using the absolute value $|CMO_t|$ of the Chande Momentum Oscillator (CMO), tracking at up to standard EMA speed during strong unidirectional trends while driving the smoothing coefficient toward 0 in directionless ranging and noisy markets to strongly suppress tracking of short-term fluctuations and noise.
 ```
 
-### 📐 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0468
@@ -8497,7 +8534,7 @@ definition:
     - fact: Also extracts the dominant cycle from the lag with maximum correlation and supplies it as a dynamic period (Adaptive Driver) series.
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0486
@@ -8618,7 +8655,7 @@ definition:
       $D \in [1.0, 2.0]$ as a market regime oscillator.
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0492
@@ -8813,7 +8850,7 @@ definition:
     value: 'Main (curvature change rate oscillator $c \times 100$), Signal (EMA-smoothed line), Histogram (Main - Signal), RawCurvatureRate (diagnostic raw curvature $d\kappa/ds$)'
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0504
@@ -8885,7 +8922,7 @@ definition:
     value: 'Main (moving average price), EffectiveLag (average lag bar count diagnostic series), EffectiveSampleSize (effective sample size diagnostic series)'
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0507
@@ -8950,7 +8987,7 @@ definition:
       value: Dynamically extracts the optimal lag $k^*(t)$ maximizing absolute correlation $|r_k(t)| \ge \text{Threshold}$ within the lag search range $[k_{\min}, k_{\max}]$, along with its correlation coefficient.
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0510
@@ -9034,7 +9071,7 @@ definition:
       value: Strictly enforces right-alignment (Right-Alignment) that aligns the latest bars and pads on the past side when pairing time series of different lengths, preventing loss of the most recent bar.
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0514
@@ -9116,7 +9153,7 @@ definition:
       value: Allows selecting between simple rate of return (SimpleReturn, pure decimal arithmetic) suitable for equity price data and continuously compounded log rate of return (LogReturn).
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0518
@@ -9204,7 +9241,7 @@ definition:
       value: Both the target symbol price type (`PriceSource`) and the comparison symbol price type (`ComparisonPriceSource`) can be specified independently.
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0526
@@ -9278,7 +9315,7 @@ definition:
     value: Provides 2 calculation modes, Raw Ratio and Normalized Ratio anchored at 100 on the first bar, and supports cross checks against an EMA-smoothed signal line.
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0522
@@ -9293,7 +9330,7 @@ definition:
   - subject: Normalized Ratio
     value: $N_t = \frac{R_t}{R_0} \times 100 \quad (R_0 \text{ is the first valid ratio, } R_0 \neq 0 \text{, otherwise null})$
   - subject: Alignment of the comparison symbol
-    value: 'ComparisonSymbol bars are aligned to primary symbol bars by calendar date (PriceDataHelper.ExtractDateAlignedPriceSeries. Same convention as Pair family 0538). No look-ahead and no imputation of missing dates (B on that day is null, and the ratio is null). On charts and in MCP, ComparisonDataAligner performs forward fill (up to 30 bars) and delivers bars stamped with primary symbol dates to the indicator, so fill occurs outside the indicator. Therefore, for pairs with different calendars (holidays), Screener values without fill and chart values may differ. Explicit series (_explicitSeriesB, CalculateSeriesCore) have no dates and remain position-aligned (tail-aligned) unchanged. R_0 for NormalizedRatio is the first valid ratio in saved history for Screener, and the first valid ratio in the loaded range for charts. Locked tests - CoreRatiocatorAlignmentTests (head, middle, tail, and non-overlapping dates).'
+    value: 'ComparisonSymbol bars are aligned to primary symbol bars by calendar date (PriceDataHelper.ExtractDateAlignedPriceSeries. Same convention as Pair family 0538). No look-ahead and no imputation of missing dates (B on that day is null, and the ratio is null). Every consumer calculates on the dates both symbols have (indicators_formulas_0611), so the chart, MCP, the Screener and the Backtest apply the same rule; a gap is never filled. Explicit series (_explicitSeriesB, CalculateSeriesCore) have no dates and remain position-aligned (tail-aligned) unchanged. R_0 for NormalizedRatio is the first valid ratio of the loaded range (the saved history for Screener), taken again after a restart (indicators_formulas_0611 ratiocator_normalized_ratio). Locked tests - CoreRatiocatorAlignmentTests (head, middle, tail, and non-overlapping dates).'
   - subject: Signal Line (Signal)
     value: $S_t = \text{EMA}(\text{Ratiocator}_t, \text{SmoothingPeriod}) \quad (\text{SmoothingPeriod} \ge 2 \text{, null when not met})$
 ```
@@ -9358,7 +9395,7 @@ definition:
       value: Suppresses chart drawing (`IndicatorChartSuppression`) for intercept $\alpha$ (Intercept), which has an absolute level, and half-life (HalfLife), whose unit is bar count, to prevent vertical auto-scale distortion on the drawing panel and fully preserve visual distinguishability of the main spread, Z-Score, and hedge ratio.
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0530
@@ -9464,7 +9501,7 @@ definition:
       value: 'Shares the same formula, but the numerator and denominator symbols are reversed (table 0541 below).'
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0538
@@ -9519,7 +9556,7 @@ definition:
   - {id: E15, input: 'comparison candles equal the chart candles, same price types', output: 'PairRatio = 1 where A != 0; PairSpread = 0'}
   - {id: E16, input: 'PriceSource differs from ComparisonPriceSource', output: 'each side uses its own price type'}
   output_length: 'one entry per chart bar, chart order'
-  upstream_alignment: 'chart and sa_calculate_indicators pass the output of ComparisonDataAligner (indicators_formulas_0536: exact timestamp match, on W1 and MN1 the same ISO week or calendar month; carry of the previous close for at most 30 bars, symbol left out above 50 % missing bars); other callers pass raw candles and a missing date gives no value'
+  upstream_alignment: 'every consumer gives the indicator the shared bars of both symbols (indicators_formulas_0611); a chart bar without a comparison bar has no value'
 ```
 
 ### 🧪 Test Cases
@@ -9563,13 +9600,14 @@ definition:
     chart: 'yes (indicator list, category Other, disabled by default)'
     mcp_sa_calculate_indicators: 'yes; the ComparisonSymbol parameter is required (existing cross-ticker rule)'
     screener: 'offered in the Screener tab (group Math) and accepted by sa_run_screener since the Screener-only two-symbol types were enabled there (the seven of G-1 and CrossTickerDtw, added 2026-11-09; ScreenerIndicatorEligibility); a side must name a comparison symbol (a blank one is refused before the scan), daily bars only'
-    backtest_scatter: 'not offered and refused: both types are in BacktestIndicatorEligibility.SynchronousCalculationUnsupportedTypes (a two-symbol indicator without a comparison symbol has no value and the L2 causality test cannot evaluate it); the Backtest keeps this rule, the Screener lifts it for the two-symbol types only'
+    backtest: 'offered in the Backtest window and the MCP backtest tools (BacktestRunIndicatorEligibility): daily bars only, a side must name a comparison symbol'
+    scatter: 'not offered and refused: both types are in BacktestIndicatorEligibility.SynchronousCalculationUnsupportedTypes'
     training_wizard: 'not offered in the feature picker and refused by the training export (IndicatorChannelExporter, Daily and prepared paths) through the same BacktestIndicatorEligibility rule'
   decision_record:
     decided: '2026-10-28, owner'
     D1: 'A is the chart symbol, B is the comparison symbol (option D1-a)'
     D2: 'names PairRatio and PairSpread (option D2-a)'
-    D3: 'both types are listed in SynchronousCalculationUnsupportedTypes (Backtest rule, unchanged); enabling the Screener for all seven two-symbol types was a separate feature (option D3-a) and is done: the seven are RollingBeta, RollingAlpha, RollingRSquared, CointegrationSpread, PairRatio, PairSpread and Ratiocator; CrossTickerDtw (added 2026-11-09) is enabled by the same rule, which makes eight. Conditions that were met before enabling: the two-symbol L2 causality test (L2_TwoTickerIndicatorCausalityTests, primary and comparison poisoned separately), the Ratiocator date alignment (0522) and the full-history rule for NormalizedRatio'
+    D3: 'both types are listed in SynchronousCalculationUnsupportedTypes (the Backtest refused them until 2026-12-10, when BacktestRunIndicatorEligibility lifted the two-symbol types; the list itself is unchanged); enabling the Screener for all seven two-symbol types was a separate feature (option D3-a) and is done: the seven are RollingBeta, RollingAlpha, RollingRSquared, CointegrationSpread, PairRatio, PairSpread and Ratiocator; CrossTickerDtw (added 2026-11-09) is enabled by the same rule, which makes eight. Conditions that were met before enabling: the two-symbol L2 causality test (L2_TwoTickerIndicatorCausalityTests, primary and comparison poisoned separately), the Ratiocator date alignment (0522) and the full-history rule for NormalizedRatio'
     D3_w: 'the reason sentence of that list was reworded in API_SPECIFICATION.md and SA_AI_INTEGRATION.md (option D3-w-reword)'
     options_file: 'the internal decision options file of the pair ratio and spread work'
 ```
@@ -9592,7 +9630,7 @@ definition:
   description: "Indicator that nonlinearly time-aligns price waveforms between 2 symbols using Dynamic Time Warping and computes waveform similarity or normalized DTW distance."
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0543
@@ -9600,7 +9638,7 @@ kind: formula
 scope: CrossTickerDtw (2-Symbol Comparison DTW) / 🧮 Formulas
 definition:
   preprocessing:
-    alignment: "Joins primary symbol A and secondary symbol B by exact calendar date match via PriceDataHelper.ExtractDateAlignedPriceSeries."
+    alignment: "Joins primary symbol A and secondary symbol B by exact calendar date match via PriceDataHelper.ExtractDateAlignedPriceSeries. The input it receives holds shared dates only (indicators_formulas_0611)."
     normalization: "Z-Score normalization (average 0, standard deviation 1) within each rolling window (size N = Period). Returns distance 0 and similarity 1.0 when both symbols have zero variance, and null when only one side has zero variance."
   dtw_algorithm:
     engine: "StockAnalyzer.Core.MathUtils.DtwMath.Calculate"
@@ -9651,7 +9689,7 @@ definition:
   description: "Econometrics indicator that computes pure lag k correlation with intermediate lag effects of a time series removed using Levinson-Durbin recursion."
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0546
@@ -9709,7 +9747,7 @@ definition:
   description: "Nonparametric rank correlation indicator that evaluates nonlinear monotonic relationships between 2 series. Supports Spearman rho (rho) and Kendall tau-b (tau-b)."
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0549
@@ -9765,7 +9803,7 @@ definition:
   description: "Historical-method risk indicator. Rate of return at the lower (1 - ConfidenceLevel) point of the most recent Period simple rates of return (VaR) and the average of rates of return up to that point (CVaR). Unit is rate of return (decimal, -0.02 is -2%)."
 ```
 
-### 🧮 Formulas and Missing Rules
+### Formulas and Missing Rules
 
 ```yaml
 id: indicators_formulas_0553
@@ -10326,7 +10364,7 @@ definition:
   implementation: "StockAnalyzer.Core/Models/Indicators/Statistics/CoreMansfieldRSIndicator.cs (inherits from CorePairIndicatorBase); parameter CoreMansfieldRSParameter (inherits from CorePairParameterBase)."
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0578
@@ -10335,7 +10373,7 @@ scope: MansfieldRS (Mansfield Relative Strength) / 🧮 Formulas
 definition:
   alignment:
     screener_and_core: "CorePairIndicatorBase references the bar of comparison symbol B matching each bar date of primary symbol A by calendar date (missing dates are null, no lookahead). Explicit series (_explicitSeriesB / CalculateSeriesCore) are tail-aligned."
-    chart_and_mcp: "On charts and in sa_calculate_indicators, ComparisonDataAligner (forward fill up to 30 bars) is applied outside the indicator, so values may differ from Screener results for symbol pairs with different holidays."
+    consumers: "Every consumer gives the indicator the shared bars of both symbols (indicators_formulas_0611); nothing is forward filled, and the chart, MCP, the Screener and the Backtest apply the same rule."
   formula:
     step1_ratio: "ratio_i = A_i / B_i (null when A_i or B_i is missing, or B_i == 0)"
     step2_baseline: "baseline_i = (1 / Period) * sum_{j = i - Period + 1}^{i} ratio_j (computed by direct summation per window rather than cumulative add/subtract to avoid history-length-dependent rounding error. null when i < Period - 1 or the window contains null)"
@@ -10353,7 +10391,8 @@ scope: MansfieldRS (Mansfield Relative Strength) / 🧱 Boundary Conditions
 definition:
   edge_cases:
   - {id: E1, input: "ComparisonSymbol is empty (no comparison series)", output: "All bars null (also hidden on Chart; Screener / MCP rejects because comparison symbol is required)"}
-  - {id: E2, input: "B_i == 0 or B_i is missing due to date mismatch", output: "ratio_i = null, and that bar plus subsequent bars containing that bar in [i - Period + 1 .. i] are null"}
+  - {id: E2, input: "B_i == 0, or B_i is missing inside the input series", output: "ratio_i = null, and that bar plus subsequent bars containing that bar in [i - Period + 1 .. i] are null"}
+  - {id: E2b, input: "a date on which comparison symbol B has no bar", output: "that bar has no value; it is not part of any window, because the input holds shared dates only (indicators_formulas_0611)"}
   - {id: E3, input: "baseline_i == 0", output: "Main_i = null (prevents division by zero)"}
   - {id: E4, input: "Comparing the same symbol and same PriceSource (A_i == B_i != 0)", output: "After warm-up completes, ratio_i = 1, baseline_i = 1, so Main_i = 0"}
   - {id: E5, input: "Bar count < Period", output: "All bars null (first valid value candidate is index Period - 1)"}
@@ -10375,7 +10414,8 @@ definition:
     - {name: Main, meaning: "Mansfield RS (%). Drawn in sub-panel, IncludeZeroBaseline = true, default color RsiColor."}
   display_name: "Mansfield RS (Period[, COMPARISON][, A:PriceSource][, B:ComparisonPriceSource])"
   eligibility:
-    backtest_scatter: "Registered in BacktestIndicatorEligibility.SynchronousCalculationUnsupportedTypes, so excluded from backtest, scatter plot, and training feature picker."
+    backtest: "Allowed in the Backtest window and the MCP backtest tools via BacktestRunIndicatorEligibility (daily bar only, ComparisonSymbol required)."
+    scatter_training: "Registered in BacktestIndicatorEligibility.SynchronousCalculationUnsupportedTypes, so excluded from the scatter plot and the training feature picker."
     screener: "Allowed only in Screener via ScreenerIndicatorEligibility (ScreenerIndicatorGroup - Math, daily bar only, ComparisonSymbol required)."
 ```
 
@@ -10400,7 +10440,7 @@ definition:
   implementation: "StockAnalyzer.Core/Models/Indicators/Statistics/CoreMcClellanOscillatorIndicator.cs (implements IUniverseBreadthIndicator); parameter CoreMcClellanOscillatorParameter; date alignment and common validation MarketBreadthDateAligner; precomputation MarketBreadthSeriesProvider -> MarketBreadthCalculator."
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0582
@@ -10486,7 +10526,7 @@ definition:
   implementation: "StockAnalyzer.Core/Models/Indicators/Statistics/CoreMarketBreadthIndicator.cs (IUniverseBreadthIndicator implementation); parameter CoreMarketBreadthParameter / MarketBreadthMetricMode; common date alignment MarketBreadthDateAligner; precomputation MarketBreadthSeriesProvider -> MarketBreadthCalculator."
 ```
 
-### 🧮 Formulas
+### Formulas
 
 ```yaml
 id: indicators_formulas_0586

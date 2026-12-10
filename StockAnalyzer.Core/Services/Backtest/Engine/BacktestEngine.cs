@@ -134,6 +134,8 @@ public sealed partial class BacktestEngine : IBacktestEngine, IBacktestDiagnosti
             var diagnostic = new BacktestRunDiagnostic(BacktestDiagnosticCode.ArithmeticOverflow, BacktestRunPhase.Preparation, null, BacktestArithmeticOperation.Unknown, ex.Message);
             return new BacktestDiagnosedRun(BuildResult(input, configuration, strategy, new RunState { Orders = new List<BacktestOrder>(), Fills = new List<BacktestFill>(), Trades = new List<BacktestTrade>(), EquityPoints = new List<EquityPoint>(), Signals = new List<BacktestSignal>() }, RunStatus.Failed, warnings), diagnostic);
         }
+        ImmutableArray<BacktestComparisonCoverage> comparisonCoverage = MeasureComparisonCoverage(input, requests, indicatorSeries, ref warnings);
+
         // The series cover the whole bar array, so each bar's context gets its own view bound to that bar (never a shared mutable cursor:
         // a strategy that keeps an old context must not gain access to later bars). With nothing declared there is nothing to bound.
         IndicatorSeriesSet[]? barBoundedIndicators = indicatorSeries.IsEmpty ? null : indicatorSeries.CreateBarBoundedViews(n);
@@ -191,7 +193,7 @@ public sealed partial class BacktestEngine : IBacktestEngine, IBacktestDiagnosti
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        return new BacktestDiagnosedRun(BuildResult(input, configuration, strategy, s, runStatus, warnings), runDiagnostic);
+        return new BacktestDiagnosedRun(BuildResult(input, configuration, strategy, s, runStatus, warnings, comparisonCoverage), runDiagnostic);
     }
 
     /// <summary>
@@ -530,7 +532,8 @@ public sealed partial class BacktestEngine : IBacktestEngine, IBacktestDiagnosti
     private readonly record struct IntrabarAmbiguity(int BarIndex, IntrabarAmbiguityKind Kind, byte Outcome, bool OpenDecided, bool AffectsOutcome);
 
     private static BacktestResult BuildResult(BacktestInput input, BacktestConfiguration configuration, IBacktestStrategy strategy,
-        RunState s, RunStatus runStatus, ImmutableArray<BacktestWarning> warnings = default)
+        RunState s, RunStatus runStatus, ImmutableArray<BacktestWarning> warnings = default,
+        ImmutableArray<BacktestComparisonCoverage> comparisonCoverage = default)
     {
         byte[] hash = ComputeReproducibilityHash(input, configuration, strategy.Name, s.Orders, s.Fills, s.Trades, s.EquityPoints, s.Signals);
 
@@ -545,7 +548,8 @@ public sealed partial class BacktestEngine : IBacktestEngine, IBacktestDiagnosti
             strategy.Name,
             hash,
             isInsufficientData: false,
-            warnings: AppendAmbiguityWarnings(input, configuration, s.Ambiguities, strategy.GetWarnings(), warnings));
+            warnings: AppendAmbiguityWarnings(input, configuration, s.Ambiguities, strategy.GetWarnings(), warnings),
+            comparisonCoverage: comparisonCoverage);
     }
 
     /// <summary>
@@ -1352,7 +1356,8 @@ public sealed partial class BacktestEngine : IBacktestEngine, IBacktestDiagnosti
     /// Frame is computed exactly as before (same-Frame path, unchanged). A request naming a different Frame is
     /// computed against that Frame's own bars (from <see cref="BacktestInput.AdditionalTimeframeBars"/>) and then
     /// causally aligned onto <paramref name="input"/>'s own bar indices via <see cref="TimeframeAlignment.Align"/> —
-    /// see docs/sa_implementation_plan_BacktestComparisonSignals section 3.2.4.</summary>
+    /// see docs/sa_implementation_plan_BacktestComparisonSignals section 3.2.4.
+    /// A two-symbol indicator reads its comparison symbol's bars from <see cref="BacktestInput.ComparisonData"/>.</summary>
     private IndicatorSeriesSet PrepareIndicators(BacktestInput input, IReadOnlyList<StrategyIndicatorRequest> requests, CancellationToken cancellationToken)
     {
         IReadOnlyDictionary<TimeFrame, IReadOnlyList<CandleData>>? foreignBars = input.AdditionalTimeframeBars?
@@ -1364,7 +1369,8 @@ public sealed partial class BacktestEngine : IBacktestEngine, IBacktestDiagnosti
             input.Frame,
             requests,
             foreignBars,
-            cancellationToken);
+            cancellationToken,
+            input.ComparisonData);
     }
 
     private IDisposable? AcquireWorkingMemoryBudgetLease(
@@ -1459,6 +1465,15 @@ public sealed partial class BacktestEngine : IBacktestEngine, IBacktestDiagnosti
 
                 long frameBytes = SaturatingMul(kvp.Value.Length, SaturatingAdd(64L, SaturatingMul(frameReqCount, 16L)));
                 seriesBytes = SaturatingAdd(seriesBytes, frameBytes);
+            }
+        }
+
+        if (input.ComparisonData is { } comparisonData)
+        {
+            // Several spellings of one symbol share one array, which is counted once.
+            foreach (ImmutableArray<CandleData> bars in comparisonData.BarsBySymbol.Values.Distinct())
+            {
+                seriesBytes = SaturatingAdd(seriesBytes, SaturatingMul(bars.Length, 64L));
             }
         }
 

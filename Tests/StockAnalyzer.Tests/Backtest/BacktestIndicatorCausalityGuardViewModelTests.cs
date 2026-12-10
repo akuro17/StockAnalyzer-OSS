@@ -12,7 +12,7 @@ namespace StockAnalyzer.Tests.Backtest;
 
 /// <summary>
 /// docs/sa_implementation_plan_BacktestIndicatorCausalityGuard phase 4: the backtest indicator picker must not offer non-causal indicators or
-/// Ichimoku's ChikouSpan output (single definition: BacktestIndicatorEligibility). The shared Screener catalog itself stays untouched.
+/// Ichimoku's ChikouSpan output (single definition: BacktestRunIndicatorEligibility). The shared Screener catalog itself stays untouched.
 /// </summary>
 public class BacktestIndicatorCausalityGuardViewModelTests
 {
@@ -35,8 +35,9 @@ public class BacktestIndicatorCausalityGuardViewModelTests
             Item(IndicatorType.VolumeProfile, "VolumeProfile"),
             Item(IndicatorType.TimeAtPrice, "TimeAtPrice"),
             Item(IndicatorType.MarketStructureShift, "MarketStructureShift"),
-            Item(IndicatorType.PairRatio, "PairRatio"),   // synchronously uncomputable: a two-symbol indicator without a comparison symbol
-            Item(IndicatorType.Correlation, "Correlation"),   // listed by the shared catalog (Scatter, ticker notes), refused here by the picker itself
+            Item(IndicatorType.PairRatio, "PairRatio"),   // two-symbol: a backtest run is given the comparison symbol's bars
+            Item(IndicatorType.Correlation, "Correlation"),
+            Item(IndicatorType.MarketBreadth, "MarketBreadth"),   // market-wide: no value for one symbol
         };
         var provider = new FakeScreenerCatalogProvider(source, type => type == IndicatorType.Ichimoku
             ? new[] { "Main", "TenkanSen", "KijunSen", "SenkouSpanA", "SenkouSpanB", CoreIchimokuIndicator.ChikouSpanSeriesName }
@@ -45,14 +46,14 @@ public class BacktestIndicatorCausalityGuardViewModelTests
     }
 
     [Fact]
-    public void Catalog_HidesNonCausalAndSynchronouslyUncomputableIndicators_ButKeepsIchimoku()
+    public void Catalog_HidesNonCausalAndMarketWideIndicators_ButKeepsIchimokuAndTheTwoSymbolOnes()
     {
         (BacktestIndicatorSelectionViewModel vm, List<ScreenerCatalogItem> source) = Create();
 
         string[] shown = vm.FilteredItems.Select(i => i.ShortName).OrderBy(n => n, StringComparer.Ordinal).ToArray();
 
-        Assert.Equal(new[] { "Ichimoku", "SMA" }, shown);
-        Assert.Equal(8, source.Count); // the shared catalog list is not mutated
+        Assert.Equal(new[] { "Correlation", "Ichimoku", "PairRatio", "SMA" }, shown);
+        Assert.Equal(9, source.Count); // the shared catalog list is not mutated
     }
 
     [Fact]

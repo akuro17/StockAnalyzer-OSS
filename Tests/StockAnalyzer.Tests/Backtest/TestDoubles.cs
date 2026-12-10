@@ -39,20 +39,26 @@ internal sealed class FakeDataService : IDataService
 {
     private readonly IReadOnlyList<CandleData> _bars;
     private readonly IReadOnlyDictionary<TimeFrame, IReadOnlyList<CandleData>>? _barsByFrame;
+    private readonly string? _symbolWithoutBars;
 
     /// <summary><paramref name="barsByFrame"/> is a trailing, optional safe-extension (Task 5 of
     /// sa_implementation_plan_BacktestComparisonSignals.md): when supplied and it contains the
     /// requested Frame, that Frame's own bars are returned instead of <paramref name="bars"/> - lets a
     /// test simulate loading a different additional-timeframe bar series per Frame. Every existing call
     /// site that omits it keeps returning <paramref name="bars"/> regardless of Frame, unchanged.</summary>
-    public FakeDataService(IReadOnlyList<CandleData>? bars = null, IReadOnlyDictionary<TimeFrame, IReadOnlyList<CandleData>>? barsByFrame = null)
+    public FakeDataService(
+        IReadOnlyList<CandleData>? bars = null,
+        IReadOnlyDictionary<TimeFrame, IReadOnlyList<CandleData>>? barsByFrame = null,
+        string? symbolWithoutBars = null)
     {
         _bars = bars ?? Array.Empty<CandleData>();
         _barsByFrame = barsByFrame;
+        _symbolWithoutBars = symbolWithoutBars;
     }
 
     public Task<IReadOnlyList<CandleData>> LoadCandlesAsync(string symbol, TimeFrame timeFrame, int count = 100) =>
-        Task.FromResult(_barsByFrame is not null && _barsByFrame.TryGetValue(timeFrame, out IReadOnlyList<CandleData>? frameBars) ? frameBars : _bars);
+        Task.FromResult(string.Equals(symbol, _symbolWithoutBars, StringComparison.OrdinalIgnoreCase) ? Array.Empty<CandleData>()
+            : _barsByFrame is not null && _barsByFrame.TryGetValue(timeFrame, out IReadOnlyList<CandleData>? frameBars) ? frameBars : _bars);
 }
 
 internal sealed class BlockingDataService : IDataService

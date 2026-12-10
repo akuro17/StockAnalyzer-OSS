@@ -88,6 +88,7 @@ public class ScreenerViewModelTests
         public IReadOnlyList<WatchlistProfile> GetAllProfiles() => _profiles;
         public WatchlistProfile? GetProfileById(Guid profileId) => _profiles.FirstOrDefault(p => p.Id == profileId);
         public WatchlistProfile CreateProfile(string name, IndicatorColor color, bool isPortfolio = false) => throw new NotImplementedException();
+        public WatchlistProfile CreateUserSeriesList(string name, IndicatorColor color) => throw new NotImplementedException();
         public void UpdateProfileName(Guid profileId, string name) { }
         public void DeleteProfile(Guid profileId) { }
         public void AddTickerToProfile(Guid profileId, string ticker) { }
@@ -1122,5 +1123,46 @@ public class ScreenerViewModelTests
         await vm.ScanCommand.ExecuteAsync(null);
 
         Assert.Null(Assert.Single(extractor.Seen));
+    }
+
+    // ---- a list of user time series is not a watchlist (rework T6) ----
+
+    private static WatchlistProfile Profile(string name, bool portfolio, bool userSeriesList, params string[] tickers) =>
+        new(Guid.NewGuid(), name, IndicatorColor.Gray, portfolio, tickers.Select(t => new WatchlistItem(t, DateTimeOffset.UtcNow)).ToList(), userSeriesList);
+
+    [Fact]
+    public async Task LoadTargetSourcesAsync_NeverOffersAUserSeriesListAsAWatchlistOrPortfolioSource()
+    {
+        var market = new DummyMarketDataProvider(new List<string> { "AAPL", "MSFT" }, new Dictionary<string, (string, string, string, string)>());
+        var watchlist = Profile("Tech", false, false, "AAPL");
+        var portfolio = Profile("Main", true, false, "MSFT");
+        var userList = Profile("My series", false, true, "USR-A");
+        var vm = new ScreenerViewModel(null!, null!, market, new DummyWatchlistManager(new[] { watchlist, portfolio, userList }));
+
+        await vm.LoadTargetSourcesAsync();
+
+        Assert.Contains(vm.TargetSources, s => s.ProfileId == watchlist.Id && s.Type == TargetSourceType.Watchlist);
+        Assert.Contains(vm.TargetSources, s => s.ProfileId == portfolio.Id && s.Type == TargetSourceType.Portfolio);
+        Assert.DoesNotContain(vm.TargetSources, s => s.ProfileId == userList.Id);
+        Assert.DoesNotContain(vm.TargetSources, s => s.DisplayName.Contains("My series"));
+    }
+
+    [Fact]
+    public async Task ACategorySource_ResolvesTheTickersOfItsOwnKindOnly_NeverThoseOfAUserSeriesList()
+    {
+        var market = new DummyMarketDataProvider(new List<string> { "AAPL", "MSFT", "GOOGL" }, new Dictionary<string, (string, string, string, string)>());
+        var vm = new ScreenerViewModel(null!, null!, market, new DummyWatchlistManager(new[]
+        {
+            Profile("Tech", false, false, "AAPL"),
+            Profile("Main", true, false, "MSFT"),
+            Profile("My series", false, true, "USR-A", "GOOGL"),
+        }));
+        await vm.LoadTargetSourcesAsync();
+
+        await vm.UpdateTargetSymbolsAsync(vm.TargetSources.First(s => s.Type == TargetSourceType.Watchlist && s.IsHeader));
+        Assert.Equal(new[] { "AAPL" }, vm.TargetSymbols);
+
+        await vm.UpdateTargetSymbolsAsync(vm.TargetSources.First(s => s.Type == TargetSourceType.Portfolio && s.IsHeader));
+        Assert.Equal(new[] { "MSFT" }, vm.TargetSymbols);
     }
 }

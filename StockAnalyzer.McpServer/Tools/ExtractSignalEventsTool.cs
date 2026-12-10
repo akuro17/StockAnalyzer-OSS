@@ -6,11 +6,14 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Options;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Backtest.Engine;
 using StockAnalyzer.Core.Models.Indicators;
+using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services;
+using StockAnalyzer.Core.Services.Analysis;
 using StockAnalyzer.Core.Services.Backtest.Engine;
 using StockAnalyzer.McpServer.Catalog;
 using StockAnalyzer.McpServer.Limits;
@@ -55,6 +58,8 @@ internal sealed class ExtractSignalEventsTool : IMcpTool
     private readonly SymbolResolver _symbols;
     private readonly CandleWindowLoader _loader;
     private readonly BacktestConditionBinder _conditions;
+    private readonly ScreenerComparisonSymbolResolver _comparisonSymbols;
+    private readonly int _comparisonMaxGapBars;
     private readonly IIndicatorFactory _indicatorFactory;
     private readonly McpLimits _limits;
     private readonly bool _compactDefaults;
@@ -65,7 +70,8 @@ internal sealed class ExtractSignalEventsTool : IMcpTool
         BacktestConditionBinder conditions,
         IIndicatorFactory indicatorFactory,
         McpLimits limits,
-        bool compactDefaults = false)
+        bool compactDefaults = false,
+        IOptions<CrossTickerAlignmentSettings>? crossTickerSettings = null)
     {
         _gateway = gateway ?? throw new ArgumentNullException(nameof(gateway));
         _symbols = symbols ?? throw new ArgumentNullException(nameof(symbols));
@@ -74,6 +80,8 @@ internal sealed class ExtractSignalEventsTool : IMcpTool
         _indicatorFactory = indicatorFactory ?? throw new ArgumentNullException(nameof(indicatorFactory));
         _limits = limits ?? throw new ArgumentNullException(nameof(limits));
         _compactDefaults = compactDefaults;
+        _comparisonSymbols = new ScreenerComparisonSymbolResolver(gateway, symbols, limits);
+        _comparisonMaxGapBars = CrossTickerAlignmentSettings.Resolve(crossTickerSettings);
     }
 
     public string Name => "sa_extract_signal_events";
@@ -148,14 +156,19 @@ internal sealed class ExtractSignalEventsTool : IMcpTool
         {
             throw new ToolException(ToolErrorCodes.InvalidArgument, "condition is required and must be an object.", ConditionArgument);
         }
-        IBacktestConditionNode node = _conditions.BindSingleCondition(conditionElement, ConditionArgument, timeFrame);
+        var comparisonSymbols = new List<ScreenerComparisonSymbol>();
+        IBacktestConditionNode node = _conditions.BindSingleCondition(conditionElement, ConditionArgument, timeFrame, comparisonSymbols);
 
         bool allowUnregistered = ToolArgs.Boolean(arguments, SymbolResolver.AllowUnregisteredArgument) ?? false;
         ResolvedSymbol resolved = await _symbols.ResolveAsync(ToolArgs.String(arguments, SymbolArgument)!, SymbolArgument, allowUnregistered, cancellationToken).ConfigureAwait(false);
         string symbol = resolved.Symbol;
-        IReadOnlyList<string> symbolWarnings = !resolved.IsRegistered
-            ? new[] { SymbolResolver.OffListWarning(new[] { resolved.Symbol }) }
-            : Array.Empty<string>();
+        var warnings = new List<string>();
+        if (!resolved.IsRegistered)
+        {
+            warnings.Add(SymbolResolver.OffListWarning(new[] { resolved.Symbol }));
+        }
+
+        await _comparisonSymbols.ResolveAsync(comparisonSymbols, ConditionArgument, allowUnregistered, warnings, cancellationToken).ConfigureAwait(false);
 
         List<CandleData> stored;
         if (requestedEnd is { } end)
@@ -239,13 +252,24 @@ internal sealed class ExtractSignalEventsTool : IMcpTool
             }
         }
 
+        IReadOnlyList<BacktestComparisonInstrument> instruments = BacktestComparisonRequests.Validate(requests, timeFrame);
+        BacktestComparisonData? comparisonData = await LoadComparisonDataAsync(instruments, requestedEnd, cancellationToken).ConfigureAwait(false);
+        if (comparisonData is not null)
+        {
+            warnings.AddRange(BacktestComparisonSupport.Sentences(BacktestComparisonRequests
+                .MeasureCoverage(loadedBars, comparisonData, instruments.Select(instrument => instrument.Symbol), evaluationStartIndex)
+                .Select(measured => measured.Coverage)
+                .ToImmutableArray()));
+        }
+
         IndicatorSeriesSet indicators = ConditionSeriesEvaluator.PrepareIndicators(
             _indicatorFactory,
             loadedBars,
             timeFrame,
             requests,
             additionalBars,
-            cancellationToken);
+            cancellationToken,
+            comparisonData);
 
         bool[] series = ConditionSeriesEvaluator.EvaluateSeries(node, mapping, indicators, 0, loadedBarCount);
 
@@ -450,10 +474,10 @@ internal sealed class ExtractSignalEventsTool : IMcpTool
                 writer.WriteNull("booleanSeries");
             }
 
-            if (symbolWarnings.Count > 0)
+            if (warnings.Count > 0)
             {
                 writer.WriteStartArray("warnings");
-                foreach (string warning in symbolWarnings)
+                foreach (string warning in warnings)
                 {
                     writer.WriteStringValue(warning);
                 }
@@ -462,6 +486,38 @@ internal sealed class ExtractSignalEventsTool : IMcpTool
 
             writer.WriteEndObject();
         });
+    }
+
+    // The daily bars of every comparison symbol up to the requested end date: the whole stored history, as a backtest run reads it, so that a symbol
+    // that trades on more days than the evaluated one still covers all of its bars. A symbol without any stored bar is an error, while one whose bars
+    // all lie after the end date only has no value anywhere.
+    private async Task<BacktestComparisonData?> LoadComparisonDataAsync(
+        IReadOnlyList<BacktestComparisonInstrument> instruments, DateOnly? requestedEnd, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await BacktestComparisonRequests.LoadDataAsync(
+                instruments,
+                async symbol =>
+                {
+                    List<CandleData> bars = requestedEnd is { } end
+                        ? await _loader.LoadUpToAsync(symbol, TimeFrame.D1, end, McpLimitsContract.ComparisonHistoryBars, cancellationToken).ConfigureAwait(false)
+                        : (await _loader.LoadAsync(symbol, TimeFrame.D1, McpLimitsContract.ComparisonHistoryBars, cancellationToken).ConfigureAwait(false)).Bars;
+                    if (bars.Count == 0
+                        && (await _gateway.GetCandlesAsync(symbol, TimeFrame.D1, 1, cancellationToken).ConfigureAwait(false)).Count == 0)
+                    {
+                        return null;
+                    }
+
+                    return bars.ToImmutableArray();
+                },
+                _comparisonMaxGapBars,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (ComparisonDataUnavailableException error)
+        {
+            throw BacktestComparisonSupport.MissingData(error, ConditionArgument);
+        }
     }
 
     private static TimeFrame ResolveTimeFrame(JsonElement arguments)

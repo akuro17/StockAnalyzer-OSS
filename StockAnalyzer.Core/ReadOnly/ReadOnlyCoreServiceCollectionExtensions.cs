@@ -104,7 +104,8 @@ public static class ReadOnlyCoreServiceCollectionExtensions
             dynamicPeriodDriverService: sp.GetRequiredService<IDynamicPeriodDriverService>(),
             marketBreadthProvider: sp.GetService<IMarketBreadthSeriesProvider>(),
             performanceProfileService: sp.GetService<IPerformanceProfileService>(),
-            resourceBudgetCoordinator: sp.GetService<IResourceBudgetCoordinator>()));
+            resourceBudgetCoordinator: sp.GetService<IResourceBudgetCoordinator>(),
+            crossTickerAlignment: sp.GetService<IOptions<Models.Settings.CrossTickerAlignmentSettings>>()));
 
         services.AddSingleton<IRsRatingClosesProvider>(sp => sp.GetRequiredService<ReadOnlyDataTree>().AreDataDirectoriesComplete
             ? new DuckDbHeatmapReturnProvider(
@@ -125,7 +126,8 @@ public static class ReadOnlyCoreServiceCollectionExtensions
             sp.GetService<IResourceBudgetCoordinator>(),
             sp.GetService<IReadOnlyFundamentalsSource>(),
             sp.GetService<ISplitDividendSource>(),
-            sp.GetService<TimeProvider>()));
+            sp.GetService<TimeProvider>(),
+            sp.GetService<IOptions<Models.Settings.CrossTickerAlignmentSettings>>()));
 
         services.AddSingleton<IScreenerTemplateEvaluator>(sp => new ScreenerTemplateEvaluator(
             sp.GetRequiredService<IScreenerService>(),
@@ -178,7 +180,8 @@ public static class ReadOnlyCoreServiceCollectionExtensions
             new AggregatingDataService(
                 sp.GetRequiredService<IDataService>(),
                 sp.GetRequiredService<ITimeFrameManager>()),
-            sp.GetService<IOptions<MarketDataSettings>>()));
+            sp.GetService<IOptions<MarketDataSettings>>(),
+            sp.GetService<IOptions<Models.Settings.CrossTickerAlignmentSettings>>()));
         services.AddSingleton<IChartSeriesCalculationService, ChartSeriesCalculationService>();
         services.AddSingleton<Services.Backtest.Rebalance.IRebalanceBacktestService>(sp =>
             new Services.Backtest.Rebalance.RebalanceBacktestService(

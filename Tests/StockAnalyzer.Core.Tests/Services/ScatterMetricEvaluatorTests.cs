@@ -926,12 +926,12 @@ public class ScatterMetricEvaluatorTests
         Assert.NotNull(call.Secondary!.Get(Benchmark));
         Assert.Equal(2, recorder.Calls.Count);
         Assert.Equal(DirectOnFrame(y, weekly), result.Items[0].Y);
-        // Only the Day metric decides how many comparison bars are read: its own requirement, in Day bars.
-        Assert.Equal(Required(x), data.RequestedCountsByFrame[(Benchmark, TimeFrame.D1)]);
+        // The comparison symbol is read once in Day bars, its whole history (count 0).
+        Assert.Equal(0, data.RequestedCountsByFrame[(Benchmark, TimeFrame.D1)]);
     }
 
     [Fact]
-    public async Task TheComparisonBarsAreLoadedWithTheLargerRequirementOfTheTwoDayMetrics()
+    public async Task TheComparisonBarsAreTheWholeHistory_WhileTheTickerReadsTheLargerRequirement()
     {
         var series = Series("AAA", Benchmark);
         var data = new FakeDataService(series);
@@ -941,7 +941,7 @@ public class ScatterMetricEvaluatorTests
 
         await Create(data).ComputeAsync(new[] { "AAA" }, x, longSma, CancellationToken.None);
 
-        Assert.Equal(Required(longSma), data.RequestedCountsByFrame[(Benchmark, TimeFrame.D1)]);
+        Assert.Equal(0, data.RequestedCountsByFrame[(Benchmark, TimeFrame.D1)]);
         Assert.Equal(Required(longSma), data.RequestedCountsByFrame[("AAA", TimeFrame.D1)]);
     }
 

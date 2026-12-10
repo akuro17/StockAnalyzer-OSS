@@ -1,0 +1,189 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:dvm="using:StockAnalyzer.Avalonia.ViewModels.Dialogs"
+        xmlns:l="using:StockAnalyzer.Avalonia.Markup"
+        xmlns:ui="using:StockAnalyzer.Avalonia.Common"
+        mc:Ignorable="d" d:DesignWidth="920" d:DesignHeight="720"
+        x:Class="StockAnalyzer.Avalonia.Views.Dialogs.UserTimeSeriesImportWindow"
+        x:DataType="dvm:UserTimeSeriesImportViewModel"
+        Title="{l:Localize UserSeriesImport_Title}"
+        Width="{x:Static ui:UserTimeSeriesImportUiLayout.WindowWidth}"
+        Height="{x:Static ui:UserTimeSeriesImportUiLayout.WindowHeight}"
+        MinWidth="{x:Static ui:UserTimeSeriesImportUiLayout.MinimumWidth}"
+        MinHeight="{x:Static ui:UserTimeSeriesImportUiLayout.MinimumHeight}"
+        FontSize="{DynamicResource BaseFontSize}"
+        Background="{DynamicResource Brush.Background.Primary}"
+        Foreground="{DynamicResource Brush.Text.Primary}"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaTitleBarHeightHint="-1"
+        WindowStartupLocation="CenterOwner">
+
+  <Window.Styles>
+    <!-- CalendarDatePicker button icon (instead of the default day-number glyph) and the ISO date format. -->
+    <StyleInclude Source="avares://StockAnalyzer.Avalonia/Assets/CalendarDatePickerIcon.axaml" />
+    <!-- The date (and the YYYY-MM-DD hint) is centered in the start date box. Without sideways scrolling the text area is as wide as the box, so the center is the box's. -->
+    <Style Selector="CalendarDatePicker /template/ TextBox#PART_TextBox">
+      <Setter Property="TextAlignment" Value="Center" />
+      <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+    </Style>
+    <!-- SA_UI_SUBWINDOW_STANDARD 2.3: scrollbars stay visible and take their own space. -->
+    <Style Selector="ScrollViewer">
+      <Setter Property="ScrollViewer.AllowAutoHide" Value="False" />
+    </Style>
+    <Style Selector="ScrollBar">
+      <Setter Property="AllowAutoHide" Value="False" />
+    </Style>
+    <Style Selector=":is(ItemsControl), :is(TextBox)">
+      <Setter Property="ScrollViewer.AllowAutoHide" Value="False" />
+    </Style>
+    <Style Selector="TextBlock.label">
+      <Setter Property="FontSize" Value="{DynamicResource HelperFontSize}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
+    </Style>
+    <Style Selector="TextBlock.hint">
+      <Setter Property="FontSize" Value="{DynamicResource HelperFontSize}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
+    </Style>
+    <!-- A cell whose value cannot be read keeps its original text, in the error color. -->
+    <Style Selector="TextBlock.invalid">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Semantic.Error}" />
+    </Style>
+    <!-- The result of the check: passed, passed with rows left out, or failed. -->
+    <Style Selector="TextBlock.checkResult">
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Semantic.Success}" />
+    </Style>
+    <Style Selector="TextBlock.checkResult.partly">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Semantic.Warning}" />
+    </Style>
+    <Style Selector="TextBlock.checkResult.failed">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Semantic.Error}" />
+    </Style>
+    <!-- The top row of a file that names its columns: not data. -->
+    <Style Selector="TextBlock.columnName">
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
+    </Style>
+    <Style Selector="DataGrid DataGridCell">
+      <Setter Property="FontSize" Value="{DynamicResource DetailFontSize}" />
+    </Style>
+    <Style Selector="DataGrid DataGridColumnHeader">
+      <Setter Property="FontSize" Value="{DynamicResource BaseFontSize}" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <!-- The list above a column starts where the column starts. -->
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="SeparatorBrush" Value="{DynamicResource Brush.Border.Primary}" />
+      <Setter Property="AreSeparatorsVisible" Value="True" />
+    </Style>
+  </Window.Styles>
+
+  <Border BorderBrush="{DynamicResource Brush.Border.Primary}" BorderThickness="1">
+    <Grid RowDefinitions="56,*,64">
+
+      <!-- Header (56px) -->
+      <Border Grid.Row="0" Background="{DynamicResource Brush.Background.Tertiary}" BorderBrush="{DynamicResource Brush.Border.Primary}"
+              BorderThickness="{x:Static ui:ToolWindowUiLayout.HeaderBorder}" Padding="{x:Static ui:ToolWindowUiLayout.BarPadding}"
+              PointerPressed="OnHeaderPointerPressed">
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="{x:Static ui:ToolWindowUiLayout.ButtonSpacing}">
+          <PathIcon Data="{x:Static ui:SharedIconGeometries.Layer}"
+                    Width="{x:Static ui:ToolWindowUiLayout.HeaderIconSize}" Height="{x:Static ui:ToolWindowUiLayout.HeaderIconSize}"
+                    Foreground="{DynamicResource Brush.Accent.Primary}" />
+          <TextBlock Text="{l:Localize UserSeriesImport_Title}" FontSize="{DynamicResource TitleFontSize}" FontWeight="SemiBold"
+                     Foreground="{DynamicResource Brush.Text.Primary}" VerticalAlignment="Center" />
+        </StackPanel>
+      </Border>
+
+      <!-- Body: one panel. The file name, the row policy and the start date on top; the table whose headings choose the columns; the notes below. -->
+      <Grid Grid.Row="1" Margin="{x:Static ui:ToolWindowUiLayout.ContentMargin}" RowDefinitions="Auto,*,Auto"
+            RowSpacing="{x:Static ui:UserTimeSeriesImportUiLayout.SectionSpacing}">
+
+        <StackPanel Grid.Row="0" Spacing="{x:Static ui:UserTimeSeriesImportUiLayout.TopRowSpacing}">
+        <!-- File Name, Start Date, Skip Bad Rows, Oldest First: a heading is close to its box, the fields are far apart. -->
+        <WrapPanel Orientation="Horizontal" ItemSpacing="{x:Static ui:UserTimeSeriesImportUiLayout.FieldSpacing}"
+                   LineSpacing="{x:Static ui:UserTimeSeriesImportUiLayout.TopRowSpacing}">
+          <StackPanel Orientation="Horizontal" Spacing="{x:Static ui:UserTimeSeriesImportUiLayout.FieldLabelSpacing}">
+            <TextBlock Classes="label" Text="{l:Localize UserSeriesImport_Name_Label}" VerticalAlignment="Center"
+                       AutomationProperties.AutomationId="UserSeriesImport_NameLabel" />
+            <TextBox Text="{Binding SymbolInput, Mode=TwoWay}" IsEnabled="{Binding CanEditInputs}"
+                     Width="{x:Static ui:UserTimeSeriesImportUiLayout.FileNameWidth}" Height="{x:Static ui:UserTimeSeriesImportUiLayout.ControlHeight}"
+                     VerticalContentAlignment="Center" AutomationProperties.AutomationId="UserSeriesImport_Name" />
+          </StackPanel>
+          <!-- The start date: only while no column gives the dates. -->
+          <StackPanel Orientation="Horizontal" Spacing="{x:Static ui:UserTimeSeriesImportUiLayout.FieldLabelSpacing}"
+                      IsVisible="{Binding IsStartDateSelected}" AutomationProperties.AutomationId="UserSeriesImport_StartDatePanel">
+            <TextBlock Classes="label" Text="{l:Localize UserSeriesImport_Column_StartDate}" VerticalAlignment="Center"
+                       AutomationProperties.AutomationId="UserSeriesImport_StartDateLabel" />
+            <CalendarDatePicker Classes="isoDate isoDateHint" SelectedDate="{Binding StartDate, Mode=TwoWay}" IsEnabled="{Binding CanEditInputs}"
+                                Width="{x:Static ui:UserTimeSeriesImportUiLayout.StartDateWidth}"
+                                Height="{x:Static ui:UserTimeSeriesImportUiLayout.ControlHeight}"
+                                HorizontalContentAlignment="Stretch"
+                                AutomationProperties.AutomationId="UserSeriesImport_StartDate" />
+          </StackPanel>
+          <!-- MinWidth 0: the default minimum of a check box would widen the space after a short text. -->
+          <CheckBox IsChecked="{Binding SkipInvalidRows, Mode=TwoWay}" IsEnabled="{Binding CanEditInputs}" Content="{l:Localize UserSeriesImport_Policy_Skip}"
+                    MinWidth="0" VerticalAlignment="Center" AutomationProperties.AutomationId="UserSeriesImport_SkipInvalid" />
+          <!-- Checked: the start date belongs to the bottom row instead of the top row. -->
+          <CheckBox IsChecked="{Binding OldestRowFirst, Mode=TwoWay}" IsEnabled="{Binding CanEditInputs}" Content="{l:Localize UserSeriesImport_Policy_OldestFirst}"
+                    IsVisible="{Binding IsStartDateSelected}" MinWidth="0" VerticalAlignment="Center" AutomationProperties.AutomationId="UserSeriesImport_OldestFirst" />
+        </WrapPanel>
+          <!-- What [Check File] found. -->
+          <TextBlock Classes="checkResult" Classes.failed="{Binding IsCheckFailed}" Classes.partly="{Binding IsCheckPartial}" Text="{Binding CheckMessage}"
+                     IsVisible="{Binding HasCheckMessage}" TextWrapping="Wrap" AutomationProperties.AutomationId="UserSeriesImport_CheckResult" />
+          <!-- The symbol the file name becomes. -->
+          <TextBlock Classes="hint" Text="{Binding ResolvedSymbolText}" IsVisible="{Binding IsSymbolValid}"
+                     AutomationProperties.AutomationId="UserSeriesImport_ResolvedSymbol" />
+        </StackPanel>
+
+        <!-- The table: every column of the file, each with a list above it for what the column is used for. -->
+        <Border Grid.Row="1" BorderBrush="{DynamicResource Brush.Border.Primary}" BorderThickness="1" CornerRadius="4" ClipToBounds="True">
+          <!-- The columns are built by the code-behind from FileColumns, all with the same starting width; the table scrolls sideways when they do not fit. -->
+          <DataGrid x:Name="PreviewGrid" ItemsSource="{Binding TableRows}" IsReadOnly="True" SelectionMode="Single" AutoGenerateColumns="False"
+                    CanUserSortColumns="False" CanUserReorderColumns="False" CanUserResizeColumns="True"
+                    HorizontalScrollBarVisibility="Auto"
+                    GridLinesVisibility="All" HeadersVisibility="Column" BorderThickness="0"
+                    HorizontalGridLinesBrush="{DynamicResource Brush.Border.Primary}" VerticalGridLinesBrush="{DynamicResource Brush.Border.Primary}"
+                    ScrollViewer.AllowAutoHide="False" Background="{DynamicResource Brush.Background.Primary}"
+                    AutomationProperties.AutomationId="UserSeriesImport_Table" />
+        </Border>
+
+        <!-- Notes that do not stop the import: one line each. -->
+        <ScrollViewer Grid.Row="2" MaxHeight="{x:Static ui:UserTimeSeriesImportUiLayout.WarningListMaxHeight}" VerticalScrollBarVisibility="Auto"
+                      IsVisible="{Binding WarningLines.Count}">
+          <ItemsControl ItemsSource="{Binding WarningLines}" AutomationProperties.AutomationId="UserSeriesImport_Warnings">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="x:String">
+                <TextBlock Text="{Binding}" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Semantic.Warning}" FontSize="{DynamicResource HelperFontSize}" />
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+      </Grid>
+
+      <!-- Footer (64px): the first problem, then [Import] [Check File] [Save] [Cancel] (SA_UI_SUBWINDOW_STANDARD 1.1: the exception for this dialog). Enter saves, Escape cancels. -->
+      <Border Grid.Row="2" Background="{DynamicResource Brush.Background.Tertiary}" BorderBrush="{DynamicResource Brush.Border.Primary}"
+              BorderThickness="{x:Static ui:ToolWindowUiLayout.FooterBorder}" Padding="{x:Static ui:ToolWindowUiLayout.BarPadding}">
+        <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="{x:Static ui:ToolWindowUiLayout.ButtonSpacing}">
+          <TextBlock Grid.Column="0" Text="{Binding FooterMessage}" ToolTip.Tip="{Binding FooterMessage}" TextTrimming="CharacterEllipsis" MaxLines="1"
+                     VerticalAlignment="Center" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Semantic.Error}"
+                     AutomationProperties.AutomationId="UserSeriesImport_FooterMessage" />
+          <!-- MinWidth, not Width: "Check File" grows with a large font instead of being cut off. -->
+          <Button Grid.Column="1" Theme="{DynamicResource SecondaryButtonStyle}" Content="{l:Localize UserSeriesImport_File_Choose}" Command="{Binding ChooseFileCommand}"
+                  MinWidth="{x:Static ui:ToolWindowUiLayout.ButtonWidth}" HorizontalContentAlignment="Center" VerticalAlignment="Center"
+                  AutomationProperties.AutomationId="UserSeriesImport_ChooseFile" />
+          <Button Grid.Column="2" Theme="{DynamicResource SecondaryButtonStyle}" Content="{l:Localize UserSeriesImport_Run_Check}" Command="{Binding CheckFileCommand}"
+                  MinWidth="{x:Static ui:ToolWindowUiLayout.ButtonWidth}" HorizontalContentAlignment="Center" VerticalAlignment="Center"
+                  AutomationProperties.AutomationId="UserSeriesImport_CheckFile" />
+          <Button Grid.Column="3" Theme="{DynamicResource PrimaryButtonStyle}" Content="{l:Localize UserSeriesImport_Btn_Save}" Command="{Binding ExecuteCommand}" IsDefault="True"
+                  Width="{x:Static ui:ToolWindowUiLayout.ButtonWidth}" HorizontalContentAlignment="Center" VerticalAlignment="Center"
+                  AutomationProperties.AutomationId="UserSeriesImport_Save" />
+          <Button Grid.Column="4" Theme="{DynamicResource SecondaryButtonStyle}" Content="{l:Localize Btn_Cancel}" Command="{Binding CancelCommand}"
+                  Width="{x:Static ui:ToolWindowUiLayout.ButtonWidth}" HorizontalContentAlignment="Center" VerticalAlignment="Center"
+                  AutomationProperties.AutomationId="UserSeriesImport_Cancel" />
+        </Grid>
+      </Border>
+    </Grid>
+  </Border>
+</Window>

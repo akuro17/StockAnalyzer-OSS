@@ -181,7 +181,7 @@ public sealed class BacktestConfigurationManager : IBacktestConfigurationManager
             {
                 return BacktestConfigurationLoadResult.Error($"SelectedIndicators entry '{indicator.Key}' has an undefined Frame value ({indicator.Frame.Value}).");
             }
-            BacktestIndicatorViolationReason selectedViolation = BacktestIndicatorEligibility.Check(indicator.Type, outputName: null);
+            BacktestIndicatorViolationReason selectedViolation = BacktestRunIndicatorEligibility.Check(indicator.Type, outputName: null);
             if (selectedViolation != BacktestIndicatorViolationReason.None)
             {
                 return BacktestConfigurationLoadResult.Error(

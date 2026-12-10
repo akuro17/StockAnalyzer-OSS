@@ -11,6 +11,7 @@ using StockAnalyzer.Core.Models.Parameters;
 using StockAnalyzer.Core.Models.Screener;
 using StockAnalyzer.Core.Services.Backtest.Configuration;
 using StockAnalyzer.Core.Services.Backtest.Engine;
+using StockAnalyzer.Core.Services.Screener;
 using StockAnalyzer.Core.Tests.Backtest.Verification;
 using Xunit;
 
@@ -33,6 +34,12 @@ public class BacktestIndicatorCausalityGuardTests
     public static IEnumerable<object[]> NonCausalTypes() => BacktestIndicatorEligibility.NonCausalIndicatorTypes.Select(t => new object[] { t });
     public static IEnumerable<object[]> SynchronousUnsupportedTypes() => BacktestIndicatorEligibility.SynchronousCalculationUnsupportedTypes.Select(t => new object[] { t });
     public static IEnumerable<object[]> CrossTickerUnsupportedTypes() => BacktestIndicatorEligibility.CrossTickerUnsupportedTypes.Select(t => new object[] { t });
+
+    // A backtest run accepts the two-symbol indicators (it is given the comparison symbol's bars); what it still refuses of the list above is the rest.
+    public static IEnumerable<object[]> UniverseTypes() => BacktestIndicatorEligibility.SynchronousCalculationUnsupportedTypes
+        .Where(t => !ScreenerIndicatorEligibility.IsTwoTickerType(t)).Select(t => new object[] { t });
+    public static IEnumerable<object[]> TwoSymbolTypesNeedingASymbol() => BacktestIndicatorEligibility.SynchronousCalculationUnsupportedTypes
+        .Where(ScreenerIndicatorEligibility.IsTwoTickerType).Select(t => new object[] { t });
 
     private sealed class RequestingStrategy : IBacktestStrategy
     {
@@ -148,7 +155,7 @@ public class BacktestIndicatorCausalityGuardTests
     }
 
     [Theory]
-    [MemberData(nameof(SynchronousUnsupportedTypes))]
+    [MemberData(nameof(UniverseTypes))]
     public void Engine_RefusesSynchronouslyUncomputableIndicator_InsteadOfSilentlyEvaluatingToFalse(IndicatorType type)
     {
         var ex = Assert.Throws<InvalidOperationException>(() => RunWith(new StrategyIndicatorRequest("k", type, null)));
@@ -156,12 +163,18 @@ public class BacktestIndicatorCausalityGuardTests
     }
 
     [Theory]
-    [MemberData(nameof(CrossTickerUnsupportedTypes))]
-    public void Engine_RefusesCrossTickerIndicator_EvenWithBlankComparisonSymbol(IndicatorType type)
+    [MemberData(nameof(TwoSymbolTypesNeedingASymbol))]
+    public void Engine_RefusesTwoSymbolIndicatorWithoutASymbol_InsteadOfSilentlyEvaluatingToFalse(IndicatorType type)
     {
         var ex = Assert.Throws<InvalidOperationException>(() => RunWith(new StrategyIndicatorRequest("k", type, null)));
-        Assert.Contains(type.ToString(), ex.Message);
-        Assert.Contains("cross-ticker", ex.Message);
+        Assert.Contains($"'{type}' needs a ComparisonSymbol.", ex.Message);
+    }
+
+    [Theory]
+    [MemberData(nameof(CrossTickerUnsupportedTypes))]
+    public void Engine_RunsACorrelationWithABlankComparisonSymbol(IndicatorType type)
+    {
+        Assert.Equal(RunStatus.Completed, RunWith(new StrategyIndicatorRequest("k", type, null)).Status);
     }
 
     [Fact]
@@ -353,12 +366,18 @@ public class BacktestIndicatorCausalityGuardTests
     [Theory]
     [MemberData(nameof(NonCausalTypes))]
     [MemberData(nameof(SynchronousUnsupportedTypes))]
-    [MemberData(nameof(CrossTickerUnsupportedTypes))]
     public void SavedConfig_WithBlockedIndicatorInACondition_IsAnError(IndicatorType type)
     {
         BacktestConfigurationLoadResult r = BacktestConfigurationValidation.Validate(Dto(EntryDto(type)));
         Assert.Equal(BacktestConfigurationLoadStatus.Error, r.Status);
         Assert.Contains(type.ToString(), r.ErrorMessage);
+    }
+
+    [Theory]
+    [MemberData(nameof(CrossTickerUnsupportedTypes))]
+    public void SavedConfig_WithABlankSymbolCorrelationInACondition_IsLoaded(IndicatorType type)
+    {
+        Assert.Equal(BacktestConfigurationLoadStatus.Loaded, BacktestConfigurationValidation.Validate(Dto(EntryDto(type))).Status);
     }
 
     [Theory]

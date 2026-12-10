@@ -91,8 +91,9 @@ public interface IScreenerService
 
     /// <summary>
     /// Reads the bars of the comparison symbols a condition names (<see cref="Models.Screener.ScreenerComparisonRequirement.Spellings"/>), once, for the scan of the overload above.
-    /// The bars come from the same data service and have the same length as the bars of the screened symbols (the history <paramref name="condition"/> needs; 0 = all);
-    /// every spelling of one instrument (<c>7203.T</c> / <c>7203-T</c>) is registered, so each lookup is an exact hit, and an instrument without bars is absent
+    /// The bars come from the same data service and are the whole stored history of each instrument, not as many as the screened symbols have: a comparison symbol
+    /// that trades on more days needs more bars to cover the same dates, so <paramref name="condition"/> does not size this read.
+    /// Every spelling of one instrument (<c>7203.T</c> / <c>7203-T</c>) is registered, so each lookup is an exact hit, and an instrument without bars is absent
     /// (<c>Get</c> returns null for it). A service that does not read them refuses instead of answering with nothing.
     /// </summary>
     Task<Models.Screener.IScreenerSecondaryCandles> LoadComparisonCandlesAsync(

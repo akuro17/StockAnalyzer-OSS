@@ -246,7 +246,7 @@ public sealed class ReferenceManualJsonParityTests
     {
         var doc = ReadDoc("08_templates_reference.md");
         var blocks = ExtractJsonBlocks(doc);
-        Assert.True(blocks.Count >= 7);
+        Assert.True(blocks.Count >= 8);
 
         var jsonOptions = new JsonSerializerOptions
         {
@@ -276,26 +276,32 @@ public sealed class ReferenceManualJsonParityTests
         Assert.Equal(TemplateType.Filter, filterTemplate.TemplateType);
         Assert.Single(filterTemplate.RootSettings.Rules);
 
-        // 4. ScreenerIndicatorTemplate
-        var screenerTemplate = JsonSerializer.Deserialize<ScreenerIndicatorTemplate>(blocks[3], jsonOptions);
+        // 4. Range rule of a FilterTemplate (a single FilterRule, not a template)
+        var rangeRule = JsonSerializer.Deserialize<FilterRule>(blocks[3], jsonOptions);
+        Assert.NotNull(rangeRule);
+        Assert.Equal("Between", rangeRule.Operator);
+        Assert.Equal("200", rangeRule.SecondaryValue);
+
+        // 5. ScreenerIndicatorTemplate
+        var screenerTemplate = JsonSerializer.Deserialize<ScreenerIndicatorTemplate>(blocks[4], jsonOptions);
         Assert.NotNull(screenerTemplate);
         Assert.Equal(TemplateType.Screener, screenerTemplate.TemplateType);
         Assert.Single(screenerTemplate.Entries);
 
-        // 5. ThemeTemplate
-        var themeTemplate = JsonSerializer.Deserialize<ThemeTemplate>(blocks[4], jsonOptions);
+        // 6. ThemeTemplate
+        var themeTemplate = JsonSerializer.Deserialize<ThemeTemplate>(blocks[5], jsonOptions);
         Assert.NotNull(themeTemplate);
         Assert.Equal(TemplateType.Theme, themeTemplate.TemplateType);
         Assert.True(themeTemplate.Colors.IsDark);
 
-        // 6. FeatureSpecTemplate
-        var featureTemplate = JsonSerializer.Deserialize<FeatureSpecTemplate>(blocks[5], jsonOptions);
+        // 7. FeatureSpecTemplate
+        var featureTemplate = JsonSerializer.Deserialize<FeatureSpecTemplate>(blocks[6], jsonOptions);
         Assert.NotNull(featureTemplate);
         Assert.Equal(TemplateType.Feature, featureTemplate.TemplateType);
         Assert.Equal(2, featureTemplate.Spec.Channels.Count);
 
-        // 7. BacktestConditionTemplate
-        var btTemplate = JsonSerializer.Deserialize<BacktestConditionTemplate>(blocks[6], jsonOptions);
+        // 8. BacktestConditionTemplate
+        var btTemplate = JsonSerializer.Deserialize<BacktestConditionTemplate>(blocks[7], jsonOptions);
         Assert.NotNull(btTemplate);
         Assert.Equal(TemplateType.BacktestCondition, btTemplate.TemplateType);
         Assert.NotNull(btTemplate.ConditionTree.EntryLong);

@@ -184,20 +184,45 @@ public sealed class BacktestRunFingerprintBuilder
         writer.Int32(input.HistoryStartIndex);
         writer.Int32(input.TradingStartIndex);
         WriteBars(writer, input.Bars);
+        WriteAdditionalTimeframeBars(writer, input.AdditionalTimeframeBars);
 
-        if (input.AdditionalTimeframeBars is null)
+        // Appended only when present, so the preimage of a run without a comparison symbol is what it was before this section existed.
+        if (input.ComparisonData is { } comparisonData)
+        {
+            WriteComparisonData(writer, comparisonData);
+        }
+    }
+
+    private static void WriteAdditionalTimeframeBars(
+        CanonicalWriter writer,
+        ImmutableDictionary<TimeFrame, ImmutableArray<CandleData>>? additionalTimeframeBars)
+    {
+        if (additionalTimeframeBars is null)
         {
             writer.Bool(false);
             return;
         }
 
         writer.Bool(true);
-        KeyValuePair<TimeFrame, ImmutableArray<CandleData>>[] frames = input.AdditionalTimeframeBars.OrderBy(pair => (int)pair.Key).ToArray();
+        KeyValuePair<TimeFrame, ImmutableArray<CandleData>>[] frames = additionalTimeframeBars.OrderBy(pair => (int)pair.Key).ToArray();
         writer.Count(frames.Length);
         foreach (KeyValuePair<TimeFrame, ImmutableArray<CandleData>> frame in frames)
         {
             writer.Enum(frame.Key);
             WriteBars(writer, frame.Value);
+        }
+    }
+
+    private static void WriteComparisonData(CanonicalWriter writer, BacktestComparisonData comparisonData)
+    {
+        writer.String("ComparisonData/1");
+        writer.Int32(comparisonData.MaxGapBars);
+        KeyValuePair<string, ImmutableArray<CandleData>>[] symbols = comparisonData.BarsBySymbol.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray();
+        writer.Count(symbols.Length);
+        foreach (KeyValuePair<string, ImmutableArray<CandleData>> symbol in symbols)
+        {
+            writer.String(symbol.Key);
+            WriteBars(writer, symbol.Value);
         }
     }
 

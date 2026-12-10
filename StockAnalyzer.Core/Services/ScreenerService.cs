@@ -16,6 +16,7 @@ using StockAnalyzer.Core.Services.Screener;
 
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 namespace StockAnalyzer.Core.Services;
 
@@ -32,6 +33,8 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
     private readonly IReadOnlyFundamentalsSource? _fundamentalsSource;
     private readonly ISplitDividendSource? _splitDividendSource;
     private readonly TimeProvider? _timeProvider;
+    private readonly IOptions<CrossTickerAlignmentSettings>? _crossTickerAlignment;
+    private readonly int _crossTickerMaxGapBars;
     private Action<string, Exception>? _onSymbolFault; // set only on the copy ReportingSymbolFaults returns
 
     public ScreenerService(
@@ -45,8 +48,11 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
         IResourceBudgetCoordinator? resourceBudgetCoordinator = null,
         IReadOnlyFundamentalsSource? fundamentalsSource = null,
         ISplitDividendSource? splitDividendSource = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        IOptions<CrossTickerAlignmentSettings>? crossTickerAlignment = null)
     {
+        _crossTickerAlignment = crossTickerAlignment;
+        _crossTickerMaxGapBars = CrossTickerAlignmentSettings.Resolve(crossTickerAlignment, logger);
         _dataService = dataService;
         _settings = settings;
         _marketDataProviders = marketDataProviders;
@@ -83,7 +89,8 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
             _resourceBudgetCoordinator,
             _fundamentalsSource,
             _splitDividendSource,
-            _timeProvider)
+            _timeProvider,
+            _crossTickerAlignment)
         {
             _onSymbolFault = _onSymbolFault,
         };
@@ -104,7 +111,8 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
             _resourceBudgetCoordinator,
             fundamentalsSource ?? _fundamentalsSource,
             splitDividendSource ?? _splitDividendSource,
-            _timeProvider);
+            _timeProvider,
+            _crossTickerAlignment);
 
     public async Task<ScreenerBarsResult> ScreenOnBarsAsync(
         List<string> symbols,
@@ -422,8 +430,10 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
         TimeFrame timeFrame,
         IScreeningCondition condition,
         CancellationToken ct)
+        // The whole history (count 0), whatever the condition needs of the screened symbol: a comparison symbol that trades on more days needs more
+        // bars to cover the same dates.
         => await ScreenerSecondaryCandles.LoadForSpellingsAsync(
-            _dataService, spellings, timeFrame, ScreenerHistoryRequirements.GetRequiredCandleCount(condition), ct).ConfigureAwait(false);
+            _dataService, spellings, timeFrame, 0, ct, _crossTickerMaxGapBars).ConfigureAwait(false);
 
     /// <inheritdoc />
     public async Task<IScreenerEvaluationContext?> ScoreCrossSectionalColumnsAsync(

@@ -492,6 +492,26 @@ public partial class DialogService : IDialogService
         return new AddTickerResult(null, false, Array.Empty<Guid>(), null);
     }
 
+    public async Task<StockAnalyzer.Avalonia.ViewModels.Dialogs.UserSeriesImportDialogResult?> ShowUserTimeSeriesImportDialogAsync(string? preselectedSymbol = null)
+    {
+        if (_serviceProvider == null) return null;
+        if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop && desktop.MainWindow != null)
+        {
+            return await global::Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(async () =>
+            {
+                // The dialog only creates new series: preselectedSymbol is kept in the signature (a later Ticker Dashboard follow-up may use it) and not read.
+                var vm = ActivatorUtilities.CreateInstance<UserTimeSeriesImportViewModel>(_serviceProvider);
+                var window = new UserTimeSeriesImportWindow { DataContext = vm };
+
+                // Modal to the topmost active window (the dialog can be opened from the main menu or from a context menu of the Tickers tab).
+                Window owner = desktop.Windows.LastOrDefault(w => w.IsActive && w.IsVisible) ?? desktop.MainWindow;
+                await window.ShowDialog(owner);
+                return vm.Result;
+            });
+        }
+        return null;
+    }
+
     public async Task<StockAnalyzer.Avalonia.ViewModels.Backtest.ConditionGroupEditResult?> ShowConditionGroupEditDialogAsync(StockAnalyzer.Avalonia.ViewModels.Dialogs.ConditionGroupEditDialogViewModel viewModel)
     {
         ArgumentNullException.ThrowIfNull(viewModel);
@@ -1000,7 +1020,8 @@ public partial class DialogService : IDialogService
                     _serviceProvider?.GetService<StockAnalyzer.Core.Interfaces.ILocalizationService>(),
                     _serviceProvider?.GetService<StockAnalyzer.Core.Models.Indicators.IIndicatorFactory>(),
                     _serviceProvider?.GetService<StockAnalyzer.Core.Services.Screener.ISignalBundleEvaluator>(),
-                    _serviceProvider?.GetService<IToastNotificationService>());
+                    _serviceProvider?.GetService<IToastNotificationService>(),
+                    _serviceProvider?.GetService<StockAnalyzer.Core.Interfaces.IUserSeriesGuard>());
                 var window = new StockAnalyzer.Avalonia.Views.Dialogs.EditTickerNotesDialog
                 {
                     DataContext = vm

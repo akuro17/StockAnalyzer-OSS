@@ -11,4 +11,7 @@ public interface IScreenerSecondaryCandles
 {
     /// <summary>The bars of <paramref name="comparisonSymbol"/>, or null when they are not available.</summary>
     IReadOnlyList<CoreCandleData?>? Get(string comparisonSymbol);
+
+    /// <summary>The gap limit the bars are joined with (<c>CrossTickerCommonDateCalculator</c>).</summary>
+    int MaxGapBars => Settings.CrossTickerAlignmentSettings.DefaultMaxGapBars;
 }

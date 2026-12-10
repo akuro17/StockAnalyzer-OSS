@@ -31,7 +31,7 @@ public class ParquetDataService : IDataService, IAttestedMonitoringDataSource, I
     private int _copiesSwept;
     private const int TransientLockMaxRetries = 3;
     private const int TransientLockBaseDelayMs = 20;
-    private const string ParquetExtension = ".parquet";
+    internal const string ParquetExtension = ".parquet";
     private const string ParquetSearchPattern = "*" + ParquetExtension;
 
     public async Task<MonitoringObservation?> LoadMonitoringObservationAsync(string symbol, TimeFrame timeFrame,

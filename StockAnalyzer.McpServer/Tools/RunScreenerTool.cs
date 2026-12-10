@@ -49,6 +49,7 @@ internal sealed class RunScreenerTool : IMcpTool
     private readonly ScreenerTemplateAdvisor _advisor;
     private readonly IStockAnalyzerSettings _settings;
     private readonly McpLimits _limits;
+    private readonly int _crossTickerMaxGapBars;
     private readonly McpResultHandleStore _resultHandles;
     private readonly SymbolResolver _symbols;
     private readonly ScreenerComparisonSymbolResolver _comparisonSymbols;
@@ -60,8 +61,9 @@ internal sealed class RunScreenerTool : IMcpTool
         ScreenerTemplateAdvisor advisor,
         IStockAnalyzerSettings settings,
         McpLimits limits,
-        McpResultHandleStore? resultHandles = null)
-        : this(gateway, new TickerGroupResolver(gateway, new FileReadOnlyWorkspaceSource(PathDiscovery.ResolveConfigPathWithoutCreating(LayoutConstants.DefaultWorkspaceFileName))), binder, extractor, advisor, settings, limits, resultHandles)
+        McpResultHandleStore? resultHandles = null,
+        Microsoft.Extensions.Options.IOptions<StockAnalyzer.Core.Models.Settings.CrossTickerAlignmentSettings>? crossTickerAlignment = null)
+        : this(gateway, new TickerGroupResolver(gateway, new FileReadOnlyWorkspaceSource(PathDiscovery.ResolveConfigPathWithoutCreating(LayoutConstants.DefaultWorkspaceFileName))), binder, extractor, advisor, settings, limits, resultHandles, crossTickerAlignment)
     {
     }
 
@@ -73,8 +75,10 @@ internal sealed class RunScreenerTool : IMcpTool
         ScreenerTemplateAdvisor advisor,
         IStockAnalyzerSettings settings,
         McpLimits limits,
-        McpResultHandleStore? resultHandles = null)
+        McpResultHandleStore? resultHandles = null,
+        Microsoft.Extensions.Options.IOptions<StockAnalyzer.Core.Models.Settings.CrossTickerAlignmentSettings>? crossTickerAlignment = null)
     {
+        _crossTickerMaxGapBars = StockAnalyzer.Core.Models.Settings.CrossTickerAlignmentSettings.Resolve(crossTickerAlignment);
         _gateway = gateway;
         _groupResolver = groupResolver ?? throw new ArgumentNullException(nameof(groupResolver));
         _binder = binder;
@@ -781,7 +785,7 @@ internal sealed class RunScreenerTool : IMcpTool
             metadata[symbol] = await _gateway.GetStoredTickerMetadataAsync(symbol, cancellationToken).ConfigureAwait(false);
         }
 
-        return (ValueBars.OfOneFrame(candles), metadata, await LoadSecondaryAsync(source, comparisonSymbols, count, cancellationToken).ConfigureAwait(false));
+        return (ValueBars.OfOneFrame(candles), metadata, await LoadSecondaryAsync(source, comparisonSymbols, cancellationToken).ConfigureAwait(false));
     }
 
     /// <summary>
@@ -818,8 +822,8 @@ internal sealed class RunScreenerTool : IMcpTool
         return required <= 0 ? _limits.MaxCandlesPerRequest : Math.Min(required, _limits.MaxCandlesPerRequest);
     }
 
-    /// <summary>The bars of the comparison symbols, read the way the scan read them; null when there are none.</summary>
-    private async Task<IScreenerSecondaryCandles?> LoadSecondaryAsync(BarSource source, IReadOnlyList<string> comparisonSymbols, int count, CancellationToken cancellationToken)
+    /// <summary>The bars of the comparison symbols, read the way the scan read them (their whole history); null when there are none.</summary>
+    private async Task<IScreenerSecondaryCandles?> LoadSecondaryAsync(BarSource source, IReadOnlyList<string> comparisonSymbols, CancellationToken cancellationToken)
     {
         if (comparisonSymbols.Count == 0)
         {
@@ -830,14 +834,14 @@ internal sealed class RunScreenerTool : IMcpTool
         foreach (string comparison in comparisonSymbols)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            IReadOnlyList<CandleData> bars = await LoadBarsAsync(source, comparison, count, cancellationToken).ConfigureAwait(false);
+            IReadOnlyList<CandleData> bars = await LoadBarsAsync(source, comparison, McpLimitsContract.ComparisonHistoryBars, cancellationToken).ConfigureAwait(false);
             if (bars.Count > 0)
             {
                 bySymbol[comparison] = bars.Select(bar => (CoreCandleData?)new CoreCandleData(bar.Timestamp, bar.Open, bar.High, bar.Low, bar.Close, bar.Volume)).ToList();
             }
         }
 
-        return new ScreenerSecondaryCandles(bySymbol);
+        return new ScreenerSecondaryCandles(bySymbol, _crossTickerMaxGapBars);
     }
 
     /// <summary>The latest <paramref name="count"/> bars of the symbol that the scan evaluated: those of the selection when there is one (date, frame, partial-period rule), else the latest stored bars.</summary>
@@ -854,7 +858,7 @@ internal sealed class RunScreenerTool : IMcpTool
         IReadOnlyList<string> symbols, BoundSortSide sort, IReadOnlyList<string> comparisonSymbols, BarSource source, IScreenerEvaluationContext? evaluationContext, CancellationToken cancellationToken)
     {
         int count = HistoryCount(sort.Sizing);
-        IScreenerSecondaryCandles? secondary = await LoadSecondaryAsync(source, comparisonSymbols, count, cancellationToken).ConfigureAwait(false);
+        IScreenerSecondaryCandles? secondary = await LoadSecondaryAsync(source, comparisonSymbols, cancellationToken).ConfigureAwait(false);
         bool readsMetadata = sort.Side.CategoryType == ScreenerItemCategoryType.Column;
         var values = new Dictionary<string, decimal?>(StringComparer.Ordinal);
         foreach (string symbol in symbols)

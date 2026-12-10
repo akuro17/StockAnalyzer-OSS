@@ -13,6 +13,7 @@ using StockAnalyzer.Core.Interfaces;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Backtest.Configuration;
 using StockAnalyzer.Core.Models.Backtest.Engine;
+using StockAnalyzer.Core.Models.Watchlist;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Backtest.Configuration;
 using StockAnalyzer.Core.Services.Backtest.Engine;
@@ -614,12 +615,39 @@ public partial class BacktestWindowViewModel : ViewModelBase, IDisposable
             State = BacktestRunState.Unsupported;
             StatusMessage = _localizationService.GetString("Backtest_YFinanceApproximate_SourceUnavailable");
         }
+        else if (failure is ComparisonDataUnavailableException comparisonDataMissing)
+        {
+            State = BacktestRunState.Idle;
+            StatusMessage = _localizationService.GetFormattedString(
+                "Backtest_Error_ComparisonDataMissing",
+                "No stored daily data for the comparison symbol(s): {0}. Download their data, then run again.",
+                string.Join(", ", comparisonDataMissing.Symbols));
+        }
+        else if (failure is BacktestComparisonRuleException comparisonRule)
+        {
+            State = BacktestRunState.Idle;
+            StatusMessage = DescribeComparisonRule(comparisonRule);
+        }
         else
         {
             State = BacktestRunState.Idle;
             StatusMessage = failure.Message;
         }
     }
+
+    private string DescribeComparisonRule(BacktestComparisonRuleException failure) => failure.Rule switch
+    {
+        BacktestComparisonRule.DailyRunRequired => _localizationService.GetFormattedString(
+            "Backtest_Error_TwoTickerNeedsDailyRun",
+            "{0} compares two symbols and needs a daily backtest. Set the time frame to D1, or remove that condition.",
+            failure.IndicatorType?.ToString() ?? string.Empty),
+        BacktestComparisonRule.TooManySymbols => _localizationService.GetFormattedString(
+            "Backtest_Error_TooManyComparisonSymbols",
+            "A backtest can compare with at most {0} symbols. This one names {1}.",
+            WatchlistConstants.MaxRelativePerformanceTargets,
+            failure.SymbolCount),
+        _ => failure.Message,
+    };
 
     private void CommitRunOutcome(
         long generation,

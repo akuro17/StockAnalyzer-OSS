@@ -4,6 +4,7 @@ using Microsoft.Extensions.Options;
 using Polly;
 using Polly.Retry;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Services.UserSeries;
 using System;
 using System.Collections.Generic;
 using System.Data;
@@ -496,6 +497,13 @@ public class ParquetMarketDataProvider : IMarketDataProvider
             throw new ArgumentException($"Ticker symbol '{symbol}' is not a valid plain file name stem.", nameof(symbol));
         }
 
+        // The reserved prefix belongs to imported user series; on the master list the vendor sync would fetch into (and overwrite) the user's file.
+        if (UserSeriesSymbolPolicy.IsReserved(canonical))
+        {
+            _logger.LogWarning("Rejected reserved user-series symbol '{Symbol}' in AddTickerAsync.", canonical);
+            throw new ArgumentException($"Ticker symbol '{canonical}' uses the prefix reserved for imported user series.", nameof(symbol));
+        }
+
         await UpdateTickerListAsync(list =>
         {
             if (!list.Contains(canonical, StringComparer.OrdinalIgnoreCase))
@@ -518,6 +526,11 @@ public class ParquetMarketDataProvider : IMarketDataProvider
             if (!TryNormalizePlainCanonicalSymbol(raw, out var canonical))
             {
                 _logger.LogWarning("Ignored unsafe ticker symbol '{Symbol}' in AddTickersAsync.", raw);
+                continue;
+            }
+            if (UserSeriesSymbolPolicy.IsReserved(canonical))
+            {
+                _logger.LogWarning("Ignored reserved user-series symbol '{Symbol}' in AddTickersAsync.", canonical);
                 continue;
             }
             normalizedSymbols.Add(canonical);
@@ -1758,6 +1771,25 @@ public class ParquetMarketDataProvider : IMarketDataProvider
             _metadataCache.TryRemove(canonical, out _);
         }
         _metadataCache.TryRemove(ticker.Trim(), out _);
+    }
+
+    /// <summary>
+    /// Deletes the stored metadata file of one symbol and forgets its cached tag, so a series created again under the same name does not inherit the old tag.
+    /// Takes the gate of the metadata file. Returns false when the file is still there afterwards (in use or refused); a symbol that has no file counts as deleted.
+    /// </summary>
+    internal async Task<bool> DeleteStoredMetadataAsync(string ticker)
+    {
+        if (!TryNormalizeMetadataSymbol(ticker, out var canonical))
+        {
+            return true;
+        }
+
+        var path = GetCanonicalMetadataFilePath(canonical);
+        using var gate = await Common.SerializedPathGate.AcquireAsync(path).ConfigureAwait(false);
+        _userTags.TryRemove(canonical, out _);
+        _metadataCache.TryRemove(canonical, out _);
+        Common.BestEffortFile.TryDelete(path);
+        return !File.Exists(path);
     }
 
     public async Task<System.DateTimeOffset?> GetTimeSeriesLastUpdatedAsync(string symbol)

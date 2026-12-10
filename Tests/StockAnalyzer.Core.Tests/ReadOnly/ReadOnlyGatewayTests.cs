@@ -962,6 +962,8 @@ public sealed class ReadOnlyGatewayTests : IDisposable
                 typeof(IReadOnlyFundamentalsSource),
                 typeof(ISplitDividendSource),
                 typeof(TimeProvider),
+                // A configuration value the gateway only reads: the gap limit of the comparison bars it loads.
+                typeof(Microsoft.Extensions.Options.IOptions<StockAnalyzer.Core.Models.Settings.CrossTickerAlignmentSettings>),
             },
             parameters);
     }

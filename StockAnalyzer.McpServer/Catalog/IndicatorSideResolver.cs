@@ -15,7 +15,7 @@ internal sealed record ResolvedIndicatorSide(IndicatorType Type, string Series, 
 
 /// <summary>
 /// The rules for one indicator side of a condition, shared by the Screener and the Backtest binders: the type exists and can be
-/// calculated, it compares one symbol only, the output series exists and is usable bar by bar, and the parameters pass the strict
+/// calculated, an indicator that compares two symbols is accepted only from a consumer that asks for it, the output series exists and is usable bar by bar, and the parameters pass the strict
 /// <see cref="IndicatorSettingsBinder"/>. <c>usage</c> names the consumer in messages ("the screener", "a backtest").
 /// </summary>
 internal sealed class IndicatorSideResolver
@@ -31,9 +31,13 @@ internal sealed class IndicatorSideResolver
 
     /// <param name="side">The side object; its optional <c>outputSeriesName</c> and <c>parameters</c> are read here.</param>
     /// <param name="path">The path of the side, for error parameters.</param>
-    /// <param name="allowCrossTicker">True for a consumer that supplies the comparison symbol's bars (the Screener); the caller then checks the
-    /// <c>ComparisonSymbol</c> parameter. False (the Backtest) rejects an indicator that compares two symbols.</param>
-    public ResolvedIndicatorSide Resolve(JsonElement side, string typeName, string usage, string path, bool allowCrossTicker = false)
+    /// <param name="allowCrossTicker">True for a consumer that supplies the comparison symbol's bars (the Screener and the Backtest); the caller then
+    /// checks the <c>ComparisonSymbol</c> parameter. False rejects an indicator that compares two symbols.</param>
+    /// <param name="eligibility">The consumer's rule for which series it can calculate bar by bar; null is the Screener's
+    /// (<see cref="ScreenerIndicatorEligibility.Check"/>). The Backtest passes <see cref="BacktestRunIndicatorEligibility.Check"/>.</param>
+    public ResolvedIndicatorSide Resolve(
+        JsonElement side, string typeName, string usage, string path, bool allowCrossTicker = false,
+        Func<IndicatorType, string, BacktestIndicatorViolationReason>? eligibility = null)
     {
         string typePath = $"{path}.indicator";
         IndicatorCatalogEntry entry = _indicators.Find(typeName)
@@ -69,7 +73,7 @@ internal sealed class IndicatorSideResolver
                     $"Series of {entry.Type}: {string.Join(", ", entry.OutputSeriesNames)}.");
         }
 
-        BacktestIndicatorViolationReason reason = ScreenerIndicatorEligibility.Check(type, series);
+        BacktestIndicatorViolationReason reason = (eligibility ?? ScreenerIndicatorEligibility.Check)(type, series);
         if (reason != BacktestIndicatorViolationReason.None)
         {
             throw new ToolException(

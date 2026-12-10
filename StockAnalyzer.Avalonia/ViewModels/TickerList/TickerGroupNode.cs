@@ -127,6 +127,42 @@ public sealed partial class PortfolioNode : TickerGroupNode
 }
 
 /// <summary>
+/// Top-level node (index 3, below Portfolios) listing the imported user time series. The series are the rows of the grid when it is selected, resolved by
+/// <see cref="TickerListViewModel.GetTickersForNode"/> from the user-series registry; its children are the user lists (<see cref="UserSeriesListNode"/>) and the
+/// filters added to it. Created only when the application registered the registry. Other screens (training, portfolio RL, screener, RL list source, universe
+/// suggestions) never list this node or anything below it.
+/// </summary>
+public sealed partial class UserSeriesNode : TickerGroupNode
+{
+    public static readonly Guid StaticId = TickerGroupIds.UserSeries;
+    public UserSeriesNode(string displayName) : base(StaticId, displayName)
+    {
+        Children = new ObservableCollection<TickerGroupNode>();
+    }
+}
+
+/// <summary>
+/// Node representing a list of user time series (the third kind of <see cref="WatchlistProfile"/>, <see cref="WatchlistProfile.IsUserSeriesList"/>). It is a child of
+/// <see cref="UserSeriesNode"/> and is deliberately NOT a <see cref="WatchlistNode"/>: the other screens choose their sources by node type, so the type itself keeps the
+/// list out of them.
+/// </summary>
+public sealed partial class UserSeriesListNode : TickerGroupNode
+{
+    public WatchlistProfile Profile { get; private set; }
+    public UserSeriesListNode(WatchlistProfile profile) : base(profile.Id, profile.Name)
+    {
+        Profile = profile;
+        Children = new ObservableCollection<TickerGroupNode>();
+    }
+
+    public void UpdateProfile(WatchlistProfile profile)
+    {
+        Profile = profile;
+        DisplayName = profile.Name;
+    }
+}
+
+/// <summary>
 /// Node representing a Metadata Tag Filter.
 /// </summary>
 public sealed partial class FilterNode : TickerGroupNode

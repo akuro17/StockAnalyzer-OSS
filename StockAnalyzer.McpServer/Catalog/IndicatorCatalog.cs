@@ -70,7 +70,7 @@ internal sealed class IndicatorCatalog
                 true,
                 type.GetDescription(),
                 settings?.Category.ToString(),
-                EligibilityName(BacktestIndicatorEligibility.Check(type, null)),
+                EligibilityName(BacktestRunIndicatorEligibility.Check(type, null)),
                 series,
                 settings?.ParameterObject is { } parameters ? IndicatorParameterReader.Read(parameters) : Array.Empty<IndicatorParameterDescriptor>(),
                 factory.Create(type) is ICrossTickerIndicator,

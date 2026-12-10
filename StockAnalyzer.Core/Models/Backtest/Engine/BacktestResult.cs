@@ -29,6 +29,12 @@ public sealed class BacktestResult
     public bool IsInsufficientData { get; }
     public ImmutableArray<BacktestWarning> Warnings { get; }
 
+    /// <summary>
+    /// One entry per comparison symbol of the run's two-symbol indicators, in first-use order, including the fully covered ones. Empty for a run without a
+    /// comparison symbol. Information about the input data: not part of the <see cref="ReproducibilityHash"/>.
+    /// </summary>
+    public ImmutableArray<BacktestComparisonCoverage> ComparisonCoverage { get; }
+
     public BacktestResult(
         ImmutableArray<BacktestOrder> orders,
         ImmutableArray<BacktestFill> fills,
@@ -40,7 +46,8 @@ public sealed class BacktestResult
         string strategyName,
         byte[] reproducibilityHash,
         bool isInsufficientData,
-        ImmutableArray<BacktestWarning> warnings = default)
+        ImmutableArray<BacktestWarning> warnings = default,
+        ImmutableArray<BacktestComparisonCoverage> comparisonCoverage = default)
     {
         Orders = orders.IsDefault ? ImmutableArray<BacktestOrder>.Empty : orders;
         Fills = fills.IsDefault ? ImmutableArray<BacktestFill>.Empty : fills;
@@ -53,6 +60,7 @@ public sealed class BacktestResult
         _reproducibilityHash = (byte[])(reproducibilityHash ?? throw new ArgumentNullException(nameof(reproducibilityHash))).Clone();
         IsInsufficientData = isInsufficientData;
         Warnings = warnings.IsDefault ? ImmutableArray<BacktestWarning>.Empty : warnings;
+        ComparisonCoverage = comparisonCoverage.IsDefault ? ImmutableArray<BacktestComparisonCoverage>.Empty : comparisonCoverage;
     }
 
     /// <summary>

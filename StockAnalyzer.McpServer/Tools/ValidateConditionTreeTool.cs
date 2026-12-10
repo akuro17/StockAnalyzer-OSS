@@ -171,6 +171,8 @@ internal sealed class ValidateConditionTreeTool : IMcpTool
             try
             {
                 bound = _backtestBinder.Bind(conditions, "conditions", timeFrame);
+                var warnings = new List<string>();
+                await _comparisonSymbols.ResolveAsync(bound.ComparisonSymbols, "conditions", allowUnregistered: false, warnings, cancellationToken).ConfigureAwait(false);
             }
             catch (ToolException ex)
             {

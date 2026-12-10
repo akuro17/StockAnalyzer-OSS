@@ -58,6 +58,7 @@ public sealed class ScreenerWindowCloseTests
         public IReadOnlyList<WatchlistProfile> GetAllProfiles() => Array.Empty<WatchlistProfile>();
         public WatchlistProfile? GetProfileById(Guid profileId) => null;
         public WatchlistProfile CreateProfile(string name, IndicatorColor color, bool isPortfolio = false) => throw new NotSupportedException();
+        public WatchlistProfile CreateUserSeriesList(string name, IndicatorColor color) => throw new NotSupportedException();
         public void UpdateProfileName(Guid profileId, string name) { }
         public void DeleteProfile(Guid profileId) { }
         public void AddTickerToProfile(Guid profileId, string ticker) { }

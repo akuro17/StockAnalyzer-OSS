@@ -6,6 +6,8 @@
 
 Moves one Ticker Note to the trash, exactly as the application does: the user can restore it, and its replies stay. Nothing is removed for good, and attachments are not touched. By default only notes created through sa_create_note can be deleted (`AiIntegration:NotesWrite:AllowModifyAppNotes` allows all). `expectedRevision` must be the unchanged revision you read. Deleting a note that is already in the trash answers `alreadyDeleted`.
 
+A revision is an opaque 64-character lowercase hexadecimal string; pass it back as you received it. A date-time revision obtained from version 1.0.261206-1 or earlier is rejected with `CONFLICT`; read the note again to get the current one.
+
 Output: `{"status": "deleted" | "alreadyDeleted", "noteId": string, "revision": string, "updatedAt": "yyyy-MM-ddTHH:mm:ss", "hashtagCount": int, "linkUrlCount": int}`.
 
 ## Arguments (`inputSchema`)
@@ -20,7 +22,7 @@ Output: `{"status": "deleted" | "alreadyDeleted", "noteId": string, "revision": 
 ```json
 {
   "noteId": "3f2b8c1e-5d4a-4e7f-9b6c-1a2d3e4f5a6b",
-  "expectedRevision": "2026-12-05T10:20:30.1234567+09:00"
+  "expectedRevision": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 }
 ```
 

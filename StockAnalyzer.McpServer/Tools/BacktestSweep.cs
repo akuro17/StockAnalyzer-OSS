@@ -13,8 +13,8 @@ using StockAnalyzer.McpServer.Limits;
 
 namespace StockAnalyzer.McpServer.Tools;
 
-/// <summary>What a swept run keeps: its report (null when the run produced none), whether it evaluated no stored bar at all (no bar of the period, which the engine does not treat as an error), and the evaluated sample count.</summary>
-internal sealed record SweepRun(BacktestReport? Report, bool NoEvaluatedBars, int SampleCount = 0, bool OpenPositionAtEnd = false);
+/// <summary>What a swept run keeps: its report (null when the run produced none), whether it evaluated no stored bar at all (no bar of the period, which the engine does not treat as an error), the evaluated sample count, and how completely the comparison symbols cover the period.</summary>
+internal sealed record SweepRun(BacktestReport? Report, bool NoEvaluatedBars, int SampleCount = 0, bool OpenPositionAtEnd = false, ImmutableArray<BacktestComparisonCoverage> ComparisonCoverage = default);
 
 /// <summary>One run of a sweep: the combination of the grid and the first and last evaluated day.</summary>
 internal readonly record struct SweepItem(int Combination, DateOnly Start, DateOnly End);
@@ -47,6 +47,7 @@ internal sealed class BacktestSweep
     private readonly IReadOnlyStockAnalyzerGateway _gateway;
     private readonly SymbolResolver _symbols;
     private readonly BacktestConditionBinder _conditions;
+    private readonly ScreenerComparisonSymbolResolver _comparisonSymbols;
     private readonly McpLimits _limits;
 
     public BacktestSweep(IReadOnlyStockAnalyzerGateway gateway, SymbolResolver symbols, BacktestConditionBinder conditions, McpLimits limits)
@@ -54,6 +55,7 @@ internal sealed class BacktestSweep
         _gateway = gateway;
         _symbols = symbols;
         _conditions = conditions;
+        _comparisonSymbols = new ScreenerComparisonSymbolResolver(gateway, symbols, limits);
         _limits = limits;
     }
 
@@ -235,6 +237,18 @@ internal sealed class BacktestSweep
         return new SweepSymbol(symbol, warnings, stored);
     }
 
+    /// <summary>
+    /// Checks the comparison symbols the conditions name and returns the notes about them. Every combination names the same ones: a placeholder
+    /// stands for a number only.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> ResolveComparisonSymbolsAsync(JsonElement arguments, BoundCombinations bound, CancellationToken cancellationToken)
+    {
+        bool allowUnregistered = ToolArgs.Boolean(arguments, SymbolResolver.AllowUnregisteredArgument) ?? false;
+        var warnings = new List<string>();
+        await _comparisonSymbols.ResolveAsync(bound.Conditions[0].ComparisonSymbols, ConditionsArgument, allowUnregistered, warnings, cancellationToken).ConfigureAwait(false);
+        return warnings;
+    }
+
     public Task<IReadOnlyList<CandleData>> ResolveCoverageWindowAsync(
         string symbol,
         TimeFrame timeFrame,
@@ -273,7 +287,7 @@ internal sealed class BacktestSweep
         try
         {
             IReadOnlyList<SweepRun> runs = await _gateway
-                .RunBacktestBatchAsync(snapshots, _limits.OptimizationDegreeOfParallelism, artifact => new SweepRun(artifact.Report, artifact.Result.IsInsufficientData || artifact.Metadata.SampleCount == 0, artifact.Metadata.SampleCount, BacktestOpenPosition.IsOpenAtEnd(artifact.Result)), cancellationToken)
+                .RunBacktestBatchAsync(snapshots, _limits.OptimizationDegreeOfParallelism, artifact => new SweepRun(artifact.Report, artifact.Result.IsInsufficientData || artifact.Metadata.SampleCount == 0, artifact.Metadata.SampleCount, BacktestOpenPosition.IsOpenAtEnd(artifact.Result), artifact.Result.ComparisonCoverage), cancellationToken)
                 .ConfigureAwait(false);
             return runs.ToArray();
         }
@@ -286,6 +300,10 @@ internal sealed class BacktestSweep
                 symbol,
                 known ? describeItem(index!.Value) : BacktestOverflowReport.UnknownRunText,
                 known ? bound.Settings[items[index!.Value].Combination].Configuration : null);
+        }
+        catch (ComparisonDataUnavailableException error)
+        {
+            throw BacktestComparisonSupport.MissingData(error, ConditionsArgument);
         }
         catch (ArgumentException error)
         {

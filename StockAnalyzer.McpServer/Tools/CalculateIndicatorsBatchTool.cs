@@ -143,7 +143,8 @@ internal sealed class CalculateIndicatorsBatchTool : IMcpTool
                 var key = (end.HasValue, end ?? default);
                 if (!caches.TryGetValue(key, out CachedComparisonDataService? cache))
                 {
-                    cache = new CachedComparisonDataService(_indicators.CreateComparisonDataService(end), timeFrame, lookback, callFrameComparisonSymbols);
+                    // Cached at the length the single-symbol code asks for, so each comparison symbol is read once however many symbols are evaluated.
+                    cache = new CachedComparisonDataService(_indicators.CreateComparisonDataService(end), timeFrame, McpLimitsContract.ComparisonHistoryBars, callFrameComparisonSymbols);
                     caches[key] = cache;
                 }
 
@@ -272,7 +273,7 @@ internal sealed class CalculateIndicatorsBatchTool : IMcpTool
         var key = (SymbolHelper.NormalizeSymbol(symbol), frame, cutoff);
         Task<IReadOnlyList<CandleData>> loading = cache.GetOrAdd(
             key,
-            _ => _indicators.LoadUpToAsync(symbol, frame, cutoff, cancellationToken));
+            _ => _indicators.LoadComparisonUpToAsync(symbol, frame, cutoff, cancellationToken));
         try
         {
             return await loading.ConfigureAwait(false);

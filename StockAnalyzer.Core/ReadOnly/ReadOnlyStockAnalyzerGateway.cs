@@ -33,6 +33,7 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
     private readonly IReadOnlyFundamentalsSource? _fundamentalsSource;
     private readonly ISplitDividendSource? _splitDividendSource;
     private readonly TimeProvider? _timeProvider;
+    private readonly int _crossTickerMaxGapBars;
 
     public ReadOnlyStockAnalyzerGateway(
         IReadOnlyMarketDataSource marketData,
@@ -49,8 +50,10 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
         IPerformanceProfileService? performanceProfileService = null,
         IReadOnlyFundamentalsSource? fundamentalsSource = null,
         ISplitDividendSource? splitDividendSource = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        Microsoft.Extensions.Options.IOptions<Models.Settings.CrossTickerAlignmentSettings>? crossTickerAlignment = null)
     {
+        _crossTickerMaxGapBars = Models.Settings.CrossTickerAlignmentSettings.Resolve(crossTickerAlignment);
         _marketData = marketData ?? throw new ArgumentNullException(nameof(marketData));
         _dataService = dataService ?? throw new ArgumentNullException(nameof(dataService));
         _pipeline = pipeline ?? throw new ArgumentNullException(nameof(pipeline));
@@ -528,7 +531,7 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
         }
 
         var canonical = symbols.Select(RequireCanonical).ToList();
-        ScreenerSecondaryCandles? secondary = await LoadComparisonCandlesAsync(dataService, comparisonSymbols, timeFrame, ScreenerHistoryRequirements.GetRequiredCandleCount(condition), cancellationToken).ConfigureAwait(false);
+        ScreenerSecondaryCandles? secondary = await LoadComparisonCandlesAsync(dataService, comparisonSymbols, timeFrame, cancellationToken).ConfigureAwait(false);
         if (evaluationContext is not null)
         {
             return await screener.ScreenAsync(canonical, condition, timeFrame, secondary, evaluationContext, new Progress<int>(), cancellationToken).ConfigureAwait(false);
@@ -549,11 +552,14 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
     private static ScreenerBarsResult ResultOf(IReadOnlyList<string> matched, ScreenerBarsDataService bars, IReadOnlyList<string> symbols)
         => bars.ToResult(matched, symbols.Select(RequireCanonical));
 
-    /// <summary>The bars of the comparison symbols with the history the condition needs, read once for the whole scan; null when there is no comparison symbol.</summary>
-    private static async Task<ScreenerSecondaryCandles?> LoadComparisonCandlesAsync(IDataService dataService, IReadOnlyList<string> comparisonSymbols, TimeFrame timeFrame, int requiredCount, CancellationToken cancellationToken)
+    /// <summary>
+    /// The bars of the comparison symbols, read once for the whole scan; null when there is no comparison symbol. Their whole history (count 0): a
+    /// comparison symbol that trades on more days than a screened symbol needs more bars to cover the same dates.
+    /// </summary>
+    private async Task<ScreenerSecondaryCandles?> LoadComparisonCandlesAsync(IDataService dataService, IReadOnlyList<string> comparisonSymbols, TimeFrame timeFrame, CancellationToken cancellationToken)
         => comparisonSymbols.Count == 0
             ? null
-            : await ScreenerSecondaryCandles.LoadAsync(dataService, comparisonSymbols.Select(RequireCanonical), timeFrame, requiredCount, cancellationToken).ConfigureAwait(false);
+            : await ScreenerSecondaryCandles.LoadAsync(dataService, comparisonSymbols.Select(RequireCanonical), timeFrame, 0, cancellationToken, _crossTickerMaxGapBars).ConfigureAwait(false);
 
     public Task<ScreenerTemplateListing> ListScreenerTemplatesAsync(CancellationToken cancellationToken = default)
         => _templates.ListScreenerTemplatesAsync(cancellationToken);
@@ -680,7 +686,7 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
         }
     }
 
-    private static async Task<IReadOnlyList<string>> RunScreenerTemplateCoreAsync(
+    private async Task<IReadOnlyList<string>> RunScreenerTemplateCoreAsync(
         IDataService dataService,
         IScreenerTemplateEvaluator templateEvaluator,
         IReadOnlyList<string> symbols,
@@ -699,32 +705,13 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
         }
 
         var canonical = symbols.Select(RequireCanonical).ToList();
-        int requiredCount = RequiredCandleCount(template);
-        ScreenerSecondaryCandles? secondary = await LoadComparisonCandlesAsync(dataService, comparisonSymbols, timeFrame, requiredCount, cancellationToken).ConfigureAwait(false);
+        ScreenerSecondaryCandles? secondary = await LoadComparisonCandlesAsync(dataService, comparisonSymbols, timeFrame, cancellationToken).ConfigureAwait(false);
         HashSet<string> matched = evaluationContext is not null
             ? await templateEvaluator.EvaluateAsync(canonical, template, timeFrame, secondary, evaluationContext, new Progress<int>(), cancellationToken).ConfigureAwait(false)
             : (secondary is null
                 ? await templateEvaluator.EvaluateAsync(canonical, template, timeFrame, new Progress<int>(), cancellationToken).ConfigureAwait(false)
                 : await templateEvaluator.EvaluateAsync(canonical, template, timeFrame, secondary, new Progress<int>(), cancellationToken).ConfigureAwait(false));
         return matched.ToList();
-    }
-
-    /// <summary>The most bars any enabled entry of <paramref name="template"/> needs (0 = the whole history), as the Screener sizes each entry's own load.</summary>
-    private static int RequiredCandleCount(ScreenerIndicatorTemplate template)
-    {
-        int required = 0;
-        foreach (ScreenerIndicatorEntry entry in template.Entries.Where(e => e.IsEnabled))
-        {
-            int count = ScreenerHistoryRequirements.GetRequiredCandleCount(entry);
-            if (count == 0)
-            {
-                return 0;
-            }
-
-            required = Math.Max(required, count);
-        }
-
-        return required;
     }
 
     public Task<BacktestEvaluationArtifact> RunBacktestAsync(BacktestRunSnapshot snapshot, CancellationToken cancellationToken = default)

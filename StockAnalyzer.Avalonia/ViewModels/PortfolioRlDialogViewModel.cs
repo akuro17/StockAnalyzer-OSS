@@ -806,7 +806,7 @@ public sealed partial class PortfolioRlDialogViewModel : ObservableObject, IDisp
         {
             void Visit(TickerGroupNode node, string? parent, HashSet<TickerGroupNode> visited, ObservableCollection<PortfolioSourceTreeItem> into)
             {
-                if (node is ActionNode || !visited.Add(node)) return;
+                if (node is ActionNode or UserSeriesNode || !visited.Add(node)) return; // user series are not a portfolio RL source
                 var descriptor = Describe(node);
                 string name = parent is null ? node.DisplayName : parent + " / " + node.DisplayName;
                 PortfolioSourceOption? option = null;

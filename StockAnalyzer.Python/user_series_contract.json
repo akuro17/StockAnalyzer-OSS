@@ -1,0 +1,20 @@
+{
+  "description": "Single machine-readable definition of the user-series protection (StockAnalyzer.Core UserSeriesSymbolPolicy / UserSeriesRegistry on the C# side, user_series_guard.py on the Python side). A user series is a time series the owner imported (symbol prefix 'USR-', also listed in the registry file); the vendor sync scripts must never fetch into, trim or replace it. Python reads this file; the C# parity tests compare the prefix, the registry file name and the probes with the C# types.",
+  "reserved_prefix": "USR-",
+  "registry_directory": "Config",
+  "registry_file_name": "user_series_registry.json",
+  "probes": [
+    { "symbol": "USR-NIKKEI", "user_series": true },
+    { "symbol": "usr-nikkei", "user_series": true },
+    { "symbol": "  USR-A  ", "user_series": true },
+    { "symbol": "usr.a", "user_series": true },
+    { "symbol": "USR-", "user_series": true },
+    { "symbol": "AAPL", "user_series": false },
+    { "symbol": "USR", "user_series": false },
+    { "symbol": "USRX", "user_series": false },
+    { "symbol": "MUSR-A", "user_series": false },
+    { "symbol": "7203-T", "user_series": false },
+    { "symbol": "^GSPC", "user_series": false },
+    { "symbol": "", "user_series": false }
+  ]
+}

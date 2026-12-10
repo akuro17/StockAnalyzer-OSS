@@ -521,7 +521,7 @@ public sealed class IndicatorTimeFrameTests : IDisposable
     }
 
     [Fact]
-    public async Task MixedFrameSparseComparisonTicker_ReportsExclusionOnDailyOnly_AndAllNullOnWeeklyWhenWarmupInsufficient()
+    public async Task MixedFrameSparseComparisonTicker_HasDailyValuesOnSharedDatesOnly_AndAllNullOnWeeklyWhenWarmupInsufficient()
     {
         var sparseBars = new List<(DateTime Date, decimal Close)>();
         for (int w = 40; w < 52; w++)
@@ -537,13 +537,19 @@ public sealed class IndicatorTimeFrameTests : IDisposable
         string dailyPair = "{\"id\":\"d1\",\"type\":\"PairRatio\",\"parameters\":{\"ComparisonSymbol\":\"SPARSE\"}}";
         string weeklyLongCorr = "{\"id\":\"w1\",\"type\":\"Correlation\",\"parameters\":{\"Period\":30,\"ComparisonSymbol\":\"SPARSE\"},\"timeFrame\":\"W1\"}";
 
-        using JsonDocument response = await world.CallAsync(Call("D1", List(dailyPair, weeklyLongCorr), ",\"outputTailCount\":10"));
+        using JsonDocument response = await world.CallAsync(Call("D1", List(dailyPair, weeklyLongCorr), ",\"outputTailCount\":100"));
         JsonElement root = Ok(response);
         JsonElement d1 = root.GetProperty("results").GetProperty("d1");
         JsonElement w1 = root.GetProperty("results").GetProperty("w1");
 
-        Assert.False(d1.GetProperty("isSuccessful").GetBoolean());
-        Assert.Contains("was excluded", d1.GetProperty("errorMessage").GetString(), StringComparison.Ordinal);
+        // A comparison symbol with most dates missing is no longer left out: it has a value on exactly the dates it has a bar, and nothing is carried forward.
+        Assert.True(d1.GetProperty("isSuccessful").GetBoolean(), d1.GetRawText());
+        HashSet<string> shared = sparseBars.Select(b => b.Date.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)).ToHashSet();
+        string[] dates = root.GetProperty("timestamps").EnumerateArray().Select(t => t.GetString()!).ToArray();
+        decimal?[] pair = SeriesOf(root, "d1", "PairRatio");
+        Assert.Equal(dates.Select(shared.Contains), pair.Select(v => v.HasValue));
+        Assert.Contains(pair, v => v.HasValue);
+        Assert.Null(pair[^1]);
 
         Assert.False(w1.GetProperty("isSuccessful").GetBoolean());
         Assert.Equal(CalculateIndicatorsTool.AllNullMessage, w1.GetProperty("errorMessage").GetString());

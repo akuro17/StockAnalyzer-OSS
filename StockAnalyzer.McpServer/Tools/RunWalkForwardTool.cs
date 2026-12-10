@@ -1,6 +1,8 @@
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Text.Json;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.Backtest.Engine;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services.Backtest.Optimization;
 using StockAnalyzer.Core.Services.Backtest.Reporting;
@@ -56,6 +58,7 @@ internal sealed class RunWalkForwardTool : IMcpTool
     public string Description =>
         $"Walk-forward backtest optimization over up to {_limits.MaxWalkForwardWindows} windows (Rolling/Anchored generator or explicit date list), evaluating the best valid in-sample combination (with >= minInSampleTrades) out-of-sample. " +
         $"Supports {BacktestReportJson.CompactReportArgument}. Read-only; never mutates Data. " +
+        BacktestComparisonSupport.TimingNote + " " +
         ToolJson.DocLink(Name);
 
     public bool IsHeavy => true;
@@ -159,6 +162,7 @@ internal sealed class RunWalkForwardTool : IMcpTool
         BacktestParameterGrid grid = _sweep.ReadGrid(arguments.GetProperty(BacktestParameterGrid.RangesArgument));
         BoundCombinations bound = _sweep.Bind(arguments, grid, timeFrame);
         SweepSymbol resolved = await _sweep.ResolveSymbolAsync(arguments, SymbolArgument, timeFrame, cancellationToken).ConfigureAwait(false);
+        IReadOnlyList<string> comparisonWarnings = await _sweep.ResolveComparisonSymbolsAsync(arguments, bound, cancellationToken).ConfigureAwait(false);
 
         DateOnly? firstDay = null, lastDay = null;
         int barCount = 0;
@@ -257,7 +261,10 @@ internal sealed class RunWalkForwardTool : IMcpTool
         }
 
         var warnings = new List<string>(resolved.Warnings);
+        warnings.AddRange(comparisonWarnings);
         warnings.AddRange(bound.Warnings);
+        warnings.AddRange(BacktestComparisonSupport.SentencesAcross(
+            WindowComparisonCoverage(planned.Count, grid.CombinationCount, inSampleRuns, outOfSampleRuns, outOfSampleWindows), "windows"));
         int evaluated = results.Count(result => result.Best >= 0);
         if (evaluated == 0)
         {
@@ -314,6 +321,29 @@ internal sealed class RunWalkForwardTool : IMcpTool
 
         return ToolJson.Build(writer => Write(
             writer, resolved.Symbol, timeFrame, objective, minimize, hasList ? ModeList : mode.ToString(), grid, results, firstDay, lastDay, hasGenerator ? barCount : null, minInSampleTrades, warnings, compactReport));
+    }
+
+    /// <summary>
+    /// The comparison counts of every window that evaluated an in-sample bar: the in-sample part plus the out-of-sample part where one was run.
+    /// It reads the runs themselves, because a window without a best combination keeps no in-sample run in the results although its missing
+    /// comparison bars may be the reason it has none.
+    /// </summary>
+    private static IEnumerable<ImmutableArray<BacktestComparisonCoverage>> WindowComparisonCoverage(
+        int windowCount, int combinationCount, SweepRun[] inSampleRuns, SweepRun[] outOfSampleRuns, List<int> outOfSampleWindows)
+    {
+        for (int w = 0; w < windowCount; w++)
+        {
+            ImmutableArray<BacktestComparisonCoverage> inSample = BacktestComparisonSupport.FirstEvaluated(
+                inSampleRuns.Skip(w * combinationCount).Take(combinationCount));
+            if (inSample.IsEmpty)
+            {
+                continue;
+            }
+
+            int position = outOfSampleWindows.IndexOf(w);
+            ImmutableArray<BacktestComparisonCoverage> outOfSample = position >= 0 ? outOfSampleRuns[position].ComparisonCoverage : default;
+            yield return BacktestComparisonSupport.Sum(inSample, outOfSample);
+        }
     }
 
     // ---- windows -----------------------------------------------------------------------------------------------------------------------

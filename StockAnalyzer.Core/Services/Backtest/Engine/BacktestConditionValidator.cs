@@ -399,12 +399,29 @@ public static class BacktestConditionValidator
         }
 
         string outputName = NormalizeOutputName(side);
-        BacktestIndicatorViolationReason violation = BacktestIndicatorEligibility.Check(side.IndicatorType, outputName);
+        BacktestIndicatorViolationReason violation = BacktestRunIndicatorEligibility.Check(side.IndicatorType, outputName);
         if (violation != BacktestIndicatorViolationReason.None)
         {
             throw new ArgumentException(
                 $"ConditionEntries[{index}].{sideName}: {BacktestIndicatorEligibility.Describe(side.IndicatorType, outputName, violation)}",
                 nameof(side));
+        }
+        ValidateTwoSymbolSide(side, index, sideName);
+    }
+
+    // A two-symbol indicator pairs the daily bars of both symbols, and without a comparison symbol only the types that then compare Price with Volume
+    // have a value. Another single-symbol side of the same condition may still use a weekly or monthly Frame.
+    private static void ValidateTwoSymbolSide(BacktestConditionSide side, int index, string sideName)
+    {
+        string? refusal = BacktestComparisonRequests.FirstSideViolation(side.IndicatorType, side.Parameters, side.Frame) switch
+        {
+            BacktestComparisonRule.DailyFrameOnly => BacktestComparisonRequests.DailyFrameOnlyMessage(side.IndicatorType, side.Frame!.Value),
+            BacktestComparisonRule.SymbolRequired => BacktestComparisonRequests.SymbolRequiredMessage(side.IndicatorType),
+            _ => null,
+        };
+        if (refusal is not null)
+        {
+            throw new ArgumentException($"ConditionEntries[{index}].{sideName}: {refusal}", nameof(side));
         }
     }
 

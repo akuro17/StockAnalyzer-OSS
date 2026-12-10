@@ -9,6 +9,7 @@ using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Backtest.Configuration;
 using StockAnalyzer.Core.Models.Backtest.Engine;
 using StockAnalyzer.Core.Models.Indicators;
+using StockAnalyzer.Core.Models.Parameters;
 using StockAnalyzer.Core.Models.Screener;
 using StockAnalyzer.Core.Models.Templates;
 using StockAnalyzer.Core.Services;
@@ -200,6 +201,47 @@ public class BacktestConditionTemplateCrudTests
         Assert.Equal(string.Empty, vm.NewTemplateName);
         Assert.Same(vm.ConditionTemplates[0], vm.SelectedConditionTemplate);
         Assert.NotNull(toast.NotificationMessage);
+    }
+
+    [Theory]
+    [InlineData(false, "", null, "Backtest_Condition_TwoTickerNeedsSymbol")]
+    [InlineData(true, "", null, "Backtest_Condition_TwoTickerNeedsSymbol")]
+    [InlineData(false, "SPY", TimeFrame.W1, "Backtest_Condition_TwoTickerOnlyDaily")]
+    [InlineData(true, "SPY", TimeFrame.MN1, "Backtest_Condition_TwoTickerOnlyDaily")]
+    public async Task ATemplateWithATwoSymbolSideTheEditorWouldNotAdd_IsNotApplied_AndSaysWhy(bool append, string symbol, TimeFrame? frame, string reasonKey)
+    {
+        var toast = new FakeToastNotificationService();
+        var vm = new BacktestIndicatorSelectionViewModel(
+            new ScreenerCatalogProvider(),
+            new FakeLocalizationService(new Dictionary<string, string> { [reasonKey] = "refused: {0}" }),
+            toastService: toast,
+            templateService: new InMemoryBacktestTemplateService());
+        var kept = new BacktestConditionEntry { Left = new BacktestConditionSide { IndicatorType = IndicatorType.SMA }, RightNumericValue = 1m };
+        vm.ConditionTree.TryAddLeaf(BacktestConditionSection.Entry, TradeSide.Long, kept);
+        var invalid = new BacktestConditionEntry
+        {
+            Left = new BacktestConditionSide
+            {
+                IndicatorType = IndicatorType.PairRatio,
+                Parameters = new CorePairRatioParameter { ComparisonSymbol = symbol },
+                Frame = frame,
+            },
+            RightNumericValue = 1m,
+        };
+        var tree = new BacktestConditionTree(
+            new BacktestConditionGroup(LogicalOperator.And, ImmutableArray.Create<IBacktestConditionNode>(new BacktestConditionLeaf(invalid))),
+            BacktestConditionGroup.EmptyAnd,
+            BacktestConditionGroup.EmptyAnd,
+            BacktestConditionGroup.EmptyAnd,
+            BacktestConditionGroup.EmptyAnd,
+            BacktestConditionGroup.EmptyAnd);
+        var template = new BacktestConditionTemplate { Id = Guid.NewGuid(), Name = "Broken", ConditionTree = BacktestConditionTreeDtoMapper.ToDto(tree) };
+
+        await (append ? vm.AppendTemplateCommand : vm.LoadTemplateCommand).ExecuteAsync(template);
+
+        var leaf = Assert.IsType<BacktestConditionLeaf>(Assert.Single(vm.ConditionTree.Build().EntryLong.Children));
+        Assert.Equal(IndicatorType.SMA, leaf.Comparison.Left.IndicatorType);
+        Assert.StartsWith("refused: ", toast.NotificationMessage);
     }
 
     [Fact]

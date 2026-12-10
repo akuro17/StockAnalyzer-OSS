@@ -181,6 +181,12 @@ public static class SyntheticSymbolParser
             }
         }
 
+        // The symbol of a user series ("USR-7203-T", "USR-MY-IDX") carries hyphens of its own: written without whitespace it is one ticker, not a spread.
+        if (Services.UserSeries.UserSeriesSymbolPolicy.IsReserved(s))
+        {
+            return false;
+        }
+
         // Pattern B: No whitespace around hyphens (e.g. "7203-7267", "7203-T-7267-T", "AAPL-MSFT")
         var hyphenIndices = new List<int>();
         for (int i = 1; i < s.Length - 1; i++)
@@ -250,6 +256,10 @@ public static class SyntheticSymbolParser
         return false;
     }
 
+    // A leg is one ticker, which has at most one hyphen. The symbol of a user series ("USR-7203-T") is the exception.
+    private static bool HasTooManyHyphens(string leg) =>
+        !Services.UserSeries.UserSeriesSymbolPolicy.IsReserved(leg) && leg.Count(c => c == '-') > 1;
+
     private static bool BuildExpression(
         string leftPart,
         string rightPart,
@@ -286,7 +296,7 @@ public static class SyntheticSymbolParser
             return false;
         }
 
-        if (leftNorm.Count(c => c == '-') > 1 || rightNorm.Count(c => c == '-') > 1)
+        if (HasTooManyHyphens(leftNorm) || HasTooManyHyphens(rightNorm))
         {
             return false;
         }
