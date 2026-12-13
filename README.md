@@ -164,7 +164,7 @@ Data/
 
 ## Documentation
 
-Explore the technical guides, reference manuals, and mathematical specifications (also hosted on the [StockAnalyzer OSS Documentation Site](https://akuro17.github.io/StockAnalyzer-OSS/)):
+Explore the technical guides, reference manuals, and mathematical specifications (also hosted on the [StockAnalyzer OSS Documentation Site](https://akuro17.github.io/)):
 
 ### User Guides & Configuration
 - [Add Ticker and Sync Guide](docs/add-ticker-and-sync.md) — Step-by-step instructions for adding tickers via **Tools > Add Ticker** (or bulk CSV/TXT import) and monitoring downloads in **Sync Progress**.

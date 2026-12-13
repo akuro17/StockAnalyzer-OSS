@@ -1,4 +1,4 @@
-name: Deploy Documentation Site (GitHub Pages)
+name: Build Documentation Site (akuro17.github.io)
 
 on:
   push:
@@ -8,8 +8,6 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
@@ -37,9 +35,6 @@ jobs:
       - name: Stage and split documentation
         run: python .github/scripts/build_pages_docs.py stage --source-dir . --output-dir site_docs
 
-      - name: Setup Pages
-        uses: actions/configure-pages@v5
-
       - name: Build static site with MkDocs
         env:
           NO_MKDOCS_2_WARNING: "1"
@@ -48,19 +43,9 @@ jobs:
       - name: Post-process and validate SEO & security invariants
         run: python .github/scripts/build_pages_docs.py postprocess --site-dir site
 
-      - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+      - name: Upload built site artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
+          name: stockanalyzer-oss-docs-site
           path: ./site
-
-  deploy:
-    if: github.repository == 'akuro17/StockAnalyzer-OSS'
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
-    needs: build
-    steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+          retention-days: 7

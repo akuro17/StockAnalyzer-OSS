@@ -614,7 +614,7 @@ def postprocess_site(site_dir: Path) -> None:
 
     robots = site_dir / "robots.txt"
     robots.write_text(
-        "User-agent: *\nAllow: /\n\nSitemap: https://akuro17.github.io/StockAnalyzer-OSS/sitemap.xml\n",
+        "User-agent: *\nAllow: /\n\nSitemap: https://akuro17.github.io/sitemap.xml\n",
         encoding="utf-8",
         newline="\n",
     )
@@ -654,7 +654,7 @@ def postprocess_site(site_dir: Path) -> None:
             continue
 
         cm = canonical_re.search(updated)
-        if not cm or not cm.group(1).startswith("https://akuro17.github.io/StockAnalyzer-OSS/"):
+        if not cm or not cm.group(1).startswith("https://akuro17.github.io/") or "/StockAnalyzer-OSS/" in cm.group(1):
             errors.append(f"{rel}: missing or invalid canonical URL")
 
         dm = meta_desc_re.search(updated)

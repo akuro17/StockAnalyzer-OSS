@@ -1,5 +1,5 @@
 site_name: StockAnalyzer OSS
-site_url: https://akuro17.github.io/StockAnalyzer-OSS/
+site_url: https://akuro17.github.io/
 site_description: Open-source cross-platform stock analysis, technical charting, backtesting, and MCP server desktop app (.NET 8 & Python).
 site_author: akuro17
 repo_url: https://github.com/akuro17/StockAnalyzer-OSS
@@ -63,4 +63,4 @@ extra:
   software_version: "latest"
   license_url: "https://opensource.org/licenses/MIT"
   download_url: "https://github.com/akuro17/StockAnalyzer-OSS/releases"
-  app_image_url: "https://akuro17.github.io/StockAnalyzer-OSS/docs/images/chart_overview.webp"
+  app_image_url: "https://akuro17.github.io/docs/images/chart_overview.webp"
