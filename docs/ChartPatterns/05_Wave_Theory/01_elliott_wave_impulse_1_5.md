@@ -9,7 +9,7 @@
 
 ## Visual Reference
 
-![Elliott Wave Impulse 1-5](../../ChartPatterns_Images/05_Wave_Theory/01_elliott_wave_impulse_1_5.png)
+![Elliott Wave Impulse 1-5](../../ChartPatterns_Images/05_Wave_Theory/01_elliott_wave_impulse_1_5.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

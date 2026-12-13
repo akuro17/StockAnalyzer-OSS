@@ -9,7 +9,7 @@
 
 ## Visual Reference
 
-![Dark Cloud Cover](../../ChartPatterns_Images/06_Candlestick_Patterns/17_dark_cloud_cover.png)
+![Dark Cloud Cover](../../ChartPatterns_Images/06_Candlestick_Patterns/17_dark_cloud_cover.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

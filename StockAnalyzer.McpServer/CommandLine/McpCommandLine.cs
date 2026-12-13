@@ -1,9 +1,39 @@
+using System.Globalization;
+using StockAnalyzer.Core.Models.Export;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.McpServer.Catalog;
 using StockAnalyzer.McpServer.Execution;
 
 namespace StockAnalyzer.McpServer.CommandLine;
+
+/// <summary>Parsed options for the non-MCP <c>--export-charts</c> headless CLI batch mode.</summary>
+internal sealed record ChartExportCliOptions(
+    IReadOnlyList<string>? Symbols,
+    string? GroupId,
+    int Offset,
+    int? Limit,
+    IReadOnlyList<string> TimeFrames,
+    string? Style,
+    string? Background,
+    string? ThemeMode,
+    bool? IncludeHeader,
+    bool IncludeVolume,
+    bool IncludeHistogram,
+    bool IncludeSavedDrawings,
+    int? BarCount,
+    int? LookbackBars,
+    int? Width,
+    int? Height,
+    string? EndDate,
+    string? OverlaysJson,
+    string? OverlaysFile,
+    string? OscillatorsJson,
+    string? ExportSubdir,
+    bool Overwrite,
+    bool AllowUnregistered,
+    int? MaxParallelism,
+    decimal? AspectRatioPer100 = null);
 
 /// <summary>What the process was asked to do.</summary>
 internal abstract record McpCommand
@@ -23,6 +53,9 @@ internal abstract record McpCommand
     /// <summary>Create the portfolio protocol marker of the data folder and exit (human-run; never offered as a tool).</summary>
     public sealed record InitPortfolio : McpCommand;
 
+    /// <summary>Run headless non-MCP batch chart export and print summary JSON to stdout.</summary>
+    public sealed record ExportCharts(ChartExportCliOptions Options) : McpCommand;
+
     /// <summary>The arguments are wrong; <paramref name="Message"/> is the one line for standard error.</summary>
     public sealed record Invalid(string Message) : McpCommand;
 }
@@ -36,7 +69,8 @@ internal sealed record McpCommandLineResult(
     bool CompactDefaults = false,
     bool ProgressiveDiscovery = false,
     bool EnableNotesWrite = false,
-    bool EnablePortfolioWrite = false);
+    bool EnablePortfolioWrite = false,
+    bool EnableChartExport = false);
 
 /// <summary>
 /// Reads the command-line arguments. A pure function: it touches no stream and starts nothing, so it can run before the
@@ -47,10 +81,12 @@ internal static class McpCommandLine
     public const string HelpToken = "--help";
     public const string VersionToken = "--version";
     public const string InitPortfolioToken = "--init-portfolio";
+    public const string ExportChartsToken = "--export-charts";
     public const string EnableExecutionToken = "--enable-execution";
     public const string EnableDiscussionToken = McpToolsetProfiles.EnableDiscussionToken;
     public const string EnableNotesWriteToken = "--enable-notes-write";
     public const string EnablePortfolioWriteToken = "--enable-portfolio-write";
+    public const string EnableChartExportToken = "--enable-chart-export";
     public const string ToolsetToken = McpToolsetProfiles.ToolsetToken;
     public const string ResponseFormatToken = McpToolsetProfiles.ResponseFormatToken;
     public const string DualFormat = McpToolsetProfiles.DualResponseFormat;
@@ -61,7 +97,7 @@ internal static class McpCommandLine
     /// <summary>Exit code of a normal end.</summary>
     public const int ExitOk = 0;
 
-    /// <summary>Exit code of a portfolio initialization that did not complete (see <see cref="InitPortfolioToken"/>).</summary>
+    /// <summary>Exit code of a portfolio initialization or batch export that did not complete cleanly.</summary>
     public const int ExitInitializationFailed = 1;
 
     /// <summary>Exit code of a configured limit outside its hard band.</summary>
@@ -86,6 +122,7 @@ internal static class McpCommandLine
         bool enableDiscussion = false;
         bool enableNotesWrite = false;
         bool enablePortfolioWrite = false;
+        bool enableChartExport = false;
         bool compactDefaults = false;
         bool progressiveDiscovery = false;
         string? toolName = null;
@@ -99,6 +136,16 @@ internal static class McpCommandLine
             if (version || initPortfolio)
             {
                 return Invalid(token);
+            }
+
+            if (string.Equals(token, ExportChartsToken, StringComparison.Ordinal))
+            {
+                if (processed > 0)
+                {
+                    return Invalid(token);
+                }
+
+                return ParseExportCharts(args);
             }
 
             if (HelpTokens.Contains(token, StringComparer.Ordinal))
@@ -148,6 +195,10 @@ internal static class McpCommandLine
             else if (string.Equals(token, EnablePortfolioWriteToken, StringComparison.Ordinal))
             {
                 enablePortfolioWrite = true;
+            }
+            else if (string.Equals(token, EnableChartExportToken, StringComparison.Ordinal))
+            {
+                enableChartExport = true;
             }
             else if (string.Equals(token, CompactDefaultsToken, StringComparison.Ordinal))
             {
@@ -224,7 +275,498 @@ internal static class McpCommandLine
         }
 
         McpCommand command = version ? new McpCommand.Version() : initPortfolio ? new McpCommand.InitPortfolio() : help ? new McpCommand.Help(toolName) : new McpCommand.Run();
-        return new McpCommandLineResult(command, enableExecution, enableDiscussion, toolsets, responseFormat ?? McpResponseFormat.Dual, compactDefaults, progressiveDiscovery, enableNotesWrite, enablePortfolioWrite);
+        return new McpCommandLineResult(
+            command,
+            enableExecution,
+            enableDiscussion,
+            toolsets,
+            responseFormat ?? McpResponseFormat.Dual,
+            compactDefaults,
+            progressiveDiscovery,
+            enableNotesWrite,
+            enablePortfolioWrite,
+            enableChartExport);
+    }
+
+    private static McpCommandLineResult ParseExportCharts(string[] args)
+    {
+        List<string>? symbols = null;
+        string? groupId = null;
+        int? offset = null;
+        int? limit = null;
+        List<string>? timeFrames = null;
+        string? style = null;
+        string? background = null;
+        string? themeMode = null;
+        bool? includeHeader = null;
+        bool? includeVolume = null;
+        bool includeHistogram = false;
+        bool includeSavedDrawings = false;
+        int? barCount = null;
+        int? lookbackBars = null;
+        int? width = null;
+        int? height = null;
+        decimal? aspectRatioPer100 = null;
+        string? endDate = null;
+        string? overlaysJson = null;
+        string? overlaysFile = null;
+        string? oscillatorsJson = null;
+        string? exportSubdir = null;
+        bool overwrite = false;
+        bool allowUnregistered = false;
+        int? maxParallelism = null;
+
+        for (int index = 1; index < args.Length; index++)
+        {
+            string token = args[index];
+            switch (token)
+            {
+                case "--symbols":
+                    if (symbols is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadValue(args, ref index, token, out string? rawSymbols, out string? symErr))
+                    {
+                        return InvalidMessage(symErr!);
+                    }
+
+                    symbols = SplitCommaList(rawSymbols!);
+                    if (symbols.Count == 0)
+                    {
+                        return InvalidMessage($"Invalid {token} value. Provide one or more comma-separated symbols. Run with {HelpToken}.");
+                    }
+
+                    break;
+
+                case "--group-id":
+                    if (groupId is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadValue(args, ref index, token, out groupId, out string? grpErr))
+                    {
+                        return InvalidMessage(grpErr!);
+                    }
+
+                    break;
+
+                case "--offset":
+                    if (offset is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadInt(args, ref index, token, minValue: 0, out int parsedOffset, out string? offErr))
+                    {
+                        return InvalidMessage(offErr!);
+                    }
+
+                    offset = parsedOffset;
+                    break;
+
+                case "--limit":
+                    if (limit is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadInt(args, ref index, token, minValue: 1, out int parsedLimit, out string? limErr))
+                    {
+                        return InvalidMessage(limErr!);
+                    }
+
+                    limit = parsedLimit;
+                    break;
+
+                case "--timeframes":
+                    if (timeFrames is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadValue(args, ref index, token, out string? rawTfs, out string? tfErr))
+                    {
+                        return InvalidMessage(tfErr!);
+                    }
+
+                    timeFrames = SplitCommaList(rawTfs!);
+                    if (timeFrames.Count == 0)
+                    {
+                        return InvalidMessage($"Invalid {token} value. Provide one or more comma-separated timeframes (D1, W1, MN1). Run with {HelpToken}.");
+                    }
+
+                    break;
+
+                case "--style":
+                    if (style is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadValue(args, ref index, token, out style, out string? styleErr))
+                    {
+                        return InvalidMessage(styleErr!);
+                    }
+
+                    break;
+
+                case "--background":
+                    if (background is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadValue(args, ref index, token, out background, out string? bgErr))
+                    {
+                        return InvalidMessage(bgErr!);
+                    }
+
+                    break;
+
+                case "--theme-mode":
+                    if (themeMode is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadValue(args, ref index, token, out themeMode, out string? tmErr))
+                    {
+                        return InvalidMessage(tmErr!);
+                    }
+
+                    break;
+
+                case "--include-header":
+                    if (includeHeader is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    includeHeader = true;
+                    break;
+
+                case "--no-header":
+                    if (includeHeader is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    includeHeader = false;
+                    break;
+
+                case "--include-volume":
+                    if (includeVolume is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    includeVolume = true;
+                    break;
+
+                case "--no-volume":
+                    if (includeVolume is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    includeVolume = false;
+                    break;
+
+                case "--include-histogram":
+                    includeHistogram = true;
+                    break;
+
+                case "--include-saved-drawings":
+                    includeSavedDrawings = true;
+                    break;
+
+                case "--bar-count":
+                    if (barCount is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadInt(args, ref index, token, minValue: 1, out int parsedBarCount, out string? bcErr))
+                    {
+                        return InvalidMessage(bcErr!);
+                    }
+
+                    barCount = parsedBarCount;
+                    break;
+
+                case "--lookback-bars":
+                    if (lookbackBars is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadInt(args, ref index, token, minValue: 1, out int parsedLookback, out string? lbErr))
+                    {
+                        return InvalidMessage(lbErr!);
+                    }
+
+                    lookbackBars = parsedLookback;
+                    break;
+
+                case "--width":
+                    if (width is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadInt(args, ref index, token, minValue: 1, out int parsedWidth, out string? wErr))
+                    {
+                        return InvalidMessage(wErr!);
+                    }
+
+                    width = parsedWidth;
+                    break;
+
+                case "--height":
+                    if (height is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadInt(args, ref index, token, minValue: 1, out int parsedHeight, out string? hErr))
+                    {
+                        return InvalidMessage(hErr!);
+                    }
+
+                    height = parsedHeight;
+                    break;
+
+                case "--aspect-ratio":
+                    if (aspectRatioPer100 is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadDecimal(args, ref index, token, ChartImageExportLimits.MinAspectRatioPercent, ChartImageExportLimits.MaxAspectRatioPercent, out decimal parsedRatio, out string? arErr))
+                    {
+                        return InvalidMessage(arErr!);
+                    }
+
+                    aspectRatioPer100 = parsedRatio;
+                    break;
+
+                case "--end-date":
+                    if (endDate is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadValue(args, ref index, token, out endDate, out string? edErr))
+                    {
+                        return InvalidMessage(edErr!);
+                    }
+
+                    break;
+
+                case "--overlays-json":
+                    if (overlaysJson is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadValue(args, ref index, token, out overlaysJson, out string? ojErr))
+                    {
+                        return InvalidMessage(ojErr!);
+                    }
+
+                    break;
+
+                case "--overlays-file":
+                    if (overlaysFile is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadValue(args, ref index, token, out overlaysFile, out string? ofErr))
+                    {
+                        return InvalidMessage(ofErr!);
+                    }
+
+                    break;
+
+                case "--oscillators-json":
+                    if (oscillatorsJson is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadValue(args, ref index, token, out oscillatorsJson, out string? oscErr))
+                    {
+                        return InvalidMessage(oscErr!);
+                    }
+
+                    break;
+
+                case "--export-subdir":
+                    if (exportSubdir is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadValue(args, ref index, token, out exportSubdir, out string? subErr))
+                    {
+                        return InvalidMessage(subErr!);
+                    }
+
+                    break;
+
+                case "--overwrite":
+                    overwrite = true;
+                    break;
+
+                case "--allow-unregistered":
+                    allowUnregistered = true;
+                    break;
+
+                case "--max-parallelism":
+                    if (maxParallelism is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadInt(args, ref index, token, minValue: 1, out int parsedParallel, out string? parErr))
+                    {
+                        return InvalidMessage(parErr!);
+                    }
+
+                    maxParallelism = parsedParallel;
+                    break;
+
+                default:
+                    return Invalid(token);
+            }
+        }
+
+        if ((symbols is not null) == (groupId is not null))
+        {
+            return InvalidMessage($"{ExportChartsToken} requires exactly one of --symbols or --group-id. Run with {HelpToken}.");
+        }
+
+        if (symbols is not null && (offset is not null || limit is not null))
+        {
+            return InvalidMessage($"--offset and --limit can only be used with --group-id. Run with {HelpToken}.");
+        }
+
+        if (overlaysJson is not null && overlaysFile is not null)
+        {
+            return InvalidMessage($"--overlays-json and --overlays-file are mutually exclusive. Run with {HelpToken}.");
+        }
+
+        if (aspectRatioPer100 is not null && (width is not null) == (height is not null))
+        {
+            return InvalidMessage($"--aspect-ratio requires exactly one of --width or --height. Run with {HelpToken}.");
+        }
+
+        var options = new ChartExportCliOptions(
+            Symbols: symbols,
+            GroupId: groupId,
+            Offset: offset ?? 0,
+            Limit: limit,
+            TimeFrames: timeFrames ?? new List<string> { "D1" },
+            Style: style,
+            Background: background,
+            ThemeMode: themeMode,
+            IncludeHeader: includeHeader,
+            IncludeVolume: includeVolume ?? true,
+            IncludeHistogram: includeHistogram,
+            IncludeSavedDrawings: includeSavedDrawings,
+            BarCount: barCount,
+            LookbackBars: lookbackBars,
+            Width: width,
+            Height: height,
+            EndDate: endDate,
+            OverlaysJson: overlaysJson,
+            OverlaysFile: overlaysFile,
+            OscillatorsJson: oscillatorsJson,
+            ExportSubdir: exportSubdir,
+            Overwrite: overwrite,
+            AllowUnregistered: allowUnregistered,
+            MaxParallelism: maxParallelism,
+            AspectRatioPer100: aspectRatioPer100);
+
+        return new McpCommandLineResult(new McpCommand.ExportCharts(options), EnableExecution: false);
+    }
+
+    private static bool TryReadValue(string[] args, ref int index, string optionToken, out string? value, out string? error)
+    {
+        if (index + 1 >= args.Length)
+        {
+            value = null;
+            error = $"Missing value for '{optionToken}'. Run with {HelpToken}.";
+            return false;
+        }
+
+        string next = args[++index];
+        if (string.IsNullOrWhiteSpace(next))
+        {
+            value = null;
+            error = $"Invalid {optionToken} value ''. Run with {HelpToken}.";
+            return false;
+        }
+
+        value = next;
+        error = null;
+        return true;
+    }
+
+    private static bool TryReadInt(string[] args, ref int index, string optionToken, int minValue, out int value, out string? error)
+    {
+        if (!TryReadValue(args, ref index, optionToken, out string? raw, out error))
+        {
+            value = 0;
+            return false;
+        }
+
+        if (!int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out value) || value < minValue)
+        {
+            error = $"Invalid {optionToken} value '{TruncateForEcho(raw!)}'. Expected integer >= {minValue}. Run with {HelpToken}.";
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool TryReadDecimal(string[] args, ref int index, string optionToken, decimal minValue, decimal maxValue, out decimal value, out string? error)
+    {
+        if (!TryReadValue(args, ref index, optionToken, out string? raw, out error))
+        {
+            value = 0;
+            return false;
+        }
+
+        if (!decimal.TryParse(raw, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out value) ||
+            value < minValue ||
+            value > maxValue)
+        {
+            value = 0;
+            error = $"Invalid {optionToken} value '{TruncateForEcho(raw!)}'. Expected decimal in [{minValue.ToString(CultureInfo.InvariantCulture)}, {maxValue.ToString(CultureInfo.InvariantCulture)}]. Run with {HelpToken}.";
+            return false;
+        }
+
+        return true;
+    }
+
+    private static List<string> SplitCommaList(string raw)
+    {
+        string[] parts = raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var list = new List<string>(parts.Length);
+        for (int i = 0; i < parts.Length; i++)
+        {
+            if (!string.IsNullOrWhiteSpace(parts[i]))
+            {
+                list.Add(parts[i]);
+            }
+        }
+
+        return list;
     }
 
     /// <summary>The one-line message for an argument that is not accepted; an over-long token is cut so the line stays short.</summary>

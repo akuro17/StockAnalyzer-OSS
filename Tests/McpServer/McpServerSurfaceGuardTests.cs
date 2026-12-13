@@ -22,6 +22,8 @@ public sealed class McpServerSurfaceGuardTests
         "System.Net.WebRequest",
         "System.Diagnostics.Process",
         "Microsoft.Win32.Registry",
+        "SkiaSharp.",
+        "Avalonia.",
     };
 
     private static readonly Dictionary<string, string[]> ForbiddenMembers = new(StringComparer.Ordinal)

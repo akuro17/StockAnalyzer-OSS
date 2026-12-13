@@ -12,6 +12,7 @@ namespace StockAnalyzer.Core.Models.Indicators.Trend
         public decimal FastLimit { get; set; } = 0.5m;
         public decimal SlowLimit { get; set; } = 0.05m;
         public override string Name => "MESA";
+        public override PriceType PriceSource { get; set; } = PriceType.Median;
 
         public override void Configure(CoreIndicatorParameterBase parameters)
         {
@@ -36,7 +37,7 @@ namespace StockAnalyzer.Core.Models.Indicators.Trend
                 return IndicatorResult.Failure(ex.Message);
             }
 
-            var samples = PriceDataHelper.ExtractDoubleSeries(candles, PriceType.Median);
+            var samples = PriceDataHelper.ExtractDoubleSeries(candles, PriceSource);
 
             var mama = new double[samples.Length];
             var fama = new double[samples.Length];

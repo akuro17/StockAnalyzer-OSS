@@ -14,6 +14,9 @@ namespace StockAnalyzer.Core.Common;
 public static class AtomicFileWriter
 {
     private const string TemporarySuffix = AtomicJsonFile.TemporarySuffix;
+    private const int Win32ErrorFileExists = unchecked((int)0x80070050);
+    private const int Win32ErrorAlreadyExists = unchecked((int)0x800700B7);
+    private const int UnixErrorExists = 17; // EEXIST
 
     /// <summary>
     /// Writes <paramref name="content"/> to <paramref name="filePath"/> atomically. Creates the directory when it is missing,
@@ -28,6 +31,71 @@ public static class AtomicFileWriter
             static (stream, token) => Task.CompletedTask,
             ct,
             content);
+
+    /// <summary>
+    /// Writes <paramref name="content"/> to <paramref name="filePath"/> atomically only when <paramref name="filePath"/> does not already exist.
+    /// Returns <see langword="true"/> when the file was created, or <see langword="false"/> when an existing file prevented overwrite.
+    /// Assumes in-process coordination via <see cref="SerializedPathGate"/>; on POSIX, <c>File.Move(..., overwrite: false)</c> checks existence before <c>rename</c> so cross-process non-overwrite is best-effort.
+    /// </summary>
+    /// <exception cref="ArgumentException"><paramref name="filePath"/> is null, empty or white space.</exception>
+    /// <exception cref="IOException"><paramref name="filePath"/> is an existing directory or an I/O error other than file-already-exists occurred.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled; the target is unchanged.</exception>
+    public static async Task<bool> WriteAllBytesIfNotExistsAsync(string filePath, ReadOnlyMemory<byte> content, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(filePath)) throw new ArgumentException("File path must not be empty.", nameof(filePath));
+
+        ct.ThrowIfCancellationRequested();
+        if (Directory.Exists(filePath))
+        {
+            throw new IOException($"Target path '{filePath}' is an existing directory.");
+        }
+
+        if (File.Exists(filePath))
+        {
+            return false;
+        }
+
+        string tempPath = $"{filePath}.{Guid.NewGuid():N}{TemporarySuffix}";
+        bool moved = false;
+        try
+        {
+            var directory = Path.GetDirectoryName(filePath);
+            if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+
+            await using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, AtomicJsonFile.StreamBufferSize, useAsync: true))
+            {
+                await stream.WriteAsync(content, ct).ConfigureAwait(false);
+                await stream.FlushAsync(ct).ConfigureAwait(false);
+            }
+
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                File.Move(tempPath, filePath, overwrite: false);
+                moved = true;
+                return true;
+            }
+            catch (IOException ex) when (IsAlreadyExists(ex) && !Directory.Exists(filePath))
+            {
+                return false;
+            }
+        }
+        finally
+        {
+            if (!moved && File.Exists(tempPath))
+            {
+                try { File.Delete(tempPath); } catch { /* Ignore cleanup errors */ }
+            }
+        }
+    }
+
+    private static bool IsAlreadyExists(IOException ex)
+        => OperatingSystem.IsWindows()
+            ? ex.HResult is Win32ErrorAlreadyExists or Win32ErrorFileExists
+            : ex.HResult == UnixErrorExists;
 
     /// <summary>
     /// Streams content written by <paramref name="writeAsync"/> to a sibling temporary file and atomically replaces <paramref name="filePath"/>.

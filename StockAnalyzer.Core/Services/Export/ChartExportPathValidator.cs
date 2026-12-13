@@ -1,0 +1,483 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using StockAnalyzer.Core.Common;
+
+namespace StockAnalyzer.Core.Services.Export;
+
+/// <summary>
+/// Resolved and validated chart export target path strictly contained inside an export root directory.
+/// </summary>
+public readonly record struct ChartExportResolvedPath(
+    string NormalizedRoot,
+    string TargetDirectory,
+    string FullPath,
+    string RelativeKey,
+    string[] SubdirSegments);
+
+/// <summary>
+/// Validates subdirectories, filenames, symlink/reparse-point invariants, and root containment
+/// for chart image and manifest exports.
+/// </summary>
+public static class ChartExportPathValidator
+{
+    public const int MaxSubdirDepth = 2;
+    public const int MaxSubdirSegmentLength = 64;
+    public const string PngExtension = ".png";
+    public const string JsonExtension = ".json";
+
+    /// <summary>
+    /// Validates an optional relative subdirectory path.
+    /// Accepts <see langword="null"/> or empty string (export root), rejects backslashes,
+    /// leading/trailing slashes, empty segments, depth greater than <see cref="MaxSubdirDepth"/>,
+    /// and any segment failing <see cref="AttestedFileNames.IsPlain(string?)"/>.
+    /// </summary>
+    public static bool TryValidateSubdir(string? subdir, out string[] normalizedSegments, out string? errorMessage)
+    {
+        if (subdir is null || subdir.Length == 0)
+        {
+            normalizedSegments = Array.Empty<string>();
+            errorMessage = null;
+            return true;
+        }
+
+        if (string.IsNullOrWhiteSpace(subdir))
+        {
+            normalizedSegments = Array.Empty<string>();
+            errorMessage = "Subdirectory must not be whitespace-only.";
+            return false;
+        }
+
+        if (subdir.Contains('\\', StringComparison.Ordinal))
+        {
+            normalizedSegments = Array.Empty<string>();
+            errorMessage = "Subdirectory must use '/' as the path separator.";
+            return false;
+        }
+
+        if (subdir[0] == '/' || subdir[^1] == '/')
+        {
+            normalizedSegments = Array.Empty<string>();
+            errorMessage = "Subdirectory must not start or end with '/'.";
+            return false;
+        }
+
+        if (subdir.Contains("//", StringComparison.Ordinal))
+        {
+            normalizedSegments = Array.Empty<string>();
+            errorMessage = "Subdirectory must not contain empty path segments.";
+            return false;
+        }
+
+        string[] segments = subdir.Split('/');
+        if (segments.Length > MaxSubdirDepth)
+        {
+            normalizedSegments = Array.Empty<string>();
+            errorMessage = $"Subdirectory depth must not exceed {MaxSubdirDepth} levels.";
+            return false;
+        }
+
+        for (int i = 0; i < segments.Length; i++)
+        {
+            if (segments[i].Length > MaxSubdirSegmentLength)
+            {
+                normalizedSegments = Array.Empty<string>();
+                errorMessage = $"Subdirectory segment length must not exceed {MaxSubdirSegmentLength} characters.";
+                return false;
+            }
+
+            if (!AttestedFileNames.IsPlain(segments[i]))
+            {
+                normalizedSegments = Array.Empty<string>();
+                errorMessage = "Subdirectory contains an invalid or reserved path segment.";
+                return false;
+            }
+        }
+
+        normalizedSegments = segments;
+        errorMessage = null;
+        return true;
+    }
+
+    /// <summary>
+    /// Validates a PNG export filename. Enforces strict lowercase <c>.png</c> extension and plain filename rules.
+    /// </summary>
+    public static bool TryValidatePngFileName(string? fileName, out string? errorMessage)
+        => TryValidateFileNameWithExtension(fileName, PngExtension, out errorMessage);
+
+    /// <summary>
+    /// Validates a JSON manifest filename. Enforces strict lowercase <c>.json</c> extension and plain filename rules.
+    /// </summary>
+    public static bool TryValidateManifestFileName(string? fileName, out string? errorMessage)
+        => TryValidateFileNameWithExtension(fileName, JsonExtension, out errorMessage);
+
+    /// <summary>
+    /// Validates a manifest <c>relativeKey</c> (forward-slash separated plain segments, no traversal or separators at ends).
+    /// </summary>
+    public static bool TryValidateRelativeKey(string? relativeKey)
+    {
+        if (string.IsNullOrWhiteSpace(relativeKey))
+        {
+            return false;
+        }
+
+        if (relativeKey.Contains('\\', StringComparison.Ordinal)
+            || relativeKey[0] == '/'
+            || relativeKey[^1] == '/'
+            || relativeKey.Contains("//", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        string[] segments = relativeKey.Split('/');
+        if (segments.Length == 0 || segments.Length > MaxSubdirDepth + 1)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < segments.Length; i++)
+        {
+            if (i < segments.Length - 1 && segments[i].Length > MaxSubdirSegmentLength)
+            {
+                return false;
+            }
+
+            if (!AttestedFileNames.IsPlain(segments[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Builds a deterministic, OS-safe lowercase <c>.png</c> filename from canonical symbol, timeframe token,
+    /// and optional end date using <see cref="ChartExportFileNameGenerator.SanitizeComponent(string, string)"/>.
+    /// </summary>
+    public static string BuildChartPngFileName(string canonicalSymbol, string timeFrameToken, DateOnly? endDate = null)
+    {
+        string cleanSymbol = ChartExportFileNameGenerator.SanitizeComponent(canonicalSymbol, "CHART");
+        string cleanTimeFrame = ChartExportFileNameGenerator.SanitizeComponent(timeFrameToken, "Daily");
+
+        string stem = endDate.HasValue
+            ? string.Create(CultureInfo.InvariantCulture, $"{cleanSymbol}_{cleanTimeFrame}_{endDate.Value:yyyyMMdd}")
+            : string.Create(CultureInfo.InvariantCulture, $"{cleanSymbol}_{cleanTimeFrame}");
+
+        stem = ChartExportFileNameGenerator.EnsureNotReserved(stem);
+        string fileName = stem + PngExtension;
+
+        if (!TryValidatePngFileName(fileName, out string? error))
+        {
+            throw new ArgumentException(error ?? "Generated PNG filename is invalid.", nameof(canonicalSymbol));
+        }
+
+        return fileName;
+    }
+
+    /// <summary>
+    /// Builds a normalized forward-slash relative key from validated subdirectory segments and filename.
+    /// </summary>
+    public static string BuildRelativeKey(IReadOnlyList<string> subdirSegments, string fileName)
+    {
+        ArgumentNullException.ThrowIfNull(subdirSegments);
+        ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
+
+        return subdirSegments.Count == 0
+            ? fileName
+            : string.Join('/', subdirSegments) + "/" + fileName;
+    }
+
+    /// <summary>
+    /// Normalizes and validates the export root directory. Rejects UNC paths, symlinks, reparse points, and existing files.
+    /// </summary>
+    public static string NormalizeExportRoot(string exportRootDir)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(exportRootDir);
+
+        if (IsUncPath(exportRootDir))
+        {
+            throw new ArgumentException("Export root directory must not be a UNC path.", nameof(exportRootDir));
+        }
+
+        string normalizedRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(exportRootDir));
+        if (IsUncPath(normalizedRoot))
+        {
+            throw new ArgumentException("Export root directory must not be a UNC path.", nameof(exportRootDir));
+        }
+
+        ValidateRootEntry(normalizedRoot);
+        return normalizedRoot;
+    }
+
+    /// <summary>
+    /// Resolves and validates a target export path strictly inside <paramref name="exportRootDir"/>.
+    /// Checks reparse points across the root-to-target chain, prefix containment, and existing directories
+    /// before any existence check or write occurs.
+    /// </summary>
+    public static ChartExportResolvedPath ResolveAndValidateTargetPath(
+        string exportRootDir,
+        string? subdir,
+        string fileName,
+        bool isManifest = false)
+    {
+        string normalizedRoot = NormalizeExportRoot(exportRootDir);
+
+        if (!TryValidateSubdir(subdir, out string[] segments, out string? subdirError))
+        {
+            throw new ArgumentException(subdirError ?? "Invalid subdirectory.", nameof(subdir));
+        }
+
+        bool validName = isManifest
+            ? TryValidateManifestFileName(fileName, out string? nameError)
+            : TryValidatePngFileName(fileName, out nameError);
+        if (!validName)
+        {
+            throw new ArgumentException(nameError ?? "Invalid export filename.", nameof(fileName));
+        }
+
+        string targetDirectory = normalizedRoot;
+        for (int i = 0; i < segments.Length; i++)
+        {
+            targetDirectory = Path.Combine(targetDirectory, segments[i]);
+        }
+
+        targetDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(targetDirectory));
+        string fullPath = Path.GetFullPath(Path.Combine(targetDirectory, fileName));
+        string relativeKey = BuildRelativeKey(segments, fileName);
+
+        // Enforce strict root-prefix containment before touching the filesystem.
+        EnsureContainedDirectory(normalizedRoot, targetDirectory);
+        EnsureStrictlyContainedPath(normalizedRoot, fullPath);
+
+        // Validate every directory from exportRootDir down to targetDirectory and the target path itself.
+        ValidateDirectoryChainNoReparsePoint(normalizedRoot, segments);
+        ValidateTargetFilePath(fullPath, relativeKey);
+
+        return new ChartExportResolvedPath(normalizedRoot, targetDirectory, fullPath, relativeKey, segments);
+    }
+
+    /// <summary>
+    /// Re-validates the root-to-target directory chain and target file path after acquiring a path lock.
+    /// </summary>
+    public static void ValidateExistingPathBeforeWrite(
+        string normalizedRoot,
+        IReadOnlyList<string> subdirSegments,
+        string fullPath,
+        string relativeKey)
+    {
+        ValidateRootEntry(normalizedRoot);
+        EnsureStrictlyContainedPath(normalizedRoot, fullPath);
+        ValidateDirectoryChainNoReparsePoint(normalizedRoot, subdirSegments);
+        ValidateTargetFilePath(fullPath, relativeKey);
+    }
+
+    /// <summary>
+    /// Validates that <paramref name="fullPath"/> is not a symbolic link, reparse point, or existing directory.
+    /// </summary>
+    public static void ValidateTargetFilePath(string fullPath, string relativeKey)
+    {
+        var fileInfo = new FileInfo(fullPath);
+        if (fileInfo.LinkTarget is not null)
+        {
+            throw new InvalidOperationException($"Export target '{relativeKey}' must not be a symbolic link or reparse point.");
+        }
+
+        try
+        {
+            FileAttributes attributes = File.GetAttributes(fullPath);
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                throw new InvalidOperationException($"Export target '{relativeKey}' must not be a symbolic link or reparse point.");
+            }
+
+            if ((attributes & FileAttributes.Directory) != 0)
+            {
+                throw new IOException($"Export target '{relativeKey}' points to an existing directory.");
+            }
+        }
+        catch (FileNotFoundException)
+        {
+            // Target file does not exist yet.
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // Target parent directory does not exist yet.
+        }
+    }
+
+    /// <summary>
+    /// Validates <paramref name="normalizedRoot"/> and every intermediate directory down to
+    /// <paramref name="directoryFullPath"/> against symbolic links and reparse points.
+    /// </summary>
+    public static void ValidateDirectoryChainToPathNoReparsePoint(string normalizedRoot, string directoryFullPath)
+    {
+        ValidateRootEntry(normalizedRoot);
+
+        string normalizedTargetDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directoryFullPath));
+        if (string.Equals(normalizedTargetDir, normalizedRoot, PathDiscovery.PathComparison))
+        {
+            return;
+        }
+
+        if (!IsStrictlyContainedInRoot(normalizedRoot, normalizedTargetDir))
+        {
+            throw new InvalidOperationException("Target directory escapes the export root.");
+        }
+
+        string relativeDir = Path.GetRelativePath(normalizedRoot, normalizedTargetDir);
+        string[] segments = relativeDir.Split(
+            new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar },
+            StringSplitOptions.RemoveEmptyEntries);
+
+        ValidateDirectoryChainNoReparsePoint(normalizedRoot, segments);
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="candidateFullPath"/> is strictly inside
+    /// <paramref name="normalizedRoot"/> using OS-appropriate path comparison and a trailing separator guard.
+    /// </summary>
+    public static bool IsStrictlyContainedInRoot(string normalizedRoot, string candidateFullPath)
+    {
+        if (string.IsNullOrEmpty(normalizedRoot) || string.IsNullOrEmpty(candidateFullPath))
+        {
+            return false;
+        }
+
+        string rootPrefix = normalizedRoot.EndsWith(Path.DirectorySeparatorChar)
+            ? normalizedRoot
+            : normalizedRoot + Path.DirectorySeparatorChar;
+
+        return candidateFullPath.StartsWith(rootPrefix, PathDiscovery.PathComparison);
+    }
+
+    private static bool IsUncPath(string path)
+        => path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal);
+
+    private static bool TryValidateFileNameWithExtension(string? fileName, string requiredExtension, out string? errorMessage)
+    {
+        if (string.IsNullOrWhiteSpace(fileName))
+        {
+            errorMessage = "Filename must not be empty.";
+            return false;
+        }
+
+        if (fileName.Contains('/', StringComparison.Ordinal) || fileName.Contains('\\', StringComparison.Ordinal))
+        {
+            errorMessage = "Filename must not contain path separators.";
+            return false;
+        }
+
+        if (!fileName.EndsWith(requiredExtension, StringComparison.Ordinal))
+        {
+            errorMessage = $"Filename must end with lowercase '{requiredExtension}'.";
+            return false;
+        }
+
+        if (fileName.Length <= requiredExtension.Length)
+        {
+            errorMessage = $"Filename must include a non-empty name before '{requiredExtension}'.";
+            return false;
+        }
+
+        if (!AttestedFileNames.IsPlain(fileName))
+        {
+            errorMessage = "Filename contains invalid characters or a reserved system name.";
+            return false;
+        }
+
+        errorMessage = null;
+        return true;
+    }
+
+    private static void EnsureContainedDirectory(string normalizedRoot, string targetDirectory)
+    {
+        if (string.Equals(targetDirectory, normalizedRoot, PathDiscovery.PathComparison))
+        {
+            return;
+        }
+
+        if (!IsStrictlyContainedInRoot(normalizedRoot, targetDirectory))
+        {
+            throw new InvalidOperationException("Export target directory escapes the export root.");
+        }
+    }
+
+    private static void EnsureStrictlyContainedPath(string normalizedRoot, string fullPath)
+    {
+        if (!IsStrictlyContainedInRoot(normalizedRoot, fullPath))
+        {
+            throw new InvalidOperationException("Export target path escapes the export root.");
+        }
+    }
+
+    private static void ValidateRootEntry(string normalizedRoot)
+    {
+        var dirInfo = new DirectoryInfo(normalizedRoot);
+        if (dirInfo.LinkTarget is not null)
+        {
+            throw new InvalidOperationException("Export root directory must not be a symbolic link or reparse point.");
+        }
+
+        try
+        {
+            FileAttributes attributes = File.GetAttributes(normalizedRoot);
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                throw new InvalidOperationException("Export root directory must not be a symbolic link or reparse point.");
+            }
+
+            if ((attributes & FileAttributes.Directory) == 0)
+            {
+                throw new IOException("Export root path points to an existing file rather than a directory.");
+            }
+        }
+        catch (FileNotFoundException)
+        {
+            // Root directory does not exist yet; allowed until creation time.
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // Parent of root directory does not exist yet; allowed until creation time.
+        }
+    }
+
+    private static void ValidateDirectoryChainNoReparsePoint(string normalizedRoot, IReadOnlyList<string> segments)
+    {
+        string current = normalizedRoot;
+        for (int i = 0; i < segments.Count; i++)
+        {
+            current = Path.Combine(current, segments[i]);
+
+            var dirInfo = new DirectoryInfo(current);
+            if (dirInfo.LinkTarget is not null)
+            {
+                throw new InvalidOperationException("Export subdirectory must not be a symbolic link or reparse point.");
+            }
+
+            try
+            {
+                FileAttributes attributes = File.GetAttributes(current);
+                if ((attributes & FileAttributes.ReparsePoint) != 0)
+                {
+                    throw new InvalidOperationException("Export subdirectory must not be a symbolic link or reparse point.");
+                }
+
+                if ((attributes & FileAttributes.Directory) == 0)
+                {
+                    throw new IOException("Export subdirectory path conflicts with an existing file.");
+                }
+            }
+            catch (FileNotFoundException)
+            {
+                // Directory segment does not exist yet; deeper segments cannot exist either.
+                break;
+            }
+            catch (DirectoryNotFoundException)
+            {
+                break;
+            }
+        }
+    }
+}

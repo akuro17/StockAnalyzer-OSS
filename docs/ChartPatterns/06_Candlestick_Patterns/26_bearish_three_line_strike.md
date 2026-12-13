@@ -9,7 +9,7 @@
 
 ## Visual Reference
 
-![Bearish Three-Line Strike](../../ChartPatterns_Images/06_Candlestick_Patterns/26_bearish_three_line_strike.png)
+![Bearish Three-Line Strike](../../ChartPatterns_Images/06_Candlestick_Patterns/26_bearish_three_line_strike.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

@@ -163,3 +163,9 @@ Double-clicking a placed analytical drawing opens its parameter settings dialog 
   - Variable-point placement up to the selected pattern's point limit (auto-finalizes on the last point; `Enter`, double-click, `Shift+Click`, or `Ctrl+Click` finalizes earlier with at least 2 points and returns to Pointer on `Shift+Click`/`Ctrl+Click`).
   - **Pattern Mode** (`PatternMode`, default `Impulse12345`): `Impulse12345` (6 points `0`–`(5)`), `CorrectionABC` (4 points `0`–`(C)`), or `TriangleABCDE` (6 points `0`–`(E)`). Switching to a shorter mode preserves extra points in memory without displaying or hitting them until switched back.
   - **Show Rule Validation** (`ShowRuleValidation`, default `true`): In `Impulse12345`, highlights violations of Elliott impulse rules R1 (Wave 2 retracing past 0), R2 (Wave 3 shortest of Waves 1/3/5), and R3 (Wave 4 entering Wave 1 territory) in loss color (red). Data Window rows: `Wave 2 Retracement`, `Wave 3 / Wave 1`, `Wave 4 Retracement`, `Rule Status`.
+
+---
+
+## 5. Related Mathematical Specifications
+
+Manual annotations and Elliott Wave / harmonic / pattern drawings complement StockAnalyzer's automated [chart pattern mathematical definitions](ChartPatterns/00_COMMON_MATHEMATICAL_DEFINITIONS.md).

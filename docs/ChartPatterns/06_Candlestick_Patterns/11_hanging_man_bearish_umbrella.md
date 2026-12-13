@@ -9,7 +9,7 @@
 
 ## Visual Reference
 
-![Hanging Man / Bearish Umbrella](../../ChartPatterns_Images/06_Candlestick_Patterns/11_hanging_man_bearish_umbrella.png)
+![Hanging Man / Bearish Umbrella](../../ChartPatterns_Images/06_Candlestick_Patterns/11_hanging_man_bearish_umbrella.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

@@ -2,6 +2,9 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using StockAnalyzer.Core.MathUtils;
+using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.MarketStructure;
 using StockAnalyzer.Core.Models.Validation;
 
@@ -15,6 +18,13 @@ namespace StockAnalyzer.Core.Models.GeometricPattern;
 public static class GeometricPatternDetector
 {
     /// <summary>
+    /// Default trailing pivot window cap used by MCP callers to bound worst-case formation search complexity.
+    /// </summary>
+    public const int DefaultMaxPivotWindow = 40;
+
+    private const int MaxTheilSenPivots = 4096;
+
+    /// <summary>
     /// Detects geometric formations in the given candle data.
     /// </summary>
     /// <param name="candles">The candle data to analyze.</param>
@@ -24,17 +34,30 @@ public static class GeometricPatternDetector
         IReadOnlyList<CandleData> candles,
         decimal zigzagThreshold,
         bool useRobustFit = false,
-        bool promoteFlagsAndPennants = false)
+        bool promoteFlagsAndPennants = false,
+        int? maxPivotWindow = null,
+        CancellationToken cancellationToken = default)
     {
-        return Detect(candles, new[] { zigzagThreshold }, useRobustFit, promoteFlagsAndPennants);
+        return Detect(candles, new[] { zigzagThreshold }, useRobustFit, promoteFlagsAndPennants, maxPivotWindow, cancellationToken);
     }
 
     public static IReadOnlyList<DetectedFormation> Detect(
         IReadOnlyList<CandleData> candles,
         decimal[]? zigzagThresholds = null,
         bool useRobustFit = false,
-        bool promoteFlagsAndPennants = false)
+        bool promoteFlagsAndPennants = false,
+        int? maxPivotWindow = null,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (maxPivotWindow is { } requestedWindow && requestedWindow < ChartConstants.GeometricMinPivotCount)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(maxPivotWindow),
+                $"maxPivotWindow must be at least {ChartConstants.GeometricMinPivotCount}.");
+        }
+
         if (candles == null || candles.Count < ChartConstants.GeometricMinPivotCount * 2)
         {
             return Array.Empty<DetectedFormation>();
@@ -47,7 +70,20 @@ public static class GeometricPatternDetector
 
         foreach (var threshold in thresholds)
         {
-            var pivots = MarketStructureDetector.ExtractPivots(candles, threshold);
+            cancellationToken.ThrowIfCancellationRequested();
+            var pivots = MarketStructureDetector.ExtractPivots(candles, threshold, cancellationToken);
+
+            if (maxPivotWindow is { } pivotCap && pivots.Count > pivotCap)
+            {
+                int startOffset = pivots.Count - pivotCap;
+                var tail = new List<PivotPoint>(pivotCap);
+                for (int i = startOffset; i < pivots.Count; i++)
+                {
+                    tail.Add(pivots[i]);
+                }
+
+                pivots = tail;
+            }
 
             if (pivots.Count < ChartConstants.GeometricMinPivotCount)
             {
@@ -57,6 +93,7 @@ public static class GeometricPatternDetector
             int currentIndex = 0;
             while (currentIndex <= pivots.Count - ChartConstants.GeometricMinPivotCount)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 DetectedFormation? bestFormation = null;
                 int bestEndIndex = -1;
 
@@ -86,11 +123,12 @@ public static class GeometricPatternDetector
 
                 for (int length = maxLen; length >= ChartConstants.GeometricMinPivotCount; length--)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (highs.Count >= 2 && lows.Count >= 2)
                     {
                         if (useRobustFit)
                         {
-                            var formation = AnalyzeFormation(highs, lows, candles, useRobustFit, promoteFlagsAndPennants);
+                            var formation = AnalyzeFormation(highs, lows, candles, useRobustFit, promoteFlagsAndPennants, cancellationToken: cancellationToken);
                             if (formation != null && formation.ConfidenceScore >= ChartConstants.GeometricMinRSquared)
                             {
                                 bestFormation = formation;
@@ -109,19 +147,19 @@ public static class GeometricPatternDetector
                             // Prune if (upperBound_H + knownOrBound_L) / 2 < threshold.
                             if ((olsUpperRSquared + effectiveLowerR2) / 2.0 >= ChartConstants.GeometricMinRSquared - 1e-4)
                             {
-                                cachedUpperFit ??= CalculateTheilSen(highs);
+                                cachedUpperFit ??= CalculateTheilSen(highs, cancellationToken);
 
                                 // Now upper fit is exact. Check if lower fit can possibly reach threshold.
                                 if ((cachedUpperFit.Value.RSquared + olsLowerRSquared) / 2.0 >= ChartConstants.GeometricMinRSquared - 1e-4)
                                 {
-                                    cachedLowerFit ??= CalculateTheilSen(lows);
+                                    cachedLowerFit ??= CalculateTheilSen(lows, cancellationToken);
 
                                     double avgRSquared = (cachedUpperFit.Value.RSquared + cachedLowerFit.Value.RSquared) / 2.0;
                                     if (avgRSquared >= ChartConstants.GeometricMinRSquared)
                                     {
                                         var formation = AnalyzeFormation(
                                             highs, lows, candles, useRobustFit: false, promoteFlagsAndPennants,
-                                            cachedUpperFit, cachedLowerFit);
+                                            cachedUpperFit, cachedLowerFit, cancellationToken);
 
                                         if (formation != null && formation.ConfidenceScore >= ChartConstants.GeometricMinRSquared)
                                         {
@@ -227,18 +265,22 @@ public static class GeometricPatternDetector
         IReadOnlyList<CandleData> candles,
         decimal zigzagThreshold,
         bool useRobustFit = false,
-        bool promoteFlagsAndPennants = false)
+        bool promoteFlagsAndPennants = false,
+        int? maxPivotWindow = null,
+        CancellationToken cancellationToken = default)
     {
-        return DetectLatest(candles, new[] { zigzagThreshold }, useRobustFit, promoteFlagsAndPennants);
+        return DetectLatest(candles, new[] { zigzagThreshold }, useRobustFit, promoteFlagsAndPennants, maxPivotWindow, cancellationToken);
     }
 
     public static DetectedFormation? DetectLatest(
         IReadOnlyList<CandleData> candles,
         decimal[]? zigzagThresholds = null,
         bool useRobustFit = false,
-        bool promoteFlagsAndPennants = false)
+        bool promoteFlagsAndPennants = false,
+        int? maxPivotWindow = null,
+        CancellationToken cancellationToken = default)
     {
-        var formations = Detect(candles, zigzagThresholds, useRobustFit, promoteFlagsAndPennants);
+        var formations = Detect(candles, zigzagThresholds, useRobustFit, promoteFlagsAndPennants, maxPivotWindow, cancellationToken);
         return formations.Count > 0 ? formations.Last() : null;
     }
 
@@ -252,7 +294,8 @@ public static class GeometricPatternDetector
         bool useRobustFit = false,
         bool promoteFlagsAndPennants = false,
         (double Slope, double Intercept, double RSquared)? precomputedUpperFit = null,
-        (double Slope, double Intercept, double RSquared)? precomputedLowerFit = null)
+        (double Slope, double Intercept, double RSquared)? precomputedLowerFit = null,
+        CancellationToken cancellationToken = default)
     {
         if (highs.Count < 2 || lows.Count < 2)
             return null;
@@ -288,8 +331,8 @@ public static class GeometricPatternDetector
         }
         else if (useRobustFit)
         {
-            (upperSlope, upperIntercept, upperRSquared) = CalculateRobustFit(highs, candles, startIndex, endIndex);
-            (lowerSlope, lowerIntercept, lowerRSquared) = CalculateRobustFit(lows, candles, startIndex, endIndex);
+            (upperSlope, upperIntercept, upperRSquared) = CalculateRobustFit(highs, candles, startIndex, endIndex, cancellationToken);
+            (lowerSlope, lowerIntercept, lowerRSquared) = CalculateRobustFit(lows, candles, startIndex, endIndex, cancellationToken);
         }
         else
         {
@@ -304,7 +347,7 @@ public static class GeometricPatternDetector
                 return null;
             }
 
-            (upperSlope, upperIntercept, upperRSquared) = CalculateTheilSen(highs);
+            (upperSlope, upperIntercept, upperRSquared) = CalculateTheilSen(highs, cancellationToken);
             // Quick reject: avgRSquared requires (upperRSquared + lowerRSquared) / 2 >= minRSquared.
             // Since lowerRSquared <= olsLowerRSquared, upperRSquared + olsLowerRSquared must be >= 2.0 * minRSquared.
             if ((upperRSquared + olsLowerRSquared) / 2.0 < ChartConstants.GeometricMinRSquared - 1e-9)
@@ -312,7 +355,7 @@ public static class GeometricPatternDetector
                 return null;
             }
 
-            (lowerSlope, lowerIntercept, lowerRSquared) = CalculateTheilSen(lows);
+            (lowerSlope, lowerIntercept, lowerRSquared) = CalculateTheilSen(lows, cancellationToken);
         }
 
         // Require minimum fit quality
@@ -325,9 +368,13 @@ public static class GeometricPatternDetector
         // Compute average price to normalize slope thresholds and breakouts
         double avgPrice = (highs.Average(p => (double)p.Price) + lows.Average(p => (double)p.Price)) / 2.0;
         double atr = ComputeATR(candles, startIndex, endIndex);
-        decimal breakoutTolerance = (decimal)Math.Max(
+        decimal? breakoutToleranceNullable = IndicatorCalculationHelper.ToDecimalOrNull(Math.Max(
             avgPrice * (double)ChartConstants.GeometricBreakoutTolerance,
-            atr * ChartConstants.GeometricAtrBreakoutMultiplier);
+            atr * ChartConstants.GeometricAtrBreakoutMultiplier));
+        if (breakoutToleranceNullable is not { } breakoutTolerance)
+        {
+            return null;
+        }
 
         // Adjust intercepts to align with the start of the formation index
         // so we can calculate the price as: Slope * (index - startIndex) + InterceptAtStart
@@ -350,8 +397,12 @@ public static class GeometricPatternDetector
             // X-axis is the relative index from the formation start
             double relativeIndex = i - startIndex;
 
-            decimal upperLinePrice = (decimal)(upperSlope * relativeIndex + upperInterceptAtStart);
-            decimal lowerLinePrice = (decimal)(lowerSlope * relativeIndex + lowerInterceptAtStart);
+            decimal? upperLinePriceNullable = IndicatorCalculationHelper.ToDecimalOrNull(upperSlope * relativeIndex + upperInterceptAtStart);
+            decimal? lowerLinePriceNullable = IndicatorCalculationHelper.ToDecimalOrNull(lowerSlope * relativeIndex + lowerInterceptAtStart);
+            if (upperLinePriceNullable is not { } upperLinePrice || lowerLinePriceNullable is not { } lowerLinePrice)
+            {
+                return null;
+            }
 
             // Check if wick breaks resistance or support
             if (candleHigh > upperLinePrice + breakoutTolerance || candleLow < lowerLinePrice - breakoutTolerance)
@@ -381,8 +432,12 @@ public static class GeometricPatternDetector
         {
             decimal candleClose = candles[i].Close;
             double relativeIndex = i - startIndex;
-            decimal upperLinePrice = (decimal)(upperSlope * relativeIndex + upperInterceptAtStart);
-            decimal lowerLinePrice = (decimal)(lowerSlope * relativeIndex + lowerInterceptAtStart);
+            decimal? upperLinePriceNullable = IndicatorCalculationHelper.ToDecimalOrNull(upperSlope * relativeIndex + upperInterceptAtStart);
+            decimal? lowerLinePriceNullable = IndicatorCalculationHelper.ToDecimalOrNull(lowerSlope * relativeIndex + lowerInterceptAtStart);
+            if (upperLinePriceNullable is not { } upperLinePrice || lowerLinePriceNullable is not { } lowerLinePrice)
+            {
+                return null;
+            }
 
             if (candleClose > upperLinePrice + breakoutTolerance || candleClose < lowerLinePrice - breakoutTolerance)
             {
@@ -424,6 +479,18 @@ public static class GeometricPatternDetector
         if (promoteFlagsAndPennants)
         {
             finalType = PromoteWithPole(finalType, poleDirection);
+        }
+
+        double endRelative = endIndex - startIndex;
+        if (!double.IsFinite(avgRSquared)
+            || IndicatorCalculationHelper.ToDecimalOrNull(upperSlope) is null
+            || IndicatorCalculationHelper.ToDecimalOrNull(upperInterceptAtStart) is null
+            || IndicatorCalculationHelper.ToDecimalOrNull(lowerSlope) is null
+            || IndicatorCalculationHelper.ToDecimalOrNull(lowerInterceptAtStart) is null
+            || IndicatorCalculationHelper.ToDecimalOrNull(upperSlope * endRelative + upperInterceptAtStart) is null
+            || IndicatorCalculationHelper.ToDecimalOrNull(lowerSlope * endRelative + lowerInterceptAtStart) is null)
+        {
+            return null;
         }
 
         return new DetectedFormation(
@@ -739,12 +806,13 @@ public static class GeometricPatternDetector
     /// Returns (slope, intercept, pseudo-r-squared) where the x-axis is the pivot index.
     /// </summary>
     internal static (double Slope, double InterceptAtStart, double RSquared) CalculateTheilSen(
-        IReadOnlyList<PivotPoint> pivots)
+        IReadOnlyList<PivotPoint> pivots,
+        CancellationToken cancellationToken = default)
     {
         if (pivots == null || pivots.Count < 2)
             return (0.0, pivots != null && pivots.Count > 0 ? (double)pivots[0].Price : 0.0, 0.0);
 
-        var (slope, _, startIntercept, ssTot, ssRes) = ComputeTheilSenLine(pivots);
+        var (slope, _, startIntercept, ssTot, ssRes) = ComputeTheilSenLine(pivots, cancellationToken);
         double rSquared = ssTot > 0 ? Math.Max(0.0, 1.0 - (ssRes / ssTot)) : 0.0;
         return (slope, startIntercept, rSquared);
     }
@@ -754,7 +822,8 @@ public static class GeometricPatternDetector
     /// and residual sum of squares for a set of pivot points using Theil-Sen regression.
     /// </summary>
     private static (double MedianSlope, double MedianGlobalIntercept, double StartIntercept, double SsTot, double SsRes) ComputeTheilSenLine(
-        IReadOnlyList<PivotPoint> pivots)
+        IReadOnlyList<PivotPoint> pivots,
+        CancellationToken cancellationToken = default)
     {
         int n = pivots?.Count ?? 0;
         if (n < 2)
@@ -763,17 +832,58 @@ public static class GeometricPatternDetector
             return (0.0, fallbackPrice, fallbackPrice, 0.0, 0.0);
         }
 
-        int maxPairs = n * (n - 1) / 2;
+        long maxPairsLong = (long)n * (n - 1) / 2;
+        if (n > MaxTheilSenPivots || maxPairsLong > Array.MaxLength)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var (olsSlope, olsStartIntercept, _) = LinearRegression(pivots!);
+            double olsGlobalIntercept = olsStartIntercept - olsSlope * pivots![0].Index;
+            double sumY = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                if ((i & 63) == 0)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                }
+
+                sumY += (double)pivots[i].Price;
+            }
+
+            double yMean = sumY / n;
+            double ssTot = 0.0;
+            double ssRes = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                if ((i & 63) == 0)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                }
+
+                double actual = (double)pivots[i].Price;
+                double predicted = olsSlope * pivots[i].Index + olsGlobalIntercept;
+                ssTot += (actual - yMean) * (actual - yMean);
+                ssRes += (actual - predicted) * (actual - predicted);
+            }
+
+            return (olsSlope, olsGlobalIntercept, olsStartIntercept, ssTot, ssRes);
+        }
+
+        int maxPairs = (int)maxPairsLong;
         double[] rented = ArrayPool<double>.Shared.Rent(maxPairs);
         try
         {
             int slopeCount = 0;
             for (int i = 0; i < n; i++)
             {
-                int x1 = pivots[i].Index;
+                int x1 = pivots![i].Index;
                 decimal p1 = pivots[i].Price;
                 for (int j = i + 1; j < n; j++)
                 {
+                    if ((slopeCount & 63) == 0)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                    }
+
                     int dx = pivots[j].Index - x1;
                     if (dx != 0)
                     {
@@ -793,7 +903,7 @@ public static class GeometricPatternDetector
             double medianSlope = rented[slopeCount / 2];
 
             double[]? rentedIntercepts = null;
-            Span<double> intercepts = n <= 256
+            Span<double> intercepts = n <= MathBufferLimits.StackAllocThreshold
                 ? stackalloc double[n]
                 : (rentedIntercepts = ArrayPool<double>.Shared.Rent(n)).AsSpan(0, n);
             try
@@ -902,9 +1012,9 @@ public static class GeometricPatternDetector
         foreach (var pivot in pivots)
         {
             double expectedPrice = slope * (pivot.Index - originIndex) + intercept;
-            if (expectedPrice == 0) continue;
+            if (!double.IsFinite(expectedPrice) || Math.Abs(expectedPrice) < 1e-12) continue;
 
-            double diffPercent = Math.Abs((double)pivot.Price - expectedPrice) / expectedPrice;
+            double diffPercent = Math.Abs((double)pivot.Price - expectedPrice) / Math.Abs(expectedPrice);
             if (diffPercent <= touchTolerancePercent)
             {
                 count++;
@@ -921,12 +1031,13 @@ public static class GeometricPatternDetector
         IReadOnlyList<PivotPoint> pivots,
         IReadOnlyList<CandleData> candles,
         int startIndex,
-        int endIndex)
+        int endIndex,
+        CancellationToken cancellationToken = default)
     {
         if (pivots == null || pivots.Count < 2)
             return (0.0, pivots != null && pivots.Count > 0 ? (double)pivots[0].Price : 0.0, 0.0);
 
-        var (slope, _, startIntercept, ssTot, ssRes) = ComputeTheilSenLine(pivots);
+        var (slope, _, startIntercept, ssTot, ssRes) = ComputeTheilSenLine(pivots, cancellationToken);
         if (ssRes < 1e-12)
         {
             return (slope, startIntercept, 1.0);

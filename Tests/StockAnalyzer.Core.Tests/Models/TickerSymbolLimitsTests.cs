@@ -78,13 +78,39 @@ public class TickerSymbolLimitsTests
     [InlineData("cl=f", true)]
     [InlineData("JPY=X", true)]
     [InlineData("EURUSD=X", true)]
+    [InlineData("^GSPC", true)]
+    [InlineData("^gspc", true)]
+    [InlineData("^N225", true)]
+    [InlineData("^", false)]
+    [InlineData("^^GSPC", false)]
+    [InlineData("^CL=F", false)]
+    [InlineData("^GSPC.", false)]
+    [InlineData("^.", false)]
+    [InlineData("^..", false)]
+    [InlineData(" ^GSPC", false)]
+    [InlineData("^GSPC ", false)]
     [InlineData("CL=Y", false)]
     [InlineData("6E=X", false)]
     [InlineData("A=B=F", false)]
     [InlineData("=F", false)]
     [InlineData("A_B", false)]
-    public void IsAcceptedSymbolFormat_IsPlainOrVendorSuffixed(string value, bool expected)
+    public void IsAcceptedSymbolFormat_IsPlainOrVendorSuffixedOrIndex(string value, bool expected)
     {
         Assert.Equal(expected, TickerSymbol.IsAcceptedSymbolFormat(value, TickerSymbolLimits.ImportMaxLength));
+    }
+
+    [Theory]
+    [InlineData(TickerSymbolLimits.DialogMaxLength)]
+    [InlineData(TickerSymbolLimits.ChartMaxLength)]
+    [InlineData(TickerSymbolLimits.ImportMaxLength)]
+    [InlineData(TickerSymbolLimits.FileSafetyMaxLength)]
+    public void IsAcceptedSymbolFormat_FollowsLayerBoundsForIndexSymbols_WhilePlainFormatStillRefusesCaret(int bound)
+    {
+        string exact = "^" + new string('A', bound - 1);
+        string tooLong = "^" + new string('A', bound);
+
+        Assert.True(TickerSymbol.IsAcceptedSymbolFormat(exact, bound));
+        Assert.False(TickerSymbol.IsAcceptedSymbolFormat(tooLong, bound));
+        Assert.False(TickerSymbol.IsPlainSymbolFormat("^GSPC", bound));
     }
 }

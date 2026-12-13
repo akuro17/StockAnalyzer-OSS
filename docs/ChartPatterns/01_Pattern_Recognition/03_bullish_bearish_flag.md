@@ -9,7 +9,7 @@
 
 ## Visual Reference
 
-![Bullish / Bearish Flag](../../ChartPatterns_Images/01_Pattern_Recognition/03_bullish_bearish_flag.png)
+![Bullish / Bearish Flag](../../ChartPatterns_Images/01_Pattern_Recognition/03_bullish_bearish_flag.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

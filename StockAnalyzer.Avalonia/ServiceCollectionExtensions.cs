@@ -100,6 +100,8 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<ITickerSyncService, Services.TickerSyncService>();
         services.AddSingleton<Core.Services.IReadOnlyParquetConnectionPool, Core.Services.ReadOnlyDuckDbConnectionPool>();
         services.AddSingleton<Core.Services.ParquetDataService>();
+        services.AddSingleton<Core.Services.PairTrading.IPairRawBarSource>(sp =>
+            sp.GetRequiredService<Core.Services.ParquetDataService>());
         // The synthetic symbols get their own aligner that never carries a close forward; the shared IComparisonDataAligner below keeps the chart's gap filling.
         services.AddSingleton<Core.Services.IDataService>(sp => new Core.Services.SyntheticSymbolDataService(
             sp.GetRequiredService<Core.Services.ParquetDataService>(),
@@ -311,6 +313,11 @@ public static class ServiceCollectionExtensions
                 sp.GetService<Core.ReadOnly.IReadOnlyFundamentalsSource>(),
                 sp.GetService<Core.ReadOnly.ISplitDividendSource>(),
                 sp.GetService<TimeProvider>()));
+        services.AddSingleton<Core.Services.PairTrading.IPairTradingService>(sp =>
+            new Core.Services.PairTrading.PairTradingService(
+                sp.GetRequiredService<Core.Services.PairTrading.IPairRawBarSource>(),
+                sp.GetService<Core.ReadOnly.IReadOnlyMarketDataSource>(),
+                sp.GetService<TimeProvider>()));
         services.AddSingleton<Core.ReadOnly.IReadOnlyStockAnalyzerGateway>(sp =>
             new Core.ReadOnly.ReadOnlyStockAnalyzerGateway(
                 sp.GetRequiredService<Core.ReadOnly.IReadOnlyMarketDataSource>(),
@@ -328,7 +335,8 @@ public static class ServiceCollectionExtensions
                 sp.GetService<Core.Services.Analysis.IMarketBreadthSeriesProvider>(),
                 fundamentalsSource: sp.GetService<Core.ReadOnly.IReadOnlyFundamentalsSource>(),
                 splitDividendSource: sp.GetService<Core.ReadOnly.ISplitDividendSource>(),
-                timeProvider: sp.GetService<TimeProvider>()));
+                timeProvider: sp.GetService<TimeProvider>(),
+                pairTradingService: sp.GetService<Core.Services.PairTrading.IPairTradingService>()));
         services.AddSingleton<Core.ReadOnly.ITickerGroupResolver>(sp => new Core.ReadOnly.TickerGroupResolver(
             new Lazy<Core.ReadOnly.IReadOnlyStockAnalyzerGateway>(() => sp.GetRequiredService<Core.ReadOnly.IReadOnlyStockAnalyzerGateway>(), System.Threading.LazyThreadSafetyMode.ExecutionAndPublication),
             sp.GetRequiredService<Core.ReadOnly.IReadOnlyWorkspaceSource>()));

@@ -9,7 +9,7 @@
 
 ## Visual Reference
 
-![Granville's Law Sell Signal (Rules S1–S4)](../../ChartPatterns_Images/04_Trading_Rules/02_granvilles_law_sell_signal.png)
+![Granville's Law Sell Signal (Rules S1–S4)](../../ChartPatterns_Images/04_Trading_Rules/02_granvilles_law_sell_signal.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

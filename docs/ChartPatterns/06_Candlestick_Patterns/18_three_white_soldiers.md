@@ -9,7 +9,7 @@
 
 ## Visual Reference
 
-![Three White Soldiers](../../ChartPatterns_Images/06_Candlestick_Patterns/18_three_white_soldiers.png)
+![Three White Soldiers](../../ChartPatterns_Images/06_Candlestick_Patterns/18_three_white_soldiers.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

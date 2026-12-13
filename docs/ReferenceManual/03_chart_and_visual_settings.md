@@ -20,6 +20,7 @@ This document specifies the individual settings files controlling chart renderin
 ### Key Properties & Numerical Bounds
 
 #### Drawing Tools & Interaction
+For interactive trendlines, Fibonacci levels, and annotations, read the [technical chart drawing tools guide](../DRAWING_TOOLS_GUIDE.md).
 - **`defaultStrokeThickness`** (`number`, default `1.0`, range `[0.1, 10.0]`): Default stroke width for drawing tools in DIPs.
 - **`drawingDefaultColor`** (`string`, Hex `#AARRGGBB`, default `"#FFFF0000"`): Default shape stroke color.
 - **`drawingHandleColor`** (`string`, Hex, default `"#FF0000FF"`): Control point handle color.

@@ -122,6 +122,44 @@ public sealed class CatalogToolsTests
         using var response = await CallCapabilitiesAsync("""{"indicatorTypeFilter":["RSI"],"includeDetails":false}""");
 
         Assert.False(Indicator(response, "RSI").TryGetProperty("parameters", out _));
+        Assert.False(Indicator(response, "RSI").TryGetProperty("defaultPriceSource", out _));
+    }
+
+    [Fact]
+    public async Task Capabilities_IncludesDefaultPriceSourceOnlyInDetails_AndMatchesScreenerDefault()
+    {
+        using var compactResponse = await CallCapabilitiesAsync();
+        foreach (JsonElement indicator in McpTestSupport.Structured(compactResponse).GetProperty("indicators").EnumerateArray())
+        {
+            Assert.False(indicator.TryGetProperty("defaultPriceSource", out _));
+        }
+
+        using var detailsResponse = await CallCapabilitiesAsync("""{"includeDetails":true}""");
+        var provider = new ScreenerCatalogProvider();
+        int nonCloseCount = 0;
+        foreach (JsonElement indicator in McpTestSupport.Structured(detailsResponse).GetProperty("indicators").EnumerateArray())
+        {
+            string typeName = indicator.GetProperty("type").GetString()!;
+            bool isRegistered = indicator.GetProperty("isRegistered").GetBoolean();
+            if (!isRegistered)
+            {
+                Assert.False(indicator.TryGetProperty("defaultPriceSource", out _));
+                continue;
+            }
+
+            IndicatorType type = Enum.Parse<IndicatorType>(typeName);
+            CoreIndicatorSettings? expectedSettings = provider.GetDefaultSettings(type, Factory);
+            Assert.NotNull(expectedSettings);
+            string expectedSource = expectedSettings!.PriceSource.ToString();
+            Assert.Equal(expectedSource, indicator.GetProperty("defaultPriceSource").GetString());
+            if (!string.Equals(expectedSource, nameof(PriceType.Close), StringComparison.Ordinal))
+            {
+                nonCloseCount++;
+            }
+        }
+
+        Assert.True(nonCloseCount > 0, "Expected at least one registered indicator with a non-Close defaultPriceSource.");
+        Assert.Equal("Close", Indicator(detailsResponse, "SMA").GetProperty("defaultPriceSource").GetString());
     }
 
     [Fact]

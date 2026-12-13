@@ -11,7 +11,7 @@
 
 ## Visual Reference
 
-![SMC Inversion FVG (IFVG)](../../ChartPatterns_Images/02_Market_Structure/06_smc_inversion_fvg_ifvg.png)
+![SMC Inversion FVG (IFVG)](../../ChartPatterns_Images/02_Market_Structure/06_smc_inversion_fvg_ifvg.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

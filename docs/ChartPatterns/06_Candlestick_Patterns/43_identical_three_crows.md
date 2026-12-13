@@ -9,7 +9,7 @@
 
 ## Visual Reference
 
-![Identical Three Crows](../../ChartPatterns_Images/06_Candlestick_Patterns/43_identical_three_crows.png)
+![Identical Three Crows](../../ChartPatterns_Images/06_Candlestick_Patterns/43_identical_three_crows.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

@@ -51,6 +51,7 @@ public partial class McpServerSettingsViewModel : ViewModelBase, ISettingsPageVi
     [ObservableProperty] private bool _useBacktestToolset;
     [ObservableProperty] private bool _usePortfolioToolset;
     [ObservableProperty] private bool _useMlToolset;
+    [ObservableProperty] private bool _usePairTradingToolset;
 
     public int MaxResponseTokensMinimum => McpResponseTokenLimits.Minimum;
     public int MaxResponseTokensMaximum => McpResponseTokenLimits.Maximum;
@@ -388,9 +389,9 @@ public partial class McpServerSettingsViewModel : ViewModelBase, ISettingsPageVi
         if (_isSyncingToolset) return;
         if (value)
         {
-            SetDomainFlagsAndToolset(false, false, false, false, false, false, false, string.Empty);
+            SetDomainFlagsAndToolset(false, false, false, false, false, false, false, false, string.Empty);
         }
-        else if (!UseCoreToolset && !UseTechnicalToolset && !UseTechnicalExtendedToolset && !UseScreenerToolset && !UseBacktestToolset && !UsePortfolioToolset && !UseMlToolset)
+        else if (!UseCoreToolset && !UseTechnicalToolset && !UseTechnicalExtendedToolset && !UseScreenerToolset && !UseBacktestToolset && !UsePortfolioToolset && !UseMlToolset && !UsePairTradingToolset)
         {
             _isSyncingToolset = true;
             try
@@ -411,6 +412,7 @@ public partial class McpServerSettingsViewModel : ViewModelBase, ISettingsPageVi
     partial void OnUseBacktestToolsetChanged(bool value) => UpdateToolsetFromDomainFlags();
     partial void OnUsePortfolioToolsetChanged(bool value) => UpdateToolsetFromDomainFlags();
     partial void OnUseMlToolsetChanged(bool value) => UpdateToolsetFromDomainFlags();
+    partial void OnUsePairTradingToolsetChanged(bool value) => UpdateToolsetFromDomainFlags();
 
     private void SyncCheckboxesFromToolset(string raw)
     {
@@ -428,6 +430,7 @@ public partial class McpServerSettingsViewModel : ViewModelBase, ISettingsPageVi
                 UseBacktestToolset = false;
                 UsePortfolioToolset = false;
                 UseMlToolset = false;
+                UsePairTradingToolset = false;
                 return;
             }
 
@@ -442,6 +445,7 @@ public partial class McpServerSettingsViewModel : ViewModelBase, ISettingsPageVi
                 UseBacktestToolset = !hasAll && parsed.Contains(McpToolsetProfiles.Backtest, StringComparer.Ordinal);
                 UsePortfolioToolset = !hasAll && parsed.Contains(McpToolsetProfiles.Portfolio, StringComparer.Ordinal);
                 UseMlToolset = !hasAll && parsed.Contains(McpToolsetProfiles.Ml, StringComparer.Ordinal);
+                UsePairTradingToolset = !hasAll && parsed.Contains(McpToolsetProfiles.PairTrading, StringComparer.Ordinal);
             }
         }
         finally
@@ -454,7 +458,7 @@ public partial class McpServerSettingsViewModel : ViewModelBase, ISettingsPageVi
     {
         if (_isSyncingToolset) return;
 
-        var selected = new List<string>(7);
+        var selected = new List<string>(8);
         if (UseCoreToolset) selected.Add(McpToolsetProfiles.Core);
         if (UseTechnicalToolset) selected.Add(McpToolsetProfiles.Technical);
         if (UseTechnicalExtendedToolset) selected.Add(McpToolsetProfiles.TechnicalExtended);
@@ -462,6 +466,7 @@ public partial class McpServerSettingsViewModel : ViewModelBase, ISettingsPageVi
         if (UseBacktestToolset) selected.Add(McpToolsetProfiles.Backtest);
         if (UsePortfolioToolset) selected.Add(McpToolsetProfiles.Portfolio);
         if (UseMlToolset) selected.Add(McpToolsetProfiles.Ml);
+        if (UsePairTradingToolset) selected.Add(McpToolsetProfiles.PairTrading);
 
         _isSyncingToolset = true;
         try
@@ -483,7 +488,7 @@ public partial class McpServerSettingsViewModel : ViewModelBase, ISettingsPageVi
         }
     }
 
-    private void SetDomainFlagsAndToolset(bool core, bool technical, bool technicalExtended, bool screener, bool backtest, bool portfolio, bool ml, string toolset)
+    private void SetDomainFlagsAndToolset(bool core, bool technical, bool technicalExtended, bool screener, bool backtest, bool portfolio, bool ml, bool pairTrading, string toolset)
     {
         _isSyncingToolset = true;
         try
@@ -495,6 +500,7 @@ public partial class McpServerSettingsViewModel : ViewModelBase, ISettingsPageVi
             UseBacktestToolset = backtest;
             UsePortfolioToolset = portfolio;
             UseMlToolset = ml;
+            UsePairTradingToolset = pairTrading;
             Toolset = toolset;
         }
         finally

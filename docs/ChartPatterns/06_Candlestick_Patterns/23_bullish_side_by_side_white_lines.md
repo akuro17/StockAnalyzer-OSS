@@ -9,7 +9,7 @@
 
 ## Visual Reference
 
-![Bullish Side-by-Side White Lines](../../ChartPatterns_Images/06_Candlestick_Patterns/23_bullish_side_by_side_white_lines.png)
+![Bullish Side-by-Side White Lines](../../ChartPatterns_Images/06_Candlestick_Patterns/23_bullish_side_by_side_white_lines.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

@@ -9,7 +9,7 @@
 
 ## Visual Reference
 
-![Bullish Tasuki Gap](../../ChartPatterns_Images/06_Candlestick_Patterns/34_bullish_tasuki_gap.png)
+![Bullish Tasuki Gap](../../ChartPatterns_Images/06_Candlestick_Patterns/34_bullish_tasuki_gap.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

@@ -9,7 +9,7 @@
 
 ## Visual Reference
 
-![Change of Character (CHoCH)](../../ChartPatterns_Images/02_Market_Structure/02_change_of_character_choch.png)
+![Change of Character (CHoCH)](../../ChartPatterns_Images/02_Market_Structure/02_change_of_character_choch.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

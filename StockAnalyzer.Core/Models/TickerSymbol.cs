@@ -162,6 +162,39 @@ public static class TickerSymbol
     public static bool IsVendorSuffixedSymbolFormat(ReadOnlySpan<char> value, int maxLength) =>
         IsContinuousFuturesFormat(value, maxLength) || IsForexPairFormat(value, maxLength);
 
+    /// <summary>Prefix of caret-prefixed market index symbols such as <c>^GSPC</c> or <c>^N225</c>.</summary>
+    internal const char IndexPrefix = '^';
+
+    private const int IndexMinLength = 2;
+
+    /// <summary>
+    /// True when <paramref name="value"/> is an index symbol <c>^&lt;ROOT&gt;</c>: starts with <see cref="IndexPrefix"/>,
+    /// followed by one or more ASCII letters or digits (no '.', '-', '=', or whitespace), with total length at most <paramref name="maxLength"/>.
+    /// Format check only: nothing is trimmed or canonicalised and <see cref="IsWellFormed"/> is not consulted.
+    /// </summary>
+    public static bool IsIndexSymbolFormat(ReadOnlySpan<char> value, int maxLength)
+    {
+        if (maxLength < IndexMinLength || value.Length < IndexMinLength || value.Length > maxLength)
+        {
+            return false;
+        }
+
+        if (value[0] != IndexPrefix)
+        {
+            return false;
+        }
+
+        for (int i = 1; i < value.Length; i++)
+        {
+            if (!char.IsAsciiLetterOrDigit(value[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     // The two punctuation characters of the plain form (a share class such as BRK-B, a market suffix such as 7203.T before canonicalisation).
     private const char PlainSymbolHyphen = '-';
     private const char PlainSymbolDot = '.';
@@ -189,11 +222,14 @@ public static class TickerSymbol
     }
 
     /// <summary>
-    /// The format check that the chart and the bulk import apply: a plain symbol (<see cref="IsPlainSymbolFormat"/>) or a vendor-suffixed one
-    /// (<see cref="IsVendorSuffixedSymbolFormat"/>), both within <paramref name="maxLength"/> characters. Pass the bound of the calling layer from <see cref="TickerSymbolLimits"/>.
+    /// The format check that the chart and the bulk import apply: a plain symbol (<see cref="IsPlainSymbolFormat"/>),
+    /// a vendor-suffixed one (<see cref="IsVendorSuffixedSymbolFormat"/>), or a caret-prefixed index symbol (<see cref="IsIndexSymbolFormat"/>),
+    /// within <paramref name="maxLength"/> characters. Pass the bound of the calling layer from <see cref="TickerSymbolLimits"/>.
     /// </summary>
     public static bool IsAcceptedSymbolFormat(ReadOnlySpan<char> value, int maxLength) =>
-        IsPlainSymbolFormat(value, maxLength) || IsVendorSuffixedSymbolFormat(value, maxLength);
+        IsPlainSymbolFormat(value, maxLength)
+        || IsVendorSuffixedSymbolFormat(value, maxLength)
+        || IsIndexSymbolFormat(value, maxLength);
 
     // Distance between an ASCII lower-case letter and its upper-case letter ('a' - 'A').
     private const int AsciiCaseOffset = 'a' - 'A';

@@ -11,7 +11,7 @@
 
 ## Visual Reference
 
-![SMC Market Structure Shift (MSS)](../../ChartPatterns_Images/02_Market_Structure/07_smc_market_structure_shift_mss.png)
+![SMC Market Structure Shift (MSS)](../../ChartPatterns_Images/02_Market_Structure/07_smc_market_structure_shift_mss.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

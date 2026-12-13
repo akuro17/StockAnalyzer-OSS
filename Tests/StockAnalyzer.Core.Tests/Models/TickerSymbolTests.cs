@@ -168,4 +168,61 @@ public class TickerSymbolTests
         Assert.Equal('X', TickerSymbol.ForexPairSuffix);
         Assert.Equal('F', TickerSymbol.ContinuousFuturesSuffix); // the futures function and its suffix stay futures-only
     }
+
+    [Theory]
+    [InlineData("^GSPC", LayerBound, true)]
+    [InlineData("^gspc", LayerBound, true)]
+    [InlineData("^A", LayerBound, true)]
+    [InlineData("^1", LayerBound, true)]
+    [InlineData("^N225", LayerBound, true)]
+    [InlineData("^DJI", LayerBound, true)]
+    [InlineData("^IXIC", LayerBound, true)]
+    [InlineData("^STOXX50E", LayerBound, true)]
+    [InlineData("^AAAAAAAAAAAAAA", LayerBound, true)]   // 1 + 14 = 15 = LayerBound
+    [InlineData("^AAAAAAAAAAAAAAA", LayerBound, false)] // 1 + 15 = 16 > LayerBound
+    [InlineData("^A", 2, true)]
+    [InlineData("^A", 1, false)]
+    [InlineData("^A", 0, false)]
+    [InlineData("^A", -1, false)]
+    [InlineData("^GSPC", 4, false)]
+    [InlineData("^GSPC", 5, true)]
+    [InlineData("", LayerBound, false)]
+    [InlineData("^", LayerBound, false)]
+    [InlineData("^^GSPC", LayerBound, false)]
+    [InlineData("A^GSPC", LayerBound, false)]
+    [InlineData("GSPC^", LayerBound, false)]
+    [InlineData("^CL=F", LayerBound, false)]
+    [InlineData("^GSPC=X", LayerBound, false)]
+    [InlineData("^GSPC.", LayerBound, false)]
+    [InlineData("^GSPC-T", LayerBound, false)]
+    [InlineData("^TA125.TA", LayerBound, false)]
+    [InlineData("^.", LayerBound, false)]
+    [InlineData("^..", LayerBound, false)]
+    [InlineData("^-", LayerBound, false)]
+    [InlineData(" ^GSPC", LayerBound, false)]
+    [InlineData("^GSPC ", LayerBound, false)]
+    [InlineData("^A B", LayerBound, false)]
+    [InlineData("^A_B", LayerBound, false)]
+    [InlineData("^\uFF21", LayerBound, false)]         // full-width letter
+    [InlineData("^\uFF11", LayerBound, false)]         // full-width digit
+    [InlineData("^\u0130", LayerBound, false)]         // LATIN CAPITAL LETTER I WITH DOT ABOVE
+    [InlineData("^\u0131", LayerBound, false)]         // LATIN SMALL LETTER DOTLESS I
+    [InlineData("^\u017F", LayerBound, false)]         // LATIN SMALL LETTER LONG S
+    [InlineData("^\u212A", LayerBound, false)]         // KELVIN SIGN
+    [InlineData("AAPL", LayerBound, false)]
+    public void IsIndexSymbolFormat_FollowsTheBoundaryTable(string value, int maxLength, bool expected)
+    {
+        Assert.Equal(expected, TickerSymbol.IsIndexSymbolFormat(value, maxLength));
+    }
+
+    [Fact]
+    public void IsIndexSymbolFormat_DoesNotAlterPlainOrVendorSuffixedContracts()
+    {
+        Assert.Equal('^', TickerSymbol.IndexPrefix);
+        Assert.False(TickerSymbol.IsPlainSymbolFormat("^GSPC", LayerBound));
+        Assert.False(TickerSymbol.IsContinuousFuturesFormat("^GSPC", LayerBound));
+        Assert.False(TickerSymbol.IsForexPairFormat("^GSPC", LayerBound));
+        Assert.False(TickerSymbol.IsVendorSuffixedSymbolFormat("^GSPC", LayerBound));
+        Assert.True(TickerSymbol.IsAcceptedSymbolFormat("^GSPC", LayerBound));
+    }
 }

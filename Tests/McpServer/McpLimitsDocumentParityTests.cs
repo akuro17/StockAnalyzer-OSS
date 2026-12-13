@@ -216,7 +216,7 @@ public sealed class McpLimitsDocumentParityTests
     {
         return typeof(McpLimits)
             .GetProperties(BindingFlags.Public | BindingFlags.Instance)
-            .Where(p => p.PropertyType == typeof(int) || p.PropertyType == typeof(decimal) || p.PropertyType == typeof(double))
+            .Where(p => p.PropertyType == typeof(int) || p.PropertyType == typeof(decimal) || p.PropertyType == typeof(double) || p.PropertyType == typeof(string))
             .OrderBy(p => p.Name, StringComparer.Ordinal)
             .ToList();
     }
@@ -306,6 +306,28 @@ public sealed class McpLimitsDocumentParityTests
                 continue;
             }
 
+            if (prop.PropertyType == typeof(string))
+            {
+                string? codeStr = (string?)prop.GetValue(limits);
+                if (integrationLimits.TryGetValue(prop.Name, out var intStrEntry))
+                {
+                    if (!MatchesStringDefault(codeStr, intStrEntry.DefaultRaw))
+                    {
+                        mismatches.Add($"{prop.Name}: Code='{codeStr ?? "null"}', SA_AI_INTEGRATION='{intStrEntry.DefaultRaw}'");
+                    }
+                }
+
+                if (commandRefLimits.TryGetValue(prop.Name, out var refStrEntry))
+                {
+                    if (!MatchesStringDefault(codeStr, refStrEntry.DefaultRaw))
+                    {
+                        mismatches.Add($"{prop.Name}: Code='{codeStr ?? "null"}', MCP_SERVER_COMMAND_REF='{refStrEntry.DefaultRaw}'");
+                    }
+                }
+
+                continue;
+            }
+
             int codeDefault = (int)prop.GetValue(limits)!;
 
             if (integrationLimits.TryGetValue(prop.Name, out var intEntry))
@@ -327,6 +349,19 @@ public sealed class McpLimitsDocumentParityTests
 
         Assert.True(mismatches.Count == 0,
             $"Default value mismatches between McpLimits and documentation:\n{string.Join("\n", mismatches)}");
+    }
+
+    private static bool MatchesStringDefault(string? codeValue, string docRaw)
+    {
+        string normalized = docRaw.Trim().Trim('"', '\'', '`');
+        if (codeValue is null)
+        {
+            return normalized.Equals("null", StringComparison.OrdinalIgnoreCase)
+                   || normalized.Equals("none", StringComparison.OrdinalIgnoreCase)
+                   || normalized == "-";
+        }
+
+        return string.Equals(codeValue, normalized, StringComparison.Ordinal);
     }
 
     [Fact]

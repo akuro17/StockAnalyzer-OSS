@@ -9,7 +9,7 @@
 
 ## Visual Reference
 
-![Granville's Law Buy Signal (Rules B1–B4)](../../ChartPatterns_Images/04_Trading_Rules/01_granvilles_law_buy_signal.png)
+![Granville's Law Buy Signal (Rules B1–B4)](../../ChartPatterns_Images/04_Trading_Rules/01_granvilles_law_buy_signal.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

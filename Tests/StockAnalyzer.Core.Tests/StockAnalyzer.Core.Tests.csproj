@@ -47,5 +47,6 @@
     <None Include="Assets\MetricsGolden\*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Assets\FundamentalsGolden\*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Assets\IndicatorGolden\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Assets\PairTrading\*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

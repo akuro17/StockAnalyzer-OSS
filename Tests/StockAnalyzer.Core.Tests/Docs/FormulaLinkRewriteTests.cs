@@ -45,6 +45,9 @@ public sealed class FormulaLinkRewriteTests
                 "Show '](../SKILL/formula_code_reference_policy.md#x' 'docs\\indicators_formulas.md'",
                 "Show 'see docs/ja/API_SPECIFICATION.md' 'docs\\other.md'",
                 "Show 'see docs/Github/a.md' 'docs\\other.md'",
+                "Show '](../Github/ChartPatterns/a.md' 'docs\\ReferenceManual\\09_indicator_catalog.md'",
+                "Show '](Github/ChartPatterns/a.md' 'docs\\DRAWING_TOOLS_GUIDE.md'",
+                "Show '](Github/ChartPatterns/a.md' 'docs\\MCP\\README.md'",
                 "Show 'see docs/OSS/a.md' 'docs\\other.md'",
                 "Write-Output (($OssDocMappings | ForEach-Object { $_.Destination }) -join ';')",
             }) + "\n");
@@ -77,6 +80,9 @@ public sealed class FormulaLinkRewriteTests
                 "](../SKILL/formula_code_reference_policy.md#x",
                 "see docs/API_SPECIFICATION.md",
                 "see docs/a.md",
+                "](../ChartPatterns/a.md",
+                "](ChartPatterns/a.md",
+                "](Github/ChartPatterns/a.md",
                 "see docs/ReferenceManual/a.md",
                 @"docs\indicators_formulas.md;docs\API_SPECIFICATION.md;docs\formula_code_reference_policy.md",
             }, lines);

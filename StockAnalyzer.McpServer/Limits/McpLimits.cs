@@ -298,6 +298,22 @@ public sealed class McpLimits
     public int MaxImageBarsListed { get; set; } = 200;
 
     /// <summary>
+    /// Optional preferred font family name used when rendering user-styled chart images (for example CJK-capable system fonts).
+    /// When null, the platform default font fallback is used. Maximum 128 characters; must not be whitespace-only or contain control characters. Standard value: null.
+    /// </summary>
+    public string? ChartImageFontFamily { get; set; }
+
+    /// <summary>
+    /// Maximum number of symbols processed in a single batch chart export request (more raises LIMIT_EXCEEDED). Standard value: 50.
+    /// </summary>
+    public int MaxChartExportSymbols { get; set; } = 50;
+
+    /// <summary>
+    /// Maximum number of images produced by a single batch chart export request (symbols x timeFrames; more raises LIMIT_EXCEEDED). Standard value: 50.
+    /// </summary>
+    public int MaxChartExportImages { get; set; } = 50;
+
+    /// <summary>
     /// Minimum evaluated return samples (<c>m = SampleCount = evaluatedBarCount = Equity.Length - 1</c>)
     /// before ratio metrics omit <c>SAMPLE_TOO_SMALL</c> advisory warnings.
     /// Defaults to <see cref="BacktestReportGenerator.MinReturnSamplesForRatioMetrics"/>. Standard value: 20.
@@ -323,4 +339,22 @@ public sealed class McpLimits
     /// admin <c>appsettings.json</c> for standalone MCP-only deployments. Blocked from <c>user_mcpserver_settings.json</c>.
     /// </summary>
     public double HostMemoryShareRatio { get; set; } = DynamicResourceBoundsCalculator.DefaultReadOnlyHostMemoryShareRatio;
+
+    /// <summary>Maximum number of distinct symbols accepted by sa_screen_pairs; more is LIMIT_EXCEEDED. Standard value: 50.</summary>
+    public int MaxPairScreenSymbols { get; set; } = 50;
+
+    /// <summary>Maximum number of unordered candidate pairs evaluated in a single sa_screen_pairs call; more is LIMIT_EXCEEDED. Standard value: 1225.</summary>
+    public int MaxPairScreenPairs { get; set; } = 1225;
+
+    /// <summary>Maximum number of ranked candidate pairs returned inline by sa_screen_pairs before truncation. Standard value: 20.</summary>
+    public int MaxPairScreenReturnedCandidates { get; set; } = 20;
+
+    /// <summary>Maximum number of closed pair trades returned inline by sa_run_pair_backtest. Standard value: 200.</summary>
+    public int MaxPairBacktestTrades { get; set; } = 200;
+
+    /// <summary>Maximum number of trailing spread-series bars returned by pair-trading tools. Standard value: 252.</summary>
+    public int MaxPairSpreadSeriesBars { get; set; } = 252;
+
+    /// <summary>Default number of trailing spread-series bars returned when the caller omits the count. Standard value: 60.</summary>
+    public int DefaultPairSpreadSeriesBars { get; set; } = 60;
 }

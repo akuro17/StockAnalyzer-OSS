@@ -28,6 +28,8 @@ public static class PathDiscovery
     internal const string BacktestFolderName = "Backtest";
     internal const string BacktestReportsFolderName = "Reports";
     internal const string IndicatorDefaultsFolderName = "IndicatorDefaults";
+    public const string ExportsFolderName = "Exports";
+    public const string ChartExportsFolderName = "Charts";
     internal const string SourceIndicatorsFolderName = "SourceIndicators";
     internal const string DynamicPeriodDriversFolderName = "DynamicPeriodDrivers";
     internal const string TemplatesFolderName = "Templates";
@@ -304,6 +306,17 @@ public static class PathDiscovery
     /// <summary>Read-only counterpart of <see cref="ResolveConfigPath"/>: same result when the folder exists, never creates it.</summary>
     public static string ResolveConfigPathWithoutCreating(string fileName)
         => Path.Combine(ResolveDataPathWithoutCreating(null, DataFolderName), ConfigFolderName, SanitizeFileName(fileName));
+
+    /// <summary>Read-only counterpart of <see cref="ResolveIndicatorDefaultsPath"/>: same result when the folder exists, never creates it.</summary>
+    public static string ResolveIndicatorDefaultsPathWithoutCreating(string fileName, string? baseDirectory = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
+        return Path.Combine(ResolveDataPathWithoutCreating(null, DataFolderName, baseDirectory: baseDirectory), IndicatorDefaultsFolderName, SanitizeFileName(fileName));
+    }
+
+    /// <summary>Canonical chart image export root (<c>Data/Exports/Charts</c>) without creating it.</summary>
+    public static string ResolveChartExportsDirectoryWithoutCreating(string? baseDirectory = null)
+        => Path.Combine(ResolveDataPathWithoutCreating(null, DataFolderName, baseDirectory: baseDirectory), ExportsFolderName, ChartExportsFolderName);
 
     internal static string ResolveUiTestDataPath(string isolatedRoot, string requestedPath)
     {

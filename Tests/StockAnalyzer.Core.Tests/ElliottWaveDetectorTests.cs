@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.ElliottWave;
 using StockAnalyzer.Core.Models.MarketStructure;
@@ -402,5 +403,22 @@ public class ElliottWaveDetectorTests
         Assert.NotEmpty(results);
         Assert.True(results[0].IsImpulse);
         Assert.True(results[0].IsBullish);
+    }
+
+    [Fact]
+    public void Detect_WhenCancelled_ThrowsOperationCanceledException()
+    {
+        var candles = new List<CandleData>();
+        for (int i = 0; i < 60; i++)
+        {
+            decimal p = 100m + (i % 5);
+            candles.Add(Candle(p, p + 2m, p - 2m, p, i));
+        }
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        Assert.Throws<OperationCanceledException>(() =>
+            ElliottWaveDetector.Detect(candles, cancellationToken: cts.Token));
     }
 }

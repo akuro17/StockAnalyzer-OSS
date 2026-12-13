@@ -77,11 +77,20 @@ internal sealed class ToolSchema
             }
         });
 
-    public ToolSchema Number(string name, string description, bool required = false)
+    public ToolSchema Number(string name, string description, bool required = false, decimal? minimum = null, decimal? maximum = null)
         => Add(name, required, writer =>
         {
             writer.WriteString("type", "number");
             writer.WriteString("description", description);
+            if (minimum is not null)
+            {
+                writer.WriteNumber("minimum", minimum.Value);
+            }
+
+            if (maximum is not null)
+            {
+                writer.WriteNumber("maximum", maximum.Value);
+            }
         });
 
     public ToolSchema Boolean(string name, string description, bool required = false)

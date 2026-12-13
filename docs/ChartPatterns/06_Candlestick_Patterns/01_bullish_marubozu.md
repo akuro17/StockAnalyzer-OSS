@@ -9,7 +9,7 @@
 
 ## Visual Reference
 
-![Bullish Marubozu](../../ChartPatterns_Images/06_Candlestick_Patterns/01_bullish_marubozu.png)
+![Bullish Marubozu](../../ChartPatterns_Images/06_Candlestick_Patterns/01_bullish_marubozu.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

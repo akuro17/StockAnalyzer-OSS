@@ -10,7 +10,7 @@
 
 ## Visual Reference
 
-![Higher High / Higher Low (Bullish Market Structure)](../../ChartPatterns_Images/02_Market_Structure/03_higher_high_higher_low.png)
+![Higher High / Higher Low (Bullish Market Structure)](../../ChartPatterns_Images/02_Market_Structure/03_higher_high_higher_low.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

@@ -119,27 +119,89 @@
                             CornerRadius="6"
                             Padding="12,10">
                         <StackPanel Spacing="8">
+                            <StackPanel Spacing="4">
+                                <TextBlock Text="{l:Localize Dialog_ExportChartImage_CustomSizingMode}"
+                                           FontSize="{DynamicResource DetailFontSize}"
+                                           Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                                <ComboBox ItemsSource="{Binding AvailableCustomSizingModes}"
+                                          SelectedItem="{Binding CustomSizingMode, Mode=TwoWay}"
+                                          HorizontalAlignment="Stretch">
+                                    <ComboBox.ItemTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding Converter={StaticResource EnumToLocalizedDisplayNameConverter}}"/>
+                                        </DataTemplate>
+                                    </ComboBox.ItemTemplate>
+                                </ComboBox>
+                            </StackPanel>
+
                             <Grid ColumnDefinitions="*, *">
                                 <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,8,0">
                                     <TextBlock Text="{l:Localize Dialog_ExportChartImage_Width}"
                                                FontSize="{DynamicResource DetailFontSize}"
                                                Foreground="{DynamicResource Brush.Text.Secondary}"/>
                                     <NumericUpDown Value="{Binding CustomWidth, Mode=TwoWay}"
+                                                   IsEnabled="{Binding IsCustomWidthEditable}"
                                                    Minimum="{Binding MinCustomDimension}" Maximum="{Binding MaxCustomDimension}" Increment="10"
-                                                   FormatString="0"/>
+                                                   FormatString="0"
+                                                   ClipValueToMinMax="True"/>
                                 </StackPanel>
                                 <StackPanel Grid.Column="1" Spacing="4" Margin="8,0,0,0">
                                     <TextBlock Text="{l:Localize Dialog_ExportChartImage_Height}"
                                                FontSize="{DynamicResource DetailFontSize}"
                                                Foreground="{DynamicResource Brush.Text.Secondary}"/>
                                     <NumericUpDown Value="{Binding CustomHeight, Mode=TwoWay}"
+                                                   IsEnabled="{Binding IsCustomHeightEditable}"
                                                    Minimum="{Binding MinCustomDimension}" Maximum="{Binding MaxCustomDimension}" Increment="10"
-                                                   FormatString="0"/>
+                                                   FormatString="0"
+                                                   ClipValueToMinMax="True"/>
                                 </StackPanel>
                             </Grid>
-                            <CheckBox IsChecked="{Binding LockAspectRatio, Mode=TwoWay}"
-                                      Content="{l:Localize Dialog_ExportChartImage_LockAspectRatio}"
-                                      FontSize="{DynamicResource DetailFontSize}"/>
+
+                            <StackPanel Spacing="6" IsVisible="{Binding IsCustomRatioMode}">
+                                <Grid ColumnDefinitions="*, *">
+                                    <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,8,0">
+                                        <TextBlock Text="{l:Localize Dialog_ExportChartImage_RatioBaseAxis}"
+                                                   FontSize="{DynamicResource DetailFontSize}"
+                                                   Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                                        <ComboBox ItemsSource="{Binding AvailableRatioBaseAxes}"
+                                                  SelectedItem="{Binding SelectedRatioBaseAxis, Mode=TwoWay}"
+                                                  HorizontalAlignment="Stretch">
+                                            <ComboBox.ItemTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Text="{Binding Converter={StaticResource EnumToLocalizedDisplayNameConverter}}"/>
+                                                </DataTemplate>
+                                            </ComboBox.ItemTemplate>
+                                        </ComboBox>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Spacing="4" Margin="8,0,0,0">
+                                        <TextBlock Text="{l:Localize Dialog_ExportChartImage_AspectRatioPercent}"
+                                                   FontSize="{DynamicResource DetailFontSize}"
+                                                   Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                                        <NumericUpDown Value="{Binding CustomAspectRatioPercent, Mode=TwoWay}"
+                                                       Minimum="{Binding MinAspectRatioPercent}"
+                                                       Maximum="{Binding MaxAspectRatioPercent}"
+                                                       Increment="1"
+                                                       FormatString="0.##"
+                                                       ClipValueToMinMax="True"/>
+                                    </StackPanel>
+                                </Grid>
+
+                                <TextBlock Text="{l:Localize Dialog_ExportChartImage_AspectRatioHint}"
+                                           FontSize="{DynamicResource HelperFontSize}"
+                                           Foreground="{DynamicResource Brush.Text.Secondary}"
+                                           TextWrapping="Wrap"/>
+
+                                <Border IsVisible="{Binding IsCustomRatioClamped}"
+                                        BorderBrush="{DynamicResource Brush.Semantic.Warning}"
+                                        BorderThickness="1"
+                                        CornerRadius="4"
+                                        Padding="8,4">
+                                    <TextBlock Text="{Binding CustomRatioClampedMessage}"
+                                               FontSize="{DynamicResource HelperFontSize}"
+                                               Foreground="{DynamicResource Brush.Semantic.Warning}"
+                                               TextWrapping="Wrap"/>
+                                </Border>
+                            </StackPanel>
                         </StackPanel>
                     </Border>
 

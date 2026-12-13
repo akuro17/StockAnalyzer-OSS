@@ -9,7 +9,7 @@
 
 ## Visual Reference
 
-![Hammer / Bullish Umbrella](../../ChartPatterns_Images/06_Candlestick_Patterns/09_hammer_bullish_umbrella.png)
+![Hammer / Bullish Umbrella](../../ChartPatterns_Images/06_Candlestick_Patterns/09_hammer_bullish_umbrella.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

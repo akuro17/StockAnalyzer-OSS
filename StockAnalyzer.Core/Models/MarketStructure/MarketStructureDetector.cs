@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 
 namespace StockAnalyzer.Core.Models.MarketStructure;
 
@@ -26,15 +27,17 @@ public static class MarketStructureDetector
     /// <returns>A list of detected structure shifts, ordered by index.</returns>
     public static IReadOnlyList<MarketStructureShift> Detect(
         IReadOnlyList<CandleData> candles,
-        decimal zigzagThresholdPercent = 5.0m)
+        decimal zigzagThresholdPercent = 5.0m,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (candles == null || candles.Count < MinimumCandleCount)
         {
             return Array.Empty<MarketStructureShift>();
         }
 
         // Step 1: Extract pivot points using simplified ZigZag
-        var pivots = ExtractPivots(candles, zigzagThresholdPercent);
+        var pivots = ExtractPivots(candles, zigzagThresholdPercent, cancellationToken);
 
         if (pivots.Count < 4)
         {
@@ -51,9 +54,10 @@ public static class MarketStructureDetector
     /// </summary>
     public static MarketStructureShift? DetectLatest(
         IReadOnlyList<CandleData> candles,
-        decimal zigzagThresholdPercent = 5.0m)
+        decimal zigzagThresholdPercent = 5.0m,
+        CancellationToken cancellationToken = default)
     {
-        var shifts = Detect(candles, zigzagThresholdPercent);
+        var shifts = Detect(candles, zigzagThresholdPercent, cancellationToken);
         return shifts.Count > 0 ? shifts[shifts.Count - 1] : null;
     }
 
@@ -62,8 +66,10 @@ public static class MarketStructureDetector
     /// </summary>
     public static IReadOnlyList<PivotPoint> ExtractPivots(
         IReadOnlyList<CandleData> candles,
-        decimal thresholdPercent)
+        decimal thresholdPercent,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (candles.Count < 3)
         {
             return Array.Empty<PivotPoint>();
@@ -83,6 +89,11 @@ public static class MarketStructureDetector
 
         for (int i = 1; i < candles.Count; i++)
         {
+            if ((i & 63) == 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
             decimal high = candles[i].High;
             decimal low = candles[i].Low;
 
@@ -154,8 +165,10 @@ public static class MarketStructureDetector
     /// </summary>
     public static IReadOnlyList<PivotPoint> ExtractConfirmedPivots(
         IReadOnlyList<CandleData> candles,
-        decimal thresholdPercent)
+        decimal thresholdPercent,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (candles == null || candles.Count < 3)
         {
             return Array.Empty<PivotPoint>();
@@ -180,6 +193,11 @@ public static class MarketStructureDetector
 
         for (int i = 1; i < candles.Count; i++)
         {
+            if ((i & 63) == 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
             decimal high = candles[i].High;
             decimal low = candles[i].Low;
 
@@ -505,14 +523,16 @@ public static class MarketStructureDetector
     /// </summary>
     public static IReadOnlyList<MarketStructureShift> DetectCausal(
         IReadOnlyList<CandleData> candles,
-        decimal zigzagThresholdPercent = 5.0m)
+        decimal zigzagThresholdPercent = 5.0m,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (candles == null || candles.Count < MinimumCandleCount)
         {
             return Array.Empty<MarketStructureShift>();
         }
 
-        var pivots = ExtractConfirmedPivots(candles, zigzagThresholdPercent);
+        var pivots = ExtractConfirmedPivots(candles, zigzagThresholdPercent, cancellationToken);
         if (pivots.Count == 0)
         {
             return Array.Empty<MarketStructureShift>();

@@ -76,6 +76,9 @@ public class McpLimitsTests
         Assert.Equal(50, limits.MaxImageSavedDrawings);
         Assert.Equal(1024 * 1024, limits.MaxDrawingFileBytes);
         Assert.Equal(200, limits.MaxImageBarsListed);
+        Assert.Null(limits.ChartImageFontFamily);
+        Assert.Equal(50, limits.MaxChartExportSymbols);
+        Assert.Equal(50, limits.MaxChartExportImages);
         Assert.Equal(BacktestReportGenerator.MinReturnSamplesForRatioMetrics, limits.BacktestMinBarsForRatioMetrics);
         Assert.Equal(0.01m, limits.BacktestSizingWarnRatio);
         Assert.Equal(BacktestReport.SqnWarningMinTrades, limits.BacktestMinTradesForConfidence);
@@ -209,6 +212,10 @@ public class McpLimitsTests
         { nameof(McpLimits.MaxDrawingFileBytes), 64 * 1024 * 1024 + 1 },
         { nameof(McpLimits.MaxImageBarsListed), -1 },
         { nameof(McpLimits.MaxImageBarsListed), 5001 },
+        { nameof(McpLimits.MaxChartExportSymbols), 0 },
+        { nameof(McpLimits.MaxChartExportSymbols), 201 },
+        { nameof(McpLimits.MaxChartExportImages), 0 },
+        { nameof(McpLimits.MaxChartExportImages), 201 },
     };
 
     [Theory]
@@ -502,5 +509,45 @@ public class McpLimitsTests
     {
         var ex = Assert.Throws<McpLimitsException>(() => McpLimitsContract.Validate(new McpLimits { HostMemoryShareRatio = ratio }));
         Assert.Equal(nameof(McpLimits.HostMemoryShareRatio), ex.Key);
+    }
+
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(200, 200)]
+    public void ChartExportLimits_AcceptBandEndpoints(int maxSymbols, int maxImages)
+    {
+        McpLimitsContract.Validate(new McpLimits
+        {
+            MaxChartExportSymbols = maxSymbols,
+            MaxChartExportImages = maxImages,
+        });
+    }
+
+    [Fact]
+    public void ChartImageFontFamily_AcceptsNullValidNameAndMaxLength()
+    {
+        McpLimitsContract.Validate(new McpLimits { ChartImageFontFamily = null });
+        McpLimitsContract.Validate(new McpLimits { ChartImageFontFamily = "Yu Gothic UI" });
+        McpLimitsContract.Validate(new McpLimits { ChartImageFontFamily = new string('A', McpLimitsContract.ChartImageFontFamilyMaxLength) });
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("Font\nName")]
+    [InlineData("Font\tName")]
+    [InlineData("Font\0Name")]
+    public void ChartImageFontFamily_RejectsWhitespaceAndControlCharacters(string invalidValue)
+    {
+        var ex = Assert.Throws<McpLimitsException>(() => McpLimitsContract.Validate(new McpLimits { ChartImageFontFamily = invalidValue }));
+        Assert.Equal(nameof(McpLimits.ChartImageFontFamily), ex.Key);
+    }
+
+    [Fact]
+    public void ChartImageFontFamily_RejectsStringsLongerThanMaxLength()
+    {
+        string tooLong = new('A', McpLimitsContract.ChartImageFontFamilyMaxLength + 1);
+        var ex = Assert.Throws<McpLimitsException>(() => McpLimitsContract.Validate(new McpLimits { ChartImageFontFamily = tooLong }));
+        Assert.Equal(nameof(McpLimits.ChartImageFontFamily), ex.Key);
     }
 }

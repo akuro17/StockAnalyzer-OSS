@@ -4,13 +4,15 @@ using StockAnalyzer.Core.Drawing;
 namespace StockAnalyzer.Core.Rendering;
 
 /// <summary>
-/// Draws the saved drawings of a request on the price panel in the fixed colour and width of the style (the user's colour, width and line pattern are never used), clipped to the
+/// Draws the saved drawings of a request on the price panel in the fixed colour and width of the active profile (the user's per-drawing colour, width and line pattern are never used), clipped to the
 /// panel, and says where each one went. A point is a position in drawn-bar units and a price; both go through <see cref="AiChartPlotTransform"/>, so no pixel coordinate is ever mixed
 /// with a price. The geometry follows the application's objects: a trend line is a segment that the extend mode prolongs to the border of the panel, a ray starts at its first point and runs
 /// through the second, a channel is the polygon of its base edge and the opposite edge (parallel through the third point, or flat at its price) with a dashed centre line.
 /// </summary>
 internal static class AiChartSavedDrawingRenderer
 {
+    private const double MinSegmentLength = 1e-9;
+
     private readonly record struct Stroke(double X1, double Y1, double X2, double Y2, bool Dashed);
 
     private readonly record struct Geometry(IReadOnlyList<AiChartPixelPoint> ControlPoints, IReadOnlyList<Stroke> Strokes);
@@ -20,14 +22,15 @@ internal static class AiChartSavedDrawingRenderer
         AiChartPanelRect panel,
         AiChartPlotTransform transform,
         IReadOnlyList<AiChartDrawing> drawings,
+        SKColor drawingColor,
         CancellationToken cancellationToken)
     {
-        var placements = new List<AiChartDrawingPlacement>(drawings.Count);
         if (drawings.Count == 0)
         {
-            return placements;
+            return Array.Empty<AiChartDrawingPlacement>();
         }
 
+        var placements = new List<AiChartDrawingPlacement>(drawings.Count);
         double left = transform.PlotLeftPx;
         double right = left + transform.PlotWidthPx;
         double top = panel.TopPx;
@@ -38,7 +41,7 @@ internal static class AiChartSavedDrawingRenderer
         {
             Style = SKPaintStyle.Stroke,
             IsAntialias = true,
-            Color = AiChartImageStyle.Color(AiChartImageStyle.SavedDrawingHex),
+            Color = drawingColor,
             StrokeWidth = AiChartImageStyle.SavedDrawingWidthPx,
             StrokeCap = SKStrokeCap.Butt,
             StrokeJoin = SKStrokeJoin.Round,
@@ -56,32 +59,62 @@ internal static class AiChartSavedDrawingRenderer
 
         canvas.Save();
         canvas.ClipRect(new SKRect((float)left, (float)top, (float)right, (float)bottom));
-        for (int i = 0; i < drawings.Count; i++)
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            Geometry geometry = Build(drawings[i], transform, left, right, top, bottom, reach);
-            bool visible = geometry.Strokes.Any(s => Intersects(left, top, right, bottom, s.X1, s.Y1, s.X2, s.Y2));
-            placements.Add(new AiChartDrawingPlacement(i, geometry.ControlPoints, visible));
-            if (!visible)
+            for (int i = 0; i < drawings.Count; i++)
             {
-                continue;
-            }
+                cancellationToken.ThrowIfCancellationRequested();
+                Geometry geometry = Build(drawings[i], transform, left, right, top, bottom, reach);
+                bool visible = false;
+                for (int s = 0; s < geometry.Strokes.Count; s++)
+                {
+                    Stroke st = geometry.Strokes[s];
+                    if (Intersects(left, top, right, bottom, st.X1, st.Y1, st.X2, st.Y2))
+                    {
+                        visible = true;
+                        break;
+                    }
+                }
 
-            foreach (Stroke stroke in geometry.Strokes)
-            {
-                canvas.DrawLine((float)stroke.X1, (float)stroke.Y1, (float)stroke.X2, (float)stroke.Y2, stroke.Dashed ? dashed : solid);
+                placements.Add(new AiChartDrawingPlacement(i, geometry.ControlPoints, visible));
+                if (!visible)
+                {
+                    continue;
+                }
+
+                for (int s = 0; s < geometry.Strokes.Count; s++)
+                {
+                    Stroke stroke = geometry.Strokes[s];
+                    canvas.DrawLine((float)stroke.X1, (float)stroke.Y1, (float)stroke.X2, (float)stroke.Y2, stroke.Dashed ? dashed : solid);
+                }
             }
         }
+        finally
+        {
+            canvas.Restore();
+        }
 
-        canvas.Restore();
         return placements;
     }
 
     private static Geometry Build(AiChartDrawing drawing, AiChartPlotTransform transform, double left, double right, double top, double bottom, double reach)
     {
-        (double X, double Y)[] p = drawing.Points.Select(point => (transform.CenterXPx(point.BarIndex), transform.YPx(point.Price))).ToArray();
-        AiChartPixelPoint[] controls = p.Select(point => new AiChartPixelPoint(AiChartPlotTransform.Snap(point.X), AiChartPlotTransform.Snap(point.Y))).ToArray();
-        var strokes = new List<Stroke>();
+        int pointCount = drawing.Points.Count;
+        Span<(double X, double Y)> p = pointCount <= 3
+            ? stackalloc (double X, double Y)[pointCount]
+            : new (double X, double Y)[pointCount];
+        var controls = new AiChartPixelPoint[pointCount];
+
+        for (int i = 0; i < pointCount; i++)
+        {
+            AiChartDrawingPoint point = drawing.Points[i];
+            double x = transform.CenterXPx(point.BarIndex);
+            double y = transform.YPx(point.Price);
+            p[i] = (x, y);
+            controls[i] = new AiChartPixelPoint(AiChartPlotTransform.Snap(x), AiChartPlotTransform.Snap(y));
+        }
+
+        var strokes = new List<Stroke>(drawing.Kind == AiChartDrawingKind.ParallelChannel ? 5 : 1);
 
         switch (drawing.Kind)
         {
@@ -115,13 +148,18 @@ internal static class AiChartSavedDrawingRenderer
         (double X, double Y) rightEnd = firstIsLeft ? b : a;
         double dx = rightEnd.X - leftEnd.X;
         double dy = rightEnd.Y - leftEnd.Y;
-        double length = Math.Sqrt((dx * dx) + (dy * dy));
-        if (mode == LineExtendMode.None || length == 0)
+        double length = double.Hypot(dx, dy);
+        if (mode == LineExtendMode.None || length <= MinSegmentLength)
         {
             return new Stroke(leftEnd.X, leftEnd.Y, rightEnd.X, rightEnd.Y, false);
         }
 
         double k = reach / length;
+        if (!double.IsFinite(k))
+        {
+            return new Stroke(leftEnd.X, leftEnd.Y, rightEnd.X, rightEnd.Y, false);
+        }
+
         double startT = mode is LineExtendMode.Left or LineExtendMode.Both ? -k : 0;
         double endT = mode is LineExtendMode.Right or LineExtendMode.Both ? 1 + k : 1;
         return new Stroke(leftEnd.X + (startT * dx), leftEnd.Y + (startT * dy), leftEnd.X + (endT * dx), leftEnd.Y + (endT * dy), false);
@@ -131,19 +169,24 @@ internal static class AiChartSavedDrawingRenderer
     {
         double dx = through.X - from.X;
         double dy = through.Y - from.Y;
-        double length = Math.Sqrt((dx * dx) + (dy * dy));
-        if (length == 0)
+        double length = double.Hypot(dx, dy);
+        if (length <= MinSegmentLength)
         {
             return new Stroke(from.X, from.Y, from.X, from.Y, false);
         }
 
         double k = reach / length;
+        if (!double.IsFinite(k))
+        {
+            return new Stroke(from.X, from.Y, from.X, from.Y, false);
+        }
+
         return new Stroke(from.X, from.Y, from.X + (k * dx), from.Y + (k * dy), false);
     }
 
     /// <summary>
     /// The four edges of the channel and its dashed centre line. The opposite edge lies at the x of the first and the second point: on the line through the third point with the slope of
-    /// the base edge (a vertical base edge is moved sideways), or flat at the price of the third point.
+    /// the base edge (a vertical or near-vertical base edge is moved sideways), or flat at the price of the third point.
     /// </summary>
     private static void Channel(List<Stroke> strokes, (double X, double Y) s1, (double X, double Y) s2, (double X, double Y) s3, ChannelMode mode)
     {
@@ -157,7 +200,8 @@ internal static class AiChartSavedDrawingRenderer
         else
         {
             double dx = s2.X - s1.X;
-            if (dx == 0)
+            double slope = Math.Abs(dx) <= MinSegmentLength ? double.NaN : (s2.Y - s1.Y) / dx;
+            if (!double.IsFinite(slope))
             {
                 double shift = s3.X - s1.X;
                 o1 = (s1.X + shift, s1.Y);
@@ -165,7 +209,6 @@ internal static class AiChartSavedDrawingRenderer
             }
             else
             {
-                double slope = (s2.Y - s1.Y) / dx;
                 o1 = (s1.X, (slope * (s1.X - s3.X)) + s3.Y);
                 o2 = (s2.X, (slope * (s2.X - s3.X)) + s3.Y);
             }
@@ -181,6 +224,11 @@ internal static class AiChartSavedDrawingRenderer
     /// <summary>Liang-Barsky: true when any part of the segment lies inside the rectangle (the border included).</summary>
     private static bool Intersects(double left, double top, double right, double bottom, double x1, double y1, double x2, double y2)
     {
+        if (!(double.IsFinite(x1) && double.IsFinite(y1) && double.IsFinite(x2) && double.IsFinite(y2)))
+        {
+            return false;
+        }
+
         double enter = 0;
         double exit = 1;
         double dx = x2 - x1;

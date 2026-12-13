@@ -55,6 +55,8 @@ public class TickerImportNormalizationGoldenTests
     [InlineData("brk.b", "BRK-B")]
     [InlineData("cl=f", "CL=F")]
     [InlineData("JPY=X", "JPY=X")]
+    [InlineData("^GSPC", "^GSPC")]
+    [InlineData("^gspc", "^GSPC")]
     [InlineData("aapl", "AAPL")]
     [InlineData("12345", "12345")]
     public async Task KnownResults(string token, string expected)
@@ -68,7 +70,12 @@ public class TickerImportNormalizationGoldenTests
     [InlineData("CL=")]
     [InlineData("=F")]
     [InlineData("A=B=F")]
-    [InlineData("^gspc")]   // an index symbol is not importable: '^' is not part of the plain character class
+    [InlineData("^")]
+    [InlineData("^^GSPC")]
+    [InlineData("^CL=F")]
+    [InlineData("^GSPC.")]
+    [InlineData("^.")]
+    [InlineData("^..")]
     public async Task KnownRefusals(string token)
     {
         Assert.Empty(await ImportAsync(token));

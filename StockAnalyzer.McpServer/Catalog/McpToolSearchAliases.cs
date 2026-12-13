@@ -75,6 +75,34 @@ internal static class McpToolSearchAliases
                 "fundamentals", "financials", "edinet", "edgar", "sec", "xbrl",
                 "point_in_time", "pit", "filing", "income_statement", "balance_sheet",
                 "cash_flow", "eps", "market_cap", "f_score", "altman_z", "beneish_m"),
+            ["sa_screen_cointegrated_pairs"] = Aliases(
+                "pair_trading", "pairs", "stat_arb", "cointegration", "engle_granger",
+                "fdr", "bh_fdr", "screener", "spread", "mean_reversion"),
+            ["sa_analyze_pair_spread"] = Aliases(
+                "pair_trading", "pairs", "spread", "zscore", "cointegration",
+                "engle_granger", "kpss", "johansen", "tls", "half_life", "cusum",
+                "fsm", "lot_sizing"),
+            ["sa_backtest_pair_strategy"] = Aliases(
+                "pair_trading", "pairs", "stat_arb", "backtest", "spread", "zscore",
+                "mean_reversion", "borrow_cost", "sensitivity", "sharpe", "sortino",
+                "drawdown"),
+            ["sa_evaluate_pair_risks"] = Aliases(
+                "pair_trading", "pairs", "risk", "beta", "market_neutral",
+                "lot_sizing", "borrow_fee", "liquidity", "short_sale"),
+            ["sa_list_edinet_filings"] = Aliases(
+                "edinet", "filing", "filings", "manifest", "annual_report",
+                "interim_report", "doc_id", "120", "130", "160", "jquants"),
+            ["sa_query_company_master"] = Aliases(
+                "company_master", "master", "market_segment", "sector33",
+                "sector17", "fiscal_month", "accounting_standard", "edinet_code"),
+            ["sa_list_index_constituents"] = Aliases(
+                "index", "constituents", "etf", "topix", "nikkei225",
+                "sp500", "dow30", "ndx", "weights"),
+            ["sa_calculate_local_market_cap"] = Aliases(
+                "market_cap", "shares_outstanding", "treasury_shares",
+                "net_shares", "jquants", "valuation", "decimal"),
+            ["sa_export_chart_images"] = Aliases(
+                "export", "charts", "batch", "png", "images", "save", "manifest"),
         };
 
         return map.ToFrozenDictionary(StringComparer.Ordinal);

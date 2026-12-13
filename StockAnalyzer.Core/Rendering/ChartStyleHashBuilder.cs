@@ -1,0 +1,229 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
+using StockAnalyzer.Core.Common;
+using StockAnalyzer.Core.Models;
+
+namespace StockAnalyzer.Core.Rendering;
+
+/// <summary>
+/// Logical indicator entry included in an OS-independent chart style hash calculation.
+/// </summary>
+public sealed record ChartStyleHashIndicatorEntry(
+    string Id,
+    string Type,
+    string Panel,
+    IReadOnlyList<KeyValuePair<string, string>> Parameters,
+    IReadOnlyList<IndicatorColor> ResolvedColors);
+
+/// <summary>
+/// Resolved logical chart rendering settings used to compute an OS-independent <c>styleHash</c>.
+/// Physical OS font family names are intentionally excluded so the digest is stable across platforms.
+/// </summary>
+public sealed record ChartStyleHashSnapshot(
+    string StyleName,
+    string ThemeMode,
+    bool IncludeHeader,
+    bool IncludeVolume,
+    bool IncludeHistogram,
+    bool IncludeSavedDrawings,
+    int Width,
+    int Height,
+    int BarCount,
+    IndicatorColor Background,
+    IndicatorColor Grid,
+    IndicatorColor AxisText,
+    IndicatorColor Bullish,
+    IndicatorColor Bearish,
+    IndicatorColor Doji,
+    IndicatorColor VolumeUp,
+    IndicatorColor VolumeDown,
+    IReadOnlyList<ChartStyleHashIndicatorEntry> Indicators);
+
+/// <summary>
+/// Builds canonical <c>key=value\n</c> text from resolved logical chart settings and hashes it with <see cref="ContentHash.OfText"/>.
+/// </summary>
+public static class ChartStyleHashBuilder
+{
+    /// <summary>
+    /// Normalizes a finite floating-point parameter value to an invariant-culture canonical string, mapping <c>-0.0</c> to <c>"0"</c>.
+    /// </summary>
+    /// <exception cref="ArgumentException"><paramref name="value"/> is NaN or Infinity.</exception>
+    public static string FormatDouble(double value)
+    {
+        if (!double.IsFinite(value))
+        {
+            throw new ArgumentException("Floating-point style parameter must be finite.", nameof(value));
+        }
+
+        return value == 0d ? "0" : value.ToString("G17", CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>Computes the 64-character lower-case hexadecimal SHA-256 style hash.</summary>
+    public static string ComputeHash(ChartStyleHashSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        return ContentHash.OfText(BuildCanonicalText(snapshot));
+    }
+
+    /// <summary>Builds the canonical LF-delimited, invariant-culture key-value text (excluding physical font family).</summary>
+    public static string BuildCanonicalText(ChartStyleHashSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+
+        var sb = new StringBuilder(512);
+        AppendLine(sb, "style", snapshot.StyleName);
+        AppendLine(sb, "themeMode", snapshot.ThemeMode);
+        AppendBoolLine(sb, "includeHeader", snapshot.IncludeHeader);
+        AppendBoolLine(sb, "includeVolume", snapshot.IncludeVolume);
+        AppendBoolLine(sb, "includeHistogram", snapshot.IncludeHistogram);
+        AppendBoolLine(sb, "includeSavedDrawings", snapshot.IncludeSavedDrawings);
+        AppendIntLine(sb, "width", snapshot.Width);
+        AppendIntLine(sb, "height", snapshot.Height);
+        AppendIntLine(sb, "barCount", snapshot.BarCount);
+        AppendColorLine(sb, "color.background", snapshot.Background);
+        AppendColorLine(sb, "color.grid", snapshot.Grid);
+        AppendColorLine(sb, "color.axisText", snapshot.AxisText);
+        AppendColorLine(sb, "color.bullish", snapshot.Bullish);
+        AppendColorLine(sb, "color.bearish", snapshot.Bearish);
+        AppendColorLine(sb, "color.doji", snapshot.Doji);
+        AppendColorLine(sb, "color.volumeUp", snapshot.VolumeUp);
+        AppendColorLine(sb, "color.volumeDown", snapshot.VolumeDown);
+
+        IReadOnlyList<ChartStyleHashIndicatorEntry> indicators = snapshot.Indicators ?? Array.Empty<ChartStyleHashIndicatorEntry>();
+        AppendIntLine(sb, "indicatorCount", indicators.Count);
+
+        for (int i = 0; i < indicators.Count; i++)
+        {
+            ChartStyleHashIndicatorEntry? ind = indicators[i];
+            if (ind is null)
+            {
+                throw new ArgumentException($"Indicator entry at index {i} must not be null.", nameof(snapshot));
+            }
+
+            AppendIndicatorField(sb, i, ".id=", ind.Id);
+            AppendIndicatorField(sb, i, ".type=", ind.Type);
+            AppendIndicatorField(sb, i, ".panel=", ind.Panel);
+
+            if (ind.Parameters is { Count: > 0 })
+            {
+                if (ind.Parameters.Count == 1)
+                {
+                    KeyValuePair<string, string> single = ind.Parameters[0];
+                    AppendIndicatorParam(sb, i, single.Key, single.Value);
+                }
+                else
+                {
+                    var sortedParams = new List<KeyValuePair<string, string>>(ind.Parameters);
+                    sortedParams.Sort(static (a, b) =>
+                    {
+                        int keyCmp = string.CompareOrdinal(a.Key, b.Key);
+                        return keyCmp != 0 ? keyCmp : string.CompareOrdinal(a.Value, b.Value);
+                    });
+
+                    for (int p = 0; p < sortedParams.Count; p++)
+                    {
+                        AppendIndicatorParam(sb, i, sortedParams[p].Key, sortedParams[p].Value);
+                    }
+                }
+            }
+
+            if (ind.ResolvedColors is { Count: > 0 })
+            {
+                sb.Append(CultureInfo.InvariantCulture, $"indicator[{i}].colors=");
+                for (int c = 0; c < ind.ResolvedColors.Count; c++)
+                {
+                    if (c > 0)
+                    {
+                        sb.Append(',');
+                    }
+
+                    AppendColor(sb, ind.ResolvedColors[c]);
+                }
+
+                sb.Append('\n');
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    private static void AppendLine(StringBuilder sb, string key, string? value)
+    {
+        AppendEscaped(sb, key);
+        sb.Append('=');
+        AppendEscaped(sb, value);
+        sb.Append('\n');
+    }
+
+    private static void AppendBoolLine(StringBuilder sb, string key, bool value)
+    {
+        sb.Append(key);
+        sb.Append('=');
+        sb.Append(value ? "true\n" : "false\n");
+    }
+
+    private static void AppendIntLine(StringBuilder sb, string key, int value)
+    {
+        sb.Append(CultureInfo.InvariantCulture, $"{key}={value}\n");
+    }
+
+    private static void AppendColorLine(StringBuilder sb, string key, IndicatorColor color)
+    {
+        sb.Append(key);
+        sb.Append('=');
+        AppendColor(sb, color);
+        sb.Append('\n');
+    }
+
+    private static void AppendIndicatorField(StringBuilder sb, int index, string suffix, string? value)
+    {
+        sb.Append(CultureInfo.InvariantCulture, $"indicator[{index}]{suffix}");
+        AppendEscaped(sb, value);
+        sb.Append('\n');
+    }
+
+    private static void AppendIndicatorParam(StringBuilder sb, int index, string? key, string? value)
+    {
+        sb.Append(CultureInfo.InvariantCulture, $"indicator[{index}].param.");
+        AppendEscaped(sb, key);
+        sb.Append('=');
+        AppendEscaped(sb, value);
+        sb.Append('\n');
+    }
+
+    private static void AppendColor(StringBuilder sb, IndicatorColor color)
+        => sb.Append(CultureInfo.InvariantCulture, $"#{color.A:X2}{color.R:X2}{color.G:X2}{color.B:X2}");
+
+    private static void AppendEscaped(StringBuilder sb, string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return;
+        }
+
+        for (int i = 0; i < value.Length; i++)
+        {
+            char c = value[i];
+            switch (c)
+            {
+                case '\\':
+                    sb.Append(@"\\");
+                    break;
+                case '\n':
+                    sb.Append(@"\n");
+                    break;
+                case '\r':
+                    sb.Append(@"\r");
+                    break;
+                case '=':
+                    sb.Append(@"\=");
+                    break;
+                default:
+                    sb.Append(c);
+                    break;
+            }
+        }
+    }
+}

@@ -90,4 +90,22 @@ public class TickerSymbolAllocationTests
         Assert.Equal(0, allocated);
         Assert.Equal(5L * Iterations, total);
     }
+
+    [Theory]
+    [InlineData("^GSPC", TickerSymbolLimits.ChartMaxLength, 1)]
+    [InlineData("^", TickerSymbolLimits.ChartMaxLength, 0)]
+    [InlineData(" ^GSPC", TickerSymbolLimits.ChartMaxLength, 0)]
+    [InlineData("^GSPC ", TickerSymbolLimits.ChartMaxLength, 0)]
+    [InlineData("^GSPC", 1, 0)]
+    [InlineData("^GSPC", 0, 0)]
+    [InlineData("^GSPC", -1, 0)]
+    [InlineData("^^GSPC", TickerSymbolLimits.ChartMaxLength, 0)]
+    [InlineData("^A\u0130", TickerSymbolLimits.ChartMaxLength, 0)]
+    public void IsIndexSymbolFormat_AllocatesNothingOnAcceptAndRefusalPaths(string value, int maxLength, int expectedResult)
+    {
+        var (allocated, total) = Measure(() => TickerSymbol.IsIndexSymbolFormat(value.AsSpan(), maxLength) ? 1 : 0);
+
+        Assert.Equal(0, allocated);
+        Assert.Equal((long)expectedResult * Iterations, total);
+    }
 }

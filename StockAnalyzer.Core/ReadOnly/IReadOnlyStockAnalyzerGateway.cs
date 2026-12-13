@@ -1,6 +1,7 @@
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Analysis;
 using StockAnalyzer.Core.Models.Indicators;
+using StockAnalyzer.Core.Models.PairTrading;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Models.Screener;
 using StockAnalyzer.Core.Models.Templates;
@@ -378,4 +379,36 @@ public interface IReadOnlyStockAnalyzerGateway
 
         return results;
     }
+
+    /// <summary>
+    /// Screens unordered candidate pairs among the requested symbols with BH-FDR control.
+    /// </summary>
+    Task<PairScreenResponse> RunPairScreeningAsync(
+        PairScreenRequest request,
+        CancellationToken cancellationToken = default)
+        => throw new NotSupportedException($"{GetType().Name} does not support pair-trading operations.");
+
+    /// <summary>
+    /// Runs single-pair statistical diagnostics, cointegration gating, lot sizing, and FSM evaluation.
+    /// </summary>
+    Task<PairSpreadAnalysisResponse> CalculatePairSpreadAnalysisAsync(
+        PairSpreadAnalysisRequest request,
+        CancellationToken cancellationToken = default)
+        => throw new NotSupportedException($"{GetType().Name} does not support pair-trading operations.");
+
+    /// <summary>
+    /// Runs a strictly causal two-leg pair-trading backtest with cost sensitivity analysis.
+    /// </summary>
+    Task<PairBacktestResponse> RunPairBacktestAsync(
+        PairBacktestRequest request,
+        CancellationToken cancellationToken = default)
+        => throw new NotSupportedException($"{GetType().Name} does not support pair-trading operations.");
+
+    /// <summary>
+    /// Evaluates pair risk metrics including market-beta neutrality, lot rounding, and unacquired risk disclosures.
+    /// </summary>
+    Task<PairRiskEvaluationResponse> EvaluatePairRisksAsync(
+        PairRiskEvaluationRequest request,
+        CancellationToken cancellationToken = default)
+        => throw new NotSupportedException($"{GetType().Name} does not support pair-trading operations.");
 }

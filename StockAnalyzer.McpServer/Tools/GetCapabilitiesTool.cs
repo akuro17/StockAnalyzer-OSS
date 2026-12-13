@@ -76,6 +76,7 @@ internal sealed class GetCapabilitiesTool : IMcpTool
             .String("category", "Indicator category.")
             .String("backtestEligibility", "Backtest eligibility.")
             .String("screenerEligibility", "Screener eligibility (details only): Allowed, NonCausal, or SynchronousCalculationUnsupported.")
+            .String("defaultPriceSource", "Default price source (details only).")
             .NullableString("unit", "Unit of measurement.")
             .Boolean("isCrossTicker", "True when indicator compares two symbols.")
             .StringArray("outputSeriesNames", "Output series names.")
@@ -450,6 +451,11 @@ internal sealed class GetCapabilitiesTool : IMcpTool
             if (entry.ScreenerEligibility is not null)
             {
                 writer.WriteString("screenerEligibility", entry.ScreenerEligibility);
+            }
+
+            if (entry.DefaultPriceSource is not null)
+            {
+                writer.WriteString("defaultPriceSource", entry.DefaultPriceSource);
             }
 
             writer.WriteBoolean("isCrossTicker", entry.IsCrossTicker);

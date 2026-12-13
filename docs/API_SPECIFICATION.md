@@ -736,9 +736,9 @@ definition:
   - subject: Target Window
     value: Main (Overlay)
   - subject: Parameters
-    value: '`FastLimit` (double, default: 0.5), `SlowLimit` (double, default: 0.05); constraint 0 < SlowLimit <= FastLimit <= 1 (violation fails the calculation)'
+    value: '`FastLimit` (double, default: 0.5), `SlowLimit` (double, default: 0.05), `PriceSource` (`PriceType`, default: `Median`); constraint 0 < SlowLimit <= FastLimit <= 1 (violation fails the calculation)'
   - subject: Execution
-    value: Python IPC via `CalculateAsync`.
+    value: 'Native C# Burg spectrum estimation via `MesaMath.CalculateMesa` (no Python dependency).'
   - subject: Output
     value: MAMA (MESA Adaptive Moving Average) and FAMA (Following Adaptive Moving Average).
 ```
@@ -1385,9 +1385,9 @@ definition:
   - subject: Target Window
     value: Sub
   - subject: Parameters
-    value: '`TargetPeriod` (int, default: 20)'
+    value: '`TargetPeriod` (int, default: 20), `PriceSource` (`PriceType`, default: `Median`)'
   - subject: Execution
-    value: Python single-bin DFT via `CalculateAsync`.
+    value: 'Native C# single-bin DFT (Goertzel) via `GoertzelMath.CalculateRollingAmplitude` (no Python dependency).'
 ```
 
 ### FFT Cycle
@@ -1421,12 +1421,13 @@ definition:
   - subject: Target Window
     value: Main (Overlay)
   - subject: Parameters
-    value: '`WindowSize` (int, default: 64), `NumHarmonics` (int, default: 4)'
+    value: '`WindowSize` (int, default: 64), `NumHarmonics` (int, default: 4), `PriceSource` (`PriceType`, default: `Median`)'
   - subject: Execution
     clauses:
     - fact: Pure C# causal low-pass filter (`FftLowPassFilter.RollingCausalTrend`, equivalent to `rfft`/`irfft` with only
         the lowest `NumHarmonics` bins kept).
     - fact: No Python dependency.
+    - fact: 'PriceSource: Median.'
     - fact: No repainting.
 ```
 
@@ -2238,7 +2239,7 @@ definition:
   - subject: Events
     value: BOS (Break of Structure), CHoCH (Change of Character).
   - subject: Pipeline
-    value: ZigZag Pivot sequence tracking.
+    value: 'ZigZag Pivot sequence tracking with cooperative `CancellationToken` support (checked every 64 bars in `ExtractPivots`, `ExtractConfirmedPivots`, and `AnalyzeMarketStructure`).'
 ```
 
 ### Harmonic Pattern Recognition
@@ -2252,7 +2253,7 @@ definition:
   - subject: Class
     value: '`HarmonicPatternDetector`'
   - subject: Target Patterns
-    value: Gartley, Bat, Butterfly, Crab (XABCD Fibonacci ratio evaluation within tolerance).
+    value: 'Gartley, Bat, Butterfly, Crab (XABCD Fibonacci ratio evaluation within tolerance), with cooperative `CancellationToken` support across `Detect`, `DetectByLegAmplitude`, `ExtractPivotsByLocalExtrema`, and sliding-window searches.'
 ```
 
 ### Auto Elliott Wave
@@ -2266,7 +2267,21 @@ definition:
   - subject: Class
     value: '`ElliottWaveDetector`'
   - subject: Pipeline
-    value: Theil-Sen regression and ZigZag pivot filtering for waves 1-5 and A-C.
+    value: 'Theil-Sen regression and ZigZag pivot filtering for waves 1-5 and A-C, with cooperative `CancellationToken` support across `Detect`, `FindImpulseWaves`, and `FindCorrectiveWaves`.'
+```
+
+### Geometric Pattern Recognition
+
+```yaml
+id: api_specification_0237
+kind: api
+scope: 9. Pattern Recognition & Market Structure / Geometric Pattern Recognition
+definition:
+  items:
+  - subject: Class
+    value: '`GeometricPatternDetector`'
+  - subject: Parameters
+    value: '`candles`, `zigzagThresholds` (`decimal[]` or single `decimal`), `useRobustFit` (bool, default `false`), `promoteFlagsAndPennants` (bool, default `false`), `maxPivotWindow` (optional `int?`, default `null` / unlimited; `DefaultMaxPivotWindow = 40` trailing pivot window cap constant; values < `ChartConstants.GeometricMinPivotCount` throw `ArgumentOutOfRangeException`), `cancellationToken` (`CancellationToken`, default `default`).'
 ```
 
 ### DTW Oscillator
@@ -5070,27 +5085,37 @@ definition:
   - subject: Models
     items:
     - subject: ChartImageExportLimits
-      value: 'SSoT constants in `StockAnalyzer.Core.Models.Export` owning bounds and presets (`MinCustomDimension = 100`, `MaxDimensionLimit = 8192`, `MinServiceDimension = 1`, `MinQuality = 10`, `MaxQuality = 100`, `DefaultQuality = 90`, `HeaderBannerHeight = 52f`, `FallbackBaseWidth = 800.0`, `FallbackBaseHeight = 600.0`, HD `1280x720` / FHD `1920x1080` / 4K `3840x2160` targets).'
+      value: 'SSoT constants in `StockAnalyzer.Core.Models.Export` owning bounds, presets, and canonical aspect-ratio constants (`MinCustomDimension = 100`, `MaxDimensionLimit = 8192`, `MinServiceDimension = 1`, `MinQuality = 10`, `MaxQuality = 100`, `DefaultQuality = 90`, `HeaderBannerHeight = 52f`, `FallbackBaseWidth = 800.0`, `FallbackBaseHeight = 600.0`, HD `1280x720` / FHD `1920x1080` / 4K `3840x2160` targets, `AspectRatioBasePercent = 100m`, `MinAspectRatioPercent = 10m`, `MaxAspectRatioPercent = 1000m`, `DefaultAspectRatioPercent = 50m`, `AspectRatioDecimalPlaces = 2`).'
     - subject: ImageExportFormat
       value: Enum `Png`, `Jpeg`, `Webp`.
     - subject: ChartExportSizeMode
       value: Enum `CurrentWindow`, `Preset1280x720`, `Preset1920x1080`, `Preset3840x2160`, `Custom`.
+    - subject: ChartExportCustomSizingMode
+      value: 'Enum `Free` (`0`), `WindowAspectRatio` (`1`), `CustomRatio100` (`2`) controlling `Custom` mode behavior (`GlobalChartSettings.ExportImageCustomSizingMode?` preserves legacy migration).'
+    - subject: ChartExportRatioBaseAxis
+      value: 'Enum `Width` (`0`), `Height` (`1`) selecting the fixed anchor side under `CustomRatio100` while maintaining `Width : Height = 100 : R`.'
     - subject: ExportCrosshairAnchor
       value: 'Readonly record struct `(DateTime? Timestamp, decimal Price, int CandleIndex, double NormalizedX, double NormalizedY)` in `StockAnalyzer.Core.Models.Export` for resolution-independent crosshair re-projection.'
     - subject: ChartImageExportOptions
       value: 'DTO specifying `Format`, `Scale`, `SizeMode`, `Quality` (`ChartImageExportLimits.DefaultQuality = 90`; `1-100` in service, `10-100` in UI), `ThemeMode`, `OverrideThemeColors`, visual header banner toggles, `EmbedFileMetadata`, `IncludeCrosshair`, `CustomWidth`/`CustomHeight` (direct pixel canvas dimensions with `Scale = 1.0f` and automatic layout/transform reflow; `MaxDimensionLimit = 8192`), and optional `CrosshairAnchor`.'
     - subject: ChartImageMetadata
-      value: 'DTO holding `Symbol`, `CompanyName`, `Timeframe`, `StartDate`, `EndDate`, `IndicatorsSummary`, `GeneratedAt` (OS-local `DateTime.Now`, rendered with explicit `(zzz)` offset in header watermark), `ApplicationName`, `Version`, and `DetailedJson`.'
-  - subject: Core Services & Encoders (`StockAnalyzer.Core.Services.Export`)
+      value: 'DTO holding `Symbol`, `CompanyName`, `Timeframe`, `StartDate`, `EndDate`, `IndicatorsSummary`, `GeneratedAt` (OS-local `DateTime.Now`, rendered with explicit `(zzz)` offset in header watermark), `ApplicationName`, `Version`, `DetailedJson`, and optional headless export fields (`Style`, `StyleHash`, `DataAsOf`).'
+  - subject: Core Services & Encoders (`StockAnalyzer.Core.Services.Export` & Headless Rendering)
     items:
+    - subject: ChartExportAspectRatioCalculator
+      value: 'Pure `decimal` (`MidpointRounding.AwayFromZero`) SSoT helper in `StockAnalyzer.Core.Services.Export` (`ComputeFromAnchor(anchorPx, baseAxis, ratioPer100, minDerivedPx, maxDerivedPx)` returning `AspectRatioSizeResult(int WidthPx, int HeightPx, bool WasClamped, decimal EffectiveRatioPer100, decimal RawWidthPx = 0m, decimal RawHeightPx = 0m)`, plus `SanitizeRatioPercent`), shared across Avalonia GUI and McpServer/CLI.'
     - subject: ChartImageMetadataFormatter
       value: 'SSoT normalizing/trimming `ChartImageMetadata` text fields (`TrimOrEmpty`, `FormatDateRange`, `FormatSoftware`, `BuildEntries`) with `CultureInfo.InvariantCulture` formatting shared across PNG, JPEG, and header rendering.'
     - subject: PngMetadataEncoder
-      value: 'Pure-C# PNG `iTXt` (UTF-8) chunk injector (`InjectMetadata`) inserting normalized metadata before `IEND`.'
+      value: 'Pure-C# PNG `iTXt` (UTF-8) chunk encoder/decoder (`InjectMetadata`, `ReadItxtMetadata`) inserting normalized metadata before `IEND` and reading uncompressed UTF-8 `iTXt` entries.'
     - subject: JpegMetadataEncoder
       value: 'Pure-C# JPEG `APP1` EXIF injector (`InjectMetadata`) writing Little-Endian TIFF IFD0 (`ImageDescription`, `Software`, `DateTime`, `ExifIfdPointer`) and Exif Sub-IFD (`DateTimeOriginal`, `UserComment` with `"UNICODE\0"` + UTF-16LE JSON via `JavaScriptEncoder.UnsafeRelaxedJsonEscaping`) using `CultureInfo.InvariantCulture` dates and `ChartImageMetadataFormatter` helpers, enforcing `65,533`-byte `APP1` payload limit with UTF-16 surrogate-pair-safe truncation.'
     - subject: ChartExportFileNameGenerator
       value: 'Sanitized file name builder (`{Ticker}-{Company}-{Date}.{ext}` using `CultureInfo.InvariantCulture`) and default folder resolver (`MyPictures` -> `UserProfile` -> `Directory.GetCurrentDirectory()`), avoiding `Data/Notes/Attachments`.'
+    - subject: IChartExportWriteGateway & FileChartExportWriteGateway
+      value: 'Core export gateway in `StockAnalyzer.Core.Services.Export` writing PNGs via `AtomicFileWriter.WriteAllBytesIfNotExistsAsync` (when non-overwrite) or `WriteAllBytesAsync` under a 2-phase non-nested lock, managing `Unique`/`Merge`/`CliSingle` manifests, and validating relative keys/subdirs via `ChartExportPathValidator` (`MaxSubdirDepth = 2`, `MaxSubdirSegmentLength = 64`, reparse/UNC rejection) plus CLI overlays via `ChartExportOverlayFileLoader` (4 MiB cap).'
+    - subject: IReadOnlyChartAppearanceSource & ChartRenderProfile
+      value: 'Read-only Core appearance loader (`FileReadOnlyChartAppearanceSource`, 4 MiB cap, reparse rejection) and immutable `IDisposable` 4-axis `ChartRenderProfile` (`ChartRenderPalette` + `ChartColorParser`, `IChartFontResolver` / `SkiaSystemFontResolver`, `IChartHeaderRenderer` 0/52 px, `IChartTextPolicy`, `ISeriesStyleAssigner`, `ChartStyleHashBuilder`) driving headless `AiChartImageRenderer` in `AiRecognitionV1` and `UserSettings` styles.'
 ```
 
 ---
@@ -9424,4 +9449,48 @@ verification:
 - 'Tests/StockAnalyzer.Avalonia.Tests/ViewModels/TickerListViewModelUserSeriesNodeTests.cs'
 - 'Tests/StockAnalyzer.Avalonia.Tests/ViewModels/TickerListViewModelUserSeriesListTests.cs'
 - 'Tests/StockAnalyzer.Core.Tests/Services/WatchlistUserSeriesListTests.cs'
+```
+
+## 46. Dropbox Shared Data Read-Only Source & Local Market Cap API
+
+```yaml
+id: api_specification_0236
+kind: api
+scope: StockAnalyzer.Core.ReadOnly.SharedData
+definition:
+  summary: 'Provides network-independent, read-only access to EDINET manifests, company master, index constituent snapshots, and J-Quants summaries under the shared data directory (AiIntegration:SharedDataRoot / SA_SHARED_DATA_DIR), and calculates on-demand market capitalization in exact System.Decimal combined with local Yahoo Finance daily Parquet bars (Data/Daily/{canonical}.parquet via ISplitDividendSource).'
+  foundation:
+    options: 'SharedDataOptions.ResolveRoot: prefers non-empty AiIntegration:SharedDataRoot and falls back to the SA_SHARED_DATA_DIR environment variable when empty.'
+    path_resolver: 'SharedDataPathResolver.ResolveExistingFile(relativePath): returns SHARED_DATA_ROOT_UNSET when root is unset; INVALID_PATH_OUT_OF_ROOT for traversal, root paths, or ReparsePoint on child directories/files (junction/sync folder at root itself is permitted); and SHARED_DATA_FILE_NOT_FOUND when absent. Shared reads use OpenReadShared (FileShare.ReadWrite | FileShare.Delete).'
+    symbol_normalizer: 'SharedDataSymbolNormalizer.TryNormalizeToCanonical(rawCode, out canonical): delegates to TickerSymbol.IsWellFormed and TickerSymbol.Canonicalize, uniformly normalizing 4-digit codes, 5-digit trailing-0 J-Quants codes (e.g., 72030 -> 7203-T), .T, .JP, and US tickers.'
+    text_parser: 'SharedDataTextParser: treats empty strings and "null" as missing null (fallback to 0 prohibited), parses numbers, integers, and booleans with CultureInfo.InvariantCulture, and reads CSV via SplitCsvLineWithFallback (ArrayPool<Range>) and ParseNullableCsvString.'
+  sources:
+    edinet_manifest:
+      type: EdinetManifestSource
+      files: [02_edinet/edinet-constituent-manifest.jsonl, 02_edinet/edinet-interim-manifest.jsonl]
+      method: 'ListFilings(EdinetFilingsQuery): limit 1..500 (default 100), offset >= 0, rejects docTypeCode=140 with INVALID_ARGUMENT, sorts by periodEnd DESC / filedDate DESC / docTypeCode DESC / docId ASC, preserves path: null / FileAvailable: false for unfetched ZIPs, DefaultFreshnessPolicy = jquants_free_12w_delay.'
+    company_master:
+      type: CompanyMasterSource
+      file: 04_jpx-and-other/company-master.csv
+      method: 'Query(CompanyMasterQuery): AND condition filters, limit 1..500 (default 100), offset >= 0, preserves nullable columns (listing_date / delisting_date, etc.), preserves CSV input order.'
+    index_constituents:
+      type: IndexConstituentsSource
+      file: 04_jpx-and-other/constituents-snapshot.csv
+      method: 'ListConstituents(IndexConstituentsQuery) / EnsureWeightAvailableForWeightedCalculation: returns WeightAvailable = false when any weight is missing, prohibiting implicit equal-weighting and rejecting with WEIGHT_DATA_UNAVAILABLE.'
+    jquants_summary:
+      type: 'JQuantsSummarySource & JQuantsSummaryLatestFyExtractor'
+      file: 03_jquants/jquants-summary-all.jsonl
+      method: 'GetLatestConfirmedFyByCanonical() / ExtractLatestConfirmedFyRows / EnsureSplitAdjustedForMultiYearComparison: extracts the latest confirmed DiscDate per symbol x CurFYEn and blocks unadjusted multi-year comparisons with SPLIT_ADJUSTMENT_REQUIRED.'
+  calculator:
+    type: LocalMarketCapCalculator
+    signatures:
+      legacy_3arg: 'CalculateBatch(symbols, localPrices, latestFyByCanonical): computes raw_net_shares = ShOutFY - TrShFY and closePrice * net_shares in checked decimal for 1..200 symbols (returns null + MarketCapUnavailableReasons on missing/invalid data).'
+      split_aware_4arg: 'CalculateBatch(symbols, localPrices, latestFyByCanonical, splitHistoriesByCanonical): when dictionary is non-null, multiplies by post-FY-end split adjustment factor via FiledMetricsCalculator.ComputeSplitFactorAfter(history, fyEndDate), failing closed with SPLIT_ADJUSTMENT_REQUIRED on incomplete history, unfetched data, or missing keys.'
+verification:
+- 'Tests/StockAnalyzer.Core.Tests/ReadOnly/SharedDataFoundationTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/ReadOnly/EdinetManifestSourceTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/ReadOnly/CompanyMasterSourceTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/ReadOnly/IndexConstituentsSourceTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/ReadOnly/LocalMarketCapCalculatorTests.cs'
+- 'Tests/McpServer/SharedDataMcpToolsTests.cs'
 ```

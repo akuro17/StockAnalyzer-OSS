@@ -9,7 +9,7 @@
 
 ## Visual Reference
 
-![Rising Three Methods](../../ChartPatterns_Images/06_Candlestick_Patterns/20_rising_three_methods.png)
+![Rising Three Methods](../../ChartPatterns_Images/06_Candlestick_Patterns/20_rising_three_methods.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

@@ -20,6 +20,7 @@ using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Interfaces;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Export;
+using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Models.Templates;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Export;
@@ -65,6 +66,7 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
     private CancellationTokenSource? _previewCts;
     private bool _isDisposed;
     private bool _isUpdatingCustomDimensions;
+    private bool _isSyncingSizingMode;
 
     public Action<bool>? RequestClose { get; set; }
 
@@ -82,6 +84,19 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
         ChartExportSizeMode.Preset1920x1080,
         ChartExportSizeMode.Preset3840x2160,
         ChartExportSizeMode.Custom
+    ];
+
+    public IReadOnlyList<ChartExportCustomSizingMode> AvailableCustomSizingModes { get; } =
+    [
+        ChartExportCustomSizingMode.Free,
+        ChartExportCustomSizingMode.WindowAspectRatio,
+        ChartExportCustomSizingMode.CustomRatio100
+    ];
+
+    public IReadOnlyList<ChartExportRatioBaseAxis> AvailableRatioBaseAxes { get; } =
+    [
+        ChartExportRatioBaseAxis.Width,
+        ChartExportRatioBaseAxis.Height
     ];
 
     public ObservableCollection<ExportThemeOption> AvailableThemes { get; } = new();
@@ -119,6 +134,26 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
 
     [ObservableProperty]
     private bool _lockAspectRatio = true;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsCustomRatioMode))]
+    [NotifyPropertyChangedFor(nameof(IsCustomWidthEditable))]
+    [NotifyPropertyChangedFor(nameof(IsCustomHeightEditable))]
+    private ChartExportCustomSizingMode _customSizingMode = ChartExportCustomSizingMode.WindowAspectRatio;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsCustomWidthEditable))]
+    [NotifyPropertyChangedFor(nameof(IsCustomHeightEditable))]
+    private ChartExportRatioBaseAxis _selectedRatioBaseAxis = ChartExportRatioBaseAxis.Width;
+
+    [ObservableProperty]
+    private decimal _customAspectRatioPercent = ChartImageExportLimits.DefaultAspectRatioPercent;
+
+    [ObservableProperty]
+    private bool _isCustomRatioClamped;
+
+    [ObservableProperty]
+    private string _customRatioClampedMessage = string.Empty;
 
     [ObservableProperty]
     private int _quality = ChartImageExportLimits.DefaultQuality;
@@ -171,8 +206,13 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
     public bool IsQualityVisible => SelectedFormat != ImageExportFormat.Png;
     public bool CanEmbedFileMetadata => SelectedFormat != ImageExportFormat.Webp;
     public bool IsCustomSize => SelectedSizeMode == ChartExportSizeMode.Custom;
+    public bool IsCustomRatioMode => CustomSizingMode == ChartExportCustomSizingMode.CustomRatio100;
+    public bool IsCustomWidthEditable => CustomSizingMode != ChartExportCustomSizingMode.CustomRatio100 || SelectedRatioBaseAxis == ChartExportRatioBaseAxis.Width;
+    public bool IsCustomHeightEditable => CustomSizingMode != ChartExportCustomSizingMode.CustomRatio100 || SelectedRatioBaseAxis == ChartExportRatioBaseAxis.Height;
     public decimal MinCustomDimension => ChartImageExportLimits.MinCustomDimension;
     public decimal MaxCustomDimension => ChartImageExportLimits.MaxDimensionLimit;
+    public decimal MinAspectRatioPercent => ChartImageExportLimits.MinAspectRatioPercent;
+    public decimal MaxAspectRatioPercent => ChartImageExportLimits.MaxAspectRatioPercent;
     public double MinQualityDouble => ChartImageExportLimits.MinQuality;
     public double MaxQualityDouble => ChartImageExportLimits.MaxQuality;
     public decimal MinQualityDecimal => ChartImageExportLimits.MinQuality;
@@ -276,7 +316,15 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
             {
                 _selectedSizeMode = saved.ExportImageSizeMode;
             }
-            _lockAspectRatio = saved.ExportImageLockAspectRatio;
+            var resolvedSizingMode = GlobalChartSettings.ResolveEffectiveExportCustomSizingMode(
+                saved.ExportImageCustomSizingMode,
+                saved.ExportImageLockAspectRatio);
+            _customSizingMode = resolvedSizingMode;
+            _lockAspectRatio = resolvedSizingMode == ChartExportCustomSizingMode.WindowAspectRatio;
+            _selectedRatioBaseAxis = Enum.IsDefined(saved.ExportImageRatioBaseAxis)
+                ? saved.ExportImageRatioBaseAxis
+                : ChartExportRatioBaseAxis.Width;
+            _customAspectRatioPercent = ChartExportAspectRatioCalculator.SanitizeRatioPercent(saved.ExportImageAspectRatioPercent);
             _quality = Math.Clamp(saved.ExportImageQuality, ChartImageExportLimits.MinQuality, ChartImageExportLimits.MaxQuality);
             _includeVisualHeader = saved.ExportImageIncludeVisualHeader;
             _includeSymbol = saved.ExportImageIncludeSymbol;
@@ -304,6 +352,11 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
         _customHeight = saved?.ExportImageCustomHeight is >= ChartImageExportLimits.MinCustomDimension and <= ChartImageExportLimits.MaxDimensionLimit
             ? saved.ExportImageCustomHeight.Value
             : (int)Math.Round(totalBaseHeight);
+
+        if (_customSizingMode == ChartExportCustomSizingMode.CustomRatio100)
+        {
+            RecalculateDerivedDimensionForCustomRatio();
+        }
 
         // Pre-populate built-in themes immediately
         var darkPreset = new ExportThemeOption("Dark", ThemeColors.Dark, AppThemeMode.Dark);
@@ -389,13 +442,154 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
 
     partial void OnCustomWidthChanged(int value)
     {
-        if (_isUpdatingCustomDimensions || !LockAspectRatio)
+        if (_isUpdatingCustomDimensions)
         {
+            return;
+        }
+
+        if (CustomSizingMode == ChartExportCustomSizingMode.WindowAspectRatio)
+        {
+            ApplyWindowAspectRatioFromWidth(value);
             UpdateDimensions();
             _ = RequestPreviewUpdateAsync();
             return;
         }
 
+        if (CustomSizingMode == ChartExportCustomSizingMode.CustomRatio100)
+        {
+            if (SelectedRatioBaseAxis == ChartExportRatioBaseAxis.Width)
+            {
+                RecalculateDerivedDimensionForCustomRatio();
+            }
+
+            UpdateDimensions();
+            _ = RequestPreviewUpdateAsync();
+            return;
+        }
+
+        ClearClampedState();
+        UpdateDimensions();
+        _ = RequestPreviewUpdateAsync();
+    }
+
+    partial void OnCustomHeightChanged(int value)
+    {
+        if (_isUpdatingCustomDimensions)
+        {
+            return;
+        }
+
+        if (CustomSizingMode == ChartExportCustomSizingMode.WindowAspectRatio)
+        {
+            ApplyWindowAspectRatioFromHeight(value);
+            UpdateDimensions();
+            _ = RequestPreviewUpdateAsync();
+            return;
+        }
+
+        if (CustomSizingMode == ChartExportCustomSizingMode.CustomRatio100)
+        {
+            if (SelectedRatioBaseAxis == ChartExportRatioBaseAxis.Height)
+            {
+                RecalculateDerivedDimensionForCustomRatio();
+            }
+
+            UpdateDimensions();
+            _ = RequestPreviewUpdateAsync();
+            return;
+        }
+
+        ClearClampedState();
+        UpdateDimensions();
+        _ = RequestPreviewUpdateAsync();
+    }
+
+    partial void OnLockAspectRatioChanged(bool value)
+    {
+        if (_isSyncingSizingMode)
+        {
+            return;
+        }
+
+        _isSyncingSizingMode = true;
+        try
+        {
+            CustomSizingMode = value
+                ? ChartExportCustomSizingMode.WindowAspectRatio
+                : (CustomSizingMode == ChartExportCustomSizingMode.WindowAspectRatio
+                    ? ChartExportCustomSizingMode.Free
+                    : CustomSizingMode);
+        }
+        finally
+        {
+            _isSyncingSizingMode = false;
+        }
+    }
+
+    partial void OnCustomSizingModeChanged(ChartExportCustomSizingMode value)
+    {
+        if (!_isSyncingSizingMode)
+        {
+            _isSyncingSizingMode = true;
+            try
+            {
+                LockAspectRatio = value == ChartExportCustomSizingMode.WindowAspectRatio;
+            }
+            finally
+            {
+                _isSyncingSizingMode = false;
+            }
+        }
+
+        if (value == ChartExportCustomSizingMode.WindowAspectRatio)
+        {
+            ClearClampedState();
+            ApplyWindowAspectRatioFromWidth(CustomWidth);
+        }
+        else if (value == ChartExportCustomSizingMode.CustomRatio100)
+        {
+            RecalculateDerivedDimensionForCustomRatio();
+        }
+        else
+        {
+            ClearClampedState();
+        }
+
+        UpdateDimensions();
+        _ = RequestPreviewUpdateAsync();
+    }
+
+    partial void OnSelectedRatioBaseAxisChanged(ChartExportRatioBaseAxis value)
+    {
+        if (CustomSizingMode != ChartExportCustomSizingMode.CustomRatio100)
+        {
+            return;
+        }
+
+        RecalculateDerivedDimensionForCustomRatio();
+        UpdateDimensions();
+        _ = RequestPreviewUpdateAsync();
+    }
+
+    partial void OnCustomAspectRatioPercentChanged(decimal value)
+    {
+        decimal sanitized = ChartExportAspectRatioCalculator.SanitizeRatioPercent(value);
+        if (sanitized != value)
+        {
+            CustomAspectRatioPercent = sanitized;
+            return;
+        }
+
+        if (CustomSizingMode == ChartExportCustomSizingMode.CustomRatio100)
+        {
+            RecalculateDerivedDimensionForCustomRatio();
+            UpdateDimensions();
+            _ = RequestPreviewUpdateAsync();
+        }
+    }
+
+    private void ApplyWindowAspectRatioFromWidth(int widthPx)
+    {
         var (baseWidth, _, _, totalBaseHeight) = ChartImageExportGeometry.ResolveEffectiveBaseDimensions(
             _layout.TotalBounds.Width,
             _layout.TotalBounds.Height,
@@ -406,7 +600,7 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
         try
         {
             CustomHeight = Math.Clamp(
-                (int)Math.Round(value / ratio),
+                (int)Math.Round(widthPx / ratio),
                 ChartImageExportLimits.MinCustomDimension,
                 ChartImageExportLimits.MaxDimensionLimit);
         }
@@ -414,20 +608,10 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
         {
             _isUpdatingCustomDimensions = false;
         }
-
-        UpdateDimensions();
-        _ = RequestPreviewUpdateAsync();
     }
 
-    partial void OnCustomHeightChanged(int value)
+    private void ApplyWindowAspectRatioFromHeight(int heightPx)
     {
-        if (_isUpdatingCustomDimensions || !LockAspectRatio)
-        {
-            UpdateDimensions();
-            _ = RequestPreviewUpdateAsync();
-            return;
-        }
-
         var (baseWidth, _, _, totalBaseHeight) = ChartImageExportGeometry.ResolveEffectiveBaseDimensions(
             _layout.TotalBounds.Width,
             _layout.TotalBounds.Height,
@@ -438,7 +622,7 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
         try
         {
             CustomWidth = Math.Clamp(
-                (int)Math.Round(value * ratio),
+                (int)Math.Round(heightPx * ratio),
                 ChartImageExportLimits.MinCustomDimension,
                 ChartImageExportLimits.MaxDimensionLimit);
         }
@@ -446,17 +630,79 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
         {
             _isUpdatingCustomDimensions = false;
         }
-
-        UpdateDimensions();
-        _ = RequestPreviewUpdateAsync();
     }
 
-    partial void OnLockAspectRatioChanged(bool value)
+    private void RecalculateDerivedDimensionForCustomRatio()
     {
-        if (value)
+        int rawAnchor = SelectedRatioBaseAxis == ChartExportRatioBaseAxis.Width
+            ? CustomWidth
+            : CustomHeight;
+        int clampedAnchor = Math.Clamp(
+            rawAnchor,
+            ChartImageExportLimits.MinCustomDimension,
+            ChartImageExportLimits.MaxDimensionLimit);
+        decimal sanitizedRatio = ChartExportAspectRatioCalculator.SanitizeRatioPercent(CustomAspectRatioPercent);
+
+        var result = ChartExportAspectRatioCalculator.ComputeFromAnchor(
+            clampedAnchor,
+            SelectedRatioBaseAxis,
+            sanitizedRatio,
+            ChartImageExportLimits.MinCustomDimension,
+            ChartImageExportLimits.MaxDimensionLimit);
+
+        _isUpdatingCustomDimensions = true;
+        try
         {
-            OnCustomWidthChanged(CustomWidth);
+            if (SelectedRatioBaseAxis == ChartExportRatioBaseAxis.Width)
+            {
+                if (rawAnchor != clampedAnchor)
+                {
+                    CustomWidth = clampedAnchor;
+                }
+
+                CustomHeight = result.HeightPx;
+            }
+            else
+            {
+                if (rawAnchor != clampedAnchor)
+                {
+                    CustomHeight = clampedAnchor;
+                }
+
+                CustomWidth = result.WidthPx;
+            }
         }
+        finally
+        {
+            _isUpdatingCustomDimensions = false;
+        }
+
+        if (result.WasClamped)
+        {
+            IsCustomRatioClamped = true;
+            var fallbackTemplate = string.Create(
+                CultureInfo.InvariantCulture,
+                $"Derived size exceeded {ChartImageExportLimits.MinCustomDimension}–{ChartImageExportLimits.MaxDimensionLimit} px and was clamped to {{0}}×{{1}} px (effective 100:{{2:0.##}}).");
+            var template = LocalizeOrDefault(
+                "Dialog_ExportChartImage_RatioClampedFormat",
+                fallbackTemplate);
+            CustomRatioClampedMessage = string.Format(
+                CultureInfo.CurrentCulture,
+                template,
+                result.WidthPx,
+                result.HeightPx,
+                result.EffectiveRatioPer100);
+        }
+        else
+        {
+            ClearClampedState();
+        }
+    }
+
+    private void ClearClampedState()
+    {
+        IsCustomRatioClamped = false;
+        CustomRatioClampedMessage = string.Empty;
     }
 
     partial void OnSelectedThemeChanged(ExportThemeOption? value)
@@ -714,7 +960,10 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
                 ExportImageSizeMode = SelectedSizeMode,
                 ExportImageCustomWidth = SelectedSizeMode == ChartExportSizeMode.Custom ? CustomWidth : current.ExportImageCustomWidth,
                 ExportImageCustomHeight = SelectedSizeMode == ChartExportSizeMode.Custom ? CustomHeight : current.ExportImageCustomHeight,
-                ExportImageLockAspectRatio = LockAspectRatio,
+                ExportImageLockAspectRatio = CustomSizingMode == ChartExportCustomSizingMode.WindowAspectRatio,
+                ExportImageCustomSizingMode = CustomSizingMode,
+                ExportImageRatioBaseAxis = SelectedRatioBaseAxis,
+                ExportImageAspectRatioPercent = CustomAspectRatioPercent,
                 ExportImageQuality = Quality,
                 ExportImageThemeName = SelectedTheme?.Name,
                 ExportImageIncludeVisualHeader = IncludeVisualHeader,

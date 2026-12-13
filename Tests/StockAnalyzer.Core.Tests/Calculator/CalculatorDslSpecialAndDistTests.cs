@@ -348,4 +348,71 @@ public sealed class CalculatorDslSpecialAndDistTests
         long after = GC.GetAllocatedBytesForCurrentThread();
         Assert.Equal(0L, after - before);
     }
+
+    [Fact]
+    public void Step1Fixes_BesselDoubleScalingDownwardRenormAndVonMisesMatchHighPrecisionReferences()
+    {
+        Assert.True(Math.Abs(EvalOk("bessel_ie(0, 2)") - 0.30850832255367105m) / 0.30850832255367105m < 1e-12m);
+        Assert.True(Math.Abs(EvalOk("bessel_ie(1, 2)") - 0.21526928924893765m) / 0.21526928924893765m < 1e-12m);
+        Assert.True(Math.Abs(EvalOk("bessel_ie(0, 3)") - 0.24300035416182539m) / 0.24300035416182539m < 1e-12m);
+        Assert.True(Math.Abs(EvalOk("bessel_ie(1, 3)") - 0.19682671329730086m) / 0.19682671329730086m < 1e-12m);
+        Assert.True(Math.Abs(EvalOk("bessel_ie(0, 4)") - 0.2070019212239867m) / 0.2070019212239867m < 1e-12m);
+        Assert.True(Math.Abs(EvalOk("bessel_ie(0, 10)") - 0.1278333371634286m) / 0.1278333371634286m < 1e-12m);
+        Assert.True(Math.Abs(EvalOk("bessel_ke(0, 2)") - 0.8415682150707714m) / 0.8415682150707714m < 1e-12m);
+        Assert.True(Math.Abs(EvalOk("bessel_ke(0, 3)") - 0.69776159804385174m) / 0.69776159804385174m < 1e-12m);
+
+        decimal i0At3 = EvalOk("bessel_i(0, 3)");
+        decimal expectedI0At3 = 4.880792585865024m;
+        Assert.True(Math.Abs(i0At3 - expectedI0At3) / expectedI0At3 < 1e-12m);
+
+        decimal vmPdf = EvalOk("vonmises_pdf(1.2, 0, 3)");
+        decimal vmLogPdf = EvalOk("vonmises_logpdf(1.2, 0, 3)");
+        Assert.True(Math.Abs(vmPdf - 0.096702944727140611m) / 0.096702944727140611m < 1e-12m);
+        Assert.True(Math.Abs(vmLogPdf - (-2.3361114247927448m)) / 2.3361114247927448m < 1e-12m);
+
+        decimal smallXHighOrder = EvalOk("bessel_ie(10, 0.001)");
+        Assert.Equal(0m, smallXHighOrder);
+        decimal mediumOrder = EvalOk("bessel_ie(5, 0.01)");
+        Assert.True(mediumOrder >= 0m);
+        Assert.True(EvalOk("airy_ai(2)") > 0m);
+        Assert.True(EvalOk("airy_bi(2)") > 0m);
+        Assert.True(EvalOk("sph_bessel_i(2, 3)") > 0m);
+        Assert.True(EvalOk("sph_bessel_k(2, 3)") > 0m);
+    }
+
+    [Fact]
+    public void Step1Fixes_NctAndNcfPdfLogPdfMatchReferencesAndRespectBudget()
+    {
+        decimal nctLogPdf1 = EvalOk("nct_logpdf(1.2, 2, 2)");
+        Assert.True(Math.Abs(nctLogPdf1 - (-1.35349174718687m)) / 1.35349174718687m < 1e-10m);
+        decimal nctPdf1 = EvalOk("nct_pdf(1.2, 2, 2)");
+        decimal expectedNctPdf1 = 0.25833663772455762m;
+        Assert.True(Math.Abs(nctPdf1 - expectedNctPdf1) / expectedNctPdf1 < 1e-10m);
+
+        decimal nctTailLogPdf = EvalOk("nct_logpdf(-20, 5, 10)");
+        Assert.True(Math.Abs(nctTailLogPdf - (-75.4204806581919m)) / 75.4204806581919m < 1e-10m);
+
+        decimal nctSmallNu = EvalOk("nct_logpdf(1.5, 0.1, 2)");
+        Assert.True(Math.Abs(nctSmallNu - (-2.9495137562358695m)) / 2.9495137562358695m < 1e-7m);
+
+        var budget39 = DslExecutionBudget.Create(39);
+        Assert.Equal(MathErrorCode.BudgetExceeded, DslProbabilityDistributionsMath.NctPdf(1.2m, 2m, 2m, ref budget39).Error);
+        var budget40 = DslExecutionBudget.Create(40);
+        Assert.True(DslProbabilityDistributionsMath.NctPdf(1.2m, 2m, 2m, ref budget40).IsOk);
+        var budgetLog39 = DslExecutionBudget.Create(39);
+        Assert.Equal(MathErrorCode.BudgetExceeded, DslProbabilityDistributionsMath.NctLogPdf(1.2m, 2m, 2m, ref budgetLog39).Error);
+        var budgetLog40 = DslExecutionBudget.Create(40);
+        Assert.True(DslProbabilityDistributionsMath.NctLogPdf(1.2m, 2m, 2m, ref budgetLog40).IsOk);
+
+        decimal ncfPdf1 = EvalOk("ncf_pdf(2.5, 4, 10, 6)");
+        Assert.True(Math.Abs(ncfPdf1 - 0.2118565305969851m) / 0.2118565305969851m < 1e-12m);
+        decimal ncfLogPdf1 = EvalOk("ncf_logpdf(2.5, 4, 10, 6)");
+        Assert.True(Math.Abs(ncfLogPdf1 - (-1.551845975870723m)) / 1.551845975870723m < 1e-12m);
+
+        decimal ncfExtremeLog = EvalOk("ncf_logpdf(1000000, 4, 10, 6)");
+        Assert.True(Math.Abs(ncfExtremeLog - (-71.26075918435095m)) / 71.26075918435095m < 1e-11m);
+
+        decimal ncfBigLamLog = EvalOk("ncf_logpdf(500, 10, 10, 10000)");
+        Assert.True(ncfBigLamLog < 0m && ncfBigLamLog > -50m);
+    }
 }

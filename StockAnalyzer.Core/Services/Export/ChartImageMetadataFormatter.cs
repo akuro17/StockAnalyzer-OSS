@@ -61,6 +61,24 @@ public static class ChartImageMetadataFormatter
         entries.Add(("Creation Time", metadata.GeneratedAt.ToString("o", CultureInfo.InvariantCulture)));
         entries.Add(("Software", FormatSoftware(appName, version)));
 
+        var style = TrimOrEmpty(metadata.Style);
+        if (!string.IsNullOrEmpty(style))
+        {
+            entries.Add(("Style", style));
+        }
+
+        var styleHash = TrimOrEmpty(metadata.StyleHash);
+        if (!string.IsNullOrEmpty(styleHash))
+        {
+            entries.Add(("StyleHash", styleHash));
+        }
+
+        var dataAsOf = TrimOrEmpty(metadata.DataAsOf);
+        if (!string.IsNullOrEmpty(dataAsOf))
+        {
+            entries.Add(("DataAsOf", dataAsOf));
+        }
+
         if (!string.IsNullOrWhiteSpace(metadata.DetailedJson))
         {
             entries.Add(("Comment", metadata.DetailedJson.Trim()));

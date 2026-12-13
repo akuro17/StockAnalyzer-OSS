@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+
+{% block extrahead %}
+  {{ super() }}
+  {% set canonical = page.canonical_url or (config.site_url ~ page.url) %}
+  {% set page_desc = (page.meta.description if page.meta and page.meta.description else config.site_description) %}
+  {% set page_title = (page.title | striptags) if page.title else config.site_name %}
+  {% if page.is_homepage %}
+    {% set sw = {
+      "@context": "https://schema.org",
+      "@type": "SoftwareApplication",
+      "name": "StockAnalyzer OSS",
+      "applicationCategory": "FinanceApplication",
+      "operatingSystem": "Windows 10, Windows 11, macOS, Linux",
+      "softwareVersion": config.extra.software_version,
+      "license": config.extra.license_url,
+      "isAccessibleForFree": true,
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      },
+      "url": config.repo_url,
+      "downloadUrl": config.extra.download_url,
+      "codeRepository": config.repo_url,
+      "programmingLanguage": ["C#", "Python"],
+      "description": page_desc,
+      "author": {
+        "@type": "Person",
+        "name": config.site_author,
+        "url": "https://github.com/akuro17"
+      }
+    } %}
+    {% if config.extra.app_image_url %}
+      {% set _ = sw.update({"image": config.extra.app_image_url}) %}
+    {% endif %}
+    <script type="application/ld+json">{{ sw | tojson }}</script>
+  {% elif page.url != "404.html" %}
+    {% set schema_type = (page.meta.schema_type if page.meta and page.meta.schema_type else "TechArticle") %}
+    {% set article = {
+      "@context": "https://schema.org",
+      "@type": schema_type,
+      "headline": page_title,
+      "description": page_desc,
+      "inLanguage": "en",
+      "author": {
+        "@type": "Person",
+        "name": config.site_author,
+        "url": "https://github.com/akuro17"
+      },
+      "publisher": {
+        "@type": "Organization",
+        "name": "StockAnalyzer OSS",
+        "url": config.site_url
+      },
+      "mainEntityOfPage": {
+        "@type": "WebPage",
+        "@id": canonical
+      }
+    } %}
+    <script type="application/ld+json">{{ article | tojson }}</script>
+  {% endif %}
+  {% if page.url != "404.html" %}
+    {% set crumbs = [{"@type": "ListItem", "position": 1, "name": "StockAnalyzer OSS", "item": config.site_url}] %}
+    {% if not page.is_homepage %}
+      {% set ns = namespace(pos=2) %}
+      {% for anc in page.ancestors %}
+        {% set anc_url = (config.site_url ~ anc.url) if anc.url is defined else config.site_url %}
+        {% set _ = crumbs.append({"@type": "ListItem", "position": ns.pos, "name": (anc.title | striptags), "item": anc_url}) %}
+        {% set ns.pos = ns.pos + 1 %}
+      {% endfor %}
+      {% set _ = crumbs.append({"@type": "ListItem", "position": ns.pos, "name": page_title, "item": canonical}) %}
+    {% endif %}
+    {% set breadcrumb = {
+      "@context": "https://schema.org",
+      "@type": "BreadcrumbList",
+      "itemListElement": crumbs
+    } %}
+    <script type="application/ld+json">{{ breadcrumb | tojson }}</script>
+  {% endif %}
+{% endblock %}

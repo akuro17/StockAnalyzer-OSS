@@ -10,7 +10,7 @@
 
 ## Visual Reference
 
-![Lower Low / Lower High (Bearish Market Structure)](../../ChartPatterns_Images/02_Market_Structure/04_lower_low_lower_high.png)
+![Lower Low / Lower High (Bearish Market Structure)](../../ChartPatterns_Images/02_Market_Structure/04_lower_low_lower_high.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

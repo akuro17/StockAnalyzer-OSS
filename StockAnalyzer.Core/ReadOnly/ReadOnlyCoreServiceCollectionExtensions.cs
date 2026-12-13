@@ -13,6 +13,7 @@ using StockAnalyzer.Core.Services.Analysis;
 using StockAnalyzer.Core.Services.Backtest.Engine;
 using StockAnalyzer.Core.Services.Backtest.Evaluation;
 using StockAnalyzer.Core.Services.Backtest.Reporting;
+using StockAnalyzer.Core.Services.PairTrading;
 using StockAnalyzer.Core.Services.Screener;
 using StockAnalyzer.Core.Models.Templates;
 
@@ -143,6 +144,10 @@ public static class ReadOnlyCoreServiceCollectionExtensions
         services.AddSingleton<IReadOnlyWorkspaceSource>(_ => new FileReadOnlyWorkspaceSource(
             PathDiscovery.ResolveConfigPathWithoutCreating(LayoutConstants.DefaultWorkspaceFileName)));
 
+        // Chart appearance settings (user_chart_settings, user_theme, user_indicator_defaults) are read without creating.
+        services.TryAddSingleton<IReadOnlyChartAppearanceSource>(sp => new FileReadOnlyChartAppearanceSource(
+            sp.GetService<ILogger<FileReadOnlyChartAppearanceSource>>()));
+
         // The saved portfolio is read as the application reads it, without recovering an unfinished save or creating the folder.
         services.TryAddSingleton(_ => PortfoliosLocation.Default());
         services.AddSingleton<IReadOnlyPortfolioSource>(sp => new FileReadOnlyPortfolioSource(
@@ -191,6 +196,18 @@ public static class ReadOnlyCoreServiceCollectionExtensions
                 sp.GetService<IReadOnlyFundamentalsSource>(),
                 sp.GetService<ISplitDividendSource>(),
                 sp.GetService<TimeProvider>()));
+
+        services.AddSingleton<IPairRawBarSource>(sp => sp.GetRequiredService<ReadOnlyDataTree>().AreDataDirectoriesComplete
+            ? new ParquetDataService(
+                sp.GetRequiredService<DuckDBConnectionManager>(),
+                sp.GetRequiredService<IOptions<MarketDataSettings>>(),
+                sp.GetService<ILogger<ParquetDataService>>(),
+                readPool: sp.GetRequiredService<IReadOnlyParquetConnectionPool>())
+            : EmptyPairRawBarSource.Instance);
+        services.AddSingleton<IPairTradingService>(sp => new PairTradingService(
+            sp.GetRequiredService<IPairRawBarSource>(),
+            sp.GetService<IReadOnlyMarketDataSource>(),
+            sp.GetService<TimeProvider>()));
 
         services.AddSingleton<IReadOnlyStockAnalyzerGateway, ReadOnlyStockAnalyzerGateway>();
         services.AddSingleton<ITickerGroupResolver>(sp => new TickerGroupResolver(

@@ -1,3 +1,4 @@
+using StockAnalyzer.Core.ReadOnly.SharedData;
 using System.Text;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -13,6 +14,7 @@ using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Templates;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services;
+using StockAnalyzer.Core.Services.Export;
 using StockAnalyzer.Core.Services.Notes;
 using StockAnalyzer.Core.Services.ReinforcementLearning;
 using StockAnalyzer.McpServer.Catalog;
@@ -244,6 +246,10 @@ internal static class McpServerComposition
     /// <param name="enablePortfolioWrite">Offer the portfolio transaction write tools (<c>--enable-portfolio-write</c>); without it the writer is neither registered nor built and its settings are never read.</param>
     /// <param name="portfolioWriteService">Only for tests: the writer the portfolio tools use instead of the real one.</param>
     /// <param name="portfoliosDirectory">Only for tests and hosts that keep the portfolio files elsewhere: the folder of Portfolios for both the reader and the writer.</param>
+    /// <param name="chartAppearanceSource">Only for tests: the read-only chart appearance source used for UserSettings chart rendering.</param>
+    /// <param name="enableChartExport">Offer the opt-in chart export tool (<c>--enable-chart-export</c>); without it the tool is neither registered nor built.</param>
+    /// <param name="chartExportWriteGateway">Only for tests: the chart export write gateway used instead of the real filesystem gateway.</param>
+    /// <param name="chartExportsDirectory">Only for tests and hosts that keep chart exports elsewhere: the root directory for chart image exports.</param>
     public static McpServerRuntime Create(
         IConfiguration configuration,
         LogSink log,
@@ -272,7 +278,11 @@ internal static class McpServerComposition
         string? notesDirectory = null,
         bool enablePortfolioWrite = false,
         IPortfolioExternalWriteService? portfolioWriteService = null,
-        string? portfoliosDirectory = null)
+        string? portfoliosDirectory = null,
+        IReadOnlyChartAppearanceSource? chartAppearanceSource = null,
+        bool enableChartExport = false,
+        IChartExportWriteGateway? chartExportWriteGateway = null,
+        string? chartExportsDirectory = null)
     {
         McpLimits limits = configuration.GetSection(McpLimits.SectionName).Get<McpLimits>() ?? new McpLimits();
         McpLimitsContract.Validate(limits);
@@ -413,6 +423,11 @@ internal static class McpServerComposition
             collection.Replace(ServiceDescriptor.Singleton<IRlModelGenerationRegistry>(rlRegistry));
         }
 
+        if (chartAppearanceSource is not null)
+        {
+            collection.Replace(ServiceDescriptor.Singleton<IReadOnlyChartAppearanceSource>(chartAppearanceSource));
+        }
+
         ServiceProvider services = collection.BuildServiceProvider();
         try
         {
@@ -427,7 +442,12 @@ internal static class McpServerComposition
             }
 
             MarketDataSettings marketData = services.GetRequiredService<IOptions<MarketDataSettings>>().Value;
-            var sanitizer = new ErrorMessageSanitizer(KnownRoots(marketData));
+            var sharedDataOptions = new SharedDataOptions
+            {
+                SharedDataRoot = configuration[SharedDataOptions.ConfigSectionKey]
+            };
+            var sharedDataResolver = new SharedDataPathResolver(sharedDataOptions);
+            var sanitizer = new ErrorMessageSanitizer(KnownRoots(marketData, sharedDataOptions.ResolveRoot(), chartExportsDirectory, chartExportWriteGateway?.ExportRootDirectory));
             // The replay tools read the same configured market-data folders as the other data tools (not only the fixed Data folders).
             RlLocalSourceFolders rlSourceFolders = RlLocalSourceFolders.FromSettings(marketData);
             IReadOnlyStockAnalyzerGateway gateway = services.GetRequiredService<IReadOnlyStockAnalyzerGateway>();
@@ -471,6 +491,7 @@ internal static class McpServerComposition
             var calculateIndicators = new CalculateIndicatorsTool(gateway, symbols, catalog, indicatorBinder, new IndicatorChainPlan(factory), sanitizer, limits, compactDefaults);
             var activeWorkspaceTool = new GetActiveWorkspaceTool(resolvedWorkspaceSource, services.GetRequiredService<IReadOnlyRegisteredIndicatorSource>(), catalog, limits);
             var resultHandles = new McpResultHandleStore();
+            var pairScreeningResultStore = new PairScreeningResultStore(timeProvider);
             var tools = new List<IMcpTool>
             {
                 new ListTickersTool(gateway, groupResolver, limits),
@@ -516,7 +537,7 @@ internal static class McpServerComposition
                     resultHandles),
                 new CalculateReverseWatchTool(gateway, symbols, limits),
                 new CalculateChartSeriesTool(gateway, symbols, limits, compactDefaults),
-                new RenderChartImageTool(gateway, symbols, catalog, indicatorBinder, new IndicatorChainPlan(factory), limits, services.GetRequiredService<IReadOnlyDrawingDocumentSource>(), compactDefaults),
+                new RenderChartImageTool(gateway, symbols, catalog, indicatorBinder, new IndicatorChainPlan(factory), limits, services.GetRequiredService<IReadOnlyDrawingDocumentSource>(), compactDefaults, services.GetRequiredService<IReadOnlyChartAppearanceSource>()),
                 new CalculateVolumeProfileTool(gateway, symbols, limits, compactDefaults),
                 new AnalyzeMarketStructureTool(gateway, symbols, limits),
                 new FindSupportResistanceTool(gateway, symbols, limits),
@@ -540,6 +561,16 @@ internal static class McpServerComposition
                 new BuildTemplateTool(templateBuilder),
                 new EvaluateExpressionsTool(limits),
                 new ListResultHandlesTool(resultHandles),
+                new ScreenCointegratedPairsTool(gateway, limits, pairScreeningResultStore, compactDefaults),
+                new AnalyzePairSpreadTool(gateway, limits, compactDefaults),
+                new BacktestPairStrategyTool(gateway, limits, compactDefaults),
+                new EvaluatePairRisksTool(gateway, limits, compactDefaults),
+                new ListEdinetFilingsTool(new EdinetManifestSource(sharedDataResolver)),
+                new QueryCompanyMasterTool(new CompanyMasterSource(sharedDataResolver)),
+                new ListIndexConstituentsTool(new IndexConstituentsSource(sharedDataResolver)),
+                new CalculateLocalMarketCapTool(
+                    services.GetRequiredService<ISplitDividendSource>(),
+                    new JQuantsSummarySource(sharedDataResolver)),
             };
 
             Action? prepareExecution = null;
@@ -612,6 +643,26 @@ internal static class McpServerComposition
                 tools.Add(new AddPortfolioTransactionTool(portfolioWriter, identity));
                 tools.Add(new UpdatePortfolioTransactionTool(portfolioWriter, identity));
                 tools.Add(new DeletePortfolioTransactionTool(portfolioWriter, identity));
+            }
+
+            if (enableChartExport)
+            {
+                IChartExportWriteGateway exportGateway = chartExportWriteGateway
+                    ?? (chartExportsDirectory is not null
+                        ? new FileChartExportWriteGateway(chartExportsDirectory)
+                        : new FileChartExportWriteGateway());
+                tools.Add(new ExportChartImagesTool(
+                    gateway,
+                    symbols,
+                    groupResolver,
+                    catalog,
+                    indicatorBinder,
+                    new IndicatorChainPlan(factory),
+                    limits,
+                    exportGateway,
+                    sanitizer,
+                    services.GetRequiredService<IReadOnlyDrawingDocumentSource>(),
+                    services.GetRequiredService<IReadOnlyChartAppearanceSource>()));
             }
 
             List<IMcpTool> activeTools = McpToolsetCatalog.Filter(tools, toolsets);
@@ -747,17 +798,25 @@ internal static class McpServerComposition
             });
     }
 
-    private static IEnumerable<string?> KnownRoots(MarketDataSettings settings)
+    private static IEnumerable<string?> KnownRoots(
+        MarketDataSettings settings,
+        string? sharedDataRoot,
+        string? chartExportsDirectory = null,
+        string? chartExportGatewayRoot = null)
     {
         yield return AppContext.BaseDirectory;
         yield return Environment.CurrentDirectory;
         yield return Path.GetTempPath();
         yield return Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         yield return PathDiscovery.ResolveDataPathWithoutCreating(null, "Data");
+        yield return PathDiscovery.ResolveChartExportsDirectoryWithoutCreating();
+        yield return chartExportsDirectory;
+        yield return chartExportGatewayRoot;
         yield return settings.DailyDataPath;
         yield return settings.WeeklyDataPath;
         yield return settings.MonthlyDataPath;
         yield return settings.MetadataPath;
         yield return settings.TickerListPath;
+        yield return sharedDataRoot;
     }
 }

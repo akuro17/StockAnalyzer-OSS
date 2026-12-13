@@ -9,7 +9,7 @@
 
 ## Visual Reference
 
-![Gartley Pattern (Gartley 222)](../../ChartPatterns_Images/03_Harmonic/01_gartley_pattern.png)
+![Gartley Pattern (Gartley 222)](../../ChartPatterns_Images/03_Harmonic/01_gartley_pattern.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

@@ -446,7 +446,7 @@ Enums are serialized as integers. The member name in parentheses is for readabil
 
 ## 5. Indicator Calculation Notes
 
-This section is written by hand and is not part of the generated catalog above.
+This section is written by hand and is not part of the generated catalog above. Pattern flag indicators follow the shared causality and mathematical rules in [chart pattern detection formulas](../ChartPatterns/00_COMMON_MATHEMATICAL_DEFINITIONS.md).
 
 ### RSI (`IndicatorType.RSI`): Wilder smoothing
 

@@ -395,6 +395,13 @@ public sealed class McpCommandLineTests : IDisposable
             "sa_calculate_volume_profile.rankingLimit",
             $"sa_calculate_indicators.{SeriesOutputOptions.SummaryBarsArgument}",
             $"sa_calculate_indicators_batch.{SeriesOutputOptions.SummaryBarsArgument}",
+            "sa_analyze_pair_spread.lotSizeYOverride",
+            "sa_analyze_pair_spread.lotSizeXOverride",
+            "sa_backtest_pair_strategy.lotSizeYOverride",
+            "sa_backtest_pair_strategy.lotSizeXOverride",
+            "sa_evaluate_pair_risks.lotSizeYOverride",
+            "sa_evaluate_pair_risks.lotSizeXOverride",
+            "sa_query_company_master.fiscalMonth",
         };
         foreach (RegisteredTool registered in runtime.Tools.Tools)
         {
@@ -790,6 +797,56 @@ public sealed class McpCommandLineTests : IDisposable
 
     // ---- helpers -----------------------------------------------------------------------------------------------------
 
+    [Fact]
+    public void Parse_EnableChartExportFlagAndExportChartsModeRules()
+    {
+        McpCommandLineResult mcpResult = McpCommandLine.Parse(new[] { McpCommandLine.EnableChartExportToken });
+        Assert.IsType<McpCommand.Run>(mcpResult.Command);
+        Assert.True(mcpResult.EnableChartExport);
+
+        McpCommandLineResult cliResult = McpCommandLine.Parse(new[] { McpCommandLine.ExportChartsToken, "--symbols", "7203-T,MSFT", "--timeframes", "D1,W1", "--overwrite" });
+        var exportCmd = Assert.IsType<McpCommand.ExportCharts>(cliResult.Command);
+        Assert.Equal(new[] { "7203-T", "MSFT" }, exportCmd.Options.Symbols);
+        Assert.Equal(new[] { "D1", "W1" }, exportCmd.Options.TimeFrames);
+        Assert.True(exportCmd.Options.Overwrite);
+
+        // Mutually exclusive with MCP flags
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.ExportChartsToken, "--symbols", "7203-T", McpCommandLine.EnableChartExportToken }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.EnableExecutionToken, McpCommandLine.ExportChartsToken, "--symbols", "7203-T" }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.ExportChartsToken, "--symbols", "7203-T", "--toolset", "core" }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.ExportChartsToken, "--symbols", "7203-T", "--help" }).Command);
+
+        // Target and overlay mutual exclusions
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.ExportChartsToken }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.ExportChartsToken, "--symbols", "7203-T", "--group-id", Guid.NewGuid().ToString() }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.ExportChartsToken, "--symbols", "7203-T", "--offset", "1" }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.ExportChartsToken, "--symbols", "7203-T", "--overlays-json", "[]", "--overlays-file", "x.json" }).Command);
+
+        string overview = McpHelpText.Overview(new McpToolRegistry(Array.Empty<IMcpTool>()), includeExecutionTools: false);
+        Assert.Contains(McpCommandLine.EnableChartExportToken, overview, StringComparison.Ordinal);
+        Assert.Contains(McpCommandLine.ExportChartsToken, overview, StringComparison.Ordinal);
+
+        // --aspect-ratio valid forms
+        McpCommandLineResult wRatio = McpCommandLine.Parse(new[] { McpCommandLine.ExportChartsToken, "--symbols", "7203-T", "--width", "1000", "--aspect-ratio", "50" });
+        var wCmd = Assert.IsType<McpCommand.ExportCharts>(wRatio.Command);
+        Assert.Equal(1000, wCmd.Options.Width);
+        Assert.Null(wCmd.Options.Height);
+        Assert.Equal(50m, wCmd.Options.AspectRatioPer100);
+
+        McpCommandLineResult hRatio = McpCommandLine.Parse(new[] { McpCommandLine.ExportChartsToken, "--symbols", "7203-T", "--height", "540", "--aspect-ratio", "56.25" });
+        var hCmd = Assert.IsType<McpCommand.ExportCharts>(hRatio.Command);
+        Assert.Null(hCmd.Options.Width);
+        Assert.Equal(540, hCmd.Options.Height);
+        Assert.Equal(56.25m, hCmd.Options.AspectRatioPer100);
+
+        // --aspect-ratio invalid / XOR exclusions
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.ExportChartsToken, "--symbols", "7203-T", "--width", "1000", "--height", "500", "--aspect-ratio", "50" }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.ExportChartsToken, "--symbols", "7203-T", "--aspect-ratio", "50" }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.ExportChartsToken, "--symbols", "7203-T", "--width", "1000", "--aspect-ratio", "9.99" }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.ExportChartsToken, "--symbols", "7203-T", "--width", "1000", "--aspect-ratio", "1000.01" }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.ExportChartsToken, "--symbols", "7203-T", "--width", "1000", "--aspect-ratio", "50", "--aspect-ratio", "50" }).Command);
+    }
+
     private static string Unknown(string token) => "invalid:" + McpCommandLine.UnknownArgumentMessage(token);
 
     private static string Help(string tool) => "help:" + tool;
@@ -799,6 +856,7 @@ public sealed class McpCommandLineTests : IDisposable
         McpCommand.Run => "run",
         McpCommand.Version => "version",
         McpCommand.InitPortfolio => "init-portfolio",
+        McpCommand.ExportCharts => "export-charts",
         McpCommand.Help help => "help:" + (help.ToolName ?? "<none>"),
         McpCommand.Invalid invalid => "invalid:" + invalid.Message,
         _ => throw new InvalidOperationException(),
@@ -833,8 +891,15 @@ public sealed class McpCommandLineTests : IDisposable
         => CreateRuntimeWithExecution(false, limits);
 
     private McpServerRuntime CreateRuntimeWithExecution(bool enableExecution, params (string Key, int Value)[] limits)
+        => CreateRuntimeWithExecution(enableExecution, enableChartExport: false, limits);
+
+    private McpServerRuntime CreateRuntimeWithExecution(bool enableExecution, bool enableChartExport, params (string Key, int Value)[] limits)
     {
-        McpServerRuntime runtime = McpServerComposition.Create(McpTestSupport.EmptyDataConfiguration(_emptyRoot, limits), new LogSink(new StringWriter(), quiet: true), enableExecution: enableExecution);
+        McpServerRuntime runtime = McpServerComposition.Create(
+            McpTestSupport.EmptyDataConfiguration(_emptyRoot, limits),
+            new LogSink(new StringWriter(), quiet: true),
+            enableExecution: enableExecution,
+            enableChartExport: enableChartExport);
         _runtimes.Add(runtime);
         return runtime;
     }

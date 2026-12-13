@@ -20,4 +20,19 @@ public static class ChartImageExportLimits
     public const int PresetFhdHeight = 1080;
     public const int Preset4kWidth = 3840;
     public const int Preset4kHeight = 2160;
+
+    /// <summary>Width share of the canonical 100:R aspect ratio specification.</summary>
+    public const decimal AspectRatioBasePercent = 100m;
+
+    /// <summary>Minimum allowed height percentage R relative to Width=100 (10:1 landscape).</summary>
+    public const decimal MinAspectRatioPercent = 10m;
+
+    /// <summary>Maximum allowed height percentage R relative to Width=100 (1:10 portrait).</summary>
+    public const decimal MaxAspectRatioPercent = 1000m;
+
+    /// <summary>Default height percentage R relative to Width=100 (2:1 / 100:50).</summary>
+    public const decimal DefaultAspectRatioPercent = 50m;
+
+    /// <summary>Maximum fractional decimal places accepted for aspect ratio R (e.g., 56.25 for 16:9).</summary>
+    public const int AspectRatioDecimalPlaces = 2;
 }

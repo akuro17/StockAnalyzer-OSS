@@ -39,6 +39,8 @@ public sealed class EnglishPublicDocsGuardTests
         Assert.Contains("Replace('](../SKILL/formula_code_reference_policy.md#', '](formula_code_reference_policy.md#')", helper, StringComparison.Ordinal);
         Assert.Contains("Replace('](SKILL/formula_code_reference_policy.md#', '](formula_code_reference_policy.md#')", helper, StringComparison.Ordinal);
         Assert.Contains("Replace('docs/Github/', 'docs/')", helper, StringComparison.Ordinal);
+        Assert.Contains("Replace('../Github/', '../')", helper, StringComparison.Ordinal);
+        Assert.Contains("Replace('](Github/', '](')", helper, StringComparison.Ordinal);
         Assert.Contains("Replace('docs/OSS/', 'docs/ReferenceManual/')", helper, StringComparison.Ordinal);
     }
 
@@ -104,6 +106,18 @@ public sealed class EnglishPublicDocsGuardTests
         Assert.Contains("@(Find-OssNonEnglishLines -Root $TargetDir)", script, StringComparison.Ordinal);
         Assert.Contains("throw \"Japanese characters found in published Markdown", script, StringComparison.Ordinal);
         Assert.Contains("throw \"Specification document missing from the OSS output: $($mapping.Destination)\"", script, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ExportFilesScript_IncludesPagesSiteConfigurationOverridesAndBuildScript()
+    {
+        string script = ReadRepositoryFile(".agent", "skills", "sa_release_file", "scripts", "prepare_oss_files.ps1");
+
+        Assert.Contains("\"mkdocs.yml\"", script, StringComparison.Ordinal);
+        Assert.Contains("\"requirements-docs.txt\"", script, StringComparison.Ordinal);
+        Assert.Contains("\"pages.yml\"", script, StringComparison.Ordinal);
+        Assert.Contains(@".github\pages_overrides", script, StringComparison.Ordinal);
+        Assert.Contains(@".github\scripts\build_pages_docs.py", script, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -9,7 +9,7 @@
 
 ## Visual Reference
 
-![Butterfly Pattern](../../ChartPatterns_Images/03_Harmonic/02_butterfly_pattern.png)
+![Butterfly Pattern](../../ChartPatterns_Images/03_Harmonic/02_butterfly_pattern.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

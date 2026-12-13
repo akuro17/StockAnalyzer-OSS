@@ -793,7 +793,8 @@ public sealed class ToolInfrastructureTests
                 McpTestSupport.EmptyDataConfiguration(emptyRoot),
                 new LogSink(new StringWriter(), quiet: true),
                 enableExecution: true,
-                enableDiscussion: true);
+                enableDiscussion: true,
+                enableChartExport: true);
 
             string[] compressionArgs =
             {

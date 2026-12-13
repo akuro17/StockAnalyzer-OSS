@@ -1,14 +1,16 @@
 using System;
 using System.Threading.Tasks;
+using CommunityToolkit.Mvvm.Messaging;
+using StockAnalyzer.Avalonia.Common;
 using StockAnalyzer.Avalonia.ViewModels;
 using Xunit;
 
 namespace StockAnalyzer.Avalonia.Tests.ViewModels;
 
 /// <summary>
-/// Contract of the chart's symbol check for plain (non vendor-suffixed) symbols: ASCII letters, digits, '-' and '.' up to the chart bound, upper-cased and kept as typed
-/// otherwise; a symbol that fails the check reverts to the previous symbol. The rows were first recorded on the pre-consolidation code, then the non-ASCII rows were
-/// flipped to refusals by the ASCII-only fix. Non-ASCII inputs are written as unicode escapes only.
+/// Contract of the chart's symbol check: plain symbols (ASCII letters, digits, '-' and '.'), vendor-suffixed symbols (<c>=F</c>, <c>=X</c>),
+/// and caret-prefixed index symbols (<c>^&lt;ROOT&gt;</c> with ASCII letters/digits) up to the chart bound, upper-cased and kept;
+/// any symbol that fails the check reverts to the previous symbol. Non-ASCII inputs are written as unicode escapes only.
 /// </summary>
 public class ChartViewModelSymbolFormatCharacterisationTests : IDisposable
 {
@@ -40,9 +42,25 @@ public class ChartViewModelSymbolFormatCharacterisationTests : IDisposable
     [InlineData("7203-T", "7203-T")]
     [InlineData("A", "A")]
     [InlineData("  AAPL  ", "AAPL")] // trimmed
-    public async Task PlainSymbol_IsAcceptedAndUpperCased(string typed, string expected)
+    [InlineData("^GSPC", "^GSPC")]
+    [InlineData("^gspc", "^GSPC")]
+    [InlineData("  ^gspc  ", "^GSPC")]
+    [InlineData("^N225", "^N225")]
+    public async Task PlainAndIndexSymbols_AreAcceptedAndUpperCased(string typed, string expected)
     {
         Assert.Equal(expected, await SymbolAfterTypingAsync(typed));
+    }
+
+    [Fact]
+    public async Task TickerSelectedMessage_WithCaretIndex_SynchronizesChartSymbol()
+    {
+        _sut.Symbol = BaseSymbol;
+        await ChartViewModelTestWaits.AwaitLoadsAsync(_sut);
+
+        _sut.Messenger.Send(new TickerSelectedMessage("^GSPC"));
+        await ChartViewModelTestWaits.AwaitLoadsAsync(_sut);
+
+        Assert.Equal("^GSPC", _sut.Symbol);
     }
 
     [Theory]
@@ -57,10 +75,30 @@ public class ChartViewModelSymbolFormatCharacterisationTests : IDisposable
     }
 
     [Theory]
+    [InlineData(ChartBound - 1, true)]
+    [InlineData(ChartBound, true)]
+    [InlineData(ChartBound + 1, false)]
+    public async Task IndexSymbol_FollowsTheChartLengthBound(int length, bool accepted)
+    {
+        string typed = "^" + new string('A', length - 1);
+
+        Assert.Equal(accepted ? typed : BaseSymbol, await SymbolAfterTypingAsync(typed));
+    }
+
+    [Theory]
     [InlineData("A_B")]
     [InlineData("A B")]
     [InlineData("A@B")]
-    [InlineData("^GSPC")]
+    [InlineData("^")]
+    [InlineData("^^GSPC")]
+    [InlineData("A^GSPC")]
+    [InlineData("^CL=F")]
+    [InlineData("^GSPC=X")]
+    [InlineData("^GSPC.")]
+    [InlineData("^GSPC-T")]
+    [InlineData("^.")]
+    [InlineData("^..")]
+    [InlineData("^-")]
     [InlineData("\uFF21\uFF22")]   // full-width letters
     [InlineData("\u0131")]         // LATIN SMALL LETTER DOTLESS I
     [InlineData("\u017F")]         // LATIN SMALL LETTER LONG S
@@ -69,6 +107,7 @@ public class ChartViewModelSymbolFormatCharacterisationTests : IDisposable
     [InlineData("A\u212A")]
     [InlineData("\u0130")]         // LATIN CAPITAL LETTER I WITH DOT ABOVE
     [InlineData("A\u0130")]
+    [InlineData("^\u0130")]
     public async Task OtherCharacters_RevertToThePreviousSymbol(string typed)
     {
         Assert.Equal(BaseSymbol, await SymbolAfterTypingAsync(typed));

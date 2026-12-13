@@ -9,7 +9,7 @@
 
 ## Visual Reference
 
-![Double Top / Double Bottom](../../ChartPatterns_Images/01_Pattern_Recognition/02_double_top_bottom.png)
+![Double Top / Double Bottom](../../ChartPatterns_Images/01_Pattern_Recognition/02_double_top_bottom.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

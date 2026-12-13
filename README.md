@@ -1,6 +1,8 @@
-# StockAnalyzer
+# StockAnalyzer — Open-Source Stock Analysis, Charting & Backtesting Desktop App
 
 StockAnalyzer is an open-source, cross-platform desktop application for stock analysis, technical charting, screening, and portfolio management. It is built with .NET 8 and Avalonia UI, leveraging Python to provide advanced analytical services.
+
+![StockAnalyzer desktop candlestick chart for S&P 500 (^GSPC) with moving average overlays, volume histogram, drawing toolbar, and market data panel](docs/images/chart_overview.webp)
 
 ---
 
@@ -16,9 +18,10 @@ StockAnalyzer is an open-source, cross-platform desktop application for stock an
 
 ## Download
 
-Pre-built development binaries are available on GitHub Releases:
+Pre-built cross-platform binaries and release archives are published on GitHub Releases:
 
-- [StockAnalyzer OSS - Development Build (`latest-dev`)](https://github.com/akuro17/StockAnalyzer-OSS/releases/tag/latest-dev)
+- [StockAnalyzer OSS Releases](https://github.com/akuro17/StockAnalyzer-OSS/releases) (all official builds and release notes)
+- [Latest Official Release](https://github.com/akuro17/StockAnalyzer-OSS/releases/latest) (recommended latest stable release)
 
 Release archives are published as `StockAnalyzer-<rid>-<mode>.zip` for `win-x64`, `linux-x64`, and `osx-x64` in two packaging modes:
 
@@ -159,20 +162,30 @@ Data/
 └── Weekly/               # Weekly aggregated OHLCV data (Parquet)
 ```
 
-> [!TIP]
-> For step-by-step instructions on adding tickers via Tools > Add Ticker (or bulk CSV/TXT import) and monitoring market data downloads in Sync Progress, see the [Add Ticker and Sync Guide](https://github.com/akuro17/StockAnalyzer-OSS/blob/main/docs/add-ticker-and-sync.md).
+## Documentation
 
-> [!TIP]
-> For detailed instructions on chart drawing shortcut keys, editing controls, and configuring custom icon stamps in `Data/Drawings/Icon/`, see the [Drawing Tools Guide](https://github.com/akuro17/StockAnalyzer-OSS/blob/main/docs/DRAWING_TOOLS_GUIDE.md).
+Explore the technical guides, reference manuals, and mathematical specifications:
 
-> [!TIP]
-> For Model Context Protocol (MCP) server options, command-line usage, tool schemas, and copy-pasteable execution examples, see the [MCP Server Command Reference](https://github.com/akuro17/StockAnalyzer-OSS/blob/main/docs/MCP_SERVER_COMMAND_REFERENCE.md).
+### User Guides & Configuration
+- [Add Ticker and Sync Guide](docs/add-ticker-and-sync.md) — Step-by-step instructions for adding tickers via **Tools > Add Ticker** (or bulk CSV/TXT import) and monitoring downloads in **Sync Progress**.
+- [Chart Drawing Tools Guide](docs/DRAWING_TOOLS_GUIDE.md) — Interactive drawing shortcuts, editing controls, analytical parameters, and custom icon stamps under `Data/Drawings/Icon/`.
+- [Training and Reinforcement Learning Guide](docs/TRAINING_AND_REINFORCEMENT_LEARNING_GUIDE.md) — Configuration and output artifact reference for **Training Wizard**, **Reinforcement Learning**, and **Portfolio Reinforcement Learning**.
+- [Configuration & Template Reference Manual](docs/ReferenceManual/README.md) — Definitive schemas and property tables for `appsettings.json`, workspace files, settings, and domain templates.
 
-> [!TIP]
-> For the settings of Training Wizard, Reinforcement Learning and Portfolio Reinforcement Learning and for how to use the files they create, see the [Training and Reinforcement Learning Guide](https://github.com/akuro17/StockAnalyzer-OSS/blob/main/docs/TRAINING_AND_REINFORCEMENT_LEARNING_GUIDE.md).
+### MCP Server & AI Client Integration
+- [StockAnalyzer MCP server tools](docs/MCP/README.md) — Browse the full catalog of MCP tool specifications and token-saving presets for AI client integration.
+- [MCP Server Command & CLI Reference](docs/MCP_SERVER_COMMAND_REFERENCE.md) — Command-line flags, configuration limits, error codes, and multi-agent discussion protocol.
 
-> [!TIP]
-> For detailed schema specifications, property tables, and editing guides for configuration and template files, see the [Configuration & Template Reference Manual](https://github.com/akuro17/StockAnalyzer-OSS/blob/main/docs/ReferenceManual/README.md).
+### Mathematical & Architecture Specifications
+- [Chart Patterns & Market Structure Specifications](docs/ChartPatterns/README.md) — Complete catalog of geometric, harmonic, wave, market-structure, and candlestick pattern specifications.
+- [Algorithmic Chart Pattern Detection](docs/ChartPatterns/00_COMMON_MATHEMATICAL_DEFINITIONS.md) — Shared OHLCV integrity rules, strict causality contracts, ATR/SMA context definitions, and pattern lifecycle states.
+- [Technical Indicator Formula Reference](docs/indicators_formulas.md) — Detailed mathematical definitions and test cases for registered technical indicators.
+- [StockAnalyzer API Specification](docs/API_SPECIFICATION.md) — Core calculation engines, backtest simulation contracts, and infrastructure specifications.
+
+### Project Governance & History
+- [Changelog](CHANGELOG.md) — Release history and notable changes.
+- [Contributing Guide](CONTRIBUTING.md) — Architecture standards, testing workflow, and pull request process.
+- [Security Policy](SECURITY.md) — Private vulnerability reporting and AI-centric security model.
 
 ---
 
@@ -233,6 +246,14 @@ This project relies on several key libraries:
 - yfinance (Apache 2.0)
 
 See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for a complete list and license texts.
+
+---
+
+## Disclaimer (Not Financial Advice)
+
+> [!WARNING]
+> StockAnalyzer, including all technical indicators, chart pattern detections, screeners, backtests, and machine learning / reinforcement learning outputs, is provided strictly for **informational, educational, and research purposes**.
+> These numbers are model outputs for research, not advice. Nothing in this software or its documentation constitutes financial, investment, trading, tax, or legal advice, and past simulated or historical results do not guarantee future performance. Users are solely responsible for their own investment decisions and risk management.
 
 ---
 

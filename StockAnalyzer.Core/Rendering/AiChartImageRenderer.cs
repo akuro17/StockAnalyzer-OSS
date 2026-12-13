@@ -1,34 +1,81 @@
 using System.Globalization;
 using System.Text;
 using SkiaSharp;
+using StockAnalyzer.Core.Models;
 
 namespace StockAnalyzer.Core.Rendering;
 
 /// <summary>
-/// Draws the headless AI chart image: price panel (grid, candles, overlay lines, markers, legend), volume panel, oscillator panels, axis labels, PNG. It has no state, reads no setting
-/// and no theme, and draws the same pixels for the same request. Every Skia object lives for one call only (<c>using</c>); the token is checked between the steps.
+/// Draws headless chart images: optional header band, price panel (grid, candles, overlay lines, markers, legend), volume panel, oscillator panels, axis labels, and PNG.
+/// Style decisions are injected exclusively through <see cref="ChartRenderProfile"/> (palette, series style assigner, text policy, header renderer) with zero style branching inside the renderer.
+/// Every Skia drawing object lives for one call only (<c>using</c>); the cancellation token is checked between steps.
 /// Shapes with straight horizontal or vertical edges (bodies, wicks, grid, borders, volume bars) are whole-pixel rectangles without anti-aliasing; lines, markers and text are anti-aliased.
 /// </summary>
 public static class AiChartImageRenderer
 {
+    /// <summary>Maximum allowed image width or height in pixels.</summary>
+    public const int MaxImageDimensionPx = 4096;
+
+    /// <summary>Maximum allowed RGBA8888 backing surface size in bytes (64 MiB).</summary>
+    public const long MaxPixelBufferBytes = 67_108_864L;
+
+    /// <summary>Maximum absolute bar-index coordinate permitted on a saved drawing control point.</summary>
+    public const double MaxDrawingBarIndexAbs = 1_000_000d;
+
+    /// <summary>Warning code emitted when a non-linear price scale is requested and rendered with linear fallback.</summary>
+    public const string LogScaleFallbackWarning = "LOG_SCALE_NOT_SUPPORTED_FALLBACK_LINEAR";
+
+    private static readonly float[] DashIntervals = [6f, 3f];
+    private static readonly float[] DotIntervals = [2f, 3f];
+    private static readonly int[] SingleDateIndex = [0];
+
+    /// <summary>Renders using the fixed "AiRecognitionV1" profile.</summary>
     public static AiChartImageResult Render(AiChartImageRequest request, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(request);
+        using ChartRenderProfile profile = ChartRenderProfile.CreateAiRecognitionV1(request.Background);
+        return Render(request, profile, cancellationToken);
+    }
+
+    /// <summary>Renders using an injected immutable 4-axis <see cref="ChartRenderProfile"/>.</summary>
+    public static AiChartImageResult Render(AiChartImageRequest request, ChartRenderProfile profile, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(profile);
+        profile.ThrowIfDisposed();
+
         IReadOnlyList<CandleData> candles = request.Candles;
         if (candles.Count == 0)
         {
             throw new ArgumentException("At least one candle.", nameof(request));
         }
 
+        IReadOnlyList<AiChartOverlay> overlays = request.Overlays ?? Array.Empty<AiChartOverlay>();
         IReadOnlyList<AiChartOscillator> oscillators = request.Oscillators ?? Array.Empty<AiChartOscillator>();
         IReadOnlyList<AiChartMarker> markers = request.Markers ?? Array.Empty<AiChartMarker>();
         IReadOnlyList<AiChartDrawing> drawings = request.Drawings ?? Array.Empty<AiChartDrawing>();
-        ValidateRequest(request, candles.Count, oscillators, markers, drawings);
+        int headerHeightPx = profile.HeaderRenderer.HeaderHeightPx;
 
-        var layout = AiChartLayout.Create(request.WidthPx, request.HeightPx, request.IncludeVolume, oscillators.Count);
+        ValidateRequest(request, candles.Count, overlays, oscillators, markers, drawings, headerHeightPx);
+
+        List<string>? warnings = null;
+        if (request.PriceScale != PriceScaleType.Linear)
+        {
+            warnings = new List<string>(1) { LogScaleFallbackWarning };
+        }
+
+        var layout = AiChartLayout.Create(request.WidthPx, request.HeightPx, request.IncludeVolume, oscillators.Count, headerHeightPx);
         AiChartPanelRect pricePanel = layout.PricePanel;
+        ChartRenderPalette palette = profile.Palette;
 
-        IReadOnlyList<AiChartStyledLine> overlayLines = AiChartLineAssigner.AssignOverlays(request.Overlays ?? Array.Empty<AiChartOverlay>());
-        (decimal priceMin, decimal priceMax) = AiChartPriceRange.Compute(candles, overlayLines.Select(l => l.Values), pricePanel.HeightPx);
+        IReadOnlyList<AiChartStyledLine> overlayLines = profile.SeriesAssigner.AssignOverlays(overlays);
+        var overlayValueSeries = new List<IReadOnlyList<decimal?>>(overlayLines.Count);
+        for (int i = 0; i < overlayLines.Count; i++)
+        {
+            overlayValueSeries.Add(overlayLines[i].Values);
+        }
+
+        (decimal priceMin, decimal priceMax) = AiChartPriceRange.Compute(candles, overlayValueSeries, pricePanel.HeightPx);
         var priceTransform = new AiChartPlotTransform(layout.PlotLeftPx, pricePanel.TopPx, layout.PlotWidthPx, pricePanel.HeightPx, priceMin, priceMax, candles.Count);
 
         AiChartPanelRect? volumePanel = request.IncludeVolume ? layout.Panels[1] : null;
@@ -42,9 +89,15 @@ public static class AiChartImageRenderer
         for (int i = 0; i < oscillators.Count; i++)
         {
             AiChartPanelRect rect = layout.Panels[firstOscillatorPanel + i];
-            IReadOnlyList<AiChartStyledLine> lines = AiChartLineAssigner.AssignOscillator(oscillators[i]);
+            IReadOnlyList<AiChartStyledLine> lines = profile.SeriesAssigner.AssignOscillator(oscillators[i]);
+            var oscValueSeries = new List<IReadOnlyList<decimal?>>(lines.Count);
+            for (int j = 0; j < lines.Count; j++)
+            {
+                oscValueSeries.Add(lines[j].Values);
+            }
+
             (decimal min, decimal max) = AiChartPriceRange.ComputeOscillator(
-                lines.Select(l => l.Values),
+                oscValueSeries,
                 oscillators[i].FixedMin,
                 oscillators[i].FixedMax,
                 oscillators[i].IncludeZeroBaseline,
@@ -55,72 +108,94 @@ public static class AiChartImageRenderer
 
         int bodyWidth = BodyWidthPx(priceTransform.RawBodyWidthPx);
         List<AiChartBarPosition> bars = Positions(candles, priceTransform);
+        IReadOnlyList<int> dateIndices = DateLabelIndices(layout.PlotWidthPx, bars.Count);
 
         using SKSurface surface = SKSurface.Create(new SKImageInfo(request.WidthPx, request.HeightPx, SKColorType.Rgba8888, SKAlphaType.Premul))
             ?? throw new InvalidOperationException("SkiaSharp could not create a drawing surface for the image.");
         SKCanvas canvas = surface.Canvas;
-        canvas.Clear(AiChartImageStyle.Color(AiChartImageStyle.BackgroundHex(request.Background)));
-
-        using var fill = new SKPaint { Style = SKPaintStyle.Fill, IsAntialias = false };
-        using var font = new SKFont(SKTypeface.Default, AiChartImageStyle.FontSizePx);
-        // The paint carries the same typeface and size as the font, because the text is measured through the paint.
-        using var textPaint = new SKPaint
-        {
-            Color = AiChartImageStyle.Color(AiChartImageStyle.TextHex),
-            IsAntialias = true,
-            Typeface = SKTypeface.Default,
-            TextSize = AiChartImageStyle.FontSizePx,
-        };
+        canvas.Clear(palette.Background.ToSKColor());
 
         cancellationToken.ThrowIfCancellationRequested();
-        DrawGridAndBorders(canvas, fill, layout, bars);
-        foreach (OscillatorPanel panel in oscillatorPanels)
+        profile.HeaderRenderer.Draw(canvas, layout, palette, profile.TextPolicy, request.HeaderMetadata, candles);
+
+        using var fill = new SKPaint { Style = SKPaintStyle.Fill, IsAntialias = false };
+
+        cancellationToken.ThrowIfCancellationRequested();
+        DrawGridAndBorders(canvas, fill, palette, layout, bars, dateIndices);
+        for (int i = 0; i < oscillatorPanels.Count; i++)
         {
-            DrawZeroLine(canvas, panel, layout);
+            DrawZeroLine(canvas, palette, oscillatorPanels[i], layout);
         }
 
         cancellationToken.ThrowIfCancellationRequested();
         if (volumeTransform is not null && volumePanel is { } volume)
         {
-            DrawVolume(canvas, fill, candles, volumeTransform, volume, bars, bodyWidth);
+            DrawVolume(canvas, fill, palette, candles, volumeTransform, volume, bars, bodyWidth);
         }
 
-        foreach (AiChartCloud cloud in (request.Overlays ?? Array.Empty<AiChartOverlay>()).Select(o => o.Cloud).OfType<AiChartCloud>())
+        for (int i = 0; i < overlays.Count; i++)
         {
-            DrawCloud(canvas, pricePanel, priceTransform, cloud, bars);
+            if (overlays[i].Cloud is { } cloud)
+            {
+                DrawCloud(canvas, palette, pricePanel, priceTransform, cloud, bars);
+            }
         }
 
-        DrawCandles(canvas, fill, candles, bars, bodyWidth);
+        DrawCandles(canvas, fill, palette, candles, bars, bodyWidth);
         cancellationToken.ThrowIfCancellationRequested();
 
         DrawLines(canvas, pricePanel, priceTransform, overlayLines, bars);
-        IReadOnlyList<AiChartDrawingPlacement> placements = AiChartSavedDrawingRenderer.Draw(canvas, pricePanel, priceTransform, drawings, cancellationToken);
-        DrawMarkers(canvas, pricePanel, candles, bars, markers);
-        foreach (OscillatorPanel panel in oscillatorPanels)
+        IReadOnlyList<AiChartDrawingPlacement> placements = AiChartSavedDrawingRenderer.Draw(
+            canvas,
+            pricePanel,
+            priceTransform,
+            drawings,
+            palette.SavedDrawing.ToSKColor(),
+            cancellationToken);
+        DrawMarkers(canvas, palette, pricePanel, bars, markers);
+        for (int i = 0; i < oscillatorPanels.Count; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            OscillatorPanel panel = oscillatorPanels[i];
             if (panel.Oscillator.HistogramValues is { } histogram)
             {
-                DrawHistogram(canvas, panel, histogram, bars, bodyWidth);
+                DrawHistogram(canvas, fill, palette, panel, histogram, bars, bodyWidth);
             }
 
             DrawLines(canvas, panel.Rect, panel.Transform, panel.Lines, bars);
         }
 
-        var legend = new List<AiChartLegendEntry>();
-        foreach (AiChartStyledLine line in overlayLines.Concat(oscillatorPanels.SelectMany(p => p.Lines)))
+        int totalLegendCount = overlayLines.Count;
+        for (int i = 0; i < oscillatorPanels.Count; i++)
         {
+            totalLegendCount += oscillatorPanels[i].Lines.Count;
+        }
+
+        var legend = new List<AiChartLegendEntry>(totalLegendCount);
+        for (int i = 0; i < overlayLines.Count; i++)
+        {
+            AiChartStyledLine line = overlayLines[i];
             legend.Add(new AiChartLegendEntry(line.Label, line.ColorHex, line.LineStyle, line.WidthPx, line.Shape));
         }
 
-        int legendDrawn = DrawLegend(canvas, font, textPaint, layout, legend);
-        DrawAxisLabels(canvas, font, textPaint, layout, priceTransform, volumePanel, volumeMax, oscillatorPanels, bars);
+        for (int i = 0; i < oscillatorPanels.Count; i++)
+        {
+            IReadOnlyList<AiChartStyledLine> oscLines = oscillatorPanels[i].Lines;
+            for (int j = 0; j < oscLines.Count; j++)
+            {
+                AiChartStyledLine line = oscLines[j];
+                legend.Add(new AiChartLegendEntry(line.Label, line.ColorHex, line.LineStyle, line.WidthPx, line.Shape));
+            }
+        }
+
+        int legendDrawn = DrawLegend(canvas, palette, profile.TextPolicy, layout, legend);
+        DrawAxisLabels(canvas, palette, profile.TextPolicy, layout, priceTransform, volumePanel, volumeMax, oscillatorPanels, bars, dateIndices);
 
         using SKImage image = surface.Snapshot();
         using SKData data = image.Encode(SKEncodedImageFormat.Png, AiChartImageStyle.PngQuality);
         byte[] png = data.ToArray();
 
-        var panels = new List<AiChartPanelInfo>
+        var panels = new List<AiChartPanelInfo>(1 + (volumePanel.HasValue ? 1 : 0) + oscillatorPanels.Count)
         {
             new("price", AiChartPanelKind.Price, pricePanel.TopPx, pricePanel.BottomPx, priceMin, priceMax),
         };
@@ -129,8 +204,9 @@ public static class AiChartImageRenderer
             panels.Add(new AiChartPanelInfo("volume", AiChartPanelKind.Volume, v.TopPx, v.BottomPx, volumeMin, volumeMax));
         }
 
-        foreach (OscillatorPanel panel in oscillatorPanels)
+        for (int i = 0; i < oscillatorPanels.Count; i++)
         {
+            OscillatorPanel panel = oscillatorPanels[i];
             panels.Add(new AiChartPanelInfo(panel.Oscillator.Id, AiChartPanelKind.Oscillator, panel.Rect.TopPx, panel.Rect.BottomPx, panel.Min, panel.Max));
         }
 
@@ -143,7 +219,7 @@ public static class AiChartImageRenderer
             pricePanel.BottomPx,
             AiChartPlotTransform.Snap(priceTransform.BarSpacingPx),
             bars[0].XPx);
-        return new AiChartImageResult(png, request.WidthPx, request.HeightPx, axes, panels, bars, legend, legendDrawn, drawings.Count > 0 ? placements : null);
+        return new AiChartImageResult(png, request.WidthPx, request.HeightPx, axes, panels, bars, legend, legendDrawn, drawings.Count > 0 ? placements : null, warnings);
     }
 
     private sealed record OscillatorPanel(
@@ -157,21 +233,39 @@ public static class AiChartImageRenderer
     private static void ValidateRequest(
         AiChartImageRequest request,
         int barCount,
+        IReadOnlyList<AiChartOverlay> overlays,
         IReadOnlyList<AiChartOscillator> oscillators,
         IReadOnlyList<AiChartMarker> markers,
-        IReadOnlyList<AiChartDrawing> drawings)
+        IReadOnlyList<AiChartDrawing> drawings,
+        int headerHeightPx)
     {
-        AiChartSizeCheck check = AiChartLayout.CheckSize(request.WidthPx, request.HeightPx, barCount, request.IncludeVolume, oscillators.Count);
+        if (request.WidthPx > MaxImageDimensionPx || request.HeightPx > MaxImageDimensionPx)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(request),
+                $"Image dimensions {request.WidthPx}x{request.HeightPx} exceed the maximum allowed {MaxImageDimensionPx}x{MaxImageDimensionPx} pixels.");
+        }
+
+        long pixelBufferBytes = (long)request.WidthPx * request.HeightPx * 4L;
+        if (request.WidthPx > 0 && request.HeightPx > 0 && pixelBufferBytes > MaxPixelBufferBytes)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(request),
+                $"Image pixel buffer ({pixelBufferBytes} bytes) exceeds the maximum allowed {MaxPixelBufferBytes} bytes.");
+        }
+
+        AiChartSizeCheck check = AiChartLayout.CheckSize(request.WidthPx, request.HeightPx, barCount, request.IncludeVolume, oscillators.Count, headerHeightPx);
         if (!check.IsValid)
         {
             throw new ArgumentException($"The image size {request.WidthPx}x{request.HeightPx} does not hold {barCount} bars with these panels; check AiChartLayout.CheckSize first.", nameof(request));
         }
 
-        foreach (AiChartOverlay overlay in request.Overlays ?? Array.Empty<AiChartOverlay>())
+        for (int i = 0; i < overlays.Count; i++)
         {
-            foreach (AiChartLineSeries series in overlay.Series)
+            AiChartOverlay overlay = overlays[i];
+            for (int j = 0; j < overlay.Series.Count; j++)
             {
-                RequireWindowLength(series, barCount, overlay.Id);
+                RequireWindowLength(overlay.Series[j], barCount, overlay.Id);
             }
 
             if (overlay.Cloud is { } cloud && (cloud.SpanA.Count != barCount || cloud.SpanB.Count != barCount))
@@ -180,11 +274,12 @@ public static class AiChartImageRenderer
             }
         }
 
-        foreach (AiChartOscillator oscillator in oscillators)
+        for (int i = 0; i < oscillators.Count; i++)
         {
-            foreach (AiChartLineSeries series in oscillator.Series)
+            AiChartOscillator oscillator = oscillators[i];
+            for (int j = 0; j < oscillator.Series.Count; j++)
             {
-                RequireWindowLength(series, barCount, oscillator.Id);
+                RequireWindowLength(oscillator.Series[j], barCount, oscillator.Id);
             }
 
             if (oscillator.HistogramValues is { } histogram && histogram.Count != barCount)
@@ -193,16 +288,18 @@ public static class AiChartImageRenderer
             }
         }
 
-        foreach (AiChartMarker marker in markers)
+        for (int i = 0; i < markers.Count; i++)
         {
+            AiChartMarker marker = markers[i];
             if (marker.BarIndex < 0 || marker.BarIndex >= barCount)
             {
                 throw new ArgumentException($"A marker names bar {marker.BarIndex}, outside the {barCount} drawn bars.", nameof(request));
             }
         }
 
-        foreach (AiChartDrawing drawing in drawings)
+        for (int i = 0; i < drawings.Count; i++)
         {
+            AiChartDrawing drawing = drawings[i];
             int needed = drawing.Kind switch
             {
                 AiChartDrawingKind.HorizontalLine or AiChartDrawingKind.VerticalLine => 1,
@@ -213,6 +310,17 @@ public static class AiChartImageRenderer
             if (drawing.Points.Count != needed)
             {
                 throw new ArgumentException($"A {drawing.Kind} needs {needed} point(s), not {drawing.Points.Count}.", nameof(request));
+            }
+
+            for (int p = 0; p < drawing.Points.Count; p++)
+            {
+                double barIndex = drawing.Points[p].BarIndex;
+                if (!double.IsFinite(barIndex) || Math.Abs(barIndex) > MaxDrawingBarIndexAbs)
+                {
+                    throw new ArgumentException(
+                        $"A {drawing.Kind} point has an invalid BarIndex ({barIndex}); value must be finite and within +/-{MaxDrawingBarIndexAbs}.",
+                        nameof(request));
+                }
             }
         }
     }
@@ -274,31 +382,41 @@ public static class AiChartImageRenderer
         _ => AiChartImageStyle.OscillatorTickFractions,
     };
 
-    private static void DrawGridAndBorders(SKCanvas canvas, SKPaint fill, AiChartLayout layout, IReadOnlyList<AiChartBarPosition> bars)
+    private static void DrawGridAndBorders(
+        SKCanvas canvas,
+        SKPaint fill,
+        ChartRenderPalette palette,
+        AiChartLayout layout,
+        IReadOnlyList<AiChartBarPosition> bars,
+        IReadOnlyList<int> dateIndices)
     {
-        SKColor grid = AiChartImageStyle.Color(AiChartImageStyle.GridHex);
-        SKColor border = AiChartImageStyle.Color(AiChartImageStyle.BorderHex);
+        SKColor grid = palette.Grid.ToSKColor();
+        SKColor border = palette.Border.ToSKColor();
         int left = layout.PlotLeftPx;
         int width = layout.PlotWidthPx;
 
-        foreach (AiChartPanelRect panel in layout.Panels)
+        for (int p = 0; p < layout.Panels.Count; p++)
         {
-            foreach (decimal fraction in GridFractions(panel.Kind))
+            AiChartPanelRect panel = layout.Panels[p];
+            IReadOnlyList<decimal> fractions = GridFractions(panel.Kind);
+            for (int f = 0; f < fractions.Count; f++)
             {
-                FillRect(canvas, fill, left, TickRow(panel, fraction), width, AiChartImageStyle.GridWidthPx, grid);
+                FillRect(canvas, fill, left, TickRow(panel, fractions[f]), width, AiChartImageStyle.GridWidthPx, grid);
             }
         }
 
         // Vertical grid lines at the date labels, over the whole stack of panels.
         int top = layout.Panels[0].TopPx;
         int bottom = layout.Panels[^1].BottomPx;
-        foreach (int index in DateLabelIndices(layout.PlotWidthPx, bars.Count))
+        for (int i = 0; i < dateIndices.Count; i++)
         {
+            int index = dateIndices[i];
             FillRect(canvas, fill, AiChartPlotTransform.PixelOf(bars[index].XPx), top, AiChartImageStyle.GridWidthPx, bottom - top, grid);
         }
 
-        foreach (AiChartPanelRect panel in layout.Panels)
+        for (int p = 0; p < layout.Panels.Count; p++)
         {
+            AiChartPanelRect panel = layout.Panels[p];
             int b = AiChartImageStyle.BorderWidthPx;
             FillRect(canvas, fill, left, panel.TopPx, width, b, border);
             FillRect(canvas, fill, left, panel.BottomPx - b, width, b, border);
@@ -312,7 +430,7 @@ public static class AiChartImageRenderer
         => Math.Clamp(panel.BottomPx - (int)Math.Round(panel.HeightPx * fraction, MidpointRounding.AwayFromZero), panel.TopPx, panel.BottomPx - 1);
 
     /// <summary>A dashed line at zero in an oscillator panel that asks for a zero baseline, when zero is inside its range.</summary>
-    private static void DrawZeroLine(SKCanvas canvas, OscillatorPanel panel, AiChartLayout layout)
+    private static void DrawZeroLine(SKCanvas canvas, ChartRenderPalette palette, OscillatorPanel panel, AiChartLayout layout)
     {
         if (!panel.Oscillator.IncludeZeroBaseline || panel.Min >= 0m || panel.Max <= 0m)
         {
@@ -324,19 +442,26 @@ public static class AiChartImageRenderer
         {
             Style = SKPaintStyle.Stroke,
             IsAntialias = false,
-            Color = AiChartImageStyle.Color(AiChartImageStyle.GridHex),
+            Color = palette.ZeroLine.ToSKColor(),
             StrokeWidth = AiChartImageStyle.GridWidthPx,
         };
         using SKPathEffect? effect = DashEffect(AiChartLineStyle.Dash);
         paint.PathEffect = effect;
-        canvas.DrawLine(layout.PlotLeftPx, y, layout.PlotRightPx, y, paint);
+        try
+        {
+            canvas.DrawLine(layout.PlotLeftPx, y, layout.PlotRightPx, y, paint);
+        }
+        finally
+        {
+            paint.PathEffect = null;
+        }
     }
 
-    private static void DrawCandles(SKCanvas canvas, SKPaint fill, IReadOnlyList<CandleData> candles, IReadOnlyList<AiChartBarPosition> bars, int bodyWidth)
+    private static void DrawCandles(SKCanvas canvas, SKPaint fill, ChartRenderPalette palette, IReadOnlyList<CandleData> candles, IReadOnlyList<AiChartBarPosition> bars, int bodyWidth)
     {
-        SKColor up = AiChartImageStyle.Color(AiChartImageStyle.UpHex);
-        SKColor down = AiChartImageStyle.Color(AiChartImageStyle.DownHex);
-        SKColor doji = AiChartImageStyle.Color(AiChartImageStyle.DojiHex);
+        SKColor up = palette.Up.ToSKColor();
+        SKColor down = palette.Down.ToSKColor();
+        SKColor doji = palette.Doji.ToSKColor();
         int half = (bodyWidth - 1) / 2;
 
         for (int i = 0; i < candles.Count; i++)
@@ -361,24 +486,29 @@ public static class AiChartImageRenderer
     private static void DrawVolume(
         SKCanvas canvas,
         SKPaint fill,
+        ChartRenderPalette palette,
         IReadOnlyList<CandleData> candles,
         AiChartPlotTransform transform,
         AiChartPanelRect panel,
         IReadOnlyList<AiChartBarPosition> bars,
         int bodyWidth)
     {
-        SKColor color = AiChartImageStyle.Color(AiChartImageStyle.VolumeHex);
+        SKColor upColor = palette.VolumeUp.ToSKColor();
+        SKColor downColor = palette.VolumeDown.ToSKColor();
+        SKColor neutralColor = palette.VolumeNeutral.ToSKColor();
         int half = (bodyWidth - 1) / 2;
         int inner = AiChartImageStyle.BorderWidthPx;
         int floor = panel.BottomPx - inner;
         for (int i = 0; i < candles.Count; i++)
         {
-            if (candles[i].Volume <= 0)
+            CandleData c = candles[i];
+            if (c.Volume <= 0)
             {
                 continue;
             }
 
-            int topRow = Math.Clamp(AiChartPlotTransform.PixelOf(AiChartPlotTransform.Snap(transform.YPx(candles[i].Volume))), panel.TopPx + inner, floor - 1);
+            SKColor color = c.Close > c.Open ? upColor : c.Close < c.Open ? downColor : neutralColor;
+            int topRow = Math.Clamp(AiChartPlotTransform.PixelOf(AiChartPlotTransform.Snap(transform.YPx(c.Volume))), panel.TopPx + inner, floor - 1);
             FillRect(canvas, fill, AiChartPlotTransform.PixelOf(bars[i].XPx) - half, topRow, bodyWidth, floor - topRow, color);
         }
     }
@@ -396,69 +526,87 @@ public static class AiChartImageRenderer
 
         canvas.Save();
         canvas.ClipRect(new SKRect(transform.PlotLeftPx, panel.TopPx, transform.PlotLeftPx + transform.PlotWidthPx, panel.BottomPx));
-        foreach (AiChartStyledLine line in lines)
+
+        using var strokePaint = new SKPaint
         {
+            Style = SKPaintStyle.Stroke,
+            IsAntialias = true,
+            StrokeJoin = SKStrokeJoin.Round,
+        };
+        using var dotPaint = new SKPaint
+        {
+            Style = SKPaintStyle.Fill,
+            IsAntialias = true,
+        };
+        using var path = new SKPath();
+
+        for (int l = 0; l < lines.Count; l++)
+        {
+            AiChartStyledLine line = lines[l];
+            SKColor lineColor = AiChartImageStyle.Color(line.ColorHex);
             if (line.Shape == AiChartLineShape.Dots)
             {
-                DrawDots(canvas, transform, line, bars);
+                DrawDots(canvas, dotPaint, transform, line, lineColor, bars);
                 continue;
             }
 
-            using var paint = new SKPaint
-            {
-                Style = SKPaintStyle.Stroke,
-                IsAntialias = true,
-                Color = AiChartImageStyle.Color(line.ColorHex),
-                StrokeWidth = line.WidthPx,
-                StrokeJoin = SKStrokeJoin.Round,
-                StrokeCap = line.LineStyle == AiChartLineStyle.Solid ? SKStrokeCap.Round : SKStrokeCap.Butt,
-            };
+            strokePaint.Color = lineColor;
+            strokePaint.StrokeWidth = line.WidthPx;
+            strokePaint.StrokeCap = line.LineStyle == AiChartLineStyle.Solid ? SKStrokeCap.Round : SKStrokeCap.Butt;
+            dotPaint.Color = lineColor;
+
             using SKPathEffect? effect = DashEffect(line.LineStyle);
-            paint.PathEffect = effect;
-            using var path = new SKPath();
-            int runLength = 0;
-            SKPoint single = default;
-            for (int i = 0; i <= line.Values.Count; i++)
+            strokePaint.PathEffect = effect;
+            try
             {
-                decimal? value = i < line.Values.Count ? line.Values[i] : null;
-                if (value is null)
+                path.Rewind();
+                int runLength = 0;
+                SKPoint single = default;
+                for (int i = 0; i <= line.Values.Count; i++)
                 {
-                    if (runLength == 1 && line.LineStyle == AiChartLineStyle.Solid)
+                    decimal? value = i < line.Values.Count ? line.Values[i] : null;
+                    if (value is null)
                     {
-                        using var dot = new SKPaint { Style = SKPaintStyle.Fill, IsAntialias = true, Color = paint.Color };
-                        canvas.DrawCircle(single, line.WidthPx / 2f, dot);
+                        if (runLength == 1 && line.LineStyle == AiChartLineStyle.Solid)
+                        {
+                            canvas.DrawCircle(single, line.WidthPx / 2f, dotPaint);
+                        }
+
+                        runLength = 0;
+                        continue;
                     }
 
-                    runLength = 0;
-                    continue;
+                    var point = new SKPoint(
+                        AiChartPlotTransform.PixelOf(bars[i].XPx) + AiChartImageStyle.PixelCentreOffsetPx,
+                        AiChartPlotTransform.PixelOf(AiChartPlotTransform.Snap(transform.YPx(value.Value))) + AiChartImageStyle.PixelCentreOffsetPx);
+                    if (runLength == 0)
+                    {
+                        path.MoveTo(point);
+                        single = point;
+                    }
+                    else
+                    {
+                        path.LineTo(point);
+                    }
+
+                    runLength++;
                 }
 
-                var point = new SKPoint(
-                    AiChartPlotTransform.PixelOf(bars[i].XPx) + AiChartImageStyle.PixelCentreOffsetPx,
-                    AiChartPlotTransform.PixelOf(AiChartPlotTransform.Snap(transform.YPx(value.Value))) + AiChartImageStyle.PixelCentreOffsetPx);
-                if (runLength == 0)
-                {
-                    path.MoveTo(point);
-                    single = point;
-                }
-                else
-                {
-                    path.LineTo(point);
-                }
-
-                runLength++;
+                canvas.DrawPath(path, strokePaint);
             }
-
-            canvas.DrawPath(path, paint);
+            finally
+            {
+                strokePaint.PathEffect = null;
+            }
         }
 
         canvas.Restore();
     }
 
     /// <summary>One filled circle of the style dot radius at the value of every bar that has one, in the centre of the pixel column and row of the bar and the value (inside the clip of the panel).</summary>
-    private static void DrawDots(SKCanvas canvas, AiChartPlotTransform transform, AiChartStyledLine line, IReadOnlyList<AiChartBarPosition> bars)
+    private static void DrawDots(SKCanvas canvas, SKPaint dotPaint, AiChartPlotTransform transform, AiChartStyledLine line, SKColor color, IReadOnlyList<AiChartBarPosition> bars)
     {
-        using var dot = new SKPaint { Style = SKPaintStyle.Fill, IsAntialias = true, Color = AiChartImageStyle.Color(line.ColorHex) };
+        dotPaint.Color = color;
         for (int i = 0; i < line.Values.Count; i++)
         {
             if (line.Values[i] is not { } value)
@@ -470,7 +618,7 @@ public static class AiChartImageRenderer
                 AiChartPlotTransform.PixelOf(bars[i].XPx) + AiChartImageStyle.PixelCentreOffsetPx,
                 Row(transform, value),
                 AiChartImageStyle.DotRadiusPx,
-                dot);
+                dotPaint);
         }
     }
 
@@ -479,7 +627,7 @@ public static class AiChartImageRenderer
     /// or above the second and in the down colour where it is below (a crossing between the bars splits the quadrilateral at the crossing). Every colour is one path, so the seams between
     /// the quadrilaterals take no extra paint; the fill is the transparent colour of the style, clipped to the price panel. A bar without a value breaks the cloud.
     /// </summary>
-    private static void DrawCloud(SKCanvas canvas, AiChartPanelRect panel, AiChartPlotTransform transform, AiChartCloud cloud, IReadOnlyList<AiChartBarPosition> bars)
+    private static void DrawCloud(SKCanvas canvas, ChartRenderPalette palette, AiChartPanelRect panel, AiChartPlotTransform transform, AiChartCloud cloud, IReadOnlyList<AiChartBarPosition> bars)
     {
         using var bullish = new SKPath();
         using var bearish = new SKPath();
@@ -504,21 +652,21 @@ public static class AiChartImageRenderer
                 float t = (float)(d0 / (d0 - d1));
                 float xc = x0 + ((x1 - x0) * t);
                 float yc = ya0 + ((ya1 - ya0) * t);
-                AddPolygon(d0 > 0m ? bullish : bearish, (x0, ya0), (xc, yc), (x0, yb0));
-                AddPolygon(d1 > 0m ? bullish : bearish, (xc, yc), (x1, ya1), (x1, yb1));
+                AddTriangle(d0 > 0m ? bullish : bearish, x0, ya0, xc, yc, x0, yb0);
+                AddTriangle(d1 > 0m ? bullish : bearish, xc, yc, x1, ya1, x1, yb1);
             }
             else
             {
-                AddPolygon(d0 + d1 >= 0m ? bullish : bearish, (x0, ya0), (x1, ya1), (x1, yb1), (x0, yb0));
+                AddQuad(d0 + d1 >= 0m ? bullish : bearish, x0, ya0, x1, ya1, x1, yb1, x0, yb0);
             }
         }
 
         canvas.Save();
         canvas.ClipRect(new SKRect(transform.PlotLeftPx, panel.TopPx, transform.PlotLeftPx + transform.PlotWidthPx, panel.BottomPx));
         using var paint = new SKPaint { Style = SKPaintStyle.Fill, IsAntialias = true };
-        paint.Color = AiChartImageStyle.Color(AiChartImageStyle.CloudBullishHex).WithAlpha(AiChartImageStyle.CloudAlpha);
+        paint.Color = palette.CloudBullish.ToSKColor();
         canvas.DrawPath(bullish, paint);
-        paint.Color = AiChartImageStyle.Color(AiChartImageStyle.CloudBearishHex).WithAlpha(AiChartImageStyle.CloudAlpha);
+        paint.Color = palette.CloudBearish.ToSKColor();
         canvas.DrawPath(bearish, paint);
         canvas.Restore();
     }
@@ -527,14 +675,20 @@ public static class AiChartImageRenderer
     private static float Row(AiChartPlotTransform transform, decimal value)
         => AiChartPlotTransform.PixelOf(AiChartPlotTransform.Snap(transform.YPx(value))) + AiChartImageStyle.PixelCentreOffsetPx;
 
-    private static void AddPolygon(SKPath path, params (float X, float Y)[] points)
+    private static void AddTriangle(SKPath path, float x0, float y0, float x1, float y1, float x2, float y2)
     {
-        path.MoveTo(points[0].X, points[0].Y);
-        for (int i = 1; i < points.Length; i++)
-        {
-            path.LineTo(points[i].X, points[i].Y);
-        }
+        path.MoveTo(x0, y0);
+        path.LineTo(x1, y1);
+        path.LineTo(x2, y2);
+        path.Close();
+    }
 
+    private static void AddQuad(SKPath path, float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3)
+    {
+        path.MoveTo(x0, y0);
+        path.LineTo(x1, y1);
+        path.LineTo(x2, y2);
+        path.LineTo(x3, y3);
         path.Close();
     }
 
@@ -542,16 +696,15 @@ public static class AiChartImageRenderer
     /// The bars of an oscillator histogram, from the zero row to the value row: the width of a candle body, half transparent, in the up colour for a value of zero or more and in the down
     /// colour below zero, inside the borders of the panel; a bar is at least one pixel tall. They are drawn behind the lines of the panel.
     /// </summary>
-    private static void DrawHistogram(SKCanvas canvas, OscillatorPanel panel, IReadOnlyList<decimal?> values, IReadOnlyList<AiChartBarPosition> bars, int bodyWidth)
+    private static void DrawHistogram(SKCanvas canvas, SKPaint fill, ChartRenderPalette palette, OscillatorPanel panel, IReadOnlyList<decimal?> values, IReadOnlyList<AiChartBarPosition> bars, int bodyWidth)
     {
         int half = (bodyWidth - 1) / 2;
         int inner = AiChartImageStyle.BorderWidthPx;
         int minRow = panel.Rect.TopPx + inner;
         int maxRow = panel.Rect.BottomPx - inner;
         int zeroRow = Math.Clamp(AiChartPlotTransform.PixelOf(AiChartPlotTransform.Snap(panel.Transform.YPx(0m))), minRow, maxRow - 1);
-        SKColor nonNegative = AiChartImageStyle.Color(AiChartImageStyle.HistogramNonNegativeHex).WithAlpha(AiChartImageStyle.HistogramAlpha);
-        SKColor negative = AiChartImageStyle.Color(AiChartImageStyle.HistogramNegativeHex).WithAlpha(AiChartImageStyle.HistogramAlpha);
-        using var fill = new SKPaint { Style = SKPaintStyle.Fill, IsAntialias = false };
+        SKColor nonNegative = palette.HistogramNonNegative.ToSKColor();
+        SKColor negative = palette.HistogramNegative.ToSKColor();
         for (int i = 0; i < values.Count; i++)
         {
             if (values[i] is not { } value)
@@ -569,7 +722,7 @@ public static class AiChartImageRenderer
     /// <summary>
     /// Buy markers point up under the low of their bar, sell markers point down over the high; filled triangles of the style's side length in the signal colour, clipped to the price panel.
     /// </summary>
-    private static void DrawMarkers(SKCanvas canvas, AiChartPanelRect panel, IReadOnlyList<CandleData> candles, IReadOnlyList<AiChartBarPosition> bars, IReadOnlyList<AiChartMarker> markers)
+    private static void DrawMarkers(SKCanvas canvas, ChartRenderPalette palette, AiChartPanelRect panel, IReadOnlyList<AiChartBarPosition> bars, IReadOnlyList<AiChartMarker> markers)
     {
         if (markers.Count == 0)
         {
@@ -580,12 +733,14 @@ public static class AiChartImageRenderer
         float height = side * AiChartImageStyle.MarkerHeightRatio;
         canvas.Save();
         canvas.ClipRect(new SKRect(0, panel.TopPx, canvas.DeviceClipBounds.Right, panel.BottomPx));
-        using var paint = new SKPaint { Style = SKPaintStyle.Fill, IsAntialias = true, Color = AiChartImageStyle.Color(AiChartImageStyle.SignalHex) };
-        foreach (AiChartMarker marker in markers)
+        using var paint = new SKPaint { Style = SKPaintStyle.Fill, IsAntialias = true, Color = palette.Signal.ToSKColor() };
+        using var path = new SKPath();
+        for (int i = 0; i < markers.Count; i++)
         {
+            AiChartMarker marker = markers[i];
             AiChartBarPosition bar = bars[marker.BarIndex];
             float x = AiChartPlotTransform.PixelOf(bar.XPx) + AiChartImageStyle.PixelCentreOffsetPx;
-            using var path = new SKPath();
+            path.Rewind();
             if (marker.IsBuy)
             {
                 float apex = AiChartPlotTransform.PixelOf(bar.LowYPx) + 1 + AiChartImageStyle.MarkerGapPx;
@@ -608,7 +763,7 @@ public static class AiChartImageRenderer
         canvas.Restore();
     }
 
-    private static int DrawLegend(SKCanvas canvas, SKFont font, SKPaint textPaint, AiChartLayout layout, IReadOnlyList<AiChartLegendEntry> legend)
+    private static int DrawLegend(SKCanvas canvas, ChartRenderPalette palette, IChartTextPolicy textPolicy, AiChartLayout layout, IReadOnlyList<AiChartLegendEntry> legend)
     {
         if (legend.Count == 0)
         {
@@ -623,107 +778,145 @@ public static class AiChartImageRenderer
         var labels = new string[count];
         for (int i = 0; i < count; i++)
         {
-            labels[i] = Ascii(legend[i].Label);
-            labelWidth = Math.Max(labelWidth, textPaint.MeasureText(labels[i]));
+            labels[i] = textPolicy.Sanitize(legend[i].Label);
+            labelWidth = Math.Max(labelWidth, textPolicy.MeasureText(labels[i], AiChartImageStyle.FontSizePx));
         }
 
         float boxWidth = pad + AiChartImageStyle.LegendSwatchWidthPx + pad + labelWidth + pad;
         float boxLeft = layout.PlotRightPx - boxWidth - pad;
         float boxTop = panel.TopPx + pad;
-        using var boxPaint = new SKPaint { Style = SKPaintStyle.Fill, IsAntialias = false, Color = AiChartImageStyle.Color(AiChartImageStyle.LegendFillHex).WithAlpha(AiChartImageStyle.LegendFillAlpha) };
+        using var boxPaint = new SKPaint { Style = SKPaintStyle.Fill, IsAntialias = false, Color = palette.LegendFill.ToSKColor() };
         canvas.DrawRect(boxLeft, boxTop, boxWidth, (count * rowHeight) + pad, boxPaint);
+
+        using var linePaint = new SKPaint { Style = SKPaintStyle.Stroke, IsAntialias = true };
+        using var dotPaint = new SKPaint { Style = SKPaintStyle.Fill, IsAntialias = true };
+        SKColor textColor = palette.Text.ToSKColor();
 
         for (int i = 0; i < count; i++)
         {
             float y = boxTop + (pad / 2f) + (i * rowHeight) + (rowHeight / 2f);
-            using var linePaint = new SKPaint
-            {
-                Style = SKPaintStyle.Stroke,
-                IsAntialias = true,
-                Color = AiChartImageStyle.Color(legend[i].ColorHex),
-                StrokeWidth = legend[i].LineWidthPx,
-            };
-            using SKPathEffect? effect = DashEffect(legend[i].LineStyle);
-            linePaint.PathEffect = effect;
+            SKColor swatchColor = AiChartImageStyle.Color(legend[i].ColorHex);
             if (legend[i].Shape == AiChartLineShape.Dots)
             {
-                DrawLegendDots(canvas, boxLeft + pad, y, linePaint.Color);
+                DrawLegendDots(canvas, dotPaint, boxLeft + pad, y, swatchColor);
             }
             else
             {
-                canvas.DrawLine(boxLeft + pad, y, boxLeft + pad + AiChartImageStyle.LegendSwatchWidthPx, y, linePaint);
+                linePaint.Color = swatchColor;
+                linePaint.StrokeWidth = legend[i].LineWidthPx;
+                using SKPathEffect? effect = DashEffect(legend[i].LineStyle);
+                linePaint.PathEffect = effect;
+                try
+                {
+                    canvas.DrawLine(boxLeft + pad, y, boxLeft + pad + AiChartImageStyle.LegendSwatchWidthPx, y, linePaint);
+                }
+                finally
+                {
+                    linePaint.PathEffect = null;
+                }
             }
 
-            canvas.DrawText(labels[i], boxLeft + pad + AiChartImageStyle.LegendSwatchWidthPx + pad, y + (AiChartImageStyle.FontSizePx * AiChartImageStyle.TextCentreRatio), font, textPaint);
+            textPolicy.DrawText(
+                canvas,
+                labels[i],
+                boxLeft + pad + AiChartImageStyle.LegendSwatchWidthPx + pad,
+                y + (AiChartImageStyle.FontSizePx * AiChartImageStyle.TextCentreRatio),
+                AiChartImageStyle.FontSizePx,
+                textColor);
         }
 
         return count;
     }
 
     /// <summary>The swatch of a dotted series: a row of dots of the style radius, centred in the swatch.</summary>
-    private static void DrawLegendDots(SKCanvas canvas, float swatchLeft, float y, SKColor color)
+    private static void DrawLegendDots(SKCanvas canvas, SKPaint dotPaint, float swatchLeft, float y, SKColor color)
     {
-        using var dot = new SKPaint { Style = SKPaintStyle.Fill, IsAntialias = true, Color = color };
+        dotPaint.Color = color;
         float first = swatchLeft + ((AiChartImageStyle.LegendSwatchWidthPx - ((AiChartImageStyle.LegendDotCount - 1) * AiChartImageStyle.LegendDotGapPx)) / 2f);
         for (int i = 0; i < AiChartImageStyle.LegendDotCount; i++)
         {
-            canvas.DrawCircle(first + (i * AiChartImageStyle.LegendDotGapPx), y, AiChartImageStyle.DotRadiusPx, dot);
+            canvas.DrawCircle(first + (i * AiChartImageStyle.LegendDotGapPx), y, AiChartImageStyle.DotRadiusPx, dotPaint);
         }
     }
 
     /// <summary>The dash pattern of a line style, to be disposed by the caller; null for a solid line.</summary>
     internal static SKPathEffect? DashEffect(AiChartLineStyle style) => style switch
     {
-        AiChartLineStyle.Dash => SKPathEffect.CreateDash(AiChartImageStyle.DashIntervalsPx.ToArray(), 0),
-        AiChartLineStyle.Dot => SKPathEffect.CreateDash(AiChartImageStyle.DotIntervalsPx.ToArray(), 0),
+        AiChartLineStyle.Dash => SKPathEffect.CreateDash(DashIntervals, 0),
+        AiChartLineStyle.Dot => SKPathEffect.CreateDash(DotIntervals, 0),
         _ => null,
     };
 
     private static void DrawAxisLabels(
         SKCanvas canvas,
-        SKFont font,
-        SKPaint textPaint,
+        ChartRenderPalette palette,
+        IChartTextPolicy textPolicy,
         AiChartLayout layout,
         AiChartPlotTransform priceTransform,
         AiChartPanelRect? volumePanel,
         decimal volumeMax,
         IReadOnlyList<OscillatorPanel> oscillatorPanels,
-        IReadOnlyList<AiChartBarPosition> bars)
+        IReadOnlyList<AiChartBarPosition> bars,
+        IReadOnlyList<int> dateIndices)
     {
         float labelX = layout.PlotRightPx + AiChartImageStyle.AxisLabelOffsetPx;
         float baseline = AiChartImageStyle.FontSizePx * AiChartImageStyle.TextCentreRatio;
+        SKColor textColor = palette.Text.ToSKColor();
 
-        foreach (decimal fraction in AiChartImageStyle.PriceTickFractions)
+        for (int i = 0; i < AiChartImageStyle.PriceTickFractions.Count; i++)
         {
+            decimal fraction = AiChartImageStyle.PriceTickFractions[i];
             int row = TickRow(layout.PricePanel, fraction);
-            canvas.DrawText(FormatPrice(priceTransform.ValueAt(row + AiChartImageStyle.PixelCentreOffsetPx)), labelX, row + AiChartImageStyle.PixelCentreOffsetPx + baseline, font, textPaint);
+            textPolicy.DrawText(
+                canvas,
+                FormatPrice(priceTransform.ValueAt(row + AiChartImageStyle.PixelCentreOffsetPx)),
+                labelX,
+                row + AiChartImageStyle.PixelCentreOffsetPx + baseline,
+                AiChartImageStyle.FontSizePx,
+                textColor);
         }
 
         if (volumePanel is { } panel)
         {
-            foreach (decimal fraction in AiChartImageStyle.VolumeTickFractions)
+            for (int i = 0; i < AiChartImageStyle.VolumeTickFractions.Count; i++)
             {
+                decimal fraction = AiChartImageStyle.VolumeTickFractions[i];
                 int row = TickRow(panel, fraction);
-                canvas.DrawText(FormatVolume(volumeMax * fraction), labelX, row + AiChartImageStyle.PixelCentreOffsetPx + baseline, font, textPaint);
+                textPolicy.DrawText(
+                    canvas,
+                    FormatVolume(volumeMax * fraction),
+                    labelX,
+                    row + AiChartImageStyle.PixelCentreOffsetPx + baseline,
+                    AiChartImageStyle.FontSizePx,
+                    textColor);
             }
         }
 
-        foreach (OscillatorPanel oscillator in oscillatorPanels)
+        for (int o = 0; o < oscillatorPanels.Count; o++)
         {
-            foreach (decimal fraction in AiChartImageStyle.OscillatorTickFractions)
+            OscillatorPanel oscillator = oscillatorPanels[o];
+            for (int i = 0; i < AiChartImageStyle.OscillatorTickFractions.Count; i++)
             {
+                decimal fraction = AiChartImageStyle.OscillatorTickFractions[i];
                 int row = TickRow(oscillator.Rect, fraction);
-                canvas.DrawText(FormatPrice(oscillator.Transform.ValueAt(row + AiChartImageStyle.PixelCentreOffsetPx)), labelX, row + AiChartImageStyle.PixelCentreOffsetPx + baseline, font, textPaint);
+                textPolicy.DrawText(
+                    canvas,
+                    FormatPrice(oscillator.Transform.ValueAt(row + AiChartImageStyle.PixelCentreOffsetPx)),
+                    labelX,
+                    row + AiChartImageStyle.PixelCentreOffsetPx + baseline,
+                    AiChartImageStyle.FontSizePx,
+                    textColor);
             }
         }
 
         float dateY = layout.Panels[^1].BottomPx + AiChartImageStyle.FontSizePx + AiChartImageStyle.DateLabelOffsetPx;
-        foreach (int index in DateLabelIndices(layout.PlotWidthPx, bars.Count))
+        for (int i = 0; i < dateIndices.Count; i++)
         {
+            int index = dateIndices[i];
             string text = bars[index].Date.ToString(AiChartImageStyle.DateFormat, CultureInfo.InvariantCulture);
-            float width = textPaint.MeasureText(text);
+            float width = textPolicy.MeasureText(text, AiChartImageStyle.FontSizePx);
             float x = Math.Clamp((float)bars[index].XPx - (width / 2f), AiChartImageStyle.DateLabelEdgePx, layout.WidthPx - width - AiChartImageStyle.DateLabelEdgePx);
-            canvas.DrawText(text, x, dateY, font, textPaint);
+            textPolicy.DrawText(canvas, text, x, dateY, AiChartImageStyle.FontSizePx, textColor);
         }
     }
 
@@ -733,16 +926,20 @@ public static class AiChartImageRenderer
         int labels = Math.Clamp(plotWidthPx / AiChartImageStyle.DateLabelMinSpacingPx, 1, Math.Min(AiChartImageStyle.MaxDateLabels, barCount));
         if (labels == 1)
         {
-            return new[] { 0 };
+            return SingleDateIndex;
         }
 
         var indices = new List<int>(labels);
         for (int k = 0; k < labels; k++)
         {
-            indices.Add((int)Math.Round((barCount - 1) * (double)k / (labels - 1), MidpointRounding.AwayFromZero));
+            int idx = (int)Math.Round((barCount - 1) * (double)k / (labels - 1), MidpointRounding.AwayFromZero);
+            if (indices.Count == 0 || indices[^1] != idx)
+            {
+                indices.Add(idx);
+            }
         }
 
-        return indices.Distinct().ToList();
+        return indices;
     }
 
     /// <summary>A price label: two decimals from 1 upward, four below 1 (the instrument's price unit).</summary>
@@ -753,8 +950,9 @@ public static class AiChartImageRenderer
     internal static string FormatVolume(decimal value)
     {
         decimal abs = Math.Abs(value);
-        foreach ((decimal unit, string suffix) in AiChartImageStyle.VolumeUnits)
+        for (int i = 0; i < AiChartImageStyle.VolumeUnits.Count; i++)
         {
+            (decimal unit, string suffix) = AiChartImageStyle.VolumeUnits[i];
             if (abs >= unit)
             {
                 return (value / unit).ToString(AiChartImageStyle.VolumeScaledFormat, CultureInfo.InvariantCulture) + suffix;
@@ -764,12 +962,29 @@ public static class AiChartImageRenderer
         return value.ToString(AiChartImageStyle.VolumePlainFormat, CultureInfo.InvariantCulture);
     }
 
-    /// <summary>The text with every character outside printable ASCII replaced by '?' (the image holds English letters and digits only).</summary>
+    /// <summary>The text with every character outside printable ASCII replaced by '?' (fast-path returns the original string when already printable ASCII).</summary>
     internal static string Ascii(string text)
     {
-        var builder = new StringBuilder(text.Length);
-        foreach (char c in text)
+        bool needsRewrite = false;
+        for (int i = 0; i < text.Length; i++)
         {
+            char c = text[i];
+            if (c < ' ' || c > '~')
+            {
+                needsRewrite = true;
+                break;
+            }
+        }
+
+        if (!needsRewrite)
+        {
+            return text;
+        }
+
+        var builder = new StringBuilder(text.Length);
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
             builder.Append(c is >= ' ' and <= '~' ? c : '?');
         }
 

@@ -3,7 +3,7 @@
 ## 1. Overview
 This directory contains the definitive reference manuals and structural schemas for all configuration files, user settings, and reusable domain templates used by **StockAnalyzer** (`StockAnalyzer.Avalonia` and `StockAnalyzer.Core`).
 
-This documentation is designed to enable users and AI agents to directly inspect, author, validate, and edit StockAnalyzer configuration files without relying on UI dialogs or internal APIs.
+This documentation is designed to enable users and AI agents to directly inspect, author, validate, and edit StockAnalyzer configuration files without relying on UI dialogs or internal APIs. If you connect AI assistants via stdio, review the [StockAnalyzer MCP integration guide](../MCP/README.md).
 
 ---
 

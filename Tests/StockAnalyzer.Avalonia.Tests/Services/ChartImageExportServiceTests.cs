@@ -647,4 +647,34 @@ public class ChartImageExportServiceTests
         using var bmp = global::SkiaSharp.SKBitmap.Decode(bytes);
         Assert.NotNull(bmp);
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RenderChartImageAsync_CustomRatioOutput_PreservesExactDimensionsWithAndWithoutVisualHeader(bool includeHeader)
+    {
+        var (snapshot, layout, transform, config) = CreateTestContext();
+        var sut = new ChartImageExportService();
+        var options = new ChartImageExportOptions
+        {
+            Format = ImageExportFormat.Png,
+            SizeMode = ChartExportSizeMode.Custom,
+            CustomWidth = 1000,
+            CustomHeight = 500,
+            Scale = 1.0f,
+            IncludeVisualHeader = includeHeader,
+            EmbedFileMetadata = false
+        };
+
+        var bytes = await sut.RenderChartImageAsync(
+            snapshot, layout, transform, options, new ThemeManager(),
+            new ChartObjectManager(), new CandleStickRenderer(), config, ChartType.Candlestick, new RulerRenderer(),
+            new ChartImageMetadata { Symbol = "7203-T", CompanyName = "Toyota" });
+
+        Assert.NotEmpty(bytes);
+        using var bitmap = global::SkiaSharp.SKBitmap.Decode(bytes);
+        Assert.NotNull(bitmap);
+        Assert.Equal(1000, bitmap.Width);
+        Assert.Equal(500, bitmap.Height);
+    }
 }

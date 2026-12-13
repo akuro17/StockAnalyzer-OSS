@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.GeometricPattern;
 using StockAnalyzer.Core.Models.MarketStructure;
@@ -514,6 +515,115 @@ public class GeometricPatternDetectorTests
             Assert.True(latest.StartIndex >= 0);
             Assert.True(latest.EndIndex > latest.StartIndex);
         }
+    }
+
+    [Fact]
+    public void Detect_WithMaxPivotWindowBelowMinimum_ThrowsArgumentOutOfRangeException()
+    {
+        var candles = CreateAscendingChannelCandles();
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            GeometricPatternDetector.Detect(candles, TestThreshold, maxPivotWindow: ChartConstants.GeometricMinPivotCount - 1));
+    }
+
+    [Fact]
+    public void Detect_WithMaxPivotWindowCap_PreservesAbsoluteCandleIndices()
+    {
+        var candles = new List<CandleData>();
+        var baseTime = new DateTime(2023, 1, 1);
+        for (int i = 0; i < 600; i++)
+        {
+            int phase = i % 8;
+            int osc = phase <= 4 ? phase : 8 - phase;
+            decimal wave = 100m + i * 0.5m + osc * 5m;
+            candles.Add(new CandleData(baseTime.AddDays(i), wave, wave + 0.5m, wave - 0.5m, wave, 1000));
+        }
+
+        var allPivots = MarketStructureDetector.ExtractPivots(candles, 2.0m);
+        Assert.True(allPivots.Count > GeometricPatternDetector.DefaultMaxPivotWindow);
+        int minCappedStartIndex = allPivots[allPivots.Count - GeometricPatternDetector.DefaultMaxPivotWindow].Index;
+
+        var formations = GeometricPatternDetector.Detect(
+            candles,
+            zigzagThreshold: 2.0m,
+            maxPivotWindow: GeometricPatternDetector.DefaultMaxPivotWindow);
+
+        Assert.NotEmpty(formations);
+        foreach (var f in formations)
+        {
+            Assert.InRange(f.StartIndex, minCappedStartIndex, candles.Count - 1);
+            Assert.InRange(f.EndIndex, f.StartIndex, candles.Count - 1);
+            Assert.Equal(candles[f.StartIndex].Time, f.StartTime);
+            Assert.Equal(candles[f.EndIndex].Time, f.EndTime);
+        }
+    }
+
+    [Fact]
+    public void Detect_WhenCancelled_ThrowsOperationCanceledException()
+    {
+        var candles = CreateAscendingChannelCandles();
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        Assert.Throws<OperationCanceledException>(() =>
+            GeometricPatternDetector.Detect(candles, TestThreshold, cancellationToken: cts.Token));
+    }
+
+    [Fact]
+    public void CalculateTheilSen_ExceedingMaxTheilSenPivots_FallsBackToOlsWithoutOverflow()
+    {
+        const int count = 4097;
+        var pivots = new List<PivotPoint>(count);
+        var baseTime = new DateTime(2023, 1, 1);
+        for (int i = 0; i < count; i++)
+        {
+            pivots.Add(new PivotPoint(i, baseTime.AddDays(i), 100m + 0.25m * i, isHigh: true));
+        }
+
+        var (slope, interceptAtStart, rSquared) = GeometricPatternDetector.CalculateTheilSen(pivots);
+        Assert.True(double.IsFinite(slope));
+        Assert.True(double.IsFinite(interceptAtStart));
+        Assert.True(double.IsFinite(rSquared));
+        Assert.InRange(slope, 0.249, 0.251);
+        Assert.InRange(rSquared, 0.999, 1.0001);
+    }
+
+    [Fact]
+    public void AnalyzeFormation_WithOutOfDecimalRangeFit_ReturnsNullWithoutOverflow()
+    {
+        var candles = CreateAscendingChannelCandles();
+        var highs = new List<PivotPoint>
+        {
+            new(0, candles[0].Time, 110m, isHigh: true),
+            new(10, candles[10].Time, 120m, isHigh: true)
+        };
+        var lows = new List<PivotPoint>
+        {
+            new(5, candles[5].Time, 100m, isHigh: false),
+            new(15, candles[15].Time, 110m, isHigh: false)
+        };
+
+        var result = GeometricPatternDetector.AnalyzeFormation(
+            highs,
+            lows,
+            candles,
+            precomputedUpperFit: (1e30, 1e30, 1.0),
+            precomputedLowerFit: (1.0, 100.0, 1.0));
+
+        Assert.Null(result);
+    }
+
+    [Fact]
+    public void CountTouches_WithNegativeExpectedPrice_UsesAbsoluteDenominator()
+    {
+        var baseTime = new DateTime(2023, 1, 1);
+        var pivots = new List<PivotPoint>
+        {
+            new(0, baseTime, 100m, isHigh: true),
+            new(10, baseTime.AddDays(10), 100m, isHigh: true)
+        };
+
+        int touches = GeometricPatternDetector.CountTouches(slope: 0.0, intercept: -100.0, pivots, touchTolerancePercent: 0.05, originIndex: 0);
+        Assert.Equal(0, touches);
     }
 
     #endregion

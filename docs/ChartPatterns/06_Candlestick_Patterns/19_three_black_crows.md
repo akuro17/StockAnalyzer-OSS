@@ -9,7 +9,7 @@
 
 ## Visual Reference
 
-![Three Black Crows](../../ChartPatterns_Images/06_Candlestick_Patterns/19_three_black_crows.png)
+![Three Black Crows](../../ChartPatterns_Images/06_Candlestick_Patterns/19_three_black_crows.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

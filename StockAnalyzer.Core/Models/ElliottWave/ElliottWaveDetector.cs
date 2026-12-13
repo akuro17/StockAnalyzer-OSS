@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using StockAnalyzer.Core.Models.DivergenceCross;
 using StockAnalyzer.Core.Models.MarketStructure;
 using StockAnalyzer.Core.Models.Validation;
@@ -24,8 +25,10 @@ public static class ElliottWaveDetector
     /// <returns>A list of detected Elliott Wave patterns, ordered by confidence (descending).</returns>
     public static IReadOnlyList<ElliottWaveResult> Detect(
         IReadOnlyList<CandleData> candles,
-        decimal[]? zigzagThresholds = null)
+        decimal[]? zigzagThresholds = null,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (candles == null || candles.Count < ChartConstants.ElliottMinCandleCount)
             return Array.Empty<ElliottWaveResult>();
 
@@ -34,16 +37,17 @@ public static class ElliottWaveDetector
 
         foreach (var threshold in thresholds)
         {
-            var pivots = MarketStructureDetector.ExtractPivots(candles, threshold);
+            cancellationToken.ThrowIfCancellationRequested();
+            var pivots = MarketStructureDetector.ExtractPivots(candles, threshold, cancellationToken);
             if (pivots.Count < ChartConstants.ElliottMinPivotCountImpulse)
                 continue;
 
             // Try impulse waves (6 consecutive pivots = 5 waves)
-            var impulseResults = FindImpulseWaves(pivots, candles);
+            var impulseResults = FindImpulseWaves(pivots, candles, cancellationToken);
             allResults.AddRange(impulseResults);
 
             // Try corrective waves (4 consecutive pivots = 3 waves A-B-C)
-            var correctiveResults = FindCorrectiveWaves(pivots, candles);
+            var correctiveResults = FindCorrectiveWaves(pivots, candles, cancellationToken);
             allResults.AddRange(correctiveResults);
         }
 
@@ -72,7 +76,8 @@ public static class ElliottWaveDetector
     /// </summary>
     internal static List<ElliottWaveResult> FindImpulseWaves(
         IReadOnlyList<PivotPoint> pivots,
-        IReadOnlyList<CandleData> candles)
+        IReadOnlyList<CandleData> candles,
+        CancellationToken cancellationToken = default)
     {
         var results = new List<ElliottWaveResult>();
 
@@ -82,6 +87,11 @@ public static class ElliottWaveDetector
         // Slide a window of 6 pivots
         for (int i = 0; i <= pivots.Count - ChartConstants.ElliottMinPivotCountImpulse; i++)
         {
+            if ((i & 63) == 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
             var window = new PivotPoint[ChartConstants.ElliottMinPivotCountImpulse];
             for (int j = 0; j < ChartConstants.ElliottMinPivotCountImpulse; j++)
                 window[j] = pivots[i + j];
@@ -148,7 +158,8 @@ public static class ElliottWaveDetector
     /// </summary>
     internal static List<ElliottWaveResult> FindCorrectiveWaves(
         IReadOnlyList<PivotPoint> pivots,
-        IReadOnlyList<CandleData> candles)
+        IReadOnlyList<CandleData> candles,
+        CancellationToken cancellationToken = default)
     {
         var results = new List<ElliottWaveResult>();
 
@@ -157,6 +168,11 @@ public static class ElliottWaveDetector
 
         for (int i = 0; i <= pivots.Count - ChartConstants.ElliottMinPivotCountCorrective; i++)
         {
+            if ((i & 63) == 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
             var window = new PivotPoint[ChartConstants.ElliottMinPivotCountCorrective];
             for (int j = 0; j < ChartConstants.ElliottMinPivotCountCorrective; j++)
                 window[j] = pivots[i + j];

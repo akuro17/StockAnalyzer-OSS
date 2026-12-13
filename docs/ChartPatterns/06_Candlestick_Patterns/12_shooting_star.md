@@ -9,7 +9,7 @@
 
 ## Visual Reference
 
-![Shooting Star](../../ChartPatterns_Images/06_Candlestick_Patterns/12_shooting_star.png)
+![Shooting Star](../../ChartPatterns_Images/06_Candlestick_Patterns/12_shooting_star.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

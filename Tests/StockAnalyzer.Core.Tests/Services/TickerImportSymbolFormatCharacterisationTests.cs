@@ -35,7 +35,10 @@ public class TickerImportSymbolFormatCharacterisationTests
     [InlineData("A", "A")]
     [InlineData("1", "1")]
     [InlineData("12345", "12345")]
-    public async Task PlainSymbol_IsAcceptedInCanonicalForm(string token, string expected)
+    [InlineData("^GSPC", "^GSPC")]
+    [InlineData("^gspc", "^GSPC")]
+    [InlineData("^N225", "^N225")]
+    public async Task PlainAndIndexSymbols_AreAcceptedInCanonicalForm(string token, string expected)
     {
         Assert.Equal(new[] { expected }, await ImportAsync(token));
     }
@@ -59,7 +62,14 @@ public class TickerImportSymbolFormatCharacterisationTests
     [InlineData("A%B")]
     [InlineData("A@B")]
     [InlineData("A+B")]
-    [InlineData("^GSPC")]
+    [InlineData("^")]
+    [InlineData("^^GSPC")]
+    [InlineData("A^GSPC")]
+    [InlineData("^CL=F")]
+    [InlineData("^GSPC.")]
+    [InlineData("^.")]
+    [InlineData("^..")]
+    [InlineData("^-")]
     [InlineData("\uFF21\uFF22")]   // full-width letters
     [InlineData("\u212A")]         // KELVIN SIGN: not upper-cased to ASCII by the import, so the ASCII-only pattern refuses it
     [InlineData("A\u212A")]

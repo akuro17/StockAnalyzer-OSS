@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.MarketStructure;
 using Xunit;
@@ -364,6 +365,26 @@ public class MarketStructureDetectorTests
         Assert.Equal(8, shift.PreviousPivotHighIndex);
         Assert.Equal(100.0m, shift.PreviousPivotLow);
         Assert.Equal(12, shift.PreviousPivotLowIndex);
+    }
+
+    [Fact]
+    public void ExtractPivotsAndConfirmedPivots_WhenCancelled_ThrowOperationCanceledException()
+    {
+        var candles = new List<CandleData>();
+        var baseTime = new DateTime(2023, 1, 1);
+        for (int i = 0; i < 100; i++)
+        {
+            decimal p = 100m + (i % 10);
+            candles.Add(new CandleData(baseTime.AddDays(i), p, p + 2m, p - 2m, p, 1000));
+        }
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        Assert.Throws<OperationCanceledException>(() =>
+            MarketStructureDetector.ExtractPivots(candles, TestThreshold, cts.Token));
+        Assert.Throws<OperationCanceledException>(() =>
+            MarketStructureDetector.ExtractConfirmedPivots(candles, TestThreshold, cts.Token));
     }
 
     #endregion

@@ -1,8 +1,14 @@
 using System.IO;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;
 using SkiaSharp;
+using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.Indicators;
+using StockAnalyzer.Core.Models.Settings;
+using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Rendering;
+using StockAnalyzer.Core.Theme;
 using StockAnalyzer.McpServer;
 using StockAnalyzer.McpServer.Protocol;
 using StockAnalyzer.McpServer.Tools;
@@ -35,7 +41,12 @@ public sealed class RenderChartImageToolTests : IDisposable
         _fixture.Dispose();
     }
 
-    private async Task<McpMessageDispatcher> StartAsync(params (string Key, string Value)[] limitOverrides)
+    private Task<McpMessageDispatcher> StartAsync(params (string Key, string Value)[] limitOverrides)
+        => StartWithAppearanceAsync(appearanceSource: null, limitOverrides);
+
+    private async Task<McpMessageDispatcher> StartWithAppearanceAsync(
+        IReadOnlyChartAppearanceSource? appearanceSource,
+        params (string Key, string Value)[] limitOverrides)
     {
         Dictionary<string, string?> values = McpTestSupport.DataTreeConfiguration(_fixture);
         foreach ((string key, string value) in limitOverrides)
@@ -44,7 +55,10 @@ public sealed class RenderChartImageToolTests : IDisposable
         }
 
         IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
-        McpServerRuntime runtime = McpServerComposition.Create(configuration, new LogSink(new StringWriter()));
+        McpServerRuntime runtime = McpServerComposition.Create(
+            configuration,
+            new LogSink(new StringWriter()),
+            chartAppearanceSource: appearanceSource);
         _runtimes.Add(runtime);
         await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
         return runtime.Dispatcher;
@@ -464,5 +478,381 @@ public sealed class RenderChartImageToolTests : IDisposable
         Assert.Equal(limits.DefaultChartImageHeight, properties.GetProperty("height").GetProperty("default").GetInt64());
         Assert.Equal(limits.DefaultChartImageBars, properties.GetProperty("barCount").GetProperty("default").GetInt64());
         Assert.Equal(new[] { "symbol", "timeFrame" }, schema.RootElement.GetProperty("required").EnumerateArray().Select(e => e.GetString()));
+        Assert.True(properties.TryGetProperty("style", out _));
+        Assert.True(properties.TryGetProperty("themeMode", out _));
+        Assert.True(properties.TryGetProperty("includeHeader", out _));
+    }
+
+    [Fact]
+    public void DescriptionAndCompactHintStayPureAsciiAndWithinByteBudget()
+    {
+        var limits = new StockAnalyzer.McpServer.Limits.McpLimits();
+        var tool = new RenderChartImageTool(new EmptyReadOnlyStockAnalyzerGateway(), null!, null!, null!, null!, limits);
+
+        Assert.All(tool.Description, ch => Assert.True(ch < 128));
+        Assert.True(Encoding.UTF8.GetByteCount(tool.Description) <= 316, $"Description was {Encoding.UTF8.GetByteCount(tool.Description)} bytes.");
+        Assert.Contains(ToolJson.DocLink(tool.Name), tool.Description, StringComparison.Ordinal);
+
+        Assert.NotNull(tool.CompactUsageHint);
+        Assert.All(tool.CompactUsageHint!, ch => Assert.True(ch < 128));
+        Assert.True(Encoding.UTF8.GetByteCount(tool.CompactUsageHint!) <= 160);
+    }
+
+    [Fact]
+    public async Task AiRecognitionV1NeverTouchesAppearanceSourceAndOmitsUserSettingsKeys()
+    {
+        var appearance = new CountingChartAppearanceSource();
+        McpMessageDispatcher dispatcher = await StartWithAppearanceAsync(appearance);
+
+        using JsonDocument implicitDefault = await RenderAsync(dispatcher, ",\"barCount\":30");
+        using JsonDocument explicitV1 = await RenderAsync(dispatcher, ",\"barCount\":30,\"style\":\"AiRecognitionV1\"");
+
+        Assert.Equal(0, appearance.CallCount);
+        Assert.False(McpTestSupport.IsError(implicitDefault));
+        Assert.False(McpTestSupport.IsError(explicitV1));
+        Assert.Equal(PngOf(implicitDefault), PngOf(explicitV1));
+
+        JsonElement result = McpTestSupport.Structured(implicitDefault);
+        Assert.Equal("AiRecognitionV1", result.GetProperty("style").GetString());
+        Assert.False(result.TryGetProperty("styleHash", out _));
+        Assert.False(result.TryGetProperty("resolvedFontFamily", out _));
+        Assert.False(result.TryGetProperty("dataAsOf", out _));
+        Assert.False(result.TryGetProperty("appliedIndicators", out _));
+        Assert.False(result.TryGetProperty("drawnObjectCount", out _));
+    }
+
+    [Fact]
+    public async Task AiRecognitionV1AllowsIncludeHeaderFalseWithoutTouchingAppearanceSource()
+    {
+        var appearance = new CountingChartAppearanceSource();
+        McpMessageDispatcher dispatcher = await StartWithAppearanceAsync(appearance);
+
+        using JsonDocument baseline = await RenderAsync(dispatcher, ",\"barCount\":30");
+        using JsonDocument withHeaderFalse = await RenderAsync(dispatcher, ",\"barCount\":30,\"includeHeader\":false");
+
+        Assert.Equal(0, appearance.CallCount);
+        Assert.False(McpTestSupport.IsError(withHeaderFalse));
+        Assert.Equal(PngOf(baseline), PngOf(withHeaderFalse));
+    }
+
+    [Fact]
+    public async Task AiRecognitionV1RejectsThemeModeAndIncludeHeaderTrue()
+    {
+        var appearance = new CountingChartAppearanceSource();
+        McpMessageDispatcher dispatcher = await StartWithAppearanceAsync(appearance);
+
+        using JsonDocument withThemeMode = await RenderAsync(dispatcher, ",\"barCount\":30,\"themeMode\":\"Dark\"");
+        Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(withThemeMode));
+        Assert.Equal("themeMode", Param(withThemeMode));
+
+        using JsonDocument withHeader = await RenderAsync(dispatcher, ",\"barCount\":30,\"includeHeader\":true");
+        Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(withHeader));
+        Assert.Equal("includeHeader", Param(withHeader));
+        Assert.Equal(0, appearance.CallCount);
+    }
+
+    [Fact]
+    public async Task UserSettingsRejectsMutuallyExclusiveBackgroundAndThemeMode()
+    {
+        var appearance = new CountingChartAppearanceSource();
+        McpMessageDispatcher dispatcher = await StartWithAppearanceAsync(appearance);
+
+        using JsonDocument response = await RenderAsync(dispatcher, ",\"barCount\":30,\"style\":\"UserSettings\",\"background\":\"White\",\"themeMode\":\"Dark\"");
+        Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(response));
+        Assert.Equal("themeMode", Param(response));
+        Assert.Equal(0, appearance.CallCount);
+    }
+
+    [Fact]
+    public async Task UserSettingsBackgroundWithoutThemeModeMapsToLightTheme()
+    {
+        var appearance = new CountingChartAppearanceSource();
+        McpMessageDispatcher dispatcher = await StartWithAppearanceAsync(appearance);
+
+        using JsonDocument response = await RenderAsync(dispatcher, ",\"barCount\":30,\"style\":\"UserSettings\",\"background\":\"LightGray\"");
+        Assert.False(McpTestSupport.IsError(response));
+        Assert.Equal(1, appearance.CallCount);
+        Assert.Equal(ChartAppearanceThemeRequest.Light, appearance.LastThemeRequest);
+        Assert.Equal("light", McpTestSupport.Structured(response).GetProperty("background").GetString());
+    }
+
+    [Fact]
+    public async Task UserSettingsIncludeHeaderFalseOmitsHeaderOffset()
+    {
+        var appearance = new CountingChartAppearanceSource();
+        McpMessageDispatcher dispatcher = await StartWithAppearanceAsync(appearance);
+
+        using JsonDocument withHeader = await RenderAsync(dispatcher, ",\"barCount\":30,\"style\":\"UserSettings\",\"themeMode\":\"Dark\",\"includeHeader\":true");
+        using JsonDocument withoutHeader = await RenderAsync(dispatcher, ",\"barCount\":30,\"style\":\"UserSettings\",\"themeMode\":\"Dark\",\"includeHeader\":false");
+
+        Assert.False(McpTestSupport.IsError(withHeader));
+        Assert.False(McpTestSupport.IsError(withoutHeader));
+
+        double topWithHeader = McpTestSupport.Structured(withHeader).GetProperty("panels")[0].GetProperty("topPx").GetDouble();
+        double topWithoutHeader = McpTestSupport.Structured(withoutHeader).GetProperty("panels")[0].GetProperty("topPx").GetDouble();
+        Assert.Equal(AiChartImageStyle.MarginTopPx, topWithoutHeader);
+        Assert.True(topWithHeader > topWithoutHeader, $"Expected header offset: withHeader={topWithHeader}, withoutHeader={topWithoutHeader}");
+    }
+
+    [Fact]
+    public async Task UserSettingsIncludeHeaderTrueRejectsHeightThatFitsOnlyWithoutHeader()
+    {
+        var appearance = new CountingChartAppearanceSource();
+        McpMessageDispatcher dispatcher = await StartWithAppearanceAsync(appearance);
+
+        // Height 240 fits price + volume without header (min 240), but cannot fit with the 52 px header (min 292).
+        using JsonDocument withoutHeader = await RenderAsync(dispatcher, ",\"barCount\":30,\"height\":240,\"style\":\"UserSettings\",\"themeMode\":\"Dark\",\"includeHeader\":false");
+        Assert.False(McpTestSupport.IsError(withoutHeader));
+
+        using JsonDocument withHeader = await RenderAsync(dispatcher, ",\"barCount\":30,\"height\":240,\"style\":\"UserSettings\",\"themeMode\":\"Dark\",\"includeHeader\":true");
+        Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(withHeader));
+        Assert.Equal("height", Param(withHeader));
+        Assert.Contains("includeHeader", Hint(withHeader), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task UserSettingsLoadsSnapshotOnceRendersDarkThemeAndEmitsVerificationFields()
+    {
+        var appearance = new CountingChartAppearanceSource(
+            bullishHex: "#22AA44",
+            bearishHex: "#DD3355",
+            warnings: new[] { "APPEARANCE_FALLBACK_TEST" });
+        McpMessageDispatcher dispatcher = await StartWithAppearanceAsync(appearance);
+
+        using JsonDocument response = await RenderAsync(
+            dispatcher,
+            ",\"barCount\":30,\"style\":\"UserSettings\",\"themeMode\":\"Dark\",\"overlays\":[{\"id\":\"s10\",\"type\":\"SMA\",\"parameters\":{\"Period\":10},\"color\":\"#FFAA00\"}],\"oscillators\":[{\"id\":\"r14\",\"type\":\"RSI\",\"parameters\":{\"Period\":14},\"seriesColors\":{\"Main\":\"#00CCFF\"}}]");
+
+        Assert.False(McpTestSupport.IsError(response));
+        Assert.Equal(1, appearance.CallCount);
+        Assert.Equal(ChartAppearanceThemeRequest.Dark, appearance.LastThemeRequest);
+
+        byte[] png = PngOf(response);
+        using SKBitmap bitmap = SKBitmap.Decode(png);
+        Assert.Equal(1200, bitmap.Width);
+        Assert.Equal(800, bitmap.Height);
+
+        JsonElement result = McpTestSupport.Structured(response);
+        Assert.Equal("UserSettings", result.GetProperty("style").GetString());
+        Assert.Equal("dark", result.GetProperty("background").GetString());
+        Assert.Equal("#22AA44", result.GetProperty("colors").GetProperty("upHex").GetString());
+        Assert.Equal("#DD3355", result.GetProperty("colors").GetProperty("downHex").GetString());
+        Assert.Equal(64, result.GetProperty("styleHash").GetString()!.Length);
+        Assert.Equal("system-default", result.GetProperty("resolvedFontFamily").GetString());
+        Assert.Equal(LastDay.ToString("yyyy-MM-dd"), result.GetProperty("dataAsOf").GetString());
+        Assert.Equal(new[] { "s10", "r14" }, result.GetProperty("appliedIndicators").EnumerateArray().Select(e => e.GetString()));
+        Assert.Equal(0, result.GetProperty("drawnObjectCount").GetInt32());
+        Assert.Contains("APPEARANCE_FALLBACK_TEST", result.GetProperty("warnings").EnumerateArray().Select(e => e.GetString()));
+
+        JsonElement legend = result.GetProperty("legend");
+        Assert.Equal("#FFAA00", legend[0].GetProperty("colorHex").GetString());
+        Assert.Equal("#00CCFF", legend[1].GetProperty("colorHex").GetString());
+    }
+
+    [Fact]
+    public async Task UserSettingsStyleHashIsInvariantToConfiguredFontFamilyAndParameterCasing()
+    {
+        var appearanceA = new CountingChartAppearanceSource();
+        var appearanceB = new CountingChartAppearanceSource();
+        McpMessageDispatcher dispatcherA = await StartWithAppearanceAsync(appearanceA, ("ChartImageFontFamily", "Arial"));
+        McpMessageDispatcher dispatcherB = await StartWithAppearanceAsync(appearanceB, ("ChartImageFontFamily", "Yu Gothic UI"));
+
+        using JsonDocument respA = await RenderAsync(dispatcherA, ",\"barCount\":30,\"style\":\"UserSettings\",\"themeMode\":\"Light\",\"overlays\":[{\"id\":\"s\",\"type\":\"SMA\",\"parameters\":{\"Period\":25}}]");
+        using JsonDocument respB = await RenderAsync(dispatcherB, ",\"barCount\":30,\"style\":\"UserSettings\",\"themeMode\":\"Light\",\"overlays\":[{\"id\":\"s\",\"type\":\"SMA\",\"parameters\":{\"period\":25}}]");
+
+        JsonElement resA = McpTestSupport.Structured(respA);
+        JsonElement resB = McpTestSupport.Structured(respB);
+        Assert.Equal(resA.GetProperty("styleHash").GetString(), resB.GetProperty("styleHash").GetString());
+        Assert.Equal("Arial", resA.GetProperty("resolvedFontFamily").GetString());
+        Assert.Equal("Yu Gothic UI", resB.GetProperty("resolvedFontFamily").GetString());
+        Assert.Equal("light", resA.GetProperty("background").GetString());
+    }
+
+    [Theory]
+    [InlineData(",\"overlays\":[{\"id\":\"s\",\"type\":\"SMA\",\"color\":\"not-a-color\"}]", "overlays[0].color")]
+    [InlineData(",\"overlays\":[{\"id\":\"s\",\"type\":\"SMA\",\"color\":\"#00FF0000\"}]", "overlays[0].color")]
+    [InlineData(",\"overlays\":[{\"id\":\"s\",\"type\":\"SMA\",\"seriesColors\":{\"SMA\":\"#123\"}}]", "overlays[0].seriesColors.SMA")]
+    [InlineData(",\"oscillators\":[{\"id\":\"r\",\"type\":\"RSI\",\"seriesColors\":{\"RSI\":123}}]", "oscillators[0].seriesColors.RSI")]
+    public async Task InvalidIndicatorColorOverridesAreRejected(string extra, string expectedParam)
+    {
+        McpMessageDispatcher dispatcher = await StartWithAppearanceAsync(new CountingChartAppearanceSource());
+
+        using JsonDocument response = await RenderAsync(dispatcher, $",\"barCount\":30,\"style\":\"UserSettings\"{extra}");
+        Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(response));
+        Assert.Equal(expectedParam, Param(response));
+    }
+
+    [Fact]
+    public async Task DuplicateCaseFoldedSeriesColorsKeysAreRejected()
+    {
+        McpMessageDispatcher dispatcher = await StartWithAppearanceAsync(new CountingChartAppearanceSource());
+
+        using JsonDocument response = await RenderAsync(
+            dispatcher,
+            ",\"barCount\":30,\"style\":\"UserSettings\",\"overlays\":[{\"id\":\"s\",\"type\":\"SMA\",\"seriesColors\":{\"SMA\":\"#FF0000\",\"sma\":\"#00FF00\"}}]");
+        Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(response));
+        Assert.Equal("overlays[0].seriesColors", Param(response));
+    }
+
+    [Fact]
+    public async Task OversizedOrControlCharSeriesColorsKeyIsRejected()
+    {
+        McpMessageDispatcher dispatcher = await StartWithAppearanceAsync(new CountingChartAppearanceSource());
+        string longKey = new('K', 65);
+
+        using JsonDocument oversized = await RenderAsync(
+            dispatcher,
+            $",\"barCount\":30,\"style\":\"UserSettings\",\"overlays\":[{{\"id\":\"s\",\"type\":\"SMA\",\"seriesColors\":{{\"{longKey}\":\"#FF0000\"}}}}]");
+        Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(oversized));
+        Assert.Equal("overlays[0].seriesColors", Param(oversized));
+        Assert.DoesNotContain(longKey, McpTestSupport.Structured(oversized).GetProperty("message").GetString()!, StringComparison.Ordinal);
+
+        using JsonDocument withControl = await RenderAsync(
+            dispatcher,
+            ",\"barCount\":30,\"style\":\"UserSettings\",\"overlays\":[{\"id\":\"s\",\"type\":\"SMA\",\"seriesColors\":{\"SM\\u0007A\":\"#FF0000\"}}]");
+        Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(withControl));
+        Assert.Equal("overlays[0].seriesColors", Param(withControl));
+    }
+
+    [Fact]
+    public async Task UserSettingsMapsAppearanceDataUnavailableWithoutLeakingFilePath()
+    {
+        var appearance = new CountingChartAppearanceSource(throwOnLoad: true);
+        McpMessageDispatcher dispatcher = await StartWithAppearanceAsync(appearance);
+
+        using JsonDocument response = await RenderAsync(dispatcher, ",\"barCount\":30,\"style\":\"UserSettings\"");
+        Assert.Equal(ToolErrorCodes.DataUnavailable, McpTestSupport.ErrorCodeOf(response));
+        string message = McpTestSupport.Structured(response).GetProperty("message").GetString()!;
+        Assert.DoesNotContain("secret_path", message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private sealed class CountingChartAppearanceSource : IReadOnlyChartAppearanceSource
+    {
+        private readonly string? _bullishHex;
+        private readonly string? _bearishHex;
+        private readonly IReadOnlyList<string> _warnings;
+        private readonly bool _throwOnLoad;
+
+        public CountingChartAppearanceSource(
+            string? bullishHex = null,
+            string? bearishHex = null,
+            IReadOnlyList<string>? warnings = null,
+            bool throwOnLoad = false)
+        {
+            _bullishHex = bullishHex;
+            _bearishHex = bearishHex;
+            _warnings = warnings ?? Array.Empty<string>();
+            _throwOnLoad = throwOnLoad;
+        }
+
+        public int CallCount { get; private set; }
+
+        public ChartAppearanceThemeRequest? LastThemeRequest { get; private set; }
+
+        public Task<ChartAppearanceSnapshot> LoadSnapshotAsync(
+            ChartAppearanceThemeRequest themeRequest = ChartAppearanceThemeRequest.Current,
+            CancellationToken cancellationToken = default)
+        {
+            CallCount++;
+            LastThemeRequest = themeRequest;
+            if (_throwOnLoad)
+            {
+                throw new DataUnavailableException(@"Corrupt file at C:\secret_path\user_theme.json");
+            }
+
+            AppThemeMode effectiveMode = themeRequest == ChartAppearanceThemeRequest.Light
+                ? AppThemeMode.Light
+                : AppThemeMode.Dark;
+            ThemeColors colors = effectiveMode == AppThemeMode.Light ? ThemeColors.Light : ThemeColors.Dark;
+            GlobalChartSettings settings = new GlobalChartSettings
+            {
+                CandlestickBullishColor = _bullishHex ?? ChartSettingsConstants.DefaultBullishColor,
+                CandlestickBearishColor = _bearishHex ?? ChartSettingsConstants.DefaultBearishColor,
+            };
+
+            return Task.FromResult(new ChartAppearanceSnapshot(
+                settings,
+                effectiveMode,
+                colors,
+                new Dictionary<IndicatorType, CoreIndicatorSettings>(),
+                _warnings));
+        }
+    }
+
+    [Fact]
+    public async Task AspectRatioPer100_WidthAndHeightAnchors_ComputesExactDimensionsAndRejectsViolations()
+    {
+        var appearance = new CountingChartAppearanceSource();
+        McpMessageDispatcher dispatcher = await StartWithAppearanceAsync(appearance);
+
+        // Anchor = Width (1000), R = 50 -> 1000x500
+        using (JsonDocument widthAnchor = await RenderAsync(dispatcher, ",\"barCount\":30,\"width\":1000,\"aspectRatioPer100\":50"))
+        {
+            Assert.False(McpTestSupport.IsError(widthAnchor), McpTestSupport.Structured(widthAnchor).ToString());
+            using SKBitmap bmp = SKBitmap.Decode(PngOf(widthAnchor));
+            Assert.Equal(1000, bmp.Width);
+            Assert.Equal(500, bmp.Height);
+        }
+
+        // Anchor = Height (540), R = 56.25 -> 960x540
+        using (JsonDocument heightAnchor = await RenderAsync(dispatcher, ",\"barCount\":30,\"height\":540,\"aspectRatioPer100\":56.25"))
+        {
+            Assert.False(McpTestSupport.IsError(heightAnchor), McpTestSupport.Structured(heightAnchor).ToString());
+            using SKBitmap bmp = SKBitmap.Decode(PngOf(heightAnchor));
+            Assert.Equal(960, bmp.Width);
+            Assert.Equal(540, bmp.Height);
+        }
+
+        // UserSettings with includeHeader=true preserves exact 1000x500 PNG output
+        using (JsonDocument withHeader = await RenderAsync(dispatcher, ",\"barCount\":30,\"style\":\"UserSettings\",\"includeHeader\":true,\"width\":1000,\"aspectRatioPer100\":50"))
+        {
+            Assert.False(McpTestSupport.IsError(withHeader), McpTestSupport.Structured(withHeader).ToString());
+            using SKBitmap bmp = SKBitmap.Decode(PngOf(withHeader));
+            Assert.Equal(1000, bmp.Width);
+            Assert.Equal(500, bmp.Height);
+        }
+
+        // Both width and height specified -> INVALID_ARGUMENT
+        using (JsonDocument both = await RenderAsync(dispatcher, ",\"barCount\":30,\"width\":1000,\"height\":500,\"aspectRatioPer100\":50"))
+        {
+            Assert.True(McpTestSupport.IsError(both));
+            Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(both));
+            Assert.Equal("aspectRatioPer100", Param(both));
+        }
+
+        // Neither width nor height specified -> INVALID_ARGUMENT
+        using (JsonDocument neither = await RenderAsync(dispatcher, ",\"barCount\":30,\"aspectRatioPer100\":50"))
+        {
+            Assert.True(McpTestSupport.IsError(neither));
+            Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(neither));
+            Assert.Equal("aspectRatioPer100", Param(neither));
+        }
+
+        // Out-of-range R (< 10 or > 1000) -> INVALID_ARGUMENT
+        using (JsonDocument lowR = await RenderAsync(dispatcher, ",\"barCount\":30,\"width\":1000,\"aspectRatioPer100\":9.5"))
+        {
+            Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(lowR));
+            Assert.Equal("aspectRatioPer100", Param(lowR));
+        }
+
+        using (JsonDocument highR = await RenderAsync(dispatcher, ",\"barCount\":30,\"width\":1000,\"aspectRatioPer100\":1000.5"))
+        {
+            Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(highR));
+            Assert.Equal("aspectRatioPer100", Param(highR));
+        }
+
+        // Derived height > MaxChartImageHeight (1200) -> LIMIT_EXCEEDED (never silently clamped)
+        using (JsonDocument tooTall = await RenderAsync(dispatcher, ",\"barCount\":30,\"width\":1500,\"aspectRatioPer100\":100"))
+        {
+            Assert.Equal(ToolErrorCodes.LimitExceeded, McpTestSupport.ErrorCodeOf(tooTall));
+            Assert.Equal("aspectRatioPer100", Param(tooTall));
+        }
+
+        // Derived height < MinImageHeightPx (240) -> INVALID_ARGUMENT (never silently clamped)
+        using (JsonDocument tooShort = await RenderAsync(dispatcher, ",\"barCount\":30,\"width\":1000,\"aspectRatioPer100\":10"))
+        {
+            Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(tooShort));
+            Assert.Equal("aspectRatioPer100", Param(tooShort));
+        }
     }
 }

@@ -1,3 +1,5 @@
+#nullable enable
+
 using Microsoft.Extensions.Options;
 using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Models;
@@ -11,13 +13,17 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using System.Collections.Immutable;
 using System.Threading;
+using System.Globalization;
+using StockAnalyzer.Core.Models.PairTrading;
+using StockAnalyzer.Core.ReadOnly;
+using StockAnalyzer.Core.Services.PairTrading;
 
 namespace StockAnalyzer.Core.Services;
 
 /// <summary>
 /// Data service that loads market data from Parquet files using DuckDB.
 /// </summary>
-public class ParquetDataService : IDataService, IAttestedMonitoringDataSource, IDataReadStatusSource
+public class ParquetDataService : IDataService, IAttestedMonitoringDataSource, IDataReadStatusSource, IPairRawBarSource
 {
     /// <summary>Optional source-authored BOOLEAN attestation; absent/null/false is unknown.</summary>
     public const string FinalityColumn = "is_final";
@@ -455,4 +461,404 @@ public class ParquetDataService : IDataService, IAttestedMonitoringDataSource, I
 
     private static string FormatDuckDbPath(string path) =>
         ParquetMarketDataProvider.FormatDuckDbPath(path);
+
+    public async Task<ImmutableArray<PairRawBar>> ReadPairRawBarsAsync(
+        string symbol,
+        DateOnly? startDate = null,
+        DateOnly? endDate = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (startDate is { } start && endDate is { } end && start > end)
+        {
+            throw new ArgumentException("startDate must be less than or equal to endDate.", nameof(startDate));
+        }
+
+        if (string.IsNullOrWhiteSpace(symbol))
+        {
+            return ImmutableArray<PairRawBar>.Empty;
+        }
+
+        string basePath = Common.PathDiscovery.ResolveDataPathWithoutCreating(
+            _settings.DailyDataPath,
+            MarketDataSettings.DefaultDailyDataPath,
+            ParquetSearchPattern);
+        if (!Directory.Exists(basePath))
+        {
+            return ImmutableArray<PairRawBar>.Empty;
+        }
+
+        string? filePath = ResolveFilePath(basePath, symbol);
+        if (filePath is null)
+        {
+            return ImmutableArray<PairRawBar>.Empty;
+        }
+
+        try
+        {
+            return await DuckDbParquetReadHelper.ExecuteReadAsync(
+                _readPool,
+                _dbManager,
+                "ReadPairRawBars",
+                symbol,
+                filePath,
+                _logger,
+                (conn, ct) => ExecutePairRawBarReadAsync(conn, filePath, startDate, endDate, ct),
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to read pair raw bars for {Symbol} from {FilePath}.", symbol, filePath);
+            return ImmutableArray<PairRawBar>.Empty;
+        }
+    }
+
+    private static async Task<ImmutableArray<PairRawBar>> ExecutePairRawBarReadAsync(
+        DbConnection dbConnection,
+        string filePath,
+        DateOnly? startDate,
+        DateOnly? endDate,
+        CancellationToken cancellationToken)
+    {
+        string escapedPath = FormatDuckDbPath(filePath);
+        bool hasDividends = false;
+        bool hasStockSplits = false;
+
+        using (var describeCommand = dbConnection.CreateCommand())
+        {
+            describeCommand.CommandText = $"DESCRIBE SELECT * FROM read_parquet('{escapedPath}')";
+            using var describeReader = await describeCommand.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await describeReader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                if (describeReader.IsDBNull(0))
+                {
+                    continue;
+                }
+
+                string? columnName = describeReader.GetValue(0)?.ToString();
+                if (string.Equals(columnName, "dividends", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasDividends = true;
+                }
+                else if (string.Equals(columnName, "stock_splits", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasStockSplits = true;
+                }
+            }
+        }
+
+        string dividendsExpr = hasDividends ? "dividends" : "CAST(NULL AS DOUBLE)";
+        string stockSplitsExpr = hasStockSplits ? "stock_splits" : "CAST(NULL AS DOUBLE)";
+
+        var rows = ImmutableArray.CreateBuilder<PairRawBar>();
+        using var command = dbConnection.CreateCommand();
+        command.CommandText =
+            $"SELECT date, open, high, low, close, volume, {dividendsExpr}, {stockSplitsExpr} " +
+            $"FROM read_parquet('{escapedPath}') " +
+            "WHERE close IS NOT NULL AND date IS NOT NULL " +
+            "ORDER BY date ASC";
+
+        using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            DateOnly tradingDate = DuckDbParquetReadHelper.ConvertToDateOnly(reader.GetValue(0));
+            if (startDate is { } minDate && tradingDate < minDate)
+            {
+                continue;
+            }
+
+            if (endDate is { } maxDate && tradingDate > maxDate)
+            {
+                break;
+            }
+
+            decimal? rawCloseOpt = DuckDbParquetReadHelper.ReadNullableFloatingOrDecimal(reader.GetValue(4));
+            if (rawCloseOpt is not { } rawClose || rawClose <= 0m)
+            {
+                continue;
+            }
+
+            decimal? rawOpen = reader.IsDBNull(1)
+                ? null
+                : DuckDbParquetReadHelper.ReadNullableFloatingOrDecimal(reader.GetValue(1));
+            decimal rawHigh = reader.IsDBNull(2)
+                ? rawClose
+                : DuckDbParquetReadHelper.ReadNullableFloatingOrDecimal(reader.GetValue(2)) ?? rawClose;
+            decimal rawLow = reader.IsDBNull(3)
+                ? rawClose
+                : DuckDbParquetReadHelper.ReadNullableFloatingOrDecimal(reader.GetValue(3)) ?? rawClose;
+            long volume = reader.IsDBNull(5)
+                ? 0L
+                : ConvertPairBarVolume(reader.GetValue(5));
+            decimal? rawDividend = reader.IsDBNull(6)
+                ? null
+                : DuckDbParquetReadHelper.ReadNullableFloatingOrDecimal(reader.GetValue(6));
+            decimal? splitFactor = reader.IsDBNull(7)
+                ? null
+                : DuckDbParquetReadHelper.ReadNullableFloatingOrDecimal(reader.GetValue(7));
+
+            var bar = new PairRawBar(
+                tradingDate,
+                rawOpen,
+                rawHigh,
+                rawLow,
+                rawClose,
+                volume,
+                splitFactor,
+                rawDividend);
+
+            if (rows.Count > 0 && rows[^1].TradingDate == tradingDate)
+            {
+                rows[^1] = bar;
+            }
+            else
+            {
+                rows.Add(bar);
+            }
+        }
+
+        return rows.ToImmutable();
+    }
+
+    /// <summary>
+    /// Computes the cumulative product of strictly positive post-date stock split factors
+    /// occurring strictly after <paramref name="afterDateExclusive"/> without exposing future OHLC,
+    /// dividend, or date series to callers.
+    /// Returns <c>1m</c> when the symbol file or <c>stock_splits</c> column is unavailable.
+    /// </summary>
+    public async Task<decimal> GetPostDateSplitMultiplierAsync(
+        string symbol,
+        DateOnly afterDateExclusive,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(symbol))
+        {
+            return 1m;
+        }
+
+        string trimmedSymbol = symbol.Trim();
+        if (!AttestedFileNames.IsPlain(trimmedSymbol))
+        {
+            return 1m;
+        }
+
+        string basePath = Common.PathDiscovery.ResolveDataPathWithoutCreating(
+            _settings.DailyDataPath,
+            MarketDataSettings.DefaultDailyDataPath,
+            ParquetSearchPattern);
+        if (!Directory.Exists(basePath))
+        {
+            return 1m;
+        }
+
+        string? resolvedPath = ResolveFilePath(basePath, trimmedSymbol);
+        if (resolvedPath is null)
+        {
+            return 1m;
+        }
+
+        string fileName = Path.GetFileName(resolvedPath);
+        if (!AttestedFileNames.IsPlain(fileName))
+        {
+            return 1m;
+        }
+
+        string filePath = Path.Combine(basePath, fileName);
+        if (!File.Exists(filePath))
+        {
+            return 1m;
+        }
+
+        try
+        {
+            return await DuckDbParquetReadHelper.ExecuteReadAsync(
+                _readPool,
+                _dbManager,
+                "GetPostDateSplitMultiplier",
+                trimmedSymbol,
+                filePath,
+                _logger,
+                (conn, ct) => ExecutePostDateSplitMultiplierReadAsync(conn, filePath, afterDateExclusive, ct),
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (OverflowException ex)
+        {
+            string sanitized = ExceptionSanitizer.Sanitize(ex.Message);
+            throw new InvalidOperationException(
+                $"Post-date split multiplier overflowed for symbol '{trimmedSymbol}': {sanitized}",
+                ex);
+        }
+        catch (InvalidOperationException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            string sanitized = ExceptionSanitizer.Sanitize(ex.Message);
+            _logger.LogError(
+                "Failed to read post-date split multiplier for {Symbol}: {Error}",
+                trimmedSymbol,
+                sanitized);
+            throw new InvalidOperationException(
+                $"Failed to read post-date split multiplier for symbol '{trimmedSymbol}': {sanitized}",
+                ex);
+        }
+    }
+
+    private static async Task<decimal> ExecutePostDateSplitMultiplierReadAsync(
+        DbConnection dbConnection,
+        string filePath,
+        DateOnly afterDateExclusive,
+        CancellationToken cancellationToken)
+    {
+        string escapedPath = FormatDuckDbPath(filePath);
+        bool hasStockSplits = false;
+
+        using (var describeCommand = dbConnection.CreateCommand())
+        {
+            describeCommand.CommandText = $"DESCRIBE SELECT * FROM read_parquet('{escapedPath}')";
+            using var describeReader = await describeCommand.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await describeReader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                if (describeReader.IsDBNull(0))
+                {
+                    continue;
+                }
+
+                string? columnName = describeReader.GetValue(0)?.ToString();
+                if (string.Equals(columnName, "stock_splits", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasStockSplits = true;
+                    break;
+                }
+            }
+        }
+
+        if (!hasStockSplits)
+        {
+            return 1m;
+        }
+
+        using var command = dbConnection.CreateCommand();
+        command.CommandText =
+            $"SELECT date, stock_splits FROM read_parquet('{escapedPath}') " +
+            "WHERE close IS NOT NULL AND date IS NOT NULL " +
+            "ORDER BY date ASC";
+
+        decimal multiplier = 1m;
+        DateOnly? currentDate = null;
+        decimal? currentSplit = null;
+
+        using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            DateOnly tradingDate = DuckDbParquetReadHelper.ConvertToDateOnly(reader.GetValue(0));
+            if (tradingDate <= afterDateExclusive)
+            {
+                continue;
+            }
+
+            decimal? splitFactor = reader.IsDBNull(1)
+                ? null
+                : DuckDbParquetReadHelper.ReadNullableFloatingOrDecimal(reader.GetValue(1));
+
+            if (currentDate.HasValue && currentDate.Value == tradingDate)
+            {
+                // Duplicate date normalization: last row wins.
+                currentSplit = splitFactor;
+                continue;
+            }
+
+            if (currentDate.HasValue)
+            {
+                if (currentSplit is < 0m)
+                {
+                    throw new InvalidOperationException(
+                        $"Negative stock split factor encountered on {currentDate.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}.");
+                }
+
+                if (currentSplit is > 0m and not 1m)
+                {
+                    checked
+                    {
+                        multiplier *= currentSplit.Value;
+                    }
+                }
+            }
+
+            currentDate = tradingDate;
+            currentSplit = splitFactor;
+        }
+
+        if (currentDate.HasValue)
+        {
+            if (currentSplit is < 0m)
+            {
+                throw new InvalidOperationException(
+                    $"Negative stock split factor encountered on {currentDate.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}.");
+            }
+
+            if (currentSplit is > 0m and not 1m)
+            {
+                checked
+                {
+                    multiplier *= currentSplit.Value;
+                }
+            }
+        }
+
+        return multiplier;
+    }
+
+    private static long ConvertPairBarVolume(object? raw)
+    {
+        switch (raw)
+        {
+            case null or DBNull:
+                return 0L;
+            case long l:
+                return l < 0L ? 0L : l;
+            case int i:
+                return i < 0 ? 0L : i;
+            case short s:
+                return s < 0 ? 0L : s;
+            case sbyte sb:
+                return sb < 0 ? 0L : sb;
+            case byte b:
+                return b;
+            case ushort us:
+                return us;
+            case uint ui:
+                return ui;
+            case ulong ul:
+                return ul > long.MaxValue ? long.MaxValue : (long)ul;
+            case float f:
+                if (!float.IsFinite(f) || f <= 0f) return 0L;
+                return f >= long.MaxValue ? long.MaxValue : (long)f;
+            case double d:
+                if (!double.IsFinite(d) || d <= 0d) return 0L;
+                return d >= long.MaxValue ? long.MaxValue : (long)d;
+            case decimal dec:
+                if (dec <= 0m) return 0L;
+                return dec >= long.MaxValue ? long.MaxValue : (long)dec;
+            default:
+                try
+                {
+                    double parsed = Convert.ToDouble(raw, CultureInfo.InvariantCulture);
+                    if (!double.IsFinite(parsed) || parsed <= 0d) return 0L;
+                    return parsed >= long.MaxValue ? long.MaxValue : (long)parsed;
+                }
+                catch
+                {
+                    return 0L;
+                }
+        }
+    }
 }

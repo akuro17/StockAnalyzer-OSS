@@ -309,7 +309,7 @@ public static partial class DslProbabilityDistributionsMath
         }
 
         if (delta == 0m) return StudentTPdf(x, nu);
-        if (!budget.TryConsume(20)) return MathResult<decimal>.Fail(MathErrorCode.BudgetExceeded);
+        if (!budget.TryConsume(40)) return MathResult<decimal>.Fail(MathErrorCode.BudgetExceeded);
         return DslElementaryMath.NarrowDouble(NctPdfDouble((double)x, (double)nu, (double)delta));
     }
 
@@ -321,9 +321,8 @@ public static partial class DslProbabilityDistributionsMath
         }
 
         if (delta == 0m) return StudentTLogPdf(x, nu);
-        MathResult<decimal> pdf = NctPdf(x, nu, delta, ref budget);
-        if (!pdf.IsOk) return pdf;
-        return pdf.Value > 0m ? DslElementaryMath.NarrowDouble(Math.Log((double)pdf.Value)) : MathResult<decimal>.Fail(MathErrorCode.ArithmeticOverflow);
+        if (!budget.TryConsume(40)) return MathResult<decimal>.Fail(MathErrorCode.BudgetExceeded);
+        return DslElementaryMath.NarrowDouble(NctLogPdfDouble((double)x, (double)nu, (double)delta));
     }
 
     public static MathResult<decimal> NctCdf(decimal x, decimal nu, decimal delta, ref DslExecutionBudget budget)
@@ -404,36 +403,140 @@ public static partial class DslProbabilityDistributionsMath
 
     private static double NctPdfDouble(double x, double nu, double delta)
     {
-        // Log-stabilized Laplace-centered 20-point Gauss-Legendre quadrature over s = sqrt(chi2_nu).
-        double logNorm = -0.5 * Math.Log(Math.PI * nu)
+        double logPdf = NctLogPdfDouble(x, nu, delta);
+        if (double.IsNaN(logPdf)) return double.NaN;
+        return logPdf < -745.0 ? 0.0 : Math.Exp(logPdf);
+    }
+
+    private static double NctLogPdfDouble(double x, double nu, double delta)
+    {
+        // Log-stabilized Laplace-centered 2-interval Gauss-Legendre (20x2 = 40 points) quadrature over s = sqrt(chi2_nu).
+        double sqrtNu = Math.Sqrt(nu);
+        double logNorm = -0.5 * Math.Log(2.0 * Math.PI * nu)
             - (0.5 * nu - 1.0) * Math.Log(2.0)
             - DslElementaryMath.LogGammaPositive(0.5 * nu);
         double a = 1.0 + (x * x) / nu;
-        double b = (delta * x) / Math.Sqrt(nu);
-        double sStar = (b + Math.Sqrt(b * b + 4.0 * a * nu)) / (2.0 * a);
+        double b = (delta * x) / sqrtNu;
+        double disc = Math.Sqrt(b * b + 4.0 * a * nu);
+        double sStar = b >= 0.0
+            ? (b + disc) / (2.0 * a)
+            : (2.0 * nu) / (disc - b);
         double sigma = 1.0 / Math.Sqrt(a + nu / (sStar * sStar));
         double lo = Math.Max(0.0, sStar - 10.0 * sigma);
-        double hi = sStar + 10.0 * sigma;
-        double halfW = 0.5 * (hi - lo);
-        double mid = 0.5 * (hi + lo);
-        double maxExp = nu * Math.Log(sStar) - 0.5 * sStar * sStar - 0.5 * Math.Pow((x / Math.Sqrt(nu)) * sStar - delta, 2);
 
-        double sum = 0.0;
-        for (int i = 0; i < Gl20Nodes.Length; i++)
+        // Exact right-tail cutoff t > 0 where 0.5*a*t^2 + nu*(t/sStar - log1p(t/sStar)) = 40.
+        const double tailDecayTarget = 40.0;
+        double tRight = Math.Sqrt(2.0 * tailDecayTarget / a);
+        for (int iter = 0; iter < 6; iter++)
         {
-            double s1 = mid - halfW * Gl20Nodes[i];
-            double s2 = mid + halfW * Gl20Nodes[i];
-            sum += Gl20Weights[i] * (Integrand(s1) + Integrand(s2));
+            double r = tRight / sStar;
+            double fVal = 0.5 * a * tRight * tRight + nu * (r - DslElementaryMath.Log1pDouble(r)) - tailDecayTarget;
+            double fpVal = a * tRight + nu * r / (sStar * (1.0 + r));
+            if (fpVal <= 0.0) break;
+            double tNext = tRight - fVal / fpVal;
+            tRight = tNext <= 0.0 ? 0.5 * tRight : tNext;
         }
 
-        return Math.Exp(logNorm + maxExp) * halfW * sum;
+        double dRight = Math.Max(tRight, 10.0 * sigma);
+        double hi = sStar + dRight;
+        double xOverSqrtNu = x / sqrtNu;
 
-        double Integrand(double s)
+        Span<double> logTerms = stackalloc double[40];
+        int idx = 0;
+
+        // When 0 < nu < 1 and lo == 0, apply s = u^2 substitution across both intervals to remove the s = 0 derivative singularity.
+        if (nu < 1.0 && lo == 0.0)
         {
-            if (!(s > 0.0)) return 0.0;
-            double z = (x / Math.Sqrt(nu)) * s - delta;
-            double lp = nu * Math.Log(s) - 0.5 * s * s - 0.5 * z * z - maxExp;
-            return lp < -745.0 ? 0.0 : Math.Exp(lp);
+            double uStar = Math.Sqrt(sStar);
+            double uHi = Math.Sqrt(hi);
+
+            double uHalfLeft = 0.5 * uStar;
+            double uMidLeft = 0.5 * uStar;
+            double logScaleLeft = uHalfLeft > 0.0 ? Math.Log(2.0 * uHalfLeft) : double.NegativeInfinity;
+            for (int i = 0; i < Gl20Nodes.Length; i++)
+            {
+                double logW = Math.Log(Gl20Weights[i]) + logScaleLeft;
+                double u1 = uMidLeft - uHalfLeft * Gl20Nodes[i];
+                double u2 = uMidLeft + uHalfLeft * Gl20Nodes[i];
+                logTerms[idx++] = LogIntegrandU(u1, logW);
+                logTerms[idx++] = LogIntegrandU(u2, logW);
+            }
+
+            double uHalfRight = 0.5 * (uHi - uStar);
+            double uMidRight = 0.5 * (uHi + uStar);
+            double logScaleRight = uHalfRight > 0.0 ? Math.Log(2.0 * uHalfRight) : double.NegativeInfinity;
+            for (int i = 0; i < Gl20Nodes.Length; i++)
+            {
+                double logW = Math.Log(Gl20Weights[i]) + logScaleRight;
+                double u1 = uMidRight - uHalfRight * Gl20Nodes[i];
+                double u2 = uMidRight + uHalfRight * Gl20Nodes[i];
+                logTerms[idx++] = LogIntegrandU(u1, logW);
+                logTerms[idx++] = LogIntegrandU(u2, logW);
+            }
+        }
+        else
+        {
+            double halfLeft = 0.5 * (sStar - lo);
+            double midLeft = 0.5 * (sStar + lo);
+            double logHalfLeft = halfLeft > 0.0 ? Math.Log(halfLeft) : double.NegativeInfinity;
+            for (int i = 0; i < Gl20Nodes.Length; i++)
+            {
+                double logW = Math.Log(Gl20Weights[i]) + logHalfLeft;
+                double s1 = midLeft - halfLeft * Gl20Nodes[i];
+                double s2 = midLeft + halfLeft * Gl20Nodes[i];
+                logTerms[idx++] = LogIntegrandS(s1, logW);
+                logTerms[idx++] = LogIntegrandS(s2, logW);
+            }
+
+            double halfRight = 0.5 * (hi - sStar);
+            double midRight = 0.5 * (hi + sStar);
+            double logHalfRight = halfRight > 0.0 ? Math.Log(halfRight) : double.NegativeInfinity;
+            for (int i = 0; i < Gl20Nodes.Length; i++)
+            {
+                double logW = Math.Log(Gl20Weights[i]) + logHalfRight;
+                double s1 = midRight - halfRight * Gl20Nodes[i];
+                double s2 = midRight + halfRight * Gl20Nodes[i];
+                logTerms[idx++] = LogIntegrandS(s1, logW);
+                logTerms[idx++] = LogIntegrandS(s2, logW);
+            }
+        }
+
+        double maxLog = double.NegativeInfinity;
+        for (int i = 0; i < idx; i++)
+        {
+            if (logTerms[i] > maxLog) maxLog = logTerms[i];
+        }
+
+        if (double.IsNegativeInfinity(maxLog))
+        {
+            return double.NegativeInfinity;
+        }
+
+        double sumExp = 0.0;
+        for (int i = 0; i < idx; i++)
+        {
+            double diff = logTerms[i] - maxLog;
+            if (diff > -745.0)
+            {
+                sumExp += Math.Exp(diff);
+            }
+        }
+
+        return logNorm + maxLog + Math.Log(sumExp);
+
+        double LogIntegrandS(double s, double logW)
+        {
+            if (!(s > 0.0) || double.IsNegativeInfinity(logW)) return double.NegativeInfinity;
+            double z = xOverSqrtNu * s - delta;
+            return logW + nu * Math.Log(s) - 0.5 * s * s - 0.5 * z * z;
+        }
+
+        double LogIntegrandU(double u, double logW)
+        {
+            if (!(u > 0.0) || double.IsNegativeInfinity(logW)) return double.NegativeInfinity;
+            double s = u * u;
+            double z = xOverSqrtNu * s - delta;
+            return logW + (2.0 * nu + 1.0) * Math.Log(u) - 0.5 * s * s - 0.5 * z * z;
         }
     }
 
@@ -520,35 +623,9 @@ public static partial class DslProbabilityDistributionsMath
             return d1 == 2m ? DslElementaryMath.NarrowDouble(Math.Exp(-0.5 * (double)lambda)) : MathResult<decimal>.Ok(0m);
         }
 
-        double halfLam = 0.5 * (double)lambda;
-        double dx = (double)x;
-        double a = (double)d1;
-        double b = (double)d2;
-        int k0 = (int)Math.Floor(halfLam);
-        double w0 = PoissonWeight(k0, halfLam);
-        double total = w0 * FPdfDouble(dx, a + 2.0 * k0, b);
-
-        double wUp = w0;
-        for (int k = k0 + 1; k <= k0 + MaxSeriesTerms; k++)
-        {
-            if (!budget.TryConsume(1)) return MathResult<decimal>.Fail(MathErrorCode.BudgetExceeded);
-            wUp *= halfLam / k;
-            double term = wUp * FPdfDouble(dx, a + 2.0 * k, b);
-            total += term;
-            if (term <= total * Eps && k > halfLam) break;
-        }
-
-        double wDn = w0;
-        for (int k = k0 - 1; k >= 0 && (k0 - k) <= MaxSeriesTerms; k--)
-        {
-            if (!budget.TryConsume(1)) return MathResult<decimal>.Fail(MathErrorCode.BudgetExceeded);
-            wDn *= (k + 1) / halfLam;
-            double term = wDn * FPdfDouble(dx, a + 2.0 * k, b);
-            total += term;
-            if (term <= total * Eps) break;
-        }
-
-        return DslElementaryMath.NarrowDouble(total);
+        MathErrorCode err = TryNcfLogPdfDouble((double)x, (double)d1, (double)d2, (double)lambda, ref budget, out double logPdf);
+        if (err != MathErrorCode.None) return MathResult<decimal>.Fail(err);
+        return logPdf < -745.0 ? MathResult<decimal>.Ok(0m) : DslElementaryMath.NarrowDouble(Math.Exp(logPdf));
     }
 
     public static MathResult<decimal> NcfLogPdf(decimal x, decimal d1, decimal d2, decimal lambda, ref DslExecutionBudget budget)
@@ -566,9 +643,85 @@ public static partial class DslProbabilityDistributionsMath
                 : MathResult<decimal>.Fail(MathErrorCode.DomainError);
         }
 
-        MathResult<decimal> pdf = NcfPdf(x, d1, d2, lambda, ref budget);
-        if (!pdf.IsOk) return pdf;
-        return pdf.Value > 0m ? DslElementaryMath.NarrowDouble(Math.Log((double)pdf.Value)) : MathResult<decimal>.Fail(MathErrorCode.ArithmeticOverflow);
+        MathErrorCode err = TryNcfLogPdfDouble((double)x, (double)d1, (double)d2, (double)lambda, ref budget, out double logPdf);
+        if (err != MathErrorCode.None) return MathResult<decimal>.Fail(err);
+        return DslElementaryMath.NarrowDouble(logPdf);
+    }
+
+    private static MathErrorCode TryNcfLogPdfDouble(
+        double x,
+        double d1,
+        double d2,
+        double lambda,
+        ref DslExecutionBudget budget,
+        out double logPdf)
+    {
+        logPdf = double.NaN;
+        double halfLam = 0.5 * lambda;
+        double halfD1 = 0.5 * d1;
+        double halfD2 = 0.5 * d2;
+
+        double logRatio = Math.Log(d1) + Math.Log(x) - Math.Log(d2);
+        double logOnePlusRatio = logRatio > 0.0
+            ? logRatio + DslElementaryMath.Log1pDouble(Math.Exp(-logRatio))
+            : DslElementaryMath.Log1pDouble(Math.Exp(logRatio));
+        double logU = logRatio - logOnePlusRatio;
+        double logOneMinusU = -logOnePlusRatio;
+        double u = Math.Exp(logU);
+        double c = halfLam * u;
+
+        // Analytic mode k* where term_{k+1} / term_k == 1.
+        double bQuad = c - halfD1 - 1.0;
+        double disc = bQuad * bQuad + 4.0 * (c * (halfD1 + halfD2) - halfD1);
+        int kStar = disc > 0.0 ? Math.Max(0, (int)Math.Floor(0.5 * (bQuad + Math.Sqrt(disc)))) : 0;
+
+        double logT0 = kStar * Math.Log(halfLam) - halfLam - DslElementaryMath.LogGammaPositive(kStar + 1.0)
+            + DslElementaryMath.LogGammaPositive(halfD1 + halfD2 + kStar)
+            - DslElementaryMath.LogGammaPositive(halfD1 + kStar)
+            - DslElementaryMath.LogGammaPositive(halfD2)
+            + (halfD1 + kStar) * logU
+            + halfD2 * logOneMinusU
+            - Math.Log(x);
+
+        double relSum = 1.0;
+
+        bool convergedUp = false;
+        double relUp = 1.0;
+        for (int k = kStar + 1; k <= kStar + MaxSeriesTerms; k++)
+        {
+            if (!budget.TryConsume(1)) return MathErrorCode.BudgetExceeded;
+            int km1 = k - 1;
+            relUp *= (c / k) * ((halfD1 + halfD2 + km1) / (halfD1 + km1));
+            relSum += relUp;
+            if (relUp <= relSum * Eps)
+            {
+                convergedUp = true;
+                break;
+            }
+        }
+
+        bool convergedDn = kStar == 0;
+        double relDn = 1.0;
+        for (int step = 1; step <= MaxSeriesTerms && !convergedDn; step++)
+        {
+            if (!budget.TryConsume(1)) return MathErrorCode.BudgetExceeded;
+            int k = kStar - step;
+            relDn *= ((k + 1.0) / c) * ((halfD1 + k) / (halfD1 + halfD2 + k));
+            relSum += relDn;
+            if (k == 0 || relDn <= relSum * Eps)
+            {
+                convergedDn = true;
+                break;
+            }
+        }
+
+        if (!convergedUp || !convergedDn || !(relSum > 0.0) || !double.IsFinite(relSum))
+        {
+            return MathErrorCode.ConvergenceFailure;
+        }
+
+        logPdf = logT0 + Math.Log(relSum);
+        return MathErrorCode.None;
     }
 
     public static MathResult<decimal> NcfCdf(decimal x, decimal d1, decimal d2, decimal lambda, ref DslExecutionBudget budget)
@@ -637,14 +790,6 @@ public static partial class DslProbabilityDistributionsMath
         return DslElementaryMath.NarrowDouble(x);
     }
 
-    private static double FPdfDouble(double x, double a, double b)
-    {
-        double logPdf = 0.5 * (a * Math.Log(a) + b * Math.Log(b))
-            + (0.5 * a - 1.0) * Math.Log(x)
-            - 0.5 * (a + b) * Math.Log(a * x + b)
-            - DslSpecialFunctionsMath.LBetaDouble(0.5 * a, 0.5 * b);
-        return Math.Exp(logPdf);
-    }
 
     private static double NcfCdfDouble(double x, double a, double b, double lambda, ref DslExecutionBudget budget)
     {

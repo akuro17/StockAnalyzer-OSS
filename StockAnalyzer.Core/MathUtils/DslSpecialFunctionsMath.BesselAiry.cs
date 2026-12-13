@@ -405,6 +405,7 @@ public static partial class DslSpecialFunctionsMath
         double ril = fpMin;
         double ripl = h * ril;
         double ril1 = ril;
+        double logScale = 0.0;
         double fact = xnu * xi;
         for (int l = nl; l >= 1; l--)
         {
@@ -412,8 +413,18 @@ public static partial class DslSpecialFunctionsMath
             fact -= xi;
             ripl = fact * ritemp + ril;
             ril = ritemp;
+
+            double maxAbs = Math.Max(Math.Abs(ril), Math.Abs(ripl));
+            if (maxAbs > 1e100)
+            {
+                double inv = 1.0 / maxAbs;
+                ril *= inv;
+                ripl *= inv;
+                logScale += Math.Log(maxAbs);
+            }
         }
 
+        if (Math.Abs(ril) < fpMin) ril = fpMin;
         double f = ripl / ril;
         double rkmu;
         double rk1;
@@ -492,7 +503,17 @@ public static partial class DslSpecialFunctionsMath
 
         double rkmup = xmu * xi * rkmu - rk1;
         double rimu = xi / (f * rkmu - rkmup);
-        double ri = rimu * ril1 / ril;
+        double ri;
+        if (logScale == 0.0)
+        {
+            ri = rimu * ril1 / ril;
+        }
+        else
+        {
+            double ratio = ril1 / ril;
+            double logAbsRi = Math.Log(Math.Abs(rimu)) + Math.Log(Math.Abs(ratio)) - logScale;
+            ri = logAbsRi < -745.0 ? 0.0 : Math.CopySign(Math.Exp(logAbsRi), rimu * ratio);
+        }
 
         for (int i = 1; i <= nl; i++)
         {
@@ -504,7 +525,7 @@ public static partial class DslSpecialFunctionsMath
         if (kAlreadyScaled)
         {
             ke = rkmu;
-            ie = ri * Math.Exp(-2.0 * x);
+            ie = ri;
         }
         else
         {

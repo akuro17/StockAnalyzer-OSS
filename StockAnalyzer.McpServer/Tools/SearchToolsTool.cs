@@ -34,6 +34,7 @@ internal sealed class SearchToolsTool : IMcpTool
         McpToolsetCatalog.BacktestProfile,
         McpToolsetCatalog.PortfolioProfile,
         McpToolsetCatalog.MlProfile,
+        McpToolsetCatalog.PairTradingProfile,
         McpToolsetCatalog.ExecutionProfile,
         McpToolsetCatalog.DiscussionProfile,
     };

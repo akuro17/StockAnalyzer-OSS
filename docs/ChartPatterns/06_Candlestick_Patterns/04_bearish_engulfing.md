@@ -9,7 +9,7 @@
 
 ## Visual Reference
 
-![Bearish Engulfing](../../ChartPatterns_Images/06_Candlestick_Patterns/04_bearish_engulfing.png)
+![Bearish Engulfing](../../ChartPatterns_Images/06_Candlestick_Patterns/04_bearish_engulfing.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

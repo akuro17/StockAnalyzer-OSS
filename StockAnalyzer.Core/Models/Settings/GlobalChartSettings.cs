@@ -3,6 +3,7 @@ using StockAnalyzer.Core.Analysis;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Backtest.Configuration;
 using StockAnalyzer.Core.Models.Export;
+using StockAnalyzer.Core.Services.Export;
 
 namespace StockAnalyzer.Core.Models.Settings;
 
@@ -78,6 +79,9 @@ public sealed record GlobalChartSettings
     public int? ExportImageCustomWidth { get; init; } = null;
     public int? ExportImageCustomHeight { get; init; } = null;
     public bool ExportImageLockAspectRatio { get; init; } = true;
+    public ChartExportCustomSizingMode? ExportImageCustomSizingMode { get; init; } = null;
+    public ChartExportRatioBaseAxis ExportImageRatioBaseAxis { get; init; } = ChartExportRatioBaseAxis.Width;
+    public decimal ExportImageAspectRatioPercent { get; init; } = ChartImageExportLimits.DefaultAspectRatioPercent;
     public int ExportImageQuality { get; init; } = ChartImageExportLimits.DefaultQuality;
     public string? ExportImageThemeName { get; init; } = null;
     public bool ExportImageIncludeVisualHeader { get; init; } = true;
@@ -378,6 +382,10 @@ public sealed record GlobalChartSettings
             snapDistance = ChartSettingsConstants.DefaultSmartGuideSnapDistance;
         }
 
+        var resolvedCustomSizingMode = ResolveEffectiveExportCustomSizingMode(
+            ExportImageCustomSizingMode,
+            ExportImageLockAspectRatio);
+
         var result = this with
         {
             DefaultStrokeThickness = thickness,
@@ -474,6 +482,10 @@ public sealed record GlobalChartSettings
             ExportImageSizeMode = Enum.IsDefined(ExportImageSizeMode) ? ExportImageSizeMode : ChartExportSizeMode.CurrentWindow,
             ExportImageCustomWidth = ExportImageCustomWidth.HasValue ? Math.Clamp(ExportImageCustomWidth.Value, ChartImageExportLimits.MinCustomDimension, ChartImageExportLimits.MaxDimensionLimit) : null,
             ExportImageCustomHeight = ExportImageCustomHeight.HasValue ? Math.Clamp(ExportImageCustomHeight.Value, ChartImageExportLimits.MinCustomDimension, ChartImageExportLimits.MaxDimensionLimit) : null,
+            ExportImageLockAspectRatio = resolvedCustomSizingMode == ChartExportCustomSizingMode.WindowAspectRatio,
+            ExportImageCustomSizingMode = resolvedCustomSizingMode,
+            ExportImageRatioBaseAxis = Enum.IsDefined(ExportImageRatioBaseAxis) ? ExportImageRatioBaseAxis : ChartExportRatioBaseAxis.Width,
+            ExportImageAspectRatioPercent = ChartExportAspectRatioCalculator.SanitizeRatioPercent(ExportImageAspectRatioPercent),
             ExportImageQuality = Math.Clamp(ExportImageQuality, ChartImageExportLimits.MinQuality, ChartImageExportLimits.MaxQuality),
             ExportImageThemeName = string.IsNullOrWhiteSpace(ExportImageThemeName) ? null : ExportImageThemeName.Trim()
         };
@@ -504,6 +516,24 @@ public sealed record GlobalChartSettings
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Resolves the effective <see cref="ChartExportCustomSizingMode"/> from an explicit nullable setting or
+    /// migrates legacy settings via <see cref="ExportImageLockAspectRatio"/>.
+    /// </summary>
+    public static ChartExportCustomSizingMode ResolveEffectiveExportCustomSizingMode(
+        ChartExportCustomSizingMode? explicitMode,
+        bool legacyLockAspectRatio)
+    {
+        if (explicitMode is { } defined && Enum.IsDefined(defined))
+        {
+            return defined;
+        }
+
+        return legacyLockAspectRatio
+            ? ChartExportCustomSizingMode.WindowAspectRatio
+            : ChartExportCustomSizingMode.Free;
     }
 }
 

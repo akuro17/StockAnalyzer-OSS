@@ -33,6 +33,7 @@ public sealed class McpToolSweepTests : IDisposable
     private readonly ReadOnlyDataTreeFixture _fixture = ReadOnlyDataTreeFixture.Create(Days, "msft", "7203.T");
     private readonly string _templateRoot = TestDataIsolationBootstrap.NewTempDirectory("McpSweepTemplates");
     private readonly string _modelRoot = TestDataIsolationBootstrap.NewTempDirectory("McpSweepModels");
+    private readonly string _sharedDataRoot = TestDataIsolationBootstrap.NewTempDirectory("McpSweepSharedData");
     private readonly List<McpServerRuntime> _runtimes = new();
     private static readonly Guid SweepTemplateId = Guid.NewGuid();
     private readonly Guid _templateId = SweepTemplateId;
@@ -77,6 +78,35 @@ public sealed class McpToolSweepTests : IDisposable
             score = 0.5
         }));
         File.WriteAllText(Path.Combine(_modelRoot, "active.json"), $"{{\"activeId\":\"{dummyModelId}\"}}");
+
+        Directory.CreateDirectory(Path.Combine(_sharedDataRoot, "02_edinet"));
+        Directory.CreateDirectory(Path.Combine(_sharedDataRoot, "03_jquants"));
+        Directory.CreateDirectory(Path.Combine(_sharedDataRoot, "04_jpx-and-other"));
+        var utf8NoBom = new UTF8Encoding(false);
+        File.WriteAllText(
+            Path.Combine(_sharedDataRoot, "02_edinet", "edinet-constituent-manifest.jsonl"),
+            "{\"code\":\"7203\",\"docID\":\"S100SWEEP\",\"docTypeCode\":\"120\",\"filedDate\":\"2026-06-20\",\"periodStart\":\"2025-04-01\",\"periodEnd\":\"2026-03-31\",\"filerName\":\"Toyota\",\"path\":null,\"as_of\":\"2026-12-12\",\"source\":\"edinet_constituent\",\"schema_version\":\"1.0.0\"}\n",
+            utf8NoBom);
+        File.WriteAllText(
+            Path.Combine(_sharedDataRoot, "03_jquants", "jquants-summary-all.jsonl"),
+            "{\"Code\":\"72030\",\"DiscDate\":\"2026-06-25\",\"CurFYEn\":\"2026-03-31\",\"CurPerType\":\"FY\",\"ShOutFY\":15794987460,\"TrShFY\":2258123450,\"DivAnn\":95}\n",
+            utf8NoBom);
+        File.WriteAllLines(
+            Path.Combine(_sharedDataRoot, "04_jpx-and-other", "company-master.csv"),
+            new[]
+            {
+                "code,name,market,sector33,sector17,scale,is_stock,registered,fiscal_month,edinet_code,accounting_standard,consolidated_flag,listing_date,delisting_date,as_of,source,schema_version",
+                "7203,Toyota,Prime,Transport,Auto,Core30,true,true,3,E02144,IFRS,Consolidated,,,2026-12-12,company_master_local_merge,1.0.0"
+            },
+            utf8NoBom);
+        File.WriteAllLines(
+            Path.Combine(_sharedDataRoot, "04_jpx-and-other", "constituents-snapshot.csv"),
+            new[]
+            {
+                "index_or_etf_code,constituent_code,weight,as_of,source,schema_version",
+                "topix500,7203,,2026-12-11,index-constituents.json,1.0.0"
+            },
+            utf8NoBom);
     }
 
     private string TemplateFolder => Path.Combine(_templateRoot, "Screener");
@@ -93,6 +123,8 @@ public sealed class McpToolSweepTests : IDisposable
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { /* best-effort */ }
         try { Directory.Delete(_modelRoot, recursive: true); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { /* best-effort */ }
+        try { Directory.Delete(_sharedDataRoot, recursive: true); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { /* best-effort */ }
     }
 
     private async Task<McpMessageDispatcher> StartAsync()
@@ -104,6 +136,7 @@ public sealed class McpToolSweepTests : IDisposable
             ["MarketDataSettings:MonthlyDataPath"] = _fixture.Settings.MonthlyDataPath,
             ["MarketDataSettings:MetadataPath"] = _fixture.Settings.MetadataPath,
             ["MarketDataSettings:TickerListPath"] = _fixture.Settings.TickerListPath,
+            [StockAnalyzer.Core.ReadOnly.SharedData.SharedDataOptions.ConfigSectionKey] = _sharedDataRoot,
         };
 
         var rlRegistry = new ReadOnlyModelGenerationRegistry(_modelRoot);
@@ -178,6 +211,14 @@ public sealed class McpToolSweepTests : IDisposable
         ("sa_get_template_detail", $$$"""{"templateType":"screener","templateId":"{{{SweepTemplateId}}}"}"""),
         ("sa_build_template", """{"templateType":"screener","name":"SweepBuild","conditionTree":""" + HighClose + "}"),
         ("sa_evaluate_expressions", """{"variables":{"close":2950,"atr":48.5},"expressions":[{"name":"stop","expression":"close - 2 * atr"}]}"""),
+        ("sa_screen_cointegrated_pairs", """{"symbols":["MSFT","7203-T"],"formationLookbackDays":120,"requireSameSector":false}"""),
+        ("sa_analyze_pair_spread", """{"symbolY":"MSFT","symbolX":"7203-T","formationLookbackDays":120,"zScoreWindow":20}"""),
+        ("sa_backtest_pair_strategy", """{"symbolY":"MSFT","symbolX":"7203-T","formationLookbackDays":120,"tradingPeriodDays":60,"zScoreWindow":20}"""),
+        ("sa_evaluate_pair_risks", """{"symbolY":"MSFT","symbolX":"7203-T","lookbackDays":120}"""),
+        ("sa_list_edinet_filings", """{"symbol":"7203","bundle":"constituent"}"""),
+        ("sa_query_company_master", """{"symbol":"7203"}"""),
+        ("sa_list_index_constituents", """{"indexCode":"topix500"}"""),
+        ("sa_calculate_local_market_cap", """{"symbols":["7203"]}"""),
     };
 
     /// <summary>Every argument position that carries a symbol or a template id; the slot is replaced with each corpus entry.</summary>
@@ -223,6 +264,18 @@ public sealed class McpToolSweepTests : IDisposable
         ("sa_get_symbol_coverage", """{"symbols":["@@"]}"""),
         ("sa_get_template_detail", """{"templateType":"screener","templateId":"@@"}"""),
         ("sa_build_template", """{"templateType":"screener","baseTemplateId":"@@","conditionTree":""" + HighClose + "}"),
+        ("sa_screen_cointegrated_pairs", """{"symbols":["@@","MSFT"]}"""),
+        ("sa_analyze_pair_spread", """{"symbolY":"@@","symbolX":"MSFT"}"""),
+        ("sa_analyze_pair_spread", """{"symbolY":"MSFT","symbolX":"@@"}"""),
+        ("sa_backtest_pair_strategy", """{"symbolY":"@@","symbolX":"MSFT"}"""),
+        ("sa_backtest_pair_strategy", """{"symbolY":"MSFT","symbolX":"@@"}"""),
+        ("sa_evaluate_pair_risks", """{"symbolY":"@@","symbolX":"MSFT"}"""),
+        ("sa_evaluate_pair_risks", """{"symbolY":"MSFT","symbolX":"@@"}"""),
+        ("sa_evaluate_pair_risks", """{"symbolY":"MSFT","symbolX":"7203-T","benchmarkSymbol":"@@"}"""),
+        ("sa_list_edinet_filings", """{"symbol":"@@","bundle":"constituent"}"""),
+        ("sa_query_company_master", """{"symbol":"@@"}"""),
+        ("sa_list_index_constituents", """{"indexCode":"@@"}"""),
+        ("sa_calculate_local_market_cap", """{"symbols":["@@"]}"""),
     };
 
     /// <summary>Raw values that can reach a file name or the file system: separators, drives, parent segments, control characters, empty and over-long text.</summary>
@@ -488,6 +541,14 @@ public sealed class McpToolSweepTests : IDisposable
             ("sa_render_chart_image", $"{{{Frame},\"width\":4294967320}}", "width"),
             ("sa_evaluate_expressions", $"{{\"expressions\":[{string.Join(",", Enumerable.Range(0, limits.MaxCalculatorExpressions + 1).Select(i => $"{{\"name\":\"e{i}\",\"expression\":\"1\"}}"))}]}}", "expressions"),
             ("sa_evaluate_expressions", $"{{\"variables\":{{{string.Join(",", Enumerable.Range(0, limits.MaxCalculatorVariables + 1).Select(i => $"\"v{i}\":1"))}}},\"expressions\":[{{\"name\":\"e0\",\"expression\":\"1\"}}]}}", "variables"),
+            ("sa_screen_cointegrated_pairs", $"{{\"symbols\":[{Symbols(limits.MaxPairScreenSymbols + 1)}]}}", "symbols"),
+            ("sa_screen_cointegrated_pairs", $"{{\"symbols\":[\"MSFT\",\"7203-T\"],\"maxReturnedPairs\":{limits.MaxPairScreenReturnedCandidates + 1}}}", "maxReturnedPairs"),
+            ("sa_analyze_pair_spread", """{"symbolY":"MSFT","symbolX":"7203-T","formationLookbackDays":1501}""", "formationLookbackDays"),
+            ("sa_backtest_pair_strategy", $"{{\"symbolY\":\"MSFT\",\"symbolX\":\"7203-T\",\"maxReturnedTrades\":{limits.MaxPairBacktestTrades + 1}}}", "maxReturnedTrades"),
+            ("sa_evaluate_pair_risks", """{"symbolY":"MSFT","symbolX":"7203-T","lookbackDays":1501}""", "lookbackDays"),
+            ("sa_list_edinet_filings", """{"limit":501}""", "limit"),
+            ("sa_query_company_master", """{"limit":501}""", "limit"),
+            ("sa_calculate_local_market_cap", $"{{\"symbols\":[{Symbols(StockAnalyzer.Core.ReadOnly.SharedData.LocalMarketCapCalculator.MaxSymbolsPerRequest + 1)}]}}", "symbols"),
         }.Select(call => new object[] { call.Tool, call.Arguments, call.Parameter });
     }
 
@@ -570,6 +631,7 @@ public sealed class McpToolSweepTests : IDisposable
         await _fixture.SeedMetadataAsync("MSFT", TickerMetadata.Unknown with { ShortName = "Microsoft", Sector = "Technology" });
         var dataBefore = _fixture.Snapshot();
         var templatesBefore = ReadOnlyDataTreeFixture.SnapshotOf(_templateRoot);
+        var sharedDataBefore = ReadOnlyDataTreeFixture.SnapshotOf(_sharedDataRoot);
         var dispatcher = await StartAsync();
 
         foreach ((string tool, string arguments) in Baselines)
@@ -596,6 +658,7 @@ public sealed class McpToolSweepTests : IDisposable
 
         Assert.Equal(dataBefore, _fixture.Snapshot());
         Assert.Equal(templatesBefore, ReadOnlyDataTreeFixture.SnapshotOf(_templateRoot));
+        Assert.Equal(sharedDataBefore, ReadOnlyDataTreeFixture.SnapshotOf(_sharedDataRoot));
         Assert.True(File.Exists(Path.Combine(_templateRoot, "indicator_templates.json")), "the legacy template file must not be renamed");
     }
 
@@ -609,5 +672,53 @@ public sealed class McpToolSweepTests : IDisposable
 
         Assert.False(McpTestSupport.IsError(response), McpTestSupport.Structured(response).ToString());
         Assert.Equal(templatesBefore, ReadOnlyDataTreeFixture.SnapshotOf(_templateRoot));
+    }
+
+    [Fact]
+    public async Task ChartExportTool_RefusesTraversalInSymbolsAndExportSubdir()
+    {
+        string exportRoot = TestDataIsolationBootstrap.NewTempDirectory("McpSweepChartExport");
+        try
+        {
+            var values = new Dictionary<string, string?>
+            {
+                ["MarketDataSettings:DailyDataPath"] = _fixture.Settings.DailyDataPath,
+                ["MarketDataSettings:WeeklyDataPath"] = _fixture.Settings.WeeklyDataPath,
+                ["MarketDataSettings:MonthlyDataPath"] = _fixture.Settings.MonthlyDataPath,
+                ["MarketDataSettings:MetadataPath"] = _fixture.Settings.MetadataPath,
+                ["MarketDataSettings:TickerListPath"] = _fixture.Settings.TickerListPath,
+            };
+
+            using McpServerRuntime runtime = McpServerComposition.Create(
+                new ConfigurationBuilder().AddInMemoryCollection(values).Build(),
+                new LogSink(new StringWriter(), quiet: true),
+                TemplateFolder,
+                enableChartExport: true,
+                chartExportsDirectory: exportRoot);
+            await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+
+            foreach (string badSubdir in new[] { "../escape", "..\\escape", "/etc", "C:\\Windows", "a/../b" })
+            {
+                string argsJson = JsonSerializer.Serialize(new { symbols = new[] { "MSFT" }, exportSubdir = badSubdir, style = "AiRecognitionV1" });
+                using JsonDocument response = (await McpTestSupport.CallAsync(runtime.Dispatcher, "sa_export_chart_images", argsJson))!;
+                Assert.True(McpTestSupport.IsError(response));
+                Assert.Equal("INVALID_ARGUMENT", McpTestSupport.ErrorCodeOf(response));
+            }
+
+            foreach (string badSymbol in new[] { "../MSFT", "..\\MSFT", "/etc/passwd", "C:\\Windows\\win.ini" })
+            {
+                string argsJson = JsonSerializer.Serialize(new { symbols = new[] { badSymbol }, style = "AiRecognitionV1" });
+                using JsonDocument response = (await McpTestSupport.CallAsync(runtime.Dispatcher, "sa_export_chart_images", argsJson))!;
+                Assert.True(McpTestSupport.IsError(response));
+                Assert.Equal("INVALID_ARGUMENT", McpTestSupport.ErrorCodeOf(response));
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(exportRoot))
+            {
+                Directory.Delete(exportRoot, recursive: true);
+            }
+        }
     }
 }

@@ -11,6 +11,7 @@ public class CoreFFTTrendFilterIndicator : CoreIndicatorBase
     public int NumHarmonics { get; set; } = IndicatorDefaultConstants.FftTrendFilterDefaultNumHarmonics;
     public override string Name => $"FFT Trend Filter ({WindowSize}, {NumHarmonics})";
     public override bool IsOverlay => true;
+    public override PriceType PriceSource { get; set; } = PriceType.Median;
 
     public override void Configure(CoreIndicatorParameterBase parameters)
     {
@@ -23,24 +24,12 @@ public class CoreFFTTrendFilterIndicator : CoreIndicatorBase
 
     protected override IIndicatorResult CalculateCore(IReadOnlyList<CoreCandleData> candles)
     {
-        // Median (High+Low)/2 price, matching the previous Python implementation.
-        var priceSeries = PriceDataHelper.ExtractNonNullablePriceSeries(candles, PriceType.Median);
-        int n = priceSeries.Count;
-
-        var samples = new double[n];
-        for (int i = 0; i < n; i++)
-        {
-            samples[i] = (double)priceSeries[i];
-        }
-
-        var trend = new double[n];
+        var samples = PriceDataHelper.ExtractDoubleSeries(candles, PriceSource);
+        var trend = new double[samples.Length];
         FftLowPassFilter.RollingCausalTrend(samples, WindowSize, NumHarmonics, trend);
 
-        for (int i = 0; i < n; i++)
-        {
-            _values.Add(IndicatorCalculationHelper.ToDecimalOrNull(trend[i]));
-        }
-
+        _values.Clear();
+        NullableDecimalConversion.AppendTo(trend, _values);
         return IndicatorResult.Success(_values);
     }
 }

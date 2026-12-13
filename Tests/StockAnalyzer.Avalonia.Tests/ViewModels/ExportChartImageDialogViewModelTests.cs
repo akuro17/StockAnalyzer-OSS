@@ -764,4 +764,119 @@ public class ExportChartImageDialogViewModelTests
 
         Assert.Null(sut.PreviewImage);
     }
+
+    [Fact]
+    public void CustomRatio100_WidthAndHeightAnchors_ComputeExact100ToRRatios()
+    {
+        var (sut, _, _, _) = CreateSut();
+        sut.SelectedSizeMode = ChartExportSizeMode.Custom;
+
+        Assert.Equal(ChartExportCustomSizingMode.WindowAspectRatio, sut.CustomSizingMode);
+        Assert.Equal(ChartExportRatioBaseAxis.Width, sut.SelectedRatioBaseAxis);
+        Assert.Equal(50m, sut.CustomAspectRatioPercent);
+
+        // Switch to 100:R mode (default R=50 -> 2:1)
+        sut.CustomSizingMode = ChartExportCustomSizingMode.CustomRatio100;
+        Assert.False(sut.LockAspectRatio);
+        Assert.True(sut.IsCustomRatioMode);
+        Assert.True(sut.IsCustomWidthEditable);
+        Assert.False(sut.IsCustomHeightEditable);
+
+        sut.CustomWidth = 1000;
+        Assert.Equal(500, sut.CustomHeight);
+        Assert.False(sut.IsCustomRatioClamped);
+        Assert.Equal("1000 × 500 px", sut.OutputDimensionsText);
+
+        // 16:9 (100:56.25) with Width anchor
+        sut.CustomAspectRatioPercent = 56.25m;
+        sut.CustomWidth = 1920;
+        Assert.Equal(1080, sut.CustomHeight);
+        Assert.False(sut.IsCustomRatioClamped);
+
+        // Switch anchor to Height (still Width : Height = 100 : R)
+        sut.SelectedRatioBaseAxis = ChartExportRatioBaseAxis.Height;
+        Assert.False(sut.IsCustomWidthEditable);
+        Assert.True(sut.IsCustomHeightEditable);
+
+        sut.CustomHeight = 540;
+        Assert.Equal(960, sut.CustomWidth);
+
+        sut.CustomAspectRatioPercent = 50m;
+        sut.CustomHeight = 500;
+        Assert.Equal(1000, sut.CustomWidth);
+        Assert.False(sut.IsCustomRatioClamped);
+    }
+
+    [Fact]
+    public void CustomRatio100_OutOfBoundsDerivedDimension_SetsAndClearsWarningBadge()
+    {
+        var (sut, _, _, _) = CreateSut();
+        sut.SelectedSizeMode = ChartExportSizeMode.Custom;
+        sut.CustomSizingMode = ChartExportCustomSizingMode.CustomRatio100;
+        sut.SelectedRatioBaseAxis = ChartExportRatioBaseAxis.Width;
+        sut.CustomAspectRatioPercent = 200m;
+
+        sut.CustomWidth = 8000;
+        Assert.Equal(8192, sut.CustomHeight);
+        Assert.True(sut.IsCustomRatioClamped);
+        Assert.NotEmpty(sut.CustomRatioClampedMessage);
+
+        // Returning within bounds clears badge immediately
+        sut.CustomWidth = 2000;
+        Assert.Equal(4000, sut.CustomHeight);
+        Assert.False(sut.IsCustomRatioClamped);
+        Assert.Equal(string.Empty, sut.CustomRatioClampedMessage);
+
+        // Out-of-bounds programmatic anchor also normalizes anchor side to [100, 8192]
+        sut.CustomAspectRatioPercent = 50m;
+        sut.CustomWidth = 50;
+        Assert.Equal(100, sut.CustomWidth);
+        Assert.Equal(100, sut.CustomHeight);
+        Assert.True(sut.IsCustomRatioClamped);
+    }
+
+    [Fact]
+    public async Task SaveCommand_PersistsAndRestoresCustomRatio100AndLegacyFreeSettings()
+    {
+        var legacyMock = new Mock<IChartSettingsManager>();
+        legacyMock.Setup(m => m.Current).Returns(new GlobalChartSettings
+        {
+            ExportImageCustomSizingMode = null,
+            ExportImageLockAspectRatio = false
+        });
+        var legacyVm = CreatePersistenceSut(legacyMock.Object);
+        Assert.Equal(ChartExportCustomSizingMode.Free, legacyVm.CustomSizingMode);
+        Assert.False(legacyVm.LockAspectRatio);
+
+        var settingsManager = new FakeChartSettingsManager();
+        var dir = Path.Combine(Path.GetTempPath(), $"export_ratio_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var first = CreatePersistenceSut(settingsManager);
+            first.SaveDirectory = dir;
+            first.FileName = $"RatioTest_{Guid.NewGuid():N}";
+            first.SelectedSizeMode = ChartExportSizeMode.Custom;
+            first.CustomSizingMode = ChartExportCustomSizingMode.CustomRatio100;
+            first.SelectedRatioBaseAxis = ChartExportRatioBaseAxis.Height;
+            first.CustomAspectRatioPercent = 56.25m;
+            first.CustomHeight = 1080;
+            first.RequestClose = _ => { };
+
+            await first.SaveCommand.ExecuteAsync(null);
+
+            var second = CreatePersistenceSut(settingsManager);
+            Assert.Equal(ChartExportSizeMode.Custom, second.SelectedSizeMode);
+            Assert.Equal(ChartExportCustomSizingMode.CustomRatio100, second.CustomSizingMode);
+            Assert.Equal(ChartExportRatioBaseAxis.Height, second.SelectedRatioBaseAxis);
+            Assert.Equal(56.25m, second.CustomAspectRatioPercent);
+            Assert.Equal(1920, second.CustomWidth);
+            Assert.Equal(1080, second.CustomHeight);
+            Assert.False(second.LockAspectRatio);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
 }

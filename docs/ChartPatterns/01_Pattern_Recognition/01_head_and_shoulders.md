@@ -9,7 +9,7 @@
 
 ## Visual Reference
 
-![Head and Shoulders](../../ChartPatterns_Images/01_Pattern_Recognition/01_head_and_shoulders.png)
+![Head and Shoulders](../../ChartPatterns_Images/01_Pattern_Recognition/01_head_and_shoulders.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

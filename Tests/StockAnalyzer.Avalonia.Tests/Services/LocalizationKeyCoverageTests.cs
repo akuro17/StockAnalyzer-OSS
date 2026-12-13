@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 using StockAnalyzer.Avalonia.Services;
 using StockAnalyzer.Avalonia.Tests.TestHelpers;
 using StockAnalyzer.Core.Models.Backtest.Engine;
+using StockAnalyzer.Core.Models.Export;
 using StockAnalyzer.Core.Models.Screener;
 using Xunit;
 
@@ -298,9 +299,21 @@ public class LocalizationKeyCoverageTests
 
         Assert.True(keys.Count >= 8, $"Expected >=8 LocalizeOrDefault keys in ExportChartImageDialogViewModel.cs, found {keys.Count}.");
         Assert.Contains("Dialog_ExportChartImage_OverwriteConfirm", keys);
+        Assert.Contains("Dialog_ExportChartImage_RatioClampedFormat", keys);
         Assert.Contains("Dialog_ExportChartImage_SaveCancelled", keys);
 
         AssertKeysResolveInEveryLocale(keys, "ExportChartImageDialogViewModel.cs");
+    }
+
+    [Fact]
+    public void ExportChartAspectRatioEnums_HaveLocalizedKeysInEveryLocale()
+    {
+        var sizingModeKeys = Enum.GetValues<ChartExportCustomSizingMode>()
+            .Select(m => $"Enum_{nameof(ChartExportCustomSizingMode)}_{m}");
+        var axisKeys = Enum.GetValues<ChartExportRatioBaseAxis>()
+            .Select(a => $"Enum_{nameof(ChartExportRatioBaseAxis)}_{a}");
+
+        AssertKeysResolveInEveryLocale(sizingModeKeys.Concat(axisKeys).ToList(), "ExportChartEnums");
     }
 
     /// <summary>

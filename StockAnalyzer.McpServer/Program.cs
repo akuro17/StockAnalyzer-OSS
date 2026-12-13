@@ -45,6 +45,32 @@ if (commandLine.Command is McpCommand.InitPortfolio)
     return exitCode;
 }
 
+if (commandLine.Command is McpCommand.ExportCharts exportCharts)
+{
+    using var exportCts = new CancellationTokenSource();
+    Console.CancelKeyPress += (_, eventArgs) =>
+    {
+        eventArgs.Cancel = true;
+        exportCts.Cancel();
+    };
+
+    using var stdoutWriter = new StreamWriter(
+        protocolOutput,
+        new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
+        bufferSize: 4096,
+        leaveOpen: true)
+    {
+        NewLine = "\n",
+    };
+
+    return await ChartExportCliRunner.RunAsync(
+        exportCharts.Options,
+        AppContext.BaseDirectory,
+        stdoutWriter,
+        Console.Error,
+        exportCts.Token);
+}
+
 // The help builds the tool registry like a session does, but stays silent (its stdout is the help text, its stderr empty).
 var log = new LogSink(Console.Error, quiet: commandLine.Command is McpCommand.Help);
 using var cancellation = new CancellationTokenSource();
@@ -64,6 +90,7 @@ try
         enableDiscussion: commandLine.EnableDiscussion,
         enableNotesWrite: commandLine.EnableNotesWrite,
         enablePortfolioWrite: commandLine.EnablePortfolioWrite,
+        enableChartExport: commandLine.EnableChartExport,
         toolsets: commandLine.Toolsets,
         responseFormat: commandLine.ResponseFormat,
         compactDefaults: commandLine.CompactDefaults,

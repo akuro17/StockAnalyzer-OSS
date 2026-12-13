@@ -9,7 +9,7 @@
 
 ## Visual Reference
 
-![Bullish Three-Line Strike](../../ChartPatterns_Images/06_Candlestick_Patterns/25_bullish_three_line_strike.png)
+![Bullish Three-Line Strike](../../ChartPatterns_Images/06_Candlestick_Patterns/25_bullish_three_line_strike.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

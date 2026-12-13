@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using StockAnalyzer.Core.Models.MarketStructure;
 using StockAnalyzer.Core.Models.Validation;
 
@@ -23,8 +24,10 @@ public static class HarmonicPatternDetector
     public static IReadOnlyList<HarmonicPatternResult> Detect(
         IReadOnlyList<CandleData> candles,
         decimal zigzagThreshold = ChartConstants.DefaultHarmonicZigZagThreshold,
-        decimal[]? zigzagThresholds = null)
+        decimal[]? zigzagThresholds = null,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (candles == null || candles.Count < ChartConstants.HarmonicMinPivotCount * 2)
             return Array.Empty<HarmonicPatternResult>();
 
@@ -36,22 +39,23 @@ public static class HarmonicPatternDetector
 
         foreach (var threshold in thresholds)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             // Use Local Extrema instead of ZigZag to eliminate left-edge dependency
             int windowSize = (int)Math.Max(1, Math.Round(threshold));
-            var pivots = ExtractPivotsByLocalExtrema(candles, windowSize);
+            var pivots = ExtractPivotsByLocalExtrema(candles, windowSize, cancellationToken);
 
             if (pivots.Count < ChartConstants.HarmonicMinPivotCount)
                 continue;
 
-            var patterns = FindPatternsFromPivots(pivots, candles);
+            var patterns = FindPatternsFromPivots(pivots, candles, cancellationToken: cancellationToken);
             allPatterns.AddRange(patterns);
 
             // AB=CD family uses a dedicated 4-point sliding window
-            var abcdPatterns = FindAbcdPatterns(pivots, candles);
+            var abcdPatterns = FindAbcdPatterns(pivots, candles, cancellationToken: cancellationToken);
             allPatterns.AddRange(abcdPatterns);
 
             // 5-0 pattern uses a dedicated 5-point detection method
-            var fiveZeroPatterns = FindFiveZeroPatterns(pivots, candles);
+            var fiveZeroPatterns = FindFiveZeroPatterns(pivots, candles, cancellationToken: cancellationToken);
             allPatterns.AddRange(fiveZeroPatterns);
         }
 
@@ -66,12 +70,20 @@ public static class HarmonicPatternDetector
     /// Extracts pivot points by finding local extrema (highest high or lowest low) within a sliding window.
     /// This approach is mathematically stable against shifting the left edge of the dataset.
     /// </summary>
-    internal static List<PivotPoint> ExtractPivotsByLocalExtrema(IReadOnlyList<CandleData> candles, int windowSize)
+    internal static List<PivotPoint> ExtractPivotsByLocalExtrema(
+        IReadOnlyList<CandleData> candles,
+        int windowSize,
+        CancellationToken cancellationToken = default)
     {
         var pivots = new List<PivotPoint>();
 
         for (int i = windowSize; i < candles.Count - windowSize; i++)
         {
+            if ((i & 63) == 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
             bool isSwingHigh = true;
             bool isSwingLow = true;
 
@@ -123,8 +135,10 @@ public static class HarmonicPatternDetector
     /// </summary>
     public static IReadOnlyList<HarmonicPatternResult> DetectByLegAmplitude(
         IReadOnlyList<CandleData> candles,
-        decimal minLegSwingPercent = ChartConstants.DefaultHarmonicMinLegSwingPercent)
+        decimal minLegSwingPercent = ChartConstants.DefaultHarmonicMinLegSwingPercent,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (candles == null || candles.Count < ChartConstants.HarmonicMinPivotCount * 2)
             return Array.Empty<HarmonicPatternResult>();
 
@@ -135,17 +149,18 @@ public static class HarmonicPatternDetector
 
         foreach (int windowSize in ChartConstants.HarmonicLocalExtremaWindows)
         {
-            var pivots = ExtractPivotsByLocalExtrema(candles, windowSize);
+            cancellationToken.ThrowIfCancellationRequested();
+            var pivots = ExtractPivotsByLocalExtrema(candles, windowSize, cancellationToken);
             if (pivots.Count < ChartConstants.HarmonicMinPivotCount)
                 continue;
 
-            var patterns = FindPatternsFromPivots(pivots, candles, minLegSwingPercent, windowSize);
+            var patterns = FindPatternsFromPivots(pivots, candles, minLegSwingPercent, windowSize, cancellationToken);
             allPatterns.AddRange(patterns);
 
-            var abcdPatterns = FindAbcdPatterns(pivots, candles, minLegSwingPercent, windowSize);
+            var abcdPatterns = FindAbcdPatterns(pivots, candles, minLegSwingPercent, windowSize, cancellationToken);
             allPatterns.AddRange(abcdPatterns);
 
-            var fiveZeroPatterns = FindFiveZeroPatterns(pivots, candles, minLegSwingPercent, windowSize);
+            var fiveZeroPatterns = FindFiveZeroPatterns(pivots, candles, minLegSwingPercent, windowSize, cancellationToken);
             allPatterns.AddRange(fiveZeroPatterns);
         }
 
@@ -249,7 +264,8 @@ public static class HarmonicPatternDetector
         IReadOnlyList<PivotPoint> pivots,
         IReadOnlyList<CandleData>? candles = null,
         decimal? minLegSwingPercent = null,
-        int? confirmationWindow = null)
+        int? confirmationWindow = null,
+        CancellationToken cancellationToken = default)
     {
         var results = new List<HarmonicPatternResult>();
 
@@ -284,6 +300,11 @@ public static class HarmonicPatternDetector
         // Iterate through all possible 5-point combinations maintaining alternation.
         for (int i = 0; i <= count - 5; i++)
         {
+            if ((i & 63) == 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
             var x = alternatingPivots[i];
             var a = alternatingPivots[i + 1];
             var b = alternatingPivots[i + 2];
@@ -787,7 +808,8 @@ public static class HarmonicPatternDetector
         List<PivotPoint> pivots,
         IReadOnlyList<CandleData>? candles = null,
         decimal? minLegSwingPercent = null,
-        int? confirmationWindow = null)
+        int? confirmationWindow = null,
+        CancellationToken cancellationToken = default)
     {
         var results = new List<HarmonicPatternResult>();
 
@@ -822,6 +844,11 @@ public static class HarmonicPatternDetector
         // 4-point sliding window: A, B, C, D
         for (int i = 0; i <= count - 4; i++)
         {
+            if ((i & 63) == 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
             var a = alternatingPivots[i];
             var b = alternatingPivots[i + 1];
             var c = alternatingPivots[i + 2];
@@ -971,7 +998,8 @@ public static class HarmonicPatternDetector
         List<PivotPoint> pivots,
         IReadOnlyList<CandleData>? candles = null,
         decimal? minLegSwingPercent = null,
-        int? confirmationWindow = null)
+        int? confirmationWindow = null,
+        CancellationToken cancellationToken = default)
     {
         var results = new List<HarmonicPatternResult>();
 
@@ -1006,6 +1034,11 @@ public static class HarmonicPatternDetector
         // 5-point sliding window: 0, X, A, B, C
         for (int i = 0; i <= count - 5; i++)
         {
+            if ((i & 63) == 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
             var p0 = alternatingPivots[i];     // Point 0
             var pX = alternatingPivots[i + 1]; // Point X
             var pA = alternatingPivots[i + 2]; // Point A

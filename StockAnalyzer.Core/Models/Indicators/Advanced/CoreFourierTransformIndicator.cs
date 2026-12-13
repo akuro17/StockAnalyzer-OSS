@@ -11,6 +11,7 @@ public class CoreFourierTransformIndicator : CoreIndicatorBase
     public int TargetPeriod { get; set; } = IndicatorDefaultConstants.FourierTransformDefaultTargetPeriod;
     public override string Name => $"Fourier Transform ({TargetPeriod})";
     public override bool IsOverlay => false;
+    public override PriceType PriceSource { get; set; } = PriceType.Median;
 
     public override void Configure(CoreIndicatorParameterBase parameters)
     {
@@ -22,7 +23,7 @@ public class CoreFourierTransformIndicator : CoreIndicatorBase
 
     protected override IIndicatorResult CalculateCore(IReadOnlyList<CoreCandleData> candles)
     {
-        var samples = PriceDataHelper.ExtractDoubleSeries(candles, PriceType.Median);
+        var samples = PriceDataHelper.ExtractDoubleSeries(candles, PriceSource);
 
         var amplitude = new double[samples.Length];
         GoertzelMath.CalculateRollingAmplitude(samples, TargetPeriod, amplitude);

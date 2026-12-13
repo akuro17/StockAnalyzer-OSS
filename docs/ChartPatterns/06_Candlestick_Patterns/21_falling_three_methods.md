@@ -9,7 +9,7 @@
 
 ## Visual Reference
 
-![Falling Three Methods](../../ChartPatterns_Images/06_Candlestick_Patterns/21_falling_three_methods.png)
+![Falling Three Methods](../../ChartPatterns_Images/06_Candlestick_Patterns/21_falling_three_methods.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

@@ -49,6 +49,7 @@ public sealed class McpServerSettingsViewModelTests : IDisposable
         Assert.False(vm.EnableDiscussion);
         Assert.False(vm.UseTextOnlyResponse);
         Assert.False(vm.CompactDefaults);
+        Assert.False(vm.UsePairTradingToolset);
         Assert.Equal(McpResponseTokenLimits.Default, vm.MaxResponseTokens);
         Assert.Equal(McpResponseTokenLimits.Minimum, vm.MaxResponseTokensMinimum);
         Assert.Equal(McpResponseTokenLimits.Maximum, vm.MaxResponseTokensMaximum);
@@ -122,6 +123,7 @@ public sealed class McpServerSettingsViewModelTests : IDisposable
         Assert.False(vm.UseBacktestToolset);
         Assert.False(vm.UsePortfolioToolset);
         Assert.False(vm.UseMlToolset);
+        Assert.False(vm.UsePairTradingToolset);
         Assert.True(vm.UseTextOnlyResponse);
         Assert.True(vm.CompactDefaults);
         Assert.Equal(McpResponseTokenLimits.RecommendedStrict, vm.MaxResponseTokens);
@@ -393,12 +395,65 @@ public sealed class McpServerSettingsViewModelTests : IDisposable
         Assert.True(vm.UseAllToolsets);
         Assert.False(vm.UseCoreToolset);
         Assert.False(vm.UseTechnicalToolset);
+        Assert.False(vm.UsePairTradingToolset);
         Assert.True(vm.UseTextOnlyResponse);
         Assert.True(vm.CompactDefaults);
         Assert.Equal(McpResponseTokenLimits.RecommendedStrict, vm.MaxResponseTokens);
         Assert.True(vm.IsValid);
         Assert.True(vm.IsModified);
         Assert.Equal("--enable-discussion --response-format text-only --compact-defaults --progressive-discovery", vm.LaunchArgumentsPreview);
+    }
+
+    [Fact]
+    public async Task ViewModel_PairTradingToolsetCheckbox_SyncsBidirectionallyAndPersists()
+    {
+        var manager = new McpServerSettingsManager(_testFilePath);
+        using var vm = new McpServerSettingsViewModel(manager);
+        await vm.LoadTask;
+
+        vm.UsePairTradingToolset = true;
+        Assert.False(vm.UseAllToolsets);
+        Assert.Equal("pair-trading", vm.Toolset);
+        Assert.Equal("--toolset pair-trading", vm.LaunchArgumentsPreview);
+        Assert.True(vm.IsValid);
+        Assert.True(vm.IsModified);
+
+        vm.UseCoreToolset = true;
+        Assert.Equal("core,pair-trading", vm.Toolset);
+        Assert.Equal("--toolset core,pair-trading", vm.LaunchArgumentsPreview);
+
+        await vm.SaveChangesAsync();
+        Assert.False(vm.IsModified);
+
+        using var reloaded = new McpServerSettingsViewModel(manager);
+        await reloaded.LoadTask;
+        Assert.True(reloaded.UsePairTradingToolset);
+        Assert.True(reloaded.UseCoreToolset);
+        Assert.False(reloaded.UseAllToolsets);
+        Assert.Equal("core,pair-trading", reloaded.Toolset);
+
+        reloaded.UseCoreToolset = false;
+        reloaded.UsePairTradingToolset = false;
+        Assert.True(reloaded.UseAllToolsets);
+        Assert.Equal(string.Empty, reloaded.Toolset);
+
+        reloaded.Toolset = "pair-trading";
+        Assert.True(reloaded.UsePairTradingToolset);
+        Assert.False(reloaded.UseAllToolsets);
+
+        reloaded.Toolset = "all";
+        Assert.False(reloaded.UsePairTradingToolset);
+        Assert.True(reloaded.UseAllToolsets);
+
+        reloaded.Toolset = "pair-trading";
+        Assert.True(reloaded.UsePairTradingToolset);
+        reloaded.UseAllToolsets = false;
+        Assert.True(reloaded.UsePairTradingToolset);
+        Assert.Equal("pair-trading", reloaded.Toolset);
+
+        reloaded.UseAllToolsets = true;
+        Assert.False(reloaded.UsePairTradingToolset);
+        Assert.Equal(string.Empty, reloaded.Toolset);
     }
 
     private sealed class FakeMcpServerProcessService : IMcpServerProcessService

@@ -53,6 +53,9 @@ public static class McpLimitsContract
     /// <summary>Hard upper end of an image side: 4096 x 4096 x 4 bytes = 64 MiB of native memory for one image.</summary>
     private const int MaxChartImageSideBand = 4096;
 
+    /// <summary>Maximum allowed character length for <see cref="McpLimits.ChartImageFontFamily"/>.</summary>
+    public const int ChartImageFontFamilyMaxLength = 128;
+
     /// <summary>Hard upper end of <see cref="McpLimits.MaxChartImageBars"/> and of the listed bars.</summary>
     private const int MaxChartImageBarsBandMaximum = 5000;
 
@@ -142,6 +145,9 @@ public static class McpLimitsContract
         Band(nameof(McpLimits.MaxImageSavedDrawings), limits.MaxImageSavedDrawings, 1, 500);
         Band(nameof(McpLimits.MaxImageBarsListed), limits.MaxImageBarsListed, 0, MaxChartImageBarsBandMaximum);
         Band(nameof(McpLimits.MaxDrawingFileBytes), limits.MaxDrawingFileBytes, 64 * Kibibyte, 64 * Mebibyte);
+        ValidateChartImageFontFamily(limits.ChartImageFontFamily);
+        Band(nameof(McpLimits.MaxChartExportSymbols), limits.MaxChartExportSymbols, 1, 200);
+        Band(nameof(McpLimits.MaxChartExportImages), limits.MaxChartExportImages, 1, 200);
         Band(nameof(McpLimits.BacktestMinBarsForRatioMetrics), limits.BacktestMinBarsForRatioMetrics, 2, 1000);
         Band(nameof(McpLimits.BacktestSizingWarnRatio), limits.BacktestSizingWarnRatio, 0.0m, 1.0m);
         Band(nameof(McpLimits.BacktestMinTradesForConfidence), limits.BacktestMinTradesForConfidence, 1, 100000);
@@ -150,6 +156,12 @@ public static class McpLimitsContract
             limits.HostMemoryShareRatio,
             DynamicResourceBoundsCalculator.MinHostMemoryShareRatio,
             DynamicResourceBoundsCalculator.MaxHostMemoryShareRatio);
+        Band(nameof(McpLimits.MaxPairScreenSymbols), limits.MaxPairScreenSymbols, 2, 200);
+        Band(nameof(McpLimits.MaxPairScreenPairs), limits.MaxPairScreenPairs, 1, 20000);
+        Band(nameof(McpLimits.MaxPairScreenReturnedCandidates), limits.MaxPairScreenReturnedCandidates, 1, 100);
+        Band(nameof(McpLimits.MaxPairBacktestTrades), limits.MaxPairBacktestTrades, 0, 1000);
+        Band(nameof(McpLimits.MaxPairSpreadSeriesBars), limits.MaxPairSpreadSeriesBars, 1, 5000);
+        Band(nameof(McpLimits.DefaultPairSpreadSeriesBars), limits.DefaultPairSpreadSeriesBars, 1, limits.MaxPairSpreadSeriesBars);
     }
 
     /// <summary>
@@ -204,6 +216,35 @@ public static class McpLimitsContract
         if (!double.IsFinite(value) || value < minimum || value > maximum)
         {
             throw new McpLimitsException(key, FormattableString.Invariant($"= {value} is outside {minimum}..{maximum}."));
+        }
+    }
+
+    private static void ValidateChartImageFontFamily(string? value)
+    {
+        if (value is null)
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            throw new McpLimitsException(nameof(McpLimits.ChartImageFontFamily), "must not be empty or whitespace when specified.");
+        }
+
+        if (value.Length > ChartImageFontFamilyMaxLength)
+        {
+            throw new McpLimitsException(
+                nameof(McpLimits.ChartImageFontFamily),
+                FormattableString.Invariant($"exceeds maximum length of {ChartImageFontFamilyMaxLength} characters."));
+        }
+
+        for (int i = 0; i < value.Length; i++)
+        {
+            char ch = value[i];
+            if (char.IsControl(ch) || ch == '\u2028' || ch == '\u2029')
+            {
+                throw new McpLimitsException(nameof(McpLimits.ChartImageFontFamily), "must not contain control characters.");
+            }
         }
     }
 }

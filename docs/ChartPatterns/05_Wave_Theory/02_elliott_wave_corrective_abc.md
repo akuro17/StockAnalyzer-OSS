@@ -9,7 +9,7 @@
 
 ## Visual Reference
 
-![Elliott Wave Corrective ABC](../../ChartPatterns_Images/05_Wave_Theory/02_elliott_wave_corrective_abc.png)
+![Elliott Wave Corrective ABC](../../ChartPatterns_Images/05_Wave_Theory/02_elliott_wave_corrective_abc.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

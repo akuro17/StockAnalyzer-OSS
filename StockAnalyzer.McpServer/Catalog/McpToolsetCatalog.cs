@@ -4,8 +4,9 @@ using StockAnalyzer.McpServer.Tools;
 namespace StockAnalyzer.McpServer.Catalog;
 
 /// <summary>
-/// Closed partition of the 50 read-only MCP tools into opt-in CLI <c>--toolset</c> profiles.
-/// Execution tools (<c>--enable-execution</c>), discussion tools (<c>--enable-discussion</c>) and note write tools (<c>--enable-notes-write</c>) remain governed by their own flags.
+/// Closed partition of the 58 read-only MCP tools into opt-in CLI <c>--toolset</c> profiles.
+/// Execution tools (<c>--enable-execution</c>), discussion tools (<c>--enable-discussion</c>), note write tools (<c>--enable-notes-write</c>),
+/// portfolio write tools (<c>--enable-portfolio-write</c>) and chart export tools (<c>--enable-chart-export</c>) remain governed by their own flags.
 /// </summary>
 internal static class McpToolsetCatalog
 {
@@ -17,6 +18,7 @@ internal static class McpToolsetCatalog
     public const string BacktestProfile = McpToolsetProfiles.Backtest;
     public const string PortfolioProfile = McpToolsetProfiles.Portfolio;
     public const string MlProfile = McpToolsetProfiles.Ml;
+    public const string PairTradingProfile = McpToolsetProfiles.PairTrading;
     public const string ExecutionProfile = "execution";
     public const string DiscussionProfile = "discussion";
 
@@ -37,7 +39,11 @@ internal static class McpToolsetCatalog
                 "sa_get_settings",
                 "sa_get_active_workspace",
                 "sa_evaluate_expressions",
-                "sa_list_result_handles"),
+                "sa_list_result_handles",
+                "sa_list_edinet_filings",
+                "sa_query_company_master",
+                "sa_list_index_constituents",
+                "sa_calculate_local_market_cap"),
             [TechnicalProfile] = Set(
                 "sa_calculate_indicators",
                 "sa_analyze_market_structure",
@@ -82,6 +88,11 @@ internal static class McpToolsetCatalog
                 "sa_check_rl_playback_preflight",
                 "sa_list_models",
                 "sa_get_model_explanation"),
+            [PairTradingProfile] = Set(
+                "sa_screen_cointegrated_pairs",
+                "sa_analyze_pair_spread",
+                "sa_backtest_pair_strategy",
+                "sa_evaluate_pair_risks"),
         };
 
     /// <summary>Exposes the per-profile tool sets (excluding <c>all</c>) for partition completeness verification.</summary>
@@ -126,7 +137,7 @@ internal static class McpToolsetCatalog
         return filtered;
     }
 
-    /// <summary>Returns the canonical profile name (<c>core</c>.. <c>ml</c>, <c>execution</c>, or <c>discussion</c>) for an active domain tool.</summary>
+    /// <summary>Returns the canonical profile name (<c>core</c>.. <c>ml</c>, <c>pair-trading</c>, <c>execution</c>, or <c>discussion</c>) for an active domain tool.</summary>
     public static string ProfileOf(IMcpTool tool)
     {
         if (tool.IsExecution)
@@ -137,6 +148,11 @@ internal static class McpToolsetCatalog
         if (IsDiscussionTool(tool))
         {
             return DiscussionProfile;
+        }
+
+        if (tool is IChartExportWriteTool)
+        {
+            return TechnicalProfile;
         }
 
         // Not in the table of profiles: the table partitions the read-only tools that --toolset selects, and these follow their own flag.

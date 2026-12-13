@@ -9,7 +9,7 @@
 
 ## Visual Reference
 
-![Break of Structure (BOS)](../../ChartPatterns_Images/02_Market_Structure/01_break_of_structure_bos.png)
+![Break of Structure (BOS)](../../ChartPatterns_Images/02_Market_Structure/01_break_of_structure_bos.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

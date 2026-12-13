@@ -44,6 +44,14 @@ public sealed class McpStdoutPurityTests
         "sa_calculate_drawing_values",
         "sa_get_fundamentals",
         "sa_run_rebalance_backtest",
+        "sa_screen_cointegrated_pairs",
+        "sa_analyze_pair_spread",
+        "sa_backtest_pair_strategy",
+        "sa_evaluate_pair_risks",
+        "sa_list_edinet_filings",
+        "sa_query_company_master",
+        "sa_list_index_constituents",
+        "sa_calculate_local_market_cap",
     };
 
     private const string Entry = """{"left":{"price":"Close"},"comparison":"GreaterThan","right":{"price":"Close","offset":1}}""";
@@ -99,6 +107,14 @@ public sealed class McpStdoutPurityTests
             (70, McpTestSupport.CallMessage(70, "sa_list_result_handles", "{}")),
             (71, McpTestSupport.CallMessage(71, "sa_get_fundamentals", """{"symbols":["NOSUCH"],"fields":["FiledRevenue"]}""")),
             (72, McpTestSupport.CallMessage(72, "sa_run_rebalance_backtest", """{"symbols":["NOSUCH"],"rankBy":[{"price":"Close","direction":"Descending"}],"holdings":1,"startDate":"2024-01-01","endDate":"2024-12-31"}""")),
+            (73, McpTestSupport.CallMessage(73, "sa_screen_cointegrated_pairs", """{"symbols":["NOSUCH1","NOSUCH2"]}""")),
+            (74, McpTestSupport.CallMessage(74, "sa_analyze_pair_spread", """{"symbolY":"NOSUCH1","symbolX":"NOSUCH2"}""")),
+            (75, McpTestSupport.CallMessage(75, "sa_backtest_pair_strategy", """{"symbolY":"NOSUCH1","symbolX":"NOSUCH2"}""")),
+            (76, McpTestSupport.CallMessage(76, "sa_evaluate_pair_risks", """{"symbolY":"NOSUCH1","symbolX":"NOSUCH2"}""")),
+            (77, McpTestSupport.CallMessage(77, "sa_list_edinet_filings", """{"symbol":"NOSUCH"}""")),
+            (78, McpTestSupport.CallMessage(78, "sa_query_company_master", """{"symbol":"NOSUCH"}""")),
+            (79, McpTestSupport.CallMessage(79, "sa_list_index_constituents", """{"indexCode":"NOSUCH"}""")),
+            (80, McpTestSupport.CallMessage(80, "sa_calculate_local_market_cap", """{"symbols":["NOSUCH"]}""")),
             (24, McpTestSupport.CallMessage(24, "sa_calculate_chart_series", """{"symbol":"NOSUCH","timeFrame":"D1","chartType":"HeikinAshi"}""")),
             (25, McpTestSupport.CallMessage(25, "sa_check_portfolio_rl_preflight", """{"symbols":["NOSUCH1","NOSUCH2"]}""")),
             (26, McpTestSupport.CallMessage(26, "sa_check_rl_playback_preflight", """{"modelId":"NOSUCH"}""")),
@@ -435,6 +451,52 @@ public sealed class McpStdoutPurityTests
         Assert.Equal("2.0", root.GetProperty("jsonrpc").GetString());
         Assert.True(root.TryGetProperty("result", out _) ^ root.TryGetProperty("error", out _), "exactly one of result and error: " + line);
         return document;
+    }
+
+    [Fact]
+    public async Task ChildProcess_TheChartExportToolAnswersWithOneCleanJsonLine_AndKeepsStdoutPure()
+    {
+        string dataRoot = TestDataIsolationBootstrap.NewTempDirectory("McpChartExportPurityData");
+        Directory.CreateDirectory(dataRoot);
+        using Process process = McpServerHostTests.StartIsolatedServer(dataRoot, McpCommandLine.EnableChartExportToken);
+        try
+        {
+            using var cancellation = new CancellationTokenSource(SessionTimeout);
+            await process.StandardInput.WriteLineAsync(McpTestSupport.InitializeMessage);
+            string? initLine = await process.StandardOutput.ReadLineAsync(cancellation.Token);
+            Assert.NotNull(initLine);
+            using (ParseCleanLine(initLine!)) { }
+
+            await process.StandardInput.WriteLineAsync("""{"jsonrpc":"2.0","method":"notifications/initialized"}""");
+            await process.StandardInput.WriteLineAsync(McpTestSupport.CallMessage(2, "sa_export_chart_images", """{"symbols":["NOSUCH"],"timeFrames":["D1"],"style":"AiRecognitionV1"}"""));
+            string? exportLine = await process.StandardOutput.ReadLineAsync(cancellation.Token);
+            Assert.NotNull(exportLine);
+            using (JsonDocument response = ParseCleanLine(exportLine!))
+            {
+                JsonElement result = response.RootElement.GetProperty("result");
+                Assert.False(result.GetProperty("isError").GetBoolean());
+                Assert.Equal(1, result.GetProperty("structuredContent").GetProperty("failed").GetInt32());
+            }
+
+            process.StandardInput.Close();
+            Assert.True(process.WaitForExit((int)SessionTimeout.TotalMilliseconds), "the server must exit when stdin closes");
+            Assert.Equal(0, process.ExitCode);
+            Assert.Null(await process.StandardOutput.ReadLineAsync(cancellation.Token));
+        }
+        finally
+        {
+            Stop(process);
+            try
+            {
+                Directory.Delete(dataRoot, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+        }
     }
 
     /// <summary>Ends the child and waits, so that it holds no file of its data folder any more.</summary>

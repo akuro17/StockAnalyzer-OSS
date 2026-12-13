@@ -187,6 +187,7 @@
                             <CheckBox Content="{l:Localize McpServer_Toolset_Backtest}" IsChecked="{Binding UseBacktestToolset}" Margin="0,0,16,4" AutomationProperties.AutomationId="McpServerSettings_Toolset_Backtest"/>
                             <CheckBox Content="{l:Localize McpServer_Toolset_Portfolio}" IsChecked="{Binding UsePortfolioToolset}" Margin="0,0,16,4" AutomationProperties.AutomationId="McpServerSettings_Toolset_Portfolio"/>
                             <CheckBox Content="{l:Localize McpServer_Toolset_Ml}" IsChecked="{Binding UseMlToolset}" Margin="0,0,16,4" AutomationProperties.AutomationId="McpServerSettings_Toolset_Ml"/>
+                            <CheckBox Content="{l:Localize McpServer_Toolset_PairTrading}" IsChecked="{Binding UsePairTradingToolset}" Margin="0,0,16,4" AutomationProperties.AutomationId="McpServerSettings_Toolset_PairTrading"/>
                         </WrapPanel>
                         <TextBox Text="{Binding Toolset}"
                                  Watermark="all / core,screener,backtest"

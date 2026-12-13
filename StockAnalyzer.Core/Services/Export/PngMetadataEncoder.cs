@@ -1,5 +1,6 @@
 using System;
 using System.Buffers.Binary;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
@@ -9,7 +10,7 @@ namespace StockAnalyzer.Core.Services.Export;
 
 /// <summary>
 /// Injects standard PNG metadata chunks (iTXt / tEXt) into PNG image byte streams.
-/// Enables embedding UTF-8 metadata (Symbol, Company, Timeframe, Indicators, Timestamp) without external dependencies.
+/// Enables embedding UTF-8 metadata (Symbol, Company, Timeframe, Indicators, Timestamp, Style, StyleHash, DataAsOf) without external dependencies.
 /// </summary>
 public static class PngMetadataEncoder
 {
@@ -105,6 +106,88 @@ public static class PngMetadataEncoder
         ms.Write(pngBytes[iendOffset..]);
 
         return ms.ToArray();
+    }
+
+    /// <summary>
+    /// Reads uncompressed UTF-8 <c>iTXt</c> metadata chunks from a PNG byte stream.
+    /// Returns an empty dictionary when the input is not a valid PNG or contains no uncompressed <c>iTXt</c> chunks.
+    /// </summary>
+    public static IReadOnlyDictionary<string, string> ReadItxtMetadata(ReadOnlySpan<byte> pngBytes)
+    {
+        if (pngBytes.Length < 8 || !pngBytes[..8].SequenceEqual(PngSignature))
+        {
+            return FrozenDictionary<string, string>.Empty;
+        }
+
+        Dictionary<string, string>? result = null;
+        int offset = 8;
+        while (offset + 12 <= pngBytes.Length)
+        {
+            uint chunkLength = BinaryPrimitives.ReadUInt32BigEndian(pngBytes.Slice(offset, 4));
+            long nextOffset = (long)offset + 12L + chunkLength;
+            if (nextOffset <= offset || nextOffset > pngBytes.Length)
+            {
+                break;
+            }
+
+            ReadOnlySpan<byte> typeSpan = pngBytes.Slice(offset + 4, 4);
+            if (typeSpan[0] == (byte)'I' && typeSpan[1] == (byte)'E' && typeSpan[2] == (byte)'N' && typeSpan[3] == (byte)'D')
+            {
+                break;
+            }
+
+            if (typeSpan[0] == (byte)'i' && typeSpan[1] == (byte)'T' && typeSpan[2] == (byte)'X' && typeSpan[3] == (byte)'t')
+            {
+                ReadOnlySpan<byte> data = pngBytes.Slice(offset + 8, (int)chunkLength);
+                if (TryParseUncompressedItxt(data, out string key, out string value))
+                {
+                    result ??= new Dictionary<string, string>(StringComparer.Ordinal);
+                    result[key] = value;
+                }
+            }
+
+            offset = (int)nextOffset;
+        }
+
+        return result ?? (IReadOnlyDictionary<string, string>)FrozenDictionary<string, string>.Empty;
+    }
+
+    private static bool TryParseUncompressedItxt(ReadOnlySpan<byte> data, out string key, out string value)
+    {
+        key = string.Empty;
+        value = string.Empty;
+
+        int keyEnd = data.IndexOf((byte)0x00);
+        if (keyEnd <= 0 || keyEnd + 4 >= data.Length)
+        {
+            return false;
+        }
+
+        byte compressionFlag = data[keyEnd + 1];
+        byte compressionMethod = data[keyEnd + 2];
+        if (compressionFlag != 0 || compressionMethod != 0)
+        {
+            return false;
+        }
+
+        int pos = keyEnd + 3;
+        int langEndRel = data[pos..].IndexOf((byte)0x00);
+        if (langEndRel < 0)
+        {
+            return false;
+        }
+
+        pos += langEndRel + 1;
+        int transEndRel = data[pos..].IndexOf((byte)0x00);
+        if (transEndRel < 0)
+        {
+            return false;
+        }
+
+        pos += transEndRel + 1;
+        key = Encoding.Latin1.GetString(data[..keyEnd]);
+        value = Encoding.UTF8.GetString(data[pos..]);
+        return true;
     }
 
     private static void WriteItxtChunk(Stream stream, string keyword, string text)

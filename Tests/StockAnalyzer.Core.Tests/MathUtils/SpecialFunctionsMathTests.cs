@@ -201,4 +201,30 @@ public class SpecialFunctionsMathTests
         Assert.Equal(1.0, SpecialFunctionsMath.RegularizedGammaQ(3.0, 0.0));
         Assert.Equal(0.0, SpecialFunctionsMath.RegularizedGammaQ(3.0, double.PositiveInfinity));
     }
+
+    [Theory]
+    [InlineData(0.0, 2.0, 0.30850832255367105, 0.8415682150707714)]
+    [InlineData(1.0, 2.0, 0.21526928924893765, 1.0334768470686886)]
+    [InlineData(0.0, 3.0, 0.24300035416182539, 0.69776159804385174)]
+    [InlineData(1.0, 3.0, 0.19682671329730086, 0.80656348012878687)]
+    [InlineData(0.0, 10.0, 0.1278333371634286, 0.39163193443659866)]
+    public void BesselIkWithSign_AtIntermediateArguments_MatchesHighPrecisionScaledReferences(
+        double nu,
+        double x,
+        double expectedIe,
+        double expectedKe)
+    {
+        DslSpecialFunctionsMath.BesselIkWithSign(nu, x, isInt: true, out double ie, out double ke);
+        AssertRelative(expectedIe, ie, 1e-12);
+        AssertRelative(expectedKe, ke, 1e-12);
+    }
+
+    [Fact]
+    public void BesselIkWithSign_SmallArgumentLargeOrder_RenormalizesWithoutOverflowOrNaN()
+    {
+        DslSpecialFunctionsMath.BesselIkWithSign(10.0, 1e-3, isInt: true, out double ie, out double ke);
+        Assert.True(double.IsFinite(ie) && ie > 0.0);
+        Assert.True(double.IsFinite(ke) && ke > 0.0);
+        AssertRelative(2.6884547172369635e-40, ie, 1e-12);
+    }
 }

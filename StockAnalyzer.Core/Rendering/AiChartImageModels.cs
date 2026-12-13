@@ -1,4 +1,5 @@
 using StockAnalyzer.Core.Drawing;
+using StockAnalyzer.Core.Models;
 
 namespace StockAnalyzer.Core.Rendering;
 
@@ -10,7 +11,20 @@ public enum AiChartLineShape
 }
 
 /// <summary>
-/// One entry of the legend: a line sample and its label. The label is drawn as ASCII text (other characters become '?'). For a series drawn as <see cref="AiChartLineShape.Dots"/>
+/// Metadata rendered in the optional embedded header band (e.g. 52 px header for user-styled chart exports).
+/// All fields are optional; missing values are omitted cleanly without placeholders.
+/// </summary>
+public sealed record AiChartHeaderMetadata(
+    string? Symbol = null,
+    string? ShortName = null,
+    string? LongName = null,
+    string? Timeframe = null,
+    string? IndicatorSummary = null,
+    string? Brand = null,
+    string? DataAsOf = null);
+
+/// <summary>
+/// One entry of the legend: a line sample and its label. For a series drawn as <see cref="AiChartLineShape.Dots"/>
 /// the sample is a row of dots and the line style and width are not used by the picture.
 /// </summary>
 public sealed record AiChartLegendEntry(string Label, string ColorHex, AiChartLineStyle LineStyle, float LineWidthPx, AiChartLineShape Shape = AiChartLineShape.Line);
@@ -25,6 +39,7 @@ public sealed record AiChartCloud(IReadOnlyList<decimal?> SpanA, IReadOnlyList<d
 /// An indicator drawn on the price panel. <paramref name="RepresentativePeriod"/> ranks a moving average (null for a type without a period, or a type that is not one);
 /// <paramref name="Series"/> come from <see cref="AiChartSeriesSelector"/>. <paramref name="Shape"/> says how every series of the overlay is drawn;
 /// <paramref name="Cloud"/> adds a filled cloud under the lines (null for none).
+/// Optional <paramref name="ColorHexOverride"/> and <paramref name="SeriesColorHexOverrides"/> allow caller-specified colors under user-styled profiles.
 /// </summary>
 public sealed record AiChartOverlay(
     string Id,
@@ -32,12 +47,15 @@ public sealed record AiChartOverlay(
     int? RepresentativePeriod,
     IReadOnlyList<AiChartLineSeries> Series,
     AiChartLineShape Shape = AiChartLineShape.Line,
-    AiChartCloud? Cloud = null);
+    AiChartCloud? Cloud = null,
+    string? ColorHexOverride = null,
+    IReadOnlyDictionary<string, string>? SeriesColorHexOverrides = null);
 
 /// <summary>
 /// An indicator drawn in a panel of its own. <paramref name="FixedMin"/> and <paramref name="FixedMax"/> are the indicator's fixed value range from its settings (both or none);
 /// <paramref name="IncludeZeroBaseline"/> draws a zero line and keeps zero inside the range. <paramref name="HistogramValues"/> are the values of the histogram series
 /// (one per drawn bar, null where there is none), drawn as bars from zero behind the lines; null for no histogram. A histogram keeps its values and zero inside the range.
+/// Optional <paramref name="Type"/>, <paramref name="ColorHexOverride"/>, and <paramref name="SeriesColorHexOverrides"/> support user-styled color resolution.
 /// </summary>
 public sealed record AiChartOscillator(
     string Id,
@@ -45,7 +63,10 @@ public sealed record AiChartOscillator(
     decimal? FixedMin,
     decimal? FixedMax,
     bool IncludeZeroBaseline,
-    IReadOnlyList<decimal?>? HistogramValues = null);
+    IReadOnlyList<decimal?>? HistogramValues = null,
+    IndicatorType? Type = null,
+    string? ColorHexOverride = null,
+    IReadOnlyDictionary<string, string>? SeriesColorHexOverrides = null);
 
 /// <summary>A buy or sell marker on a drawn bar (index 0 is the oldest drawn bar).</summary>
 public sealed record AiChartMarker(int BarIndex, bool IsBuy);
@@ -80,8 +101,8 @@ public sealed record AiChartDrawing(
     ChannelMode ChannelMode = ChannelMode.Parallel);
 
 /// <summary>
-/// What to draw. The size must have passed <see cref="AiChartLayout.CheckSize"/> for the number of bars, the volume panel and the oscillator panels. The values of the
-/// overlays and oscillators are already cut to the drawn window (see <see cref="AiChartSeriesSelector"/>).
+/// What to draw. The size must have passed <see cref="AiChartLayout.CheckSize"/> for the number of bars, the volume panel, the oscillator panels, and any header height.
+/// The values of the overlays and oscillators are already cut to the drawn window (see <see cref="AiChartSeriesSelector"/>).
 /// </summary>
 public sealed record AiChartImageRequest(
     IReadOnlyList<CandleData> Candles,
@@ -92,7 +113,9 @@ public sealed record AiChartImageRequest(
     IReadOnlyList<AiChartOverlay>? Overlays = null,
     IReadOnlyList<AiChartOscillator>? Oscillators = null,
     IReadOnlyList<AiChartMarker>? Markers = null,
-    IReadOnlyList<AiChartDrawing>? Drawings = null);
+    IReadOnlyList<AiChartDrawing>? Drawings = null,
+    PriceScaleType PriceScale = PriceScaleType.Linear,
+    AiChartHeaderMetadata? HeaderMetadata = null);
 
 /// <summary>
 /// The mapping of the price panel. Pixels are image pixels in pixel-edge coordinates (origin top left), rounded to two decimals; prices are in the
@@ -129,6 +152,7 @@ public sealed record AiChartDrawingPlacement(int Index, IReadOnlyList<AiChartPix
 /// <summary>
 /// The PNG and the mapping that lets a reader turn pixels back into values. <paramref name="Legend"/> lists every line (price panel first, then each oscillator);
 /// the picture shows the first <see cref="AiChartImageStyle.MaxLegendEntries"/> of them (<paramref name="LegendEntriesDrawn"/>).
+/// <paramref name="Warnings"/> is null when no rendering warnings were emitted.
 /// </summary>
 public sealed record AiChartImageResult(
     byte[] Png,
@@ -139,4 +163,5 @@ public sealed record AiChartImageResult(
     IReadOnlyList<AiChartBarPosition> Bars,
     IReadOnlyList<AiChartLegendEntry> Legend,
     int LegendEntriesDrawn,
-    IReadOnlyList<AiChartDrawingPlacement>? Drawings = null);
+    IReadOnlyList<AiChartDrawingPlacement>? Drawings = null,
+    IReadOnlyList<string>? Warnings = null);

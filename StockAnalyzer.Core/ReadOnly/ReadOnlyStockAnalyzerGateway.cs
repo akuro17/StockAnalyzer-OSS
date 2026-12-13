@@ -4,6 +4,7 @@ using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Analysis;
 using StockAnalyzer.Core.Models.Backtest.Engine;
 using StockAnalyzer.Core.Models.Indicators;
+using StockAnalyzer.Core.Models.PairTrading;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Models.Screener;
 using StockAnalyzer.Core.Models.Settings;
@@ -11,6 +12,7 @@ using StockAnalyzer.Core.Models.Templates;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Analysis;
 using StockAnalyzer.Core.Services.Backtest.Evaluation;
+using StockAnalyzer.Core.Services.PairTrading;
 using StockAnalyzer.Core.Services.Screener;
 
 namespace StockAnalyzer.Core.ReadOnly;
@@ -34,6 +36,7 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
     private readonly ISplitDividendSource? _splitDividendSource;
     private readonly TimeProvider? _timeProvider;
     private readonly int _crossTickerMaxGapBars;
+    private readonly IPairTradingService? _pairTradingService;
 
     public ReadOnlyStockAnalyzerGateway(
         IReadOnlyMarketDataSource marketData,
@@ -51,7 +54,8 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
         IReadOnlyFundamentalsSource? fundamentalsSource = null,
         ISplitDividendSource? splitDividendSource = null,
         TimeProvider? timeProvider = null,
-        Microsoft.Extensions.Options.IOptions<Models.Settings.CrossTickerAlignmentSettings>? crossTickerAlignment = null)
+        Microsoft.Extensions.Options.IOptions<Models.Settings.CrossTickerAlignmentSettings>? crossTickerAlignment = null,
+        IPairTradingService? pairTradingService = null)
     {
         _crossTickerMaxGapBars = Models.Settings.CrossTickerAlignmentSettings.Resolve(crossTickerAlignment);
         _marketData = marketData ?? throw new ArgumentNullException(nameof(marketData));
@@ -69,6 +73,7 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
         _fundamentalsSource = fundamentalsSource;
         _splitDividendSource = splitDividendSource;
         _timeProvider = timeProvider;
+        _pairTradingService = pairTradingService;
     }
 
     public Task<IReadOnlyList<string>> GetAvailableTickersAsync(CancellationToken cancellationToken = default)
@@ -858,6 +863,46 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
                     samplingEvidence: null,
                     cancellationToken),
             cancellationToken).ConfigureAwait(false);
+    }
+
+    public Task<PairScreenResponse> RunPairScreeningAsync(
+        PairScreenRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        IPairTradingService service = _pairTradingService
+            ?? throw new NotSupportedException("Pair-trading service is not configured on this read-only gateway.");
+        return service.ScreenPairsAsync(request, cancellationToken);
+    }
+
+    public Task<PairSpreadAnalysisResponse> CalculatePairSpreadAnalysisAsync(
+        PairSpreadAnalysisRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        IPairTradingService service = _pairTradingService
+            ?? throw new NotSupportedException("Pair-trading service is not configured on this read-only gateway.");
+        return service.AnalyzePairSpreadAsync(request, cancellationToken);
+    }
+
+    public Task<PairBacktestResponse> RunPairBacktestAsync(
+        PairBacktestRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        IPairTradingService service = _pairTradingService
+            ?? throw new NotSupportedException("Pair-trading service is not configured on this read-only gateway.");
+        return service.RunPairBacktestAsync(request, cancellationToken);
+    }
+
+    public Task<PairRiskEvaluationResponse> EvaluatePairRisksAsync(
+        PairRiskEvaluationRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        IPairTradingService service = _pairTradingService
+            ?? throw new NotSupportedException("Pair-trading service is not configured on this read-only gateway.");
+        return service.EvaluatePairRisksAsync(request, cancellationToken);
     }
 
     private static string RequireCanonical(string symbol)

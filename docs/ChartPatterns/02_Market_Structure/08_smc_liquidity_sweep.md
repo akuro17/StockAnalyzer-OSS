@@ -11,7 +11,7 @@
 
 ## Visual Reference
 
-![SMC Liquidity Sweep](../../ChartPatterns_Images/02_Market_Structure/08_smc_liquidity_sweep.png)
+![SMC Liquidity Sweep](../../ChartPatterns_Images/02_Market_Structure/08_smc_liquidity_sweep.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

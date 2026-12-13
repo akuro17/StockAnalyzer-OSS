@@ -9,7 +9,7 @@
 
 ## Visual Reference
 
-![Bullish Engulfing](../../ChartPatterns_Images/06_Candlestick_Patterns/03_bullish_engulfing.png)
+![Bullish Engulfing](../../ChartPatterns_Images/06_Candlestick_Patterns/03_bullish_engulfing.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

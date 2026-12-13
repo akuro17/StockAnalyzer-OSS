@@ -1,0 +1,167 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using StockAnalyzer.Core.Models.Export;
+
+namespace StockAnalyzer.Core.Services.Export;
+
+/// <summary>
+/// Manifest write strategy for chart image exports.
+/// </summary>
+public enum ChartExportManifestMode
+{
+    /// <summary>Writes a collision-safe unique manifest file (<c>manifest_&lt;timestamp&gt;_&lt;id&gt;.json</c>).</summary>
+    Unique = 0,
+
+    /// <summary>Merges entries into an existing manifest keyed by <c>relativeKey</c>, failing fast on corrupt JSON.</summary>
+    Merge = 1,
+
+    /// <summary>Writes directly to <c>manifest.json</c> for single-run CLI exports.</summary>
+    CliSingle = 2,
+}
+
+/// <summary>
+/// Outcome status of a single chart image write operation.
+/// </summary>
+public enum ChartExportWriteStatus
+{
+    Succeeded = 0,
+    Skipped = 1,
+    Failed = 2,
+}
+
+/// <summary>
+/// Raised when an existing export manifest cannot be parsed or violates the manifest schema during a merge.
+/// </summary>
+public sealed class ChartExportManifestCorruptException : IOException
+{
+    public const string DefaultErrorCode = "DATA_UNAVAILABLE";
+
+    public string ErrorCode => DefaultErrorCode;
+
+    public ChartExportManifestCorruptException(string message)
+        : base(message)
+    {
+    }
+
+    public ChartExportManifestCorruptException(string message, Exception innerException)
+        : base(message, innerException)
+    {
+    }
+}
+
+/// <summary>
+/// Request payload for writing a single chart PNG image through <see cref="IChartExportWriteGateway"/>.
+/// </summary>
+public sealed record ChartExportImageWriteRequest
+{
+    public required string FileName { get; init; }
+    public string? Subdir { get; init; }
+    public required ReadOnlyMemory<byte> PngBytes { get; init; }
+    public ChartImageMetadata? Metadata { get; init; }
+    public bool Overwrite { get; init; }
+}
+
+/// <summary>
+/// Result of a single chart PNG image write operation. Contains only root-relative keys (never host absolute paths).
+/// </summary>
+public sealed record ChartExportImageWriteResult
+{
+    public required string RelativeKey { get; init; }
+    public required ChartExportWriteStatus Status { get; init; }
+    public string? Reason { get; init; }
+    public long BytesWritten { get; init; }
+}
+
+/// <summary>
+/// Single exported chart entry persisted inside an export manifest.
+/// </summary>
+public sealed record ChartExportManifestEntry
+{
+    public required string RelativeKey { get; init; }
+    public required string Symbol { get; init; }
+    public required string Status { get; init; }
+    public string? Reason { get; init; }
+    public string? Timeframe { get; init; }
+    public string? Style { get; init; }
+    public string? StyleHash { get; init; }
+    public string? DataAsOf { get; init; }
+    public long BytesWritten { get; init; }
+    public DateTimeOffset? UpdatedAtUtc { get; init; }
+}
+
+/// <summary>
+/// Serialized JSON manifest document describing exported chart images.
+/// </summary>
+public sealed record ChartExportManifestDocument
+{
+    public int SchemaVersion { get; init; } = 1;
+    public DateTimeOffset GeneratedAtUtc { get; init; }
+    public bool Aborted { get; init; }
+    public string? AbortReason { get; init; }
+    public IReadOnlyList<ChartExportManifestEntry> Entries { get; init; } = Array.Empty<ChartExportManifestEntry>();
+}
+
+/// <summary>
+/// Request payload for writing or merging a chart export manifest.
+/// </summary>
+public sealed record ChartExportManifestWriteRequest
+{
+    public string? Subdir { get; init; }
+    public required ChartExportManifestMode Mode { get; init; }
+    public string? ManifestFileName { get; init; }
+    public required IReadOnlyList<ChartExportManifestEntry> Entries { get; init; }
+    public bool Aborted { get; init; }
+    public string? AbortReason { get; init; }
+    public DateTimeOffset? GeneratedAtUtc { get; init; }
+}
+
+/// <summary>
+/// Result of writing or merging a chart export manifest.
+/// </summary>
+public sealed record ChartExportManifestWriteResult
+{
+    public required string RelativeKey { get; init; }
+    public required bool ManifestWritten { get; init; }
+    public required int EntryCount { get; init; }
+    public required bool Aborted { get; init; }
+    public string? ErrorMessage { get; init; }
+}
+
+/// <summary>
+/// Atomic, path-validated filesystem write gateway for exported chart PNG images and manifests.
+/// </summary>
+public interface IChartExportWriteGateway
+{
+    /// <summary>
+    /// Normalized root directory under which all chart exports and manifests are strictly contained.
+    /// </summary>
+    string ExportRootDirectory { get; }
+
+    /// <summary>
+    /// Validates the target PNG path (including symlink/reparse-point and directory checks) and returns
+    /// whether the target image already exists so callers can skip rendering when <c>overwrite</c> is false.
+    /// </summary>
+    bool TryPrecheckExistingImage(string? subdir, string fileName, out string relativeKey);
+
+    /// <summary>
+    /// Phase 1: Validates the target path, optionally injects PNG <c>iTXt</c> metadata, and atomically writes the PNG.
+    /// </summary>
+    Task<ChartExportImageWriteResult> WriteImageAsync(ChartExportImageWriteRequest request, CancellationToken ct = default);
+
+    /// <summary>
+    /// Phase 2: Validates the manifest path and atomically writes or merges the export manifest JSON.
+    /// </summary>
+    Task<ChartExportManifestWriteResult> WriteManifestAsync(ChartExportManifestWriteRequest request, CancellationToken ct = default);
+
+    /// <summary>
+    /// Best-effort fail-fast abort handler: removes only caller-owned temporary <c>.tmp</c> files inside
+    /// the export root and attempts to persist an <c>aborted: true</c> manifest without throwing I/O errors.
+    /// </summary>
+    Task<ChartExportManifestWriteResult> TryWriteAbortedManifestAsync(
+        ChartExportManifestWriteRequest request,
+        IEnumerable<string>? tempFilesToCleanup = null,
+        CancellationToken ct = default);
+}

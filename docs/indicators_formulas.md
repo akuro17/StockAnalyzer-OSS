@@ -241,7 +241,7 @@ kind: formula
 scope: MESA (MESA Adaptive Moving Average) / 🧮 Formulas
 definition:
   items:
-  - value: 'Cycle estimation - Fit to the most recent 32 bars (median price (High+Low)/2, with window average removed) a 10th-order Burg method (maximum entropy method) AR model, evaluate over [0, π) at 256 points the AR spectrum 1/|A(e^{jω})|², and from the frequency where it is at its maximum (search starts at minimum bin 5 = at least 2% of 256 points), obtain cycle = 2·256/bin.'
+  - value: 'Cycle estimation - Fit to the most recent 32 bars (selected `PriceSource`, default median price (High+Low)/2, with window average removed) a 10th-order Burg method (maximum entropy method) AR model, evaluate over [0, π) at 256 points the AR spectrum 1/|A(e^{jω})|², and from the frequency where it is at its maximum (search starts at minimum bin 5 = at least 2% of 256 points), obtain cycle = 2·256/bin.'
   - value: 'Smoothing constant - alpha = clamp(2/(cycle+1), SlowLimit, FastLimit). MAMA = alpha·price + (1−alpha)·MAMA, FAMA = 0.5·alpha·MAMA + (1−0.5·alpha)·FAMA. The initial value is the price of the final bar of the first complete window. Bars before the first complete window (32 bars) use the price itself.'
   - value: 'Note - Unlike the original Ehlers MESA using the Hilbert transform (phase difference), this estimates the cycle from the Burg spectrum. Window 32, order 10, 256 points, and minimum bin 5 are compatibility constants ported from the legacy Python implementation (numerical agreement with the Python implementation is verified), and the indicator name remains MESA for compatibility. When the Burg denominator is 0, the reflection coefficient is set to 0. The window uses only past bars (causal).'
   - subject: MAMA (Mesa Adaptive Moving Average)
@@ -3346,6 +3346,8 @@ definition:
   items:
   - subject: Period
     value: Target cycle
+  - subject: PriceSource
+    value: PriceType (default Median, (High+Low)/2)
 ```
 
 ---
@@ -3391,6 +3393,8 @@ definition:
     value: Reconstruction window size (default 64)
   - subject: NumHarmonics
     value: Number of low-frequency bins to retain (default 4)
+  - subject: PriceSource
+    value: PriceType (default Median, (High+Low)/2)
 ```
 
 ---

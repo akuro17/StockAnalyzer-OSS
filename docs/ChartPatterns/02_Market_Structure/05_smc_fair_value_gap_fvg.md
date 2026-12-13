@@ -11,7 +11,7 @@
 
 ## Visual Reference
 
-![SMC Fair Value Gap (FVG)](../../ChartPatterns_Images/02_Market_Structure/05_smc_fair_value_gap_fvg.png)
+![SMC Fair Value Gap (FVG)](../../ChartPatterns_Images/02_Market_Structure/05_smc_fair_value_gap_fvg.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.

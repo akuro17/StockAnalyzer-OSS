@@ -22,7 +22,8 @@ internal sealed record IndicatorCatalogEntry(
     bool IsCrossTicker,
     IReadOnlyList<string> NonCausalSeries,
     string? Unit,
-    string? ScreenerEligibility = null);
+    string? ScreenerEligibility = null,
+    string? DefaultPriceSource = null);
 
 /// <summary>
 /// The indicator catalogue, built once from the indicator registry, the default settings the Screener uses, the output-series
@@ -76,7 +77,8 @@ internal sealed class IndicatorCatalog
                 factory.Create(type) is ICrossTickerIndicator,
                 series.Where(name => BacktestIndicatorEligibility.Check(type, name) == BacktestIndicatorViolationReason.NonCausal).ToArray(),
                 null, // The codebase holds no machine-readable output unit per indicator; the unit is not invented (D15-A).
-                EligibilityName(ScreenerIndicatorEligibility.Check(type, null))));
+                EligibilityName(ScreenerIndicatorEligibility.Check(type, null)),
+                settings?.PriceSource.ToString()));
         }
 
         return entries;

@@ -61,6 +61,12 @@ public static class AiChartTimeAxis
 
         DateTime before = barTimes[high];
         DateTime after = barTimes[low];
-        return high + ((time - before).TotalMilliseconds / (after - before).TotalMilliseconds);
+        double spanMs = (after - before).TotalMilliseconds;
+        if (spanMs <= 0)
+        {
+            return high;
+        }
+
+        return high + ((time - before).TotalMilliseconds / spanMs);
     }
 }

@@ -1,0 +1,66 @@
+site_name: StockAnalyzer OSS
+site_url: https://akuro17.github.io/
+site_description: Open-source cross-platform stock analysis, technical charting, backtesting, and MCP server desktop app (.NET 8 & Python).
+site_author: akuro17
+repo_url: https://github.com/akuro17/StockAnalyzer-OSS
+repo_name: akuro17/StockAnalyzer-OSS
+docs_dir: site_docs
+site_dir: site
+use_directory_urls: true
+
+theme:
+  name: material
+  language: en
+  custom_dir: .github/pages_overrides
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.instant
+    - navigation.tabs
+    - navigation.top
+    - navigation.indexes
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.arithmatex:
+      generic: true
+
+extra_css:
+  - https://unpkg.com/katex@0.16.11/dist/katex.min.css
+
+extra_javascript:
+  - assets/katex-init.js
+  - https://unpkg.com/katex@0.16.11/dist/katex.min.js
+  - https://unpkg.com/katex@0.16.11/dist/contrib/auto-render.min.js
+
+extra:
+  software_version: "latest"
+  license_url: "https://opensource.org/licenses/MIT"
+  download_url: "https://github.com/akuro17/StockAnalyzer-OSS/releases"
+  app_image_url: "https://akuro17.github.io/docs/images/chart_overview.webp"

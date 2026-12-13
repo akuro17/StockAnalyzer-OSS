@@ -26,6 +26,7 @@ public static class McpToolsetProfiles
     public const string Backtest = "backtest";
     public const string Portfolio = "portfolio";
     public const string Ml = "ml";
+    public const string PairTrading = "pair-trading";
 
     /// <summary>Recommended lightweight AI client profile combination (~10K tools/list tokens).</summary>
     public const string RecommendedPresetToolset = $"{Core},{Technical}";
@@ -41,6 +42,7 @@ public static class McpToolsetProfiles
         Backtest,
         Portfolio,
         Ml,
+        PairTrading,
     };
 
     /// <summary>Domain-specific selectable profiles excluding <see cref="All"/>.</summary>
@@ -53,6 +55,7 @@ public static class McpToolsetProfiles
         Backtest,
         Portfolio,
         Ml,
+        PairTrading,
     };
 
     /// <summary>

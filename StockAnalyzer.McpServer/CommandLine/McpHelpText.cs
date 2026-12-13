@@ -41,10 +41,12 @@ internal static class McpHelpText
 
         options.Add((McpCommandLine.VersionToken, "Print the version and the supported MCP protocol versions, and exit. Cannot be combined with another argument."));
         options.Add((McpCommandLine.InitPortfolioToken, "Create the portfolio protocol marker for a data folder that has no saved portfolio, and exit. Cannot be combined with another argument. Do not use while an older StockAnalyzer application may be running on the same data folder."));
+        options.Add(($"{McpCommandLine.ExportChartsToken} [export-options]", "Run headless non-MCP batch chart export (--symbols or --group-id), print summary JSON to stdout, and exit. Cannot be combined with MCP server options."));
         options.Add((McpCommandLine.EnableExecutionToken, "Offer the opt-in execution tools: they train a model and run it in a temporary folder under current user privileges without OS/network sandboxing (nothing is saved under Data); listed below when this option is given."));
         options.Add((McpCommandLine.EnableDiscussionToken, "Offer the opt-in discussion tools: a volatile board in memory on which several AI agents talk about an analysis (nothing is saved under Data); listed below when this option is given."));
         options.Add((McpCommandLine.EnableNotesWriteToken, "Offer the opt-in note tools: create, read, update and move to the trash the user's Ticker Notes (the only change under Data is the notes database); listed below when this option is given."));
         options.Add((McpCommandLine.EnablePortfolioWriteToken, "Offer the opt-in portfolio tools: get, add, update and delete transactions in the user's portfolio ledger (the only changes under Data are Portfolios, portfolio.lock and PortfolioBackups); listed below when this option is given."));
+        options.Add((McpCommandLine.EnableChartExportToken, "Offer the opt-in chart export tool (sa_export_chart_images): renders and writes PNG chart images and a manifest under Data/Exports/Charts; listed below when this option is given."));
         options.Add(($"{McpCommandLine.ToolsetToken} <names>", $"Restrict read-only tools to comma-separated profiles ({string.Join(", ", McpToolsetCatalog.AllowedProfiles)}). Default all."));
         options.Add(($"{McpCommandLine.ResponseFormatToken} <mode>", $"Tool response format: {McpCommandLine.DualFormat} (default, text + structuredContent) or {McpCommandLine.TextOnlyFormat} (text only)."));
         options.Add((McpCommandLine.CompactDefaultsToken, "Apply compact and rounded defaults on allowlisted tools when callers omit formatting parameters (excludes sa_evaluate_expressions); with --enable-discussion it also makes the discussion read tool compact with a minimal session header."));
@@ -58,7 +60,7 @@ internal static class McpHelpText
         AppendTable(text, new (string, string)[]
         {
             (McpCommandLine.ExitOk.ToString(), "Normal end (also --help and --version)."),
-            (McpCommandLine.ExitInitializationFailed.ToString(), "The portfolio ledger could not be initialized."),
+            (McpCommandLine.ExitInitializationFailed.ToString(), "The portfolio ledger could not be initialized or a chart export batch reported failures."),
             (McpCommandLine.ExitInvalidConfiguration.ToString(), "A configured limit is outside its allowed band."),
             (McpCommandLine.ExitInvalidUsage.ToString(), "Wrong command-line arguments."),
         });

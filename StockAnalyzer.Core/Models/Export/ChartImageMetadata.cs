@@ -56,4 +56,19 @@ public record ChartImageMetadata
     /// Optional serialized JSON string containing detailed indicator parameters and settings.
     /// </summary>
     public string? DetailedJson { get; init; }
+
+    /// <summary>
+    /// Optional logical rendering style identifier (e.g. "UserSettings", "AiRecognitionV1").
+    /// </summary>
+    public string? Style { get; init; }
+
+    /// <summary>
+    /// Optional OS-independent SHA-256 hex digest of the resolved logical style snapshot.
+    /// </summary>
+    public string? StyleHash { get; init; }
+
+    /// <summary>
+    /// Optional ISO-8601 date of the last bar included in the rendered chart (e.g. "2026-12-12").
+    /// </summary>
+    public string? DataAsOf { get; init; }
 }

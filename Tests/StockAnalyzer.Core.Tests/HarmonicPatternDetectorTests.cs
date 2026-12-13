@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.HarmonicPattern;
 using StockAnalyzer.Core.Models.MarketStructure;
@@ -605,5 +606,24 @@ public class HarmonicPatternDetectorTests
             }
         }
         Assert.True(hasNavarro200, "Expected a Navarro200 pattern to be detected");
+    }
+
+    [Fact]
+    public void DetectAndDetectByLegAmplitude_WhenCancelled_ThrowOperationCanceledException()
+    {
+        var candles = new List<CandleData>();
+        for (int i = 0; i < 60; i++)
+        {
+            decimal p = 100m + (i % 6);
+            candles.Add(Candle(p, p + 2m, p - 2m, p, i));
+        }
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        Assert.Throws<OperationCanceledException>(() =>
+            HarmonicPatternDetector.Detect(candles, cancellationToken: cts.Token));
+        Assert.Throws<OperationCanceledException>(() =>
+            HarmonicPatternDetector.DetectByLegAmplitude(candles, cancellationToken: cts.Token));
     }
 }

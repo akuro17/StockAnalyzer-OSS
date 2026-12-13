@@ -11,7 +11,7 @@
 
 ## Visual Reference
 
-![SMC Order Block](../../ChartPatterns_Images/02_Market_Structure/09_smc_order_block.png)
+![SMC Order Block](../../ChartPatterns_Images/02_Market_Structure/09_smc_order_block.webp)
 
 > [!NOTE]
 > This chart image is a conceptual visual illustration for reference only. Actual detection results depend on the strict mathematical rules, parameters, and market data, and may not match this illustration.
