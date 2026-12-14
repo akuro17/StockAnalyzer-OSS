@@ -14,6 +14,16 @@ definition:
     value: Document the formulas of all technical indicators in detail
 ```
 
+```yaml
+id: indicators_formulas_0001_main_key
+kind: formula
+scope: Technical Indicator Formula Reference / Series Naming Convention
+definition:
+  items:
+  - subject: Internal Key vs Public MCP Alias
+    value: '`"Main"` is an internal series key (`IndicatorResult.MainSeriesName`). Multi-series and block-chart indicators expose public MCP `outputSeriesName` identifiers (`docs/ReferenceManual/09_indicator_catalog.md` / `sa_get_capabilities`), noted parenthetically in their sections below.'
+```
+
 ---
 
 ## 📊 Implemented Indicators
@@ -1424,11 +1434,11 @@ definition:
   - subject: Purpose
     value: Detects trend reversals from the difference between 2 moving averages
   - subject: Components
-  - subject: MACD Line
+  - subject: MACD Line (public alias `MacdLine`)
     value: Short-term EMA - Long-term EMA
-  - subject: Signal Line
+  - subject: Signal Line (public alias `Signal`)
     value: EMA of the MACD Line
-  - subject: Histogram
+  - subject: Histogram (public alias `Histogram`)
     value: MACD Line - Signal Line
 ```
 
@@ -2570,21 +2580,22 @@ definition:
     items:
     - value: $+DM = High_i - High_{i-1}$
     - value: $-DM = Low_{i-1} - Low_i$
-    - value: $+DM$ if $+DM > -DM$ and $+DM > 0$, otherwise 0
+    - value: $+DM$ if $+DM > -DM$ and $+DM > 0$, otherwise 0 (when $+DM == -DM$, both $+DM = 0$ and $-DM = 0$)
     - value: $-DM$ if $-DM > +DM$ and $-DM > 0$, otherwise 0
   - step: '3.'
     subject: Smoothed TR/DM (Wilder's Smoothing)
     items:
-    - value: $STR_i = (STR_{i-1} \times (Period - 1) + TR_i) / Period$
+    - value: $STR_i = STR_{i-1} - (STR_{i-1} / Period) + TR_i = (STR_{i-1} \times (Period - 1) + TR_i) / Period$ (decay weight $(1 - 1/N)^k$)
+    - value: 'Zero guard - initial accumulation spans indices $0 \dots Period - 1$; first valid $+DI$, $-DI$, and $DX$ appear at 0-based index $Period - 1$ (all `null` when $i < Period - 1$ or bar count $< Period$).'
   - step: '4.'
     subject: DI (Directional Indicator)
     items:
-    - value: $+DI = (+DM_{smooth} / STR) \times 100$
-    - value: $-DI = (-DM_{smooth} / STR) \times 100$
+    - value: $+DI = (+DM_{smooth} / STR) \times 100$ (`0` when $STR \le 0$)
+    - value: $-DI = (-DM_{smooth} / STR) \times 100$ (`0` when $STR \le 0$)
   - step: '5.'
     subject: DX
     items:
-    - value: $DX = \frac{|(+DI) - (-DI)|}{(+DI) + (-DI)} \times 100$
+    - value: $DX = \frac{|(+DI) - (-DI)|}{(+DI) + (-DI)} \times 100$ (`0` when $+DI + (-DI) \le 0$; first valid at 0-based index $Period - 1$)
   - step: '6.'
     subject: ADX
     items:
@@ -4137,7 +4148,7 @@ kind: formula
 scope: Variance / Formulas
 definition:
   items:
-  - value: Equal to the square of the standard deviation.
+  - value: Equal to the square of the sample standard deviation (`CoreVarianceIndicator.cs` hardcodes `IsSampleVariance = true` with divisor `Period - 1`; `CoreSmaParameter` exposes no population toggle).
 ```
 
 ### Parameters
@@ -4896,15 +4907,15 @@ kind: formula
 scope: Ichimoku (Ichimoku Kinko Hyo) / Formulas
 definition:
   items:
-  - subject: Tenkan-sen
+  - subject: Tenkan-sen (public alias `TenkanSen`)
     value: (high + low of the past 9 bars) / 2
-  - subject: Kijun-sen
+  - subject: Kijun-sen (public alias `KijunSen`)
     value: (high + low of the past 26 bars) / 2
-  - subject: Senkou Span 1
+  - subject: Senkou Span 1 (public alias `SenkouSpanA`)
     value: (Tenkan-sen + Kijun-sen) / 2 displayed Displacement bars ahead (default 26)
-  - subject: Senkou Span 2
+  - subject: Senkou Span 2 (public alias `SenkouSpanB`)
     value: (high + low of the past 52 bars) / 2 displayed Displacement bars ahead (default 26)
-  - subject: Chikou Span
+  - subject: Chikou Span (public alias `ChikouSpan`, non-causal)
     value: Current close displayed Displacement bars behind (default 26). The value at position i is Close[i + Displacement], and positions with no corresponding bar are missing
   - subject: Causality
     value: Chikou Span is a non-causal series that references future closes (cannot be used in backtest). Tenkan-sen, Kijun-sen, and Senkou Span 1/2 are causal
@@ -5291,11 +5302,11 @@ source:
 definition:
   items:
   - subject: Main (public alias Close, display name Close)
-    value: "Currently confirmed level. Renko = top edge of an up brick / bottom edge of a down brick. P&F = tip of an up column (highest side) / tip of a down column (lowest side). Kagi = endpoint of the current segment. TLB = close of the most recent block."
+    value: "Currently confirmed level. Renko = top edge of an up brick / bottom edge of a down brick. P&F = tip of an up column (highest side) / tip of a down column (lowest side). Kagi = endpoint of the current segment (per KagiBarEngine.cs). TLB = close of the most recent block."
   - subject: Reversal
     value: "Price that triggers a reversal. Renko up = brick bottom edge - R x S, down = brick top edge + R x S. P&F up column = column tip - R x S, down column = tip + R x S (R = reversal box count). Kagi up = current value - S, down = current value + S (S = reversal amount. Not the shoulder or waist of yang/yin transitions). TLB = minimum Low (up) / maximum High (down) of the most recent min(block count, lineCount) bars."
   - subject: Update
-    value: "Price of the next 1 step in the same direction. Renko up = brick top edge + S, down = brick bottom edge - S. P&F up column = tip + S, down column = tip - S. Kagi and TLB do not generate an Update series (neither an Update key in the result dictionary nor a public property)."
+    value: "Price of the next 1 step in the same direction. Renko up = brick top edge + S, down = brick bottom edge - S. P&F up column = tip + S, down column = tip - S. Kagi (KagiBarEngine.cs) and TLB do not generate an Update series (neither an Update key in the result dictionary nor a public property); requesting outputSeriesName Update or internal key Main on Kagi/TLB via MCP raises INVALID_OUTPUT_SERIES."
   - subject: IsUpTrend
     value: "1 = up, 0 = down, and null on bars where Close is null. Auxiliary series for color coding; because it is not a public property, it is not eligible as an output name or feature channel and is not normalized as a price. Suppressed from the chart range and Data tab by IndicatorChartSuppression."
 ```
@@ -5390,17 +5401,18 @@ definition:
 
 ---
 
-## Standard Deviation
+## Standard Deviation (Deprecated Redirect Stub)
 
 ```yaml
 id: indicators_formulas_0310
 kind: formula
+status: deprecated_redirect_stub
 scope: Standard Deviation
 definition:
   items:
   - clauses:
-    - fact: Standard deviation of price.
-    - fact: Volatility itself.
+    - fact: Deprecated duplicate entry. Canonical definition is in "Standard Deviation (StdDev)" (`indicators_formulas_resource_164`).
+    - fact: Retained solely for historical reference ID compatibility.
 ```
 
 ### Formulas
@@ -5409,10 +5421,11 @@ definition:
 ```yaml
 id: indicators_formulas_0311
 kind: formula
+status: deprecated_redirect_stub
 scope: Standard Deviation / Formulas
 definition:
   items:
-  - value: Uses unbiased standard deviation.
+  - value: Historical sample-variance form (`indicators_formulas_resource_129`, divisor `Period - 1`); see `indicators_formulas_resource_164` for the canonical `CoreStandardDeviationIndicator` (`IsPopulation`) contract.
 ```
 
 ### Parameters
@@ -5420,11 +5433,12 @@ definition:
 ```yaml
 id: indicators_formulas_0312
 kind: formula
+status: deprecated_redirect_stub
 scope: Standard Deviation / Parameters
 definition:
   items:
   - subject: Period
-    value: Calculation period
+    value: Redirected to "Standard Deviation (StdDev)" (`Period`, `IsPopulation`).
 ```
 
 ---
@@ -8865,8 +8879,8 @@ definition:
   - step: '1.'
     subject: Volatility scale and price difference
     clauses:
-    - fact: 'On the financial price series $P_0, \dots, P_{N-1}$ of the most recent $N$ bars (where the tail $P_{N-1}$ is the latest bar reference price), computes the sample average $\bar{P}$ and sample variance $\sigma^2$ strictly using `decimal` arithmetic.'
-    - fact: 'Volatility scale $S = \max(\sigma, \max(0.0001, |P_{N-1}| \times 10^{-4}))$.'
+    - fact: 'On the financial price series $P_0, \dots, P_{N-1}$ of the most recent $N$ bars (where the tail $P_{N-1}$ is the latest bar reference price), computes the population mean $\bar{P}$ and population variance $\sigma^2 = \frac{1}{N}\sum (P_i - \bar{P})^2$ (divisor $N$) strictly using `decimal` arithmetic (returns `null` when $N < 4$ or `decayAlpha` is non-finite).'
+    - fact: 'Volatility scale $S = \max(\sigma, \max(0.0001, |P_{N-1}| \times 10^{-4}))$ (guards against division by zero; note that drawing tool `ClothoidMath.EstimateInitialState` uses `0.001` separately while oscillator/MA uses `0.0001`).'
     - fact: 'Normalized price of each bar $y_i = \frac{P_i - P_{N-1}}{S}$, time coordinate $t_i = i - (N - 1) \le 0$.'
   - step: '2.'
     subject: Kinematics derivation via degree-3 WLS polynomial regression
@@ -9897,7 +9911,7 @@ definition:
   - subject: Output unit
     value: price-native (same unit as price). Price is fixed to Typical Price (High + Low + Close) / 3 (has no PriceSource so outputs of saved settings do not change). Because price is computed from candlesticks, it never becomes null, and the VWAP null-price rule (U-05) does not apply.
   - subject: Formulas
-    value: VWAP = Σ (TP × V) / Σ V from the anchor bar through the current bar. Returns null before the anchor and while cumulative volume is 0.
+    value: VWAP = Σ (TP × V) / Σ V accumulated continuously from the anchor bar through the current bar with no session, daily, weekly, monthly, or yearly reset (`ResetPeriod` is not exposed). Returns null before the anchor and while cumulative volume is 0.
   - subject: Negative volume and difference from the drawing tool (2026-11-15, plan 12 T2, decision D-6=B)
     value: Bars with volume less than 0 are treated as volume 0 (in the numerator, denominator, and sum of 2nd powers, all using max(0, V)). Outputs do not change for inputs where all volumes are greater than or equal to 0. When the anchor bar has volume 0 (cumulative volume is 0), this indicator returns null. VolumeAnalysis.CalculateAnchoredVwap and CalculateAnchoredVwapWithDeviation used by the drawing tool AnchoredVwapObject return Typical Price while cumulative volume is 0 (to secure the starting point for drawing). This difference is intentional, and the drawing tool side does not clamp negative volume.
   - subject: Screener load count
@@ -10481,7 +10495,7 @@ kind: formula
 scope: McClellanOscillator (Universe Breadth) / 🧱 Boundary Conditions
 definition:
   edge_cases:
-  - {id: E1, input: "UniverseGroupId is empty string, Guid.Empty, or _breadthResult is not injected", output: "All bars null for Main / SummationIndex / AdLine (ChartViewModel has a helper that dynamically binds the currently selected group in the Ticker tab when blank. This is standalone indicator behavior; MCP sa_calculate_indicators and sa_run_screener reject empty, whitespace, Guid.Empty, and non-GUID with INVALID_INDICATOR_PARAMETER before indicator calculation and do not auto-fill a group)"}
+  - {id: E1, input: "UniverseGroupId is empty string, Guid.Empty, or _breadthResult is not injected", output: "All bars null for Main / SummationIndex / AdLine (ChartViewModel has a helper that dynamically binds the currently selected group in the Ticker tab when blank. This is standalone indicator behavior; MCP sa_calculate_indicators and sa_run_screener reject empty, whitespace, Guid.Empty, and non-GUID with INVALID_INDICATOR_PARAMETER before indicator calculation and do not auto-fill a group — call sa_list_ticker_groups to obtain valid workspace group GUIDs)"}
   - {id: E2, input: "UniverseGroupId is non-empty and not a valid GUID string", output: "CalculateCore throws ArgumentOutOfRangeException"}
   - {id: E3, input: "FastPeriod or SlowPeriod is out of range, or symbol bar date does not match any universe series date", output: "Out of range throws ArgumentOutOfRangeException; unmatched date bars are null"}
   - {id: E4, input: "Insufficient warm-up (Fast/Slow EMA not yet reached)", output: "Main and SummationIndex are null (AdLine holds cumulative integer values from the first universe date)"}
@@ -10496,7 +10510,7 @@ kind: formula
 scope: McClellanOscillator (Universe Breadth) / 📋 Parameters, Output Series, and Eligibility
 definition:
   parameters:
-    - {name: UniverseGroupId, display_name: "List / Filter", type: string, default: '""', meaning: "Workspace group GUID of the target universe (all series null when empty string. Chart UI can dynamically inject the current group when blank)."}
+    - {name: UniverseGroupId, display_name: "List / Filter", type: string, default: '""', meaning: "Workspace group GUID of the target universe (obtainable via MCP sa_list_ticker_groups; all series null when empty string. Chart UI can dynamically inject the current group when blank)."}
     - {name: FastPeriod, type: int, default: 19, range: "[1, 500]", meaning: "Short-term EMA period (bar count, McClellanFastDefaultPeriod = 19). Must be strictly less than SlowPeriod (E5)."}
     - {name: SlowPeriod, type: int, default: 39, range: "[2, 1000]", meaning: "Long-term EMA period (bar count, McClellanSlowDefaultPeriod = 39)."}
   output_series:
@@ -10566,7 +10580,7 @@ kind: formula
 scope: MarketBreadth (Universe Market Breadth) / 🧱 Boundary Conditions
 definition:
   edge_cases:
-  - {id: E1, input: "UniverseGroupId is an empty string, Guid.Empty, or _breadthResult is not injected", output: "All bars null (standalone indicator behavior. MCP sa_calculate_indicators and sa_run_screener reject empty, whitespace, Guid.Empty, and non-GUID values with INVALID_INDICATOR_PARAMETER before computation and do not auto-fill the group)"}
+  - {id: E1, input: "UniverseGroupId is an empty string, Guid.Empty, or _breadthResult is not injected", output: "All bars null (standalone indicator behavior. MCP sa_calculate_indicators and sa_run_screener reject empty, whitespace, Guid.Empty, and non-GUID values with INVALID_INDICATOR_PARAMETER before computation and do not auto-fill the group — call sa_list_ticker_groups to obtain valid workspace group GUIDs)"}
   - {id: E2, input: "UniverseGroupId is an invalid non-GUID string, MetricMode is an undefined enum value, or AdRatioBars / MaBars / HighLowBars is outside range [1, 1000]", output: "Throws ArgumentOutOfRangeException"}
   - {id: E3, input: "Mismatch between universe date and displayed symbol date, zero denominator (AdRatio / PctAboveMa / Trin), or insufficient warm-up", output: "Only the corresponding bar is null"}
 ```
@@ -10579,7 +10593,7 @@ kind: formula
 scope: MarketBreadth (Universe Market Breadth) / 📋 Parameters, Output Series, and Eligibility
 definition:
   parameters:
-    - {name: UniverseGroupId, display_name: "List / Filter", type: string, default: '""', meaning: "Workspace group GUID of the target universe (all bars null when empty string. Chart UI can dynamically inject the current group when blank)."}
+    - {name: UniverseGroupId, display_name: "List / Filter", type: string, default: '""', meaning: "Workspace group GUID of the target universe (obtainable via MCP sa_list_ticker_groups; all bars null when empty string. Chart UI can dynamically inject the current group when blank)."}
     - {name: MetricMode, display_name: "Metric Mode", type: MarketBreadthMetricMode, default: "AdRatio (Advance/Decline Ratio (%))", meaning: "Selectable in ascending order of official name in the UI via [EnumDisplaySort]. Switches the meaning and unit of the output series."}
     - {name: AdRatioBars, type: int, default: 20, range: "[1, 1000]", meaning: "Rolling sum window length (number of bars) in AdRatio mode."}
     - {name: MaBars, type: int, default: 50, range: "[1, 1000]", meaning: "Moving average period (number of bars) in PctAboveMa mode."}

@@ -50,8 +50,8 @@ internal enum DslIndicatorParameterKind
     Double,
 }
 
-/// <summary>Unit of one output series, defined for the DSL documentation only (the MCP catalogue keeps reporting no unit).</summary>
-internal enum DslIndicatorUnit
+/// <summary>Canonical unit of one indicator output series (SSoT shared with MCP capabilities).</summary>
+public enum DslIndicatorUnit
 {
     /// <summary>The unit of the input array the function was given.</summary>
     SameAsInput,
@@ -79,6 +79,21 @@ internal enum DslIndicatorUnit
 
     /// <summary>Signed directional signal flag (<c>-1</c>, <c>0</c>, or <c>+1</c>).</summary>
     SignalFlag,
+
+    /// <summary>Ratio, proportion, correlation coefficient, probability, or rate-of-return fraction.</summary>
+    Ratio,
+
+    /// <summary>Period, lag, half-life, or effective sample size counted in bars.</summary>
+    PeriodCount,
+
+    /// <summary>Phase or angular frequency measured in radians (or rad/bar).</summary>
+    Radians,
+
+    /// <summary>Phase or geometric trend angle measured in degrees.</summary>
+    Degrees,
+
+    /// <summary>Dimensionless statistic, Z-score, dB SNR, divergence, or standardized index.</summary>
+    Dimensionless,
 }
 
 /// <summary>Execution-budget class of a row. The ops per bar of each class are owned by <see cref="DslIndicatorCostClasses"/>.</summary>

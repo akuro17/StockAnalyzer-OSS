@@ -1,4 +1,5 @@
 using System;
+using StockAnalyzer.Core.Common;
 
 namespace StockAnalyzer.Core.Models
 {
@@ -7,6 +8,9 @@ namespace StockAnalyzer.Core.Models
     /// </summary>
     public class SyncItemModel
     {
+        public const int MaxErrorSummaryLength = 180;
+        public const int MaxErrorTooltipLength = 600;
+
         public SyncItemModel() { }
 
         public SyncItemModel(string symbol, string period)
@@ -42,9 +46,19 @@ namespace StockAnalyzer.Core.Models
         public SyncStatus Status { get; set; }
 
         /// <summary>
-        /// Error message if status is Error.
+        /// Sanitized error message if status is Error.
         /// </summary>
         public string? ErrorMessage { get; set; }
+
+        /// <summary>
+        /// Concise single-line error summary suitable for grid row display.
+        /// </summary>
+        public string? ErrorSummary { get; private set; }
+
+        /// <summary>
+        /// Bounded error text suitable for hover tooltips.
+        /// </summary>
+        public string? ErrorTooltip { get; private set; }
 
         /// <summary>
         /// The last time high-level progress was reported.
@@ -58,9 +72,23 @@ namespace StockAnalyzer.Core.Models
             LastUpdated = DateTime.Now;
         }
 
+        public void MarkWaiting()
+        {
+            Status = SyncStatus.Waiting;
+            Progress = 0;
+            ProgressText = "Waiting";
+            ErrorMessage = null;
+            ErrorSummary = null;
+            ErrorTooltip = null;
+            LastUpdated = DateTime.Now;
+        }
+
         public void MarkSyncing()
         {
             Status = SyncStatus.Syncing;
+            ErrorMessage = null;
+            ErrorSummary = null;
+            ErrorTooltip = null;
             LastUpdated = DateTime.Now;
         }
 
@@ -69,13 +97,20 @@ namespace StockAnalyzer.Core.Models
             Status = SyncStatus.Completed;
             Progress = 100;
             ProgressText = "Complete";
+            ErrorMessage = null;
+            ErrorSummary = null;
+            ErrorTooltip = null;
             LastUpdated = DateTime.Now;
         }
 
         public void MarkError(string error)
         {
+            string normalized = string.IsNullOrWhiteSpace(error) ? "Unknown error" : error;
             Status = SyncStatus.Error;
-            ErrorMessage = error;
+            ErrorMessage = ExceptionSanitizer.Sanitize(normalized);
+            ErrorSummary = FormatErrorSummary(ErrorMessage);
+            ErrorTooltip = FormatErrorTooltip(ErrorMessage);
+            ProgressText = ErrorSummary ?? "Error";
             LastUpdated = DateTime.Now;
         }
 
@@ -83,7 +118,79 @@ namespace StockAnalyzer.Core.Models
         {
             Status = SyncStatus.Canceled;
             ErrorMessage = "Canceled";
+            ErrorSummary = null;
+            ErrorTooltip = null;
             LastUpdated = DateTime.Now;
+        }
+
+        /// <summary>
+        /// Extracts a concise single-line summary from a sanitized error message, prioritizing
+        /// Python <c>ModuleNotFoundError</c> / <c>ImportError</c> lines when present.
+        /// </summary>
+        public static string? FormatErrorSummary(string? sanitizedError)
+        {
+            if (string.IsNullOrWhiteSpace(sanitizedError))
+            {
+                return null;
+            }
+
+            string? firstLine = null;
+            string? importErrorLine = null;
+
+            var lines = sanitizedError.Split(new[] { "\r\n", "\n", "\r" }, StringSplitOptions.None);
+            foreach (var rawLine in lines)
+            {
+                var line = rawLine.Replace('\t', ' ').Trim();
+                if (line.Length == 0)
+                {
+                    continue;
+                }
+
+                if (firstLine == null)
+                {
+                    if (string.Equals(line, "Logs:", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+                    firstLine = line;
+                }
+
+                if (importErrorLine == null &&
+                    (line.Contains("ModuleNotFoundError:", StringComparison.Ordinal) ||
+                     line.Contains("ImportError:", StringComparison.Ordinal)))
+                {
+                    importErrorLine = line;
+                }
+            }
+
+            if (firstLine == null)
+            {
+                return null;
+            }
+
+            string summary = importErrorLine != null && !string.Equals(importErrorLine, firstLine, StringComparison.Ordinal)
+                ? $"{firstLine} — {importErrorLine}"
+                : firstLine;
+
+            return summary.Length <= MaxErrorSummaryLength
+                ? summary
+                : summary[..(MaxErrorSummaryLength - 3)] + "...";
+        }
+
+        /// <summary>
+        /// Bounds a sanitized error string for tooltip display so large logs cannot cover the screen.
+        /// </summary>
+        public static string? FormatErrorTooltip(string? sanitizedError)
+        {
+            if (string.IsNullOrWhiteSpace(sanitizedError))
+            {
+                return null;
+            }
+
+            string trimmed = sanitizedError.Trim();
+            return trimmed.Length <= MaxErrorTooltipLength
+                ? trimmed
+                : trimmed[..(MaxErrorTooltipLength - 3)] + "...";
         }
     }
 }

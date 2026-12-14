@@ -34,4 +34,9 @@ public interface IChartSettingsManager
     /// GS-6-3: Reloads settings from disk, with fallback on corruption.
     /// </summary>
     Task LoadAsync();
+
+    /// <summary>
+    /// Ensures settings have been loaded at least once without repeating redundant disk reads.
+    /// </summary>
+    Task EnsureLoadedAsync() => LoadAsync();
 }

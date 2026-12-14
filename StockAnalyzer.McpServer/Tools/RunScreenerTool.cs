@@ -95,7 +95,7 @@ internal sealed class RunScreenerTool : IMcpTool
 
     public string Description =>
         "Finds symbols whose bars meet a Screener condition tree or saved templateId (via sa_list_templates; calls sa_get_capabilities for columns, criteria, price sources and indicator parameters). " +
-        $"Supports {string.Join(", ", ConditionOperatorExpander.ExpandedComparisonNames)}, per-side timeFrame, sortBy ranking, asOfDate, and {McpResultHandleStore.StoreResultArgument} ({McpResultHandleStore.ResultIdKey}). " +
+        $"Supports {string.Join(", ", ConditionOperatorExpander.ExpandedComparisonNames)}{ConditionOperatorExpander.BarsUsageSuffix}, per-side timeFrame, sortBy ranking, asOfDate, and {McpResultHandleStore.StoreResultArgument} ({McpResultHandleStore.ResultIdKey}). " +
         "Read-only; never mutates Data or fetches remote data. " +
         ToolJson.DocLink(Name);
 

@@ -63,6 +63,20 @@ public partial class MultiSyncProgressViewModel : ViewModelBase
     [ObservableProperty]
     private string _statusMessage = "Ready";
 
+    [ObservableProperty]
+    private SyncItemViewModel? _selectedItem;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasErrorDetail))]
+    private string? _displayedErrorDetail;
+
+    public bool HasErrorDetail => !string.IsNullOrWhiteSpace(DisplayedErrorDetail);
+
+    partial void OnSelectedItemChanged(SyncItemViewModel? value)
+    {
+        UpdateErrorDetail();
+    }
+
     private bool _isMetadataSyncEnabled = true;
     public bool IsMetadataSyncEnabled
     {
@@ -283,7 +297,8 @@ public partial class MultiSyncProgressViewModel : ViewModelBase
 
     private void Item_PropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(SyncItemViewModel.Status))
+        if (e.PropertyName == nameof(SyncItemViewModel.Status) ||
+            e.PropertyName == nameof(SyncItemViewModel.ErrorMessage))
         {
             UpdateSummary();
         }
@@ -313,6 +328,20 @@ public partial class MultiSyncProgressViewModel : ViewModelBase
         {
             StatusMessage = manager.Get("SyncWindow_Status_Waiting");
         }
+
+        UpdateErrorDetail();
+    }
+
+    private void UpdateErrorDetail()
+    {
+        if (SelectedItem is { Status: SyncStatus.Error } selected && !string.IsNullOrWhiteSpace(selected.ErrorMessage))
+        {
+            DisplayedErrorDetail = selected.ErrorMessage;
+            return;
+        }
+
+        var latestErrorItem = Items.LastOrDefault(x => x.Status == SyncStatus.Error && !string.IsNullOrWhiteSpace(x.ErrorMessage));
+        DisplayedErrorDetail = latestErrorItem?.ErrorMessage;
     }
 
 

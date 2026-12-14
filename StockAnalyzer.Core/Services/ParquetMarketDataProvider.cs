@@ -27,6 +27,7 @@ namespace StockAnalyzer.Core.Services;
 /// </summary>
 public class ParquetMarketDataProvider : IMarketDataProvider
 {
+    private static readonly JsonSerializerOptions s_tickerJsonOptions = new() { WriteIndented = true };
     private readonly DuckDBConnectionManager _dbManager;
     private readonly IPythonService _pythonService;
     private readonly ILogger<ParquetMarketDataProvider> _logger;
@@ -315,8 +316,8 @@ public class ParquetMarketDataProvider : IMarketDataProvider
                     Directory.CreateDirectory(parentDir);
                 }
                 var defaultTickers = Common.TickerListDefaults.CreateDefaultList();
-                // Shared atomic writer: UTF-8 without BOM, tmp + move. The file is shared with the Python pipeline (same path as before).
-                Common.AtomicJsonFile.Save(_tickerListPath, defaultTickers, new JsonSerializerOptions { WriteIndented = true });
+                // Shared atomic writer: UTF-8 without BOM, tmp + move, preserveBackup: true suppresses .bak creation.
+                Common.AtomicJsonFile.Save(_tickerListPath, defaultTickers, s_tickerJsonOptions, preserveBackup: true);
                 _logger.LogInformation("Created default master ticker list at {Path}", _tickerListPath);
             }
             catch (Exception ex)
@@ -594,46 +595,27 @@ public class ParquetMarketDataProvider : IMarketDataProvider
         {
             await _resiliencePipeline.ExecuteAsync(async ct =>
             {
-                List<string> list;
-                if (File.Exists(_tickerListPath))
+                using (await Common.SerializedPathGate.AcquireAsync(_tickerListPath, ct).ConfigureAwait(false))
                 {
-                    var json = await File.ReadAllTextAsync(_tickerListPath, ct);
-                    list = JsonSerializer.Deserialize<List<string>>(json) ?? new List<string>();
-                }
-                else
-                {
-                    // Fallback to defaults if file missing
-                    list = Common.TickerListDefaults.CreateDefaultList();
-                    _logger.LogInformation("Master ticker list not found. Initialized with defaults.");
-                }
-
-                if (updateAction(list))
-                {
-                    list = list.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToList();
-
-                    var tempPath = _tickerListPath + ".tmp";
-                    var options = new JsonSerializerOptions { WriteIndented = true };
-                    var newJson = JsonSerializer.Serialize(list, options);
-
-                    await File.WriteAllTextAsync(tempPath, newJson, ct);
-
-                    // Atomic Swap with Verification
-                    var tempInfo = new FileInfo(tempPath);
-                    if (tempInfo.Exists && tempInfo.Length > 0)
+                    List<string> list;
+                    if (File.Exists(_tickerListPath))
                     {
-                        if (File.Exists(_tickerListPath))
-                        {
-                            File.Replace(tempPath, _tickerListPath, null);
-                        }
-                        else
-                        {
-                            File.Move(tempPath, _tickerListPath);
-                        }
-                        _logger.LogDebug("Master ticker list updated successfully at {Path}", _tickerListPath);
+                        using var readStream = Common.AtomicJsonFile.OpenForRead(_tickerListPath);
+                        list = await JsonSerializer.DeserializeAsync<List<string>>(readStream, cancellationToken: ct).ConfigureAwait(false)
+                               ?? new List<string>();
                     }
                     else
                     {
-                        _logger.LogError("Ticker list update failed: Temporary file is missing or empty at {Path}", tempPath);
+                        // Fallback to defaults if file missing
+                        list = Common.TickerListDefaults.CreateDefaultList();
+                        _logger.LogInformation("Master ticker list not found. Initialized with defaults.");
+                    }
+
+                    if (updateAction(list))
+                    {
+                        list = list.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x, StringComparer.Ordinal).ToList();
+                        await Common.AtomicJsonFile.SaveAsync(_tickerListPath, list, s_tickerJsonOptions, preserveBackup: true).ConfigureAwait(false);
+                        _logger.LogDebug("Master ticker list updated successfully at {Path}", _tickerListPath);
                     }
                 }
             });
@@ -1898,6 +1880,11 @@ public class ParquetMarketDataProvider : IMarketDataProvider
         // could leave the data folder, so it resolves to "not found".
         if (!AttestedFileNames.IsPlain(symbol)) return null;
 
+        string normalizedBase = Path.GetFullPath(basePath);
+        string baseWithSep = normalizedBase.EndsWith(Path.DirectorySeparatorChar) || normalizedBase.EndsWith(Path.AltDirectorySeparatorChar)
+            ? normalizedBase
+            : normalizedBase + Path.DirectorySeparatorChar;
+
         var candidates = new List<string> { symbol };
         if (symbol.StartsWith('^'))
         {
@@ -1918,8 +1905,31 @@ public class ParquetMarketDataProvider : IMarketDataProvider
 
         for (int i = 0; i < candidates.Count; i++)
         {
-            var path = Path.Combine(basePath, $"{candidates[i]}{extension}").Replace("\\", "/");
-            if (File.Exists(path)) return path;
+            var full = Path.GetFullPath(Path.Combine(normalizedBase, $"{candidates[i]}{extension}"));
+            if (!full.StartsWith(baseWithSep, Common.PathDiscovery.PathComparison))
+            {
+                continue;
+            }
+
+            try
+            {
+                if (!File.Exists(full))
+                {
+                    continue;
+                }
+
+                var fileInfo = new FileInfo(full);
+                if (fileInfo.LinkTarget is not null || (File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0)
+                {
+                    return null;
+                }
+
+                return full.Replace("\\", "/");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
         }
 
         return null;

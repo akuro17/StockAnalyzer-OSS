@@ -1,8 +1,18 @@
+using System.Globalization;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services;
 
 namespace StockAnalyzer.McpServer.Tools;
+
+/// <summary>Result of loading and slicing a candle window via the 5-stage range pipeline.</summary>
+internal sealed record CandleRangeWindowResult(
+    List<CandleData> LoadedBars,
+    int WindowStart,
+    int DrawnCount,
+    DateOnly SourceDailyAsOf,
+    DateOnly EffectiveEndDate,
+    bool DroppedPartialLastBar);
 
 /// <summary>The one definition of how a window of bars is loaded for a tool (shared by sa_get_candles and sa_calculate_indicators).</summary>
 internal sealed class CandleWindowLoader
@@ -76,4 +86,228 @@ internal sealed class CandleWindowLoader
         => bars.Count > 0
             && referenceDate is { } reference
             && TimeFrameAggregator.IsPartialPeriod(bars[^1].Timestamp, timeFrame, reference);
+
+    /// <summary>
+    /// Lightweight 1-bar daily fetch returning the latest stored daily bar date for incremental skip evaluation,
+    /// or <see langword="null"/> when no stored daily bars exist for <paramref name="symbol"/>.
+    /// </summary>
+    public async Task<DateOnly?> GetLatestDailyDateAsync(string symbol, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<CandleData> latest = await _gateway.GetCandlesAsync(symbol, TimeFrame.D1, 1, cancellationToken).ConfigureAwait(false);
+        return latest.Count == 0 ? null : DateOnly.FromDateTime(latest[^1].Timestamp);
+    }
+
+    /// <summary>
+    /// 5-stage date-range and timeframe pipeline for chart rendering and export:
+    /// (1) resolve latest stored daily bar and reference date,
+    /// (2) load bars up to effectiveEndDate via <see cref="IReadOnlyStockAnalyzerGateway.GetCandlesInRangeAsync"/> (or barCount path) and guard lookback truncation,
+    /// (3) drop trailing partial W1/MN1 period when <paramref name="completeBarsOnly"/> is true,
+    /// (4) return full loaded window for indicator calculation,
+    /// (5) compute drawn slice bounds (<c>PeriodEnd &gt;= startDate</c> or trailing <paramref name="barCount"/>) and enforce limits.
+    /// </summary>
+    public async Task<CandleRangeWindowResult> LoadInRangeAsync(
+        string symbol,
+        TimeFrame timeFrame,
+        DateOnly? startDate,
+        DateOnly? endDate,
+        int? barCount,
+        int loadCount,
+        int effectiveMaxBars,
+        bool explicitLookback,
+        bool completeBarsOnly,
+        CancellationToken cancellationToken = default,
+        DateOnly? knownLatestDailyDate = null)
+    {
+        if (startDate.HasValue && barCount.HasValue)
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                "'startDate' and 'barCount' are mutually exclusive.",
+                "startDate",
+                "Provide either 'startDate' or 'barCount', not both.");
+        }
+
+        if (startDate.HasValue && endDate.HasValue && startDate.Value > endDate.Value)
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                $"'startDate' ({startDate.Value.ToString(ToolJson.DateFormat, CultureInfo.InvariantCulture)}) must be on or before 'endDate' ({endDate.Value.ToString(ToolJson.DateFormat, CultureInfo.InvariantCulture)}).",
+                "startDate");
+        }
+
+        // Stage 1: resolve latest stored daily bar BEFORE loading full range.
+        DateOnly lastStoredDaily;
+        DateTime latestDailyTimestamp;
+        if (knownLatestDailyDate.HasValue)
+        {
+            lastStoredDaily = knownLatestDailyDate.Value;
+            latestDailyTimestamp = lastStoredDaily.ToDateTime(TimeOnly.MinValue);
+        }
+        else
+        {
+            IReadOnlyList<CandleData> latestDaily = await _gateway.GetCandlesAsync(symbol, TimeFrame.D1, 1, cancellationToken).ConfigureAwait(false);
+            if (latestDaily.Count == 0)
+            {
+                throw new ToolException(
+                    ToolErrorCodes.InsufficientMarketData,
+                    $"No stored {timeFrame} bars exist for {symbol}.",
+                    "symbol");
+            }
+
+            latestDailyTimestamp = latestDaily[^1].Timestamp;
+            lastStoredDaily = DateOnly.FromDateTime(latestDailyTimestamp);
+        }
+
+        DateTime referenceDate = TimeFrameAggregator.ReferenceDate(latestDailyTimestamp, endDate);
+        DateOnly effectiveEndDate = endDate ?? lastStoredDaily;
+
+        if (startDate.HasValue && lastStoredDaily < startDate.Value)
+        {
+            throw new ToolException(
+                ToolErrorCodes.InsufficientMarketData,
+                $"No stored {timeFrame} bars exist on or after {startDate.Value.ToString(ToolJson.DateFormat, CultureInfo.InvariantCulture)} for {symbol}.",
+                "startDate");
+        }
+
+        // Stage 2: load bars (range mode uses GetCandlesInRangeAsync with AggregateToPeriodStart).
+        List<CandleData> loaded;
+        if (startDate.HasValue)
+        {
+            CandleRangeLoadResult rangeResult = await _gateway.GetCandlesInRangeAsync(
+                symbol,
+                timeFrame,
+                startDate.Value,
+                effectiveEndDate,
+                loadCount,
+                cancellationToken).ConfigureAwait(false);
+            loaded = rangeResult.Bars.ToList();
+            if (loaded.Count == 0)
+            {
+                throw new ToolException(
+                    ToolErrorCodes.InsufficientMarketData,
+                    $"No stored {timeFrame} bars exist between {startDate.Value.ToString(ToolJson.DateFormat, CultureInfo.InvariantCulture)} and {effectiveEndDate.ToString(ToolJson.DateFormat, CultureInfo.InvariantCulture)} for {symbol}.",
+                    "startDate");
+            }
+
+            DateOnly startPeriod = DateOnly.FromDateTime(
+                TimeFrameAggregator.PeriodStart(startDate.Value.ToDateTime(TimeOnly.MinValue), timeFrame));
+            if (rangeResult.HasOlderBarsBeforeLookback && DateOnly.FromDateTime(loaded[0].Timestamp) > startPeriod)
+            {
+                throw new ToolException(
+                    ToolErrorCodes.LimitExceeded,
+                    $"Requested date range from {startDate.Value.ToString(ToolJson.DateFormat, CultureInfo.InvariantCulture)} to {effectiveEndDate.ToString(ToolJson.DateFormat, CultureInfo.InvariantCulture)} exceeds lookback limit ({loadCount} bars).",
+                    "startDate",
+                    "Use a later startDate, an earlier endDate, or a larger lookbackBars.");
+            }
+        }
+        else
+        {
+            int fetchCount = completeBarsOnly && TimeFrameAggregator.IsPeriodFrame(timeFrame) && loadCount < int.MaxValue
+                ? loadCount + 1
+                : loadCount;
+            if (endDate is { } asOf)
+            {
+                loaded = await LoadUpToAsync(symbol, timeFrame, asOf, fetchCount, cancellationToken).ConfigureAwait(false);
+                if (loaded.Count == 0)
+                {
+                    throw new ToolException(
+                        ToolErrorCodes.InsufficientMarketData,
+                        $"No stored {timeFrame} bars exist on or before {asOf.ToString(ToolJson.DateFormat, CultureInfo.InvariantCulture)} for {symbol}.",
+                        "endDate");
+                }
+            }
+            else
+            {
+                (loaded, _) = await LoadAsync(symbol, timeFrame, fetchCount, cancellationToken).ConfigureAwait(false);
+                if (loaded.Count == 0)
+                {
+                    throw new ToolException(
+                        ToolErrorCodes.InsufficientMarketData,
+                        $"No stored {timeFrame} bars exist for {symbol}.",
+                        "symbol");
+                }
+            }
+        }
+
+        // Stage 3: completeBarsOnly drops a running partial trailing W1/MN1 bar.
+        bool droppedPartial = false;
+        if (completeBarsOnly && TimeFrameAggregator.IsPartialPeriod(loaded[^1].Timestamp, timeFrame, referenceDate))
+        {
+            loaded.RemoveAt(loaded.Count - 1);
+            droppedPartial = true;
+            if (loaded.Count == 0)
+            {
+                throw new ToolException(
+                    ToolErrorCodes.InsufficientMarketData,
+                    $"No complete {timeFrame} bars exist in the requested window for {symbol}.",
+                    "completeBarsOnly");
+            }
+        }
+
+        if (!startDate.HasValue && loaded.Count > loadCount)
+        {
+            loaded = loaded.GetRange(loaded.Count - loadCount, loadCount);
+        }
+
+        // Stage 5 (slice indices computed here; Stage 4 indicator calculation runs on LoadedBars before slicing).
+        int windowStart;
+        int drawnCount;
+        if (startDate.HasValue)
+        {
+            DateOnly start = startDate.Value;
+            windowStart = -1;
+            for (int i = 0; i < loaded.Count; i++)
+            {
+                DateOnly periodEnd = DateOnly.FromDateTime(TimeFrameAggregator.PeriodEnd(loaded[i].Timestamp, timeFrame));
+                if (periodEnd >= start)
+                {
+                    windowStart = i;
+                    break;
+                }
+            }
+
+            if (windowStart < 0)
+            {
+                throw new ToolException(
+                    ToolErrorCodes.InsufficientMarketData,
+                    $"No stored {timeFrame} bars overlap the range starting {start.ToString(ToolJson.DateFormat, CultureInfo.InvariantCulture)} for {symbol}.",
+                    "startDate");
+            }
+
+            drawnCount = loaded.Count - windowStart;
+            if (drawnCount <= 0)
+            {
+                throw new ToolException(
+                    ToolErrorCodes.InsufficientMarketData,
+                    $"No stored {timeFrame} bars exist in the requested range for {symbol}.",
+                    "startDate");
+            }
+
+            if (drawnCount > effectiveMaxBars)
+            {
+                throw new ToolException(
+                    ToolErrorCodes.LimitExceeded,
+                    $"Requested date range contains {drawnCount} {timeFrame} bars, exceeding the limit {effectiveMaxBars}.",
+                    "startDate",
+                    "Narrow the date range or switch to a coarser timeFrame.");
+            }
+
+            if (explicitLookback && loadCount < drawnCount)
+            {
+                throw new ToolException(
+                    ToolErrorCodes.InvalidArgument,
+                    $"'lookbackBars' ({loadCount}) is smaller than the drawn bar count ({drawnCount}).",
+                    "lookbackBars",
+                    $"Give at least {drawnCount}, or omit lookbackBars.");
+            }
+        }
+        else
+        {
+            int requestedBars = barCount ?? effectiveMaxBars;
+            drawnCount = Math.Min(requestedBars, loaded.Count);
+            windowStart = loaded.Count - drawnCount;
+        }
+
+        return new CandleRangeWindowResult(loaded, windowStart, drawnCount, lastStoredDaily, effectiveEndDate, droppedPartial);
+    }
 }

@@ -1,6 +1,7 @@
 using System.Globalization;
 using StockAnalyzer.Core.Models.Export;
 using StockAnalyzer.Core.Models.Settings;
+using StockAnalyzer.Core.Rendering;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.McpServer.Catalog;
 using StockAnalyzer.McpServer.Execution;
@@ -33,7 +34,32 @@ internal sealed record ChartExportCliOptions(
     bool Overwrite,
     bool AllowUnregistered,
     int? MaxParallelism,
-    decimal? AspectRatioPer100 = null);
+    decimal? AspectRatioPer100 = null,
+    string? StartDate = null,
+    bool CompleteBarsOnly = false,
+    string? Preset = null,
+    string? SeriesType = null,
+    string? Normalize = null,
+    int? MinBarsToRender = null,
+    string? BaselineMode = null,
+    decimal? BaselineValue = null,
+    string? BaselineAboveColor = null,
+    string? BaselineBelowColor = null,
+    string? BaselineLineColor = null,
+    string? BaselineLineStyle = null,
+    int? BaselineFillAlpha = null,
+    bool? BaselineShowLine = null,
+    bool? MinimalIncludePriceAxis = null,
+    bool? MinimalIncludeTimeAxis = null,
+    bool? MinimalIncludeLegend = null,
+    bool? MinimalIncludeGrid = null,
+    int? MinimalPaddingPx = null,
+    string? YAxisScaleMode = null,
+    decimal? CompactVerticalPaddingPercent = null,
+    bool SkipUnchanged = false,
+    bool ExportIndicatorsSeparately = false,
+    string? FileNameSuffix = null,
+    bool? ExplicitIncludeVolume = null);
 
 /// <summary>What the process was asked to do.</summary>
 internal abstract record McpCommand
@@ -105,6 +131,9 @@ internal static class McpCommandLine
 
     /// <summary>Exit code of wrong command-line arguments (EX_USAGE).</summary>
     public const int ExitInvalidUsage = 64;
+
+    /// <summary>Exit code when uncooperative timed-out tasks trigger degraded draining and the host should restart the server (EX_TEMPFAIL).</summary>
+    public const int ExitDegradedRestart = 75;
 
     /// <summary>The tokens that ask for the help; the first is the canonical one.</summary>
     public static IReadOnlyList<string> HelpTokens { get; } = new[] { HelpToken, "-h", "-?", "/?" };
@@ -307,12 +336,36 @@ internal static class McpCommandLine
         int? width = null;
         int? height = null;
         decimal? aspectRatioPer100 = null;
+        string? startDate = null;
         string? endDate = null;
+        bool completeBarsOnly = false;
+        string? preset = null;
+        string? seriesType = null;
+        string? normalize = null;
+        int? minBarsToRender = null;
+        string? baselineMode = null;
+        decimal? baselineValue = null;
+        string? baselineAboveColor = null;
+        string? baselineBelowColor = null;
+        string? baselineLineColor = null;
+        string? baselineLineStyle = null;
+        int? baselineFillAlpha = null;
+        bool? baselineShowLine = null;
+        bool? minimalIncludePriceAxis = null;
+        bool? minimalIncludeTimeAxis = null;
+        bool? minimalIncludeLegend = null;
+        bool? minimalIncludeGrid = null;
+        int? minimalPaddingPx = null;
+        string? yAxisScaleMode = null;
+        decimal? compactVerticalPaddingPercent = null;
         string? overlaysJson = null;
         string? overlaysFile = null;
         string? oscillatorsJson = null;
         string? exportSubdir = null;
         bool overwrite = false;
+        bool skipUnchanged = false;
+        bool exportIndicatorsSeparately = false;
+        string? fileNameSuffix = null;
         bool allowUnregistered = false;
         int? maxParallelism = null;
 
@@ -553,6 +606,19 @@ internal static class McpCommandLine
                     aspectRatioPer100 = parsedRatio;
                     break;
 
+                case "--start-date":
+                    if (startDate is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadValue(args, ref index, token, out startDate, out string? sdErr))
+                    {
+                        return InvalidMessage(sdErr!);
+                    }
+
+                    break;
+
                 case "--end-date":
                     if (endDate is not null)
                     {
@@ -564,6 +630,227 @@ internal static class McpCommandLine
                         return InvalidMessage(edErr!);
                     }
 
+                    break;
+
+                case "--complete-bars-only":
+                    completeBarsOnly = true;
+                    break;
+
+                case "--preset":
+                    if (preset is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadValue(args, ref index, token, out preset, out string? prErr))
+                    {
+                        return InvalidMessage(prErr!);
+                    }
+
+                    break;
+
+                case "--series-type":
+                    if (seriesType is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadValue(args, ref index, token, out seriesType, out string? stErr))
+                    {
+                        return InvalidMessage(stErr!);
+                    }
+
+                    break;
+
+                case "--normalize":
+                    if (normalize is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadValue(args, ref index, token, out normalize, out string? normErr))
+                    {
+                        return InvalidMessage(normErr!);
+                    }
+
+                    break;
+
+                case "--min-bars-to-render":
+                    if (minBarsToRender is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadInt(args, ref index, token, minValue: 2, out int parsedMinBars, out string? mbErr))
+                    {
+                        return InvalidMessage(mbErr!);
+                    }
+
+                    minBarsToRender = parsedMinBars;
+                    break;
+
+                case "--baseline-mode":
+                    if (baselineMode is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadValue(args, ref index, token, out baselineMode, out string? bmErr))
+                    {
+                        return InvalidMessage(bmErr!);
+                    }
+
+                    break;
+
+                case "--baseline-value":
+                    if (baselineValue is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadDecimal(args, ref index, token, -BaselineCrossingMath.MaxAbsBaselineValue, BaselineCrossingMath.MaxAbsBaselineValue, out decimal parsedBaseVal, out string? bvErr))
+                    {
+                        return InvalidMessage(bvErr!);
+                    }
+
+                    baselineValue = parsedBaseVal;
+                    break;
+
+                case "--baseline-above-color":
+                    if (baselineAboveColor is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadValue(args, ref index, token, out baselineAboveColor, out string? baErr))
+                    {
+                        return InvalidMessage(baErr!);
+                    }
+
+                    break;
+
+                case "--baseline-below-color":
+                    if (baselineBelowColor is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadValue(args, ref index, token, out baselineBelowColor, out string? bbErr))
+                    {
+                        return InvalidMessage(bbErr!);
+                    }
+
+                    break;
+
+                case "--baseline-line-color":
+                    if (baselineLineColor is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadValue(args, ref index, token, out baselineLineColor, out string? blcErr))
+                    {
+                        return InvalidMessage(blcErr!);
+                    }
+
+                    break;
+
+                case "--baseline-line-style":
+                    if (baselineLineStyle is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadValue(args, ref index, token, out baselineLineStyle, out string? blsErr))
+                    {
+                        return InvalidMessage(blsErr!);
+                    }
+
+                    break;
+
+                case "--baseline-fill-alpha":
+                    if (baselineFillAlpha is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadInt(args, ref index, token, minValue: 0, out int parsedAlpha, out string? bfaErr))
+                    {
+                        return InvalidMessage(bfaErr!);
+                    }
+
+                    if (parsedAlpha > 255)
+                    {
+                        return InvalidMessage($"Invalid {token} value '{parsedAlpha}'. Expected integer in [0, 255]. Run with {HelpToken}.");
+                    }
+
+                    baselineFillAlpha = parsedAlpha;
+                    break;
+
+                case "--no-baseline-line":
+                    baselineShowLine = false;
+                    break;
+
+                case "--no-price-axis":
+                    minimalIncludePriceAxis = false;
+                    break;
+
+                case "--no-time-axis":
+                    minimalIncludeTimeAxis = false;
+                    break;
+
+                case "--no-legend":
+                    minimalIncludeLegend = false;
+                    break;
+
+                case "--no-grid":
+                    minimalIncludeGrid = false;
+                    break;
+
+                case "--padding-px":
+                    if (minimalPaddingPx is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadInt(args, ref index, token, minValue: 0, out int parsedPad, out string? padErr))
+                    {
+                        return InvalidMessage(padErr!);
+                    }
+
+                    if (parsedPad > AiChartMinimalOptions.MaxPaddingPx)
+                    {
+                        return InvalidMessage($"Invalid {token} value '{parsedPad}'. Expected integer in [0, {AiChartMinimalOptions.MaxPaddingPx}]. Run with {HelpToken}.");
+                    }
+
+                    minimalPaddingPx = parsedPad;
+                    break;
+
+                case "--y-axis-scale-mode":
+                    if (yAxisScaleMode is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadValue(args, ref index, token, out yAxisScaleMode, out string? ymErr))
+                    {
+                        return InvalidMessage(ymErr!);
+                    }
+
+                    break;
+
+                case "--compact-vertical-padding-percent":
+                    if (compactVerticalPaddingPercent is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadDecimal(args, ref index, token, 0.0m, 20.0m, out decimal parsedCvp, out string? cvpErr))
+                    {
+                        return InvalidMessage(cvpErr!);
+                    }
+
+                    compactVerticalPaddingPercent = parsedCvp;
                     break;
 
                 case "--overlays-json":
@@ -622,6 +909,27 @@ internal static class McpCommandLine
                     overwrite = true;
                     break;
 
+                case "--skip-unchanged":
+                    skipUnchanged = true;
+                    break;
+
+                case "--export-indicators-separately":
+                    exportIndicatorsSeparately = true;
+                    break;
+
+                case "--file-name-suffix":
+                    if (fileNameSuffix is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadValue(args, ref index, token, out fileNameSuffix, out string? fnsErr))
+                    {
+                        return InvalidMessage(fnsErr!);
+                    }
+
+                    break;
+
                 case "--allow-unregistered":
                     allowUnregistered = true;
                     break;
@@ -665,6 +973,11 @@ internal static class McpCommandLine
             return InvalidMessage($"--aspect-ratio requires exactly one of --width or --height. Run with {HelpToken}.");
         }
 
+        if (skipUnchanged && overwrite)
+        {
+            return InvalidMessage($"--skip-unchanged and --overwrite cannot both be specified. Run with {HelpToken}.");
+        }
+
         var options = new ChartExportCliOptions(
             Symbols: symbols,
             GroupId: groupId,
@@ -690,7 +1003,32 @@ internal static class McpCommandLine
             Overwrite: overwrite,
             AllowUnregistered: allowUnregistered,
             MaxParallelism: maxParallelism,
-            AspectRatioPer100: aspectRatioPer100);
+            AspectRatioPer100: aspectRatioPer100,
+            StartDate: startDate,
+            CompleteBarsOnly: completeBarsOnly,
+            Preset: preset,
+            SeriesType: seriesType,
+            Normalize: normalize,
+            MinBarsToRender: minBarsToRender,
+            BaselineMode: baselineMode,
+            BaselineValue: baselineValue,
+            BaselineAboveColor: baselineAboveColor,
+            BaselineBelowColor: baselineBelowColor,
+            BaselineLineColor: baselineLineColor,
+            BaselineLineStyle: baselineLineStyle,
+            BaselineFillAlpha: baselineFillAlpha,
+            BaselineShowLine: baselineShowLine,
+            MinimalIncludePriceAxis: minimalIncludePriceAxis,
+            MinimalIncludeTimeAxis: minimalIncludeTimeAxis,
+            MinimalIncludeLegend: minimalIncludeLegend,
+            MinimalIncludeGrid: minimalIncludeGrid,
+            MinimalPaddingPx: minimalPaddingPx,
+            YAxisScaleMode: yAxisScaleMode,
+            CompactVerticalPaddingPercent: compactVerticalPaddingPercent,
+            SkipUnchanged: skipUnchanged,
+            ExportIndicatorsSeparately: exportIndicatorsSeparately,
+            FileNameSuffix: fileNameSuffix,
+            ExplicitIncludeVolume: includeVolume);
 
         return new McpCommandLineResult(new McpCommand.ExportCharts(options), EnableExecution: false);
     }

@@ -605,7 +605,8 @@ internal sealed class ScreenerConditionBinder
 
     private ScreenerIndicatorSideConfig BindIndicator(JsonElement side, string typeName, int offset, string path, State state)
     {
-        ResolvedIndicatorSide resolved = _indicatorSides.Resolve(side, typeName, "the screener", path, allowCrossTicker: true);
+        ResolvedIndicatorSide resolved = _indicatorSides.Resolve(
+            side, typeName, "the screener", path, allowCrossTicker: true, consumer: IndicatorSideConsumer.Screener);
 
         // An indicator that compares two symbols needs the comparison symbol; it is written back in canonical form, as the other tools do.
         // That it is a stored symbol is checked by the tool, which knows the stored symbols.

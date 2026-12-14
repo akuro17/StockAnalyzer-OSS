@@ -22,8 +22,8 @@ namespace StockAnalyzer.McpServer.CommandLine;
 /// <summary>
 /// Headless non-MCP CLI runner for <c>--export-charts</c>. Shares configuration loading and read-only Core DI registration
 /// with <see cref="McpServerComposition"/>, reads <c>--overlays-file</c> via <see cref="ChartExportOverlayFileLoader"/>,
-/// writes PNGs and a <c>CliSingle</c> manifest via <see cref="FileChartExportWriteGateway"/>, and writes BOM-free UTF-8 LF
-/// summary JSON to stdout.
+/// writes PNGs and a <c>CliSingle</c> (or <c>Merge</c> when <c>--skip-unchanged</c>) manifest via
+/// <see cref="FileChartExportWriteGateway"/>, and writes BOM-free UTF-8 LF summary JSON to stdout.
 /// </summary>
 internal static class ChartExportCliRunner
 {
@@ -98,7 +98,10 @@ internal static class ChartExportCliRunner
         try
         {
             MarketDataSettings marketData = services.GetRequiredService<IOptions<MarketDataSettings>>().Value;
-            IChartExportWriteGateway writeGateway = writeGatewayOverride ?? new FileChartExportWriteGateway();
+            IChartExportWriteGateway writeGateway = writeGatewayOverride
+                ?? new FileChartExportWriteGateway(
+                    PathDiscovery.ResolveChartExportsDirectoryWithoutCreating(),
+                    limits.MaxManifestBytes);
             var sanitizer = new ErrorMessageSanitizer(BuildKnownRoots(marketData, writeGateway.ExportRootDirectory));
 
             List<JsonElement> overlayItems;
@@ -235,6 +238,20 @@ internal static class ChartExportCliRunner
             }
         }
 
+        DateOnly? startDate = null;
+        if (options.StartDate is not null)
+        {
+            if (!DateOnly.TryParseExact(options.StartDate, ToolJson.DateFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out DateOnly parsedStart))
+            {
+                throw new ToolException(
+                    ToolErrorCodes.InvalidArgument,
+                    $"--start-date must be formatted as {ToolJson.DateFormat}.",
+                    "startDate");
+            }
+
+            startDate = parsedStart;
+        }
+
         DateOnly? endDate = null;
         if (options.EndDate is not null)
         {
@@ -249,23 +266,136 @@ internal static class ChartExportCliRunner
             endDate = parsed;
         }
 
-        bool isUserSettings = ChartImageToolSupport.ParseStyle(options.Style, defaultUserSettings: true);
-        if (options.Background is not null
-            && !string.Equals(options.Background, ChartImageToolSupport.BackgroundWhite, StringComparison.Ordinal)
-            && !string.Equals(options.Background, ChartImageToolSupport.BackgroundLightGray, StringComparison.Ordinal))
+        if (startDate.HasValue && options.BarCount.HasValue)
         {
-            throw new ToolException(ToolErrorCodes.InvalidArgument, "Unsupported --background value. Use White or LightGray.", "background");
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                "--start-date and --bar-count are mutually exclusive.",
+                "startDate");
         }
+
+        if (startDate.HasValue && endDate.HasValue && startDate.Value > endDate.Value)
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                "--start-date must be on or before --end-date.",
+                "startDate");
+        }
+
+        if (options.SkipUnchanged && options.Overwrite)
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                "--skip-unchanged and --overwrite cannot both be specified.",
+                "skipUnchanged");
+        }
+
+        if (options.FileNameSuffix is not null)
+        {
+            try
+            {
+                _ = ChartExportPathValidator.SanitizeFileNameSuffix(options.FileNameSuffix);
+            }
+            catch (ArgumentException ex)
+            {
+                throw new ToolException(ToolErrorCodes.InvalidArgument, ex.Message, "fileNameSuffix");
+            }
+        }
+
+        bool isUserSettings = ChartImageToolSupport.ParseStyle(options.Style, defaultUserSettings: true);
+        AiChartBackground? explicitBackground = ChartImageToolSupport.ParseBackground(options.Background, isUserSettings);
+        AiChartPreset? preset = ChartImageToolSupport.ParsePreset(options.Preset);
+        AiChartYAxisScaleMode? yAxisScaleMode = ChartImageToolSupport.ParseYAxisScaleMode(options.YAxisScaleMode);
+
+        bool explicitBaseline = options.BaselineMode is not null
+            || options.BaselineValue.HasValue
+            || options.BaselineAboveColor is not null
+            || options.BaselineBelowColor is not null
+            || options.BaselineLineColor is not null
+            || options.BaselineLineStyle is not null
+            || options.BaselineFillAlpha.HasValue
+            || options.BaselineShowLine.HasValue;
+
+        AiChartBaselineOptions? baseline = null;
+        if (explicitBaseline)
+        {
+            AiChartBaselineMode mode = options.BaselineMode is not null
+                ? ChartImageToolSupport.ParseBaselineMode(options.BaselineMode, "baseline.mode")
+                : (preset == AiChartPreset.Sparkline ? AiChartBaselineMode.Auto : AiChartBaselineMode.Off);
+            AiChartBaselineLineStyle lineStyle = options.BaselineLineStyle is not null
+                ? ChartImageToolSupport.ParseBaselineLineStyle(options.BaselineLineStyle, "baseline.lineStyle")
+                : AiChartBaselineLineStyle.Dashed;
+            baseline = ChartImageToolSupport.ValidateBaseline(
+                mode,
+                options.BaselineValue,
+                options.BaselineAboveColor,
+                options.BaselineBelowColor,
+                options.BaselineLineColor,
+                lineStyle,
+                options.BaselineFillAlpha,
+                options.BaselineShowLine ?? true,
+                "baseline");
+        }
+
+        bool explicitMinimal = options.MinimalIncludePriceAxis.HasValue
+            || options.MinimalIncludeTimeAxis.HasValue
+            || options.MinimalIncludeLegend.HasValue
+            || options.MinimalIncludeGrid.HasValue
+            || options.MinimalPaddingPx.HasValue;
+
+        AiChartMinimalOptions? minimal = null;
+        if (explicitMinimal)
+        {
+            AiChartMinimalOptions defaults = preset == AiChartPreset.Sparkline
+                ? AiChartMinimalOptions.SparklineDefault
+                : AiChartMinimalOptions.StandardDefault;
+            minimal = new AiChartMinimalOptions(
+                IncludePriceAxis: options.MinimalIncludePriceAxis ?? defaults.IncludePriceAxis,
+                IncludeTimeAxis: options.MinimalIncludeTimeAxis ?? defaults.IncludeTimeAxis,
+                IncludeLegend: options.MinimalIncludeLegend ?? defaults.IncludeLegend,
+                IncludeGrid: options.MinimalIncludeGrid ?? defaults.IncludeGrid,
+                PaddingPx: options.MinimalPaddingPx ?? defaults.PaddingPx);
+        }
+
+        ParsedChartExtensionOptions ext = ChartImageToolSupport.ValidateAndNormalizeExtensionOptions(
+            preset,
+            options.SeriesType,
+            options.Normalize,
+            options.MinBarsToRender,
+            baseline,
+            explicitBaseline,
+            minimal,
+            explicitMinimal,
+            yAxisScaleMode,
+            options.CompactVerticalPaddingPercent,
+            isUserSettings,
+            explicitBackground,
+            limits,
+            options.ExplicitIncludeVolume,
+            options.IncludeSavedDrawings,
+            markerCount: 0,
+            overlayItems.Count,
+            oscillatorItems.Count,
+            options.ExportIndicatorsSeparately,
+            isBatchExport: true);
 
         (ChartAppearanceThemeRequest themeRequest, bool effectiveIncludeHeader) = ChartImageToolSupport.ResolveStyleOptions(
             isUserSettings,
             options.Background,
             options.ThemeMode,
-            options.IncludeHeader);
+            options.IncludeHeader,
+            ext.Preset);
+
+        bool includeVolume = options.ExplicitIncludeVolume
+            ?? (ext.SeriesType == AiChartPrimarySeriesType.None || ext.Preset == AiChartPreset.Sparkline ? false : options.IncludeVolume);
 
         int maxBars = McpLimitsContract.EffectiveMaxChartImageBars(limits);
-        int barCount = options.BarCount ?? McpLimitsContract.EffectiveDefaultChartImageBars(limits);
-        if (barCount < 1 || barCount > maxBars)
+        int defaultBars = ext.Preset == AiChartPreset.Sparkline
+            ? McpLimitsContract.EffectiveDefaultNormalizationBars(limits)
+            : McpLimitsContract.EffectiveDefaultChartImageBars(limits);
+        int? requestedBarCount = startDate.HasValue ? null : (options.BarCount ?? defaultBars);
+        int barCount = requestedBarCount ?? defaultBars;
+        if (requestedBarCount.HasValue && (requestedBarCount.Value < 1 || requestedBarCount.Value > maxBars))
         {
             throw new ToolException(ToolErrorCodes.InvalidArgument, $"--bar-count must be between 1 and {maxBars}.", "barCount");
         }
@@ -276,21 +406,18 @@ internal static class ChartExportCliRunner
             throw new ToolException(ToolErrorCodes.InvalidArgument, $"--lookback-bars must be between 1 and {limits.MaxCandlesPerRequest}.", "lookbackBars");
         }
 
-        if (options.LookbackBars is not null && lookback < barCount)
+        if (options.LookbackBars is not null && requestedBarCount.HasValue && lookback < requestedBarCount.Value)
         {
-            throw new ToolException(ToolErrorCodes.InvalidArgument, $"--lookback-bars ({lookback}) must be at least --bar-count ({barCount}).", "lookbackBars");
+            throw new ToolException(ToolErrorCodes.InvalidArgument, $"--lookback-bars ({lookback}) must be at least --bar-count ({requestedBarCount.Value}).", "lookbackBars");
         }
 
-        (int width, int height) = ChartImageSizeResolver.Resolve(
+        (int width, int height, bool isCompact) = ChartImageSizeResolver.ResolveWithCompactMode(
             options.Width,
             options.Height,
             options.AspectRatioPer100,
-            limits.DefaultChartImageWidth,
-            AiChartImageStyle.MinImageWidthPx,
-            limits.MaxChartImageWidth,
-            limits.DefaultChartImageHeight,
-            AiChartImageStyle.MinImageHeightPx,
-            limits.MaxChartImageHeight);
+            limits,
+            ext.Preset,
+            isUserSettings);
 
         return new ChartExportBatchRequest(
             ExplicitSymbols: options.Symbols,
@@ -304,10 +431,10 @@ internal static class ChartExportCliRunner
             Width: width,
             Height: height,
             IsUserSettings: isUserSettings,
-            LightGrayBackground: string.Equals(options.Background, "LightGray", StringComparison.Ordinal),
+            LightGrayBackground: explicitBackground == AiChartBackground.LightGray,
             ThemeRequest: themeRequest,
             IncludeHeader: effectiveIncludeHeader,
-            IncludeVolume: options.IncludeVolume,
+            IncludeVolume: includeVolume,
             IncludeHistogram: options.IncludeHistogram,
             IncludeSavedDrawings: options.IncludeSavedDrawings,
             OverlayItems: overlayItems,
@@ -317,7 +444,17 @@ internal static class ChartExportCliRunner
             ManifestMode: ChartExportManifestMode.CliSingle,
             AllowUnregistered: options.AllowUnregistered,
             EnforceMcpBatchLimits: false,
-            MaxParallelismOverride: options.MaxParallelism);
+            MaxParallelismOverride: options.MaxParallelism,
+            StartDate: startDate,
+            CompleteBarsOnly: options.CompleteBarsOnly,
+            RequestedBarCount: requestedBarCount,
+            ExplicitLookback: options.LookbackBars is not null,
+            IsCompact: isCompact,
+            ExplicitBackground: explicitBackground,
+            ExtensionOptions: ext,
+            SkipUnchanged: options.SkipUnchanged,
+            ExportIndicatorsSeparately: options.ExportIndicatorsSeparately,
+            FileNameSuffix: options.FileNameSuffix);
     }
 
     private static bool TryParseIndicatorArray(

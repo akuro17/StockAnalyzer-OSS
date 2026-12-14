@@ -1,10 +1,21 @@
 using System.Text.Json;
+using StockAnalyzer.Core.Helpers;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.McpServer.Catalog;
 using StockAnalyzer.McpServer.Limits;
 
 namespace StockAnalyzer.McpServer.Tools;
+
+/// <summary>MECE classification explaining why locally stored metadata was absent (<c>found == false</c>).</summary>
+internal enum MetadataNotFoundReason
+{
+    SyntheticSymbol,
+    MetadataMissing,
+    ListedWithoutData,
+    UnregisteredWithBars,
+    NoStoredData,
+}
 
 /// <summary>sa_get_ticker_metadata: the metadata stored on this machine for each symbol. Never fetches anything.</summary>
 internal sealed class GetTickerMetadataTool : IMcpTool
@@ -14,6 +25,9 @@ internal sealed class GetTickerMetadataTool : IMcpTool
 
     /// <summary>The keys every result item carries itself (outside <c>metadata</c>): naming them in <c>fields</c> is accepted and changes nothing.</summary>
     private static readonly string[] AlwaysWrittenNames = { "symbol", "found", "timeSeriesLastUpdated" };
+
+    /// <summary>Conditional top-level item keys emitted only when <c>found</c> is false; accepted in <c>fields</c> without changing found items.</summary>
+    private static readonly string[] ConditionalTopLevelNames = { "notFoundReason" };
 
     private readonly IReadOnlyStockAnalyzerGateway _gateway;
     private readonly McpLimits _limits;
@@ -71,13 +85,14 @@ internal sealed class GetTickerMetadataTool : IMcpTool
             {
                 selected.Add(name);
             }
-            else if (!AlwaysWrittenNames.Contains(name, StringComparer.Ordinal))
+            else if (!AlwaysWrittenNames.Contains(name, StringComparer.Ordinal) &&
+                     !ConditionalTopLevelNames.Contains(name, StringComparer.Ordinal))
             {
                 throw new ToolException(
                     ToolErrorCodes.InvalidArgument,
                     $"Unknown metadata property '{name}'.",
                     $"{FieldsArgument}[{index}]",
-                    $"Valid names: {string.Join(", ", TickerMetadataJson.SelectableFieldNames.Concat(AlwaysWrittenNames))}.");
+                    $"Valid names: {string.Join(", ", TickerMetadataJson.SelectableFieldNames.Concat(AlwaysWrittenNames).Concat(ConditionalTopLevelNames))}.");
             }
         }
 
@@ -147,6 +162,14 @@ internal sealed class GetTickerMetadataTool : IMcpTool
             results.Add((symbol, metadata, lastUpdated));
         }
 
+        // Lazy ticker-list lookup: 0 calls when all items are found or synthetic; at most 1 call otherwise.
+        HashSet<string>? availableSet = null;
+        if (results.Any(r => r.Metadata is null && !SyntheticSymbolParser.TryParse(r.Symbol, out _)))
+        {
+            IReadOnlyList<string> available = await _gateway.GetAvailableTickersAsync(cancellationToken).ConfigureAwait(false);
+            availableSet = new HashSet<string>(available, StringComparer.OrdinalIgnoreCase);
+        }
+
         return ToolJson.Build(writer =>
         {
             writer.WriteStartObject();
@@ -174,6 +197,7 @@ internal sealed class GetTickerMetadataTool : IMcpTool
                 }
                 else
                 {
+                    writer.WriteString("notFoundReason", ClassifyNotFoundReason(symbol, lastUpdated, availableSet).ToString());
                     writer.WriteNull("metadata");
                 }
 
@@ -183,5 +207,28 @@ internal sealed class GetTickerMetadataTool : IMcpTool
             writer.WriteEndArray();
             writer.WriteEndObject();
         });
+    }
+
+    private static MetadataNotFoundReason ClassifyNotFoundReason(
+        string symbol,
+        DateTimeOffset? lastUpdated,
+        HashSet<string>? availableSet)
+    {
+        if (SyntheticSymbolParser.TryParse(symbol, out _))
+        {
+            return MetadataNotFoundReason.SyntheticSymbol;
+        }
+
+        bool inAvailableList = availableSet is not null && availableSet.Contains(symbol);
+        if (inAvailableList)
+        {
+            return lastUpdated is not null
+                ? MetadataNotFoundReason.MetadataMissing
+                : MetadataNotFoundReason.ListedWithoutData;
+        }
+
+        return lastUpdated is not null
+            ? MetadataNotFoundReason.UnregisteredWithBars
+            : MetadataNotFoundReason.NoStoredData;
     }
 }

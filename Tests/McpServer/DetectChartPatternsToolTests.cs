@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -12,6 +13,7 @@ using StockAnalyzer.Core.Models.HarmonicPattern;
 using StockAnalyzer.Core.Tests.TestHelpers;
 using StockAnalyzer.McpServer;
 using StockAnalyzer.McpServer.Protocol;
+using StockAnalyzer.McpServer.Tools;
 using StockAnalyzer.TestSupport;
 using Xunit;
 
@@ -221,5 +223,65 @@ public sealed class DetectChartPatternsToolTests : IDisposable
             DateOnly confDate = DateOnly.Parse(confStr!);
             Assert.True(confDate <= asOfDate, $"Pattern confirmed at {confDate} is after asOfDate {asOfDate}");
         }
+    }
+
+    [Theory]
+    [InlineData("""{"symbol":"PATTEST","timeFrame":"D1","lookbackBars":1000,"families":["Geometric"]}""", false)]
+    [InlineData("""{"symbol":"PATTEST","timeFrame":"D1","lookbackBars":1001,"families":["Geometric"]}""", true)]
+    [InlineData("""{"symbol":"PATTEST","timeFrame":"D1","lookbackBars":1001,"families":["WaveformMatching"]}""", true)]
+    [InlineData("""{"symbol":"PATTEST","timeFrame":"D1","lookbackBars":1001,"families":["Harmonic"]}""", false)]
+    [InlineData("""{"symbol":"PATTEST","timeFrame":"D1","lookbackBars":1001,"families":["ElliottWave"]}""", false)]
+    [InlineData("""{"symbol":"PATTEST","timeFrame":"D1","families":["Geometric"]}""", true)]
+    [InlineData("""{"symbol":"PATTEST","timeFrame":"D1","lookbackBars":1001}""", true)]
+    [InlineData("""{"symbol":"PATTEST","timeFrame":"D1","lookbackBars":500}""", false)]
+    [InlineData("""{"symbol":"PATTEST","timeFrame":"D1","lookbackBars":"bad","families":["Geometric"]}""", false)]
+    [InlineData("""{"symbol":"PATTEST","timeFrame":"D1","lookbackBars":1001,"families":["InvalidFamily"]}""", false)]
+    [InlineData("""[]""", false)]
+    public async Task DetectChartPatterns_ResolveEffectiveIsHeavy_MatchesTruthTable(string argsJson, bool expectedIsHeavy)
+    {
+        _ = await StartAsync();
+        McpServerRuntime runtime = _runtimes[^1];
+        Assert.True(runtime.Tools.TryGet("sa_detect_chart_patterns", out RegisteredTool? registered));
+        IDynamicExecutionProfileTool dynamicTool = Assert.IsAssignableFrom<IDynamicExecutionProfileTool>(registered!.Tool);
+
+        using JsonDocument doc = JsonDocument.Parse(argsJson);
+        Assert.Equal(expectedIsHeavy, dynamicTool.ResolveEffectiveIsHeavy(doc.RootElement));
+    }
+
+    [Fact]
+    public async Task DetectChartPatterns_PreCancelledToken_ThrowsOperationCanceledException()
+    {
+        _ = await StartAsync();
+        McpServerRuntime runtime = _runtimes[^1];
+        Assert.True(runtime.Tools.TryGet("sa_detect_chart_patterns", out RegisteredTool? registered));
+
+        using JsonDocument doc = JsonDocument.Parse($$"""{"symbol":"{{Symbol}}","timeFrame":"D1"}""");
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => registered!.Tool.InvokeAsync(doc.RootElement, cts.Token));
+    }
+
+    [Fact]
+    public async Task DetectChartPatterns_TenThousandBars_AllFourFamilies_CompletesWithinBudget()
+    {
+        const int barCount = 10_000;
+        const string bigSymbol = "PAT10K";
+        List<decimal> bigCloses = GenerateSyntheticCloses(barCount);
+        ParquetFixtureBuilder.SeedDailyOhlcvFromCloses(_fixture.DailyDirectory, bigSymbol, bigCloses);
+
+        var dispatcher = await StartAsync();
+        var sw = Stopwatch.StartNew();
+        using JsonDocument response = await CallAsync(
+            dispatcher,
+            extra: ",\"lookbackBars\":10000,\"families\":[\"Geometric\",\"Harmonic\",\"ElliottWave\",\"WaveformMatching\"],\"allowUnregistered\":true",
+            symbol: bigSymbol,
+            timeFrame: "D1");
+        sw.Stop();
+
+        JsonElement result = Result(response);
+        Assert.Equal(barCount, result.GetProperty("evaluatedBars").GetInt32());
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(30), $"10,000-bar 4-family detection took {sw.Elapsed.TotalSeconds:F2}s");
     }
 }

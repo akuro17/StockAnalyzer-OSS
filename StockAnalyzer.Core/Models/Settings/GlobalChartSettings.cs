@@ -84,6 +84,11 @@ public sealed record GlobalChartSettings
     public decimal ExportImageAspectRatioPercent { get; init; } = ChartImageExportLimits.DefaultAspectRatioPercent;
     public int ExportImageQuality { get; init; } = ChartImageExportLimits.DefaultQuality;
     public string? ExportImageThemeName { get; init; } = null;
+
+    /// <summary>
+    /// Optional default preferences for extended chart image export options (transparency, indicator export, normalization, baseline).
+    /// </summary>
+    public ChartExportExtensionSettings? ExportExtension { get; init; } = null;
     public bool ExportImageIncludeVisualHeader { get; init; } = true;
     public bool ExportImageIncludeSymbol { get; init; } = true;
     public bool ExportImageIncludeCompanyName { get; init; } = true;
@@ -487,7 +492,8 @@ public sealed record GlobalChartSettings
             ExportImageRatioBaseAxis = Enum.IsDefined(ExportImageRatioBaseAxis) ? ExportImageRatioBaseAxis : ChartExportRatioBaseAxis.Width,
             ExportImageAspectRatioPercent = ChartExportAspectRatioCalculator.SanitizeRatioPercent(ExportImageAspectRatioPercent),
             ExportImageQuality = Math.Clamp(ExportImageQuality, ChartImageExportLimits.MinQuality, ChartImageExportLimits.MaxQuality),
-            ExportImageThemeName = string.IsNullOrWhiteSpace(ExportImageThemeName) ? null : ExportImageThemeName.Trim()
+            ExportImageThemeName = string.IsNullOrWhiteSpace(ExportImageThemeName) ? null : ExportImageThemeName.Trim(),
+            ExportExtension = ExportExtension?.Validate()
         };
 
         if (isOldRainbow)
@@ -541,6 +547,7 @@ public sealed record GlobalChartSettings
 /// GS-7-1: AOT-compatible JSON serialization context for settings.
 /// </summary>
 [JsonSerializable(typeof(GlobalChartSettings))]
+[JsonSerializable(typeof(ChartExportExtensionSettings))]
 internal partial class GlobalChartSettingsJsonContext : JsonSerializerContext
 {
 }

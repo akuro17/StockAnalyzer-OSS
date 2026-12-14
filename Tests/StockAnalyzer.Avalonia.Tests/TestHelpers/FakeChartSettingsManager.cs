@@ -40,4 +40,6 @@ internal sealed class FakeChartSettingsManager : IChartSettingsManager
     public void Publish(GlobalChartSettings settings) => UpdatePreview(settings);
 
     public Task LoadAsync() => Task.CompletedTask;
+
+    public Task EnsureLoadedAsync() => Task.CompletedTask;
 }

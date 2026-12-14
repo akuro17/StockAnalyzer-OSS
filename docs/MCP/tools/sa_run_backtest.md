@@ -87,6 +87,18 @@ Other facts a client needs:
 }
 ```
 
+Minimal `Rising` / `Falling` leaf example (`bars` replaces `right`):
+
+```json
+{
+  "left": {
+    "price": "Close"
+  },
+  "comparison": "Rising",
+  "bars": 3
+}
+```
+
 ## Common Errors
 
 - `INSUFFICIENT_MARKET_DATA`: Not enough stored bars or overlapping dates to compute the result.

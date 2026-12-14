@@ -74,10 +74,14 @@ def run_script(script_name, start_progress, end_progress, ticker=None, extra_arg
                     break
                 line = line.strip()
                 if line:
-                    # Logs from sub-scripts are forwarded to our own stdout
-                    # which is then captured by the C# service.
-                    print(f"[{script_name}] {line}")
-                    sys.stdout.flush()
+                    if line.startswith("SA_WARN:"):
+                        # Preserve structured rate-limit/timeout warnings on stderr for C# log promotion.
+                        print(line, file=sys.stderr, flush=True)
+                    else:
+                        # Logs from sub-scripts are forwarded to our own stdout
+                        # which is then captured by the C# service.
+                        print(f"[{script_name}] {line}")
+                        sys.stdout.flush()
 
         # Wait for completion
         process.wait(timeout=timeout_seconds if timeout_seconds is not None and not timed_out.is_set() else 5)

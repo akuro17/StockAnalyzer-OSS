@@ -32,5 +32,5 @@ An omitted argument or JSON null means "not set"; an empty string is `INVALID_AR
 
 - `INVALID_ARGUMENT`: `transactionId` is missing, empty, or not a non-zero UUID.
 - `TRANSACTION_NOT_FOUND`: no transaction in the ledger has this id.
-- `DATA_UNAVAILABLE`: `portfolio.protocol.json` is missing/incompatible or the portfolio ledger cannot be read.
+- `DATA_UNAVAILABLE`: `portfolio.protocol.json` is missing/incompatible (start StockAnalyzer once or run `StockAnalyzer.McpServer --init-portfolio` on a data folder with no saved portfolio) or the portfolio ledger cannot be read.
 - `SERVER_BUSY`: another writer holds `portfolio.lock`.

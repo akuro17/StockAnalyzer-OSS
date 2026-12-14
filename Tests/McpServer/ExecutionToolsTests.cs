@@ -1602,4 +1602,27 @@ public sealed class ExecutionToolsTests : IDisposable
         Assert.EndsWith("ERROR Something failed.", lines[2]);
         Assert.DoesNotContain("someone", writer.ToString());
     }
+
+    [Fact]
+    public async Task TrainingJobTools_ExampleArgumentsMatchRunIdFormatAndInvalidJobIdHintListsAllStarters()
+    {
+        var statusTool = new GetTrainingStatusTool(new FakeExecutionGateway(), new ErrorMessageSanitizer(Array.Empty<string?>()));
+        var cancelTool = new CancelTrainingTool(new FakeExecutionGateway());
+
+        using JsonDocument statusExample = JsonDocument.Parse(statusTool.ExampleArgumentsJson!);
+        using JsonDocument cancelExample = JsonDocument.Parse(cancelTool.ExampleArgumentsJson!);
+        Assert.True(TrainingRunId.IsValid(statusExample.RootElement.GetProperty("jobId").GetString()!));
+        Assert.True(TrainingRunId.IsValid(cancelExample.RootElement.GetProperty("jobId").GetString()!));
+
+        McpMessageDispatcher dispatcher = await StartAsync(enableExecution: true);
+        using JsonDocument badResp = await CallAsync(dispatcher, "sa_get_training_status", """{"jobId":"not-a-valid-job-id"}""");
+        Assert.True(McpTestSupport.IsError(badResp));
+        JsonElement error = McpTestSupport.Structured(badResp);
+        Assert.Equal("INVALID_ARGUMENT", error.GetProperty("code").GetString());
+        string hint = error.GetProperty("hint").GetString()!;
+        Assert.Contains("sa_start_training", hint, StringComparison.Ordinal);
+        Assert.Contains("sa_start_rl_training", hint, StringComparison.Ordinal);
+        Assert.Contains("sa_start_portfolio_rl_training", hint, StringComparison.Ordinal);
+        Assert.Contains("yyyyMMdd-HHmmssfff-{8 hex}", hint, StringComparison.Ordinal);
+    }
 }

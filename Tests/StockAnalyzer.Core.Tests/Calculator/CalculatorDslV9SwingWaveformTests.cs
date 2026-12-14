@@ -261,4 +261,31 @@ public sealed class CalculatorDslV9SwingWaveformTests
         Fails("arr_interp_at([0.5], [10, 20])", CalculatorErrorCode.DomainError);
         Fails("arr_interp_at([0], [])", CalculatorErrorCode.DomainError);
     }
+
+    [Fact]
+    public void ZigzagCausal_InvalidInputs_ReturnDistinctDomainErrorDiagnostics()
+    {
+        var noArrays = new Dictionary<string, IReadOnlyList<decimal>>(StringComparer.Ordinal);
+
+        var highBelowLow = RunWithArrays("zigzag_causal([100, 90], [100, 95], 5, 0)", noArrays);
+        Assert.NotNull(highBelowLow.Error);
+        Assert.Equal(CalculatorErrorCode.DomainError, highBelowLow.Error!.Code);
+        Assert.Contains("high[t] >= low[t]", highBelowLow.Error.Message, StringComparison.Ordinal);
+
+        var nonPositiveLow = RunWithArrays("zigzag_causal([100, 110], [0, 100], 5, 0)", noArrays);
+        Assert.NotNull(nonPositiveLow.Error);
+        Assert.Equal(CalculatorErrorCode.DomainError, nonPositiveLow.Error!.Code);
+        Assert.Contains("low[t] > 0", nonPositiveLow.Error.Message, StringComparison.Ordinal);
+
+        var negativeAtr = RunWithArrays("zigzag_causal([100, 110], [90, 100], 2, 1, 0, [1, -1])", noArrays);
+        Assert.NotNull(negativeAtr.Error);
+        Assert.Equal(CalculatorErrorCode.DomainError, negativeAtr.Error!.Code);
+        Assert.Contains("atrSeries[t] >= 0", negativeAtr.Error.Message, StringComparison.Ordinal);
+
+        // Per-bar priority: HighBelowLow > NonPositiveLowInPercentMode
+        var priorityCheck = RunWithArrays("zigzag_causal([-5], [0], 5, 0)", noArrays);
+        Assert.NotNull(priorityCheck.Error);
+        Assert.Equal(CalculatorErrorCode.DomainError, priorityCheck.Error!.Code);
+        Assert.Contains("high[t] >= low[t]", priorityCheck.Error.Message, StringComparison.Ordinal);
+    }
 }

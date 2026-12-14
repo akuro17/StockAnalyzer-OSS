@@ -10,6 +10,13 @@ using static StockAnalyzer.McpServer.Catalog.ConditionJson;
 
 namespace StockAnalyzer.McpServer.Catalog;
 
+/// <summary>Identifies which condition consumer is resolving an indicator side so eligibility errors never cross-contaminate tools.</summary>
+internal enum IndicatorSideConsumer
+{
+    Screener,
+    Backtest,
+}
+
 /// <summary>An indicator side after its checks: the type, the output series and the settings with the client's parameters applied.</summary>
 internal sealed record ResolvedIndicatorSide(IndicatorType Type, string Series, CoreIndicatorSettings Settings);
 
@@ -37,7 +44,8 @@ internal sealed class IndicatorSideResolver
     /// (<see cref="ScreenerIndicatorEligibility.Check"/>). The Backtest passes <see cref="BacktestRunIndicatorEligibility.Check"/>.</param>
     public ResolvedIndicatorSide Resolve(
         JsonElement side, string typeName, string usage, string path, bool allowCrossTicker = false,
-        Func<IndicatorType, string, BacktestIndicatorViolationReason>? eligibility = null)
+        Func<IndicatorType, string, BacktestIndicatorViolationReason>? eligibility = null,
+        IndicatorSideConsumer consumer = IndicatorSideConsumer.Screener)
     {
         string typePath = $"{path}.indicator";
         IndicatorCatalogEntry entry = _indicators.Find(typeName)
@@ -60,8 +68,22 @@ internal sealed class IndicatorSideResolver
         string series;
         if (requested is null)
         {
-            series = usableSeries.FirstOrDefault()
-                ?? throw new ToolException(ToolErrorCodes.InvalidArgument, $"{entry.Type} cannot be used in {usage} ({entry.BacktestEligibility}).", typePath);
+            if (usableSeries.FirstOrDefault() is { } defaultSeries)
+            {
+                series = defaultSeries;
+            }
+            else
+            {
+                BacktestIndicatorViolationReason defaultReason = (eligibility ?? ScreenerIndicatorEligibility.Check)(type, entry.OutputSeriesNames.FirstOrDefault() ?? IndicatorResult.MainSeriesName);
+                string? consumerEligibility = consumer == IndicatorSideConsumer.Backtest
+                    ? entry.BacktestEligibility
+                    : (entry.ScreenerEligibility ?? defaultReason.ToString());
+                throw new ToolException(
+                    ToolErrorCodes.InvalidArgument,
+                    $"{entry.Type} cannot be used in {usage} ({consumerEligibility}).",
+                    typePath,
+                    BuildEligibilityHint(consumer, defaultReason, entry, usableSeries));
+            }
         }
         else
         {
@@ -80,13 +102,31 @@ internal sealed class IndicatorSideResolver
                 ToolErrorCodes.InvalidArgument,
                 $"{entry.Type} ({series}) cannot be used in {usage}: {reason}.",
                 typePath,
-                reason == BacktestIndicatorViolationReason.NonCausal
-                    ? $"The value at a bar depends on later bars. Usable series of {entry.Type}: {(usableSeries.Length == 0 ? "none" : string.Join(", ", usableSeries))}."
-                    : "The indicator cannot be calculated bar by bar.");
+                BuildEligibilityHint(consumer, reason, entry, usableSeries));
         }
 
         side.TryGetProperty("parameters", out JsonElement parameters);
         return new ResolvedIndicatorSide(type, series, _binder.Bind(entry, parameters, null, path));
+    }
+
+    private static string BuildEligibilityHint(
+        IndicatorSideConsumer consumer,
+        BacktestIndicatorViolationReason reason,
+        IndicatorCatalogEntry entry,
+        string[] usableSeries)
+    {
+        if (reason == BacktestIndicatorViolationReason.NonCausal)
+        {
+            return $"The value at a bar depends on later bars. Usable series of {entry.Type}: {(usableSeries.Length == 0 ? "none" : string.Join(", ", usableSeries))}.";
+        }
+
+        if (consumer == IndicatorSideConsumer.Backtest &&
+            string.Equals(entry.ScreenerEligibility, IndicatorCatalog.AllowedEligibility, StringComparison.Ordinal))
+        {
+            return "The indicator cannot be calculated bar by bar in a backtest, but can be used in sa_run_screener.";
+        }
+
+        return "The indicator cannot be calculated bar by bar.";
     }
 
     /// <summary>

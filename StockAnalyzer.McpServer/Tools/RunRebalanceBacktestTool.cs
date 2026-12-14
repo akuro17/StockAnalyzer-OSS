@@ -119,7 +119,7 @@ internal sealed class RunRebalanceBacktestTool : IMcpTool
         IScreeningCondition? filter = BindFilter(arguments);
         IReadOnlyList<RebalanceRankKey> rankBy = BindRankBy(arguments);
 
-        (List<string> universe, List<string> universeWarnings) = await ResolveUniverseAsync(arguments, allowUnregistered, cancellationToken).ConfigureAwait(false);
+        (List<string> universe, List<string> universeWarnings, string universeSourceParam) = await ResolveUniverseAsync(arguments, allowUnregistered, cancellationToken).ConfigureAwait(false);
 
         RebalanceBacktestResult result;
         try
@@ -143,7 +143,7 @@ internal sealed class RunRebalanceBacktestTool : IMcpTool
         }
         catch (RebalanceCurrencyMismatchException ex)
         {
-            throw new ToolException(ToolErrorCodes.InvalidArgument, ex.Message, SymbolsArgument, "Use a single-currency universe.");
+            throw new ToolException(ToolErrorCodes.InvalidArgument, ex.Message, universeSourceParam, "Use a single-currency universe.");
         }
         catch (RebalanceInsufficientDataException ex)
         {
@@ -399,7 +399,7 @@ internal sealed class RunRebalanceBacktestTool : IMcpTool
         return JsonDocument.Parse(stream.ToArray());
     }
 
-    private async Task<(List<string> Universe, List<string> Warnings)> ResolveUniverseAsync(
+    private async Task<(List<string> Universe, List<string> Warnings, string SourceParam)> ResolveUniverseAsync(
         JsonElement arguments,
         bool allowUnregistered,
         CancellationToken cancellationToken)
@@ -446,7 +446,7 @@ internal sealed class RunRebalanceBacktestTool : IMcpTool
                 }
             }
 
-            return (canonicalized, warnings);
+            return (canonicalized, warnings, McpResultHandleStore.SymbolsFromResultIdArgument);
         }
 
         if (requested is not null)
@@ -492,7 +492,7 @@ internal sealed class RunRebalanceBacktestTool : IMcpTool
                 warnings.Add(SymbolResolver.OffListWarning(offList));
             }
 
-            return (universe, warnings);
+            return (universe, warnings, SymbolsArgument);
         }
 
         // groupId
@@ -523,7 +523,7 @@ internal sealed class RunRebalanceBacktestTool : IMcpTool
             warnings.Add($"{group.UnregisteredCount} member(s) of the group are not registered and were left out.");
         }
 
-        return (distinct, warnings);
+        return (distinct, warnings, GroupIdArgument);
     }
 
     private static string WriteResponse(

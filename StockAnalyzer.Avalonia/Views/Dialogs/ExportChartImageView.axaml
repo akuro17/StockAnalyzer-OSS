@@ -45,6 +45,19 @@
             <!-- Left Column: Settings Panel -->
             <ScrollViewer Grid.Column="0" Margin="0,0,16,0">
                 <StackPanel Spacing="14">
+                    <!-- Read-Only Storage Notice -->
+                    <Border IsVisible="{Binding IsReadOnlyPreferencesNoticeVisible}"
+                            Background="{DynamicResource Brush.Background.Secondary}"
+                            BorderBrush="{DynamicResource Brush.Semantic.Warning}"
+                            BorderThickness="1"
+                            CornerRadius="4"
+                            Padding="8,6">
+                        <TextBlock Text="{Binding ReadOnlyPreferencesNotice}"
+                                   FontSize="{DynamicResource HelperFontSize}"
+                                   Foreground="{DynamicResource Brush.Semantic.Warning}"
+                                   TextWrapping="Wrap"/>
+                    </Border>
+
                     <!-- Save Directory -->
                     <StackPanel Spacing="6">
                         <TextBlock Text="{l:Localize Dialog_ExportChartImage_SaveDirectory}"
@@ -72,10 +85,53 @@
                                 </Button.Styles>
                             </Button>
                         </Grid>
+                        <Border IsVisible="{Binding IsSaveDirectoryFallbackNoticeVisible}"
+                                Background="{DynamicResource Brush.Background.Secondary}"
+                                BorderBrush="{DynamicResource Brush.Semantic.Warning}"
+                                BorderThickness="1"
+                                CornerRadius="4"
+                                Padding="8,6">
+                            <TextBlock Text="{Binding SaveDirectoryFallbackNotice}"
+                                       FontSize="{DynamicResource HelperFontSize}"
+                                       Foreground="{DynamicResource Brush.Semantic.Warning}"
+                                       TextWrapping="Wrap"/>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- Export Target Mode & Indicator Selection -->
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="{l:Localize Dialog_ExportChartImage_TargetMode}"
+                                   FontSize="{DynamicResource BaseFontSize}"
+                                   FontWeight="Medium"/>
+                        <ComboBox ItemsSource="{Binding AvailableTargetModes}"
+                                  SelectedItem="{Binding SelectedTargetMode, Mode=TwoWay}"
+                                  HorizontalAlignment="Stretch">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding Converter={StaticResource EnumToLocalizedDisplayNameConverter}}"/>
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
+                    </StackPanel>
+
+                    <StackPanel Spacing="6" IsVisible="{Binding IsIndicatorSelectionVisible}">
+                        <TextBlock Text="{l:Localize Dialog_ExportChartImage_TargetIndicator}"
+                                   FontSize="{DynamicResource BaseFontSize}"
+                                   FontWeight="Medium"/>
+                        <ComboBox ItemsSource="{Binding AvailableIndicators}"
+                                  SelectedItem="{Binding SelectedIndicator, Mode=TwoWay}"
+                                  IsEnabled="{Binding HasActiveIndicators}"
+                                  HorizontalAlignment="Stretch">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding DisplayName}"/>
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
                     </StackPanel>
 
                     <!-- File Name -->
-                    <StackPanel Spacing="6">
+                    <StackPanel Spacing="6" IsVisible="{Binding IsSingleFileSaveMode}">
                         <TextBlock Text="{l:Localize Dialog_ExportChartImage_FileName}"
                                    FontSize="{DynamicResource BaseFontSize}"
                                    FontWeight="Medium"/>
@@ -325,6 +381,11 @@
                                   ToolTip.Tip="{l:Localize Dialog_ExportChartImage_EmbedMetadata_Tooltip}"
                                   ToolTip.ShowOnDisabled="True"
                                   Content="{l:Localize Dialog_ExportChartImage_EmbedMetadata}"/>
+                        <CheckBox IsChecked="{Binding UseTransparentBackground, Mode=TwoWay}"
+                                  IsEnabled="{Binding CanUseTransparentBackground}"
+                                  ToolTip.Tip="{l:Localize Dialog_ExportChartImage_TransparentBackground_Tooltip}"
+                                  ToolTip.ShowOnDisabled="True"
+                                  Content="{l:Localize Dialog_ExportChartImage_TransparentBackground}"/>
                         <CheckBox IsChecked="{Binding IncludeCrosshair, Mode=TwoWay}"
                                   Content="{l:Localize Dialog_ExportChartImage_IncludeCrosshair}"/>
                     </StackPanel>

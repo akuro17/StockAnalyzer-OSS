@@ -51,4 +51,4 @@ At least one updatable field or `clearFields` entry is required.
 - `CONFLICT`: stored revision differs from `expectedRevision`.
 - `FORBIDDEN_OPERATION`: row was not created through MCP and `AllowModifyAppTransactions` is `false`.
 - `EXECUTION_TIMEOUT`: the change may or may not have been saved. Read with `sa_get_portfolio_transaction` before retrying.
-- `DATA_UNAVAILABLE`, `SERVER_BUSY`: protocol marker missing/incompatible or `portfolio.lock` held by another writer.
+- `DATA_UNAVAILABLE`, `SERVER_BUSY`: protocol marker missing/incompatible (start StockAnalyzer once or run `StockAnalyzer.McpServer --init-portfolio` on a data folder with no saved portfolio) or `portfolio.lock` held by another writer.

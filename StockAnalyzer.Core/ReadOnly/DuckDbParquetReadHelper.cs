@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Data.Common;
 using System.Globalization;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -141,5 +142,143 @@ internal static class DuckDbParquetReadHelper
         if (raw is double d) return IndicatorCalculationHelper.ToDecimalOrNull(d);
         double converted = Convert.ToDouble(raw, CultureInfo.InvariantCulture);
         return IndicatorCalculationHelper.ToDecimalOrNull(converted);
+    }
+
+    public static decimal ReadRequiredPriceDecimal(object? raw, string columnName)
+    {
+        if (raw is null or DBNull)
+        {
+            throw new InvalidDataException($"Required price column '{columnName}' is null.");
+        }
+
+        if (raw is decimal dec)
+        {
+            return dec;
+        }
+
+        if (raw is float f)
+        {
+            if (!float.IsFinite(f) || Math.Abs((double)f) >= IndicatorDefaultConstants.MaxDoubleToDecimalMagnitude)
+            {
+                throw new InvalidDataException($"Required price column '{columnName}' has non-finite or out-of-range Float32 value.");
+            }
+
+            try
+            {
+                return Convert.ToDecimal(f);
+            }
+            catch (OverflowException ex)
+            {
+                throw new InvalidDataException($"Required price column '{columnName}' overflowed decimal conversion.", ex);
+            }
+        }
+
+        if (raw is double d)
+        {
+            if (!double.IsFinite(d) || Math.Abs(d) >= IndicatorDefaultConstants.MaxDoubleToDecimalMagnitude)
+            {
+                throw new InvalidDataException($"Required price column '{columnName}' has non-finite or out-of-range Float64 value.");
+            }
+
+            try
+            {
+                return Convert.ToDecimal(d);
+            }
+            catch (OverflowException ex)
+            {
+                throw new InvalidDataException($"Required price column '{columnName}' overflowed decimal conversion.", ex);
+            }
+        }
+
+        try
+        {
+            return Convert.ToDecimal(raw, CultureInfo.InvariantCulture);
+        }
+        catch (Exception ex) when (ex is FormatException or InvalidCastException or OverflowException)
+        {
+            throw new InvalidDataException($"Required price column '{columnName}' could not be converted to decimal.", ex);
+        }
+    }
+
+    public static long ReadRequiredVolumeInt64(object? raw)
+    {
+        if (raw is null or DBNull)
+        {
+            throw new InvalidDataException("Required column 'volume' is null.");
+        }
+
+        switch (raw)
+        {
+            case long l:
+                return l;
+            case int i:
+                return i;
+            case short s:
+                return s;
+            case sbyte sb:
+                return sb;
+            case byte b:
+                return b;
+            case ushort us:
+                return us;
+            case uint ui:
+                return ui;
+            case ulong ul:
+                if (ul > (ulong)long.MaxValue)
+                {
+                    throw new InvalidDataException("Required column 'volume' exceeds Int64.MaxValue.");
+                }
+                return (long)ul;
+            case float f:
+                // Half-open [long.MinValue, 2^63): (float)long.MaxValue rounds up to 2^63, so >= rejects 2^63.
+                if (!float.IsFinite(f) || !(f >= (float)long.MinValue && f < (float)long.MaxValue))
+                {
+                    throw new InvalidDataException("Required column 'volume' has non-finite or out-of-range Float32 value.");
+                }
+                try
+                {
+                    return Convert.ToInt64(f);
+                }
+                catch (OverflowException ex)
+                {
+                    throw new InvalidDataException("Required column 'volume' overflowed Int64 conversion.", ex);
+                }
+            case double d:
+                // Half-open [long.MinValue, 2^63): (double)long.MaxValue rounds up to 2^63, so >= rejects 2^63.
+                if (!double.IsFinite(d) || !(d >= (double)long.MinValue && d < (double)long.MaxValue))
+                {
+                    throw new InvalidDataException("Required column 'volume' has non-finite or out-of-range Float64 value.");
+                }
+                try
+                {
+                    return Convert.ToInt64(d);
+                }
+                catch (OverflowException ex)
+                {
+                    throw new InvalidDataException("Required column 'volume' overflowed Int64 conversion.", ex);
+                }
+            case decimal m:
+                if (m < long.MinValue || m > long.MaxValue)
+                {
+                    throw new InvalidDataException("Required column 'volume' is outside Int64 range.");
+                }
+                try
+                {
+                    return Convert.ToInt64(m);
+                }
+                catch (OverflowException ex)
+                {
+                    throw new InvalidDataException("Required column 'volume' overflowed Int64 conversion.", ex);
+                }
+            default:
+                try
+                {
+                    return Convert.ToInt64(raw, CultureInfo.InvariantCulture);
+                }
+                catch (Exception ex) when (ex is FormatException or InvalidCastException or OverflowException)
+                {
+                    throw new InvalidDataException("Required column 'volume' could not be converted to Int64.", ex);
+                }
+        }
     }
 }

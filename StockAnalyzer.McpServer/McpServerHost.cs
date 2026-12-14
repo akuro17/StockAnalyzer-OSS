@@ -12,25 +12,36 @@ internal static class McpServerHost
 {
     private const string RequestTooLargeMessage = "Request too large.";
 
-    public static async Task<int> RunAsync(
+    public static Task<int> RunAsync(
         Stream input,
         Stream output,
         McpMessageDispatcher dispatcher,
         int maxRequestBytes,
         LogSink log,
         CancellationToken cancellationToken)
+        => RunAsync(input, output, dispatcher, maxRequestBytes, log, cancellationToken, CancellationToken.None, null);
+
+    public static async Task<int> RunAsync(
+        Stream input,
+        Stream output,
+        McpMessageDispatcher dispatcher,
+        int maxRequestBytes,
+        LogSink log,
+        CancellationToken cancellationToken,
+        CancellationToken degradedShutdownToken,
+        Func<bool>? isDegradedDraining = null)
     {
         var writer = new ResponseWriter(output);
         var reader = new RequestLineReader(input, maxRequestBytes);
         var running = new ConcurrentDictionary<Task, byte>();
-        using var sessionCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var sessionCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, degradedShutdownToken);
         log.Info("Started; waiting for messages on stdin.");
 
         try
         {
             while (!sessionCancellation.IsCancellationRequested)
             {
-                RequestLine? next = await reader.ReadAsync(sessionCancellation.Token).ConfigureAwait(false);
+                RequestLine? next = await reader.ReadAsync(sessionCancellation.Token).AsTask().WaitAsync(sessionCancellation.Token).ConfigureAwait(false);
                 if (next is not { } line)
                 {
                     break;
@@ -78,8 +89,14 @@ internal static class McpServerHost
         }
 
         await Task.WhenAll(running.Keys).ConfigureAwait(false);
+        if (isDegradedDraining?.Invoke() == true && !cancellationToken.IsCancellationRequested)
+        {
+            log.Error("Degraded draining active; exiting for restart.");
+            return CommandLine.McpCommandLine.ExitDegradedRestart;
+        }
+
         log.Info("Input closed; exiting.");
-        return 0;
+        return CommandLine.McpCommandLine.ExitOk;
     }
 
     private static async Task FinishAsync(Task<string?> call, ResponseWriter writer, LogSink log)

@@ -277,7 +277,7 @@ public partial class App : Application, IDisposable, IThemeVariantDispatcher
                     SyncThemeResources(themeManager.CurrentTheme);
                 }, TaskScheduler.FromCurrentSynchronizationContext());
 
-                _ = chartSettingsManager.LoadAsync();
+                _ = chartSettingsManager.EnsureLoadedAsync();
                 _ = fontSettingsManager.LoadAsync();
                 _ = notesSettingsManager.LoadAsync();
                 _ = tickersSettingsManager.LoadAsync();

@@ -1,3 +1,5 @@
+using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Analysis;
 using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Models.Settings;
@@ -30,6 +32,9 @@ public static class McpLimitsContract
 
     /// <summary>Hard maximum of <see cref="McpLimits.MaxConcurrentReadOnlyCalls"/>.</summary>
     private const int MaxConcurrentReadOnlyCallsBandMaximum = 16;
+
+    /// <summary>Grace period in seconds for a single abandoned exclusive call (1-slot lock) before entering <c>DegradedDraining</c>.</summary>
+    internal const double ExclusiveAbandonedGraceSeconds = 30.0;
 
     /// <summary>Maximum nesting depth when traversing the group tree (All Tickers / category roots are depth 0); deeper subtrees are truncated.</summary>
     public const int MaxGroupTreeDepth = 16;
@@ -162,6 +167,30 @@ public static class McpLimitsContract
         Band(nameof(McpLimits.MaxPairBacktestTrades), limits.MaxPairBacktestTrades, 0, 1000);
         Band(nameof(McpLimits.MaxPairSpreadSeriesBars), limits.MaxPairSpreadSeriesBars, 1, 5000);
         Band(nameof(McpLimits.DefaultPairSpreadSeriesBars), limits.DefaultPairSpreadSeriesBars, 1, limits.MaxPairSpreadSeriesBars);
+        Band(nameof(McpLimits.MinCompactImageWidthPx), limits.MinCompactImageWidthPx, 32, Math.Min(320, limits.MaxChartImageWidth));
+        Band(nameof(McpLimits.MinCompactImageHeightPx), limits.MinCompactImageHeightPx, 16, Math.Min(240, limits.MaxChartImageHeight));
+        Band(nameof(McpLimits.CompactChartMaxPixels), limits.CompactChartMaxPixels, 1_024, 262_144);
+        Band(nameof(McpLimits.MaxCompactChartExportImages), limits.MaxCompactChartExportImages, 1, 5_000);
+        Band(nameof(McpLimits.MaxChartExportGroupMembers), limits.MaxChartExportGroupMembers, 1, 5_000);
+        Band(nameof(McpLimits.MaxBatchTotalPixels), limits.MaxBatchTotalPixels, 1_000_000L, 1_000_000_000L);
+        Band(nameof(McpLimits.MaxChartExportParallelism), limits.MaxChartExportParallelism, 1, 16);
+        Band(nameof(McpLimits.MaxManifestBytes), limits.MaxManifestBytes, 1 * Mebibyte, 32 * Mebibyte);
+        Band(nameof(McpLimits.MinLineBarSpacingPx), limits.MinLineBarSpacingPx, 0.25m, 4.0m);
+        Band(nameof(McpLimits.CompactVerticalPaddingPercent), limits.CompactVerticalPaddingPercent, 0.0m, 20.0m);
+        Band(nameof(McpLimits.MinBarsToRenderNormalized), limits.MinBarsToRenderNormalized, 2, 60);
+        Band(nameof(McpLimits.DefaultNormalizationBars), limits.DefaultNormalizationBars, 2, 5000);
+        if (limits.MinBarsToRenderNormalized > limits.DefaultNormalizationBars)
+        {
+            throw new McpLimitsException(
+                nameof(McpLimits.MinBarsToRenderNormalized),
+                $"= {limits.MinBarsToRenderNormalized} must not exceed {nameof(McpLimits.DefaultNormalizationBars)} ({limits.DefaultNormalizationBars}).");
+        }
+
+        ValidateHexColor(nameof(McpLimits.DefaultBaselineAboveColor), limits.DefaultBaselineAboveColor);
+        ValidateHexColor(nameof(McpLimits.DefaultBaselineBelowColor), limits.DefaultBaselineBelowColor);
+        ValidateHexColor(nameof(McpLimits.DefaultBaselineLineColor), limits.DefaultBaselineLineColor);
+        Band(nameof(McpLimits.MaxAbandonedCalls), limits.MaxAbandonedCalls, 1, 16);
+        Band(nameof(McpLimits.MaxAbandonedAgeSeconds), limits.MaxAbandonedAgeSeconds, 30, 3600);
     }
 
     /// <summary>
@@ -172,6 +201,9 @@ public static class McpLimitsContract
 
     /// <summary>The bar count of an image in force when a call names none: <see cref="McpLimits.DefaultChartImageBars"/> within <see cref="EffectiveMaxChartImageBars"/>.</summary>
     public static int EffectiveDefaultChartImageBars(McpLimits limits) => Math.Min(limits.DefaultChartImageBars, EffectiveMaxChartImageBars(limits));
+
+    /// <summary>The default bar count for sparkline and normalized charts within <see cref="EffectiveMaxChartImageBars"/>.</summary>
+    public static int EffectiveDefaultNormalizationBars(McpLimits limits) => Math.Min(limits.DefaultNormalizationBars, EffectiveMaxChartImageBars(limits));
 
     /// <summary>
     /// The equity-curve point limit in force: <see cref="McpLimits.MaxEquityCurvePoints"/>, but never more than a full curve of
@@ -200,6 +232,14 @@ public static class McpLimitsContract
         if (value < minimum || value > maximum)
         {
             throw new McpLimitsException(key, $"= {value} is outside {minimum}..{maximum}.");
+        }
+    }
+
+    private static void Band(string key, long value, long minimum, long maximum)
+    {
+        if (value < minimum || value > maximum)
+        {
+            throw new McpLimitsException(key, FormattableString.Invariant($"= {value} is outside {minimum}..{maximum}."));
         }
     }
 
@@ -245,6 +285,19 @@ public static class McpLimitsContract
             {
                 throw new McpLimitsException(nameof(McpLimits.ChartImageFontFamily), "must not contain control characters.");
             }
+        }
+    }
+
+    private static void ValidateHexColor(string key, string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            throw new McpLimitsException(key, "must be a non-empty hex color (#RRGGBB or #AARRGGBB).");
+        }
+
+        if (!HexColorParser.TryParse(value, out IndicatorColor color, out string errorReason) || color.A == 0)
+        {
+            throw new McpLimitsException(key, $"is not a valid non-transparent hex color: {errorReason}");
         }
     }
 }

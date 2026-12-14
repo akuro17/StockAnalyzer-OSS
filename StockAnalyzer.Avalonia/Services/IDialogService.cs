@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Media;
@@ -84,6 +85,10 @@ public interface IDialogService
     Task ShowManualSetupInstructionsAsync();
     Task<StockAnalyzer.Core.Services.PythonSetupDecision> ShowPythonUpdateConfirmationAsync();
     Task ShowPythonManualUpdateInstructionsAsync();
+    Task ShowPythonSyncGuidanceAsync(
+        PythonSyncEnvironmentStatus status,
+        bool tickerAlreadyRegistered = false,
+        CancellationToken ct = default) => Task.CompletedTask;
     Task RunWithProgressAsync(string title, System.Func<System.IProgress<string>, Task> action);
 
     object? GetMainWindowOwner();

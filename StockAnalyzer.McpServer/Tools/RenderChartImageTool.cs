@@ -15,25 +15,25 @@ using StockAnalyzer.McpServer.Limits;
 namespace StockAnalyzer.McpServer.Tools;
 
 /// <summary>
-/// sa_render_chart_image: a PNG chart of the stored bars of one symbol (candles, volume, overlay lines, oscillator panels, buy/sell markers) in the fixed style
-/// "AiRecognitionV1" or the read-only "UserSettings" style, returned as an image block together with the mapping that turns pixels back into values. The tool only maps the request to the Core renderer
-/// and the result to JSON; the drawing is <see cref="AiChartImageRenderer"/> and the indicators are those of sa_calculate_indicators. It reads stored data only and writes no file.
-/// Opt-in extras (owner decision U-14; a request without them gives the same picture and the same answer as before): Parabolic SAR dots, the causal lines and the cloud of Ichimoku,
-/// the histogram of an oscillator (includeHistogram) and the saved drawings of the user (includeSavedDrawings).
+/// sa_render_chart_image: a PNG chart of the stored bars of one symbol (candles, close line/area, sparklines, standalone indicator,
+/// volume, overlay lines, oscillator panels, buy/sell markers) in the fixed style "AiRecognitionV1" or the read-only "UserSettings" style,
+/// returned as an image block together with the mapping that turns pixels back into values.
 /// </summary>
 internal sealed class RenderChartImageTool : IMcpImageTool
 {
     private const string SymbolArgument = "symbol";
     private const string TimeFrameArgument = "timeFrame";
+    private const string StartDateArgument = ChartImageToolSupport.StartDateArgument;
     private const string EndDateArgument = "endDate";
+    private const string CompleteBarsOnlyArgument = ChartImageToolSupport.CompleteBarsOnlyArgument;
     private const string BarCountArgument = "barCount";
     private const string WidthArgument = "width";
     private const string HeightArgument = "height";
     private const string AspectRatioPer100Argument = "aspectRatioPer100";
-    private const string BackgroundArgument = "background";
-    private const string StyleArgument = "style";
-    private const string ThemeModeArgument = "themeMode";
-    private const string IncludeHeaderArgument = "includeHeader";
+    private const string BackgroundArgument = ChartImageToolSupport.BackgroundArgument;
+    private const string StyleArgument = ChartImageToolSupport.StyleArgument;
+    private const string ThemeModeArgument = ChartImageToolSupport.ThemeModeArgument;
+    private const string IncludeHeaderArgument = ChartImageToolSupport.IncludeHeaderArgument;
     private const string IncludeVolumeArgument = "includeVolume";
     private const string LookbackArgument = "lookbackBars";
     private const string OverlaysArgument = "overlays";
@@ -42,19 +42,28 @@ internal sealed class RenderChartImageTool : IMcpImageTool
     private const string IncludeHistogramArgument = "includeHistogram";
     private const string IncludeSavedDrawingsArgument = "includeSavedDrawings";
     private const string IncludeBarCoordinatesArgument = "includeBarCoordinates";
-    private const string ColorArgument = "color";
-    private const string SeriesColorsArgument = "seriesColors";
-    private const string ThemeModeCurrent = "Current";
-    private const string ThemeModeDark = "Dark";
-    private const string ThemeModeLight = "Light";
+    private const string PresetArgument = ChartImageToolSupport.PresetArgument;
+    private const string SeriesTypeArgument = ChartImageToolSupport.SeriesTypeArgument;
+    private const string NormalizeArgument = ChartImageToolSupport.NormalizeArgument;
+    private const string MinBarsToRenderArgument = ChartImageToolSupport.MinBarsToRenderArgument;
+    private const string BaselineArgument = ChartImageToolSupport.BaselineArgument;
+    private const string MinimalArgument = ChartImageToolSupport.MinimalArgument;
+    private const string YAxisScaleModeArgument = ChartImageToolSupport.YAxisScaleModeArgument;
+    private const string CompactVerticalPaddingPercentArgument = ChartImageToolSupport.CompactVerticalPaddingPercentArgument;
+    private const string ColorArgument = ChartImageToolSupport.ColorArgument;
+    private const string SeriesColorsArgument = ChartImageToolSupport.SeriesColorsArgument;
+    private const string ThemeModeCurrent = ChartImageToolSupport.ThemeModeCurrent;
+    private const string ThemeModeDark = ChartImageToolSupport.ThemeModeDark;
+    private const string ThemeModeLight = ChartImageToolSupport.ThemeModeLight;
     private const string DefaultResolvedFontFamily = "system-default";
     private const string HeaderBrand = "StockAnalyzer";
     private const string BarsListUnit = "index counts bars from 0 (the oldest drawn bar); ";
     private const string CountsUnit = "barCountDrawn, barsOmittedCount and legendEntriesInImage are numbers of bars or entries.";
     private const string IchimokuOmissionNote = "Ichimoku ChikouSpan is omitted because it is non-causal; TenkanSen, KijunSen, SenkouSpanA, SenkouSpanB and the Kumo cloud are drawn.";
     private const string IchimokuFutureNote = "The Senkou spans are plotted ahead of the bar they are calculated from, so the part of the cloud beyond the last drawn bar is not drawn.";
-    private const string BackgroundWhite = "White";
-    private const string BackgroundLightGray = "LightGray";
+    private const string BackgroundWhite = ChartImageToolSupport.BackgroundWhite;
+    private const string BackgroundLightGray = ChartImageToolSupport.BackgroundLightGray;
+    private const string BackgroundTransparent = ChartImageToolSupport.BackgroundTransparent;
     private const string SideBuy = "Buy";
     private const string SideSell = "Sell";
     private const string CalculatorHint = "Use sa_calculate_indicators for this indicator.";
@@ -94,7 +103,7 @@ internal sealed class RenderChartImageTool : IMcpImageTool
     public string Name => "sa_render_chart_image";
 
     public string Description =>
-        $"Renders stored bars as a PNG chart ({AiChartImageStyle.Name} or {ChartRenderProfile.UserSettingsStyleName} style) with volume, overlays, up to {AiChartImageStyle.MaxOscillatorPanels} oscillators, markers, saved drawings, and pixel mapping. Read-only; never mutates Data. " +
+        $"Renders stored bars as a PNG chart ({AiChartImageStyle.Name} or {ChartRenderProfile.UserSettingsStyleName}) with sparklines, date range, overlays, oscillators, markers, drawings, and pixel mapping. Returns Base64 PNG only (use sa_export_chart_images to save). Read-only. " +
         ToolJson.DocLink(Name);
 
     public bool IsHeavy => false;
@@ -102,12 +111,10 @@ internal sealed class RenderChartImageTool : IMcpImageTool
     public string? CompactUsageHint => "Pass includeBarCoordinates: false, smaller width/height, or a smaller barCount.";
 
     public IReadOnlyDictionary<string, string>? MisnamedArgumentHints { get; } = DateArgumentHints.Merge(
-        DateArgumentHints.ForEndDate,
+        DateArgumentHints.ForStartAndEndDate,
         ("indicators", "This tool takes overlays (price-scale indicators) and oscillators (one panel each), not 'indicators'."),
         ("derived", "Derived series are not drawn. " + CalculatorHint),
-        ("completeBarsOnly", "This tool draws the stored bars as they are. " + CalculatorHint),
-        ("outputTailCount", $"This tool draws the last {BarCountArgument} bars."),
-        ("asOfDate", $"This tool names the last-bar date '{EndDateArgument}'."));
+        ("outputTailCount", $"This tool draws the last {BarCountArgument} bars."));
 
     public string? ExampleArgumentsJson =>
         "{\"symbol\":\"7203-T\",\"timeFrame\":\"D1\",\"barCount\":120,\"overlays\":[{\"id\":\"sma25\",\"type\":\"SMA\",\"parameters\":{\"Period\":25}}],\"oscillators\":[{\"id\":\"rsi14\",\"type\":\"RSI\",\"parameters\":{\"Period\":14}}]}";
@@ -117,62 +124,73 @@ internal sealed class RenderChartImageTool : IMcpImageTool
         get
         {
             ToolSchema indicator = ToolSchema.Object()
-                .String("id", "Unique id chosen by the client; the legend and the panels are named by it.", required: true)
-                .String("type", "Indicator type name from sa_get_capabilities (case-insensitive), for example SMA.", required: true)
-                .FreeObject("parameters", "Parameter values by name (case-insensitive), for example {\"Period\": 25}. Names, types and ranges: sa_get_capabilities.")
-                .String("priceSource", "Price the indicator reads (for example Close). Default: the indicator's default.", allowedValues: Enum.GetNames<PriceType>())
-                .String("sourceIndicatorId", "Id of another indicator in this call whose output series is this indicator's input instead of the price.")
-                .String("sourceOutputSeriesName", "Output series of the source indicator (default: its main series).")
-                .String("dynamicPeriodIndicatorId", "Id of another indicator in this call whose output series drives this indicator's adaptive period.")
-                .String("dynamicPeriodOutputSeriesName", "Output series of the dynamic-period indicator (default: its main series).")
-                .String(ColorArgument, "Optional hex color (#RRGGBB or #AARRGGBB) for UserSettings.")
-                .FreeObject(SeriesColorsArgument, "Optional series-to-hex color map for UserSettings.");
+                .String("id", "Unique id for legend and panel.", required: true)
+                .String("type", "Indicator type from sa_get_capabilities.", required: true)
+                .FreeObject("parameters", "Parameter map by name, e.g. {\"Period\":25}.")
+                .String("priceSource", "Input price field (default: indicator default).", allowedValues: Enum.GetNames<PriceType>())
+                .String("sourceIndicatorId", "Source indicator id for chaining.")
+                .String("sourceOutputSeriesName", "Source indicator output series name.")
+                .String("dynamicPeriodIndicatorId", "Adaptive period source indicator id.")
+                .String("dynamicPeriodOutputSeriesName", "Adaptive period output series name.")
+                .String(ColorArgument, "Optional hex color (#RRGGBB or #AARRGGBB).")
+                .FreeObject(SeriesColorsArgument, "Optional series-to-hex color map.");
             ToolSchema marker = ToolSchema.Object()
-                .String("date", $"Date ({ToolJson.DateFormat}) of a drawn bar, exactly as bars lists it.", required: true)
-                .String("side", "Buy draws an upward triangle under the bar, Sell a downward triangle over it.", required: true, allowedValues: new[] { SideBuy, SideSell });
+                .String("date", $"Bar date ({ToolJson.DateFormat}).", required: true)
+                .String("side", "Buy or Sell marker.", required: true, allowedValues: new[] { SideBuy, SideSell });
 
             return ToolSchema.Object()
-                .String(SymbolArgument, "Ticker symbol; '.' and '-' are interchangeable (7203.T and 7203-T are the same).", required: true)
-                .String(TimeFrameArgument, $"Time frame of the bars. Supported: {ToolArgs.SupportedTimeFrameNames}.", required: true, allowedValues: Enum.GetNames<TimeFrame>())
-                .String(EndDateArgument, $"Date ({ToolJson.DateFormat}) of the last bar to draw (inclusive). Default: the latest stored bar.")
+                .String(SymbolArgument, "Ticker symbol ('.' and '-' interchangeable).", required: true)
+                .String(TimeFrameArgument, $"Bar timeframe: {ToolArgs.SupportedTimeFrameNames}.", required: true, allowedValues: Enum.GetNames<TimeFrame>())
+                .String(StartDateArgument, $"First bar date ({ToolJson.DateFormat}, exclusive with barCount).")
+                .String(EndDateArgument, $"Last bar date ({ToolJson.DateFormat}, inclusive). Default latest.")
+                .Boolean(CompleteBarsOnlyArgument, "Drop partial trailing W1/MN1 bar. Default false.")
                 .Integer(
                     BarCountArgument,
-                    $"Bars to draw (the latest ones up to endDate). At most {McpLimitsContract.EffectiveMaxChartImageBars(_limits)}; fewer when the width is small.",
+                    $"Bars to draw up to endDate (max {McpLimitsContract.EffectiveMaxChartImageBars(_limits)}).",
                     defaultValue: McpLimitsContract.EffectiveDefaultChartImageBars(_limits),
                     minimum: 1,
                     maximum: McpLimitsContract.EffectiveMaxChartImageBars(_limits))
-                .Integer(WidthArgument, "Image width in pixels.", defaultValue: _limits.DefaultChartImageWidth, minimum: AiChartImageStyle.MinImageWidthPx, maximum: _limits.MaxChartImageWidth)
-                .Integer(HeightArgument, "Image height in pixels.", defaultValue: _limits.DefaultChartImageHeight, minimum: AiChartImageStyle.MinImageHeightPx, maximum: _limits.MaxChartImageHeight)
-                .Number(AspectRatioPer100Argument, "Aspect ratio R as Width 100 : Height R (10..1000). Requires either width or height, not both.", minimum: ChartImageExportLimits.MinAspectRatioPercent, maximum: ChartImageExportLimits.MaxAspectRatioPercent)
-                .String(BackgroundArgument, $"Background colour: {BackgroundWhite} ({AiChartImageStyle.BackgroundWhiteHex}, default) or {BackgroundLightGray} ({AiChartImageStyle.BackgroundLightGrayHex}).", allowedValues: new[] { BackgroundWhite, BackgroundLightGray })
+                .Integer(WidthArgument, "Image width in pixels.", defaultValue: _limits.DefaultChartImageWidth, minimum: _limits.MinCompactImageWidthPx, maximum: _limits.MaxChartImageWidth)
+                .Integer(HeightArgument, "Image height in pixels.", defaultValue: _limits.DefaultChartImageHeight, minimum: _limits.MinCompactImageHeightPx, maximum: _limits.MaxChartImageHeight)
+                .Number(AspectRatioPer100Argument, "Aspect ratio R as Width 100 : Height R (10..1000).", minimum: ChartImageExportLimits.MinAspectRatioPercent, maximum: ChartImageExportLimits.MaxAspectRatioPercent)
+                .String(BackgroundArgument, "Background: White, LightGray, or Transparent (UserSettings).", allowedValues: ChartImageToolSupport.AllowedBackgroundValues)
                 .String(StyleArgument, "Chart style. Default AiRecognitionV1.", allowedValues: new[] { AiChartImageStyle.Name, ChartRenderProfile.UserSettingsStyleName })
-                .String(ThemeModeArgument, "Theme for UserSettings (exclusive with background). Default Current.", allowedValues: new[] { ThemeModeCurrent, ThemeModeDark, ThemeModeLight })
-                .Boolean(IncludeHeaderArgument, "Draw header band (UserSettings default true; invalid on AiRecognitionV1).")
-                .Boolean(IncludeVolumeArgument, "Draw the volume panel under the price panel. Default true.")
-                .Boolean(IncludeHistogramArgument, "Also draw the histogram series of each oscillator (for example the MACD histogram) as bars from zero behind its lines. Default false.")
-                .Boolean(IncludeSavedDrawingsArgument, $"Also draw the user's saved horizontal lines, vertical lines, trend lines, rays and parallel channels on the price panel in the fixed colour {AiChartImageStyle.SavedDrawingHex} (the drawings of the same daily, weekly or monthly chart). Default false.")
-                .Boolean(IncludeBarCoordinatesArgument, $"Include per-bar pixel coordinate entries in bars array; false saves tokens. Default {(_compactDefaults ? "false" : "true")}.")
+                .String(ThemeModeArgument, "Theme for UserSettings. Default Current.", allowedValues: new[] { ThemeModeCurrent, ThemeModeDark, ThemeModeLight })
+                .Boolean(IncludeHeaderArgument, "Draw header band (UserSettings default true).")
+                .Boolean(IncludeVolumeArgument, "Draw volume panel. Default true (false for Sparkline/None).")
+                .Boolean(IncludeHistogramArgument, "Draw oscillator histogram bars. Default false.")
+                .Boolean(IncludeSavedDrawingsArgument, "Draw saved user chart drawings. Default false.")
+                .Boolean(IncludeBarCoordinatesArgument, $"Include bars coordinate array. Default {(_compactDefaults ? "false" : "true")}.")
+                .String(PresetArgument, "Layout preset (Sparkline; UserSettings only).", allowedValues: ChartImageToolSupport.AllowedPresetValues)
+                .String(SeriesTypeArgument, "Primary series: Candlestick, CloseLine, CloseArea, None.", allowedValues: ChartImageToolSupport.AllowedSeriesTypeValues)
+                .String(NormalizeArgument, "Normalization: None, Index100, PercentChange.", allowedValues: ChartImageToolSupport.AllowedNormalizeValues)
+                .Integer(MinBarsToRenderArgument, "Minimum bars for normalized series (2..60).", defaultValue: _limits.MinBarsToRenderNormalized, minimum: 2, maximum: 60)
+                .NestedObject(BaselineArgument, "Horizontal baseline split options.", ChartImageToolSupport.BuildBaselineSchema())
+                .NestedObject(MinimalArgument, "Chrome visibility and outer padding options.", ChartImageToolSupport.BuildMinimalSchema())
+                .String(YAxisScaleModeArgument, "Standalone indicator Y-axis: IndicatorAuto or PriceRange.", allowedValues: ChartImageToolSupport.AllowedYAxisScaleModeValues)
+                .Number(CompactVerticalPaddingPercentArgument, "Compact vertical padding percent (0..20).", minimum: 0m, maximum: 20m)
                 .Integer(
                     LookbackArgument,
-                    $"Stored bars loaded up to endDate for indicator/drawing calculations. Default and max {_limits.MaxCandlesPerRequest}.",
+                    $"Stored bars loaded for indicator calculations (max {_limits.MaxCandlesPerRequest}).",
                     defaultValue: _limits.MaxCandlesPerRequest,
                     minimum: 1,
                     maximum: _limits.MaxCandlesPerRequest)
-                .ObjectArray(OverlaysArgument, $"Indicators drawn on the price panel (price-scale types, for example SMA, EMA, BB). At most {_limits.MaxImageOverlays}.", indicator)
-                .ObjectArray(OscillatorsArgument, $"Indicators that get a panel each (for example RSI, MACD). At most {AiChartImageStyle.MaxOscillatorPanels}.", indicator)
-                .ObjectArray(MarkersArgument, $"Buy/sell markers on drawn bars. At most {_limits.MaxImageMarkers}.", marker)
-                .Boolean(SymbolResolver.AllowUnregisteredArgument, "Also accept a symbol that is not in the ticker list but has stored daily bars (named in warnings). Default false.")
+                .ObjectArray(OverlaysArgument, $"Price-scale overlay indicators (max {_limits.MaxImageOverlays}).", indicator)
+                .ObjectArray(OscillatorsArgument, $"Oscillator panel indicators (max {AiChartImageStyle.MaxOscillatorPanels}).", indicator)
+                .ObjectArray(MarkersArgument, $"Buy/sell markers on drawn bars (max {_limits.MaxImageMarkers}).", marker)
+                .Boolean(SymbolResolver.AllowUnregisteredArgument, "Accept unregistered symbols with stored daily bars. Default false.")
                 .Build();
         }
     }
 
     public async Task<ToolImageResult> InvokeImageAsync(JsonElement arguments, CancellationToken cancellationToken)
     {
-        // ---- cheap checks first: scalar arguments, then the shape and count of the lists, then the size, then stored data ----
         bool allowUnregistered = ToolArgs.Boolean(arguments, SymbolResolver.AllowUnregisteredArgument) ?? false;
         TimeFrame timeFrame = ToolArgs.SupportedTimeFrame(arguments, TimeFrameArgument);
+        DateOnly? startDate = ToolArgs.Date(arguments, StartDateArgument);
         DateOnly? endDate = ToolArgs.Date(arguments, EndDateArgument);
-        bool includeVolume = ToolArgs.Boolean(arguments, IncludeVolumeArgument) ?? true;
+        bool completeBarsOnly = ToolArgs.Boolean(arguments, CompleteBarsOnlyArgument) ?? false;
+        bool? explicitIncludeVolume = ToolArgs.Boolean(arguments, IncludeVolumeArgument);
         bool includeHistogram = ToolArgs.Boolean(arguments, IncludeHistogramArgument) ?? false;
         bool includeSavedDrawings = ToolArgs.Boolean(arguments, IncludeSavedDrawingsArgument) ?? false;
         bool includeBarCoordinates = ToolArgs.Boolean(arguments, IncludeBarCoordinatesArgument) ?? !_compactDefaults;
@@ -180,44 +198,96 @@ internal sealed class RenderChartImageTool : IMcpImageTool
         string? styleRaw = ToolArgs.String(arguments, StyleArgument);
         bool isUserSettings = ChartImageToolSupport.ParseStyle(styleRaw, defaultUserSettings: false);
         string? backgroundRaw = ToolArgs.String(arguments, BackgroundArgument);
+        AiChartBackground? explicitBackground = ChartImageToolSupport.ParseBackground(backgroundRaw, isUserSettings);
         string? themeModeRaw = ToolArgs.String(arguments, ThemeModeArgument);
         bool? includeHeaderArg = ToolArgs.Boolean(arguments, IncludeHeaderArgument);
-        (ChartAppearanceThemeRequest themeRequest, bool effectiveIncludeHeader) = ChartImageToolSupport.ResolveStyleOptions(
-            isUserSettings,
-            backgroundRaw,
-            themeModeRaw,
-            includeHeaderArg);
-
-        bool lightGray = string.Equals(backgroundRaw, BackgroundLightGray, StringComparison.Ordinal);
-        int barCount = ToolArgs.PositiveWithin(arguments, BarCountArgument, McpLimitsContract.EffectiveDefaultChartImageBars(_limits), McpLimitsContract.EffectiveMaxChartImageBars(_limits));
-        decimal? aspectRatioPer100 = ToolArgs.Decimal(arguments, AspectRatioPer100Argument);
-        (int width, int height) = ChartImageSizeResolver.Resolve(
-            ToolArgs.Integer(arguments, WidthArgument),
-            ToolArgs.Integer(arguments, HeightArgument),
-            aspectRatioPer100,
-            _limits.DefaultChartImageWidth,
-            AiChartImageStyle.MinImageWidthPx,
-            _limits.MaxChartImageWidth,
-            _limits.DefaultChartImageHeight,
-            AiChartImageStyle.MinImageHeightPx,
-            _limits.MaxChartImageHeight);
-        int lookback = ToolArgs.PositiveWithin(arguments, LookbackArgument, _limits.MaxCandlesPerRequest, _limits.MaxCandlesPerRequest);
-        if (ToolArgs.Integer(arguments, LookbackArgument) is not null && lookback < barCount)
-        {
-            throw new ToolException(
-                ToolErrorCodes.InvalidArgument,
-                $"'{LookbackArgument}' ({lookback}) is smaller than '{BarCountArgument}' ({barCount}).",
-                LookbackArgument,
-                $"Give at least {barCount}, or omit {LookbackArgument}.");
-        }
 
         List<JsonElement> overlayItems = ChartImageToolSupport.ReadItems(arguments, OverlaysArgument, _limits.MaxImageOverlays);
         List<JsonElement> oscillatorItems = ChartImageToolSupport.ReadItems(arguments, OscillatorsArgument, AiChartImageStyle.MaxOscillatorPanels);
         List<JsonElement> markerItems = ChartImageToolSupport.ReadItems(arguments, MarkersArgument, _limits.MaxImageMarkers);
-        CheckSize(width, height, barCount, includeVolume, oscillatorItems.Count, headerHeightPx: 0);
 
-        // ---- the indicators: bound exactly as sa_calculate_indicators binds them, then checked against what an image can draw ----
-        // This needs the catalogue only, so it runs before the symbol is looked up and before any bar is read: a request that cannot be drawn is refused without touching stored data.
+        ParsedChartExtensionOptions ext = ChartImageToolSupport.ParseExtensionOptions(
+            arguments,
+            isUserSettings,
+            explicitBackground,
+            _limits,
+            explicitIncludeVolume,
+            includeSavedDrawings,
+            markerItems.Count,
+            overlayItems.Count,
+            oscillatorItems.Count,
+            exportIndicatorsSeparately: false,
+            isBatchExport: false);
+
+        (ChartAppearanceThemeRequest themeRequest, bool effectiveIncludeHeader) = ChartImageToolSupport.ResolveStyleOptions(
+            isUserSettings,
+            backgroundRaw,
+            themeModeRaw,
+            includeHeaderArg,
+            ext.Preset);
+
+        bool includeVolume = explicitIncludeVolume
+            ?? (ext.SeriesType == AiChartPrimarySeriesType.None || ext.Preset == AiChartPreset.Sparkline ? false : true);
+
+        long? explicitBarCountArg = ToolArgs.Integer(arguments, BarCountArgument);
+        if (startDate.HasValue && explicitBarCountArg.HasValue)
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                $"'{StartDateArgument}' and '{BarCountArgument}' are mutually exclusive.",
+                StartDateArgument,
+                $"Provide either '{StartDateArgument}' or '{BarCountArgument}', not both.");
+        }
+
+        if (startDate.HasValue && endDate.HasValue && startDate.Value > endDate.Value)
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                $"'{StartDateArgument}' must be on or before '{EndDateArgument}'.",
+                StartDateArgument);
+        }
+
+        int effectiveMaxBars = McpLimitsContract.EffectiveMaxChartImageBars(_limits);
+        int defaultBars = ext.Preset == AiChartPreset.Sparkline
+            ? McpLimitsContract.EffectiveDefaultNormalizationBars(_limits)
+            : McpLimitsContract.EffectiveDefaultChartImageBars(_limits);
+        int? requestedBarCount = startDate.HasValue
+            ? null
+            : ToolArgs.PositiveWithin(arguments, BarCountArgument, defaultBars, effectiveMaxBars);
+
+        decimal? aspectRatioPer100 = ToolArgs.Decimal(arguments, AspectRatioPer100Argument);
+        (int width, int height, bool isCompact) = ChartImageSizeResolver.ResolveWithCompactMode(
+            ToolArgs.Integer(arguments, WidthArgument),
+            ToolArgs.Integer(arguments, HeightArgument),
+            aspectRatioPer100,
+            _limits,
+            ext.Preset,
+            isUserSettings);
+
+        bool explicitLookback = ToolArgs.Integer(arguments, LookbackArgument) is not null;
+        int lookback = ToolArgs.PositiveWithin(arguments, LookbackArgument, _limits.MaxCandlesPerRequest, _limits.MaxCandlesPerRequest);
+        if (explicitLookback && requestedBarCount.HasValue && lookback < requestedBarCount.Value)
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                $"'{LookbackArgument}' ({lookback}) is smaller than '{BarCountArgument}' ({requestedBarCount.Value}).",
+                LookbackArgument,
+                $"Give at least {requestedBarCount.Value}, or omit {LookbackArgument}.");
+        }
+
+        AiChartLayoutOptions? preflightLayout = ChartImageToolSupport.BuildLayoutOptions(
+            ext,
+            isUserSettings,
+            isCompact,
+            snapshot: null,
+            _limits,
+            requestedBarCount,
+            effectiveIncludeHeader);
+        if (requestedBarCount.HasValue)
+        {
+            CheckSize(width, height, requestedBarCount.Value, includeVolume, oscillatorItems.Count, headerHeightPx: 0, preflightLayout);
+        }
+
         var bindItems = overlayItems.Select((item, i) => (item, $"{OverlaysArgument}[{i}]"))
             .Concat(oscillatorItems.Select((item, i) => (item, $"{OscillatorsArgument}[{i}]")))
             .ToList();
@@ -238,6 +308,11 @@ internal sealed class RenderChartImageTool : IMcpImageTool
         ChartRenderProfile? userProfile = null;
         try
         {
+            AiChartBackground effectiveBackground = ChartImageToolSupport.ResolveEffectiveBackground(
+                isUserSettings,
+                explicitBackground,
+                snapshot: null);
+
             if (isUserSettings)
             {
                 if (_appearanceSource is null)
@@ -260,11 +335,30 @@ internal sealed class RenderChartImageTool : IMcpImageTool
                         hint: $"Check user chart appearance settings files, or use style '{AiChartImageStyle.Name}'.");
                 }
 
-                userProfile = ChartRenderProfile.CreateUserSettings(appearanceSnapshot, _limits.ChartImageFontFamily, effectiveIncludeHeader);
-                if (userProfile.HeaderHeightPx > 0)
-                {
-                    CheckSize(width, height, barCount, includeVolume, oscillatorItems.Count, userProfile.HeaderHeightPx);
-                }
+                effectiveBackground = ChartImageToolSupport.ResolveEffectiveBackground(
+                    isUserSettings,
+                    explicitBackground,
+                    appearanceSnapshot);
+                userProfile = ChartRenderProfile.CreateUserSettings(
+                    appearanceSnapshot,
+                    _limits.ChartImageFontFamily,
+                    effectiveIncludeHeader,
+                    effectiveBackground);
+            }
+
+            AiChartLayoutOptions? layoutOptions = ChartImageToolSupport.BuildLayoutOptions(
+                ext,
+                isUserSettings,
+                isCompact,
+                appearanceSnapshot,
+                _limits,
+                requestedBarCount,
+                effectiveIncludeHeader);
+
+            int headerHeightPx = userProfile?.HeaderHeightPx ?? 0;
+            if (requestedBarCount.HasValue && headerHeightPx > 0)
+            {
+                CheckSize(width, height, requestedBarCount.Value, includeVolume, oscillatorItems.Count, headerHeightPx, layoutOptions);
             }
 
             var warnings = new List<string>();
@@ -275,49 +369,87 @@ internal sealed class RenderChartImageTool : IMcpImageTool
                 warnings.Add(SymbolResolver.OffListWarning(new[] { symbol }));
             }
 
-            // ---- the bars: the whole calculation window when indicators or saved drawings are drawn (the chart places a drawing by every loaded bar), else only the drawn bars ----
-            int count = requests.Count > 0 || includeSavedDrawings ? lookback : barCount;
-            List<CandleData> loaded;
-            if (endDate is { } asOf)
-            {
-                loaded = await _loader.LoadUpToAsync(symbol, timeFrame, asOf, count, cancellationToken).ConfigureAwait(false);
-                if (loaded.Count == 0)
-                {
-                    throw new ToolException(
-                        ToolErrorCodes.InsufficientMarketData,
-                        $"No stored {timeFrame} bars exist on or before {asOf.ToString(ToolJson.DateFormat, CultureInfo.InvariantCulture)} for {symbol}.",
-                        EndDateArgument);
-                }
-            }
-            else
-            {
-                (loaded, _) = await _loader.LoadAsync(symbol, timeFrame, count, cancellationToken).ConfigureAwait(false);
-                if (loaded.Count == 0)
-                {
-                    throw new ToolException(ToolErrorCodes.InsufficientMarketData, $"No stored {timeFrame} bars exist for {symbol}.", SymbolArgument);
-                }
-            }
-
             var notes = new List<string>
             {
                 "Do not read prices from the picture: take numbers from bars and from sa_calculate_indicators.",
             };
-            int drawn = Math.Min(barCount, loaded.Count);
-            int windowStart = loaded.Count - drawn;
-            if (drawn < barCount)
+
+            List<CandleData> loaded;
+            int windowStart;
+            int drawn;
+            if (startDate.HasValue || completeBarsOnly)
             {
-                notes.Add($"Only {loaded.Count} bars are stored in this window, so {drawn} bars are drawn instead of the {barCount} asked for.");
+                int loadCount = startDate.HasValue
+                    ? lookback
+                    : (requests.Count > 0 || includeSavedDrawings ? lookback : requestedBarCount!.Value);
+                CandleRangeWindowResult rangeWindow = await _loader.LoadInRangeAsync(
+                    symbol,
+                    timeFrame,
+                    startDate,
+                    endDate,
+                    requestedBarCount,
+                    loadCount,
+                    effectiveMaxBars,
+                    explicitLookback,
+                    completeBarsOnly,
+                    cancellationToken).ConfigureAwait(false);
+                loaded = rangeWindow.LoadedBars;
+                windowStart = rangeWindow.WindowStart;
+                drawn = rangeWindow.DrawnCount;
+                if (requestedBarCount.HasValue && drawn < requestedBarCount.Value)
+                {
+                    notes.Add($"Only {loaded.Count} bars are stored in this window, so {drawn} bars are drawn instead of the {requestedBarCount.Value} asked for.");
+                }
+            }
+            else
+            {
+                int count = requests.Count > 0 || includeSavedDrawings ? lookback : requestedBarCount!.Value;
+                if (endDate is { } asOf)
+                {
+                    loaded = await _loader.LoadUpToAsync(symbol, timeFrame, asOf, count, cancellationToken).ConfigureAwait(false);
+                    if (loaded.Count == 0)
+                    {
+                        throw new ToolException(
+                            ToolErrorCodes.InsufficientMarketData,
+                            $"No stored {timeFrame} bars exist on or before {asOf.ToString(ToolJson.DateFormat, CultureInfo.InvariantCulture)} for {symbol}.",
+                            EndDateArgument);
+                    }
+                }
+                else
+                {
+                    (loaded, _) = await _loader.LoadAsync(symbol, timeFrame, count, cancellationToken).ConfigureAwait(false);
+                    if (loaded.Count == 0)
+                    {
+                        throw new ToolException(ToolErrorCodes.InsufficientMarketData, $"No stored {timeFrame} bars exist for {symbol}.", SymbolArgument);
+                    }
+                }
+
+                drawn = Math.Min(requestedBarCount!.Value, loaded.Count);
+                windowStart = loaded.Count - drawn;
+                if (drawn < requestedBarCount.Value)
+                {
+                    notes.Add($"Only {loaded.Count} bars are stored in this window, so {drawn} bars are drawn instead of the {requestedBarCount.Value} asked for.");
+                }
+            }
+
+            if (startDate.HasValue)
+            {
+                CheckSize(width, height, drawn, includeVolume, oscillatorItems.Count, headerHeightPx, layoutOptions);
             }
 
             List<CandleData> drawnCandles = loaded.GetRange(windowStart, drawn);
 
-            // ---- calculate on the whole window, cut the drawn window afterwards ----
             var overlays = new List<AiChartOverlay>();
             var oscillators = new List<AiChartOscillator>();
             var drawnIndicatorSpecs = new List<(string Id, string Type, string Panel, JsonElement Item, IReadOnlyList<string> SeriesNames)>();
             if (requests.Count > 0)
             {
-                List<CoreCandleData> core = loaded.Select(c => new CoreCandleData(c.Timestamp, c.Open, c.High, c.Low, c.Close, c.Volume)).ToList();
+                var core = new CoreCandleData[loaded.Count];
+                for (int cIdx = 0; cIdx < loaded.Count; cIdx++)
+                {
+                    CandleData candle = loaded[cIdx];
+                    core[cIdx] = new CoreCandleData(candle.Timestamp, candle.Open, candle.High, candle.Low, candle.Close, candle.Volume);
+                }
                 Dictionary<string, IIndicatorResult> results = await CalculateAsync(core, requests.Select(r => r.Settings).ToList(), timeFrame, endDate, cancellationToken).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
                 for (int i = 0; i < requests.Count; i++)
@@ -339,6 +471,13 @@ internal sealed class RenderChartImageTool : IMcpImageTool
                         : AiChartSeriesSelector.Select(type, result, windowStart, drawn, request.Settings.ParameterObject);
                     if (selected.Count == 0)
                     {
+                        if (ext.SeriesType == AiChartPrimarySeriesType.None)
+                        {
+                            throw new ToolException(
+                                ToolErrorCodes.InsufficientMarketData,
+                                $"'{request.Id}' ({request.Entry.Type}) has no non-null values in the drawn window.");
+                        }
+
                         notes.Add($"'{request.Id}' ({request.Entry.Type}) has no value to draw in the drawn window (the stored history may be shorter than its warm-up), so it is not drawn.");
                         continue;
                     }
@@ -391,7 +530,6 @@ internal sealed class RenderChartImageTool : IMcpImageTool
                 }
             }
 
-            // ---- markers: the date must be the date of a drawn bar ----
             var markers = new List<AiChartMarker>();
             var markerEcho = new List<(string Date, string Side, int Index)>();
             for (int i = 0; i < markerItems.Count; i++)
@@ -418,7 +556,6 @@ internal sealed class RenderChartImageTool : IMcpImageTool
                 markerEcho.Add((text, side, index));
             }
 
-            // ---- saved drawings: read last, because they are placed on the drawn bars ----
             ImageSavedDrawingSelection savedSelection = ImageSavedDrawingSelection.Empty;
             if (includeSavedDrawings)
             {
@@ -454,25 +591,39 @@ internal sealed class RenderChartImageTool : IMcpImageTool
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            var request2 = new AiChartImageRequest(
+            var renderRequest = new AiChartImageRequest(
                 drawnCandles,
                 width,
                 height,
-                lightGray ? AiChartBackground.LightGray : AiChartBackground.White,
+                effectiveBackground,
                 includeVolume,
                 overlays,
                 oscillators,
                 markers,
                 includeSavedDrawings ? savedDrawings.Select(d => d.Drawing).ToList() : null,
                 PriceScaleType.Linear,
-                headerMetadata);
-            AiChartImageResult image = isUserSettings
-                ? AiChartImageRenderer.Render(request2, userProfile!, cancellationToken)
-                : AiChartImageRenderer.Render(request2, cancellationToken);
+                headerMetadata,
+                layoutOptions);
+
+            AiChartImageResult image;
+            try
+            {
+                image = isUserSettings
+                    ? AiChartImageRenderer.Render(renderRequest, userProfile!, cancellationToken)
+                    : AiChartImageRenderer.Render(renderRequest, cancellationToken);
+            }
+            catch (AiChartRenderException ex)
+            {
+                throw ChartImageToolSupport.MapRenderException(ex);
+            }
 
             if (isUserSettings)
             {
                 ChartImageToolSupport.AddUniqueWarnings(warnings, appearanceSnapshot!.Warnings);
+                ChartImageToolSupport.AddUniqueWarnings(warnings, image.Warnings);
+            }
+            else
+            {
                 ChartImageToolSupport.AddUniqueWarnings(warnings, image.Warnings);
             }
 
@@ -484,6 +635,10 @@ internal sealed class RenderChartImageTool : IMcpImageTool
                     notes.Add($"{outside.ToString(CultureInfo.InvariantCulture)} saved drawing(s) lie outside the visible part of the price panel and leave no pixels.");
                 }
             }
+
+            string? standaloneIndicatorId = ext.SeriesType == AiChartPrimarySeriesType.None && drawnIndicatorSpecs.Count == 1
+                ? drawnIndicatorSpecs[0].Id
+                : null;
 
             UserSettingsVerification? verification = null;
             if (isUserSettings)
@@ -500,7 +655,13 @@ internal sealed class RenderChartImageTool : IMcpImageTool
                     height,
                     drawnCandles.Count,
                     drawnIndicatorSpecs,
-                    image.Legend);
+                    image.Legend,
+                    startDate,
+                    endDate,
+                    completeBarsOnly,
+                    layoutOptions,
+                    effectiveBackground,
+                    standaloneIndicatorId);
                 string resolvedFontFamily = string.IsNullOrWhiteSpace(_limits.ChartImageFontFamily)
                     ? DefaultResolvedFontFamily
                     : _limits.ChartImageFontFamily.Trim();
@@ -525,8 +686,11 @@ internal sealed class RenderChartImageTool : IMcpImageTool
                 overlays.Any(o => o.Shape == AiChartLineShape.Dots),
                 includeSavedDrawings && endDate is not null ? savedSelection.AfterEndDate : null,
                 includeBarCoordinates,
-                verification);
-            string json = ToolJson.Build(writer => WriteResult(writer, symbol, timeFrame, endDate, lightGray, includeVolume, image, markerEcho, notes, warnings, extras));
+                verification,
+                startDate,
+                completeBarsOnly,
+                effectiveBackground);
+            string json = ToolJson.Build(writer => WriteResult(writer, symbol, timeFrame, endDate, includeVolume, image, markerEcho, notes, warnings, extras));
             return new ToolImageResult(json, image.Png);
         }
         finally
@@ -572,7 +736,6 @@ internal sealed class RenderChartImageTool : IMcpImageTool
         return ImageSavedDrawings.Select(read, loaded.Select(c => c.Timestamp).ToList(), firstDrawnIndex, _limits.MaxImageSavedDrawings, endDate, notes, warnings);
     }
 
-    /// <summary>Verification metadata emitted only for UserSettings responses.</summary>
     private sealed record UserSettingsVerification(
         ChartRenderPalette Palette,
         string StyleHash,
@@ -581,7 +744,6 @@ internal sealed class RenderChartImageTool : IMcpImageTool
         IReadOnlyList<string> AppliedIndicators,
         int DrawnObjectCount);
 
-    /// <summary>What the opt-in extras added to the picture, for the answer.</summary>
     private sealed record ImageExtras(
         bool IncludeHistogram,
         bool IncludeSavedDrawings,
@@ -591,12 +753,21 @@ internal sealed class RenderChartImageTool : IMcpImageTool
         bool HasDots,
         int? SavedDrawingsAfterEndDate,
         bool IncludeBarCoordinates,
-        UserSettingsVerification? UserSettings);
+        UserSettingsVerification? UserSettings,
+        DateOnly? StartDate,
+        bool CompleteBarsOnly,
+        AiChartBackground EffectiveBackground);
 
-    private void CheckSize(int width, int height, int barCount, bool includeVolume, int oscillatorCount, int headerHeightPx = 0)
-        => ChartImageToolSupport.ValidateLayoutSize(width, height, barCount, includeVolume, oscillatorCount, headerHeightPx, _limits, includeDetailedHints: true);
+    private void CheckSize(
+        int width,
+        int height,
+        int barCount,
+        bool includeVolume,
+        int oscillatorCount,
+        int headerHeightPx = 0,
+        AiChartLayoutOptions? layoutOptions = null)
+        => ChartImageToolSupport.ValidateLayoutSize(width, height, barCount, includeVolume, oscillatorCount, headerHeightPx, _limits, includeDetailedHints: true, layoutOptions);
 
-    /// <summary>What an image can draw: no second symbol, no types with a special chart rendering, and the right list for the indicator (decided by the chart's own overlay flag of its settings).</summary>
     private void CheckDrawable(RequestedIndicator request, IReadOnlyList<RequestedIndicator> requests, bool isOverlay)
     {
         var type = Enum.Parse<IndicatorType>(request.Entry.Type);
@@ -643,10 +814,6 @@ internal sealed class RenderChartImageTool : IMcpImageTool
         }
     }
 
-    /// <summary>
-    /// True for the one look-ahead the image draws around: the ChikouSpan of an Ichimoku that takes no other indicator as input. The image leaves that series out (and says so), and the four
-    /// causal lines are drawn; an Ichimoku that is fed by another indicator keeps the refusal of that chain.
-    /// </summary>
     private static bool IsOmittedIchimokuChikou(IndicatorType type, RequestedIndicator request, IndicatorChainPlan.NonCausalCause cause)
         => type == IndicatorType.Ichimoku
            && ReferenceEquals(cause.Origin, request)
@@ -654,11 +821,6 @@ internal sealed class RenderChartImageTool : IMcpImageTool
            && request.SourceId is null
            && request.DynamicId is null;
 
-    /// <summary>
-    /// The refusal of an indicator whose values at a bar depend on later bars (owner decision M-1 = A, M-1b = the one list of the backtest eligibility rule and the chain rule of
-    /// sa_calculate_indicators). The param is the key that carries the cause: <c>type</c> of the indicator that looks ahead, or the <c>sourceIndicatorId</c> /
-    /// <c>dynamicPeriodIndicatorId</c> of the indicator that takes such an indicator as input; the message names the indicator that looks ahead.
-    /// </summary>
     private static ToolException NonCausalRefusal(RequestedIndicator request, IndicatorChainPlan.NonCausalCause cause)
     {
         string origin = $"'{cause.Origin.Id}' ({cause.Origin.Entry.Type})";
@@ -672,7 +834,6 @@ internal sealed class RenderChartImageTool : IMcpImageTool
             $"{CalculatorHint} It returns the values and lists the series that look ahead in nonCausalSeries. For swing pivots with the date each was confirmed use sa_analyze_market_structure.");
     }
 
-    /// <summary>One calculation through the gateway; a gateway that checks the token between indicators gets it (as sa_calculate_indicators does).</summary>
     private Task<Dictionary<string, IIndicatorResult>> CalculateAsync(
         IReadOnlyList<CoreCandleData> candles,
         IReadOnlyList<CoreIndicatorSettings> settings,
@@ -685,7 +846,6 @@ internal sealed class RenderChartImageTool : IMcpImageTool
                 ? cancellable.CalculateIndicatorsAsync(candles, settings, null, cancellationToken)
                 : _gateway.CalculateIndicatorsAsync(candles, settings, null);
 
-    /// <summary>The saved drawings that left pixels, in the saved order: the object, its kind, its control points as saved (date, price) with their image pixels.</summary>
     private static void WriteSavedDrawings(Utf8JsonWriter writer, AiChartImageResult image, IReadOnlyList<ImageSavedDrawing> drawings)
     {
         writer.WriteStartArray("drawingsDrawn");
@@ -719,7 +879,6 @@ internal sealed class RenderChartImageTool : IMcpImageTool
         string symbol,
         TimeFrame timeFrame,
         DateOnly? endDate,
-        bool lightGray,
         bool includeVolume,
         AiChartImageResult image,
         IReadOnlyList<(string Date, string Side, int Index)> markers,
@@ -732,9 +891,19 @@ internal sealed class RenderChartImageTool : IMcpImageTool
         writer.WriteString("style", userSettings is not null ? ChartRenderProfile.UserSettingsStyleName : AiChartImageStyle.Name);
         writer.WriteString("symbol", symbol);
         writer.WriteString("timeFrame", timeFrame.ToString());
+        if (extras.StartDate is { } start)
+        {
+            writer.WriteString("startDate", start.ToString(ToolJson.DateFormat, CultureInfo.InvariantCulture));
+        }
+
         if (endDate is { } end)
         {
             writer.WriteString("endDate", end.ToString(ToolJson.DateFormat, CultureInfo.InvariantCulture));
+        }
+
+        if (extras.CompleteBarsOnly)
+        {
+            writer.WriteBoolean("completeBarsOnly", true);
         }
 
         writer.WriteString("mimeType", IMcpImageTool.PngMimeType);
@@ -742,9 +911,11 @@ internal sealed class RenderChartImageTool : IMcpImageTool
         writer.WriteNumber("heightPx", image.HeightPx);
         writer.WriteString(
             "background",
-            userSettings is not null
-                ? (userSettings.Palette.IsDark ? "dark" : "light")
-                : (lightGray ? BackgroundLightGray : BackgroundWhite));
+            extras.EffectiveBackground == AiChartBackground.Transparent
+                ? BackgroundTransparent
+                : userSettings is not null
+                    ? (userSettings.Palette.IsDark ? "dark" : "light")
+                    : (extras.EffectiveBackground == AiChartBackground.LightGray ? BackgroundLightGray : BackgroundWhite));
         writer.WriteBoolean("includeVolume", includeVolume);
         if (extras.IncludeHistogram)
         {
@@ -759,6 +930,15 @@ internal sealed class RenderChartImageTool : IMcpImageTool
         writer.WriteNumber("barCountDrawn", image.Bars.Count);
         writer.WriteString("firstBarDate", ToolJson.FormatDate(image.Bars[0].Date));
         writer.WriteString("lastBarDate", ToolJson.FormatDate(image.Bars[^1].Date));
+        if (image.NormalizationBaseClose is { } baseClose)
+        {
+            writer.WriteNumber("normalizationBaseClose", baseClose);
+        }
+
+        if (image.ResolvedBaseline is { } resolvedBaseline)
+        {
+            writer.WriteNumber("resolvedBaseline", resolvedBaseline);
+        }
 
         writer.WriteStartObject("colors");
         if (userSettings is not null)
@@ -945,9 +1125,7 @@ internal sealed class RenderChartImageTool : IMcpImageTool
         writer.WriteStartObject("units");
         writer.WriteString("pixels", "Image pixels; origin at the top left; pixel-edge coordinates, so the pixel that holds (x, y) is (floor x, floor y); rounded to 2 decimals (names ending in Px).");
         writer.WriteString("prices", "The unit of the stored prices (priceMin, priceMax and the price panel values).");
-        // Without the bars list the sentence on the list is left out and the sentence on the counts (which are always written) stays.
         writer.WriteString("bars", extras.IncludeBarCoordinates ? BarsListUnit + CountsUnit : CountsUnit);
-
         writer.WriteString("dates", $"Calendar dates ({ToolJson.DateFormat}); a weekly or monthly bar is dated by its first day.");
         writer.WriteEndObject();
 

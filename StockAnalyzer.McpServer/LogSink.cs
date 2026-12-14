@@ -21,6 +21,14 @@ internal sealed class LogSink
         }
     }
 
+    public void Warning(string message)
+    {
+        if (!_quiet)
+        {
+            Write("WARN", message);
+        }
+    }
+
     public void Error(string message) => Write("ERROR", message);
 
     private void Write(string level, string message)

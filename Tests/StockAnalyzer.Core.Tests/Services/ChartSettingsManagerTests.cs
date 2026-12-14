@@ -1,7 +1,11 @@
+using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Models.Settings;
 using System;
 using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -181,5 +185,274 @@ public class ChartSettingsManagerTests
 
         var highRatio = (raw with { ExportImageAspectRatioPercent = 2000m }).Validate();
         Assert.Equal(1000m, highRatio.ExportImageAspectRatioPercent);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_WhenDataStorageIsReadOnly_SkipsDiskWriteAndUpdatesMemory()
+    {
+        string testPath = Path.Combine(Path.GetTempPath(), $"test_readonly_settings_{Guid.NewGuid():N}.json");
+        try
+        {
+            var readOnlyState = new StockAnalyzer.Core.Common.DataStorageState(
+                new StockAnalyzer.Core.Common.DataStorageStatus(
+                    IsWritable: false,
+                    Reason: StockAnalyzer.Core.Common.DataStorageReadOnlyReason.DataRootNotWritable,
+                    DataRoot: Path.GetTempPath(),
+                    Detail: "Read-only test"));
+
+            var manager = new ChartSettingsManager(testPath, logger: null, dataStorageState: readOnlyState);
+            bool changedFired = false;
+            manager.SettingsChanged += () => changedFired = true;
+
+            await manager.UpdateAsync(new GlobalChartSettings
+            {
+                ExportExtension = new ChartExportExtensionSettings
+                {
+                    UseTransparentBackground = true,
+                    DefaultNormalizationBars = 60
+                }
+            });
+
+            Assert.True(changedFired);
+            Assert.False(File.Exists(testPath));
+            Assert.NotNull(manager.Current.ExportExtension);
+            Assert.True(manager.Current.ExportExtension!.UseTransparentBackground);
+            Assert.Equal(60, manager.Current.ExportExtension.DefaultNormalizationBars);
+        }
+        finally
+        {
+            if (File.Exists(testPath)) File.Delete(testPath);
+            if (File.Exists(testPath + ".bak")) File.Delete(testPath + ".bak");
+        }
+    }
+
+    [Fact]
+    public async Task UpdateAsync_AndLoadAsync_ShouldPersistExportExtensionSettings()
+    {
+        string testPath = Path.Combine(Path.GetTempPath(), $"test_ext_settings_{Guid.NewGuid():N}.json");
+        try
+        {
+            var manager = new ChartSettingsManager(testPath);
+            await manager.UpdateAsync(new GlobalChartSettings
+            {
+                ExportExtension = new ChartExportExtensionSettings
+                {
+                    UseTransparentBackground = true,
+                    TargetMode = StockAnalyzer.Core.Models.Export.ChartExportTargetMode.SelectedIndicator,
+                    IndicatorYAxisScaleMode = "PriceRange",
+                    DefaultNormalizationBars = 45,
+                    BaselineAboveColor = "#00AA55",
+                    BaselineBelowColor = "#CC2233",
+                    BaselineLineColor = "#AAAAAA",
+                    BaselineLineStyle = "Solid"
+                }
+            });
+
+            var reloaded = new ChartSettingsManager(testPath);
+            await reloaded.LoadAsync();
+
+            Assert.NotNull(reloaded.Current.ExportExtension);
+            Assert.True(reloaded.Current.ExportExtension!.UseTransparentBackground);
+            Assert.Equal(StockAnalyzer.Core.Models.Export.ChartExportTargetMode.SelectedIndicator, reloaded.Current.ExportExtension.TargetMode);
+            Assert.Equal("PriceRange", reloaded.Current.ExportExtension.IndicatorYAxisScaleMode);
+            Assert.Equal(45, reloaded.Current.ExportExtension.DefaultNormalizationBars);
+            Assert.Equal("#00AA55", reloaded.Current.ExportExtension.BaselineAboveColor);
+            Assert.Equal("#CC2233", reloaded.Current.ExportExtension.BaselineBelowColor);
+            Assert.Equal("#AAAAAA", reloaded.Current.ExportExtension.BaselineLineColor);
+            Assert.Equal("Solid", reloaded.Current.ExportExtension.BaselineLineStyle);
+        }
+        finally
+        {
+            if (File.Exists(testPath)) File.Delete(testPath);
+            if (File.Exists(testPath + ".bak")) File.Delete(testPath + ".bak");
+        }
+    }
+
+    [Fact]
+    public async Task LoadAsync_WhenDataStorageIsReadOnlyAndFileIsCorrupted_FallsBackWithoutCreatingCorruptBackup()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"test_ro_corrupt_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        string testPath = Path.Combine(tempDir, "user_chart_settings.json");
+        try
+        {
+            await File.WriteAllTextAsync(testPath, "{ invalid json");
+
+            var readOnlyState = new StockAnalyzer.Core.Common.DataStorageState(
+                new StockAnalyzer.Core.Common.DataStorageStatus(
+                    IsWritable: false,
+                    Reason: StockAnalyzer.Core.Common.DataStorageReadOnlyReason.DataRootNotWritable,
+                    DataRoot: tempDir,
+                    Detail: "Read-only corruption test"));
+
+            var manager = new ChartSettingsManager(testPath, logger: null, dataStorageState: readOnlyState);
+            await manager.LoadAsync();
+
+            Assert.Null(manager.Current.ExportExtension);
+            Assert.Equal(ChartSettingsConstants.DefaultStrokeThicknessValue, manager.Current.DefaultStrokeThickness);
+
+            string[] files = Directory.GetFiles(tempDir);
+            Assert.Single(files);
+            Assert.Equal(testPath, files[0]);
+            Assert.DoesNotContain(files, f => f.Contains(".corrupt", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task UpdateAsync_DoesNotCreateBakOrTmpFiles()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"chart_settings_nobak_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        string testPath = Path.Combine(tempDir, "user_chart_settings.json");
+
+        try
+        {
+            var manager = new ChartSettingsManager(testPath);
+            await manager.UpdateAsync(new GlobalChartSettings { DefaultStrokeThickness = 2.0 });
+            await manager.UpdateAsync(new GlobalChartSettings
+            {
+                DefaultStrokeThickness = 3.5,
+                ExportExtension = new ChartExportExtensionSettings { UseTransparentBackground = true }
+            });
+
+            Assert.True(File.Exists(testPath));
+            Assert.False(File.Exists(testPath + ".bak"));
+
+            string[] files = Directory.GetFiles(tempDir);
+            Assert.Single(files);
+            Assert.Equal(testPath, files[0]);
+            Assert.DoesNotContain(files, f => f.EndsWith(".bak", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(files, f => f.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task EnsureLoadedAsync_SingleFlightLoadsOnceAcrossConcurrentCallers_AndRetriesAfterFault()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"chart_settings_sf_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        string testPath = Path.Combine(tempDir, "user_chart_settings.json");
+
+        try
+        {
+            var writer = new ChartSettingsManager(testPath);
+            await writer.UpdateAsync(new GlobalChartSettings { DefaultStrokeThickness = 4.0 });
+
+            var manager = new ChartSettingsManager(testPath);
+            int loadNotifications = 0;
+            bool shouldFail = true;
+
+            void Handler()
+            {
+                if (shouldFail)
+                {
+                    throw new InvalidOperationException("Transient listener fault");
+                }
+                Interlocked.Increment(ref loadNotifications);
+            }
+
+            manager.SettingsChanged += Handler;
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => manager.EnsureLoadedAsync());
+
+            shouldFail = false;
+            Task[] concurrentLoads = Enumerable.Range(0, 8)
+                .Select(_ => manager.EnsureLoadedAsync())
+                .ToArray();
+            await Task.WhenAll(concurrentLoads);
+
+            Assert.Equal(1, loadNotifications);
+            Assert.Equal(4.0, manager.Current.DefaultStrokeThickness);
+
+            // Subsequent call returns already-loaded state without re-reading or re-notifying.
+            await manager.EnsureLoadedAsync();
+            Assert.Equal(1, loadNotifications);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task AtomicJsonFile_ConcurrentOpenForReadAndUpdateAsync_SucceedWithoutSharingViolation()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"chart_settings_concurrent_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        string testPath = Path.Combine(tempDir, "user_chart_settings.json");
+
+        try
+        {
+            var manager = new ChartSettingsManager(testPath);
+            await manager.UpdateAsync(new GlobalChartSettings { ExportImageQuality = 85 });
+
+            // OpenForRead shares delete access so an active reader never blocks UpdateAsync replace/commit.
+            using (var sharedReader = AtomicJsonFile.OpenForRead(testPath))
+            {
+                await manager.UpdateAsync(new GlobalChartSettings
+                {
+                    ExportImageQuality = 92,
+                    ExportExtension = new ChartExportExtensionSettings { UseTransparentBackground = true }
+                });
+                using var reader = new StreamReader(sharedReader);
+                string snapshotJson = await reader.ReadToEndAsync();
+                Assert.Contains("85", snapshotJson, StringComparison.Ordinal);
+            }
+
+            // Concurrent in-process LoadAsync and UpdateAsync serialize cleanly via SerializedPathGate without creating .corrupt/.bak/.tmp files.
+            Task writeLoop = Task.Run(async () =>
+            {
+                for (int i = 0; i < 20; i++)
+                {
+                    await manager.UpdateAsync(new GlobalChartSettings
+                    {
+                        ExportImageQuality = 60 + (i % 40),
+                        ExportExtension = new ChartExportExtensionSettings { UseTransparentBackground = (i % 2) == 0 }
+                    });
+                }
+            });
+
+            Task loadLoop = Task.Run(async () =>
+            {
+                for (int i = 0; i < 20; i++)
+                {
+                    await manager.LoadAsync();
+                    Assert.InRange(manager.Current.ExportImageQuality, 60, 99);
+                }
+            });
+
+            await Task.WhenAll(writeLoop, loadLoop);
+
+            string[] files = Directory.GetFiles(tempDir);
+            Assert.Single(files);
+            Assert.Equal(testPath, files[0]);
+            Assert.False(File.Exists(testPath + ".bak"));
+            Assert.DoesNotContain(files, f => f.Contains(".corrupt", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(files, f => f.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
     }
 }

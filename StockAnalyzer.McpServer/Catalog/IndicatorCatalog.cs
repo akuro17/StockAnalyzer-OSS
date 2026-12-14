@@ -22,6 +22,7 @@ internal sealed record IndicatorCatalogEntry(
     bool IsCrossTicker,
     IReadOnlyList<string> NonCausalSeries,
     string? Unit,
+    IReadOnlyDictionary<string, string>? SeriesUnits = null,
     string? ScreenerEligibility = null,
     string? DefaultPriceSource = null);
 
@@ -66,6 +67,8 @@ internal sealed class IndicatorCatalog
 
             CoreIndicatorSettings? settings = catalogProvider.GetDefaultSettings(type, factory);
             IReadOnlyList<string> series = IndicatorOutputSeriesResolver.GetDisplayNames(type, factory);
+            IReadOnlyDictionary<string, string>? seriesUnits = IndicatorOutputUnitCatalog.GetSeriesUnits(type, factory);
+            string? unit = IndicatorOutputUnitCatalog.GetIndicatorUnit(seriesUnits);
             entries.Add(new IndicatorCatalogEntry(
                 type.ToString(),
                 true,
@@ -76,7 +79,8 @@ internal sealed class IndicatorCatalog
                 settings?.ParameterObject is { } parameters ? IndicatorParameterReader.Read(parameters) : Array.Empty<IndicatorParameterDescriptor>(),
                 factory.Create(type) is ICrossTickerIndicator,
                 series.Where(name => BacktestIndicatorEligibility.Check(type, name) == BacktestIndicatorViolationReason.NonCausal).ToArray(),
-                null, // The codebase holds no machine-readable output unit per indicator; the unit is not invented (D15-A).
+                unit,
+                seriesUnits,
                 EligibilityName(ScreenerIndicatorEligibility.Check(type, null)),
                 settings?.PriceSource.ToString()));
         }

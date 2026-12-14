@@ -275,14 +275,34 @@ Controls the Markdown note editor and timeline view styles for Dark and Light th
 
 ### Image Sizes & Formats
 - **Presets (`CurrentWindow`, `1280 × 720 (HD)`, `1920 × 1080 (Full HD)`, `3840 × 2160 (4K UHD)`)**: Fit within target bounds while preserving chart aspect ratio (including the `52px` info header banner when enabled, so Full HD with header ON outputs e.g. `1791 × 1080` as shown in `Output Size`).
-- **Custom Size**: Renders directly at the exact requested pixel dimensions (`100` to `8192` px) with automatic layout reflow.
+- **Custom Size (`Free`, `WindowAspectRatio`, `CustomRatio100`)**:
+  - `Free`: independent `Width` and `Height` (`100` to `8192` px) with automatic layout reflow.
+  - `WindowAspectRatio`: locks `Width` and `Height` to the active chart window's aspect ratio (`LockAspectRatio` legacy boolean is migrated automatically to `WindowAspectRatio` when `exportImageCustomSizingMode` is absent).
+  - `CustomRatio100`: maintains exact ratio `Width : Height = 100 : R` (`exportImageAspectRatioPercent` in `[10, 1000]`, up to 2 decimal places) anchored on `exportImageRatioBaseAxis` (`Width` or `Height`). Derived dimensions exceeding `[100, 8192]` px clamp the anchor axis cleanly and surface a UI clamping notice.
 - **Formats & Metadata Embedding**:
   - **PNG**: Lossless; embeds UTF-8 `iTXt` metadata chunks (`Symbol`, `Title`, `Company`, `Timeframe`, `DateRange`, `Indicators`, `Creation Time`, `Software`).
   - **JPEG**: Lossy (`Quality` `10–100%`); embeds `APP1` EXIF metadata (`ImageDescription`, `Software`, `DateTime`, `DateTimeOriginal`, UTF-16LE `UserComment`).
   - **WebP**: Lossy (`Quality` `10–100%`); metadata embedding is not supported and is disabled in the dialog while preserving your toggle for PNG/JPEG.
 
 ### Persisted Export Preferences (`user_chart_settings.json`)
-On each successful image save (when `Data/` is writable), the dialog persists your last-used export preferences in `Data/Config/user_chart_settings.json` (`exportImageDirectory`, `exportImageFormat`, `exportImageSizeMode`, `exportImageCustomWidth`, `exportImageCustomHeight`, `exportImageLockAspectRatio`, `exportImageQuality`, `exportImageThemeName`, `exportImageIncludeVisualHeader`, header item flags, `exportImageEmbedFileMetadata`, `exportImageIncludeCrosshair`). If `Data/` is read-only, image export to an external folder still succeeds without error.
+On each successful image save (when `Data/` is writable), the dialog awaits initial startup loading (`EnsureLoadedAsync`) and atomically persists your last-used export preferences in `Data/Config/user_chart_settings.json` via `SerializedPathGate` and `AtomicJsonFile` (`preserveBackup: true`, leaving no `.bak` or `.tmp` files): `exportImageDirectory`, `exportImageFormat`, `exportImageSizeMode`, `exportImageCustomWidth`, `exportImageCustomHeight`, `exportImageLockAspectRatio`, `exportImageCustomSizingMode`, `exportImageRatioBaseAxis`, `exportImageAspectRatioPercent`, `exportImageQuality`, `exportImageThemeName`, `exportImageIncludeVisualHeader`, header item flags, `exportImageEmbedFileMetadata`, `exportImageIncludeCrosshair`, and `exportExtension`. Any edits you make while startup loading is in progress take precedence over delayed hydration.
+- **Missing saved directory fallback notice**: if saved `exportImageDirectory` does not exist when the dialog opens, the dialog falls back to `GetDefaultExportDirectory()` and shows a warning notice (`SaveDirectoryFallbackNotice`), which clears immediately when you edit `SaveDirectory`.
+- **Read-only preferences notice**: when `Data/` is read-only, the dialog shows a persistent warning notice (`ReadOnlyPreferencesNotice`) from open; exporting images to an external folder still succeeds without modifying `Data/Config/user_chart_settings.json`, and cancelling never persists preferences.
+
+### Default Export Directory (`ChartExportFileNameGenerator.GetDefaultExportDirectory()`)
+1. `Environment.SpecialFolder.MyPictures`
+2. `Environment.SpecialFolder.UserProfile`
+3. `Directory.GetCurrentDirectory()`
+
+- **Contrapositive condition**: `GetDefaultExportDirectory()` checks `!string.IsNullOrWhiteSpace(...)` only and does **not** check `Directory.Exists(...)`. Outside the Export dialog fallback check, a non-empty nonexistent path returned by the OS (or explicitly configured by a caller) is not redirected and will fail on disk write.
+
+### Headless MCP Comparison (`sa_render_chart_image` vs `sa_export_chart_images`)
+
+| Capability | `sa_render_chart_image` | `sa_export_chart_images` |
+|---|---|---|
+| Mode | Read-only (no filesystem writes) | Write tool (`--enable-chart-export`) |
+| Output | Inline Base64 PNG + coordinate/axis JSON | PNG files on disk (`Data/Exports/Charts/...` or custom `exportSubdir`) + per-symbol status JSON |
+| Default directory | N/A (returns image bytes inline) | Export store under `Data/Exports/Charts/` (GUI dialog uses `GetDefaultExportDirectory()`) |
 
 ---
 

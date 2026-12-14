@@ -1,15 +1,20 @@
 using System;
 using StockAnalyzer.Core.Models.Export;
+using StockAnalyzer.Core.Rendering;
 using StockAnalyzer.Core.Services.Export;
-using StockAnalyzer.McpServer.Tools;
+using StockAnalyzer.McpServer.Limits;
 
 namespace StockAnalyzer.McpServer.Tools;
 
 /// <summary>
 /// Resolves pixel dimensions for chart rendering and batch export using either explicit bounds or canonical <c>100:R</c> aspect-ratio calculation.
+/// Supports two-stage compact sizing validation while preserving standard 320x240 minimums for non-compact charts and AiRecognitionV1.
 /// </summary>
 internal static class ChartImageSizeResolver
 {
+    public const int SparklineDefaultWidthPx = 160;
+    public const int SparklineDefaultHeightPx = 40;
+
     public static (int WidthPx, int HeightPx) Resolve(
         long? widthArg,
         long? heightArg,
@@ -118,6 +123,85 @@ internal static class ChartImageSizeResolver
         }
 
         return (widthResult.WidthPx, widthResult.HeightPx);
+    }
+
+    /// <summary>
+    /// Two-stage size resolution supporting compact charts and the Sparkline preset:
+    /// Stage 1 resolves dimensions within <c>[MinCompactImageWidthPx..MaxChartImageWidth]</c> x <c>[MinCompactImageHeightPx..MaxChartImageHeight]</c>;
+    /// Stage 2 classifies compact mode (<c>preset == Sparkline</c> or <c>preset == null &amp;&amp; w * h &lt;= CompactChartMaxPixels</c>)
+    /// and enforces standard 320x240 minimums when non-compact or under <c>AiRecognitionV1</c>.
+    /// </summary>
+    public static (int WidthPx, int HeightPx, bool IsCompact) ResolveWithCompactMode(
+        long? widthArg,
+        long? heightArg,
+        decimal? aspectRatioPer100,
+        McpLimits limits,
+        AiChartPreset? preset,
+        bool isUserSettings,
+        string widthParamName = "width",
+        string heightParamName = "height",
+        string ratioParamName = "aspectRatioPer100")
+    {
+        if (!isUserSettings)
+        {
+            (int stdWidth, int stdHeight) = Resolve(
+                widthArg,
+                heightArg,
+                aspectRatioPer100,
+                limits.DefaultChartImageWidth,
+                AiChartImageStyle.MinImageWidthPx,
+                limits.MaxChartImageWidth,
+                limits.DefaultChartImageHeight,
+                AiChartImageStyle.MinImageHeightPx,
+                limits.MaxChartImageHeight,
+                widthParamName,
+                heightParamName,
+                ratioParamName);
+            return (stdWidth, stdHeight, false);
+        }
+
+        int defaultWidth = preset == AiChartPreset.Sparkline ? SparklineDefaultWidthPx : limits.DefaultChartImageWidth;
+        int defaultHeight = preset == AiChartPreset.Sparkline ? SparklineDefaultHeightPx : limits.DefaultChartImageHeight;
+
+        (int width, int height) = Resolve(
+            widthArg,
+            heightArg,
+            aspectRatioPer100,
+            defaultWidth,
+            limits.MinCompactImageWidthPx,
+            limits.MaxChartImageWidth,
+            defaultHeight,
+            limits.MinCompactImageHeightPx,
+            limits.MaxChartImageHeight,
+            widthParamName,
+            heightParamName,
+            ratioParamName);
+
+        bool isCompact = preset == AiChartPreset.Sparkline
+            || (preset is null && (long)width * height <= limits.CompactChartMaxPixels);
+
+        if (!isCompact)
+        {
+            if (width < AiChartImageStyle.MinImageWidthPx)
+            {
+                throw new ToolException(
+                    ToolErrorCodes.InvalidArgument,
+                    $"'{widthParamName}' ({width}) must be at least {AiChartImageStyle.MinImageWidthPx} pixels for non-compact charts.",
+                    widthParamName,
+                    $"Use {AiChartImageStyle.MinImageWidthPx} or more, or reduce dimensions so width x height <= {limits.CompactChartMaxPixels}.");
+            }
+
+            if (height < AiChartImageStyle.MinImageHeightPx)
+            {
+                throw new ToolException(
+                    ToolErrorCodes.InvalidArgument,
+                    $"'{heightParamName}' ({height}) must be at least {AiChartImageStyle.MinImageHeightPx} pixels for non-compact charts.",
+                    heightParamName,
+                    $"Use {AiChartImageStyle.MinImageHeightPx} or more, or reduce dimensions so width x height <= {limits.CompactChartMaxPixels}.");
+            }
+        }
+
+        return (width, height, isCompact);
     }
 
     private static int ValidateBound(long? value, string name, int defaultValue, int minimum, int maximum)

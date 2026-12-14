@@ -40,10 +40,28 @@ public sealed class ConfiguredPythonExecutableResolver(IOptions<PythonSettings> 
             return fallback.TryResolve(out executablePath);
         }
 
-        // The Trim comparison is needed because Windows File.Exists accepts a trailing space or dot.
         string configured = options.Value.PythonPath!;
-        bool usable = configured == configured.Trim() && Path.IsPathFullyQualified(configured) && File.Exists(configured);
+        bool usable = IsValidConfiguredPath(configured);
         executablePath = usable ? configured : string.Empty;
         return usable;
+    }
+
+    /// <summary>
+    /// Single source of truth validating that a configured <c>Python:PythonPath</c> has no leading or
+    /// trailing whitespace, is fully qualified (<see cref="Path.IsPathFullyQualified(string)"/>), and
+    /// exists on disk.
+    /// </summary>
+    public static bool IsValidConfiguredPath(string? configuredPath, Func<string, bool>? fileExists = null)
+    {
+        if (string.IsNullOrWhiteSpace(configuredPath))
+        {
+            return false;
+        }
+
+        // The Trim comparison is needed because Windows File.Exists accepts a trailing space or dot.
+        Func<string, bool> exists = fileExists ?? File.Exists;
+        return string.Equals(configuredPath, configuredPath.Trim(), StringComparison.Ordinal)
+            && Path.IsPathFullyQualified(configuredPath)
+            && exists(configuredPath);
     }
 }

@@ -25,4 +25,6 @@ public class MockChartSettingsManager : IChartSettingsManager
     }
 
     public Task LoadAsync() => Task.CompletedTask;
+
+    public Task EnsureLoadedAsync() => Task.CompletedTask;
 }

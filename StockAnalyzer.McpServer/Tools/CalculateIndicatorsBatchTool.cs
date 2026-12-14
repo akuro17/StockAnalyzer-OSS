@@ -144,7 +144,7 @@ internal sealed class CalculateIndicatorsBatchTool : IMcpTool
                 if (!caches.TryGetValue(key, out CachedComparisonDataService? cache))
                 {
                     // Cached at the length the single-symbol code asks for, so each comparison symbol is read once however many symbols are evaluated.
-                    cache = new CachedComparisonDataService(_indicators.CreateComparisonDataService(end), timeFrame, McpLimitsContract.ComparisonHistoryBars, callFrameComparisonSymbols);
+                    cache = new CachedComparisonDataService(_indicators.CreateComparisonDataService(end, cancellationToken), timeFrame, McpLimitsContract.ComparisonHistoryBars, callFrameComparisonSymbols);
                     caches[key] = cache;
                 }
 

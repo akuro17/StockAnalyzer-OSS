@@ -78,6 +78,11 @@ public sealed class CalculatorIndicatorBindingCatalogTests
             DslIndicatorUnit.IndexPoints,
             DslIndicatorUnit.BooleanFlag,
             DslIndicatorUnit.SignalFlag,
+            DslIndicatorUnit.Ratio,
+            DslIndicatorUnit.PeriodCount,
+            DslIndicatorUnit.Radians,
+            DslIndicatorUnit.Degrees,
+            DslIndicatorUnit.Dimensionless,
         };
 
         Assert.All(expected, unit => Assert.True(Enum.IsDefined(unit), $"{unit} is not defined."));

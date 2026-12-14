@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using StockAnalyzer.Core.Models;
 
@@ -40,6 +41,13 @@ namespace StockAnalyzer.Core.Services
         Task<string> SearchSimilarPatternsAsync(int lookback = 0, int topK = 5, int futureSteps = 20, double threshold = 0.3, int queryLength = 30, int queryStartIndex = -1, bool useStructural = false, int warpingRadius = IndicatorDefaultConstants.DtwDefaultWarpingRadius, System.Collections.Generic.IReadOnlyList<double>? volatility = null);
         Task RunUpdatePipelineAsync(string? symbol = null, System.IProgress<int>? progress = null, bool forceMetadata = false, System.Threading.CancellationToken ct = default);
         Task RunUpdatePipelineAsync(string? symbol, SyncSessionConfig config, System.IProgress<int>? progress = null, System.Threading.CancellationToken ct = default) => Task.CompletedTask;
+
+        /// <summary>
+        /// Validates the Python interpreter and required market-data sync packages without mutating
+        /// the environment or initializing the in-process Python engine.
+        /// </summary>
+        Task<PythonSyncEnvironmentStatus> CheckUpdatePipelineEnvironmentAsync(CancellationToken ct = default)
+            => Task.FromResult(PythonSyncEnvironmentStatus.Ready());
         Task<bool> IsPackageInstalledAsync(string packageName, System.Threading.CancellationToken ct = default) => Task.FromResult(false);
         Task InstallPackagesAsync(IEnumerable<string> packageNames, bool forceUpgrade = false, System.IProgress<string>? progress = null, System.Threading.CancellationToken ct = default) => Task.CompletedTask;
         Task RunPipCommandAsync(IReadOnlyList<string> arguments, System.Threading.CancellationToken ct = default) => Task.CompletedTask;

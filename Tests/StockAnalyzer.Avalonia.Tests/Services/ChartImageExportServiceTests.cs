@@ -677,4 +677,67 @@ public class ChartImageExportServiceTests
         Assert.Equal(1000, bitmap.Width);
         Assert.Equal(500, bitmap.Height);
     }
+
+    [Fact]
+    public async Task RenderChartImageAsync_TransparentPng_ProducesTransparentBackgroundPixels()
+    {
+        var (snapshot, layout, transform, config) = CreateTestContext();
+        var sut = new ChartImageExportService();
+        var options = new ChartImageExportOptions
+        {
+            Format = ImageExportFormat.Png,
+            SizeMode = ChartExportSizeMode.Custom,
+            CustomWidth = 640,
+            CustomHeight = 400,
+            IncludeVisualHeader = true,
+            UseTransparentBackground = true,
+            EmbedFileMetadata = false
+        };
+
+        var bytes = await sut.RenderChartImageAsync(
+            snapshot, layout, transform, options, new ThemeManager(),
+            new ChartObjectManager(), new CandleStickRenderer(), config, ChartType.Candlestick, new RulerRenderer(),
+            new ChartImageMetadata { Symbol = "7203-T", CompanyName = "Toyota" });
+
+        Assert.NotEmpty(bytes);
+        using var bitmap = global::SkiaSharp.SKBitmap.Decode(bytes);
+        Assert.NotNull(bitmap);
+        Assert.Equal(640, bitmap.Width);
+        Assert.Equal(400, bitmap.Height);
+        // Top-left header corner must be fully transparent (alpha == 0)
+        Assert.Equal((byte)0, bitmap.GetPixel(0, 0).Alpha);
+        // Bottom-left margin corner must also be transparent
+        Assert.Equal((byte)0, bitmap.GetPixel(0, bitmap.Height - 1).Alpha);
+    }
+
+    [Fact]
+    public async Task RenderChartImageAsync_JpegWithTransparentFlag_DoubleGuardProducesOpaqueJpeg()
+    {
+        var (snapshot, layout, transform, config) = CreateTestContext();
+        var sut = new ChartImageExportService();
+        var options = new ChartImageExportOptions
+        {
+            Format = ImageExportFormat.Jpeg,
+            Quality = 90,
+            SizeMode = ChartExportSizeMode.Custom,
+            CustomWidth = 640,
+            CustomHeight = 400,
+            IncludeVisualHeader = true,
+            UseTransparentBackground = true,
+            EmbedFileMetadata = false
+        };
+
+        var bytes = await sut.RenderChartImageAsync(
+            snapshot, layout, transform, options, new ThemeManager(),
+            new ChartObjectManager(), new CandleStickRenderer(), config, ChartType.Candlestick, new RulerRenderer(),
+            new ChartImageMetadata { Symbol = "7203-T", CompanyName = "Toyota" });
+
+        Assert.NotEmpty(bytes);
+        // JPEG SOI marker 0xFF 0xD8
+        Assert.True(bytes.Length > 2 && bytes[0] == 0xFF && bytes[1] == 0xD8);
+        using var bitmap = global::SkiaSharp.SKBitmap.Decode(bytes);
+        Assert.NotNull(bitmap);
+        Assert.Equal((byte)255, bitmap.GetPixel(0, 0).Alpha);
+        Assert.Equal((byte)255, bitmap.GetPixel(0, bitmap.Height - 1).Alpha);
+    }
 }

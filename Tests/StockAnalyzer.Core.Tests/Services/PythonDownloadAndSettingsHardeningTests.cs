@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
+using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Services;
@@ -178,5 +179,157 @@ public sealed class PythonDownloadAndSettingsHardeningTests : IDisposable
         {
             Assert.Equal(string.Empty, path);
         }
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void PythonScriptLocator_TryResolvePythonRoot_NullOrBlankBase_ReturnsFalseWithoutThrowing(string? baseDir)
+    {
+        bool resolved = PythonScriptLocator.TryResolvePythonRoot(baseDir, out var root);
+
+        Assert.False(resolved);
+        Assert.Equal(string.Empty, root);
+    }
+
+    [Fact]
+    public void PythonScriptLocator_TryResolvePythonRoot_WalksAncestorsToStockAnalyzerPythonFolder()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"pyroot_{Guid.NewGuid():N}");
+        string pythonDir = Path.Combine(tempRoot, PythonScriptLocator.PythonRootFolderName);
+        string nestedBase = Path.Combine(tempRoot, "bin", "Release", "net8.0");
+        string isolatedBase = Path.Combine(Path.GetTempPath(), $"no_pyroot_{Guid.NewGuid():N}", "nested");
+        Directory.CreateDirectory(pythonDir);
+        Directory.CreateDirectory(nestedBase);
+        Directory.CreateDirectory(isolatedBase);
+
+        try
+        {
+            Assert.True(PythonScriptLocator.TryResolvePythonRoot(nestedBase, out var found));
+            Assert.Equal(Path.GetFullPath(pythonDir), Path.GetFullPath(found));
+
+            Assert.False(PythonScriptLocator.TryResolvePythonRoot(isolatedBase, out var missing));
+            Assert.Equal(string.Empty, missing);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+            string isolatedParent = Directory.GetParent(isolatedBase)!.FullName;
+            if (Directory.Exists(isolatedParent)) Directory.Delete(isolatedParent, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void PythonInterpreterLocator_NonWindowsPriority_FollowsFourStepOrder()
+    {
+        string root = Path.GetFullPath(Path.Combine(Path.GetTempPath(), $"venv_prio_{Guid.NewGuid():N}"));
+        string embedded = Path.Combine(root, "embedded", "python3");
+        string venvPy3 = Path.Combine(root, "venv", "bin", "python3");
+        string venvPy = Path.Combine(root, "venv", "bin", "python");
+        string bundledRoot = Path.Combine(root, "StockAnalyzer.Python");
+        string bundledPy = Path.Combine(bundledRoot, ".venv", "bin", "python");
+        string bundledPy3 = Path.Combine(bundledRoot, ".venv", "bin", "python3");
+        string pathPy3 = Path.Combine(root, "usr_bin", "python3");
+
+        string pathEnv = string.Join(Path.PathSeparator, Path.Combine(root, "empty_bin"), Path.Combine(root, "usr_bin"));
+        var existing = new HashSet<string>(PathDiscovery.PathComparison == StringComparison.OrdinalIgnoreCase
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal)
+        {
+            embedded, venvPy3, venvPy, bundledPy, bundledPy3, pathPy3
+        };
+
+        // 1. Embedded wins over VIRTUAL_ENV, bundled .venv, and PATH
+        Assert.True(PythonInterpreterLocator.TryResolveExecutableCore(
+            isWindows: false,
+            resolveEmbeddedExecutable: _ => embedded,
+            getEnvironmentVariable: k => k == "VIRTUAL_ENV" ? Path.Combine(root, "venv") : pathEnv,
+            tryResolveBundledPythonRoot: () => bundledRoot,
+            fileExists: existing.Contains,
+            out var step1));
+        Assert.Equal(embedded, step1);
+
+        // 2. VIRTUAL_ENV wins over bundled .venv and PATH when embedded is absent (bin/python3 before bin/python)
+        existing.Remove(embedded);
+        Assert.True(PythonInterpreterLocator.TryResolveExecutableCore(
+            isWindows: false,
+            resolveEmbeddedExecutable: _ => embedded,
+            getEnvironmentVariable: k => k == "VIRTUAL_ENV" ? Path.Combine(root, "venv") : pathEnv,
+            tryResolveBundledPythonRoot: () => bundledRoot,
+            fileExists: existing.Contains,
+            out var step2a));
+        Assert.Equal(venvPy3, step2a);
+
+        existing.Remove(venvPy3);
+        Assert.True(PythonInterpreterLocator.TryResolveExecutableCore(
+            isWindows: false,
+            resolveEmbeddedExecutable: _ => embedded,
+            getEnvironmentVariable: k => k == "VIRTUAL_ENV" ? Path.Combine(root, "venv") : pathEnv,
+            tryResolveBundledPythonRoot: () => bundledRoot,
+            fileExists: existing.Contains,
+            out var step2b));
+        Assert.Equal(venvPy, step2b);
+
+        // 3. Bundled StockAnalyzer.Python/.venv wins over PATH when VIRTUAL_ENV misses (bin/python before bin/python3)
+        existing.Remove(venvPy);
+        Assert.True(PythonInterpreterLocator.TryResolveExecutableCore(
+            isWindows: false,
+            resolveEmbeddedExecutable: _ => embedded,
+            getEnvironmentVariable: k => k == "VIRTUAL_ENV" ? Path.Combine(root, "venv") : pathEnv,
+            tryResolveBundledPythonRoot: () => bundledRoot,
+            fileExists: existing.Contains,
+            out var step3a));
+        Assert.Equal(bundledPy, step3a);
+
+        existing.Remove(bundledPy);
+        Assert.True(PythonInterpreterLocator.TryResolveExecutableCore(
+            isWindows: false,
+            resolveEmbeddedExecutable: _ => embedded,
+            getEnvironmentVariable: k => k == "VIRTUAL_ENV" ? Path.Combine(root, "venv") : pathEnv,
+            tryResolveBundledPythonRoot: () => bundledRoot,
+            fileExists: existing.Contains,
+            out var step3b));
+        Assert.Equal(bundledPy3, step3b);
+
+        // 4. PATH python3 used only when embedded, VIRTUAL_ENV, and bundled .venv all miss
+        existing.Remove(bundledPy3);
+        Assert.True(PythonInterpreterLocator.TryResolveExecutableCore(
+            isWindows: false,
+            resolveEmbeddedExecutable: _ => embedded,
+            getEnvironmentVariable: k => k == "VIRTUAL_ENV" ? Path.Combine(root, "venv") : pathEnv,
+            tryResolveBundledPythonRoot: () => bundledRoot,
+            fileExists: existing.Contains,
+            out var step4));
+        Assert.Equal(pathPy3, step4);
+    }
+
+    [Fact]
+    public void PythonInterpreterLocator_WindowsAndMalformedEnvVars_RespectStrictContracts()
+    {
+        string root = Path.GetFullPath(Path.Combine(Path.GetTempPath(), $"win_env_{Guid.NewGuid():N}"));
+        string bundledPy = Path.Combine(root, "StockAnalyzer.Python", ".venv", "bin", "python");
+        string pathPy3 = Path.Combine(root, "usr_bin", "python3");
+        var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { bundledPy, pathPy3 };
+
+        // Windows never falls back to VIRTUAL_ENV, bundled .venv, or PATH when embedded python.exe is missing.
+        Assert.False(PythonInterpreterLocator.TryResolveExecutableCore(
+            isWindows: true,
+            resolveEmbeddedExecutable: _ => Path.Combine(root, "embedded", "python.exe"),
+            getEnvironmentVariable: k => k == "VIRTUAL_ENV" ? root : Path.Combine(root, "usr_bin"),
+            tryResolveBundledPythonRoot: () => Path.Combine(root, "StockAnalyzer.Python"),
+            fileExists: existing.Contains,
+            out var winMissing));
+        Assert.Equal(string.Empty, winMissing);
+
+        // Non-Windows skips invalid-char VIRTUAL_ENV / PATH segments cleanly without throwing.
+        Assert.True(PythonInterpreterLocator.TryResolveExecutableCore(
+            isWindows: false,
+            resolveEmbeddedExecutable: _ => throw new InvalidOperationException("embedded probe failed"),
+            getEnvironmentVariable: k => k == "VIRTUAL_ENV" ? "bad\0venv" : $"bad\0path{Path.PathSeparator}{Path.Combine(root, "usr_bin")}",
+            tryResolveBundledPythonRoot: () => null,
+            fileExists: existing.Contains,
+            out var recovered));
+        Assert.Equal(pathPy3, recovered);
     }
 }

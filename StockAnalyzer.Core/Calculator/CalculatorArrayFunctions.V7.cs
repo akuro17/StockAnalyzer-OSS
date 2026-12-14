@@ -46,7 +46,7 @@ internal static partial class CalculatorArrayFunctions
 
         if (!arena.TryAllocate(length, out DslArrayHandle handle, out Span<decimal> output))
         {
-            return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, position, "Array arena budget exceeded in 'arr_set'.", name);
+            return DslEvalOutcome.ArrayArenaExceeded(position, name, length, in arena);
         }
 
         CopyNormalized(arena.GetSlice(arrayArg.Array), output);
@@ -72,7 +72,7 @@ internal static partial class CalculatorArrayFunctions
         {
             return arena.TryAllocate(0, out DslArrayHandle emptyHandle, out _)
                 ? DslEvalOutcome.OkArray(emptyHandle)
-                : DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, position, "Array arena budget exceeded in 'arr_take'.", name);
+                : DslEvalOutcome.ArrayArenaExceeded(position, name, 0, in arena);
         }
 
         int sourceLength = arrayArg.Array.Length;
@@ -100,7 +100,7 @@ internal static partial class CalculatorArrayFunctions
 
             if (!arena.TryAllocate(outputLength, out DslArrayHandle handle, out Span<decimal> output))
             {
-                return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, position, "Array arena budget exceeded in 'arr_take'.", name);
+                return DslEvalOutcome.ArrayArenaExceeded(position, name, outputLength, in arena);
             }
 
             ReadOnlySpan<decimal> source = arena.GetSlice(arrayArg.Array);
@@ -150,7 +150,7 @@ internal static partial class CalculatorArrayFunctions
         int length = arrayArg.Array.Length;
         if (!arena.TryAllocate(length, out DslArrayHandle handle, out Span<decimal> output))
         {
-            return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, position, "Array arena budget exceeded in 'arr_shift'.", name);
+            return DslEvalOutcome.ArrayArenaExceeded(position, name, length, in arena);
         }
 
         if (length == 0)

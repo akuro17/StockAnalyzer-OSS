@@ -1,5 +1,8 @@
 import re
 import logging
+import math
+import sys
+import threading
 import pandas as pd
 import datetime
 import time
@@ -35,6 +38,130 @@ WHOLE_HISTORY_START_TS = 0
 NO_EVENT_VALUE = 0.0
 # Maximum number of imputed sample dates included in a single OHLCV imputation warning.
 MAX_IMPUTATION_SAMPLE_DATES = 5
+# Per-request HTTP timeout (seconds) forwarded to yfinance download and Ticker.history.
+DEFAULT_REQUEST_TIMEOUT_SECONDS = 20.0
+# Hard upper clamp (seconds) for caller-supplied request delay.
+MAX_DELAY_SECONDS = 60.0
+# Structured stderr warning channel parsed by update_pipeline.py -> PythonService.TryParseSaWarn.
+SA_WARN_PREFIX = "SA_WARN:"
+SA_WARN_MAX_MESSAGE_CHARS = 256
+WARN_CODE_YAHOO_RATE_LIMIT = "YAHOO_RATE_LIMIT"
+WARN_CODE_YAHOO_TIMEOUT = "YAHOO_TIMEOUT"
+WARN_CODE_YAHOO_EMPTY_AFTER_RETRY = "YAHOO_EMPTY_AFTER_RETRY"
+_RATE_LIMIT_TOKENS = ("429", "too many requests", "rate limit", "ratelimit")
+_TIMEOUT_TOKENS = ("timed out", "timeout")
+
+
+def _emit_sa_warn(code: str, symbol: str, message: str) -> None:
+    """Emit a single-line SA_WARN record to stderr for C# SyncLog promotion."""
+    safe_symbol = str(symbol).replace("\r", " ").replace("\n", " ").replace(":", "_").strip() or "UNKNOWN"
+    clean_msg = str(message).replace("\r", " ").replace("\n", " ").strip()
+    if len(clean_msg) > SA_WARN_MAX_MESSAGE_CHARS:
+        clean_msg = clean_msg[:SA_WARN_MAX_MESSAGE_CHARS]
+    sys.stderr.write(f"{SA_WARN_PREFIX}{code}:{safe_symbol}:{clean_msg}\n")
+    sys.stderr.flush()
+
+
+def _text_indicates_rate_limit(text: str) -> bool:
+    lowered = text.lower()
+    return any(tok in lowered for tok in _RATE_LIMIT_TOKENS)
+
+
+def _text_indicates_timeout(text: str) -> bool:
+    lowered = text.lower()
+    return any(tok in lowered for tok in _TIMEOUT_TOKENS)
+
+
+def _iter_exception_chain(exc: BaseException):
+    seen = set()
+    cur = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        yield cur
+        cur = cur.__cause__ if cur.__cause__ is not None else cur.__context__
+
+
+def _is_rate_limit_exception(exc: BaseException) -> bool:
+    for err in _iter_exception_chain(exc):
+        if type(err).__name__ == "YFRateLimitError":
+            return True
+        resp = getattr(err, "response", None)
+        if getattr(resp, "status_code", None) == 429:
+            return True
+        if _text_indicates_rate_limit(str(err)):
+            return True
+    return False
+
+
+def _is_timeout_exception(exc: BaseException) -> bool:
+    for err in _iter_exception_chain(exc):
+        if isinstance(err, TimeoutError) or "Timeout" in type(err).__name__:
+            return True
+        if _text_indicates_timeout(str(err)):
+            return True
+    return False
+
+
+class _ThreadScopedLogHandler(logging.Handler):
+    """Captures log messages emitted on the owning thread only."""
+
+    def __init__(self, thread_id: int):
+        super().__init__(level=logging.DEBUG)
+        self._thread_id = thread_id
+        self.messages: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.thread == self._thread_id:
+            try:
+                self.messages.append(record.getMessage())
+            except Exception:
+                self.messages.append(str(record.msg))
+
+
+class _YfinanceFailureCapture:
+    """Context manager capturing thread-scoped yfinance log records and fresh yf.shared._ERRORS entries."""
+
+    def __init__(self, yf_module, symbols):
+        self._yf_module = yf_module
+        self._symbols = [s for s in symbols if s]
+        self._handler = None
+        self._yf_logger = logging.getLogger("yfinance")
+
+    def __enter__(self):
+        shared = getattr(self._yf_module, "shared", None)
+        shared_errors = getattr(shared, "_ERRORS", None)
+        if isinstance(shared_errors, dict):
+            for sym in self._symbols:
+                shared_errors.pop(sym, None)
+
+        self._handler = _ThreadScopedLogHandler(threading.get_ident())
+        self._yf_logger.addHandler(self._handler)
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if self._handler is not None:
+            self._yf_logger.removeHandler(self._handler)
+        return False
+
+    def inspect(self) -> tuple[bool, bool, str]:
+        candidates: list[str] = []
+        if self._handler is not None:
+            candidates.extend(self._handler.messages)
+
+        shared = getattr(self._yf_module, "shared", None)
+        shared_errors = getattr(shared, "_ERRORS", None)
+        if isinstance(shared_errors, dict):
+            for sym in self._symbols:
+                if sym in shared_errors and shared_errors[sym] is not None:
+                    candidates.append(str(shared_errors[sym]))
+
+        for text in candidates:
+            if _text_indicates_rate_limit(text):
+                return True, False, text
+        for text in candidates:
+            if _text_indicates_timeout(text):
+                return False, True, text
+        return False, False, (candidates[0] if candidates else "")
 
 
 def prepare_provider_symbols(symbol: str) -> tuple[str, str]:
@@ -79,10 +206,75 @@ class StockDataProvider:
     def _download(self, request_symbol, start_ts, start_date, end_date, is_latest, auto_adjust):
         """One yfinance download in the request shape of the caller (full history, from a date, or a date window)."""
         if start_ts == WHOLE_HISTORY_START_TS:
-            return self.yf.download(request_symbol, period="max", progress=False, auto_adjust=auto_adjust, actions=True)
+            return self.yf.download(
+                request_symbol,
+                period="max",
+                progress=False,
+                auto_adjust=auto_adjust,
+                actions=True,
+                timeout=DEFAULT_REQUEST_TIMEOUT_SECONDS,
+            )
         if is_latest:
-            return self.yf.download(request_symbol, start=start_date, progress=False, auto_adjust=auto_adjust, actions=True)
-        return self.yf.download(request_symbol, start=start_date, end=end_date, progress=False, auto_adjust=auto_adjust, actions=True)
+            return self.yf.download(
+                request_symbol,
+                start=start_date,
+                progress=False,
+                auto_adjust=auto_adjust,
+                actions=True,
+                timeout=DEFAULT_REQUEST_TIMEOUT_SECONDS,
+            )
+        return self.yf.download(
+            request_symbol,
+            start=start_date,
+            end=end_date,
+            progress=False,
+            auto_adjust=auto_adjust,
+            actions=True,
+            timeout=DEFAULT_REQUEST_TIMEOUT_SECONDS,
+        )
+
+    @staticmethod
+    def _validate_request_delay(symbol, delay):
+        """Validate caller delay into [0.0, MAX_DELAY_SECONDS]; invalid/negative falls back to 0.0."""
+        if delay is None:
+            return 0.0
+        if isinstance(delay, bool) or not isinstance(delay, (int, float)):
+            logging.warning(f"Invalid delay parameter {delay!r} for {symbol}; skipping internal delay.")
+            return 0.0
+        delay_val = float(delay)
+        if not math.isfinite(delay_val):
+            logging.warning(f"Non-finite delay parameter {delay!r} for {symbol}; skipping internal delay.")
+            return 0.0
+        if delay_val < 0.0:
+            logging.warning(f"Negative delay parameter {delay_val} for {symbol}; clamping to 0.0s.")
+            return 0.0
+        if delay_val > MAX_DELAY_SECONDS:
+            logging.warning(f"Delay parameter {delay_val:.2f}s exceeds max {MAX_DELAY_SECONDS:.1f}s for {symbol}; clamping.")
+            return MAX_DELAY_SECONDS
+        return delay_val
+
+    def _run_download_attempt(self, symbol, request_symbol, start_ts, start_date, end_date, is_latest, auto_adjust):
+        """Execute one _download under _YfinanceFailureCapture, returning (df, is_rate_limit, is_timeout, detail)."""
+        with _YfinanceFailureCapture(self.yf, (request_symbol,)) as capture:
+            try:
+                df = self._download(request_symbol, start_ts, start_date, end_date, is_latest, auto_adjust)
+            except Exception as e:
+                cap_rl, cap_to, cap_detail = capture.inspect()
+                if _is_rate_limit_exception(e) or cap_rl:
+                    detail = str(e) or cap_detail or "HTTP 429 Too Many Requests"
+                    return None, True, False, detail
+                if _is_timeout_exception(e) or cap_to:
+                    detail = str(e) or cap_detail or "Request timed out"
+                    return None, False, True, detail
+                raise
+
+            cap_rl, cap_to, cap_detail = capture.inspect()
+            if df is None or df.empty:
+                if cap_rl:
+                    return df, True, False, cap_detail or "HTTP 429 Too Many Requests"
+                if cap_to:
+                    return df, False, True, cap_detail or "Request timed out"
+            return df, False, False, cap_detail
 
     def _get_from_yfinance(self, symbol, start_ts, end_ts, delay=None, is_latest=False, auto_adjust=False):
         if not self.yf:
@@ -108,28 +300,37 @@ class StockDataProvider:
         
         logging.info(f"Fetching data for {symbol} (Yahoo: {yf_symbol}) from {start_date} to {end_date} (TZ: {market_tz})...")
 
-        # Ensure delay to prevent IP block (controlled by caller if delay is set)
-        if delay is not None:
-            sleep_time = float(delay)
+        # Validate caller delay before sleeping (0.0 or invalid skips sleep).
+        sleep_time = self._validate_request_delay(symbol, delay)
+        if sleep_time > 0.0:
             logging.info(f"Applying custom delay of {sleep_time:.2f} seconds before yfinance daily data request...")
             time.sleep(sleep_time)
         else:
-            # Skip sleeping here as outer loop delay is managed on the C# side (delay=0 passed)
             logging.info("Skipping internal delay as delay parameter is None or zero.")
 
-        # yfinance download with exponential backoff retry
+        # yfinance download with bounded exponential backoff retry (abort immediately on HTTP 429)
         df_raw = None
+        saw_timeout = False
+        last_timeout_msg = ""
         for attempt in range(3):
             try:
-                df_raw = self._download(yf_symbol, start_ts, start_date, end_date, is_latest, auto_adjust)
-
+                df_raw, hit_rate_limit, hit_timeout, detail = self._run_download_attempt(
+                    symbol, yf_symbol, start_ts, start_date, end_date, is_latest, auto_adjust
+                )
+                if hit_rate_limit:
+                    logging.warning(f"yfinance HTTP 429 rate limit for {symbol} ({yf_symbol}): {detail}")
+                    _emit_sa_warn(WARN_CODE_YAHOO_RATE_LIMIT, symbol, f"Yahoo Finance rate limit (HTTP 429): {detail}")
+                    return None
+                if hit_timeout:
+                    saw_timeout = True
+                    last_timeout_msg = detail
                 if df_raw is not None and not df_raw.empty:
                     break
             except Exception as e:
                 logging.warning(f"yfinance download attempt {attempt + 1} failed for {symbol}: {e}")
             
             if attempt < 2:
-                backoff_seconds = min(30.0, (2 ** attempt) * random.uniform(0.8, 1.2))
+                backoff_seconds = min(10.0, 2.0 * (2 ** attempt) * random.uniform(0.8, 1.2))
                 time.sleep(backoff_seconds)
         
         if (df_raw is None or df_raw.empty) and should_retry_original_spelling(symbol, yf_symbol):
@@ -138,7 +339,16 @@ class StockDataProvider:
             # the original spelling.
             logging.info(f"Empty data for {yf_symbol}, retrying once with the original spelling: {symbol}")
             try:
-                df_raw = self._download(symbol, start_ts, start_date, end_date, is_latest, auto_adjust)
+                df_raw, hit_rate_limit, hit_timeout, detail = self._run_download_attempt(
+                    symbol, symbol, start_ts, start_date, end_date, is_latest, auto_adjust
+                )
+                if hit_rate_limit:
+                    logging.warning(f"Original-spelling retry hit HTTP 429 for {symbol}: {detail}")
+                    _emit_sa_warn(WARN_CODE_YAHOO_RATE_LIMIT, symbol, f"Yahoo Finance rate limit (HTTP 429): {detail}")
+                    return None
+                if hit_timeout:
+                    saw_timeout = True
+                    last_timeout_msg = detail
             except Exception as e:
                 logging.warning(f"Original-spelling retry download failed for {symbol}: {e}")
 
@@ -148,14 +358,34 @@ class StockDataProvider:
                 index_symbol = "^" + yf_symbol
                 logging.info(f"Empty data for {symbol}, retrying as index: {index_symbol}")
                 try:
-                    df_raw = self._download(index_symbol, start_ts, start_date, end_date, is_latest, auto_adjust)
+                    df_raw, hit_rate_limit, hit_timeout, detail = self._run_download_attempt(
+                        symbol, index_symbol, start_ts, start_date, end_date, is_latest, auto_adjust
+                    )
+                    if hit_rate_limit:
+                        logging.warning(f"Index retry hit HTTP 429 for {index_symbol}: {detail}")
+                        _emit_sa_warn(WARN_CODE_YAHOO_RATE_LIMIT, symbol, f"Yahoo Finance rate limit (HTTP 429): {detail}")
+                        return None
+                    if hit_timeout:
+                        saw_timeout = True
+                        last_timeout_msg = detail
                     if df_raw is not None and not df_raw.empty:
                         logging.warning(f"Resolved {symbol} daily data via index fallback: using {index_symbol}")
                 except Exception as e:
                     logging.error(f"Index retry download failed for {index_symbol}: {e}")
-                    return None
             if df_raw is None or df_raw.empty:
                 logging.warning(f"yfinance returned empty data for {symbol}")
+                if saw_timeout:
+                    _emit_sa_warn(
+                        WARN_CODE_YAHOO_TIMEOUT,
+                        symbol,
+                        last_timeout_msg or f"Yahoo Finance request timed out after {DEFAULT_REQUEST_TIMEOUT_SECONDS:.0f}s",
+                    )
+                else:
+                    _emit_sa_warn(
+                        WARN_CODE_YAHOO_EMPTY_AFTER_RETRY,
+                        symbol,
+                        f"Yahoo Finance returned empty daily data after retries for {symbol}",
+                    )
                 return None
 
         # Handle MultiIndex columns in recent yfinance
@@ -255,20 +485,55 @@ class StockDataProvider:
 
             # 1. Fetch info first (single round-trip).
             # If info is empty/missing shortName, retry original hyphen spelling once (D-08-8d = C), then ^ index fallback.
+            # On HTTP 429 rate-limit anywhere in metadata lookup, block all fallbacks and return immediately.
             info = {}
-            try:
-                info = ticker.info or {}
-            except Exception as e:
-                logging.warning(f"Ticker info fetch failed for {symbol}: {e}")
+            with _YfinanceFailureCapture(self.yf, (yf_symbol,)) as cap:
+                try:
+                    info = ticker.info or {}
+                except Exception as e:
+                    cap_rl, cap_to, cap_detail = cap.inspect()
+                    if _is_rate_limit_exception(e) or cap_rl:
+                        detail = str(e) or cap_detail or "HTTP 429"
+                        logging.warning(f"Ticker info rate limited for {symbol}: {detail}")
+                        _emit_sa_warn(WARN_CODE_YAHOO_RATE_LIMIT, symbol, f"Yahoo Finance rate limit (HTTP 429): {detail}")
+                        res["message"] = "Rate limited (HTTP 429)"
+                        return res
+                    if _is_timeout_exception(e) or cap_to:
+                        _emit_sa_warn(WARN_CODE_YAHOO_TIMEOUT, symbol, str(e) or cap_detail or "Metadata info timed out")
+                    logging.warning(f"Ticker info fetch failed for {symbol}: {e}")
+                else:
+                    cap_rl, cap_to, cap_detail = cap.inspect()
+                    if cap_rl:
+                        logging.warning(f"Ticker info rate limited for {symbol}: {cap_detail}")
+                        _emit_sa_warn(WARN_CODE_YAHOO_RATE_LIMIT, symbol, f"Yahoo Finance rate limit (HTTP 429): {cap_detail}")
+                        res["message"] = "Rate limited (HTTP 429)"
+                        return res
+                    if cap_to and not info:
+                        _emit_sa_warn(WARN_CODE_YAHOO_TIMEOUT, symbol, cap_detail or "Metadata info timed out")
 
             if not info.get("shortName") and should_retry_original_spelling(symbol, yf_symbol):
                 logging.info(f"No shortName for {yf_symbol}, retrying once with the original spelling: {symbol}")
                 _orig_ticker = self.yf.Ticker(symbol)
-                try:
-                    _orig_info = _orig_ticker.info or {}
-                except Exception as e:
-                    logging.warning(f"Original-spelling retry info fetch failed for {symbol}: {e}")
-                    _orig_info = {}
+                _orig_info = {}
+                with _YfinanceFailureCapture(self.yf, (symbol,)) as cap:
+                    try:
+                        _orig_info = _orig_ticker.info or {}
+                    except Exception as e:
+                        cap_rl, _, cap_detail = cap.inspect()
+                        if _is_rate_limit_exception(e) or cap_rl:
+                            detail = str(e) or cap_detail or "HTTP 429"
+                            logging.warning(f"Original-spelling metadata rate limited for {symbol}: {detail}")
+                            _emit_sa_warn(WARN_CODE_YAHOO_RATE_LIMIT, symbol, f"Yahoo Finance rate limit (HTTP 429): {detail}")
+                            res["message"] = "Rate limited (HTTP 429)"
+                            return res
+                        logging.warning(f"Original-spelling retry info fetch failed for {symbol}: {e}")
+                    else:
+                        cap_rl, _, cap_detail = cap.inspect()
+                        if cap_rl:
+                            logging.warning(f"Original-spelling metadata rate limited for {symbol}: {cap_detail}")
+                            _emit_sa_warn(WARN_CODE_YAHOO_RATE_LIMIT, symbol, f"Yahoo Finance rate limit (HTTP 429): {cap_detail}")
+                            res["message"] = "Rate limited (HTTP 429)"
+                            return res
                 if _orig_info.get("shortName"):
                     ticker = _orig_ticker
                     info = _orig_info
@@ -278,11 +543,26 @@ class StockDataProvider:
                 _index_sym = "^" + yf_symbol
                 logging.info(f"No shortName for {symbol}, retrying as index: {_index_sym}")
                 _index_ticker = self.yf.Ticker(_index_sym)
-                try:
-                    _index_info = _index_ticker.info or {}
-                except Exception as e:
-                    logging.warning(f"Index retry info fetch failed for {_index_sym}: {e}")
-                    _index_info = {}
+                _index_info = {}
+                with _YfinanceFailureCapture(self.yf, (_index_sym,)) as cap:
+                    try:
+                        _index_info = _index_ticker.info or {}
+                    except Exception as e:
+                        cap_rl, _, cap_detail = cap.inspect()
+                        if _is_rate_limit_exception(e) or cap_rl:
+                            detail = str(e) or cap_detail or "HTTP 429"
+                            logging.warning(f"Index metadata rate limited for {_index_sym}: {detail}")
+                            _emit_sa_warn(WARN_CODE_YAHOO_RATE_LIMIT, symbol, f"Yahoo Finance rate limit (HTTP 429): {detail}")
+                            res["message"] = "Rate limited (HTTP 429)"
+                            return res
+                        logging.warning(f"Index retry info fetch failed for {_index_sym}: {e}")
+                    else:
+                        cap_rl, _, cap_detail = cap.inspect()
+                        if cap_rl:
+                            logging.warning(f"Index metadata rate limited for {_index_sym}: {cap_detail}")
+                            _emit_sa_warn(WARN_CODE_YAHOO_RATE_LIMIT, symbol, f"Yahoo Finance rate limit (HTTP 429): {cap_detail}")
+                            res["message"] = "Rate limited (HTTP 429)"
+                            return res
                 if _index_info.get("shortName"):
                     ticker = _index_ticker
                     info = _index_info
@@ -291,25 +571,59 @@ class StockDataProvider:
                     logging.warning(f"Resolved {symbol} metadata via index fallback: using {_index_sym}")
 
             # 2. Fetch Price Snapshot (Priority: fast_info > info)
-            try:
-                res["currentPrice"] = ticker.fast_info.get("last_price") or ticker.fast_info.get("lastPrice")
-                res["lastClose"] = ticker.fast_info.get("regularMarketPreviousClose") or getattr(ticker.fast_info, "regular_market_previous_close", None)
-            except Exception as e:
-                logging.debug(f"fast_info fetch failed for {symbol}: {e}")
+            active_sym = res["providerSymbol"] or yf_symbol
+            with _YfinanceFailureCapture(self.yf, (active_sym,)) as cap:
+                try:
+                    res["currentPrice"] = ticker.fast_info.get("last_price") or ticker.fast_info.get("lastPrice")
+                    res["lastClose"] = ticker.fast_info.get("regularMarketPreviousClose") or getattr(ticker.fast_info, "regular_market_previous_close", None)
+                except Exception as e:
+                    cap_rl, _, cap_detail = cap.inspect()
+                    if _is_rate_limit_exception(e) or cap_rl:
+                        detail = str(e) or cap_detail or "HTTP 429"
+                        logging.warning(f"fast_info rate limited for {symbol}: {detail}")
+                        _emit_sa_warn(WARN_CODE_YAHOO_RATE_LIMIT, symbol, f"Yahoo Finance rate limit (HTTP 429): {detail}")
+                        res["message"] = "Rate limited (HTTP 429)"
+                        return res
+                    logging.debug(f"fast_info fetch failed for {symbol}: {e}")
+                else:
+                    cap_rl, _, cap_detail = cap.inspect()
+                    if cap_rl:
+                        logging.warning(f"fast_info rate limited for {symbol}: {cap_detail}")
+                        _emit_sa_warn(WARN_CODE_YAHOO_RATE_LIMIT, symbol, f"Yahoo Finance rate limit (HTTP 429): {cap_detail}")
+                        res["message"] = "Rate limited (HTTP 429)"
+                        return res
 
             # Fallback to history if fast_info fails or returns None
             if res["currentPrice"] is None or res["lastClose"] is None:
-                try:
-                    hist = ticker.history(period="5d", auto_adjust=False)
-                    if not hist.empty:
-                        if isinstance(hist.columns, pd.MultiIndex):
-                            hist.columns = hist.columns.droplevel(1)
-                        if res["currentPrice"] is None:
-                            res["currentPrice"] = float(hist["Close"].iloc[-1])
-                        if res["lastClose"] is None:
-                            res["lastClose"] = float(hist["Close"].iloc[-2] if len(hist) > 1 else hist["Close"].iloc[-1])
-                except Exception as e:
-                    logging.warning(f"History fallback failed for {symbol}: {e}")
+                with _YfinanceFailureCapture(self.yf, (active_sym,)) as cap:
+                    try:
+                        hist = ticker.history(period="5d", auto_adjust=False, timeout=DEFAULT_REQUEST_TIMEOUT_SECONDS)
+                        cap_rl, cap_to, cap_detail = cap.inspect()
+                        if cap_rl:
+                            logging.warning(f"History fallback rate limited for {symbol}: {cap_detail}")
+                            _emit_sa_warn(WARN_CODE_YAHOO_RATE_LIMIT, symbol, f"Yahoo Finance rate limit (HTTP 429): {cap_detail}")
+                            res["message"] = "Rate limited (HTTP 429)"
+                            return res
+                        if hist is not None and not hist.empty:
+                            if isinstance(hist.columns, pd.MultiIndex):
+                                hist.columns = hist.columns.droplevel(1)
+                            if res["currentPrice"] is None:
+                                res["currentPrice"] = float(hist["Close"].iloc[-1])
+                            if res["lastClose"] is None:
+                                res["lastClose"] = float(hist["Close"].iloc[-2] if len(hist) > 1 else hist["Close"].iloc[-1])
+                        elif cap_to:
+                            _emit_sa_warn(WARN_CODE_YAHOO_TIMEOUT, symbol, cap_detail or "Metadata history timed out")
+                    except Exception as e:
+                        cap_rl, cap_to, cap_detail = cap.inspect()
+                        if _is_rate_limit_exception(e) or cap_rl:
+                            detail = str(e) or cap_detail or "HTTP 429"
+                            logging.warning(f"History fallback rate limited for {symbol}: {detail}")
+                            _emit_sa_warn(WARN_CODE_YAHOO_RATE_LIMIT, symbol, f"Yahoo Finance rate limit (HTTP 429): {detail}")
+                            res["message"] = "Rate limited (HTTP 429)"
+                            return res
+                        if _is_timeout_exception(e) or cap_to:
+                            _emit_sa_warn(WARN_CODE_YAHOO_TIMEOUT, symbol, str(e) or cap_detail or "Metadata history timed out")
+                        logging.warning(f"History fallback failed for {symbol}: {e}")
 
 
             # Map fields with fallback
@@ -394,6 +708,11 @@ class StockDataProvider:
             return res
 
         except Exception as e:
+            if _is_rate_limit_exception(e):
+                logging.warning(f"yfinance metadata rate limited for {symbol}: {e}")
+                _emit_sa_warn(WARN_CODE_YAHOO_RATE_LIMIT, symbol, f"Yahoo Finance rate limit (HTTP 429): {e}")
+                res["message"] = "Rate limited (HTTP 429)"
+                return res
             msg = f"yfinance metadata fetch failed for {symbol}: {str(e)}"
             logging.error(msg)
             res["message"] = msg

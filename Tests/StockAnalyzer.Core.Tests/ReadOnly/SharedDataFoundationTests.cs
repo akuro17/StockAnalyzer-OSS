@@ -7,6 +7,7 @@ using Xunit;
 
 namespace StockAnalyzer.Core.Tests.ReadOnly;
 
+[Collection("ChildProcess")]
 public sealed class SharedDataFoundationTests : IDisposable
 {
     private readonly string _tempRoot;

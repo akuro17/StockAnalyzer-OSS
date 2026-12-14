@@ -1142,4 +1142,35 @@ public class DefaultCoreIndicatorSettingsTests
         DefaultCoreIndicatorSettings.AutoHeal(legacyJohansen);
         Assert.DoesNotContain(legacyJohansen.SeriesColors, sc => sc.Name == CoreJohansenCointegrationIndicator.CointegrationSpreadZScoreSeriesName);
     }
+
+    [Theory]
+    [InlineData(IndicatorType.MESA, PriceType.Median)]
+    [InlineData(IndicatorType.FFTCycle, PriceType.Median)]
+    [InlineData(IndicatorType.IFFTInstantaneousPhase, PriceType.Median)]
+    [InlineData(IndicatorType.IFFTInstantaneousAmplitude, PriceType.Median)]
+    [InlineData(IndicatorType.IFFTBandPassFilter, PriceType.Median)]
+    [InlineData(IndicatorType.PolarAmplitudeRatio, PriceType.Typical)]
+    [InlineData(IndicatorType.PolarPhase, PriceType.Typical)]
+    [InlineData(IndicatorType.PolarCycleAngularFrequency, PriceType.Typical)]
+    [InlineData(IndicatorType.HilbertTransform, PriceType.Typical)]
+    [InlineData(IndicatorType.HilbertSine, PriceType.Typical)]
+    [InlineData(IndicatorType.HilbertTrendline, PriceType.Typical)]
+    [InlineData(IndicatorType.HilbertTrendMode, PriceType.Typical)]
+    public void GetDefault_NonCloseDefaultIndicators_SyncPriceSourceWithoutAutoHealOverwrite(
+        IndicatorType type,
+        PriceType expectedPriceSource)
+    {
+        var setting = DefaultCoreIndicatorSettings.GetDefault()
+            .Single(s => s.TypeEnum == type);
+        Assert.Equal(expectedPriceSource, setting.PriceSource);
+
+        var savedUserSetting = new CoreIndicatorSettings
+        {
+            TypeEnum = type,
+            PriceSource = PriceType.Close,
+            ParameterObject = setting.ParameterObject
+        };
+        DefaultCoreIndicatorSettings.AutoHeal(savedUserSetting);
+        Assert.Equal(PriceType.Close, savedUserSetting.PriceSource);
+    }
 }

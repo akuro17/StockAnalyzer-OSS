@@ -256,6 +256,28 @@ public sealed class CalculatorDslV5Task2Tests
     }
 
     [Fact]
+    public void NaturalCubicSpline_MatchesAnalyticalSolutionsForThreeFourAndFivePoints()
+    {
+        // 3-point natural spline (S''(0) = S''(2) = 0): M = [0, -3, 0], S(0.5) = S(1.5) = 11/16.
+        Close(11.0 / 16.0, Scalar("interp_cubic_spline([0, 1, 2], [0, 1, 0], 0.5)"), 1e-12);
+        Close(11.0 / 16.0, Scalar("interp_cubic_spline([0, 1, 2], [0, 1, 0], 1.5)"), 1e-12);
+
+        // 4-point uniform natural spline (S''(0) = S''(3) = 0): M = [0, -4, 4, 0].
+        Close(0.75, Scalar("interp_cubic_spline([0, 1, 2, 3], [0, 1, 0, 1], 0.5)"), 1e-12);
+        Close(0.50, Scalar("interp_cubic_spline([0, 1, 2, 3], [0, 1, 0, 1], 1.5)"), 1e-12);
+        Close(0.25, Scalar("interp_cubic_spline([0, 1, 2, 3], [0, 1, 0, 1], 2.5)"), 1e-12);
+
+        // 4-point non-uniform natural spline: M = [0, -3/2, -3/2, 0], S(2) = 11/4.
+        Close(2.75, Scalar("interp_cubic_spline([0, 1, 3, 4], [0, 2, 2, 0], 2)"), 1e-12);
+
+        // 5-point uniform natural spline (S''(0) = S''(4) = 0): M = [0, -30/7, 36/7, -30/7, 0].
+        Close(43.0 / 56.0, Scalar("interp_cubic_spline([0, 1, 2, 3, 4], [0, 1, 0, 1, 0], 0.5)"), 1e-12);
+        Close(25.0 / 56.0, Scalar("interp_cubic_spline([0, 1, 2, 3, 4], [0, 1, 0, 1, 0], 1.5)"), 1e-12);
+        Close(25.0 / 56.0, Scalar("interp_cubic_spline([0, 1, 2, 3, 4], [0, 1, 0, 1, 0], 2.5)"), 1e-12);
+        Close(43.0 / 56.0, Scalar("interp_cubic_spline([0, 1, 2, 3, 4], [0, 1, 0, 1, 0], 3.5)"), 1e-12);
+    }
+
+    [Fact]
     public void PchipPreservesMonotonicityAndReducesToLinearForTwoPoints()
     {
         Close(1.5, Scalar("interp_pchip([0, 1, 2, 3], [0, 1, 2, 3], 1.5)"), 1e-12);

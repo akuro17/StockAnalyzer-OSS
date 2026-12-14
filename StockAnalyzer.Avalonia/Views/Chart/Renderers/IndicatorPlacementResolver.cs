@@ -22,6 +22,13 @@ public enum IndicatorPlacement
 /// </summary>
 public static class IndicatorPlacementResolver
 {
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="setting"/> follows sub-window placement rules
+    /// rather than main-chart overlay rules (<see cref="CoreIndicatorSettings.IsOverlay"/> or <see cref="IndicatorType.VolumeProfile"/>).
+    /// </summary>
+    public static bool IsSubWindowCategory(CoreIndicatorSettings setting)
+        => !setting.IsOverlay && setting.TypeEnum != IndicatorType.VolumeProfile;
+
     public static IndicatorPlacement Resolve(CoreIndicatorSettings setting, bool isSubWindowVisible)
     {
         if (!setting.IsEnabled) return IndicatorPlacement.Skipped;
@@ -34,16 +41,11 @@ public static class IndicatorPlacementResolver
                 : IndicatorPlacement.GranvilleMainOnly;
         }
 
-        if (setting.TypeEnum == IndicatorType.VolumeProfile)
+        if (!IsSubWindowCategory(setting))
         {
             return IndicatorPlacement.MainChartOverlay;
         }
 
-        if (!setting.IsOverlay)
-        {
-            return isSubWindowVisible ? IndicatorPlacement.SubWindowPanel : IndicatorPlacement.Skipped;
-        }
-
-        return IndicatorPlacement.MainChartOverlay;
+        return isSubWindowVisible ? IndicatorPlacement.SubWindowPanel : IndicatorPlacement.Skipped;
     }
 }

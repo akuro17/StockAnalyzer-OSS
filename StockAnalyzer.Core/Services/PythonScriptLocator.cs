@@ -22,6 +22,71 @@ public static class PythonScriptLocator
     public const string PythonRootFolderName = "StockAnalyzer.Python";
 
     /// <summary>
+    /// Attempts to locate the <see cref="PythonRootFolderName"/> directory starting from
+    /// <see cref="PathDiscovery"/> or <see cref="AppDomain.CurrentDomain.BaseDirectory"/> without throwing.
+    /// </summary>
+    internal static bool TryResolvePythonRoot(out string pythonRootPath)
+    {
+        try
+        {
+            var discovered = PathDiscovery.ResolveFilePath(null, PythonRootFolderName);
+            if (Directory.Exists(discovered))
+            {
+                pythonRootPath = discovered;
+                return true;
+            }
+        }
+        catch
+        {
+            // Non-throwing contract: fall back to walking ancestors from BaseDirectory.
+        }
+
+        return TryResolvePythonRoot(AppDomain.CurrentDomain.BaseDirectory, out pythonRootPath);
+    }
+
+    /// <summary>
+    /// Attempts to locate the <see cref="PythonRootFolderName"/> directory by walking ancestors from
+    /// <paramref name="baseDirectory"/> without throwing. Returns <c>false</c> on null/blank input or error.
+    /// </summary>
+    internal static bool TryResolvePythonRoot(string? baseDirectory, out string pythonRootPath)
+    {
+        pythonRootPath = string.Empty;
+        if (string.IsNullOrWhiteSpace(baseDirectory))
+        {
+            return false;
+        }
+
+        try
+        {
+            var current = Path.GetFullPath(baseDirectory);
+            while (!string.IsNullOrEmpty(current))
+            {
+                var candidate = Path.Combine(current, PythonRootFolderName);
+                if (Directory.Exists(candidate))
+                {
+                    pythonRootPath = candidate;
+                    return true;
+                }
+
+                var parent = Directory.GetParent(current);
+                if (parent == null)
+                {
+                    break;
+                }
+
+                current = parent.FullName;
+            }
+        }
+        catch
+        {
+            pythonRootPath = string.Empty;
+            return false;
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Returns the absolute path of the script named by <paramref name="relativeScriptPath"/>
     /// (relative to <see cref="PythonRootFolderName"/>, e.g. <c>update_pipeline.py</c> or
     /// <c>training/run_training.py</c>).

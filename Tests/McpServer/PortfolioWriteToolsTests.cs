@@ -553,8 +553,14 @@ public sealed class PortfolioWriteToolsTests : IDisposable
         // Owner decision D-8: the hint an AI client reads must not point it at a command to run (--init-portfolio is for a person).
         string notReadyHint = addNotReady.GetProperty("hint").GetString()!;
         Assert.Contains("Start the current StockAnalyzer application once", notReadyHint, StringComparison.Ordinal);
-        Assert.DoesNotContain("--init-portfolio", notReadyHint, StringComparison.Ordinal);
-        await FailAsync(runtime, "DATA_UNAVAILABLE", "sa_get_portfolio_transaction", new { transactionId = Guid.NewGuid() });
+        Assert.Contains("--init-portfolio", notReadyHint, StringComparison.Ordinal);
+        Assert.DoesNotContain("<path>", notReadyHint, StringComparison.Ordinal);
+        Assert.DoesNotContain("Data/", notReadyHint, StringComparison.Ordinal);
+        JsonElement getNotReadyError = await FailAsync(runtime, "DATA_UNAVAILABLE", "sa_get_portfolio_transaction", new { transactionId = Guid.NewGuid() });
+        string getNotReadyHint = getNotReadyError.GetProperty("hint").GetString()!;
+        Assert.Contains("--init-portfolio", getNotReadyHint, StringComparison.Ordinal);
+        Assert.DoesNotContain("<path>", getNotReadyHint, StringComparison.Ordinal);
+        Assert.DoesNotContain("Data/", getNotReadyHint, StringComparison.Ordinal);
 
         Assert.Equal(before, SnapshotWithoutAllowedPortfolioTargets());
         Assert.False(Directory.Exists(PortfoliosDirectory));

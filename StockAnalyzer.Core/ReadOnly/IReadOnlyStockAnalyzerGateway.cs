@@ -41,6 +41,46 @@ public interface IReadOnlyStockAnalyzerGateway
     /// <exception cref="NotSupportedException"><paramref name="timeFrame"/> is not in <see cref="ReadOnlyGatewayContract.SupportedTimeFrames"/>.</exception>
     Task<IReadOnlyList<CandleData>> GetCandlesUpToAsync(string symbol, TimeFrame timeFrame, DateOnly endDate, int count, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Loads up to <paramref name="lookbackBars"/> aggregated bars of <paramref name="symbol"/> dated on or before
+    /// <paramref name="endDate"/> in chronological order, along with a flag indicating whether older bars exist
+    /// before the returned lookback window.
+    /// </summary>
+    /// <exception cref="ArgumentException"><paramref name="symbol"/> is not well formed.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="startDate"/> is after <paramref name="endDate"/>, or <paramref name="lookbackBars"/> is not positive.</exception>
+    /// <exception cref="NotSupportedException"><paramref name="timeFrame"/> is not in <see cref="ReadOnlyGatewayContract.SupportedTimeFrames"/>.</exception>
+    async Task<CandleRangeLoadResult> GetCandlesInRangeAsync(
+        string symbol,
+        TimeFrame timeFrame,
+        DateOnly startDate,
+        DateOnly endDate,
+        int lookbackBars,
+        CancellationToken cancellationToken = default)
+    {
+        if (startDate > endDate)
+        {
+            throw new ArgumentOutOfRangeException(nameof(startDate), startDate, "Start date must be on or before end date.");
+        }
+
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(lookbackBars);
+
+        int probeCount = lookbackBars < int.MaxValue ? lookbackBars + 1 : int.MaxValue;
+        IReadOnlyList<CandleData> probed = await GetCandlesUpToAsync(symbol, timeFrame, endDate, probeCount, cancellationToken).ConfigureAwait(false);
+        if (probed.Count > lookbackBars)
+        {
+            var trimmed = new CandleData[lookbackBars];
+            int startIndex = probed.Count - lookbackBars;
+            for (int i = 0; i < lookbackBars; i++)
+            {
+                trimmed[i] = probed[startIndex + i];
+            }
+
+            return new CandleRangeLoadResult(trimmed, HasOlderBarsBeforeLookback: true);
+        }
+
+        return new CandleRangeLoadResult(probed, HasOlderBarsBeforeLookback: false);
+    }
+
     /// <summary>Stored metadata for <paramref name="symbol"/>, or null when none is stored. Never fetches from an external source.</summary>
     /// <exception cref="DataUnavailableException">The stored file exists but could not be read.</exception>
     Task<TickerMetadata?> GetStoredTickerMetadataAsync(string symbol, CancellationToken cancellationToken = default);

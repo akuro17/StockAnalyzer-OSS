@@ -148,5 +148,27 @@ namespace StockAnalyzer.Core.Tests
         {
             new StockAnalyzer.Core.Models.Parameters.CoreFFTCycleParameter { WindowSize = windowSize }.Validate();
         }
+
+        [Fact]
+        public void PriceSource_DefaultsToMedian_AndHonorsCloseOverride()
+        {
+            var candles = new List<CoreCandleData>();
+            for (int i = 0; i < BarCount; i++)
+            {
+                decimal median = 100m + (decimal)(System.Math.Sin(2 * System.Math.PI * i / 16.0) * 10.0);
+                decimal close = 100m + (decimal)(System.Math.Sin(2 * System.Math.PI * i / 8.0) * 10.0);
+                decimal spread = System.Math.Abs(median - close) + 1m;
+                candles.Add(new CoreCandleData(new System.DateTime(2023, 1, 1).AddDays(i), close, median + spread, median - spread, close, 1000));
+            }
+
+            var indicator = new CoreFFTCycleIndicator { WindowSize = WindowSize };
+            Assert.Equal(PriceType.Median, indicator.PriceSource);
+            indicator.Calculate(candles);
+            Assert.InRange(indicator.Values[BarCount - 1]!.Value, 14m, 18m);
+
+            indicator.PriceSource = PriceType.Close;
+            indicator.Calculate(candles);
+            Assert.InRange(indicator.Values[BarCount - 1]!.Value, 6m, 10m);
+        }
     }
 }

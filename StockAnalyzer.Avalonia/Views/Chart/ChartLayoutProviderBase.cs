@@ -49,17 +49,21 @@ public abstract class ChartLayoutProviderBase : IChartLayoutProvider
             panelCount = PanelLayoutEnumerator.CountPanels(settingsList, isSubWindowVisible: true);
         }
 
+        // Calculate gap height: omit the leading gap when the main window is hidden
+        double totalGapHeight = isMainWindowVisible
+            ? (panelCount > 0 ? panelCount * ChartTheme.PanelGap : 0)
+            : (panelCount > 1 ? (panelCount - 1) * ChartTheme.PanelGap : 0);
+
         // Calculate heights
         double panelHeight = layoutBaseHeight * ChartTheme.PanelHeightPercentage;
 
         // If main window is hidden, indicators expand to take available space
         if (!isMainWindowVisible && panelCount > 0)
         {
-            panelHeight = layoutBaseHeight / panelCount;
+            panelHeight = Math.Max(0, (layoutBaseHeight - totalGapHeight) / panelCount);
         }
 
         double totalPanelHeight = panelCount * panelHeight;
-        double totalGapHeight = (panelCount > 0) ? (panelCount * ChartTheme.PanelGap) : 0;
 
         if (isMainWindowVisible && totalPanelHeight + totalGapHeight > layoutBaseHeight * ChartTheme.MaxPanelHeightRatio)
         {
@@ -81,7 +85,7 @@ public abstract class ChartLayoutProviderBase : IChartLayoutProvider
         standardMainHeight = isMainWindowVisible ? remainingHeight : 0;
         volumeHeight = 0;
 
-        // 固定物理座標
+        // Fixed physical coordinates
         double actualMainY = bounds.Y + actualMarginTop;
         double volumeY = actualMainY + standardMainHeight;
         double actualMainHeight = Math.Max(0, volumeY - actualMainY);
@@ -90,7 +94,7 @@ public abstract class ChartLayoutProviderBase : IChartLayoutProvider
         var volumeArea = new Rect(bounds.X + marginLeft, volumeY, chartWidth, volumeHeight);
 
         var panelAreas = new List<Rect>();
-        double currentY = volumeY + volumeHeight + (panelCount > 0 ? ChartTheme.PanelGap : 0);
+        double currentY = volumeY + volumeHeight + (isMainWindowVisible && panelCount > 0 ? ChartTheme.PanelGap : 0);
 
         for (int i = 0; i < panelCount; i++)
         {

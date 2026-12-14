@@ -115,7 +115,8 @@ public sealed record AiChartImageRequest(
     IReadOnlyList<AiChartMarker>? Markers = null,
     IReadOnlyList<AiChartDrawing>? Drawings = null,
     PriceScaleType PriceScale = PriceScaleType.Linear,
-    AiChartHeaderMetadata? HeaderMetadata = null);
+    AiChartHeaderMetadata? HeaderMetadata = null,
+    AiChartLayoutOptions? LayoutOptions = null);
 
 /// <summary>
 /// The mapping of the price panel. Pixels are image pixels in pixel-edge coordinates (origin top left), rounded to two decimals; prices are in the
@@ -164,4 +165,26 @@ public sealed record AiChartImageResult(
     IReadOnlyList<AiChartLegendEntry> Legend,
     int LegendEntriesDrawn,
     IReadOnlyList<AiChartDrawingPlacement>? Drawings = null,
-    IReadOnlyList<string>? Warnings = null);
+    IReadOnlyList<string>? Warnings = null,
+    decimal? NormalizationBaseClose = null,
+    decimal? ResolvedBaseline = null);
+
+/// <summary>
+/// Domain rendering failure carrying a closed-set machine-readable <see cref="ErrorCode"/>
+/// (e.g. INSUFFICIENT_BARS, INVALID_BASE_VALUE, UNSUPPORTED_INDICATOR, INDICATOR_ALL_NULL).
+/// </summary>
+public sealed class AiChartRenderException : InvalidOperationException
+{
+    public const string InsufficientBarsCode = ChartSeriesNormalizer.InsufficientBarsCode;
+    public const string InvalidBaseValueCode = ChartSeriesNormalizer.InvalidBaseValueCode;
+    public const string UnsupportedIndicatorCode = "UNSUPPORTED_INDICATOR";
+    public const string IndicatorAllNullCode = "INDICATOR_ALL_NULL";
+
+    public AiChartRenderException(string errorCode, string message)
+        : base(message)
+    {
+        ErrorCode = errorCode ?? throw new ArgumentNullException(nameof(errorCode));
+    }
+
+    public string ErrorCode { get; }
+}

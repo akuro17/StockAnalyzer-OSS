@@ -379,10 +379,7 @@ internal static class CalculatorEvaluator
         int count = elements.Count;
         if (!arena.TryAllocate(count, out DslArrayHandle handle, out _))
         {
-            return DslEvalOutcome.Fail(
-                CalculatorErrorCode.BudgetExceeded,
-                arrayLiteral.OpenBracketPosition,
-                "Array arena budget exceeded.");
+            return DslEvalOutcome.ArrayArenaExceeded(arrayLiteral.OpenBracketPosition, null, count, in arena);
         }
 
         for (int i = 0; i < count; i++)

@@ -12,12 +12,13 @@ using StockAnalyzer.Core.Models.Export;
 namespace StockAnalyzer.Core.Services.Export;
 
 /// <summary>
-/// Filesystem implementation of <see cref="IChartExportWriteGateway"/> with two-phase non-nested
+/// Filesystem implementation of <see cref="IChartExportWriteGateway"/> with three-phase non-nested
 /// <see cref="SerializedPathGate"/> locking, atomic file writes, and BOM-free LF-only manifest serialization.
 /// </summary>
 public sealed class FileChartExportWriteGateway : IChartExportWriteGateway
 {
     public const string FileAlreadyExistsReason = "FILE_ALREADY_EXISTS";
+    public const string CorruptManifestRebuiltWarningCode = "CORRUPT_MANIFEST_REBUILT";
     public const string DefaultManifestFileName = "manifest.json";
     public const string StatusSucceeded = "succeeded";
     public const string StatusSkipped = "skipped";
@@ -36,25 +37,33 @@ public sealed class FileChartExportWriteGateway : IChartExportWriteGateway
     };
 
     private readonly string _exportRootDir;
+    private readonly int _maxManifestBytes;
 
     /// <summary>
     /// Creates a gateway anchored at the canonical <c>Data/Exports/Charts</c> root directory.
     /// </summary>
     public FileChartExportWriteGateway()
-        : this(PathDiscovery.ResolveChartExportsDirectoryWithoutCreating())
+        : this(PathDiscovery.ResolveChartExportsDirectoryWithoutCreating(), MaxManifestBytes)
     {
     }
 
     /// <summary>
-    /// Creates a gateway anchored at an explicit export root directory (primarily for DI and tests).
+    /// Creates a gateway anchored at an explicit export root directory with an optional manifest size cap (primarily for DI and tests).
     /// </summary>
-    public FileChartExportWriteGateway(string exportRootDir)
+    public FileChartExportWriteGateway(string exportRootDir, int maxManifestBytes = MaxManifestBytes)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxManifestBytes);
         _exportRootDir = ChartExportPathValidator.NormalizeExportRoot(exportRootDir);
+        _maxManifestBytes = maxManifestBytes;
     }
 
     /// <inheritdoc />
     public string ExportRootDirectory => _exportRootDir;
+
+    /// <summary>
+    /// Maximum allowed byte length when reading an existing export manifest.
+    /// </summary>
+    public int MaxManifestSizeBytes => _maxManifestBytes;
 
     /// <inheritdoc />
     public bool TryPrecheckExistingImage(string? subdir, string fileName, out string relativeKey)
@@ -67,6 +76,124 @@ public sealed class FileChartExportWriteGateway : IChartExportWriteGateway
 
         relativeKey = resolved.RelativeKey;
         return File.Exists(resolved.FullPath);
+    }
+
+    /// <inheritdoc />
+    public async Task<ChartExportManifestSnapshot> ReadManifestSnapshotAsync(
+        string? subdir,
+        string? manifestFileName = null,
+        CancellationToken ct = default)
+    {
+        string effectiveFileName = string.IsNullOrEmpty(manifestFileName)
+            ? DefaultManifestFileName
+            : manifestFileName;
+
+        ChartExportResolvedPath resolved = ChartExportPathValidator.ResolveAndValidateTargetPath(
+            _exportRootDir,
+            subdir,
+            effectiveFileName,
+            isManifest: true);
+
+        // Phase 0 lock: acquire only the manifest path gate and release before any Phase 1 image work.
+        using (await SerializedPathGate.AcquireAsync(resolved.FullPath, ct).ConfigureAwait(false))
+        {
+            ChartExportPathValidator.ValidateExistingPathBeforeWrite(
+                resolved.NormalizedRoot,
+                resolved.SubdirSegments,
+                resolved.FullPath,
+                resolved.RelativeKey);
+
+            if (!File.Exists(resolved.FullPath))
+            {
+                return new ChartExportManifestSnapshot
+                {
+                    RelativeKey = resolved.RelativeKey,
+                    Status = ChartExportManifestReadStatus.NotFound,
+                };
+            }
+
+            try
+            {
+                (byte[] existingBytes, bool sizeExceeded) = await TryReadFileWithSizeCapAsync(resolved.FullPath, ct).ConfigureAwait(false);
+                if (sizeExceeded)
+                {
+                    return new ChartExportManifestSnapshot
+                    {
+                        RelativeKey = resolved.RelativeKey,
+                        Status = ChartExportManifestReadStatus.SizeLimitExceeded,
+                        ErrorMessage = $"Existing manifest '{resolved.RelativeKey}' exceeds the maximum allowed size of {_maxManifestBytes} bytes.",
+                    };
+                }
+
+                ChartExportManifestDocument document = DeserializeManifestOrThrow(existingBytes, resolved.RelativeKey);
+                return new ChartExportManifestSnapshot
+                {
+                    RelativeKey = resolved.RelativeKey,
+                    Status = ChartExportManifestReadStatus.Found,
+                    Document = document,
+                };
+            }
+            catch (ChartExportManifestCorruptException ex)
+            {
+                return new ChartExportManifestSnapshot
+                {
+                    RelativeKey = resolved.RelativeKey,
+                    Status = ChartExportManifestReadStatus.Corrupt,
+                    ErrorMessage = SanitizeErrorMessage(ex),
+                };
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                throw new UnauthorizedAccessException(
+                    $"Access denied while reading export manifest '{resolved.RelativeKey}'.",
+                    ex);
+            }
+            catch (IOException ex)
+            {
+                throw WrapIoExceptionWithoutHostPath(ex, $"I/O error while reading export manifest '{resolved.RelativeKey}'.");
+            }
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<ChartExportImageVerificationResult> VerifyExistingImageAsync(
+        string? subdir,
+        string fileName,
+        CancellationToken ct = default)
+    {
+        ChartExportResolvedPath resolved = ChartExportPathValidator.ResolveAndValidateTargetPath(
+            _exportRootDir,
+            subdir,
+            fileName,
+            isManifest: false);
+
+        // Phase 1 lock: acquire only the PNG target path gate (strictly non-nested with manifest gate).
+        using (await SerializedPathGate.AcquireAsync(resolved.FullPath, ct).ConfigureAwait(false))
+        {
+            ChartExportPathValidator.ValidateExistingPathBeforeWrite(
+                resolved.NormalizedRoot,
+                resolved.SubdirSegments,
+                resolved.FullPath,
+                resolved.RelativeKey);
+
+            var fileInfo = new FileInfo(resolved.FullPath);
+            if (!fileInfo.Exists || fileInfo.LinkTarget is not null)
+            {
+                return new ChartExportImageVerificationResult(resolved.RelativeKey, IsValidNonEmptyFile: false, FileSizeBytes: 0L);
+            }
+
+            FileAttributes attrs = fileInfo.Attributes;
+            if (attrs.HasFlag(FileAttributes.ReparsePoint) || attrs.HasFlag(FileAttributes.Directory))
+            {
+                return new ChartExportImageVerificationResult(resolved.RelativeKey, IsValidNonEmptyFile: false, FileSizeBytes: 0L);
+            }
+
+            long length = fileInfo.Length;
+            return new ChartExportImageVerificationResult(
+                resolved.RelativeKey,
+                IsValidNonEmptyFile: length > 0L,
+                FileSizeBytes: length > 0L ? length : 0L);
+        }
     }
 
     /// <inheritdoc />
@@ -164,6 +291,10 @@ public sealed class FileChartExportWriteGateway : IChartExportWriteGateway
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(request.Entries);
+        if (!Enum.IsDefined(request.Mode))
+        {
+            throw new ArgumentOutOfRangeException(nameof(request), request.Mode, "Unknown chart export manifest mode.");
+        }
 
         DateTimeOffset generatedAtUtc = (request.GeneratedAtUtc ?? DateTimeOffset.UtcNow).ToUniversalTime();
         bool autoGenerateUniqueName = request.Mode == ChartExportManifestMode.Unique
@@ -198,15 +329,37 @@ public sealed class FileChartExportWriteGateway : IChartExportWriteGateway
 
                     EnsureValidatedDirectoryHierarchy(resolved.NormalizedRoot, resolved.SubdirSegments);
 
+                    bool corruptManifestRebuilt = false;
                     IReadOnlyList<ChartExportManifestEntry> mergedEntries;
                     if (request.Mode == ChartExportManifestMode.Merge && File.Exists(resolved.FullPath))
                     {
-                        byte[] existingBytes = await ReadFileWithSizeCapAsync(resolved.FullPath, resolved.RelativeKey, ct).ConfigureAwait(false);
-                        ChartExportManifestDocument existingDoc = DeserializeManifestOrThrow(existingBytes, resolved.RelativeKey);
-                        mergedEntries = MergeEntries(existingDoc.Entries, request.Entries);
+                        try
+                        {
+                            byte[] existingBytes = await ReadFileWithSizeCapAsync(resolved.FullPath, resolved.RelativeKey, ct).ConfigureAwait(false);
+                            ChartExportManifestDocument existingDoc = DeserializeManifestOrThrow(existingBytes, resolved.RelativeKey);
+                            mergedEntries = MergeEntries(existingDoc.Entries, request.Entries);
+                        }
+                        catch (ChartExportManifestCorruptException) when (request.RebuildOnCorrupt)
+                        {
+                            corruptManifestRebuilt = true;
+                            mergedEntries = MergeEntries(Array.Empty<ChartExportManifestEntry>(), request.Entries);
+                        }
                     }
                     else
                     {
+                        if (request.Mode == ChartExportManifestMode.CliSingle && request.RebuildOnCorrupt && File.Exists(resolved.FullPath))
+                        {
+                            try
+                            {
+                                byte[] existingBytes = await ReadFileWithSizeCapAsync(resolved.FullPath, resolved.RelativeKey, ct).ConfigureAwait(false);
+                                _ = DeserializeManifestOrThrow(existingBytes, resolved.RelativeKey);
+                            }
+                            catch (ChartExportManifestCorruptException)
+                            {
+                                corruptManifestRebuilt = true;
+                            }
+                        }
+
                         mergedEntries = MergeEntries(Array.Empty<ChartExportManifestEntry>(), request.Entries);
                     }
 
@@ -220,6 +373,11 @@ public sealed class FileChartExportWriteGateway : IChartExportWriteGateway
                     };
 
                     byte[] manifestBytes = SerializeManifestUtf8Lf(document);
+                    if (manifestBytes.Length > _maxManifestBytes)
+                    {
+                        throw new InvalidOperationException(
+                            $"Serialized manifest '{resolved.RelativeKey}' ({manifestBytes.Length} bytes) exceeds the maximum allowed size of {_maxManifestBytes} bytes.");
+                    }
 
                     if (request.Mode == ChartExportManifestMode.Unique)
                     {
@@ -245,6 +403,8 @@ public sealed class FileChartExportWriteGateway : IChartExportWriteGateway
                         ManifestWritten = true,
                         EntryCount = mergedEntries.Count,
                         Aborted = request.Aborted,
+                        CorruptManifestRebuilt = corruptManifestRebuilt,
+                        WarningCode = corruptManifestRebuilt ? CorruptManifestRebuiltWarningCode : null,
                     };
                 }
                 catch (ChartExportManifestCorruptException)
@@ -343,7 +503,19 @@ public sealed class FileChartExportWriteGateway : IChartExportWriteGateway
         }
     }
 
-    private static async Task<byte[]> ReadFileWithSizeCapAsync(string fullPath, string relativeKey, CancellationToken ct)
+    private async Task<byte[]> ReadFileWithSizeCapAsync(string fullPath, string relativeKey, CancellationToken ct)
+    {
+        (byte[] bytes, bool sizeExceeded) = await TryReadFileWithSizeCapAsync(fullPath, ct).ConfigureAwait(false);
+        if (sizeExceeded)
+        {
+            throw new ChartExportManifestCorruptException(
+                $"Existing manifest '{relativeKey}' exceeds the maximum allowed size of {_maxManifestBytes} bytes.");
+        }
+
+        return bytes;
+    }
+
+    private async Task<(byte[] Bytes, bool SizeExceeded)> TryReadFileWithSizeCapAsync(string fullPath, CancellationToken ct)
     {
         await using var stream = new FileStream(
             fullPath,
@@ -353,29 +525,27 @@ public sealed class FileChartExportWriteGateway : IChartExportWriteGateway
             4096,
             useAsync: true);
 
-        if (stream.CanSeek && stream.Length > MaxManifestBytes)
+        if (stream.CanSeek && stream.Length > _maxManifestBytes)
         {
-            throw new ChartExportManifestCorruptException(
-                $"Existing manifest '{relativeKey}' exceeds the maximum allowed size of {MaxManifestBytes} bytes.");
+            return (Array.Empty<byte>(), true);
         }
 
-        using var memory = new MemoryStream(stream.CanSeek ? (int)Math.Min(stream.Length, MaxManifestBytes) : 4096);
+        using var memory = new MemoryStream(stream.CanSeek ? (int)Math.Min(stream.Length, _maxManifestBytes) : 4096);
         byte[] buffer = new byte[ReadChunkSize];
         long totalRead = 0;
         int bytesRead;
         while ((bytesRead = await stream.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
         {
             totalRead += bytesRead;
-            if (totalRead > MaxManifestBytes)
+            if (totalRead > _maxManifestBytes)
             {
-                throw new ChartExportManifestCorruptException(
-                    $"Existing manifest '{relativeKey}' exceeds the maximum allowed size of {MaxManifestBytes} bytes.");
+                return (Array.Empty<byte>(), true);
             }
 
             memory.Write(buffer, 0, bytesRead);
         }
 
-        return memory.ToArray();
+        return (memory.ToArray(), false);
     }
 
     private static ChartExportManifestDocument DeserializeManifestOrThrow(byte[] rawBytes, string relativeKey)

@@ -95,8 +95,10 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<Core.Models.Indicators.IIndicatorFactory, Core.Models.Indicators.IndicatorFactory>();
 
         services.AddSingleton<IDialogService>(sp => new Services.DialogService(sp));
-        services.AddSingleton<Services.Export.IChartImageExportService, Services.Export.ChartImageExportService>();
-        services.AddSingleton<Services.Export.ILayeredChartImageExportService, Services.Export.ChartImageExportService>();
+        services.AddSingleton<Services.Export.ChartImageExportService>();
+        services.AddSingleton<Services.Export.IChartImageExportService>(sp => sp.GetRequiredService<Services.Export.ChartImageExportService>());
+        services.AddSingleton<Services.Export.ILayeredChartImageExportService>(sp => sp.GetRequiredService<Services.Export.ChartImageExportService>());
+        services.AddSingleton<Services.Export.IIndicatorImageExportService>(sp => sp.GetRequiredService<Services.Export.ChartImageExportService>());
         services.AddSingleton<ITickerSyncService, Services.TickerSyncService>();
         services.AddSingleton<Core.Services.IReadOnlyParquetConnectionPool, Core.Services.ReadOnlyDuckDbConnectionPool>();
         services.AddSingleton<Core.Services.ParquetDataService>();

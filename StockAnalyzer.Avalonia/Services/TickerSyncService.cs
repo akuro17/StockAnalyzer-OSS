@@ -25,6 +25,7 @@ public class TickerSyncService : ITickerSyncService
     private readonly ILogger<TickerSyncService> _logger;
     private readonly StorageFeatureGate _storageGate;
     private readonly IUserSeriesGuard? _userSeriesGuard;
+    private int _isPreflightRunning;
 
     public TickerSyncService(
         IPythonService pythonService,
@@ -50,12 +51,16 @@ public class TickerSyncService : ITickerSyncService
         _logger = logger ?? NullLogger<TickerSyncService>.Instance;
     }
 
-    public async Task SyncSingleTickerAsync(string symbol, Func<Task>? onSyncedAsync = null)
+    public Task SyncSingleTickerAsync(string symbol, Func<Task>? onSyncedAsync = null)
+        => SyncSingleTickerAsync(symbol, onSyncedAsync, CancellationToken.None);
+
+    public async Task SyncSingleTickerAsync(string symbol, Func<Task>? onSyncedAsync, CancellationToken ct)
     {
         if (string.IsNullOrEmpty(symbol)) return;
+        ct.ThrowIfCancellationRequested();
 
         // An imported user series is never fetched, trimmed or replaced by the vendor sync: say so before the progress window opens (before any bar is deleted).
-        if (_userSeriesGuard != null && await _userSeriesGuard.IsUserSeriesAsync(symbol))
+        if (_userSeriesGuard != null && await _userSeriesGuard.IsUserSeriesAsync(symbol, ct))
         {
             await _dialogService.ShowAlertAsync(
                 LocalizationManager.Instance["Dialog_Error"] ?? "Error",
@@ -63,18 +68,42 @@ public class TickerSyncService : ITickerSyncService
             return;
         }
 
-        await StartSingleTickerSyncAsync(symbol, onSyncedAsync);
+        await StartSingleTickerSyncAsync(symbol, onSyncedAsync, ct);
     }
 
-    private Task StartSingleTickerSyncAsync(string symbol, Func<Task>? onSyncedAsync)
+    private async Task StartSingleTickerSyncAsync(string symbol, Func<Task>? onSyncedAsync, CancellationToken ct)
     {
         // The callers are buttons of other windows (chart sync, ticker notes) that do not know the storage state: refuse here, before the
         // progress window opens, and say why instead of letting every item fail with a write error.
         if (!_storageGate.IsAvailable)
         {
-            return _dialogService.ShowAlertAsync(
+            await _dialogService.ShowAlertAsync(
                 LocalizationManager.Instance["Dialog_Error"] ?? "Error",
                 _storageGate.DisabledToolTip ?? string.Empty);
+            return;
+        }
+
+        if (Interlocked.CompareExchange(ref _isPreflightRunning, 1, 0) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            bool envReady = await SyncPreflightHelper.EnsureSyncEnvironmentOrGuideAsync(
+                _pythonService,
+                _dialogService,
+                tickerAlreadyRegistered: false,
+                ct: ct);
+
+            if (!envReady)
+            {
+                return;
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref _isPreflightRunning, 0);
         }
 
         var syncSession = _dialogService.CreateMultiSyncProgressSession();
@@ -83,7 +112,7 @@ public class TickerSyncService : ITickerSyncService
         var model = new SyncItemModel(symbol, "D1");
         var itemVm = new SyncItemViewModel(model);
 
-        var sessionCts = new CancellationTokenSource();
+        var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
         var progress = new Progress<int>(value =>
         {
@@ -160,7 +189,7 @@ public class TickerSyncService : ITickerSyncService
             if (sessionCts.IsCancellationRequested)
             {
                 sessionCts.Dispose();
-                sessionCts = new CancellationTokenSource();
+                sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             }
             if (itemVm.Status != SyncStatus.Completed)
             {
@@ -194,7 +223,5 @@ public class TickerSyncService : ITickerSyncService
             try { sessionCts.Cancel(); } catch { }
             sessionCts.Dispose();
         };
-
-        return Task.CompletedTask;
     }
 }

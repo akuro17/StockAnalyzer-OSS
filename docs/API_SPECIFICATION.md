@@ -7,15 +7,17 @@ scope: StockAnalyzer API Specification
 definition:
   items:
   - subject: Version
-    value: v4.6.0
+    value: v4.6.1
   - subject: Version History
-    value: 'v4.6.0: Added Section 43 (Point-in-Time Fundamentals & Periodic Rebalance Backtest SSoT Contract), 6 MCP tools (sa_get_fundamentals, sa_run_rebalance_backtest, sa_get_notes_status, sa_list_note_changes, sa_upsert_notes_bulk, sa_list_trashed_notes), and unified DataDirectoryLayout count to 38.'
+    value: 'v4.6.1: Added Release Mapping, Indicator Naming SSoT (Section 2.1), External Verification Precision Contract & Tolerance Tiers (Section 14), synced SynchronousCalculationUnsupportedTypes (all 17 types) and Four-Layer Eligibility Matrix (Section 22), and UniverseGroupId sa_list_ticker_groups guidance. | v4.6.0: Added Section 43 (Point-in-Time Fundamentals & Periodic Rebalance Backtest SSoT Contract), 6 MCP tools (sa_get_fundamentals, sa_run_rebalance_backtest, sa_get_notes_status, sa_list_note_changes, sa_upsert_notes_bulk, sa_list_trashed_notes), and unified DataDirectoryLayout count to 38.'
   - subject: Versioning Policy
     value: 'SemVer specification versioning: bump minor (x.Y.0) for new sections, indicators, or public APIs; bump patch (x.y.Z) for wording clarifications or fixes without API additions.'
   - subject: DSL Built-in Functions
     value: '1051 total (787 native + 264 ind_* bridge; CalculatorVersion 11; see api_specification_0230)'
   - subject: Target
     value: Core Library Indicators, Pipeline, and Infrastructure
+  - subject: Release Mapping
+    value: 'Application release tags (`v1.0.yymmdd-N`) and commit hashes are tracked in GitHub Releases and `CHANGELOG.md`, not embedded inside Git-tracked specification files.'
 ```
 
 ---
@@ -73,6 +75,27 @@ definition:
 | Pattern Recognition | BOS/CHoCH, Classical Candlesticks, ML Chart Patterns, DTW, Granville's Law, Harmonic, AutoElliottWave, HoughTrendStrength, HoughTrendAngle |
 | Risk & Portfolio | VaR, CVaR, Variance, StdDev, Portfolio Manager |
 | Mathematical & Signal Processing | Hilbert Transform, Hilbert Sine, Hilbert Trendline, Hilbert Trend vs Cycle Mode, Fourier Transform, FFT Cycle, IFFT Instantaneous Phase, IFFT Instantaneous Amplitude, IFFT Band-Pass Filter |
+
+### 2.1 Indicator Naming SSoT & Source-to-MCP Mapping
+
+```yaml
+id: api_specification_0238
+kind: api
+scope: 2.1 Indicator Naming SSoT & Source-to-MCP Mapping
+definition:
+  items:
+  - subject: Public Naming SSoT
+    value: '`docs/ReferenceManual/09_indicator_catalog.md` (`sa_get_capabilities`) is the single source of truth for canonical `IndicatorType` enum names, parameter `$type` classes, and public MCP `outputSeriesName` strings.'
+  - subject: Internal Key Rule
+    value: '`IndicatorResult.MainSeriesName` (`"Main"`) is an internal series key (accepted as legacy default `OutputName` in JSON configs); MCP `outputSeriesName` must match the public names exposed by `IndicatorOutputSeriesResolver` / `09_indicator_catalog.md`.'
+```
+
+| Source Section / Label | Canonical `IndicatorType` | Public MCP Output Series (`outputSeriesName`) |
+|---|---|---|
+| `MACD` | `MACD` | `MacdLine`, `Signal`, `Histogram` |
+| `Ichimoku` | `Ichimoku` | `TenkanSen`, `KijunSen`, `SenkouSpanA`, `SenkouSpanB`, `ChikouSpan` (non-causal) |
+| `Ratiocator` | `Ratiocator` | `Ratiocator`, `Signal` |
+| `Variance` | `Variance` | `Variance` |
 
 ---
 
@@ -1403,7 +1426,7 @@ definition:
   - subject: Target Window
     value: Sub
   - subject: Parameters
-    value: '`WindowSize` (int, default: 64)'
+    value: '`WindowSize` (int, default: 64), `PriceSource` (`PriceType`, default: `Median`)'
   - subject: Outputs
     value: '`Main` (Dominant Cycle Period), `CycleStrength` (Signal-to-Noise Ratio), `Oscillator` (Cosine-Projected Phase).'
 ```
@@ -1471,7 +1494,7 @@ definition:
   - subject: Target Window
     value: Main (Overlay)
   - subject: Parameters
-    value: '`WindowSize` (int, default: 64)'
+    value: '`WindowSize` (int, default: 64), `PriceSource` (`PriceType`, default: `Median`)'
   - subject: Outputs
     value: '`Main` (instantaneous amplitude $|z[n]|$, price scale, $\ge$ Median price)'
   - subject: Execution
@@ -2141,7 +2164,7 @@ definition:
   - subject: Parameters
     items:
     - subject: Shared
-      value: '`UniverseGroupId` (`[DisplayName("List / Filter")]`, `string`, default empty): workspace ticker group GUID (`""` emits all `null` at indicator level; invalid non-empty non-GUID throws `ArgumentOutOfRangeException`; `sa_calculate_indicators` and `sa_run_screener` refuse a missing, blank, `Guid.Empty` or non-GUID value with `INVALID_INDICATOR_PARAMETER` before calculation and never bind a group automatically). Uses the current group composition (`ITickerGroupResolver`); historical constituent changes are not reflected.'
+      value: '`UniverseGroupId` (`[DisplayName("List / Filter")]`, `string`, default empty): workspace ticker group GUID (`""` emits all `null` at indicator level; invalid non-empty non-GUID throws `ArgumentOutOfRangeException`; `sa_calculate_indicators` and `sa_run_screener` refuse a missing, blank, `Guid.Empty` or non-GUID value with `INVALID_INDICATOR_PARAMETER` before calculation and never bind a group automatically — call `sa_list_ticker_groups` to obtain valid workspace group GUIDs). Uses the current group composition (`ITickerGroupResolver`); historical constituent changes are not reflected.'
     - subject: CoreMcClellanOscillatorParameter
       value: '`FastPeriod` (`int`, default 19, `[1, 500]`), `SlowPeriod` (`int`, default 39, `[2, 1000]`). Output series: `Main` (McClellan Oscillator, `IncludeZeroBaseline = true`), `SummationIndex`, `AdLine`. `IndicatorChartSuppression` suppresses `SummationIndex` and `AdLine` on charts while keeping them in DataWindow and Screener.'
     - subject: CoreMcClellanOscillatorParameter FastPeriod below SlowPeriod
@@ -4152,7 +4175,9 @@ kind: api
 scope: Sandboxed execution Python resolution and indicator output series names
 definition:
   - subject: IPythonExecutableResolver (StockAnalyzer.Core.Execution)
-    value: 'bool TryResolve(out string executablePath), never an exception; bool UsesConfiguredPath (default false) is true when the interpreter named by the settings is the only candidate. EmbeddedPythonExecutableResolver locates the embedded interpreter. ConfiguredPythonExecutableResolver(IOptions<PythonSettings>, fallback) uses Python:PythonPath when it is not blank (a full path of an existing file without surrounding spaces, otherwise false and no fallback) and the fallback while it is blank. The sandbox registration uses it.'
+    value: 'bool TryResolve(out string executablePath), never an exception; bool UsesConfiguredPath (default false) is true when the interpreter named by the settings is the only candidate. EmbeddedPythonExecutableResolver locates the embedded interpreter. ConfiguredPythonExecutableResolver(IOptions<PythonSettings>, fallback) uses Python:PythonPath when it is not blank (validated by static bool IsValidConfiguredPath(string?, Func<string, bool>?): no leading/trailing spaces, Path.IsPathFullyQualified, and exists on disk; otherwise false and no fallback) and the fallback while it is blank. Both sandbox registration and pre-sync validation use IsValidConfiguredPath.'
+  - subject: Pre-Sync Environment Validation & Sync Contracts (2026-12-14)
+    value: 'PythonSyncEnvironmentState (Ready, ConfiguredPythonPathInvalid, PythonExecutableMissing, MissingRequiredPackages, ProbeTimedOut, ProbeFailed) and PythonSyncEnvironmentStatus(State, ResolvedExecutablePath, ConfiguredPythonPath, MissingPackages, DiagnosticMessage; IsReady). IPythonService adds default-implemented CheckUpdatePipelineEnvironmentAsync(CancellationToken = default). SyncItemModel adds MaxErrorSummaryLength (180), MaxErrorTooltipLength (600), ErrorSummary, ErrorTooltip, MarkWaiting(), and sanitizes whitespace errors to "Unknown error". ITickerSyncService keeps 2-arg SyncSingleTickerAsync and adds SyncSingleTickerAsync(string, Func<Task>?, CancellationToken). IDialogService adds default-implemented ShowPythonSyncGuidanceAsync(PythonSyncEnvironmentStatus, bool tickerAlreadyRegistered = false, CancellationToken = default). IWorkspaceLayoutTarget adds default no-op InitializeDefaultPanelTabs().'
   - subject: PythonEnvironmentMissingException(bool configuredPath = false)
     value: 'ConfiguredPath distinguishes a set Python path that cannot be used from a missing embedded interpreter.'
   - subject: TrainingScriptsMissingException()
@@ -5082,6 +5107,8 @@ definition:
       value: '`StockAnalyzer.Avalonia.Services.Export.IChartImageExportService` (`RenderChartImageAsync`, `RenderChartPreviewAsync`, `ExportToFileAsync`, `CopyToClipboardAsync`).'
     - subject: ILayeredChartImageExportService
       value: '`StockAnalyzer.Avalonia.Services.Export.ILayeredChartImageExportService` (`RenderLayeredChartImageAsync`, `RenderLayeredChartPreviewAsync` drawing via `LayeredDrawingScene`; null scene yields legacy output).'
+    - subject: IIndicatorImageExportService
+      value: '`StockAnalyzer.Avalonia.Services.Export.IIndicatorImageExportService` (`RenderSingleIndicatorImageAsync`, `ExportIndicatorsToDirectoryAsync` returning `IndicatorBatchExportResult` / `IndicatorExportItemResult` using `IndicatorPlacementResolver.IsSubWindowCategory`).'
   - subject: Models
     items:
     - subject: ChartImageExportLimits
@@ -5094,10 +5121,12 @@ definition:
       value: 'Enum `Free` (`0`), `WindowAspectRatio` (`1`), `CustomRatio100` (`2`) controlling `Custom` mode behavior (`GlobalChartSettings.ExportImageCustomSizingMode?` preserves legacy migration).'
     - subject: ChartExportRatioBaseAxis
       value: 'Enum `Width` (`0`), `Height` (`1`) selecting the fixed anchor side under `CustomRatio100` while maintaining `Width : Height = 100 : R`.'
+    - subject: ChartExportTargetMode
+      value: 'Enum `FullChart` (`0`), `SelectedIndicator` (`1`), `AllActiveIndicators` (`2`) in `StockAnalyzer.Core.Models.Export` selecting full chart or standalone indicator export targets.'
     - subject: ExportCrosshairAnchor
       value: 'Readonly record struct `(DateTime? Timestamp, decimal Price, int CandleIndex, double NormalizedX, double NormalizedY)` in `StockAnalyzer.Core.Models.Export` for resolution-independent crosshair re-projection.'
     - subject: ChartImageExportOptions
-      value: 'DTO specifying `Format`, `Scale`, `SizeMode`, `Quality` (`ChartImageExportLimits.DefaultQuality = 90`; `1-100` in service, `10-100` in UI), `ThemeMode`, `OverrideThemeColors`, visual header banner toggles, `EmbedFileMetadata`, `IncludeCrosshair`, `CustomWidth`/`CustomHeight` (direct pixel canvas dimensions with `Scale = 1.0f` and automatic layout/transform reflow; `MaxDimensionLimit = 8192`), and optional `CrosshairAnchor`.'
+      value: 'DTO specifying `Format`, `Scale`, `SizeMode`, `Quality` (`ChartImageExportLimits.DefaultQuality = 90`; `1-100` in service, `10-100` in UI), `ThemeMode`, `OverrideThemeColors`, visual header banner toggles, `EmbedFileMetadata`, `IncludeCrosshair`, `UseTransparentBackground` (PNG/WebP alpha background), `IndicatorYAxisScaleMode`, `CustomWidth`/`CustomHeight` (direct pixel canvas dimensions with `Scale = 1.0f` and automatic layout/transform reflow; `MaxDimensionLimit = 8192`), and optional `CrosshairAnchor`.'
     - subject: ChartImageMetadata
       value: 'DTO holding `Symbol`, `CompanyName`, `Timeframe`, `StartDate`, `EndDate`, `IndicatorsSummary`, `GeneratedAt` (OS-local `DateTime.Now`, rendered with explicit `(zzz)` offset in header watermark), `ApplicationName`, `Version`, `DetailedJson`, and optional headless export fields (`Style`, `StyleHash`, `DataAsOf`).'
   - subject: Core Services & Encoders (`StockAnalyzer.Core.Services.Export` & Headless Rendering)
@@ -5142,6 +5171,27 @@ definition:
 
 ### Numerical Stability Guard Patterns
 [api_specification_resource_077](formula_code_reference_policy.md#api_specification_resource_077)
+
+### External Verification Precision Contract & Tolerance Tiers
+
+```yaml
+id: api_specification_0239
+kind: api
+scope: 14. Formula Notation & Numerical Stability Conventions / External Verification Precision Contract & Tolerance Tiers
+definition:
+  items:
+  - subject: Serialized 7-Significant-Digit Rounding Bound
+    value: 'For any non-zero finite value $|P| > 0$, 7-significant-digit rounding maximum absolute error is $\varepsilon_{\text{dec7}}(P) = 0.5 \times 10^{\lfloor \log_{10}|P|\rfloor - 6} \le 5 \times 10^{-7} |P|$.'
+  - subject: Domain Guards
+    clauses:
+    - fact: '`NaN`, `±Infinity`, and $|P| \ge \text{MaxDoubleToDecimalMagnitude}$ (`7.9e27`) normalize to `null` via `IndicatorCalculationHelper.ToDecimalOrNull`; comparisons must assert exact `null == null`.'
+    - fact: '$P = 0$ normalizes to `0` with derived floor tolerance `1e-7`.'
+    - fact: 'IEEE-754 binary32 subnormals ($|P| < 2^{-126}$) and `decimal` underflow ($|P| < 0.5 \times 10^{-28}$) are outside the relative bound above.'
+  - subject: Tolerance Tiers & Crossover
+    clauses:
+    - fact: '`--compact-defaults` (fixed `5.0e-5` 4-decimal output rounding bound) dominates for $|P| < 100$.'
+    - fact: 'For $|P| \ge 100$, $\varepsilon_{\text{dec7}}(P)$ dominates (e.g., `5e-3` on $[10^4, 10^5)$ and `5e-2` on $[10^5, 10^6)$).'
+```
 
 ---
 
@@ -6876,7 +6926,8 @@ definition:
     - fact: '`BacktestIndicatorEligibility` (`StockAnalyzer.Core.Services.Backtest.Engine`) is the only list of refused outputs. A condition-based backtest run reads it through `BacktestRunIndicatorEligibility`, which allows the two-symbol types (api_specification_two_symbol_backtest_0001).'
     - fact: '`NonCausalIndicatorTypes` = `MarketStructureShift`, `TimeAtPrice`, `VolumeProfile`, `ZigZag` (whole-range distributions / repainting pivots; every series). `MarketStructureShift` paints its shift lines back to a pivot that later bars confirm.'
     - fact: '`NonCausalSeries` = `Ichimoku` / `CoreIchimokuIndicator.ChikouSpanSeriesName` (single series; the rest of the indicator is causal).'
-    - fact: '`SynchronousCalculationUnsupportedTypes` = `CointegrationSpread`, `CrossTickerDtw`, `MansfieldRS`, `MarketBreadth`, `McClellanOscillator`, `PairRatio`, `PairSpread`, `Ratiocator`, `RollingAlpha`, `RollingBeta`, `RollingRSquared` (no usable synchronous calculation result on default parameters: the two-symbol indicators and the universe-breadth indicators, which have no value without a comparison symbol or precomputed universe breadth and are therefore not evaluable by the L2 causality test; Python/async-only or placeholder-only types belong here too). `Entropy`, `Garch11` and `HurstExponent` were placeholders that returned only nulls; WebAiExpansion plan 04 implemented them (2026-11-14) and removed them from the list.'
+    - fact: '`SynchronousCalculationUnsupportedTypes` = `CointegrationSpread`, `CrossTickerDtw`, `GrangerCausality`, `InformationRatio`, `JohansenCointegration`, `MansfieldRS`, `MarketBreadth`, `McClellanOscillator`, `PairRatio`, `PairSpread`, `Ratiocator`, `RollingAlpha`, `RollingBeta`, `RollingCovariance`, `RollingRSquared`, `TrackingError`, `TreynorRatio` (all 17 types: 15 two-symbol indicators and 2 universe-breadth indicators that have no usable synchronous calculation result on default parameters without a comparison symbol or precomputed universe breadth; Python/async-only or placeholder-only types belong here too). `Entropy`, `Garch11` and `HurstExponent` were placeholders that returned only nulls; WebAiExpansion plan 04 implemented them (2026-11-14) and removed them from the list.'
+    - fact: 'Four-Layer Eligibility Matrix (SSoT): (1) Core/ML Export & Prediction (`BacktestIndicatorEligibility.Check`): refuses `NonCausal` (4 types + `Ichimoku.ChikouSpan`) + `SynchronousCalculationUnsupported` (17 types) + `CrossTickerUnsupported` (3 types = `Correlation`, `CrossCorrelation`, `RankCorrelation`) = 24 types + 1 series; (2) Condition Backtest Run (`BacktestRunIndicatorEligibility.Check`): lifts the 18 two-symbol types (`IsTwoTickerType`: 15 sync-unsupported + 3 cross-ticker-unsupported) when comparison bars are provided, refusing `NonCausal` (4 + 1) + universe-breadth (2 = `MarketBreadth`, `McClellanOscillator`) = 6 types + 1 series; (3) Screener (`ScreenerIndicatorEligibility.Check`): lifts `IsScreenerPrecomputedExternalType` (all 18 two-symbol + 2 universe-breadth), refusing `NonCausal` (4 types + 1 series) only; (4) Scatter Registration (`ScreenerIndicatorEligibility.CheckForScatter`): lifts `CrossTickerUnsupported` (3 types) only, refusing `NonCausal` (4 + 1) + `SynchronousCalculationUnsupported` (17) = 21 types + 1 series.'
     - fact: 'The L2 causality test (`L2_IndicatorCausalityTests`) fails when an entry of either type-level list no longer matches the indicator (a listed indicator that is now causal or now computes synchronously must be removed from the list), so a list cannot go stale unnoticed. `ThreeLineBreakSignal` was removed from `SynchronousCalculationUnsupportedTypes` once it computed synchronously.'
     - fact: '`ScreenerIndicatorEligibility` (`StockAnalyzer.Core.Services.Screener`) is the one eligibility entry of the Screener (the tab, `sa_run_screener`, the MCP side resolver and template advisor, `sa_get_capabilities` `screenerEligibility`). Its rule is the Backtest rule with one exception: the `SynchronousCalculationUnsupported` and `CrossTickerUnsupported` reasons are lifted for `ICrossTickerIndicator` and `IUniverseBreadthIndicator` types (`IsScreenerPrecomputedExternalType`, cached per type), and the series-level `NonCausal` rule still applies; `BacktestIndicatorEligibility`, L2, training and inference refuse `CrossTickerUnsupportedTypes` (`Correlation`, `CrossCorrelation`, `RankCorrelation`), which the Backtest accepts through `BacktestRunIndicatorEligibility`; the Scatter rules and registration use `CheckForScatter` / `IsTypeBlockedForScatter` (the Ticker Dashboard signals use the Screener rule), which lift only `CrossTickerUnsupported` (`IScreenerCatalogProvider.GetCatalogItems` therefore lists the three; the Backtest selection uses `GetCatalogItemsForBacktest`). The two-symbol exception is backed by `L2_TwoTickerIndicatorCausalityTests` (the primary and the comparison bars are poisoned separately for all two-ticker types), while `L2_IndicatorCausalityTests` still exercises blank-symbol Price-vs-Volume causality.'
     - fact: '`Check(type, outputName)` returns `BacktestIndicatorViolationReason{None, NonCausal, SynchronousCalculationUnsupported, CrossTickerUnsupported}`; series names compare case-insensitively; a blank output name is the main series and is never blocked at series level. Helpers: `IsAllowed`, `IsTypeBlocked`, `Describe`, `IsNonCausalSeries(type, outputName)` (the series-level rule alone; also used by the analysis pipeline for a dynamic-period driver, where a Chikou driver falls back to Close).'
@@ -9171,7 +9222,10 @@ definition:
     constraints: 'Provides SSoT metadata bijection covering every entry in ExpressionCalculator.Functions (1051 entries; with ReturnKind delegating to ExpressionCalculator.GetFunctionReturnKind / CalculatorArrayFunctions.ReturnsArray and "if_gt"/"if_ge"/"if_eq" classified as ScalarOrArray).'
   - subject: '`DslIndicatorBindingCatalog` 2-Partition Registration (Wave-1..Wave-7B, 264 / 290 Target Indicators) & `CoreNatrIndicator` 1-Bar Guard'
     signature: 'DslIndicatorBindingCatalog.Wave1FunctionInfos ([785..793], 9 rows), DslIndicatorBindingCatalog.ExtendedFunctionInfos ([796..1050], 255 rows), DslIndicatorInputRole, DslIndicatorPriceSourceMode, DslIndicatorParameterKind, DslIndicatorUnit, DslIndicatorCostClass'
-    constraints: 'Disjoint ExpressionCalculator.Functions index partition: [0..784] (785 frozen v1..v10) + [785..793] (9 Wave1FunctionInfos ind_*) + [794..795] (2 mat_cov_cols/mat_corr_cols) + [796..1050] (255 ExtendedFunctionInfos Wave-2..Wave-7B ind_*, covering W2A/2B and W3-1..W7B-4) = 1051 total DSL functions (787 native + 264 bridged single-ticker date-free indicators out of 290 registered; all 1051 functions callable via sa_evaluate_expressions and DslWorkbench; intermediate Wave-2A/2B milestone [0..803] was 804 prior to Wave-3..Wave-7B adding 247 entries at [804..1050]). Extends DslIndicatorInputRole with Open (CandleData.IsValid pre-check), DslIndicatorPriceSourceMode (ForceClose vs PreserveEngineDefault), DslIndicatorParameterKind (Int, Decimal, Bool, Enum, Double), DslIndicatorUnit (Percent, PercentMinus100To0, IndexPoints, BooleanFlag, SignalFlag), and DslIndicatorCostClass (Light=8, Medium=64, Heavy=256, VeryHeavy=512). Auxiliary high-arity settings follow <= 8-argument curation pinned to Screener defaults, documented in docs/MCP/tools/sa_evaluate_expressions.md. CoreNatrIndicator guards i >= atr.Values.Count so N = 1 yields [null] (resolved as [fill] via SeriesLengthResolution.Exact) without affecting N >= 2.'
+    constraints: 'Disjoint ExpressionCalculator.Functions index partition: [0..784] (785 frozen v1..v10) + [785..793] (9 Wave1FunctionInfos ind_*) + [794..795] (2 mat_cov_cols/mat_corr_cols) + [796..1050] (255 ExtendedFunctionInfos Wave-2..Wave-7B ind_*, covering W2A/2B and W3-1..W7B-4) = 1051 total DSL functions (787 native + 264 bridged single-ticker date-free indicators out of 290 registered; all 1051 functions callable via sa_evaluate_expressions and DslWorkbench; intermediate Wave-2A/2B milestone [0..803] was 804 prior to Wave-3..Wave-7B adding 247 entries at [804..1050]). Extends DslIndicatorInputRole with Open (CandleData.IsValid pre-check), DslIndicatorPriceSourceMode (ForceClose vs PreserveEngineDefault), DslIndicatorParameterKind (Int, Decimal, Bool, Enum, Double), DslIndicatorUnit (14 canonical tokens: SameAsInput, Percent0To100, PriceNative, VolumeCount, Percent, PercentMinus100To0, IndexPoints, BooleanFlag, SignalFlag, Ratio, PeriodCount, Radians, Degrees, Dimensionless), and DslIndicatorCostClass (Light=8, Medium=64, Heavy=256, VeryHeavy=512). Auxiliary high-arity settings follow <= 8-argument curation pinned to Screener defaults, documented in docs/MCP/tools/sa_evaluate_expressions.md. CoreNatrIndicator guards i >= atr.Values.Count so N = 1 yields [null] (resolved as [fill] via SeriesLengthResolution.Exact) without affecting N >= 2.'
+  - subject: '`IndicatorOutputUnitCatalog` (`StockAnalyzer.Core.Models.Indicators`)'
+    signature: 'IndicatorOutputUnitCatalog.ToCanonicalToken(DslIndicatorUnit) -> string; GetSeriesUnits(IndicatorType, IIndicatorFactory? = null) -> IReadOnlyDictionary<string, string>?; GetIndicatorUnit(IReadOnlyDictionary<string, string>?) -> string?; MixedUnitToken = "mixed"'
+    constraints: 'Single source of truth for canonical indicator output units across Core and MCP capabilities. Reuses DslIndicatorBindingCatalog.Rows for the 264 DSL-bound indicators and supplements DisplaySeriesUnitOverrides plus the 26 non-DSL registered indicators so all 290 registered IndicatorTypes map 1:1 with IndicatorOutputSeriesResolver.GetDisplayNames (unregistered types return null). MixedUnitToken ("mixed") is returned only by GetIndicatorUnit when seriesUnits has >= 2 distinct tokens, never inside seriesUnits; sa_get_capabilities reports unitUndefined == [].'
   - subject: '`IDialogService.ShowDslWorkbenchAsync`'
     signature: 'Task ShowDslWorkbenchAsync(string? initialSymbol = null)'
     constraints: 'Opens DslWorkbenchWindow modelessly and calls DslWorkbenchViewModel.InitializeInitialSymbol(initialSymbol) with optional default null preserving caller compatibility.'
@@ -9189,6 +9243,7 @@ verification:
 - 'Tests/StockAnalyzer.Core.Tests/Calculator/CalculatorIndicatorGoldenTests.cs'
 - 'Tests/StockAnalyzer.Core.Tests/Calculator/CalculatorIndicatorSmallInputTests.cs'
 - 'Tests/StockAnalyzer.Core.Tests/Services/DslExecutionServiceTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Services/IndicatorOutputUnitCatalogTests.cs'
 - 'Tests/StockAnalyzer.Avalonia.Tests/ViewModels/DslWorkbenchViewModelTests.cs'
 ```
 
@@ -9206,7 +9261,7 @@ definition:
     outputs: 'NoteWriteStatus: Created, AlreadyExists, Updated, Unchanged, Deleted, AlreadyDeleted (Note set); NotFound, InTrash, Conflict, Forbidden, ImageTokenViolation, SchemaNotReady, Busy, Unavailable (Note null); NoteBulkResult(ServiceStatus, DryRun, Mode, Committed, Summary, Results[NoteBulkItemResult with Status Created|Updated|Unchanged|RolledBack|Conflict|Forbidden|Failed, Reason?, Revision?, UpdatedAt?, ContentSha256?, ErrorCode?])'
     errors: 'writes return a status for a locked database (Busy), a constraint violation (Conflict) and I/O, access, format or JSON faults (Unavailable); no exception message or path leaves the service; IsExternallyCreatedAsync throws DataUnavailableException when the database cannot be read and answers false when it is absent or older than schema 4'
     preconditions: 'the database exists and PRAGMA user_version equals the current version (4), otherwise SchemaNotReady and nothing is created (dryRun evaluates NoteBulkPlanner on a read-only connection under the same version == 4 check without taking a write lock)'
-    postconditions: 'a successful single or bulk change and its journal rows (one create/update row per Created/Updated item) are committed together via RunInTransactionAsync<T>; atomic bulk rolls back all writes when any item is rejected and emits RolledBack for would-write items while preserving Unchanged metadata; cancellation is observed only before the commit; DefaultTimeout is ConnectionBusyTimeoutMs / 1000, for the opening too; user_version is first read on a read-only connection, so a refused database is not switched to WAL, and read again inside the write transaction (SchemaNotReady and nothing written when it changed meanwhile); CreateAsync with a caller noteId that no note has but a create row names is Conflict and writes nothing; pure 11-step NoteBulkPlanner.Decide enforces single-tool image-token parity (Step 2/6), InTrash, Forbidden, Unchanged, RevisionMismatch, and RevisionRequired identically for live execution and dryRun'
+    postconditions: 'a successful single or bulk change and its journal rows (one create/update row per Created/Updated item) are committed together via RunInTransactionAsync<T>; atomic bulk rolls back all writes when any item is rejected and emits RolledBack for would-write items while preserving Unchanged metadata; cancellation is observed before commit and during lock acquisition via BeginImmediateTransactionAsync (opens non-pooled connection with CooperativeConnectionTimeoutSeconds = 1, clears SQLite native busy_timeout to 0, polls with ImmediateLockPollIntervalMs = 50 cancellable delays up to LockWaitSeconds, then restores ConnectionBusyTimeoutMs for in-transaction execution); user_version is first read on a read-only connection, so a refused database is not switched to WAL, and read again inside the write transaction (SchemaNotReady and nothing written when it changed meanwhile); CreateAsync with a caller noteId that no note has but a create row names is Conflict and writes nothing; pure 11-step NoteBulkPlanner.Decide enforces single-tool image-token parity (Step 2/6), InTrash, Forbidden, Unchanged, RevisionMismatch, and RevisionRequired identically for live execution and dryRun'
   - subject: 'Notes schema version 4 (`NoteSchemaInitializer`)'
     value: 'adds table NoteExternalChanges(Seq, NoteId, Operation create|update|delete, ClientName, ChangedAt, TickerBefore, TickerAfter, RowBeforeJson, IsApplied) with indexes on NoteId and on pending Seq; Notes and Attachments are unchanged; RowBeforeJson holds the replaced note for update and delete'
   - subject: '`NoteRepository` additions and `NoteRevision`'

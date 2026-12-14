@@ -1,10 +1,10 @@
 # `sa_detect_chart_patterns`
 
-- **Mode**: Read-Only
+- **Mode**: Read-Only (Dynamic Heavy: **Heavy by default** under `HeavyToolTimeoutSeconds` when `lookbackBars` (default `10000`) and `families` (default all 4) are omitted, or whenever effective `lookbackBars > 1000` and `families` includes `Geometric` or `WaveformMatching`; standard `ToolTimeoutSeconds` applies only when `lookbackBars <= 1000` or `families` explicitly selects `Harmonic`/`ElliottWave` only)
 
 ## Contract & Constraints
 
-Detects macro chart patterns (Geometric formations, Harmonic patterns, Elliott waves, and DTW Waveform matching) on historical candles, strictly filtered by confirmation date: no pattern confirmed after endDate is returned and bars after endDate are never read. Not prefix-invariant: the set for an earlier endDate is not guaranteed to be the earlier part of the set for a later endDate (Geometric overlap filter and longer-fit replacement, one WaveformMatching occurrence per template).
+Detects macro chart patterns (Geometric formations, Harmonic patterns, Elliott waves, and DTW Waveform matching) on historical candles, strictly filtered by confirmation date: no pattern confirmed after endDate is returned and bars after endDate are never read. Geometric detection caps pivot analysis to the most recent 40 pivots (`DefaultMaxPivotWindow`) and excludes formations with non-finite or out-of-range trendline endpoints (reporting an aggregated warning). Not prefix-invariant: the set for an earlier endDate is not guaranteed to be the earlier part of the set for a later endDate (Geometric overlap filter and longer-fit replacement, one WaveformMatching occurrence per template).
 
 ## Arguments (`inputSchema`)
 

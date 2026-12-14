@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -128,5 +129,76 @@ public sealed class ParquetMarketDataProviderRegisteredTickersTests : IDisposabl
         var result = await provider.GetAvailableTickersAsync();
         Assert.Contains("MSFT", result);
         Assert.Contains("AAPL", result);
+    }
+
+    [Fact]
+    public async Task Constructor_WhenTickerListMissingEvenWithDailyParquets_SeedsDefaultSp500WithoutBackupOrTemp()
+    {
+        File.Delete(_fixture.TickerListPath);
+        File.WriteAllBytes(Path.Combine(_fixture.DailyDirectory, "7203-T.parquet"), Array.Empty<byte>());
+
+        var provider = CreateProvider();
+
+        IReadOnlyList<string> registered = await provider.GetRegisteredTickersAsync();
+        Assert.Equal(StockAnalyzer.Core.Common.TickerListDefaults.DefaultSymbols, registered);
+        Assert.False(File.Exists(_fixture.TickerListPath + ".bak"));
+        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(_fixture.TickerListPath)!, "*.tmp"));
+    }
+
+    [Fact]
+    public void Constructor_WhenDailyDirectoryMissingOrEmpty_SeedsDefaultSp500WithoutBackupOrTemp()
+    {
+        File.Delete(_fixture.TickerListPath);
+        Directory.Delete(_fixture.Settings.DailyDataPath!, recursive: true);
+
+        _ = new ParquetMarketDataProvider(
+            _db,
+            UnavailablePythonService.Instance,
+            Options.Create(_fixture.Settings),
+            NullLogger<ParquetMarketDataProvider>.Instance,
+            TestDataStorageState.WritableState());
+
+        Assert.True(File.Exists(_fixture.TickerListPath));
+        Assert.Equal("[\n  \"^GSPC\"\n]", File.ReadAllText(_fixture.TickerListPath).Replace("\r\n", "\n", StringComparison.Ordinal).Trim());
+        Assert.False(File.Exists(_fixture.TickerListPath + ".bak"));
+        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(_fixture.TickerListPath)!, "*.tmp"));
+    }
+
+    [Fact]
+    public void Constructor_WhenReadOnlyAndTickerListMissing_CreatesNothing()
+    {
+        File.Delete(_fixture.TickerListPath);
+
+        _ = new ParquetMarketDataProvider(
+            _db,
+            UnavailablePythonService.Instance,
+            Options.Create(_fixture.Settings),
+            NullLogger<ParquetMarketDataProvider>.Instance,
+            TestDataStorageState.ReadOnlyState());
+
+        Assert.False(File.Exists(_fixture.TickerListPath));
+    }
+
+    [Fact]
+    public async Task AddAndRemoveTickersAsync_UseAtomicReplaceWithoutBackupOrTemp_WhileOpenForRead()
+    {
+        var provider = CreateProvider();
+
+        using (var sharedReader = StockAnalyzer.Core.Common.AtomicJsonFile.OpenForRead(_fixture.TickerListPath))
+        {
+            await provider.AddTickersAsync(new[] { "nvda", "7203.T" });
+            Assert.True(sharedReader.CanRead);
+        }
+
+        IReadOnlyList<string> afterAdd = await provider.GetRegisteredTickersAsync();
+        Assert.Equal(new[] { "7203-T", "AAPL", "MSFT", "NVDA" }, afterAdd);
+        Assert.False(File.Exists(_fixture.TickerListPath + ".bak"));
+        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(_fixture.TickerListPath)!, "*.tmp"));
+
+        await provider.RemoveTickerAsync("NVDA");
+        IReadOnlyList<string> afterRemove = await provider.GetRegisteredTickersAsync();
+        Assert.Equal(new[] { "7203-T", "AAPL", "MSFT" }, afterRemove);
+        Assert.False(File.Exists(_fixture.TickerListPath + ".bak"));
+        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(_fixture.TickerListPath)!, "*.tmp"));
     }
 }

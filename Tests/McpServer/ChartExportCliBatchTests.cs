@@ -273,4 +273,47 @@ public sealed class ChartExportCliBatchTests : IDisposable
             Assert.NotEmpty(stderr.ToString());
         }
     }
+
+    [Fact]
+    public async Task CliRunner_SparklinePresetAndFileNameSuffix_WritesCompactPngAndRejectsSkipWithOverwrite()
+    {
+        McpCommandLineResult conflict = McpCommandLine.Parse(new[]
+        {
+            "--export-charts",
+            "--symbols", "MSFT",
+            "--skip-unchanged",
+            "--overwrite",
+        });
+        Assert.IsType<McpCommand.Invalid>(conflict.Command);
+
+        McpCommandLineResult parsed = McpCommandLine.Parse(new[]
+        {
+            "--export-charts",
+            "--symbols", "MSFT",
+            "--preset", "Sparkline",
+            "--background", "Transparent",
+            "--theme-mode", "Dark",
+            "--file-name-suffix", "mini",
+            "--export-subdir", "cli_spark",
+        });
+        var cmd = Assert.IsType<McpCommand.ExportCharts>(parsed.Command);
+
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        int code = await ChartExportCliRunner.RunWithConfigurationAsync(
+            cmd.Options,
+            BuildConfig(),
+            stdout,
+            stderr,
+            writeGatewayOverride: new FileChartExportWriteGateway(_exportRoot),
+            appearanceSourceOverride: new IsolatedChartAppearanceSource());
+
+        Assert.Equal(McpCommandLine.ExitOk, code);
+        string pngPath = Path.Combine(_exportRoot, "cli_spark", "MSFT_D1_mini.png");
+        Assert.True(File.Exists(pngPath));
+        using var bmp = global::SkiaSharp.SKBitmap.Decode(pngPath);
+        Assert.Equal(160, bmp.Width);
+        Assert.Equal(40, bmp.Height);
+        Assert.Equal(0, bmp.GetPixel(0, 0).Alpha);
+    }
 }

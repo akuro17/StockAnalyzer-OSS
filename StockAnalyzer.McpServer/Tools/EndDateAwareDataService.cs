@@ -12,15 +12,17 @@ internal sealed class EndDateAwareDataService : IDataService
 {
     private readonly CandleWindowLoader _loader;
     private readonly DateOnly? _endDate;
+    private readonly CancellationToken _cancellationToken;
 
-    public EndDateAwareDataService(CandleWindowLoader loader, DateOnly? endDate)
+    public EndDateAwareDataService(CandleWindowLoader loader, DateOnly? endDate, CancellationToken cancellationToken = default)
     {
         _loader = loader;
         _endDate = endDate;
+        _cancellationToken = cancellationToken;
     }
 
     public async Task<IReadOnlyList<CandleData>> LoadCandlesAsync(string symbol, TimeFrame timeFrame, int count = 100)
         => _endDate is { } endDate
-            ? await _loader.LoadUpToAsync(symbol, timeFrame, endDate, count, CancellationToken.None).ConfigureAwait(false)
-            : (await _loader.LoadAsync(symbol, timeFrame, count, CancellationToken.None).ConfigureAwait(false)).Bars;
+            ? await _loader.LoadUpToAsync(symbol, timeFrame, endDate, count, _cancellationToken).ConfigureAwait(false)
+            : (await _loader.LoadAsync(symbol, timeFrame, count, _cancellationToken).ConfigureAwait(false)).Bars;
 }

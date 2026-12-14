@@ -39,7 +39,20 @@ public sealed record ChartStyleHashSnapshot(
     IndicatorColor Doji,
     IndicatorColor VolumeUp,
     IndicatorColor VolumeDown,
-    IReadOnlyList<ChartStyleHashIndicatorEntry> Indicators);
+    IReadOnlyList<ChartStyleHashIndicatorEntry> Indicators,
+    string? StartDate = null,
+    string? EndDate = null,
+    bool CompleteBarsOnly = false,
+    string? Preset = null,
+    string? SeriesType = null,
+    string? Normalize = null,
+    int? MinBarsToRender = null,
+    string? Baseline = null,
+    string? Minimal = null,
+    string? BackgroundMode = null,
+    string? YAxisScaleMode = null,
+    decimal? CompactVerticalPaddingPercent = null,
+    string? IndicatorId = null);
 
 /// <summary>
 /// Builds canonical <c>key=value\n</c> text from resolved logical chart settings and hashes it with <see cref="ContentHash.OfText"/>.
@@ -146,7 +159,96 @@ public static class ChartStyleHashBuilder
             }
         }
 
+        // Sparse extension keys (13 keys): omitted when default/null so legacy styleHash remains bit-for-bit identical.
+        if (!string.IsNullOrEmpty(snapshot.StartDate))
+        {
+            AppendLine(sb, "startDate", snapshot.StartDate);
+        }
+
+        if (!string.IsNullOrEmpty(snapshot.EndDate))
+        {
+            AppendLine(sb, "endDate", snapshot.EndDate);
+        }
+
+        if (snapshot.CompleteBarsOnly)
+        {
+            AppendBoolLine(sb, "completeBarsOnly", true);
+        }
+
+        if (!string.IsNullOrEmpty(snapshot.Preset))
+        {
+            AppendLine(sb, "preset", snapshot.Preset);
+        }
+
+        if (!string.IsNullOrEmpty(snapshot.SeriesType)
+            && !string.Equals(snapshot.SeriesType, "Candlestick", StringComparison.Ordinal))
+        {
+            AppendLine(sb, "seriesType", snapshot.SeriesType);
+        }
+
+        if (!string.IsNullOrEmpty(snapshot.Normalize)
+            && !string.Equals(snapshot.Normalize, "None", StringComparison.Ordinal))
+        {
+            AppendLine(sb, "normalize", snapshot.Normalize);
+        }
+
+        if (snapshot.MinBarsToRender is { } minBars && minBars != 2)
+        {
+            AppendIntLine(sb, "minBarsToRender", minBars);
+        }
+
+        if (!string.IsNullOrEmpty(snapshot.Baseline)
+            && !string.Equals(snapshot.Baseline, "Off", StringComparison.Ordinal))
+        {
+            AppendLine(sb, "baseline", snapshot.Baseline);
+        }
+
+        if (!string.IsNullOrEmpty(snapshot.Minimal))
+        {
+            AppendLine(sb, "minimal", snapshot.Minimal);
+        }
+
+        if (!string.IsNullOrEmpty(snapshot.BackgroundMode))
+        {
+            AppendLine(sb, "background", snapshot.BackgroundMode);
+        }
+
+        if (!string.IsNullOrEmpty(snapshot.YAxisScaleMode)
+            && !string.Equals(snapshot.YAxisScaleMode, "IndicatorAuto", StringComparison.Ordinal))
+        {
+            AppendLine(sb, "yAxisScaleMode", snapshot.YAxisScaleMode);
+        }
+
+        if (snapshot.CompactVerticalPaddingPercent is { } compactPad
+            && compactPad != AiChartLayoutOptions.DefaultCompactVerticalPaddingPercent)
+        {
+            AppendLine(sb, "compactVerticalPaddingPercent", FormatNormalizedDecimal(compactPad));
+        }
+
+        if (!string.IsNullOrEmpty(snapshot.IndicatorId))
+        {
+            AppendLine(sb, "indicatorId", snapshot.IndicatorId);
+        }
+
         return sb.ToString();
+    }
+
+    private static string FormatNormalizedDecimal(decimal value)
+    {
+        if (value == 0m)
+        {
+            return "0";
+        }
+
+        string text = value.ToString("G29", CultureInfo.InvariantCulture);
+        if (text.Contains('.', StringComparison.Ordinal)
+            && !text.Contains('E', StringComparison.Ordinal)
+            && !text.Contains('e', StringComparison.Ordinal))
+        {
+            text = text.TrimEnd('0').TrimEnd('.');
+        }
+
+        return text;
     }
 
     private static void AppendLine(StringBuilder sb, string key, string? value)

@@ -1,6 +1,6 @@
 # 10. Installation and Market Data Pipeline
 
-This chapter describes what a release package contains, how the ticker list and the market data files are prepared, how the Python data scripts are used, and how ticker names, metadata units and invalid bars are handled. Every statement was derived from the program code of the scripts in `StockAnalyzer.Python/` and of the application.
+This chapter describes what a release package contains, how the ticker list and the market data files are prepared, how the Python data scripts are used, how ticker names, metadata units and invalid bars are handled, and how to display your first chart in the GUI after a fresh installation. Every statement was derived from the program code of the scripts in `StockAnalyzer.Python/` and of the application.
 
 ---
 
@@ -11,7 +11,7 @@ This chapter describes what a release package contains, how the ticker list and 
 | Application, MCP server and the Python scripts under `StockAnalyzer.Python/` | Yes | The scripts of section 3 are available next to the application. |
 | `StockAnalyzer.Python/tickers.json` (the ticker list) | **No** | Not bundled in packages so overwrite upgrades preserve your ticker list. `StockAnalyzer.Python/tickers.example.json` (`["^GSPC"]`) ships as a template, and the GUI application creates `tickers.json` on first writable launch only when missing. See section 2. |
 | Empty `Data/` folder layout (`Data/Daily/`, `Data/Weekly/`, `Data/Monthly/`, `Data/Metadata/`, `Data/Config/`, `Data/Templates/`, ...) | **Yes** | Created by build, publish, and release packaging (plus `Data/Drawings/` default icons) so headless tools see a complete folder tree before the GUI runs. |
-| Market data Parquet files (`Data/Daily/*.parquet`, `Data/Weekly/*.parquet`, `Data/Monthly/*.parquet`, `Data/Metadata/*.meta.parquet`) | **No** | Without these files no symbol has bars yet. Create them with the scripts of section 3 (or GUI Sync), or copy the `Data/` folder of a previous installation. |
+| Market data Parquet files (`Data/Daily/*.parquet`, `Data/Weekly/*.parquet`, `Data/Monthly/*.parquet`, `Data/Metadata/*.meta.parquet`) | **No** | Without these files no symbol has bars yet. Create them with the scripts of section 3 (or GUI Sync, see section 9), or copy the `Data/` folder of a previous installation. |
 | User settings, templates, notes, drawings, portfolios | **No** | Files inside `Data/` are created when the application needs them. Copy the `Data/` folder of a previous installation to keep them. |
 
 When you extract a new release package over an existing installation, `Data/` (only empty folders and default `Data/Drawings/` icons ship) and your existing `StockAnalyzer.Python/tickers.json` are preserved; however, `appsettings.json` **is** bundled in the package and will be overwritten, so back up and re-apply any custom `appsettings.json` changes (or place supported overrides under `Data/Config/user_*.json`, such as `Data/Config/user_mcpserver_settings.json`). Backing up these two items before replacing an installation is still recommended:
@@ -43,7 +43,7 @@ When the application reads the list it applies these rules in this order:
 ### Missing file
 
 - Release packages, builds, and the open-source repository include `StockAnalyzer.Python/tickers.example.json` (`["^GSPC"]`) as a reference template and do **not** bundle `StockAnalyzer.Python/tickers.json`, so overwrite upgrades never replace your existing ticker list.
-- When the GUI application starts with writable data storage and `tickers.json` does not exist yet, **the application creates the file with `["^GSPC"]`**. If `tickers.json` already exists (even if customized, empty, or invalid), startup never overwrites it.
+- When the GUI application starts with writable data storage and `tickers.json` does not exist yet, **the application seeds the file atomically (via `AtomicJsonFile` with `preserveBackup: true`, leaving no `.bak`/`.tmp` files) using `TickerListDefaults.CreateDefaultList()` (`["^GSPC"]`)**, even when `Data/Daily/*.parquet` files already exist on disk. If `tickers.json` already exists (even if customized, empty, or invalid), startup never overwrites it. To add or manage symbols permanently in the ticker list, edit `StockAnalyzer.Python/tickers.json` (or sync/register via the GUI) rather than placing `.parquet` files into `Data/Daily/` alone.
 - The directory scan of `Data/Daily/` (every `*.parquet` file name becomes a symbol) is used only when the list file does not exist or cannot be read at the time `GetAvailableTickersAsync` is called.
 - `update_daily.py` reads the same file (`tickers.json` in the same folder as the script). If the file does not exist, `update_daily.py` falls back to `["^GSPC"]`. Use `--ticker` to update a specific symbol (section 3).
 
@@ -66,7 +66,7 @@ python -m pip install -r requirements.txt
 
 (On Windows PowerShell: `py -3 -m venv .venv`, `.venv\Scripts\Activate.ps1`, `python -m pip install -r requirements.txt`.)
 
-For GUI **Update Automatically** / data sync on macOS and Linux, set `Python:PythonPath` in `StockAnalyzer.Avalonia/appsettings.json` (or `Data/Config/user_*.json` where supported) to the absolute path of `.venv/bin/python3` (see section 7).
+For GUI **Update Automatically** / data sync on macOS and Linux, set `Python:PythonPath` in `StockAnalyzer.Avalonia/appsettings.json` (see section 7) or activate/create `StockAnalyzer.Python/.venv` before launch. `Python:PythonPath` is read **only** from `appsettings.json`: user overrides under `Data/Config/user_*.json` are filtered per feature by `McpServerComposition` (`McpServer:` / `McpLimits:` in `user_mcpserver_settings.json`) and are ignored for `Python:PythonPath`.
 
 Run every command below from the `StockAnalyzer.Python` folder. The scripts write below the folder `Data/` that sits next to `StockAnalyzer.Python/`: daily bars to `Data/Daily/{ticker}.parquet`, metadata to `Data/Metadata/{ticker}.meta.parquet`. The environment variable `SA_DATA_ROOT` replaces the daily folder used by `update_daily.py` (the metadata folder it updates is then the sibling folder `Metadata`); `verify_data.py` always reads `Data/Daily/`. Weekly and monthly files are generated by the application itself (`TimeFrameParquetGenerator`); no script creates them.
 
@@ -152,6 +152,12 @@ python update_metadata.py --ticker AAPL
 python verify_data.py AAPL
 ```
 
+### Rate-Limit, Timeout & `SA_WARN:` Handling (`data_provider.py` / `update_pipeline.py`)
+
+- Every Yahoo Finance request (`yf.download` and `Ticker.history`) enforces `DEFAULT_REQUEST_TIMEOUT_SECONDS = 20.0`. Caller-supplied `--delay` values are validated to finite `[0.0, 60.0]` seconds (`0.0` or invalid skips sleeping; values above `60.0` clamp with a warning).
+- HTTP `429` (`YFRateLimitError`, status `429`, thread-scoped `yfinance` log records, or fresh `yf.shared._ERRORS`) aborts retries immediately and blocks original-spelling (`BRK.B` -> `BRK-B`), `^` index, `fast_info`, and `history(period="5d")` fallbacks. Bounded non-429 retries use $w_k = \min(10.0, 2.0 \cdot 2^k \cdot U_k),\ U_k \sim \mathcal{U}(0.8, 1.2)$.
+- `data_provider.py` emits structured warnings (`SA_WARN:YAHOO_RATE_LIMIT`, `SA_WARN:YAHOO_TIMEOUT`, `SA_WARN:YAHOO_EMPTY_AFTER_RETRY`) on `stderr`; `update_pipeline.py` forwards `SA_WARN:` lines verbatim on `stderr` without adding `[script_name]`, and `PythonService.TryParseSaWarn` promotes them to `LogLevel.Warning`. On HTTP 429, pause sync and retry later with a higher `--delay` or single `--ticker`.
+
 ---
 
 ## 4. Canonical ticker form
@@ -202,6 +208,11 @@ A metadata file holds one row per symbol. Twelve columns hold **percentages** an
 - A file written by an older version can hold this column as an all-null integer or null-typed column. It is rewritten with the timestamp type the next time `update_metadata.py`, the legacy-dot migration or the 52-week refresh of `update_daily.py` writes the file; there is no bulk conversion. A value that is not null is never converted.
 - When `update_metadata.py` refreshes a file it keeps every column that is not provider-managed (the user columns such as `tag`, notes, reminders, strategy prices and flags) from the existing file, using the first row. `tag` is stored as text.
 
+### Storage precision & non-finite Fail-Closed guard (`Float32` contract)
+
+- Daily/Weekly/Monthly Parquet price columns use IEEE-754 binary32 (`float`) storage: absolute representation bound $|\operatorname{fl}_{32}(x) - x| \le 2^{e-24}$ (relative bound $2^{-24} \approx 5.960 \times 10^{-8}$; illustrative magnitudes: $\approx 1.526 \times 10^{-5}$ near `258.5`, $\approx 2.441 \times 10^{-4}$ across `4096..8192`, $\approx 1.953 \times 10^{-3}$ near `39000`; integers up to $2^{24}$ are exact).
+- `DuckDbParquetReadHelper.ReadRequiredPriceDecimal` and `ReadRequiredVolumeInt64` validate every read: `null`/`DBNull` on required columns, `NaN`/`±Infinity`, price $|x| \ge 7.9 \times 10^{27}$, and volume outside `[long.MinValue, 2^63)` throw `InvalidDataException` immediately (`ParquetDataService` propagates it as `DATA_UNAVAILABLE` without faulting pooled read-only leases). Null `open`/`high`/`low`/`volume` keep explicit row imputation rules while non-finite floats never fall back.
+
 ---
 
 ## 6. Invalid OHLCV bars
@@ -225,9 +236,9 @@ How each step treats an invalid bar:
 | Download (`update_daily.py`) | Checks the bars it has just fetched, after the cleaning described below this table. Logs a warning for the first 5 invalid bars of the batch (date, open, high, low, close, volume, reasons) and a count for the rest. The check **keeps every row** ("stored as fetched"); it repairs and removes nothing. |
 | `verify_data.py` | Prints `Invalid OHLCV bars: N` for the whole stored file. |
 | MCP tool `sa_get_symbol_coverage` | Reports `invalidBarCount` per time frame and `firstInvalidBarDate` (the oldest invalid bar). |
-| Backtest tools | Refuse to run when a stored bar of the symbol is invalid: the error `INVALID_ARGUMENT` names the symbol, the first invalid bar and its violation codes. The message advises checking `sa_get_symbol_coverage` and re-fetching the symbol's history. No automatic repair is made. |
+| Backtest tools | Enforce full-history Fail-Closed across the entire stored series of the symbol (even when an invalid bar lies outside `startDate..endDate`): the error `INVALID_ARGUMENT` names the symbol, the first invalid bar, its OHLCV values and violation codes, and advises calling `sa_get_symbol_coverage` (`CoverageHint`) then re-fetching or excluding symbols with persistent upstream OHLCV defects. Note: `CandleInvariant.DiagnoseSeries` exempts `=F` continuous futures from `NonPositivePrice` only; `BacktestInput` keeps strict structural and positivity invariants without automatic repair. |
 
-### Cleaning of fetched rows
+### Cleaning & Remediation of fetched rows
 
 Before the check, the download changes some of the rows it has fetched:
 
@@ -238,7 +249,7 @@ Before the check, the download changes some of the rows it has fetched:
 
 When an open, high, low or volume had to be filled, a warning gives the number of affected rows and sample dates. Dropped rows are not reported.
 
-Check `invalidBarCount` with `sa_get_symbol_coverage` before you run a backtest on a symbol.
+Check `invalidBarCount` and `firstInvalidBarDate` with `sa_get_symbol_coverage` before you run a backtest on a symbol. If an intraday partial bar or a later provider volume revision leaves an invalid bar on disk, re-run `update_daily.py --ticker <SYMBOL> --force-period` after market close (or exclude the symbol if upstream Yahoo data remains defective).
 
 ---
 
@@ -248,8 +259,8 @@ Check `invalidBarCount` with `sa_get_symbol_coverage` before you run a backtest 
 
 | Feature | Interpreter when `PythonPath` is set and usable | `PythonPath` set but the file is missing | `PythonPath` not set |
 |---|---|---|---|
-| Application: `Update Automatically` / data sync (`RunUpdatePipelineAsync`) and other Python scripts | the configured file | ignored without a message: falls back as when unset, except that embedded Python installation is not offered | Windows: the embedded Python; macOS and Linux: probes embedded folder and falls back to `python3`, failing with `FileNotFoundException` unless `PythonPath` points to an existing executable (such as `.venv/bin/python3`) |
-| Application: supervised training | the configured file | the same fallback; the run fails when the resulting file does not exist | Windows: the embedded Python; macOS and Linux: the run fails |
+| Application: market data sync (`RunUpdatePipelineAsync` / GUI Sync) | the configured file (probed for `yfinance`, `pandas`, `polars`, `pyarrow` and executed directly without `pip`) | refused immediately (`ConfiguredPythonPathInvalid`; GUI shows setup guidance without opening `Sync Progress` and never falls back to `python3`) | Windows: only the embedded Python (automatic setup offered); macOS and Linux: probes (1) embedded CPython (`python3`), (2) `VIRTUAL_ENV` (`bin/python3` -> `bin/python`), (3) bundled `StockAnalyzer.Python/.venv` (`bin/python` -> `bin/python3`), and (4) `PATH` `python3` — proceeds if all four sync packages are installed, otherwise shows setup guidance without running `pip` on PEP 668 system Python (note: **Configure Manually** guidance from `ManualPipCommands.cs` prints shell `pip` commands that require an active venv on PEP 668 Linux) |
+| Application: supervised training and other Python scripts | the configured file | ignored without a message: falls back as when unset, except that embedded Python installation is not offered | Windows: the embedded Python; macOS and Linux: probes embedded folder, `VIRTUAL_ENV`, bundled `StockAnalyzer.Python/.venv`, and `PATH` `python3`, failing unless an executable with required packages exists |
 | Application: Python server (named pipe) | the configured file | error | Windows: the embedded Python, installed if needed; macOS and Linux: error |
 | MCP server: supervised training (`sa_start_training`) | the configured file; it must be a full path without surrounding spaces or quotes | refused with `PYTHON_ENV_MISSING` | the embedded Python; refused when there is none (always on macOS and Linux) |
 | Reinforcement learning (application and MCP server) | not used | not used | always the virtual environment `StockAnalyzer.Python/.venv` |
@@ -264,3 +275,27 @@ The MCP server never creates anything in the data folder. It requires the four m
 - If `StockAnalyzer.Python/tickers.json` is present, the MCP server uses it as the registered ticker list (and fails closed with `DATA_UNAVAILABLE` if its JSON is unreadable).
 - If `StockAnalyzer.Python/tickers.json` is absent on a fresh install or headless host, the MCP server starts normally without creating `tickers.json`, logs `The ticker registration list is absent (...)`, and falls back in-memory to scanning `Data/Daily/*.parquet` (returning an empty list when no Parquet files exist yet).
 - If any of the four market-data folders is missing, data tools return empty results and the server logs `The data folder is incomplete (...)` to standard error; create the missing folders and restart the server.
+
+---
+
+## 9. Quick Start: Displaying Your First Chart in the GUI
+
+This section summarizes the end-to-end GUI flow from a fresh installation (with no pre-existing `Data/` Parquet files) to displaying and switching charts.
+
+1. **First launch**:
+   - Start `StockAnalyzer.Avalonia`. When the installation folder is writable and `StockAnalyzer.Python/tickers.json` does not exist yet, startup creates it with `["^GSPC"]`.
+   - When no `Data/Config/default_workspace.json` exists yet, the default layout opens with the **Tickers** tab on the left panel, **Data** on the right panel, and **Portfolio** on the bottom panel. Until market data Parquet files exist for the selected symbol, the central chart displays `No Data Loaded`.
+2. **Prepare Python before GUI sync (macOS and Linux)**:
+   - On Windows, the first sync offers automatic setup of the embedded Python environment.
+   - On macOS and Linux, create the virtual environment in `StockAnalyzer.Python/.venv` and install `requirements.txt` as shown in section 3 (auto-discovered after embedded CPython and `VIRTUAL_ENV`), or set `Python:PythonPath` in `appsettings.json` (section 7) before running GUI sync. If the interpreter or any of `yfinance`, `pandas`, `polars`, or `pyarrow` is missing, GUI sync stops before opening **Sync Progress** and shows setup instructions instead.
+3. **Add and download a ticker in the GUI**:
+   - Open **Tools > Add Ticker** from the top menu bar (or right-click inside the **Tickers** panel and choose **Add Ticker**).
+   - Type a ticker symbol (for example `AAPL`) in **Search by symbol...** and click **Add** (or press `Enter`). The symbol is registered in `StockAnalyzer.Python/tickers.json` immediately.
+   - **Sync Progress** opens and starts downloading daily bars and company metadata automatically when **Auto-Start Sync** is checked (otherwise click **Start Sync**), then builds weekly and monthly Parquet files.
+   - Wait until the row status reaches `Completed` and the bottom status reads `Sync completed successfully.`, then click **Close**. If an item fails (`Error`), hover the **Status** cell or check the **Error Details** box at the bottom of **Sync Progress** (and **Tools > Diagnostic Logs** for full logs).
+4. **Display and switch charts**:
+   - **Header search box**: Type or select a symbol in **Search by symbol...** in the top bar (press `Enter` or select a dropdown item) to load that symbol's chart automatically. Click **Load** to reload the currently selected symbol.
+   - **Tickers tab**: Click any symbol row in the left-side **Tickers** panel to switch the chart to that symbol immediately.
+   - **Chart controls**: Use the chart-type dropdown (**Candlestick**, etc.), timeframe buttons (**D**, **W**, **M**), and period presets (**3M**–**ALL**) in the top bar to change the displayed view.
+5. **If you downloaded data via CLI scripts (section 3) while the app was closed**:
+   - Launch `StockAnalyzer.Avalonia` (or select the symbol in **Search by symbol...** / **Tickers**, or click **Load**) to render the stored bars. Note that standalone `update_daily.py` writes only `Data/Daily/`; run a GUI sync or restart/switch timeframes inside the app when weekly/monthly Parquet regeneration is needed.

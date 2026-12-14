@@ -378,10 +378,6 @@ internal static class CalculatorIndicatorTestSupport
 
     private static readonly HashSet<string> FixedMedianSeriesRows = new(StringComparer.Ordinal)
     {
-        "mesa",
-        "fft_cycle",
-        "fft_trend_filter",
-        "fourier_transform",
         "adaptive_rsi",
     };
 

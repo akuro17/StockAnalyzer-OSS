@@ -117,25 +117,25 @@ public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
         {
             case WorkspaceReadStatus.Missing:
                 _logger.LogWarning("Workspace settings file not found. Applying default layout.");
-                await ApplyDefaultLayoutAsync().ConfigureAwait(false);
+                await ApplyDefaultLayoutAndTabsAsync().ConfigureAwait(false);
                 return;
 
             case WorkspaceReadStatus.Empty:
                 _logger.LogWarning("Workspace settings file is empty. Applying default layout.");
-                await ApplyDefaultLayoutAsync().ConfigureAwait(false);
+                await ApplyDefaultLayoutAndTabsAsync().ConfigureAwait(false);
                 return;
 
             case WorkspaceReadStatus.Unreadable:
                 _logger.LogError("Workspace settings file is unreadable. Applying default layout and protecting the file.");
                 await LockAutoSaveAsync(WorkspaceRestoreIssueKind.PartialRestore, PreserveOriginal(targetPath), read.Warnings).ConfigureAwait(false);
-                await ApplyDefaultLayoutAsync().ConfigureAwait(false);
+                await ApplyDefaultLayoutAndTabsAsync().ConfigureAwait(false);
                 return;
 
             case WorkspaceReadStatus.NewerSchema:
                 // Nothing is loaded and nothing is copied (the file is valid, only newer); saving would downgrade it.
                 _logger.LogWarning("Workspace settings file was written by a newer version. Applying default layout and protecting the file.");
                 await LockAutoSaveAsync(WorkspaceRestoreIssueKind.NewerSchema, null, read.Warnings).ConfigureAwait(false);
-                await ApplyDefaultLayoutAsync().ConfigureAwait(false);
+                await ApplyDefaultLayoutAndTabsAsync().ConfigureAwait(false);
                 return;
         }
 
@@ -173,6 +173,14 @@ public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
 
     private Task ApplyDefaultLayoutAsync() =>
         _dispatcherService.PostAsync(static coord => { coord.RestoreLayoutSettings(null); return Task.CompletedTask; }, this);
+
+    private Task ApplyDefaultLayoutAndTabsAsync() =>
+        _dispatcherService.PostAsync(static coord =>
+        {
+            coord.RestoreLayoutSettings(null);
+            coord._viewModel?.InitializeDefaultPanelTabs();
+            return Task.CompletedTask;
+        }, this);
 
     /// <summary>Copies the original file next to itself. Returns the copy's path, or null when none exists (the caller still locks).</summary>
     private string? PreserveOriginal(string path) =>

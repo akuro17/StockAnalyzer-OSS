@@ -485,6 +485,7 @@ public sealed class ConditionOperatorExpansionBacktestTests : IDisposable
     [Theory]
     [InlineData("sa_run_backtest")]
     [InlineData("sa_run_screener")]
+    [InlineData("sa_extract_signal_events")]
     public async Task EveryExpandedNameIsInTheToolDescription(string tool)
     {
         McpMessageDispatcher dispatcher = await StartAsync();
@@ -497,7 +498,7 @@ public sealed class ConditionOperatorExpansionBacktestTests : IDisposable
             Assert.Contains(name, description, StringComparison.Ordinal);
         }
 
-        Assert.Contains("bars", description, StringComparison.Ordinal);
+        Assert.Contains(ConditionOperatorExpander.BarsUsageSuffix, description, StringComparison.Ordinal);
     }
 
     [Fact]

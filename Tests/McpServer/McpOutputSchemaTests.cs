@@ -210,7 +210,22 @@ public sealed class McpOutputSchemaTests
         using var schemaDoc = JsonDocument.Parse(tool.OutputSchemaJson);
         using var dataDoc = JsonDocument.Parse(output);
 
+        JsonElement itemProps = schemaDoc.RootElement
+            .GetProperty("properties")
+            .GetProperty("indicators")
+            .GetProperty("items")
+            .GetProperty("properties");
+        Assert.True(itemProps.TryGetProperty("seriesUnits", out _));
+
         AssertConformsToSchema(schemaDoc.RootElement, dataDoc.RootElement, "$");
+
+        if (includeIndicators)
+        {
+            Assert.Empty(dataDoc.RootElement.GetProperty("unitUndefined").EnumerateArray());
+            JsonElement registered = dataDoc.RootElement.GetProperty("indicators").EnumerateArray().First(i => i.GetProperty("isRegistered").GetBoolean());
+            Assert.Equal(includeDetails, registered.TryGetProperty("unit", out _));
+            Assert.Equal(includeDetails, registered.TryGetProperty("seriesUnits", out _));
+        }
     }
 
     /// <summary>

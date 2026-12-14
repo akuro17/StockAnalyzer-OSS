@@ -879,4 +879,502 @@ public class ExportChartImageDialogViewModelTests
             if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task InitializeAsync_AwaitsEnsureLoadedAsync_AndPreservesEarlyUserEditsIncludingExportExtension()
+    {
+        var loadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var current = new GlobalChartSettings();
+        var loadedFromDisk = new GlobalChartSettings
+        {
+            ExportImageFormat = ImageExportFormat.Webp,
+            ExportExtension = new ChartExportExtensionSettings
+            {
+                UseTransparentBackground = true,
+                DefaultNormalizationBars = 90
+            }
+        };
+
+        var settingsMock = new Mock<IChartSettingsManager>();
+        settingsMock.Setup(m => m.Current).Returns(() => current);
+        settingsMock.Setup(m => m.EnsureLoadedAsync()).Returns(() =>
+        {
+            current = loadedFromDisk;
+            return loadGate.Task;
+        });
+
+        // Case A: no user edits during async load -> hydrated from loaded settings (including UseTransparentBackground).
+        var uneditedVm = CreatePersistenceSut(settingsMock.Object);
+        var uneditedInitTask = uneditedVm.InitializeAsync();
+        loadGate.SetResult();
+        await uneditedInitTask;
+
+        Assert.Equal(ImageExportFormat.Webp, uneditedVm.SelectedFormat);
+        Assert.Equal(90, uneditedVm.ExportExtension?.DefaultNormalizationBars);
+        Assert.True(uneditedVm.UseTransparentBackground);
+
+        // Case B: user edits properties (including ExportExtension and UseTransparentBackground) while EnsureLoadedAsync is pending -> edits win.
+        var pendingGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        current = new GlobalChartSettings();
+        settingsMock.Setup(m => m.EnsureLoadedAsync()).Returns(() =>
+        {
+            current = loadedFromDisk;
+            return pendingGate.Task;
+        });
+
+        var editedVm = CreatePersistenceSut(settingsMock.Object);
+        var editedInitTask = editedVm.InitializeAsync();
+        editedVm.UseTransparentBackground = false;
+        editedVm.SelectedFormat = ImageExportFormat.Jpeg;
+        editedVm.ExportExtension = new ChartExportExtensionSettings
+        {
+            UseTransparentBackground = false,
+            DefaultNormalizationBars = 120
+        };
+
+        pendingGate.SetResult();
+        await editedInitTask;
+
+        Assert.Equal(ImageExportFormat.Jpeg, editedVm.SelectedFormat);
+        Assert.False(editedVm.UseTransparentBackground);
+        Assert.False(editedVm.ExportExtension?.UseTransparentBackground);
+        Assert.Equal(120, editedVm.ExportExtension?.DefaultNormalizationBars);
+    }
+
+    [Fact]
+    public async Task MissingSavedDirectory_ShowsFallbackNotice_AndClearsOnUserDirectoryEdit()
+    {
+        string missingDir = Path.Combine(Path.GetTempPath(), $"missing_export_dir_{Guid.NewGuid():N}");
+        var settingsManager = new FakeChartSettingsManager();
+        await settingsManager.UpdateAsync(new GlobalChartSettings
+        {
+            ExportImageDirectory = missingDir
+        });
+
+        var sut = CreatePersistenceSut(settingsManager);
+
+        Assert.True(sut.IsSaveDirectoryFallbackNoticeVisible);
+        Assert.Contains(missingDir, sut.SaveDirectoryFallbackNotice, StringComparison.Ordinal);
+        Assert.NotEqual(missingDir, sut.SaveDirectory);
+
+        await sut.InitializeAsync();
+        Assert.True(sut.IsSaveDirectoryFallbackNoticeVisible);
+
+        sut.SaveDirectory = Path.GetTempPath();
+        Assert.False(sut.IsSaveDirectoryFallbackNoticeVisible);
+        Assert.Equal(string.Empty, sut.SaveDirectoryFallbackNotice);
+    }
+
+    [Fact]
+    public async Task ReadOnlyStorage_ShowsReadOnlyPreferencesNotice_FromConstructionAndAfterInitialize()
+    {
+        var readOnlyState = new DataStorageState(
+            new DataStorageStatus(false, DataStorageReadOnlyReason.DataRootNotWritable, Path.GetTempPath(), "read-only"));
+
+        var readOnlyVm = CreatePersistenceSut(new FakeChartSettingsManager(), readOnlyState);
+        Assert.True(readOnlyVm.IsReadOnlyPreferencesNoticeVisible);
+        Assert.False(string.IsNullOrWhiteSpace(readOnlyVm.ReadOnlyPreferencesNotice));
+
+        await readOnlyVm.InitializeAsync();
+        Assert.True(readOnlyVm.IsReadOnlyPreferencesNoticeVisible);
+
+        var writableState = new DataStorageState(
+            new DataStorageStatus(true, DataStorageReadOnlyReason.None, Path.GetTempPath(), null));
+        var writableVm = CreatePersistenceSut(new FakeChartSettingsManager(), writableState);
+        Assert.False(writableVm.IsReadOnlyPreferencesNoticeVisible);
+        Assert.Equal(string.Empty, writableVm.ReadOnlyPreferencesNotice);
+    }
+
+    [Fact]
+    public async Task SaveCommand_PersistsExportExtensionViaEnsureLoadedAsync_WhileCancelNeverWrites()
+    {
+        var settingsManager = new FakeChartSettingsManager();
+        var dir = Path.Combine(Path.GetTempPath(), $"export_ext_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+
+        try
+        {
+            var first = CreatePersistenceSut(settingsManager);
+            await first.InitializeAsync();
+            first.SaveDirectory = dir;
+            first.FileName = $"ExportExt_{Guid.NewGuid():N}";
+            first.ExportExtension = new ChartExportExtensionSettings
+            {
+                UseTransparentBackground = true,
+                DefaultNormalizationBars = 45
+            };
+            first.RequestClose = _ => { };
+
+            await first.SaveCommand.ExecuteAsync(null);
+            Assert.Equal(1, settingsManager.UpdateCount);
+            Assert.True(settingsManager.Current.ExportExtension?.UseTransparentBackground);
+            Assert.Equal(45, settingsManager.Current.ExportExtension?.DefaultNormalizationBars);
+
+            var second = CreatePersistenceSut(settingsManager);
+            await second.InitializeAsync();
+            Assert.True(second.ExportExtension?.UseTransparentBackground);
+            Assert.Equal(45, second.ExportExtension?.DefaultNormalizationBars);
+
+            second.ExportExtension = new ChartExportExtensionSettings
+            {
+                UseTransparentBackground = false,
+                DefaultNormalizationBars = 150
+            };
+            second.RequestClose = _ => { };
+            second.CancelCommand.Execute(null);
+            Assert.Equal(1, settingsManager.UpdateCount);
+
+            var ensureLoadedMock = new Mock<IChartSettingsManager>();
+            var mockCurrent = new GlobalChartSettings();
+            ensureLoadedMock.Setup(m => m.Current).Returns(() => mockCurrent);
+            ensureLoadedMock.Setup(m => m.EnsureLoadedAsync()).Returns(Task.CompletedTask);
+            ensureLoadedMock.Setup(m => m.UpdateAsync(It.IsAny<GlobalChartSettings>()))
+                .Callback<GlobalChartSettings>(updated => mockCurrent = updated)
+                .Returns(Task.CompletedTask);
+
+            var third = CreatePersistenceSut(ensureLoadedMock.Object);
+            third.SaveDirectory = dir;
+            third.FileName = $"ExportExtMock_{Guid.NewGuid():N}";
+            third.ExportExtension = new ChartExportExtensionSettings
+            {
+                UseTransparentBackground = true,
+                DefaultNormalizationBars = 30
+            };
+            third.RequestClose = _ => { };
+
+            await third.SaveCommand.ExecuteAsync(null);
+            ensureLoadedMock.Verify(m => m.EnsureLoadedAsync(), Times.AtLeastOnce);
+            ensureLoadedMock.Verify(m => m.UpdateAsync(
+                It.Is<GlobalChartSettings>(s => s.ExportExtension != null && s.ExportExtension.UseTransparentBackground == true && s.ExportExtension.DefaultNormalizationBars == 30)),
+                Times.Once);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void TransparentBackground_DisabledForJpegAndEnabledForPngAndWebp()
+    {
+        var (sut, _, _, _) = CreateSut();
+        using (sut)
+        {
+            sut.SelectedFormat = ImageExportFormat.Png;
+            Assert.True(sut.CanUseTransparentBackground);
+
+            sut.UseTransparentBackground = true;
+            sut.SelectedFormat = ImageExportFormat.Jpeg;
+            Assert.False(sut.CanUseTransparentBackground);
+
+            sut.SelectedFormat = ImageExportFormat.Webp;
+            Assert.True(sut.CanUseTransparentBackground);
+        }
+    }
+
+    [Fact]
+    public async Task SaveCommand_JpegWithTransparentChecked_PassesFalseTransparentOptionToService()
+    {
+        ChartImageExportOptions? capturedOptions = null;
+        var mockExport = new Mock<IChartImageExportService>();
+        mockExport
+            .Setup(s => s.RenderChartImageAsync(
+                It.IsAny<ChartDataSnapshot>(), It.IsAny<ChartLayoutContext>(), It.IsAny<ICoordinateTransform>(),
+                It.IsAny<ChartImageExportOptions>(), It.IsAny<IThemeManager>(), It.IsAny<ChartObjectManager>(),
+                It.IsAny<IChartRenderer>(), It.IsAny<IChartRenderConfig>(), It.IsAny<ChartType>(),
+                It.IsAny<RulerRenderer>(), It.IsAny<ChartImageMetadata>()))
+            .Callback<ChartDataSnapshot, ChartLayoutContext, ICoordinateTransform, ChartImageExportOptions, IThemeManager, ChartObjectManager, IChartRenderer, IChartRenderConfig, ChartType, RulerRenderer, ChartImageMetadata>(
+                (_, _, _, opts, _, _, _, _, _, _, _) => capturedOptions = opts)
+            .ReturnsAsync(new byte[] { 0xFF, 0xD8, 0xFF });
+        mockExport.Setup(s => s.ExportToFileAsync(It.IsAny<string>(), It.IsAny<byte[]>())).ReturnsAsync(true);
+
+        var settingsManager = new FakeChartSettingsManager();
+        var dir = Path.Combine(Path.GetTempPath(), $"vm_jpeg_guard_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            using var sut = CreatePersistenceSut(settingsManager, mockExportOverride: mockExport);
+            sut.SaveDirectory = dir;
+            sut.FileName = "jpeg_guard_test";
+            sut.UseTransparentBackground = true;
+            sut.SelectedFormat = ImageExportFormat.Jpeg;
+            sut.RequestClose = _ => { };
+
+            await sut.SaveCommand.ExecuteAsync(null);
+
+            Assert.NotNull(capturedOptions);
+            Assert.False(capturedOptions!.UseTransparentBackground);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task SaveCommand_PersistsAndRestoresExportExtensionSettings_AndRespectsReadOnlyDataStorage()
+    {
+        var settingsManager = new FakeChartSettingsManager();
+        var dir = Path.Combine(Path.GetTempPath(), $"vm_ext_persist_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            using (var first = CreatePersistenceSut(settingsManager))
+            {
+                first.SaveDirectory = dir;
+                first.FileName = $"ExtPersist_{Guid.NewGuid():N}";
+                first.SelectedFormat = ImageExportFormat.Png;
+                first.UseTransparentBackground = true;
+                first.RequestClose = _ => { };
+
+                await first.SaveCommand.ExecuteAsync(null);
+            }
+
+            Assert.NotNull(settingsManager.Current.ExportExtension);
+            Assert.True(settingsManager.Current.ExportExtension!.UseTransparentBackground);
+            Assert.Equal(ChartExportTargetMode.FullChart, settingsManager.Current.ExportExtension.TargetMode);
+
+            using (var second = CreatePersistenceSut(settingsManager))
+            {
+                Assert.True(second.UseTransparentBackground);
+                Assert.Equal(ChartExportTargetMode.FullChart, second.SelectedTargetMode);
+            }
+
+            // Verify read-only data storage suppresses UpdateAsync while still completing save
+            var mockReadOnlySettings = new Mock<IChartSettingsManager>();
+            mockReadOnlySettings.Setup(m => m.Current).Returns(new GlobalChartSettings());
+            var readOnlyState = new DataStorageState(
+                new DataStorageStatus(false, DataStorageReadOnlyReason.DataRootNotWritable, Path.GetTempPath(), "read-only"));
+
+            bool closedWithSuccess = false;
+            using (var roVm = CreatePersistenceSut(mockReadOnlySettings.Object, readOnlyState))
+            {
+                roVm.SaveDirectory = dir;
+                roVm.FileName = $"ReadOnly_{Guid.NewGuid():N}";
+                roVm.UseTransparentBackground = true;
+                roVm.RequestClose = ok => closedWithSuccess = ok;
+
+                await roVm.SaveCommand.ExecuteAsync(null);
+            }
+
+            Assert.True(closedWithSuccess);
+            mockReadOnlySettings.Verify(m => m.UpdateAsync(It.IsAny<GlobalChartSettings>()), Times.Never);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task TargetModeSwitchingAndDispose_CancelsInFlightIndicatorBatchExport()
+    {
+        var candles = new List<CoreCandleData>();
+        for (int i = 0; i < 10; i++)
+        {
+            candles.Add(new CoreCandleData(DateTime.Today.AddDays(i), 100m, 110m, 90m, 105m, 1000));
+        }
+
+        var rsiSetting = new CoreIndicatorSettings
+        {
+            Id = "rsi_14",
+            DisplayName = "RSI(14)",
+            TypeEnum = IndicatorType.RSI,
+            IsEnabled = true,
+            IsOverlay = false
+        };
+
+        var snapshot = new ChartDataSnapshot(
+            candles: candles,
+            indicatorSettings: new List<CoreIndicatorSettings> { rsiSetting },
+            startIndex: 0,
+            count: 10);
+
+        var layout = ChartLayoutService.CreateLayout(new Rect(0, 0, 800, 600), ChartType.Candlestick, new[] { rsiSetting }, true, true);
+        var transform = new GenericCoordinateTransform(ChartAxisMode.Time, 800, 600);
+        var themeManager = new ThemeManager();
+        var config = new CandlestickRenderConfig(
+            ThemeManager: themeManager, ChartType: ChartType.Candlestick, CurrentPrice: 105.0,
+            BullishColor: IndicatorColor.FromRgb(0, 200, 0), BearishColor: IndicatorColor.FromRgb(200, 0, 0),
+            NeutralColor: IndicatorColor.FromRgb(128, 128, 128),
+            ReversalLabelColor: new NamedColor("Green", "#00FF00"), PriceLabelColor: new NamedColor("White", "#FFFFFF"),
+            VisibleStartIndex: 0, VisibleCandleCount: 10, Transform: transform,
+            MousePosition: new StockAnalyzer.Core.Models.Point(0, 0),
+            ShowMultiWavePatterns: false, ShowGhostProjections: false, GhostProjectionFontSize: 12f,
+            ShowGhostLabelsOnHoverOnly: false, RenderScaling: 1.0, IsSubWindowVisible: true, InvertOscillator: false,
+            DefaultDrawingThickness: 1.0, CrosshairLabelVisible: false, MultiWavePatternMaxLines: 0,
+            MultiWaveBullishColor: null, MultiWaveBearishColor: null);
+
+        var started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var observedCancel = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var mockIndService = new Mock<IIndicatorImageExportService>();
+        mockIndService
+            .Setup(s => s.ExportIndicatorsToDirectoryAsync(
+                It.IsAny<ChartDataSnapshot>(), It.IsAny<ChartLayoutContext>(), It.IsAny<ICoordinateTransform>(),
+                It.IsAny<IReadOnlyList<CoreIndicatorSettings>>(), It.IsAny<string>(), It.IsAny<ChartImageExportOptions>(),
+                It.IsAny<IThemeManager>(), It.IsAny<IChartRenderConfig>(), It.IsAny<ChartType>(),
+                It.IsAny<ChartImageMetadata>(), It.IsAny<CancellationToken>()))
+            .Returns(async (ChartDataSnapshot _, ChartLayoutContext _, ICoordinateTransform _, IReadOnlyList<CoreIndicatorSettings> _,
+                string _, ChartImageExportOptions _, IThemeManager _, IChartRenderConfig _, ChartType _,
+                ChartImageMetadata _, CancellationToken ct) =>
+            {
+                started.TrySetResult(true);
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(10), ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    observedCancel.TrySetResult(true);
+                    throw;
+                }
+                return new IndicatorBatchExportResult(1, 1, 0, Array.Empty<IndicatorExportItemResult>());
+            });
+
+        var sut = new ExportChartImageDialogViewModel(
+            snapshot, layout, transform, new ChartObjectManager(), new CandleStickRenderer(), config,
+            ChartType.Candlestick, new RulerRenderer(), themeManager, new Mock<IChartImageExportService>().Object,
+            new Mock<IDialogService>().Object, new Mock<ITemplateService>().Object,
+            "7203-T", "Toyota", "Daily", null, null, null, null, null, mockIndService.Object);
+
+        Assert.True(sut.HasActiveIndicators);
+        sut.SelectedTargetMode = ChartExportTargetMode.SelectedIndicator;
+        Assert.True(sut.IsIndicatorSelectionVisible);
+        Assert.True(sut.IsSingleFileSaveMode);
+
+        sut.SelectedTargetMode = ChartExportTargetMode.AllActiveIndicators;
+        Assert.False(sut.IsIndicatorSelectionVisible);
+        Assert.False(sut.IsSingleFileSaveMode);
+        sut.SaveDirectory = Path.GetTempPath();
+
+        var saveTask = sut.SaveCommand.ExecuteAsync(null);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        sut.Dispose();
+
+        Assert.True(await observedCancel.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        await saveTask.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task SaveCommand_PreservesSavedIndicatorYAxisScaleModeAndIndicatorSummary()
+    {
+        var candles = new List<CoreCandleData>();
+        for (int i = 0; i < 10; i++)
+        {
+            candles.Add(new CoreCandleData(DateTime.Today.AddDays(i), 100m, 110m, 90m, 105m, 1000));
+        }
+
+        var smaSetting = new CoreIndicatorSettings
+        {
+            Id = "sma_20",
+            DisplayName = "SMA(20)",
+            TypeEnum = IndicatorType.SMA,
+            IsEnabled = true,
+            IsOverlay = true
+        };
+
+        var snapshot = new ChartDataSnapshot(
+            candles: candles,
+            indicatorSettings: new List<CoreIndicatorSettings> { smaSetting },
+            startIndex: 0,
+            count: 10);
+
+        var layout = ChartLayoutService.CreateLayout(new Rect(0, 0, 800, 600), ChartType.Candlestick, new[] { smaSetting }, true, true);
+        var transform = new GenericCoordinateTransform(ChartAxisMode.Time, 800, 600);
+        var themeManager = new ThemeManager();
+        var config = new CandlestickRenderConfig(
+            ThemeManager: themeManager, ChartType: ChartType.Candlestick, CurrentPrice: 105.0,
+            BullishColor: IndicatorColor.FromRgb(0, 200, 0), BearishColor: IndicatorColor.FromRgb(200, 0, 0),
+            NeutralColor: IndicatorColor.FromRgb(128, 128, 128),
+            ReversalLabelColor: new NamedColor("Green", "#00FF00"), PriceLabelColor: new NamedColor("White", "#FFFFFF"),
+            VisibleStartIndex: 0, VisibleCandleCount: 10, Transform: transform,
+            MousePosition: new StockAnalyzer.Core.Models.Point(0, 0),
+            ShowMultiWavePatterns: false, ShowGhostProjections: false, GhostProjectionFontSize: 12f,
+            ShowGhostLabelsOnHoverOnly: false, RenderScaling: 1.0, IsSubWindowVisible: true, InvertOscillator: false,
+            DefaultDrawingThickness: 1.0, CrosshairLabelVisible: false, MultiWavePatternMaxLines: 0,
+            MultiWaveBullishColor: null, MultiWaveBearishColor: null);
+
+        ChartImageExportOptions? capturedOptions = null;
+        ChartImageMetadata? capturedMetadata = null;
+        var mockIndService = new Mock<IIndicatorImageExportService>();
+        mockIndService
+            .Setup(s => s.RenderSingleIndicatorImageAsync(
+                It.IsAny<ChartDataSnapshot>(), It.IsAny<ChartLayoutContext>(), It.IsAny<ICoordinateTransform>(),
+                It.IsAny<CoreIndicatorSettings>(), It.IsAny<ChartImageExportOptions>(), It.IsAny<IThemeManager>(),
+                It.IsAny<IChartRenderConfig>(), It.IsAny<ChartType>(), It.IsAny<ChartImageMetadata>(),
+                It.IsAny<int?>(), It.IsAny<CancellationToken>()))
+            .Callback<ChartDataSnapshot, ChartLayoutContext, ICoordinateTransform, CoreIndicatorSettings, ChartImageExportOptions, IThemeManager, IChartRenderConfig, ChartType, ChartImageMetadata, int?, CancellationToken>(
+                (_, _, _, _, opts, _, _, _, meta, _, _) =>
+                {
+                    capturedOptions = opts;
+                    capturedMetadata = meta;
+                })
+            .ReturnsAsync(new byte[] { 0x89, 0x50, 0x4E, 0x47 });
+
+        var mockExport = new Mock<IChartImageExportService>();
+        mockExport.Setup(s => s.ExportToFileAsync(It.IsAny<string>(), It.IsAny<byte[]>())).ReturnsAsync(true);
+
+        var settingsManager = new FakeChartSettingsManager();
+        await settingsManager.UpdateAsync(new GlobalChartSettings
+        {
+            ExportExtension = new ChartExportExtensionSettings
+            {
+                TargetMode = ChartExportTargetMode.SelectedIndicator,
+                IndicatorYAxisScaleMode = "PriceRange"
+            }
+        });
+
+        var dir = Path.Combine(Path.GetTempPath(), $"vm_scale_mode_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            using var sut = new ExportChartImageDialogViewModel(
+                snapshot, layout, transform, new ChartObjectManager(), new CandleStickRenderer(), config,
+                ChartType.Candlestick, new RulerRenderer(), themeManager, mockExport.Object,
+                new Mock<IDialogService>().Object, new Mock<ITemplateService>().Object,
+                "7203-T", "Toyota", "Daily", null, null, null, settingsManager, null, mockIndService.Object);
+            sut.SaveDirectory = dir;
+            sut.FileName = "sma_single";
+            sut.RequestClose = _ => { };
+
+            await sut.SaveCommand.ExecuteAsync(null);
+
+            Assert.NotNull(capturedOptions);
+            Assert.Equal("PriceRange", capturedOptions!.IndicatorYAxisScaleMode);
+            Assert.NotNull(capturedMetadata);
+            Assert.Equal("SMA(20)", capturedMetadata!.IndicatorsSummary);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("../escape")]
+    [InlineData("sub/name")]
+    [InlineData("sub\\name")]
+    public async Task SaveCommand_RejectsInvalidFileNameWithPathTraversal(string invalidFileName)
+    {
+        var mockExport = new Mock<IChartImageExportService>();
+        var settingsManager = new FakeChartSettingsManager();
+        using var sut = CreatePersistenceSut(settingsManager, mockExportOverride: mockExport);
+        sut.SaveDirectory = Path.GetTempPath();
+        sut.FileName = invalidFileName;
+
+        await sut.SaveCommand.ExecuteAsync(null);
+
+        Assert.False(string.IsNullOrWhiteSpace(sut.StatusMessage));
+        mockExport.Verify(
+            s => s.RenderChartImageAsync(
+                It.IsAny<ChartDataSnapshot>(), It.IsAny<ChartLayoutContext>(), It.IsAny<ICoordinateTransform>(),
+                It.IsAny<ChartImageExportOptions>(), It.IsAny<IThemeManager>(), It.IsAny<ChartObjectManager>(),
+                It.IsAny<IChartRenderer>(), It.IsAny<IChartRenderConfig>(), It.IsAny<ChartType>(),
+                It.IsAny<RulerRenderer>(), It.IsAny<ChartImageMetadata>()),
+            Times.Never);
+        mockExport.Verify(
+            s => s.ExportToFileAsync(It.IsAny<string>(), It.IsAny<byte[]>()),
+            Times.Never);
+    }
 }

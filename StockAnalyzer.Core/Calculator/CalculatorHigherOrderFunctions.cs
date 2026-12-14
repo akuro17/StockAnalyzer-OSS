@@ -1096,7 +1096,7 @@ internal static partial class CalculatorHigherOrderFunctions
         {
             if (!arena.TryAllocate(0, out DslArrayHandle emptyHandle, out _))
             {
-                return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, call.NamePosition, "Array arena budget exceeded.", call.Name);
+                return DslEvalOutcome.ArrayArenaExceeded(call.NamePosition, call.Name, 0, in arena);
             }
 
             return DslEvalOutcome.OkArray(emptyHandle);
@@ -1161,7 +1161,7 @@ internal static partial class CalculatorHigherOrderFunctions
 
             if (!arena.TryAllocate(outCount, out DslArrayHandle outHandle, out Span<decimal> outSlice))
             {
-                return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, call.NamePosition, "Array arena budget exceeded.", call.Name);
+                return DslEvalOutcome.ArrayArenaExceeded(call.NamePosition, call.Name, outCount, in arena);
             }
 
             results.Slice(0, outCount).CopyTo(outSlice);
@@ -1547,7 +1547,7 @@ internal static partial class CalculatorHigherOrderFunctions
     {
         if (!arena.TryAllocate(results.Length, out DslArrayHandle handle, out Span<decimal> output))
         {
-            return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, call.NamePosition, "Array arena budget exceeded.", call.Name);
+            return DslEvalOutcome.ArrayArenaExceeded(call.NamePosition, call.Name, results.Length, in arena);
         }
 
         results.CopyTo(output);

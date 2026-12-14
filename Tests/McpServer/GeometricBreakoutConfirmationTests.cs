@@ -229,7 +229,7 @@ public sealed class GeometricBreakoutConfirmationTests : IDisposable
         var confirmedAt = MarketStructureDetector.ExtractConfirmedPivots(candles, Threshold)
             .Where(p => p.ConfirmedAtIndex.HasValue)
             .ToDictionary(p => p.Index, p => p.ConfirmedAtIndex!.Value);
-        List<DetectedFormation> brokenOut = GeometricPatternDetector.Detect(candles, Threshold).Where(f => f.IsBrokenOut).ToList();
+        List<DetectedFormation> brokenOut = GeometricPatternDetector.Detect(candles, Threshold, maxPivotWindow: GeometricPatternDetector.DefaultMaxPivotWindow).Where(f => f.IsBrokenOut).ToList();
         Assert.NotEmpty(brokenOut);
         foreach (DetectedFormation f in brokenOut)
         {
@@ -250,7 +250,7 @@ public sealed class GeometricBreakoutConfirmationTests : IDisposable
         for (int i = 0; i < table.Count; i++)
         {
             List<CandleData> prefix = candles.Take(table[i].EndBar + 1).ToList();
-            HashSet<string> brokenOutAtT1 = GeometricPatternDetector.Detect(prefix, Threshold)
+            HashSet<string> brokenOutAtT1 = GeometricPatternDetector.Detect(prefix, Threshold, maxPivotWindow: GeometricPatternDetector.DefaultMaxPivotWindow)
                 .Where(f => f.IsBrokenOut)
                 .Select(f => $"{f.Type}@{f.StartTime:yyyy-MM-dd}")
                 .ToHashSet();

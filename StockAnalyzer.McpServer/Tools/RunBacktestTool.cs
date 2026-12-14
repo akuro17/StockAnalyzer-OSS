@@ -66,7 +66,7 @@ internal sealed class RunBacktestTool : IMcpTool
 
     public string Description =>
         $"Executes an in-memory backtest on stored bars ({string.Join("/", ReadOnlyGatewayContract.SupportedBacktestTimeFrames)}, Legacy model) using conditions ({string.Join(", ", BacktestConditionBinder.RootKeys)}) or saved templateId. " +
-        $"Call sa_get_capabilities first; supports {string.Join(", ", ConditionOperatorExpander.ExpandedComparisonNames)}, per-side frame, account, riskManagement, diagnostics, {BacktestReportJson.CompactReportArgument}, and {CompactRowsArgument}. " +
+        $"Call sa_get_capabilities first; supports {string.Join(", ", ConditionOperatorExpander.ExpandedComparisonNames)}{ConditionOperatorExpander.BarsUsageSuffix}, per-side frame, account, riskManagement, diagnostics, {BacktestReportJson.CompactReportArgument}, and {CompactRowsArgument}. " +
         BacktestComparisonSupport.TimingNote + " " +
         ToolJson.DocLink(Name);
 

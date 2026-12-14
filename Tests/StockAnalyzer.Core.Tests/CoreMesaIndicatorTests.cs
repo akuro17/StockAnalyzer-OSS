@@ -91,5 +91,29 @@ namespace StockAnalyzer.Core.Tests
             Assert.Throws<System.ArgumentOutOfRangeException>(() => new CoreMesaParameter { FastLimit = 1.1m, SlowLimit = 0.05m }.Validate());
             new CoreMesaParameter().Validate();
         }
+
+        [Fact]
+        public void PriceSource_DefaultsToMedian_AndHonorsCloseOverride()
+        {
+            var candles = new List<CoreCandleData>();
+            for (int i = 0; i < 100; i++)
+            {
+                decimal close = 100m + i * 0.1m;
+                decimal median = close + 5m;
+                decimal spread = System.Math.Abs(median - close) + 1m;
+                candles.Add(new CoreCandleData(new System.DateTime(2023, 1, 1).AddDays(i), close, median + spread, median - spread, close, 1000));
+            }
+
+            var indicator = new CoreMesaIndicator();
+            Assert.Equal(PriceType.Median, indicator.PriceSource);
+            indicator.Calculate(candles);
+            decimal medianLast = indicator.Values[99]!.Value;
+
+            indicator.PriceSource = PriceType.Close;
+            indicator.Calculate(candles);
+            decimal closeLast = indicator.Values[99]!.Value;
+
+            Assert.True(System.Math.Abs(medianLast - closeLast) > 1m);
+        }
     }
 }

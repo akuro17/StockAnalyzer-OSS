@@ -10,7 +10,7 @@ namespace StockAnalyzer.McpServer.Tools;
 internal static class BacktestBarIntegrityValidator
 {
     private const string CoverageHint =
-        "Call sa_get_symbol_coverage to inspect invalidBarCount and firstInvalidBarDate, then re-fetch the symbol's historical data.";
+        "Call sa_get_symbol_coverage to inspect invalidBarCount and firstInvalidBarDate, then re-fetch the symbol's historical data or exclude symbols with persistent upstream OHLCV defects.";
 
     public static async Task<IReadOnlyList<CandleData>> ResolveCoverageWindowAsync(
         IReadOnlyStockAnalyzerGateway gateway,

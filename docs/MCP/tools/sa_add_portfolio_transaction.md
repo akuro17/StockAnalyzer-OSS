@@ -57,5 +57,5 @@ An omitted argument or JSON null means "not set"; an empty string or non-JSON nu
 - `SYMBOL_NOT_FOUND`: `ticker` is not registered (and is not an open position being exited).
 - `CONFLICT`: `transactionId` was already used with different values, or multiple open spellings match on that side.
 - `EXECUTION_TIMEOUT`: the transaction may or may not have been saved. Repeat with the same `transactionId`; without one check `includeTransactions` first.
-- `DATA_UNAVAILABLE`: `portfolio.protocol.json` is missing/incompatible or ledger files cannot be read/written.
+- `DATA_UNAVAILABLE`: `portfolio.protocol.json` is missing/incompatible (start StockAnalyzer once or run `StockAnalyzer.McpServer --init-portfolio` on a data folder with no saved portfolio) or ledger files cannot be read/written.
 - `SERVER_BUSY`: another process holds `portfolio.lock`.

@@ -40,12 +40,44 @@ public readonly record struct ChartRenderPalette(
     private static readonly ChartRenderPalette AiRecognitionWhite = BuildAiRecognitionV1(AiChartBackground.White);
     private static readonly ChartRenderPalette AiRecognitionLightGray = BuildAiRecognitionV1(AiChartBackground.LightGray);
 
+    /// <summary>Indicates whether the chart background is fully transparent (alpha == 0).</summary>
+    public bool IsTransparentBackground => Background.A == 0;
+
+    /// <summary>
+    /// Returns a copy of this palette configured for transparent PNG export:
+    /// canvas and header background fills become fully transparent while the legend backdrop retains alpha 230.
+    /// </summary>
+    public ChartRenderPalette WithTransparentBackground()
+    {
+        IndicatorColor transparent = IndicatorColor.FromArgb(0, 0, 0, 0);
+        return this with
+        {
+            Background = transparent,
+            HeaderBackground = transparent,
+            LegendFill = LegendFill.WithAlpha(UserLegendFillAlpha),
+        };
+    }
+
     /// <summary>Returns the pre-cached fixed palette of <see cref="AiChartImageStyle.Name"/> ("AiRecognitionV1").</summary>
     public static ChartRenderPalette FromAiRecognitionV1(AiChartBackground background)
-        => background == AiChartBackground.LightGray ? AiRecognitionLightGray : AiRecognitionWhite;
+    {
+        if (!Enum.IsDefined(background) || background == AiChartBackground.Transparent)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(background),
+                background,
+                "AiRecognitionV1 only supports White and LightGray backgrounds.");
+        }
+
+        return background == AiChartBackground.LightGray ? AiRecognitionLightGray : AiRecognitionWhite;
+    }
 
     /// <summary>Builds a palette from an immutable read-only user appearance snapshot.</summary>
     public static ChartRenderPalette FromUserAppearance(ChartAppearanceSnapshot snapshot)
+        => FromUserAppearance(snapshot, AiChartBackground.White);
+
+    /// <summary>Builds a palette from an immutable read-only user appearance snapshot with optional background override.</summary>
+    public static ChartRenderPalette FromUserAppearance(ChartAppearanceSnapshot snapshot, AiChartBackground background)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
 
@@ -54,7 +86,12 @@ public readonly record struct ChartRenderPalette(
         IndicatorColor down = ParseOrFallback(snapshot.ChartSettings?.CandlestickBearishColor, theme.Bearish);
         IndicatorColor doji = ParseOrFallback(snapshot.ChartSettings?.CandlestickNeutralColor, theme.Neutral);
 
-        return new ChartRenderPalette(
+        if (!Enum.IsDefined(background))
+        {
+            throw new ArgumentOutOfRangeException(nameof(background), background, "Unknown chart background mode.");
+        }
+
+        var palette = new ChartRenderPalette(
             IsDark: theme.IsDark,
             Background: theme.ChartBackground,
             Up: up,
@@ -78,6 +115,10 @@ public readonly record struct ChartRenderPalette(
             HeaderBorder: theme.ShellBorder,
             HeaderPrimaryText: theme.ShellText,
             HeaderSecondaryText: theme.ShellSecondaryText);
+
+        return background == AiChartBackground.Transparent
+            ? palette.WithTransparentBackground()
+            : palette;
     }
 
     private static ChartRenderPalette BuildAiRecognitionV1(AiChartBackground background)

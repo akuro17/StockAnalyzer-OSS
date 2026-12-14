@@ -327,4 +327,136 @@ public sealed class AllowUnregisteredTests : IDisposable
 
         Assert.Equal(before, _fixture.Snapshot());
     }
+
+    [Fact]
+    public async Task GetCandlesTool_AllowUnregistered_HandlesRegisteredOffListMissingAndDateFilteredWithoutExtraReads()
+    {
+        var dispatcher = await StartAsync();
+
+        // 1. Default / allowUnregistered: false refuses off-list symbol
+        using var omittedOffList = await CallAsync(dispatcher, "sa_get_candles", $$$"""{"symbol":"{{{OffList}}}","timeFrame":"D1"}""");
+        using var deniedOffList = await CallAsync(dispatcher, "sa_get_candles", $$$"""{"symbol":"{{{OffList}}}","timeFrame":"D1","allowUnregistered":false}""");
+        AssertNotFound(omittedOffList, "symbol");
+        AssertNotFound(deniedOffList, "symbol");
+
+        // 2. Registered symbol returns byte-identical output with or without allowUnregistered: true (no warnings key)
+        using var regDefault = await CallAsync(dispatcher, "sa_get_candles", $$$"""{"symbol":"{{{Registered}}}","timeFrame":"D1","count":10}""");
+        using var regAllowed = await CallAsync(dispatcher, "sa_get_candles", $$$"""{"symbol":"{{{Registered}}}","timeFrame":"D1","count":10,"allowUnregistered":true}""");
+        Assert.False(McpTestSupport.IsError(regAllowed));
+        Assert.Empty(Warnings(regAllowed));
+        Assert.Equal(
+            McpTestSupport.Structured(regDefault).GetRawText(),
+            McpTestSupport.Structured(regAllowed).GetRawText());
+
+        // 3. Off-list symbol with stored bars succeeds when allowUnregistered: true and emits off-list warning
+        using var offListOk = await CallAsync(dispatcher, "sa_get_candles", $$$"""{"symbol":"{{{OffList}}}","timeFrame":"D1","count":5,"allowUnregistered":true}""");
+        Assert.False(McpTestSupport.IsError(offListOk), McpTestSupport.Structured(offListOk).ToString());
+        Assert.Equal(5, McpTestSupport.Structured(offListOk).GetProperty("barCount").GetInt32());
+        Assert.Contains(Warnings(offListOk), w => w.Contains(OffList, StringComparison.Ordinal));
+
+        // 4. Off-list symbol with stored bars but 0 bars matching date range still succeeds (check is pre-date-filter)
+        using var offListEmptyRange = await CallAsync(dispatcher, "sa_get_candles", $$$"""{"symbol":"{{{OffList}}}","timeFrame":"D1","startDate":"2099-01-01","endDate":"2099-12-31","allowUnregistered":true}""");
+        Assert.False(McpTestSupport.IsError(offListEmptyRange), McpTestSupport.Structured(offListEmptyRange).ToString());
+        Assert.Equal(0, McpTestSupport.Structured(offListEmptyRange).GetProperty("barCount").GetInt32());
+        Assert.True(McpTestSupport.Structured(offListEmptyRange).GetProperty("loadedBarCount").GetInt32() > 0);
+        Assert.Contains(Warnings(offListEmptyRange), w => w.Contains(OffList, StringComparison.Ordinal));
+
+        // 5. Missing file refuses cleanly for both D1 and W1 even when allowUnregistered: true
+        using var missingD1 = await CallAsync(dispatcher, "sa_get_candles", $$$"""{"symbol":"{{{NoFile}}}","timeFrame":"D1","allowUnregistered":true}""");
+        using var missingW1 = await CallAsync(dispatcher, "sa_get_candles", $$$"""{"symbol":"{{{NoFile}}}","timeFrame":"W1","allowUnregistered":true}""");
+        AssertNotFound(missingD1, "symbol");
+        AssertNotFound(missingW1, "symbol");
+    }
+
+    [Fact]
+    public async Task GetCandlesTool_AllowUnregistered_ReadsParquetAtMostOnceForNonSyntheticOffListSymbol()
+    {
+        int d1ReadCount = 0;
+        var sampleBars = Enumerable.Range(0, 5)
+            .Select(i => new StockAnalyzer.Core.Models.CandleData(
+                new DateTime(2024, 1, 1 + i), 100m, 102m, 99m, 101m, 1000))
+            .ToArray();
+
+        var gateway = new CountingCandlesGateway(
+            availableTickers: new[] { Registered },
+            onGetCandles: (sym, tf, count) =>
+            {
+                if (string.Equals(sym, OffList, StringComparison.OrdinalIgnoreCase) && tf == StockAnalyzer.Core.Models.TimeFrame.D1)
+                {
+                    d1ReadCount++;
+                    return sampleBars.Take(count).ToArray();
+                }
+
+                return Array.Empty<StockAnalyzer.Core.Models.CandleData>();
+            });
+
+        var tool = new StockAnalyzer.McpServer.Tools.GetCandlesTool(
+            gateway,
+            new StockAnalyzer.McpServer.Tools.SymbolResolver(gateway),
+            new StockAnalyzer.McpServer.Limits.McpLimits());
+
+        using JsonDocument doc = JsonDocument.Parse($$$"""{"symbol":"{{{OffList}}}","timeFrame":"D1","count":3,"allowUnregistered":true}""");
+        string resultJson = await tool.InvokeAsync(doc.RootElement, CancellationToken.None);
+
+        Assert.Equal(1, d1ReadCount);
+        using JsonDocument result = JsonDocument.Parse(resultJson);
+        Assert.Equal(3, result.RootElement.GetProperty("barCount").GetInt32());
+        Assert.True(result.RootElement.TryGetProperty("warnings", out _));
+    }
+
+    [Fact]
+    public void ParquetMarketDataProvider_ResolveFilePath_RejectsSymlinksAndTraversalOutsideBase()
+    {
+        string baseDir = Path.Combine(Path.GetTempPath(), $"resolve_safe_{Guid.NewGuid():N}");
+        string outsideFile = Path.Combine(Path.GetTempPath(), $"outside_{Guid.NewGuid():N}.parquet");
+        Directory.CreateDirectory(baseDir);
+        File.WriteAllBytes(outsideFile, new byte[] { 1, 2, 3 });
+
+        try
+        {
+            Assert.Null(StockAnalyzer.Core.Services.ParquetMarketDataProvider.ResolveFilePath(baseDir, "../outside"));
+            Assert.Null(StockAnalyzer.Core.Services.ParquetMarketDataProvider.ResolveFilePath(baseDir, "BAD\\SYM"));
+
+            string symlinkPath = Path.Combine(baseDir, "SYMLINKTEST.parquet");
+            try
+            {
+                File.CreateSymbolicLink(symlinkPath, outsideFile);
+                Assert.Null(StockAnalyzer.Core.Services.ParquetMarketDataProvider.ResolveFilePath(baseDir, "SYMLINKTEST"));
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // On Windows hosts without Developer Mode or SeCreateSymbolicLinkPrivilege, symlink creation is denied.
+            }
+            catch (IOException)
+            {
+                // Ignore unsupported symlink filesystem environments.
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(baseDir)) Directory.Delete(baseDir, recursive: true);
+            if (File.Exists(outsideFile)) File.Delete(outsideFile);
+        }
+    }
+
+    private sealed class CountingCandlesGateway : EmptyReadOnlyStockAnalyzerGateway
+    {
+        private readonly IReadOnlyList<string> _availableTickers;
+        private readonly Func<string, StockAnalyzer.Core.Models.TimeFrame, int, IReadOnlyList<StockAnalyzer.Core.Models.CandleData>> _onGetCandles;
+
+        public CountingCandlesGateway(
+            IReadOnlyList<string> availableTickers,
+            Func<string, StockAnalyzer.Core.Models.TimeFrame, int, IReadOnlyList<StockAnalyzer.Core.Models.CandleData>> onGetCandles)
+        {
+            _availableTickers = availableTickers;
+            _onGetCandles = onGetCandles;
+        }
+
+        public override Task<IReadOnlyList<string>> GetAvailableTickersAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(_availableTickers);
+
+        public override Task<IReadOnlyList<StockAnalyzer.Core.Models.CandleData>> GetCandlesAsync(
+            string symbol, StockAnalyzer.Core.Models.TimeFrame timeFrame, int count, CancellationToken cancellationToken = default)
+            => Task.FromResult(_onGetCandles(symbol, timeFrame, count));
+    }
 }

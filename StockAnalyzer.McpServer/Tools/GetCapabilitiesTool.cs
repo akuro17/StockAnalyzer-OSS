@@ -77,7 +77,8 @@ internal sealed class GetCapabilitiesTool : IMcpTool
             .String("backtestEligibility", "Backtest eligibility.")
             .String("screenerEligibility", "Screener eligibility (details only): Allowed, NonCausal, or SynchronousCalculationUnsupported.")
             .String("defaultPriceSource", "Default price source (details only).")
-            .NullableString("unit", "Unit of measurement.")
+            .NullableString("unit", "Unit of measurement (\"mixed\" when output series use different units).")
+            .FreeObject("seriesUnits", "Output unit per series name (details only; never \"mixed\" or null).")
             .Boolean("isCrossTicker", "True when indicator compares two symbols.")
             .StringArray("outputSeriesNames", "Output series names.")
             .StringArray("nonCausalSeries", "Series that look ahead.")
@@ -461,7 +462,29 @@ internal sealed class GetCapabilitiesTool : IMcpTool
             writer.WriteBoolean("isCrossTicker", entry.IsCrossTicker);
             WriteStrings(writer, "outputSeriesNames", entry.OutputSeriesNames);
             WriteStrings(writer, "nonCausalSeries", entry.NonCausalSeries);
-            writer.WriteNull("unit");
+            if (entry.Unit is not null)
+            {
+                writer.WriteString("unit", entry.Unit);
+            }
+            else
+            {
+                writer.WriteNull("unit");
+            }
+
+            if (entry.SeriesUnits is not null)
+            {
+                writer.WriteStartObject("seriesUnits");
+                foreach (string seriesName in entry.OutputSeriesNames)
+                {
+                    if (entry.SeriesUnits.TryGetValue(seriesName, out string? seriesUnit))
+                    {
+                        writer.WriteString(seriesName, seriesUnit);
+                    }
+                }
+
+                writer.WriteEndObject();
+            }
+
             writer.WriteStartArray("parameters");
             foreach (IndicatorParameterDescriptor parameter in entry.Parameters)
             {

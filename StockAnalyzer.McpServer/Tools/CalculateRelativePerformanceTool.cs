@@ -94,7 +94,7 @@ internal sealed class CalculateRelativePerformanceTool : IMcpTool
 
         int primaryBars = await CountPrimaryBarsAsync(symbol, timeFrame, endDate, lookback, cancellationToken).ConfigureAwait(false);
 
-        var aligner = new ComparisonDataAligner(new EndDateAwareDataService(_loader, endDate)) { MaxComparisonSymbols = _limits.MaxComparisonTargets };
+        var aligner = new ComparisonDataAligner(new EndDateAwareDataService(_loader, endDate, cancellationToken)) { MaxComparisonSymbols = _limits.MaxComparisonTargets };
         ComparisonAlignedData aligned = await aligner.AlignAsync(symbol, comparisons, timeFrame, primaryBars, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
 

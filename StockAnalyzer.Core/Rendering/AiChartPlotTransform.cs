@@ -53,10 +53,57 @@ public sealed class AiChartPlotTransform
     public double BarSpacingPx => (double)PlotWidthPx / _count;
 
     /// <summary>The y of a value, in image pixels.</summary>
-    public double YPx(decimal value) => PlotTopPx + _transform.GetY(value, _max, _min, PlotHeightPx);
+    public double YPx(decimal value)
+    {
+        try
+        {
+            return PlotTopPx + _transform.GetY(value, _max, _min, PlotHeightPx);
+        }
+        catch (OverflowException)
+        {
+            double dMin = (double)_min;
+            double dMax = (double)_max;
+            double dRange = dMax - dMin;
+            if (!double.IsFinite(dRange) || dRange <= 0.0)
+            {
+                return PlotTopPx + (PlotHeightPx / 2.0);
+            }
+
+            return PlotTopPx + (PlotHeightPx * (1.0 - (((double)value - dMin) / dRange)));
+        }
+    }
 
     /// <summary>The value at an image y; the inverse of <see cref="YPx"/>.</summary>
-    public decimal ValueAt(double yPx) => _transform.GetPrice(yPx - PlotTopPx, _max, _min, PlotHeightPx);
+    public decimal ValueAt(double yPx)
+    {
+        try
+        {
+            return _transform.GetPrice(yPx - PlotTopPx, _max, _min, PlotHeightPx);
+        }
+        catch (OverflowException)
+        {
+            double dMin = (double)_min;
+            double dMax = (double)_max;
+            double dRange = dMax - dMin;
+            double dVal = !double.IsFinite(dRange) || dRange <= 0.0
+                ? (dMin / 2.0) + (dMax / 2.0)
+                : dMin + ((1.0 - ((yPx - PlotTopPx) / PlotHeightPx)) * dRange);
+
+            if (double.IsNaN(dVal))
+            {
+                return 0m;
+            }
+
+            try
+            {
+                return (decimal)dVal;
+            }
+            catch (OverflowException)
+            {
+                return dVal < 0.0 ? decimal.MinValue : decimal.MaxValue;
+            }
+        }
+    }
 
     /// <summary>The x of the centre of a bar, in image pixels.</summary>
     public double CenterXPx(int index) => PlotLeftPx + _transform.GetX(index, _count, PlotWidthPx);
@@ -72,6 +119,12 @@ public sealed class AiChartPlotTransform
 
     /// <summary>The reported precision of a pixel position: two decimals. The picture and the reported numbers use the same rounded value.</summary>
     public static double Snap(double pixel) => Math.Round(pixel, 2, MidpointRounding.AwayFromZero);
+
+    /// <summary>The subpixel x coordinate of a bar centre without integer pixel-column snapping.</summary>
+    public float SubpixelXPx(int index) => (float)CenterXPx(index);
+
+    /// <summary>The subpixel y coordinate of a value without integer pixel-row snapping.</summary>
+    public float SubpixelYPx(decimal value) => (float)YPx(value);
 
     /// <summary>The pixel row or column that holds a snapped coordinate.</summary>
     public static int PixelOf(double snapped) => (int)Math.Floor(snapped);
@@ -195,5 +248,306 @@ public static class AiChartPriceRange
         }
 
         return (0m, largest == 0 ? 1m : largest);
+    }
+
+    /// <summary>
+    /// Computes the Y-axis range for a single-value close or normalized series with optional overlay series inclusion,
+    /// baseline inclusion, flat-series widening, compact vertical percentage padding, and overflow/double-precision collapse protection.
+    /// </summary>
+    public static (decimal Min, decimal Max) ComputeSeriesRange(
+        ReadOnlySpan<decimal> values,
+        decimal? baseline,
+        bool isCompact,
+        decimal compactVerticalPaddingPercent,
+        int plotHeightPx,
+        IEnumerable<IReadOnlyList<decimal?>>? overlaySeries = null)
+    {
+        if (values.IsEmpty)
+        {
+            throw new ArgumentException("At least one value is required.", nameof(values));
+        }
+
+        if (isCompact && (compactVerticalPaddingPercent < 0m || compactVerticalPaddingPercent > 20m))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(compactVerticalPaddingPercent),
+                compactVerticalPaddingPercent,
+                "Compact vertical padding percent must be between 0 and 20.");
+        }
+
+        decimal vMin = values[0];
+        decimal vMax = values[0];
+        for (int i = 1; i < values.Length; i++)
+        {
+            decimal v = values[i];
+            if (v < vMin) vMin = v;
+            if (v > vMax) vMax = v;
+        }
+
+        if (overlaySeries is not null)
+        {
+            AccumulateSeriesBounds(overlaySeries, cloud: null, histogramValues: null, ref vMin, ref vMax, out _, out _);
+        }
+
+        if (baseline is { } b)
+        {
+            if (b < vMin) vMin = b;
+            if (b > vMax) vMax = b;
+        }
+
+        return ApplyPaddingAndPrecisionGuard(vMin, vMax, baseline, isCompact, compactVerticalPaddingPercent, plotHeightPx);
+    }
+
+    /// <summary>
+    /// Computes the Y-axis range for a standalone indicator export (<see cref="AiChartPrimarySeriesType.None"/>).
+    /// Supports <see cref="AiChartYAxisScaleMode.IndicatorAuto"/> and <see cref="AiChartYAxisScaleMode.PriceRange"/>.
+    /// </summary>
+    public static (decimal Min, decimal Max) ComputeStandaloneIndicatorRange(
+        IReadOnlyList<CandleData> candles,
+        IEnumerable<IReadOnlyList<decimal?>> drawnSeries,
+        AiChartCloud? cloud,
+        AiChartYAxisScaleMode scaleMode,
+        decimal? fixedMin,
+        decimal? fixedMax,
+        bool includeZeroBaseline,
+        IReadOnlyList<decimal?>? histogramValues,
+        bool isCompact,
+        decimal compactVerticalPaddingPercent,
+        int plotHeightPx)
+    {
+        if (isCompact && (compactVerticalPaddingPercent < 0m || compactVerticalPaddingPercent > 20m))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(compactVerticalPaddingPercent),
+                compactVerticalPaddingPercent,
+                "Compact vertical padding percent must be between 0 and 20.");
+        }
+
+        if (scaleMode == AiChartYAxisScaleMode.PriceRange)
+        {
+            if (candles.Count == 0)
+            {
+                throw new ArgumentException("At least one candle.", nameof(candles));
+            }
+
+            decimal min = decimal.MaxValue;
+            decimal max = decimal.MinValue;
+            for (int i = 0; i < candles.Count; i++)
+            {
+                if (candles[i].Low < min) min = candles[i].Low;
+                if (candles[i].High > max) max = candles[i].High;
+            }
+
+            AccumulateSeriesBounds(drawnSeries, cloud, null, ref min, ref max, out _, out _);
+            return ApplyPaddingAndPrecisionGuard(min, max, baseline: null, isCompact, compactVerticalPaddingPercent, plotHeightPx);
+        }
+
+        if (fixedMin is { } fixedLow && fixedMax is { } fixedHigh && fixedHigh > fixedLow)
+        {
+            return EnsureDoubleDistinctRange(fixedLow, fixedHigh, fixedLow, fixedHigh);
+        }
+
+        decimal indMin = decimal.MaxValue;
+        decimal indMax = decimal.MinValue;
+        AccumulateSeriesBounds(drawnSeries, cloud, histogramValues, ref indMin, ref indMax, out bool hasValue, out bool histogramHasValue);
+        if (!hasValue)
+        {
+            return (AiChartImageStyle.OscillatorEmptyMin, AiChartImageStyle.OscillatorEmptyMax);
+        }
+
+        if (includeZeroBaseline || histogramHasValue)
+        {
+            if (0m < indMin) indMin = 0m;
+            if (0m > indMax) indMax = 0m;
+        }
+
+        if (isCompact)
+        {
+            return ApplyPaddingAndPrecisionGuard(indMin, indMax, baseline: null, isCompact: true, compactVerticalPaddingPercent, plotHeightPx);
+        }
+
+        decimal halfSpan = SafeSubtract(indMax / 2m, indMin / 2m);
+        decimal buffer = SafeMultiply(halfSpan, 2m * AiChartImageStyle.OscillatorBufferRatio);
+        if (buffer == 0m)
+        {
+            buffer = indMin != 0m
+                ? Math.Abs(indMin / 10m)
+                : AiChartImageStyle.OscillatorFlatBufferOfZero;
+        }
+
+        return EnsureDoubleDistinctRange(SafeSubtract(indMin, buffer), SafeAdd(indMax, buffer), indMin, indMax);
+    }
+
+    private static void AccumulateSeriesBounds(
+        IEnumerable<IReadOnlyList<decimal?>> drawnSeries,
+        AiChartCloud? cloud,
+        IReadOnlyList<decimal?>? histogramValues,
+        ref decimal min,
+        ref decimal max,
+        out bool hasValue,
+        out bool histogramHasValue)
+    {
+        hasValue = false;
+        histogramHasValue = false;
+
+        foreach (IReadOnlyList<decimal?> series in drawnSeries)
+        {
+            for (int i = 0; i < series.Count; i++)
+            {
+                if (series[i] is { } v)
+                {
+                    if (v < min) min = v;
+                    if (v > max) max = v;
+                    hasValue = true;
+                }
+            }
+        }
+
+        if (cloud is not null)
+        {
+            for (int i = 0; i < cloud.SpanA.Count; i++)
+            {
+                if (cloud.SpanA[i] is { } a)
+                {
+                    if (a < min) min = a;
+                    if (a > max) max = a;
+                    hasValue = true;
+                }
+            }
+
+            for (int i = 0; i < cloud.SpanB.Count; i++)
+            {
+                if (cloud.SpanB[i] is { } b)
+                {
+                    if (b < min) min = b;
+                    if (b > max) max = b;
+                    hasValue = true;
+                }
+            }
+        }
+
+        if (histogramValues is not null)
+        {
+            for (int i = 0; i < histogramValues.Count; i++)
+            {
+                if (histogramValues[i] is { } h)
+                {
+                    if (h < min) min = h;
+                    if (h > max) max = h;
+                    hasValue = true;
+                    histogramHasValue = true;
+                }
+            }
+        }
+    }
+
+    private static (decimal Min, decimal Max) ApplyPaddingAndPrecisionGuard(
+        decimal vMin,
+        decimal vMax,
+        decimal? baseline,
+        bool isCompact,
+        decimal compactVerticalPaddingPercent,
+        int plotHeightPx)
+    {
+        decimal finalMin;
+        decimal finalMax;
+
+        if (vMax == vMin)
+        {
+            if (baseline is { } b)
+            {
+                finalMin = SafeSubtract(b, 1m);
+                finalMax = SafeAdd(b, 1m);
+            }
+            else
+            {
+                finalMin = SafeSubtract(vMin, 0.5m);
+                finalMax = SafeAdd(vMax, 0.5m);
+            }
+        }
+        else if (isCompact)
+        {
+            decimal halfSpan = SafeSubtract(vMax / 2m, vMin / 2m);
+            decimal p = compactVerticalPaddingPercent / 100m;
+            decimal padFactor = p / (1m - (2m * p));
+            decimal pad = SafeMultiply(halfSpan * padFactor, 2m);
+            finalMin = SafeSubtract(vMin, pad);
+            finalMax = SafeAdd(vMax, pad);
+        }
+        else
+        {
+            decimal halfSpan = SafeSubtract(vMax / 2m, vMin / 2m);
+            decimal halfPricePerPixel = halfSpan / Math.Max(1, plotHeightPx);
+            decimal pad = SafeMultiply(halfPricePerPixel, 2m * AiChartImageStyle.PricePaddingPx);
+            finalMin = SafeSubtract(vMin, pad);
+            finalMax = SafeAdd(vMax, pad);
+        }
+
+        return EnsureDoubleDistinctRange(finalMin, finalMax, vMin, vMax);
+    }
+
+    private static (decimal Min, decimal Max) EnsureDoubleDistinctRange(
+        decimal finalMin,
+        decimal finalMax,
+        decimal rawMin,
+        decimal rawMax)
+    {
+        double dMin = (double)finalMin;
+        double dMax = (double)finalMax;
+        if (double.IsFinite(dMin) && double.IsFinite(dMax) && dMax > dMin)
+        {
+            return (finalMin, finalMax);
+        }
+
+        decimal mid = SafeAdd(rawMin / 2m, rawMax / 2m);
+        decimal scaledDelta = Math.Abs(mid / 1_000_000m);
+        decimal delta = scaledDelta > 1m ? scaledDelta : 1m;
+        decimal lo = SafeSubtract(mid, delta);
+        decimal hi = SafeAdd(mid, delta);
+
+        double dLo = (double)lo;
+        double dHi = (double)hi;
+        if (double.IsFinite(dLo) && double.IsFinite(dHi) && dHi > dLo)
+        {
+            return (lo, hi);
+        }
+
+        return (-1m, 1m);
+    }
+
+    private static decimal SafeAdd(decimal value, decimal nonNegativeDelta)
+    {
+        try
+        {
+            return checked(value + nonNegativeDelta);
+        }
+        catch (OverflowException)
+        {
+            return nonNegativeDelta >= 0m ? decimal.MaxValue : decimal.MinValue;
+        }
+    }
+
+    private static decimal SafeSubtract(decimal value, decimal nonNegativeDelta)
+    {
+        try
+        {
+            return checked(value - nonNegativeDelta);
+        }
+        catch (OverflowException)
+        {
+            return nonNegativeDelta >= 0m ? decimal.MinValue : decimal.MaxValue;
+        }
+    }
+
+    private static decimal SafeMultiply(decimal value, decimal factor)
+    {
+        try
+        {
+            return checked(value * factor);
+        }
+        catch (OverflowException)
+        {
+            return (value >= 0m) == (factor >= 0m) ? decimal.MaxValue : decimal.MinValue;
+        }
     }
 }

@@ -27,7 +27,7 @@ internal sealed class StartTrainingTool : IMcpTool
     public string Name => "sa_start_training";
 
     public string Description =>
-        "Starts a supervised training job on daily bars in a temporary folder (capabilities list frameworks/architectures); poll sa_get_training_status. " +
+        "Starts a supervised training job on daily bars in a temporary folder (deleted on server stop, not registered; capabilities list frameworks/architectures); poll sa_get_training_status. " +
         ToolJson.DocLink(Name);
 
     public bool IsHeavy => false;

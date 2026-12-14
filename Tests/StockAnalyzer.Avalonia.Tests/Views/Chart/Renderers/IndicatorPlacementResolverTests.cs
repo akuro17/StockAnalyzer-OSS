@@ -105,4 +105,24 @@ public class IndicatorPlacementResolverTests
         Assert.Equal(IndicatorPlacement.MainChartOverlay, IndicatorPlacementResolver.Resolve(setting, isSubWindowVisible: true));
         Assert.Equal(IndicatorPlacement.MainChartOverlay, IndicatorPlacementResolver.Resolve(setting, isSubWindowVisible: false));
     }
+
+    [Fact]
+    public void IsSubWindowCategory_ExcludesOverlaysAndVolumeProfile()
+    {
+        var overlay = new CoreIndicatorSettings { IsEnabled = true, TypeEnum = IndicatorType.SMA, IsOverlay = true };
+        var subPanel = new CoreIndicatorSettings { IsEnabled = false, TypeEnum = IndicatorType.RSI, IsOverlay = false };
+        var volumeProfile = new CoreIndicatorSettings { IsEnabled = true, TypeEnum = IndicatorType.VolumeProfile, IsOverlay = false };
+        var granvilleSubFlagFalse = new CoreIndicatorSettings
+        {
+            IsEnabled = true,
+            TypeEnum = IndicatorType.GranvilleLaw,
+            IsOverlay = false,
+            ParameterObject = new CoreGranvilleLawParameter { ShowSubWindowBar = false }
+        };
+
+        Assert.False(IndicatorPlacementResolver.IsSubWindowCategory(overlay));
+        Assert.True(IndicatorPlacementResolver.IsSubWindowCategory(subPanel));
+        Assert.False(IndicatorPlacementResolver.IsSubWindowCategory(volumeProfile));
+        Assert.True(IndicatorPlacementResolver.IsSubWindowCategory(granvilleSubFlagFalse));
+    }
 }

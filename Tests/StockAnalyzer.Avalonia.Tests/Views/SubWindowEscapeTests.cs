@@ -36,4 +36,5 @@ public sealed class SubWindowEscapeTests
     [AvaloniaFact] public void TheLogViewerClosesOnEscape() => AssertEscapeCloses(new LogViewerView());
     [AvaloniaFact] public void TheRlPlaybackWindowClosesOnEscape() => AssertEscapeCloses(new RlPlaybackWindow());
     [AvaloniaFact] public void ThePredictionModelsWindowClosesOnEscape() => AssertEscapeCloses(new PredictionModelsWindow());
+    [AvaloniaFact] public void ThePythonSyncGuidanceWindowClosesOnEscape() => AssertEscapeCloses(new PythonSyncGuidanceWindow());
 }

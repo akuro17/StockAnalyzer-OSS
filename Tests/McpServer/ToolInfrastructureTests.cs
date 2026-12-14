@@ -875,7 +875,7 @@ public sealed class ToolInfrastructureTests
 
             // 4. Existing custom hints on RenderChartImageTool remain intact.
             Assert.True(runtime.Tools.TryGet("sa_render_chart_image", out RegisteredTool? chartTool));
-            foreach (string expectedKey in new[] { "indicators", "derived", "completeBarsOnly", "outputTailCount", "asOfDate", "toDate" })
+            foreach (string expectedKey in new[] { "indicators", "derived", "outputTailCount", "fromDate", "asOfDate", "toDate" })
             {
                 Assert.True(chartTool!.Tool.MisnamedArgumentHints!.ContainsKey(expectedKey), $"sa_render_chart_image missing hint '{expectedKey}'.");
             }
@@ -885,6 +885,509 @@ public sealed class ToolInfrastructureTests
             if (Directory.Exists(emptyRoot))
             {
                 Directory.Delete(emptyRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ToolExecutor_PreContinuationException_DoesNotLeakTurnSlot()
+    {
+        var sink = new LogSink(new StringWriter());
+        var heavyTool = Tool("sa_heavy_bad_timeout", (_, _) => Task.FromResult("{}"), heavy: true);
+        var lightTool = Tool("sa_light_followup", (_, _) => Task.FromResult("""{"ok":true}"""));
+        var limits = new McpLimits
+        {
+            ToolTimeoutSeconds = 5,
+            HeavyToolTimeoutSeconds = -2,
+            QueueWaitSeconds = 1,
+            MaxConcurrentReadOnlyCalls = 1,
+        };
+        var executor = new ToolExecutor(limits, new ErrorMessageSanitizer(Array.Empty<string?>()), sink);
+        var dispatcher = new McpMessageDispatcher(sink, new McpToolRegistry(new[] { heavyTool, lightTool }), executor);
+        await dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+
+        using var badResp = (await McpTestSupport.CallAsync(dispatcher, "sa_heavy_bad_timeout", id: 101))!;
+        Assert.True(McpTestSupport.IsError(badResp));
+        Assert.Equal(ToolErrorCodes.InternalError, McpTestSupport.ErrorCodeOf(badResp));
+
+        using var okResp = (await McpTestSupport.CallAsync(dispatcher, "sa_light_followup", id: 102))!;
+        Assert.False(McpTestSupport.IsError(okResp));
+        Assert.True(McpTestSupport.Structured(okResp).GetProperty("ok").GetBoolean());
+        Assert.Equal(0, executor.AbandonedCallCount);
+    }
+
+    [Fact]
+    public async Task ToolExecutor_ImmediateCompletions_DoNotThrowObjectDisposedException()
+    {
+        var sink = new LogSink(new StringWriter());
+        var fastTool = Tool("sa_fast_noop", (_, _) => Task.FromResult("""{"v":1}"""));
+        var limits = new McpLimits
+        {
+            ToolTimeoutSeconds = 5,
+            MaxConcurrentReadOnlyCalls = 4,
+        };
+        var executor = new ToolExecutor(limits, new ErrorMessageSanitizer(Array.Empty<string?>()), sink);
+        var registry = new McpToolRegistry(new[] { fastTool });
+        Assert.True(registry.TryGet("sa_fast_noop", out RegisteredTool? entry));
+        JsonElement emptyArgs = Parse("{}");
+
+        for (int i = 0; i < 15_000; i++)
+        {
+            string? result = await executor.ExecuteAsync($"req-{i}", entry!, emptyArgs, CancellationToken.None);
+            Assert.NotNull(result);
+            Assert.DoesNotContain("\"isError\":true", result, StringComparison.Ordinal);
+        }
+
+        Assert.Equal(0, executor.AbandonedCallCount);
+    }
+
+    [Fact]
+    public async Task ToolExecutor_NonCooperativeTimeout_TracksAbandonedCallCountAndLogsError()
+    {
+        var logWriter = new StringWriter();
+        var sink = new LogSink(logWriter);
+        using var started = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        var stuckTool = Tool("sa_uncooperative", (_, _) =>
+        {
+            started.Set();
+            release.Wait();
+            return Task.FromResult("{}");
+        });
+        var limits = new McpLimits
+        {
+            ToolTimeoutSeconds = 2,
+            HeavyToolTimeoutSeconds = 2,
+            QueueWaitSeconds = 3,
+            MaxConcurrentReadOnlyCalls = 1,
+        };
+        var executor = new ToolExecutor(limits, new ErrorMessageSanitizer(Array.Empty<string?>()), sink);
+        var dispatcher = new McpMessageDispatcher(sink, new McpToolRegistry(new[] { stuckTool }), executor);
+        await dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+
+        try
+        {
+            using var timeoutResp = (await McpTestSupport.CallAsync(dispatcher, "sa_uncooperative", id: 201))!;
+            Assert.True(started.IsSet);
+            Assert.True(McpTestSupport.IsError(timeoutResp));
+            Assert.Equal(ToolErrorCodes.ExecutionTimeout, McpTestSupport.ErrorCodeOf(timeoutResp));
+            Assert.Equal(1, executor.AbandonedCallCount);
+            Assert.Contains("abandoned", logWriter.ToString(), StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+        while (executor.AbandonedCallCount > 0 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(20);
+        }
+
+        Assert.Equal(0, executor.AbandonedCallCount);
+    }
+
+    [Fact]
+    public async Task ToolExecutor_SpontaneousOperationCanceledException_ReturnsInternalError()
+    {
+        var sink = new LogSink(new StringWriter());
+        var rogueTool = Tool("sa_spontaneous_oce", (_, _) => throw new OperationCanceledException("spontaneous"));
+        var executor = new ToolExecutor(new McpLimits(), new ErrorMessageSanitizer(Array.Empty<string?>()), sink);
+        var dispatcher = new McpMessageDispatcher(sink, new McpToolRegistry(new[] { rogueTool }), executor);
+        await dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+
+        using var response = (await McpTestSupport.CallAsync(dispatcher, "sa_spontaneous_oce", id: 301))!;
+        Assert.True(McpTestSupport.IsError(response));
+        Assert.Equal(ToolErrorCodes.InternalError, McpTestSupport.ErrorCodeOf(response));
+    }
+
+    [Fact]
+    public async Task ToolExecutor_AbandonmentAge_MeasuresFromDetachmentEpochNotCallStart()
+    {
+        var timeProvider = new ManualTimeProvider();
+        var sink = new LogSink(new StringWriter());
+        using var started = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        var stuckTool = Tool("sa_slow_epoch", (_, _) =>
+        {
+            started.Set();
+            release.Wait();
+            return Task.FromResult("{}");
+        });
+        var limits = new McpLimits
+        {
+            ToolTimeoutSeconds = 60,
+            HeavyToolTimeoutSeconds = 60,
+            QueueWaitSeconds = 1,
+            MaxConcurrentReadOnlyCalls = 4,
+            MaxAbandonedCalls = 4,
+            MaxAbandonedAgeSeconds = 30,
+        };
+        int degradedCallbackCount = 0;
+        using var executor = new ToolExecutor(
+            limits,
+            new ErrorMessageSanitizer(Array.Empty<string?>()),
+            sink,
+            onDegradedDraining: () => Interlocked.Increment(ref degradedCallbackCount),
+            timeProvider: timeProvider);
+        var dispatcher = new McpMessageDispatcher(sink, new McpToolRegistry(new[] { stuckTool }), executor);
+        await dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+
+        try
+        {
+            Task<JsonDocument?> callTask = McpTestSupport.CallAsync(dispatcher, "sa_slow_epoch", id: 401);
+            Assert.True(started.Wait(TimeSpan.FromSeconds(5)));
+
+            // Advance 60s so ToolTimeoutSeconds fires; elapsed time since call start is 60s (> MaxAbandonedAgeSeconds 30s),
+            // but abandonment age at detachment is ~0s so DegradedDraining MUST NOT trigger immediately.
+            timeProvider.Advance(TimeSpan.FromSeconds(60));
+            using var timeoutResp = (await callTask.WaitAsync(TimeSpan.FromSeconds(5)))!;
+            Assert.Equal(ToolErrorCodes.ExecutionTimeout, McpTestSupport.ErrorCodeOf(timeoutResp));
+            Assert.Equal(1, executor.AbandonedCallCount);
+            Assert.False(executor.IsDegradedDraining);
+            Assert.Equal(0, Volatile.Read(ref degradedCallbackCount));
+
+            using (var diagBefore = JsonDocument.Parse(executor.GetRuntimeDiagnosticsJson()))
+            {
+                double? oldest = diagBefore.RootElement.GetProperty("oldestAbandonedAgeSeconds").GetDouble();
+                Assert.True(oldest < 5.0, $"Expected abandonment age measured from detachment, got {oldest}");
+                Assert.Equal("healthy", diagBefore.RootElement.GetProperty("turnState").GetString());
+                Assert.False(diagBefore.RootElement.GetProperty("degraded").GetBoolean());
+            }
+
+            timeProvider.Advance(TimeSpan.FromSeconds(29));
+            Assert.False(executor.IsDegradedDraining);
+
+            timeProvider.Advance(TimeSpan.FromSeconds(1));
+            Assert.True(executor.IsDegradedDraining);
+            Assert.Equal(1, Volatile.Read(ref degradedCallbackCount));
+
+            using var busyResp = (await McpTestSupport.CallAsync(dispatcher, "sa_slow_epoch", id: 402))!;
+            Assert.True(McpTestSupport.IsError(busyResp));
+            Assert.Equal(ToolErrorCodes.ServerBusy, McpTestSupport.ErrorCodeOf(busyResp));
+            Assert.Contains("draining", busyResp.RootElement.GetProperty("result").GetProperty("structuredContent").GetProperty("hint").GetString(), StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            release.Set();
+        }
+    }
+
+    [Fact]
+    public async Task ToolExecutor_SingleExclusiveZombie_TriggersDegradedDrainingAfter30sGrace()
+    {
+        var timeProvider = new ManualTimeProvider();
+        var sink = new LogSink(new StringWriter());
+        using var started = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        var stuckHeavy = Tool("sa_stuck_heavy", (_, _) =>
+        {
+            started.Set();
+            release.Wait();
+            return Task.FromResult("{}");
+        }, heavy: true);
+        var limits = new McpLimits
+        {
+            ToolTimeoutSeconds = 5,
+            HeavyToolTimeoutSeconds = 5,
+            QueueWaitSeconds = 0,
+            MaxConcurrentReadOnlyCalls = 2,
+            MaxAbandonedCalls = 2,
+            MaxAbandonedAgeSeconds = 300,
+        };
+        int degradedCallbackCount = 0;
+        using var executor = new ToolExecutor(
+            limits,
+            new ErrorMessageSanitizer(Array.Empty<string?>()),
+            sink,
+            onDegradedDraining: () => Interlocked.Increment(ref degradedCallbackCount),
+            timeProvider: timeProvider);
+        var dispatcher = new McpMessageDispatcher(sink, new McpToolRegistry(new[] { stuckHeavy }), executor);
+        await dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+
+        try
+        {
+            Task<JsonDocument?> callTask = McpTestSupport.CallAsync(dispatcher, "sa_stuck_heavy", id: 501);
+            Assert.True(started.Wait(TimeSpan.FromSeconds(5)));
+
+            timeProvider.Advance(TimeSpan.FromSeconds(5));
+            using var timeoutResp = (await callTask.WaitAsync(TimeSpan.FromSeconds(5)))!;
+            Assert.Equal(ToolErrorCodes.ExecutionTimeout, McpTestSupport.ErrorCodeOf(timeoutResp));
+            Assert.Equal(1, executor.AbandonedCallCount);
+            Assert.False(executor.IsDegradedDraining);
+
+            // Exclusive slot was NOT released early while work is still blocked.
+            using var queuedBusy = (await McpTestSupport.CallAsync(dispatcher, "sa_stuck_heavy", id: 502))!;
+            Assert.Equal(ToolErrorCodes.ServerBusy, McpTestSupport.ErrorCodeOf(queuedBusy));
+
+            timeProvider.Advance(TimeSpan.FromSeconds(29));
+            Assert.False(executor.IsDegradedDraining);
+
+            timeProvider.Advance(TimeSpan.FromSeconds(1));
+            Assert.True(executor.IsDegradedDraining);
+            Assert.Equal(1, Volatile.Read(ref degradedCallbackCount));
+
+            using var diag = JsonDocument.Parse(executor.GetRuntimeDiagnosticsJson());
+            Assert.Equal(1, diag.RootElement.GetProperty("abandonedCallCount").GetInt32());
+            Assert.Equal(1, diag.RootElement.GetProperty("abandonedExclusiveCallCount").GetInt32());
+            Assert.Equal(30.0, diag.RootElement.GetProperty("exclusiveAbandonedGraceSeconds").GetDouble());
+            Assert.Equal("degraded_draining", diag.RootElement.GetProperty("turnState").GetString());
+            Assert.True(diag.RootElement.GetProperty("degraded").GetBoolean());
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+        while (executor.AbandonedCallCount > 0 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(20);
+        }
+
+        Assert.Equal(0, executor.AbandonedCallCount);
+        Assert.True(executor.IsDegradedDraining);
+    }
+
+    [Fact]
+    public async Task ToolExecutor_AllSharedSlotsExhausted_TriggersDegradedDrainingAfter30sGrace()
+    {
+        var timeProvider = new ManualTimeProvider();
+        var sink = new LogSink(new StringWriter());
+        int startedCount = 0;
+        using var bothStarted = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        var stuckShared = Tool("sa_stuck_shared", (_, _) =>
+        {
+            if (Interlocked.Increment(ref startedCount) == 2)
+            {
+                bothStarted.Set();
+            }
+
+            release.Wait();
+            return Task.FromResult("{}");
+        });
+        var limits = new McpLimits
+        {
+            ToolTimeoutSeconds = 5,
+            HeavyToolTimeoutSeconds = 5,
+            QueueWaitSeconds = 0,
+            MaxConcurrentReadOnlyCalls = 2,
+            MaxAbandonedCalls = 4,
+            MaxAbandonedAgeSeconds = 300,
+        };
+        using var executor = new ToolExecutor(
+            limits,
+            new ErrorMessageSanitizer(Array.Empty<string?>()),
+            sink,
+            timeProvider: timeProvider);
+        var dispatcher = new McpMessageDispatcher(sink, new McpToolRegistry(new[] { stuckShared }), executor);
+        await dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+
+        try
+        {
+            Task<JsonDocument?> call1 = McpTestSupport.CallAsync(dispatcher, "sa_stuck_shared", id: 701);
+            Task<JsonDocument?> call2 = McpTestSupport.CallAsync(dispatcher, "sa_stuck_shared", id: 702);
+            Assert.True(bothStarted.Wait(TimeSpan.FromSeconds(5)));
+
+            timeProvider.Advance(TimeSpan.FromSeconds(5));
+            using var resp1 = (await call1.WaitAsync(TimeSpan.FromSeconds(5)))!;
+            using var resp2 = (await call2.WaitAsync(TimeSpan.FromSeconds(5)))!;
+            Assert.Equal(ToolErrorCodes.ExecutionTimeout, McpTestSupport.ErrorCodeOf(resp1));
+            Assert.Equal(ToolErrorCodes.ExecutionTimeout, McpTestSupport.ErrorCodeOf(resp2));
+            Assert.Equal(2, executor.AbandonedCallCount);
+            Assert.False(executor.IsDegradedDraining);
+
+            timeProvider.Advance(TimeSpan.FromSeconds(29));
+            Assert.False(executor.IsDegradedDraining);
+
+            timeProvider.Advance(TimeSpan.FromSeconds(1));
+            Assert.True(executor.IsDegradedDraining);
+        }
+        finally
+        {
+            release.Set();
+        }
+    }
+
+    [Fact]
+    public async Task ToolExecutor_WatchdogTimer_RealSystemClock_TriggersIdleDrain()
+    {
+        var sink = new LogSink(new StringWriter());
+        using var started = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        var stuck = Tool("sa_idle_zombie", (_, _) =>
+        {
+            started.Set();
+            release.Wait();
+            return Task.FromResult("{}");
+        });
+        var limits = new McpLimits
+        {
+            ToolTimeoutSeconds = 1,
+            HeavyToolTimeoutSeconds = 1,
+            QueueWaitSeconds = 1,
+            MaxConcurrentReadOnlyCalls = 4,
+            MaxAbandonedCalls = 4,
+            MaxAbandonedAgeSeconds = 1,
+        };
+        using var degradedSignal = new ManualResetEventSlim(false);
+        using var executor = new ToolExecutor(
+            limits,
+            new ErrorMessageSanitizer(Array.Empty<string?>()),
+            sink,
+            onDegradedDraining: () => degradedSignal.Set());
+        var dispatcher = new McpMessageDispatcher(sink, new McpToolRegistry(new[] { stuck }), executor);
+        await dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+
+        try
+        {
+            using var timeoutResp = (await McpTestSupport.CallAsync(dispatcher, "sa_idle_zombie", id: 601))!;
+            Assert.True(started.IsSet);
+            Assert.Equal(ToolErrorCodes.ExecutionTimeout, McpTestSupport.ErrorCodeOf(timeoutResp));
+            Assert.True(degradedSignal.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(executor.IsDegradedDraining);
+        }
+        finally
+        {
+            release.Set();
+        }
+    }
+
+    private sealed class ManualTimeProvider : TimeProvider
+    {
+        private readonly object _lock = new();
+        private readonly List<ManualTimer> _timers = new();
+        private long _ticks = TimeSpan.FromDays(1).Ticks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => Volatile.Read(ref _ticks);
+
+        public override DateTimeOffset GetUtcNow() => new(Volatile.Read(ref _ticks), TimeSpan.Zero);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = new ManualTimer(this, callback, state);
+            lock (_lock)
+            {
+                _timers.Add(timer);
+            }
+
+            timer.Change(dueTime, period);
+            return timer;
+        }
+
+        public void Advance(TimeSpan delta)
+        {
+            List<ManualTimer> due = new();
+            long targetTicks;
+            lock (_lock)
+            {
+                _ticks += delta.Ticks;
+                targetTicks = _ticks;
+                foreach (ManualTimer timer in _timers)
+                {
+                    if (timer.IsDueLocked(targetTicks))
+                    {
+                        due.Add(timer);
+                    }
+                }
+            }
+
+            foreach (ManualTimer timer in due)
+            {
+                timer.Invoke();
+            }
+        }
+
+        private void Remove(ManualTimer timer)
+        {
+            lock (_lock)
+            {
+                _timers.Remove(timer);
+            }
+        }
+
+        private sealed class ManualTimer : ITimer
+        {
+            private readonly ManualTimeProvider _owner;
+            private readonly TimerCallback _callback;
+            private readonly object? _state;
+            private long _dueTicks = long.MaxValue;
+            private long _periodTicks = -1;
+            private bool _disposed;
+
+            public ManualTimer(ManualTimeProvider owner, TimerCallback callback, object? state)
+            {
+                _owner = owner;
+                _callback = callback;
+                _state = state;
+            }
+
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                bool fireNow = false;
+                lock (_owner._lock)
+                {
+                    if (_disposed)
+                    {
+                        return false;
+                    }
+
+                    _periodTicks = period == Timeout.InfiniteTimeSpan ? -1 : period.Ticks;
+                    if (dueTime == Timeout.InfiniteTimeSpan)
+                    {
+                        _dueTicks = long.MaxValue;
+                    }
+                    else if (dueTime <= TimeSpan.Zero)
+                    {
+                        _dueTicks = _periodTicks > 0 ? _owner._ticks + _periodTicks : long.MaxValue;
+                        fireNow = true;
+                    }
+                    else
+                    {
+                        _dueTicks = _owner._ticks + dueTime.Ticks;
+                    }
+                }
+
+                if (fireNow)
+                {
+                    Invoke();
+                }
+
+                return true;
+            }
+
+            public bool IsDueLocked(long nowTicks)
+            {
+                if (_disposed || _dueTicks > nowTicks)
+                {
+                    return false;
+                }
+
+                _dueTicks = _periodTicks > 0 ? nowTicks + _periodTicks : long.MaxValue;
+                return true;
+            }
+
+            public void Invoke() => _callback(_state);
+
+            public void Dispose()
+            {
+                lock (_owner._lock)
+                {
+                    _disposed = true;
+                    _dueTicks = long.MaxValue;
+                }
+
+                _owner.Remove(this);
+            }
+
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
             }
         }
     }

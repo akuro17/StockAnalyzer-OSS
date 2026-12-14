@@ -227,4 +227,13 @@ public class SpecialFunctionsMathTests
         Assert.True(double.IsFinite(ke) && ke > 0.0);
         AssertRelative(2.6884547172369635e-40, ie, 1e-12);
     }
+
+    [Fact]
+    public void BesselIkWithSign_ExtremeOrderAndTinyArgument_UnderflowsIeCleanlyWithoutNaN()
+    {
+        DslSpecialFunctionsMath.BesselIkWithSign(100.0, 1e-12, isInt: true, out double ie, out double ke);
+        Assert.Equal(0.0, ie);
+        Assert.False(double.IsNaN(ie));
+        Assert.True(double.IsPositiveInfinity(ke));
+    }
 }

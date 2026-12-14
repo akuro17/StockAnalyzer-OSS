@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using StockAnalyzer.Core;
+using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.ElliottWave;
 using StockAnalyzer.Core.Models.GeometricPattern;
@@ -22,8 +23,9 @@ namespace StockAnalyzer.McpServer.Tools;
 /// Elliott waves, and DTW Waveform matching) on historical candles, strictly filtered by confirmation date.
 /// Causal as of endDate (bars after it are never read, patterns confirmed after it are excluded); not prefix-invariant.
 /// </summary>
-internal sealed class DetectChartPatternsTool : IMcpTool
+internal sealed class DetectChartPatternsTool : IMcpTool, IDynamicExecutionProfileTool
 {
+    private const int HeavyLookbackThreshold = 1000;
     private const string SymbolArgument = "symbol";
     private const string TimeFrameArgument = "timeFrame";
     private const string EndDateArgument = "endDate";
@@ -69,6 +71,51 @@ internal sealed class DetectChartPatternsTool : IMcpTool
 
     public bool IsHeavy => false;
 
+    public bool ResolveEffectiveIsHeavy(JsonElement arguments)
+    {
+        if (arguments.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        long effectiveLookback = _limits.MaxCandlesPerRequest;
+        if (arguments.TryGetProperty(LookbackArgument, out JsonElement lookbackProp)
+            && lookbackProp.ValueKind != JsonValueKind.Null)
+        {
+            if (lookbackProp.ValueKind != JsonValueKind.Number
+                || !lookbackProp.TryGetInt64(out long raw)
+                || raw < 1
+                || raw > _limits.MaxCandlesPerRequest)
+            {
+                return false;
+            }
+
+            effectiveLookback = raw;
+        }
+
+        if (effectiveLookback <= HeavyLookbackThreshold)
+        {
+            return false;
+        }
+
+        if (!TryParseFamilies(arguments, out IReadOnlyList<string> families, out _))
+        {
+            return false;
+        }
+
+        for (int i = 0; i < families.Count; i++)
+        {
+            string family = families[i];
+            if (string.Equals(family, "Geometric", StringComparison.Ordinal)
+                || string.Equals(family, "WaveformMatching", StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public IReadOnlyDictionary<string, string>? MisnamedArgumentHints => DateArgumentHints.ForEndDate;
 
     public string? ExampleArgumentsJson =>
@@ -105,7 +152,10 @@ internal sealed class DetectChartPatternsTool : IMcpTool
         int lookback = ToolArgs.PositiveWithin(arguments, LookbackArgument, _limits.MaxCandlesPerRequest, _limits.MaxCandlesPerRequest);
         int maxPatterns = ToolArgs.PositiveWithin(arguments, MaxPatternsArgument, _limits.MaxReturnedPatterns, _limits.MaxReturnedPatterns);
 
-        IReadOnlyList<string> requestedFamilies = ParseFamilies(arguments);
+        if (!TryParseFamilies(arguments, out IReadOnlyList<string> requestedFamilies, out ToolException? familyError))
+        {
+            throw familyError!;
+        }
 
         decimal geoZigZag = ParseThreshold(arguments, GeometricZigZagThresholdArgument, ChartConstants.DefaultGeometricZigZagThreshold);
         decimal harmonicZigZag = ParseThreshold(arguments, HarmonicZigZagThresholdArgument, ChartConstants.DefaultHarmonicMinLegSwingPercent);
@@ -162,16 +212,17 @@ internal sealed class DetectChartPatternsTool : IMcpTool
 
         foreach (string family in requestedFamilies)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             switch (family)
             {
                 case "Geometric":
-                    CollectGeometric(loaded, evaluatedBars, geoZigZag, collected, ref excludedUnconfirmedCount);
+                    CollectGeometric(loaded, evaluatedBars, geoZigZag, collected, warnings, ref excludedUnconfirmedCount, cancellationToken);
                     break;
                 case "Harmonic":
-                    CollectHarmonic(loaded, evaluatedBars, harmonicZigZag, collected, ref excludedUnconfirmedCount);
+                    CollectHarmonic(loaded, evaluatedBars, harmonicZigZag, collected, ref excludedUnconfirmedCount, cancellationToken);
                     break;
                 case "ElliottWave":
-                    CollectElliottWave(loaded, evaluatedBars, elliottZigZag, collected, ref excludedUnconfirmedCount);
+                    CollectElliottWave(loaded, evaluatedBars, elliottZigZag, collected, ref excludedUnconfirmedCount, cancellationToken);
                     break;
                 case "WaveformMatching":
                     await CollectWaveformMatchingAsync(loaded, evaluatedBars, dtwMinWindow, dtwMaxWindow, dtwWindowStep, dtwThreshold, collected, warnings, cancellationToken).ConfigureAwait(false);
@@ -250,31 +301,75 @@ internal sealed class DetectChartPatternsTool : IMcpTool
         });
     }
 
-    private static IReadOnlyList<string> ParseFamilies(JsonElement arguments)
+    private static bool TryParseFamilies(JsonElement arguments, out IReadOnlyList<string> families, out ToolException? error)
     {
-        IReadOnlyList<string>? raw = ToolArgs.StringArray(arguments, FamiliesArgument);
-        if (raw is null || raw.Count == 0)
+        if (arguments.ValueKind != JsonValueKind.Object
+            || !arguments.TryGetProperty(FamiliesArgument, out JsonElement prop)
+            || prop.ValueKind == JsonValueKind.Null)
         {
-            return AllFamilies;
+            families = AllFamilies;
+            error = null;
+            return true;
+        }
+
+        if (prop.ValueKind != JsonValueKind.Array)
+        {
+            families = Array.Empty<string>();
+            error = new ToolException(ToolErrorCodes.InvalidArgument, $"Argument '{FamiliesArgument}' must be an array of family names.", FamiliesArgument);
+            return false;
+        }
+
+        int length = prop.GetArrayLength();
+        if (length == 0)
+        {
+            families = AllFamilies;
+            error = null;
+            return true;
         }
 
         var distinct = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var result = new List<string>(raw.Count);
+        var result = new List<string>(length);
 
-        foreach (string item in raw)
+        foreach (JsonElement element in prop.EnumerateArray())
         {
-            string matched = AllFamilies.FirstOrDefault(f => string.Equals(f, item, StringComparison.OrdinalIgnoreCase))
-                ?? throw new ToolException(ToolErrorCodes.InvalidArgument, $"Unknown family '{item}'. Allowed families are: {string.Join(", ", AllFamilies)}.", FamiliesArgument);
+            if (element.ValueKind != JsonValueKind.String)
+            {
+                families = Array.Empty<string>();
+                error = new ToolException(ToolErrorCodes.InvalidArgument, $"All items in '{FamiliesArgument}' must be strings.", FamiliesArgument);
+                return false;
+            }
+
+            string item = element.GetString() ?? string.Empty;
+            string? matched = null;
+            for (int i = 0; i < AllFamilies.Length; i++)
+            {
+                if (string.Equals(AllFamilies[i], item, StringComparison.OrdinalIgnoreCase))
+                {
+                    matched = AllFamilies[i];
+                    break;
+                }
+            }
+
+            if (matched is null)
+            {
+                families = Array.Empty<string>();
+                error = new ToolException(ToolErrorCodes.InvalidArgument, $"Unknown family '{item}'. Allowed families are: {string.Join(", ", AllFamilies)}.", FamiliesArgument);
+                return false;
+            }
 
             if (!distinct.Add(matched))
             {
-                throw new ToolException(ToolErrorCodes.InvalidArgument, $"Duplicate family '{item}' in '{FamiliesArgument}' is not allowed.", FamiliesArgument);
+                families = Array.Empty<string>();
+                error = new ToolException(ToolErrorCodes.InvalidArgument, $"Duplicate family '{item}' in '{FamiliesArgument}' is not allowed.", FamiliesArgument);
+                return false;
             }
 
             result.Add(matched);
         }
 
-        return result;
+        families = result;
+        error = null;
+        return true;
     }
 
     private static decimal ParseThreshold(JsonElement arguments, string name, decimal defaultValue)
@@ -290,7 +385,7 @@ internal sealed class DetectChartPatternsTool : IMcpTool
             throw new ToolException(ToolErrorCodes.InvalidArgument, $"{name} must be between 0.1 and 50.0.", name);
         }
 
-        return (decimal)raw.Value;
+        return IndicatorCalculationHelper.ToDecimalOrNull(raw.Value)!.Value;
     }
 
     private static void CollectHarmonic(
@@ -298,9 +393,10 @@ internal sealed class DetectChartPatternsTool : IMcpTool
         int evaluatedBars,
         decimal threshold,
         List<PatternItem> collected,
-        ref int excludedUnconfirmedCount)
+        ref int excludedUnconfirmedCount,
+        CancellationToken cancellationToken)
     {
-        IReadOnlyList<HarmonicPatternResult> results = HarmonicPatternDetector.DetectByLegAmplitude(loaded, threshold);
+        IReadOnlyList<HarmonicPatternResult> results = HarmonicPatternDetector.DetectByLegAmplitude(loaded, threshold, cancellationToken: cancellationToken);
 
         foreach (HarmonicPatternResult h in results)
         {
@@ -348,10 +444,11 @@ internal sealed class DetectChartPatternsTool : IMcpTool
         int evaluatedBars,
         decimal threshold,
         List<PatternItem> collected,
-        ref int excludedUnconfirmedCount)
+        ref int excludedUnconfirmedCount,
+        CancellationToken cancellationToken)
     {
-        IReadOnlyList<ElliottWaveResult> results = ElliottWaveDetector.Detect(loaded, new[] { threshold });
-        Dictionary<int, int> confirmedPivots = BuildConfirmedPivotMap(loaded, threshold);
+        IReadOnlyList<ElliottWaveResult> results = ElliottWaveDetector.Detect(loaded, new[] { threshold }, cancellationToken: cancellationToken);
+        Dictionary<int, int> confirmedPivots = BuildConfirmedPivotMap(loaded, threshold, cancellationToken);
 
         foreach (ElliottWaveResult w in results)
         {
@@ -404,10 +501,17 @@ internal sealed class DetectChartPatternsTool : IMcpTool
         int evaluatedBars,
         decimal threshold,
         List<PatternItem> collected,
-        ref int excludedUnconfirmedCount)
+        List<string> warnings,
+        ref int excludedUnconfirmedCount,
+        CancellationToken cancellationToken)
     {
-        IReadOnlyList<DetectedFormation> formations = GeometricPatternDetector.Detect(loaded, threshold);
-        Dictionary<int, int> confirmedPivots = BuildConfirmedPivotMap(loaded, threshold);
+        IReadOnlyList<DetectedFormation> formations = GeometricPatternDetector.Detect(
+            loaded,
+            threshold,
+            maxPivotWindow: GeometricPatternDetector.DefaultMaxPivotWindow,
+            cancellationToken: cancellationToken);
+        Dictionary<int, int> confirmedPivots = BuildConfirmedPivotMap(loaded, threshold, cancellationToken);
+        int excludedNonDecimalCount = 0;
 
         foreach (DetectedFormation f in formations)
         {
@@ -443,12 +547,26 @@ internal sealed class DetectChartPatternsTool : IMcpTool
                 _ => "Neutral"
             };
 
+            decimal? upperStart = IndicatorCalculationHelper.ToDecimalOrNull(f.UpperPriceAt(f.StartIndex));
+            decimal? lowerStart = IndicatorCalculationHelper.ToDecimalOrNull(f.LowerPriceAt(f.StartIndex));
+            decimal? upperEnd = IndicatorCalculationHelper.ToDecimalOrNull(f.UpperPriceAt(f.EndIndex));
+            decimal? lowerEnd = IndicatorCalculationHelper.ToDecimalOrNull(f.LowerPriceAt(f.EndIndex));
+            if (!upperStart.HasValue
+                || !lowerStart.HasValue
+                || !upperEnd.HasValue
+                || !lowerEnd.HasValue
+                || !double.IsFinite(f.ConfidenceScore))
+            {
+                excludedNonDecimalCount++;
+                continue;
+            }
+
             var points = new List<PatternPointItem>
             {
-                new(ToolJson.FormatDate(f.StartTime), (decimal)f.UpperPriceAt(f.StartIndex), "UpperStart"),
-                new(ToolJson.FormatDate(f.StartTime), (decimal)f.LowerPriceAt(f.StartIndex), "LowerStart"),
-                new(ToolJson.FormatDate(f.EndTime), (decimal)f.UpperPriceAt(f.EndIndex), "UpperEnd"),
-                new(ToolJson.FormatDate(f.EndTime), (decimal)f.LowerPriceAt(f.EndIndex), "LowerEnd"),
+                new(ToolJson.FormatDate(f.StartTime), upperStart.Value, "UpperStart"),
+                new(ToolJson.FormatDate(f.StartTime), lowerStart.Value, "LowerStart"),
+                new(ToolJson.FormatDate(f.EndTime), upperEnd.Value, "UpperEnd"),
+                new(ToolJson.FormatDate(f.EndTime), lowerEnd.Value, "LowerEnd"),
             };
 
             collected.Add(new PatternItem(
@@ -462,11 +580,16 @@ internal sealed class DetectChartPatternsTool : IMcpTool
                 f.ConfidenceScore,
                 points));
         }
+
+        if (excludedNonDecimalCount > 0)
+        {
+            warnings.Add($"Excluded {excludedNonDecimalCount} Geometric formation(s) with non-finite or out-of-range trendline endpoints.");
+        }
     }
 
-    private static Dictionary<int, int> BuildConfirmedPivotMap(IReadOnlyList<CandleData> candles, decimal threshold)
+    private static Dictionary<int, int> BuildConfirmedPivotMap(IReadOnlyList<CandleData> candles, decimal threshold, CancellationToken cancellationToken)
     {
-        var confirmedPivots = MarketStructureDetector.ExtractConfirmedPivots(candles, threshold);
+        var confirmedPivots = MarketStructureDetector.ExtractConfirmedPivots(candles, threshold, cancellationToken);
         var map = new Dictionary<int, int>(confirmedPivots.Count);
         foreach (var p in confirmedPivots)
         {

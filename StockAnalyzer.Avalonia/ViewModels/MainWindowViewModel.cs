@@ -591,6 +591,11 @@ public partial class MainWindowViewModel : ViewModelBase,
         }
     }
 
+    void IWorkspaceLayoutTarget.InitializeDefaultPanelTabs()
+    {
+        InitializePanelTabs();
+    }
+
     void IWorkspaceLayoutTarget.RefreshTickerListNodes()
     {
         TickerListViewModel?.RefreshNodes();

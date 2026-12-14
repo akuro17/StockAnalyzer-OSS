@@ -532,8 +532,8 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
         => await _loader.LoadUpToAsync(symbol, timeFrame, endDate, McpLimitsContract.ComparisonHistoryBars, cancellationToken).ConfigureAwait(false);
 
     /// <summary>The data service the comparison symbols (and the primary symbol) are read through for a window that ends at <paramref name="endDate"/> (the latest bars when null).</summary>
-    internal IDataService CreateComparisonDataService(DateOnly? endDate)
-        => endDate is null ? new WindowedDataService(_loader) : new EndDateAwareDataService(_loader, endDate);
+    internal IDataService CreateComparisonDataService(DateOnly? endDate, CancellationToken cancellationToken = default)
+        => endDate is null ? new WindowedDataService(_loader, cancellationToken) : new EndDateAwareDataService(_loader, endDate, cancellationToken);
 
     /// <summary>
     /// The comparison symbols' own bars of the call's time frame, as the chart supplies them: nothing is filled in, and the pipeline calculates on the dates both
@@ -575,7 +575,7 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
         }
 
         // With an end date every symbol is cut at the same day; without one the loader is the unchanged latest-bars path.
-        IDataService data = comparisonData?.Invoke(endDate) ?? CreateComparisonDataService(endDate);
+        IDataService data = comparisonData?.Invoke(endDate) ?? CreateComparisonDataService(endDate, cancellationToken);
         var failed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         ScreenerSecondaryCandles loaded = await ScreenerSecondaryCandles.LoadAsync(
             data,

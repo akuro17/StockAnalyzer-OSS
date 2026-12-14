@@ -414,5 +414,27 @@ public sealed class CalculatorDslSpecialAndDistTests
 
         decimal ncfBigLamLog = EvalOk("ncf_logpdf(500, 10, 10, 10000)");
         Assert.True(ncfBigLamLog < 0m && ncfBigLamLog > -50m);
+
+        // Struve L power-series (x <= 20) and asymptotic branch (x > 20), verified via mpmath 60 dps
+        decimal struveL0At10 = EvalOk("struve_l(0, 10)");
+        decimal expectedStruveL0At10 = 2815.65224937459485554833400259m;
+        Assert.True(Math.Abs(struveL0At10 - expectedStruveL0At10) / expectedStruveL0At10 < 1e-11m);
+
+        decimal struveL0At25 = EvalOk("struve_l(0, 25)");
+        decimal expectedStruveL0At25 = 5774560606.4408041688878350589m;
+        Assert.True(Math.Abs(struveL0At25 - expectedStruveL0At25) / expectedStruveL0At25 < 1e-11m);
+
+        decimal struveL1At25 = EvalOk("struve_l(1, 25)");
+        decimal expectedStruveL1At25 = 5657865129.2431051863302939939m;
+        Assert.True(Math.Abs(struveL1At25 - expectedStruveL1At25) / expectedStruveL1At25 < 1e-11m);
+
+        // Non-central chi2 direct-Bessel branch (order <= 100 && arg <= 100_000), verified via mpmath 60 dps & scipy.stats.ncx2
+        decimal ncChi2Direct1 = EvalOk("ncchi2_logpdf(10, 4, 5)");
+        decimal expectedNcChi2Direct1 = -2.7298151657803135218871167490m;
+        Assert.True(Math.Abs(ncChi2Direct1 - expectedNcChi2Direct1) / Math.Abs(expectedNcChi2Direct1) < 1e-11m);
+
+        decimal ncChi2Direct2 = EvalOk("ncchi2_logpdf(1, 4, 100)");
+        decimal expectedNcChi2Direct2 = -45.605528439449778699919725118m;
+        Assert.True(Math.Abs(ncChi2Direct2 - expectedNcChi2Direct2) / Math.Abs(expectedNcChi2Direct2) < 1e-11m);
     }
 }

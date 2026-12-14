@@ -105,5 +105,25 @@ namespace StockAnalyzer.Core.Tests
             Assert.True(Math.Abs(closeTrend[probe] - actual) > 1e-3,
                 $"median-HL and Close reconstructions should differ (close={closeTrend[probe]}, actual={actual})");
         }
+
+        [Fact]
+        public void PriceSource_DefaultsToMedian_HonorsCloseOverride_AndClearsOnRecalculate()
+        {
+            var candles = MakeCandles(100, seed: 7);
+            var indicator = new CoreFFTTrendFilterIndicator { WindowSize = 24, NumHarmonics = 5 };
+            Assert.Equal(PriceType.Median, indicator.PriceSource);
+
+            indicator.Calculate(candles);
+            decimal? medianProbe = indicator.Values[60];
+
+            indicator.PriceSource = PriceType.Close;
+            indicator.Calculate(candles);
+            Assert.Equal(candles.Count, indicator.Values.Count);
+            decimal? closeProbe = indicator.Values[60];
+
+            Assert.NotNull(medianProbe);
+            Assert.NotNull(closeProbe);
+            Assert.True(Math.Abs((double)(medianProbe!.Value - closeProbe!.Value)) > 1e-3);
+        }
     }
 }

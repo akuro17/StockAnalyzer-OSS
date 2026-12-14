@@ -2186,6 +2186,7 @@ $$ SAR_{i} = SAR_{i-1} + AF \times (EP - SAR_{i-1}) $$
 ```yaml
 reference_id: indicators_formulas_resource_129
 kind: formula
+status: historical_sample_variant_see_indicators_formulas_resource_164
 source: "docs/indicators_formulas.md"
 source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions

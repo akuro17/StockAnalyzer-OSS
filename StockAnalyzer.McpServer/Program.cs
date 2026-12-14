@@ -139,7 +139,15 @@ using (runtime)
         log.Error($"The execution gateway could not start: {error.GetType().Name}");
     }
 
-    return await McpServerHost.RunAsync(Console.OpenStandardInput(), protocolOutput, runtime.Dispatcher, runtime.Limits.MaxRequestBytes, log, cancellation.Token);
+    return await McpServerHost.RunAsync(
+        Console.OpenStandardInput(),
+        protocolOutput,
+        runtime.Dispatcher,
+        runtime.Limits.MaxRequestBytes,
+        log,
+        cancellation.Token,
+        runtime.DegradedShutdownToken,
+        () => runtime.IsDegradedDraining);
 }
 
 static void WriteText(Stream destination, string text)

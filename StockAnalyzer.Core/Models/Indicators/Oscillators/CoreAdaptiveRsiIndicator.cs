@@ -47,8 +47,9 @@ public class CoreAdaptiveRsiIndicator : CoreIndicatorBase
         FftCycleMath.CalculateRollingFftCycle(samples, WindowSize, cycle, new double[samples.Length], new double[samples.Length]);
         NullableDecimalConversion.AppendTo(cycle, DominantPeriod);
 
+        var priceSeries = PriceDataHelper.ExtractPriceSeries(candles, PriceSource);
         var rsiValues = AdaptiveSmoothingHelper.CalculateAdaptiveWilderRsi(
-            candles,
+            priceSeries,
             DominantPeriod,
             DefaultPeriod,
             MinPeriod,

@@ -3,11 +3,12 @@ using StockAnalyzer.Core.Models.Settings;
 
 namespace StockAnalyzer.Core.Rendering;
 
-/// <summary>Background of an AI chart image: the two backgrounds of the style, no gradient and no pattern.</summary>
+/// <summary>Background of an AI chart image: opaque solid backgrounds or transparent alpha background.</summary>
 public enum AiChartBackground
 {
-    White,
-    LightGray,
+    White = 0,
+    LightGray = 1,
+    Transparent = 2,
 }
 
 /// <summary>Line pattern of a drawn series; the n-th line of a panel uses <c>n mod 3</c> so that a series is never told apart by colour alone.</summary>
@@ -211,5 +212,18 @@ public static class AiChartImageStyle
 
     public static SKColor Color(string hex) => SKColor.Parse(hex);
 
-    public static string BackgroundHex(AiChartBackground background) => background == AiChartBackground.LightGray ? BackgroundLightGrayHex : BackgroundWhiteHex;
+    public static string BackgroundHex(AiChartBackground background)
+    {
+        if (!Enum.IsDefined(background))
+        {
+            throw new ArgumentOutOfRangeException(nameof(background), background, "Unknown chart background mode.");
+        }
+
+        return background switch
+        {
+            AiChartBackground.LightGray => BackgroundLightGrayHex,
+            AiChartBackground.Transparent => "#00000000",
+            _ => BackgroundWhiteHex,
+        };
+    }
 }

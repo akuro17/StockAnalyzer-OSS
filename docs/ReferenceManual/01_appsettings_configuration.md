@@ -70,7 +70,7 @@ Health checking and audit database settings (`PredictionMonitoringSettings`).
 
 ### `Python`
 Python IPC and virtual environment configuration (`PythonSettings`).
-- **`PythonPath`** (`string?`, default `null`): Full path to a Python interpreter. When `null`, the embedded Python that the application installs on Windows is used; virtual environments are not searched. Which features use this value, what each does when the file is missing, and what happens on macOS and Linux are listed in document 10, section 7.
+- **`PythonPath`** (`string?`, default `null`): Full path to a Python interpreter. When `null`, Windows checks only the embedded Python that the application installs; on macOS and Linux, `PythonInterpreterLocator` searches in order: (1) embedded CPython (`python3`), (2) active `VIRTUAL_ENV` (`bin/python3` -> `bin/python`), (3) bundled `StockAnalyzer.Python/.venv` (`bin/python` -> `bin/python3`), and (4) `python3` on `PATH`. When `PythonPath` is non-empty, no fallback occurs (if invalid, sync/training fails fast). Which features use this value and what each does when the file is missing are listed in document 10, section 7.
 - **`MaxRetries`** (`integer`, default `3`): Maximum initialization retry attempts.
 - **`BackoffMs`** (`integer`, default `1000`): Retry backoff in milliseconds.
 - **`HealthCheckIntervalMs`** (`integer`, default `5000`): Keep-alive ping interval.

@@ -129,7 +129,7 @@ internal static class CalculatorMatrixDataFunctions
 
         if (!arena.TryAllocate(cols, out DslArrayHandle handle, out Span<decimal> output))
         {
-            return BudgetError(position, name);
+            return DslEvalOutcome.ArrayArenaExceeded(position, name, cols, in arena);
         }
 
         CalculatorArrayFunctions.CopyNormalized(arena.GetSlice(args[0].Array).Slice(ri * cols, cols), output);
@@ -161,7 +161,7 @@ internal static class CalculatorMatrixDataFunctions
 
         if (!arena.TryAllocate(rows, out DslArrayHandle handle, out Span<decimal> output))
         {
-            return BudgetError(position, name);
+            return DslEvalOutcome.ArrayArenaExceeded(position, name, rows, in arena);
         }
 
         ReadOnlySpan<decimal> source = arena.GetSlice(args[0].Array);
@@ -204,7 +204,7 @@ internal static class CalculatorMatrixDataFunctions
 
         if (!arena.TryAllocate(n, out DslArrayHandle handle, out Span<decimal> output))
         {
-            return BudgetError(position, name);
+            return DslEvalOutcome.ArrayArenaExceeded(position, name, n, in arena);
         }
 
         ReadOnlySpan<decimal> source = arena.GetSlice(args[0].Array);
@@ -245,7 +245,7 @@ internal static class CalculatorMatrixDataFunctions
 
         if (!arena.TryAllocate(outLen, out DslArrayHandle handle, out Span<decimal> output))
         {
-            return BudgetError(position, name);
+            return DslEvalOutcome.ArrayArenaExceeded(position, name, outLen, in arena);
         }
 
         ReadOnlySpan<decimal> source = arena.GetSlice(args[0].Array);
@@ -312,7 +312,7 @@ internal static class CalculatorMatrixDataFunctions
 
         if (!arena.TryAllocate((int)total, out DslArrayHandle handle, out Span<decimal> output))
         {
-            return BudgetError(position, name);
+            return DslEvalOutcome.ArrayArenaExceeded(position, name, (int)total, in arena);
         }
 
         for (int j = 0; j < k; j++)
@@ -365,7 +365,7 @@ internal static class CalculatorMatrixDataFunctions
 
         if (!arena.TryAllocate((int)total, out DslArrayHandle handle, out Span<decimal> output))
         {
-            return BudgetError(position, name);
+            return DslEvalOutcome.ArrayArenaExceeded(position, name, (int)total, in arena);
         }
 
         CalculatorArrayFunctions.CopyNormalized(arena.GetSlice(args[0].Array), output.Slice(0, lenA));
@@ -400,7 +400,7 @@ internal static class CalculatorMatrixDataFunctions
 
         if (!arena.TryAllocate(total, out DslArrayHandle handle, out Span<decimal> output))
         {
-            return BudgetError(position, name);
+            return DslEvalOutcome.ArrayArenaExceeded(position, name, total, in arena);
         }
 
         CalculatorArrayFunctions.CopyNormalized(arena.GetSlice(args[0].Array), output);
@@ -429,7 +429,7 @@ internal static class CalculatorMatrixDataFunctions
 
         if (!arena.TryAllocate(total, out DslArrayHandle handle, out Span<decimal> output))
         {
-            return BudgetError(position, name);
+            return DslEvalOutcome.ArrayArenaExceeded(position, name, total, in arena);
         }
 
         ReadOnlySpan<decimal> source = arena.GetSlice(args[0].Array);
@@ -470,7 +470,7 @@ internal static class CalculatorMatrixDataFunctions
 
         if (!arena.TryAllocate(length, out DslArrayHandle handle, out Span<decimal> output))
         {
-            return BudgetError(position, name);
+            return DslEvalOutcome.ArrayArenaExceeded(position, name, length, in arena);
         }
 
         ReadOnlySpan<decimal> left = arena.GetSlice(args[0].Array);
@@ -512,7 +512,7 @@ internal static class CalculatorMatrixDataFunctions
 
         if (!arena.TryAllocate(length, out DslArrayHandle handle, out Span<decimal> output))
         {
-            return BudgetError(position, name);
+            return DslEvalOutcome.ArrayArenaExceeded(position, name, length, in arena);
         }
 
         ReadOnlySpan<decimal> source = arena.GetSlice(args[0].Array);
@@ -610,9 +610,6 @@ internal static class CalculatorMatrixDataFunctions
 
     private static DslEvalOutcome RangeError(int position, string name, string detail)
         => DslEvalOutcome.Fail(CalculatorErrorCode.DomainError, position, $"{detail} in '{name}'.", name);
-
-    private static DslEvalOutcome BudgetError(int position, string name)
-        => DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, position, $"Array arena budget exceeded in '{name}'.", name);
 
     private static DslEvalOutcome OverflowError(int position, string name)
         => DslEvalOutcome.Fail(CalculatorErrorCode.ArithmeticOverflow, position, $"Arithmetic overflow in '{name}'.", name);

@@ -2098,7 +2098,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             _syncCts?.Cancel();
             _syncCts?.Dispose();
             _syncCts = new CancellationTokenSource();
-            await RunSyncSessionAsync(tickers, _syncCts.Token, rollbackOnFailure: false, targetProfileId: syncTargetId);
+            await RunSyncSessionAsync(tickers, _syncCts.Token, rollbackOnFailure: false, targetProfileId: syncTargetId, tickerAlreadyRegistered: true);
         }
         catch (Exception ex)
         {
@@ -2628,7 +2628,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             _syncCts?.Cancel();
             _syncCts?.Dispose();
             _syncCts = new CancellationTokenSource();
-            await RunSyncSessionAsync(new[] { symbol }, _syncCts.Token, rollbackOnFailure: false, targetProfileId: syncTargetId);
+            await RunSyncSessionAsync(new[] { symbol }, _syncCts.Token, rollbackOnFailure: false, targetProfileId: syncTargetId, tickerAlreadyRegistered: true);
         }
         catch (Exception ex)
         {
@@ -2718,11 +2718,42 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         return (kept, excluded);
     }
 
-    private async Task RunSyncSessionAsync(IEnumerable<string> symbols, CancellationToken ct, bool rollbackOnFailure = false, Guid? targetProfileId = null)
+    private async Task RunSyncSessionAsync(
+        IEnumerable<string> symbols,
+        CancellationToken ct,
+        bool rollbackOnFailure = false,
+        Guid? targetProfileId = null,
+        bool tickerAlreadyRegistered = false)
     {
         var allowed = await ExcludeUserSeriesAsync(symbols);
         if (allowed.Excluded > 0 && allowed.Kept.Count == 0) return;
         symbols = allowed.Kept;
+
+        string? preflightPreviousStatus = allowed.Excluded > 0 ? StatusMessage : null;
+        try
+        {
+            bool envReady = await SyncPreflightHelper.EnsureSyncEnvironmentOrGuideAsync(
+                _pythonService,
+                _dialogService,
+                tickerAlreadyRegistered,
+                checking =>
+                {
+                    IsSyncing = checking;
+                    StatusMessage = checking
+                        ? (LocalizationManager.Instance["SyncPreflight_Checking"] ?? "Checking Python environment...")
+                        : (preflightPreviousStatus ?? string.Empty);
+                },
+                ct);
+
+            if (!envReady)
+            {
+                return;
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return;
+        }
 
         var syncSession = _dialogService.CreateMultiSyncProgressSession();
         var vm = syncSession.ViewModel;

@@ -2,6 +2,7 @@ using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Models.Watchlist;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services.Backtest.Reporting;
+using StockAnalyzer.Core.Services.Export;
 
 namespace StockAnalyzer.McpServer.Limits;
 
@@ -357,4 +358,61 @@ public sealed class McpLimits
 
     /// <summary>Default number of trailing spread-series bars returned when the caller omits the count. Standard value: 60.</summary>
     public int DefaultPairSpreadSeriesBars { get; set; } = 60;
+
+    /// <summary>Minimum allowed image width in pixels for compact charts (such as sparklines). Standard value: 64.</summary>
+    public int MinCompactImageWidthPx { get; set; } = 64;
+
+    /// <summary>Minimum allowed image height in pixels for compact charts (such as sparklines). Standard value: 20.</summary>
+    public int MinCompactImageHeightPx { get; set; } = 20;
+
+    /// <summary>Maximum pixel area (width x height) that automatically qualifies as compact mode when preset is omitted. Standard value: 32768.</summary>
+    public int CompactChartMaxPixels { get; set; } = 32_768;
+
+    /// <summary>Maximum total PNG images produced by a single compact batch chart export request. Standard value: 1500.</summary>
+    public int MaxCompactChartExportImages { get; set; } = 1_500;
+
+    /// <summary>Maximum number of ticker group members expanded for a batch chart export groupId request. Standard value: 2000.</summary>
+    public int MaxChartExportGroupMembers { get; set; } = 2_000;
+
+    /// <summary>Maximum cumulative pixel count across all images generated in a single batch chart export request. Standard value: 115200000.</summary>
+    public long MaxBatchTotalPixels { get; set; } = 115_200_000L;
+
+    /// <summary>Maximum worker parallelism for batch chart image export (clamped by processor count and memory budget). Standard value: 4.</summary>
+    public int MaxChartExportParallelism { get; set; } = 4;
+
+    /// <summary>Maximum allowed size in bytes for reading or writing a chart export manifest file. Standard value: 4194304 (4 MiB).</summary>
+    public int MaxManifestBytes { get; set; } = FileChartExportWriteGateway.MaxManifestBytes;
+
+    /// <summary>Minimum horizontal spacing in pixels per bar for line, area, and standalone indicator charts. Standard value: 0.5.</summary>
+    public decimal MinLineBarSpacingPx { get; set; } = 0.5m;
+
+    /// <summary>Vertical padding percentage applied above and below non-flat compact chart series ranges (0 to 20). Standard value: 5.0.</summary>
+    public decimal CompactVerticalPaddingPercent { get; set; } = 5.0m;
+
+    /// <summary>Minimum number of bars required to render a normalized chart series. Standard value: 2.</summary>
+    public int MinBarsToRenderNormalized { get; set; } = 2;
+
+    /// <summary>Default bar count for sparkline preset and normalized chart rendering when barCount and startDate are omitted. Standard value: 60.</summary>
+    public int DefaultNormalizationBars { get; set; } = 60;
+
+    /// <summary>Default hex color for series segments at or above the horizontal baseline. Standard value: #2E7D32.</summary>
+    public string DefaultBaselineAboveColor { get; set; } = "#2E7D32";
+
+    /// <summary>Default hex color for series segments below the horizontal baseline. Standard value: #C62828.</summary>
+    public string DefaultBaselineBelowColor { get; set; } = "#C62828";
+
+    /// <summary>Default hex color for the horizontal baseline guide line. Standard value: #757575.</summary>
+    public string DefaultBaselineLineColor { get; set; } = "#757575";
+
+    /// <summary>
+    /// Maximum active detached non-cooperative timed-out/cancelled tool calls allowed before the server enters <c>DegradedDraining</c> and exits for restart.
+    /// Independently of this count, full slot exhaustion (an exclusive call or <see cref="MaxConcurrentReadOnlyCalls"/> read-only calls) triggers after up to 30 s grace. Standard value: 2.
+    /// </summary>
+    public int MaxAbandonedCalls { get; set; } = 2;
+
+    /// <summary>
+    /// Maximum age in seconds (measured from the abandonment timestamp) any detached non-cooperative tool call may remain stuck before the server enters <c>DegradedDraining</c>.
+    /// Standard value: 300.
+    /// </summary>
+    public int MaxAbandonedAgeSeconds { get; set; } = 300;
 }

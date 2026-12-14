@@ -1,7 +1,6 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Windows.Input;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using StockAnalyzer.Core.Models;
@@ -22,6 +21,8 @@ namespace StockAnalyzer.Avalonia.ViewModels
             _progress = model.Progress;
             _progressText = model.ProgressText;
             _errorMessage = model.ErrorMessage;
+            _errorSummary = model.ErrorSummary;
+            _errorTooltip = model.ErrorTooltip;
             _lastUpdatedText = model.LastUpdated?.ToString("HH:mm:ss") ?? "-";
 
             RetryCommand = new AsyncRelayCommand(OnRetry, CanRetry);
@@ -44,6 +45,7 @@ namespace StockAnalyzer.Avalonia.ViewModels
 
         [ObservableProperty]
         [NotifyCanExecuteChangedFor(nameof(RetryCommand))]
+        [NotifyPropertyChangedFor(nameof(HasError))]
         private SyncStatus _status;
 
         [ObservableProperty]
@@ -53,10 +55,19 @@ namespace StockAnalyzer.Avalonia.ViewModels
         private string _progressText;
 
         [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(HasError))]
         private string? _errorMessage;
 
         [ObservableProperty]
+        private string? _errorSummary;
+
+        [ObservableProperty]
+        private string? _errorTooltip;
+
+        [ObservableProperty]
         private string _lastUpdatedText;
+
+        public bool HasError => Status == SyncStatus.Error && !string.IsNullOrWhiteSpace(ErrorMessage);
 
         /// <summary>
         /// Command to retry this specific item.
@@ -80,24 +91,25 @@ namespace StockAnalyzer.Avalonia.ViewModels
 
         public void MarkWaiting()
         {
-            _model.Status = SyncStatus.Waiting;
-            _model.Progress = 0;
-            _model.ProgressText = "Waiting";
-            _model.ErrorMessage = null;
-            _model.LastUpdated = DateTime.Now;
+            _model.MarkWaiting();
             UpdateFromModel();
         }
 
         /// <summary>
-        /// Syncs the ViewModel state with the underlying model.
+        /// Syncs the ViewModel state with the underlying model. Dependent error/progress fields are
+        /// updated before <see cref="Status"/> so listeners reacting to <see cref="Status"/> observe
+        /// consistent state on the first notification.
         /// </summary>
         public void UpdateFromModel()
         {
-            Status = _model.Status;
             Progress = _model.Progress;
             ProgressText = _model.ProgressText;
             ErrorMessage = _model.ErrorMessage;
+            ErrorSummary = _model.ErrorSummary;
+            ErrorTooltip = _model.ErrorTooltip;
             LastUpdatedText = _model.LastUpdated?.ToString("HH:mm:ss") ?? "-";
+            Status = _model.Status;
+            OnPropertyChanged(nameof(HasError));
         }
     }
 }

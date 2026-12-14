@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -11,8 +13,10 @@ using SkiaSharp;
 using StockAnalyzer.Avalonia.Drawing;
 using StockAnalyzer.Avalonia.Views.Chart;
 using StockAnalyzer.Avalonia.Views.Chart.Renderers;
+using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Export;
+using StockAnalyzer.Core.Models.Parameters;
 using StockAnalyzer.Core.Services.Export;
 using StockAnalyzer.Core.Theme;
 
@@ -21,7 +25,7 @@ namespace StockAnalyzer.Avalonia.Services.Export;
 /// <summary>
 /// High-performance SkiaSharp-based chart image export service.
 /// </summary>
-public sealed class ChartImageExportService : IChartImageExportService, ILayeredChartImageExportService
+public sealed class ChartImageExportService : IChartImageExportService, ILayeredChartImageExportService, IIndicatorImageExportService
 {
     private readonly ILogger<ChartImageExportService> _logger;
 
@@ -152,13 +156,14 @@ public sealed class ChartImageExportService : IChartImageExportService, ILayered
                     return Array.Empty<byte>();
                 }
 
+                bool effectiveTransparent = IsEffectiveTransparentBackground(options);
                 var canvas = surface.Canvas;
-                canvas.Clear(ToSKColor(theme.ChartBackground));
+                canvas.Clear(effectiveTransparent ? SKColors.Transparent : ToSKColor(theme.ChartBackground));
                 canvas.Scale(geometry.RenderScale);
 
                 if (options.IncludeVisualHeader)
                 {
-                    DrawVisualHeader(canvas, (float)geometry.LogicalWidth, geometry.HeaderHeight, theme, metadata, options);
+                    DrawVisualHeader(canvas, (float)geometry.LogicalWidth, geometry.HeaderHeight, theme, metadata, options, effectiveTransparent);
                     canvas.Save();
                     canvas.Translate(0, geometry.HeaderHeight);
                 }
@@ -183,7 +188,8 @@ public sealed class ChartImageExportService : IChartImageExportService, ILayered
                         new global::Avalonia.Rect(0, 0, effectiveLayout.TotalBounds.Width, effectiveLayout.TotalBounds.Height),
                         null,
                         null,
-                        layeredScene);
+                        layeredScene,
+                        skipBackground: effectiveTransparent);
                 }
 
                 if (options.IncludeVisualHeader)
@@ -391,14 +397,24 @@ public sealed class ChartImageExportService : IChartImageExportService, ILayered
     private static SKColor ToSKColor(IndicatorColor c) => new SKColor(c.R, c.G, c.B, c.A);
     private static SKColor ToSKColor(IndicatorColor c, byte alpha) => new SKColor(c.R, c.G, c.B, alpha);
 
-    private static void DrawVisualHeader(SKCanvas canvas, float width, float height, ThemeColors theme, ChartImageMetadata metadata, ChartImageExportOptions options)
+    private static void DrawVisualHeader(
+        SKCanvas canvas,
+        float width,
+        float height,
+        ThemeColors theme,
+        ChartImageMetadata metadata,
+        ChartImageExportOptions options,
+        bool transparentBackground = false)
     {
         using var paint = new SKPaint { IsAntialias = true };
 
-        // 1. Background Bar
-        paint.Style = SKPaintStyle.Fill;
-        paint.Color = ToSKColor(theme.ChartBackground);
-        canvas.DrawRect(0, 0, width, height, paint);
+        // 1. Background Bar (skipped when transparent background is active)
+        if (!transparentBackground)
+        {
+            paint.Style = SKPaintStyle.Fill;
+            paint.Color = ToSKColor(theme.ChartBackground);
+            canvas.DrawRect(0, 0, width, height, paint);
+        }
 
         // 2. Bottom Border
         paint.Style = SKPaintStyle.Stroke;
@@ -484,5 +500,407 @@ public sealed class ChartImageExportService : IChartImageExportService, ILayered
                 $"{appNameText} • {metadata.GeneratedAt:yyyy-MM-dd HH:mm} ({sign}{absOffset.Hours:D2}:{absOffset.Minutes:D2})");
             canvas.DrawText(brandText, width - 14f, 40f, paint);
         }
+    }
+
+    private static bool IsEffectiveTransparentBackground(ChartImageExportOptions options)
+        => options.UseTransparentBackground && options.Format != ImageExportFormat.Jpeg;
+
+    public Task<byte[]> RenderSingleIndicatorImageAsync(
+        ChartDataSnapshot snapshot,
+        ChartLayoutContext layout,
+        ICoordinateTransform transform,
+        CoreIndicatorSettings targetIndicator,
+        ChartImageExportOptions options,
+        IThemeManager themeManager,
+        IChartRenderConfig renderConfig,
+        ChartType chartType,
+        ChartImageMetadata metadata,
+        int? previewMaxWidth = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        ArgumentNullException.ThrowIfNull(layout);
+        ArgumentNullException.ThrowIfNull(transform);
+        ArgumentNullException.ThrowIfNull(targetIndicator);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(themeManager);
+        ArgumentNullException.ThrowIfNull(renderConfig);
+        ArgumentNullException.ThrowIfNull(metadata);
+
+        return Task.Run(() =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (!HasRenderableIndicatorData(snapshot, targetIndicator))
+            {
+                return Array.Empty<byte>();
+            }
+
+            bool isPreview = previewMaxWidth.HasValue;
+            bool effectiveTransparent = IsEffectiveTransparentBackground(options);
+            var effectiveThemeManager = ResolveThemeManager(options, themeManager);
+            var theme = effectiveThemeManager.CurrentTheme;
+
+            var geometry = ChartImageExportGeometry.Compute(
+                layout.TotalBounds.Width,
+                layout.TotalBounds.Height,
+                options,
+                previewMaxWidth);
+
+            SKSurface? surface = null;
+            try
+            {
+                surface = SKSurface.Create(new SKImageInfo(geometry.PixelWidth, geometry.PixelHeight, SKColorType.Rgba8888, SKAlphaType.Premul));
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Exception creating SKSurface for single indicator {IndicatorId} ({Width}x{Height})", targetIndicator.Id, geometry.PixelWidth, geometry.PixelHeight);
+                return Array.Empty<byte>();
+            }
+
+            using (surface)
+            {
+                if (surface == null)
+                {
+                    _logger.LogError("Failed to create SKSurface for single indicator {IndicatorId} ({Width}x{Height})", targetIndicator.Id, geometry.PixelWidth, geometry.PixelHeight);
+                    return Array.Empty<byte>();
+                }
+
+                using var pipeline = new ChartRenderPipeline();
+                return RenderSingleIndicatorToBytes(
+                    surface,
+                    pipeline,
+                    geometry,
+                    layout,
+                    snapshot,
+                    targetIndicator,
+                    options,
+                    effectiveThemeManager,
+                    theme,
+                    renderConfig,
+                    chartType,
+                    metadata,
+                    effectiveTransparent,
+                    isPreview,
+                    cancellationToken);
+            }
+        }, cancellationToken);
+    }
+
+    public Task<IndicatorBatchExportResult> ExportIndicatorsToDirectoryAsync(
+        ChartDataSnapshot snapshot,
+        ChartLayoutContext layout,
+        ICoordinateTransform transform,
+        IReadOnlyList<CoreIndicatorSettings> targetIndicators,
+        string outputDirectory,
+        ChartImageExportOptions options,
+        IThemeManager themeManager,
+        IChartRenderConfig renderConfig,
+        ChartType chartType,
+        ChartImageMetadata metadata,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        ArgumentNullException.ThrowIfNull(layout);
+        ArgumentNullException.ThrowIfNull(transform);
+        ArgumentNullException.ThrowIfNull(targetIndicators);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(themeManager);
+        ArgumentNullException.ThrowIfNull(renderConfig);
+        ArgumentNullException.ThrowIfNull(metadata);
+
+        if (string.IsNullOrWhiteSpace(outputDirectory))
+        {
+            throw new ArgumentException("Output directory must not be empty.", nameof(outputDirectory));
+        }
+
+        if (targetIndicators.Count == 0)
+        {
+            return Task.FromResult(new IndicatorBatchExportResult(0, 0, 0, Array.Empty<IndicatorExportItemResult>()));
+        }
+
+        return Task.Run(async () =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            bool effectiveTransparent = IsEffectiveTransparentBackground(options);
+            var effectiveThemeManager = ResolveThemeManager(options, themeManager);
+            var theme = effectiveThemeManager.CurrentTheme;
+
+            var geometry = ChartImageExportGeometry.Compute(
+                layout.TotalBounds.Width,
+                layout.TotalBounds.Height,
+                options,
+                previewMaxWidth: null);
+
+            var plannedNames = new string[targetIndicators.Count];
+            var displayNames = new string[targetIndicators.Count];
+            for (int i = 0; i < targetIndicators.Count; i++)
+            {
+                var ind = targetIndicators[i];
+                string indName = ResolveIndicatorDisplayName(ind);
+                displayNames[i] = indName;
+                plannedNames[i] = ChartExportFileNameGenerator.GenerateStandaloneIndicatorFileName(
+                    metadata.Symbol,
+                    metadata.CompanyName,
+                    indName,
+                    metadata.GeneratedAt,
+                    options.Format);
+            }
+
+            IReadOnlyList<string> uniqueFileNames = ChartExportFileNameGenerator.ResolveGuiUniqueFileNames(plannedNames);
+
+            using var surface = SKSurface.Create(new SKImageInfo(geometry.PixelWidth, geometry.PixelHeight, SKColorType.Rgba8888, SKAlphaType.Premul));
+            if (surface == null)
+            {
+                throw new InvalidOperationException($"Failed to allocate SKSurface ({geometry.PixelWidth}x{geometry.PixelHeight}) for batch indicator export.");
+            }
+
+            using var pipeline = new ChartRenderPipeline();
+            var singleIndicatorBuffer = new CoreIndicatorSettings[1];
+            var items = new List<IndicatorExportItemResult>(targetIndicators.Count);
+            int succeeded = 0;
+            int skipped = 0;
+
+            for (int i = 0; i < targetIndicators.Count; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                var indicator = targetIndicators[i];
+                string indName = displayNames[i];
+
+                if (!HasRenderableIndicatorData(snapshot, indicator))
+                {
+                    skipped++;
+                    items.Add(new IndicatorExportItemResult(indicator.Id, indName, false, null, "INDICATOR_ALL_NULL"));
+                    continue;
+                }
+
+                try
+                {
+                    var itemMetadata = metadata with { IndicatorsSummary = indName };
+                    byte[] rawBytes = RenderSingleIndicatorToBytes(
+                        surface,
+                        pipeline,
+                        geometry,
+                        layout,
+                        snapshot,
+                        indicator,
+                        options,
+                        effectiveThemeManager,
+                        theme,
+                        renderConfig,
+                        chartType,
+                        itemMetadata,
+                        effectiveTransparent,
+                        isPreview: false,
+                        cancellationToken,
+                        singleIndicatorBuffer);
+
+                    if (rawBytes.Length == 0)
+                    {
+                        skipped++;
+                        items.Add(new IndicatorExportItemResult(indicator.Id, indName, false, null, "ENCODE_FAILED"));
+                        continue;
+                    }
+
+                    string fullPath = Path.Combine(outputDirectory, uniqueFileNames[i]);
+                    await AtomicFileWriter.WriteAllBytesAsync(fullPath, rawBytes, cancellationToken).ConfigureAwait(false);
+                    succeeded++;
+                    items.Add(new IndicatorExportItemResult(indicator.Id, indName, true, fullPath, null));
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to export standalone indicator {IndicatorId} ({IndicatorName}).", indicator.Id, indName);
+                    skipped++;
+                    items.Add(new IndicatorExportItemResult(indicator.Id, indName, false, null, ex.Message));
+                }
+            }
+
+            return new IndicatorBatchExportResult(targetIndicators.Count, succeeded, skipped, items);
+        }, cancellationToken);
+    }
+
+    private byte[] RenderSingleIndicatorToBytes(
+        SKSurface surface,
+        ChartRenderPipeline pipeline,
+        ExportSurfaceGeometry geometry,
+        ChartLayoutContext baseLayout,
+        ChartDataSnapshot snapshot,
+        CoreIndicatorSettings indicator,
+        ChartImageExportOptions options,
+        IThemeManager effectiveThemeManager,
+        ThemeColors theme,
+        IChartRenderConfig renderConfig,
+        ChartType chartType,
+        ChartImageMetadata metadata,
+        bool effectiveTransparent,
+        bool isPreview,
+        CancellationToken cancellationToken,
+        CoreIndicatorSettings[]? singleIndicatorBuffer = null)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        double chartLogicalH = Math.Max(1.0, geometry.LogicalHeight - geometry.HeaderHeight);
+        var targetBounds = new global::Avalonia.Rect(0, 0, geometry.LogicalWidth, chartLogicalH);
+        bool isSubPanel = IndicatorPlacementResolver.IsSubWindowCategory(indicator);
+        IReadOnlyList<CoreIndicatorSettings> layoutIndicators;
+        if (isSubPanel)
+        {
+            singleIndicatorBuffer ??= new CoreIndicatorSettings[1];
+            singleIndicatorBuffer[0] = indicator;
+            layoutIndicators = singleIndicatorBuffer;
+        }
+        else
+        {
+            layoutIndicators = Array.Empty<CoreIndicatorSettings>();
+        }
+
+        ChartLayoutContext indLayout = ChartLayoutService.CreateLayout(
+            targetBounds,
+            chartType,
+            layoutIndicators,
+            isSubPanel,
+            !isSubPanel,
+            baseLayout.MarginTop,
+            baseLayout.MarginBottom,
+            baseLayout.MarginRight,
+            baseLayout.MarginLeft);
+
+        if (isSubPanel && indLayout.PanelAreas.Count == 0)
+        {
+            return Array.Empty<byte>();
+        }
+
+        var rwData = renderConfig is IReverseWatchRenderConfig rwCfg ? rwCfg.ReverseWatchData : null;
+        var indTransform = ChartExportTransformHelper.CreateExportTransform(
+            indLayout,
+            snapshot,
+            chartType,
+            snapshot.AllCandles,
+            isSubPanel,
+            !isSubPanel,
+            snapshot.PriceScale,
+            rwData);
+
+        var indConfig = new ExportChartRenderConfigProxy(
+            renderConfig,
+            effectiveThemeManager,
+            indTransform,
+            null);
+
+        var canvas = surface.Canvas;
+        canvas.Save();
+        try
+        {
+            canvas.ResetMatrix();
+            canvas.Clear(effectiveTransparent ? SKColors.Transparent : ToSKColor(theme.ChartBackground));
+            canvas.Scale(geometry.RenderScale);
+
+            if (options.IncludeVisualHeader)
+            {
+                DrawVisualHeader(canvas, (float)geometry.LogicalWidth, geometry.HeaderHeight, theme, metadata, options, effectiveTransparent);
+                canvas.Translate(0, geometry.HeaderHeight);
+            }
+
+            pipeline.ExecuteSingleIndicator(
+                canvas,
+                indLayout,
+                snapshot,
+                indicator,
+                indConfig,
+                skipBackground: effectiveTransparent,
+                overlayYAxisScaleMode: options.IndicatorYAxisScaleMode);
+        }
+        finally
+        {
+            canvas.Restore();
+        }
+
+        using var image = surface.Snapshot();
+        var skFormat = options.Format switch
+        {
+            ImageExportFormat.Jpeg => SKEncodedImageFormat.Jpeg,
+            ImageExportFormat.Webp => SKEncodedImageFormat.Webp,
+            _ => SKEncodedImageFormat.Png
+        };
+
+        int encodeQuality = isPreview ? 75 : Math.Clamp(options.Quality, 1, 100);
+        using var data = image.Encode(skFormat, encodeQuality);
+        if (data == null)
+        {
+            _logger.LogError("Failed to encode standalone indicator image for {IndicatorId} to format {Format}", indicator.Id, options.Format);
+            return Array.Empty<byte>();
+        }
+
+        byte[] rawBytes = data.ToArray();
+
+        if (!isPreview && options.EmbedFileMetadata)
+        {
+            if (options.Format == ImageExportFormat.Png)
+            {
+                rawBytes = PngMetadataEncoder.InjectMetadata(rawBytes, metadata);
+            }
+            else if (options.Format == ImageExportFormat.Jpeg)
+            {
+                rawBytes = JpegMetadataEncoder.InjectMetadata(rawBytes, metadata);
+            }
+        }
+
+        return rawBytes;
+    }
+
+    private static bool HasRenderableIndicatorData(ChartDataSnapshot snapshot, CoreIndicatorSettings indicator)
+    {
+        if (snapshot.Candles.Count == 0
+            || snapshot.IndicatorResults == null
+            || !snapshot.IndicatorResults.TryGetValue(indicator.Id, out var result)
+            || !result.IsSuccessful)
+        {
+            return false;
+        }
+
+        int visibleCount = snapshot.Candles.Count;
+        int offset = indicator.Offset;
+
+        foreach (var seriesName in result.SeriesNames)
+        {
+            var series = result.GetSeries(seriesName);
+            if (series == null || series.Count == 0)
+            {
+                continue;
+            }
+
+            int limit = Math.Min(series.Count, visibleCount);
+            for (int i = 0; i < limit; i++)
+            {
+                int valIdx = i - offset;
+                if (valIdx >= 0 && valIdx < series.Count && series[valIdx].HasValue)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static string ResolveIndicatorDisplayName(CoreIndicatorSettings indicator)
+    {
+        if (!string.IsNullOrWhiteSpace(indicator.DisplayName))
+        {
+            return indicator.DisplayName;
+        }
+
+        if (indicator.TypeEnum.HasValue)
+        {
+            return indicator.TypeEnum.Value.ToString();
+        }
+
+        return string.IsNullOrWhiteSpace(indicator.Id) ? "indicator" : indicator.Id;
     }
 }

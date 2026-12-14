@@ -245,6 +245,7 @@ public static class DefaultCoreIndicatorSettings
             new CoreIndicatorSettings
             {
                 TypeEnum = IndicatorType.MESA,
+                PriceSource = PriceType.Median,
                 Category = CoreIndicatorCategory.Trend,
                 IsEnabled = false,
                 ParameterObject = new CoreMesaParameter(),
@@ -663,6 +664,7 @@ public static class DefaultCoreIndicatorSettings
             new CoreIndicatorSettings
             {
                 TypeEnum = IndicatorType.FFTCycle,
+                PriceSource = PriceType.Median,
                 Category = CoreIndicatorCategory.Other,
                 IsEnabled = false,
                 ParameterObject = new CoreFFTCycleParameter(),
@@ -680,6 +682,7 @@ public static class DefaultCoreIndicatorSettings
             new CoreIndicatorSettings
             {
                 TypeEnum = IndicatorType.IFFTInstantaneousPhase,
+                PriceSource = PriceType.Median,
                 Category = CoreIndicatorCategory.Other,
                 IsEnabled = false,
                 ParameterObject = new CoreIfftInstantaneousPhaseParameter(),
@@ -705,6 +708,7 @@ public static class DefaultCoreIndicatorSettings
             new CoreIndicatorSettings
             {
                 TypeEnum = IndicatorType.IFFTInstantaneousAmplitude,
+                PriceSource = PriceType.Median,
                 Category = CoreIndicatorCategory.Trend,
                 IsEnabled = false,
                 ParameterObject = new CoreIfftInstantaneousAmplitudeParameter(),
@@ -720,6 +724,7 @@ public static class DefaultCoreIndicatorSettings
             new CoreIndicatorSettings
             {
                 TypeEnum = IndicatorType.PolarAmplitudeRatio,
+                PriceSource = PriceType.Typical,
                 Category = CoreIndicatorCategory.Other,
                 IsEnabled = false,
                 ParameterObject = new CorePolarAmplitudeRatioParameter(),
@@ -735,6 +740,7 @@ public static class DefaultCoreIndicatorSettings
             new CoreIndicatorSettings
             {
                 TypeEnum = IndicatorType.PolarPhase,
+                PriceSource = PriceType.Typical,
                 Category = CoreIndicatorCategory.Other,
                 IsEnabled = false,
                 ParameterObject = new CorePolarPhaseParameter(),
@@ -760,6 +766,7 @@ public static class DefaultCoreIndicatorSettings
             new CoreIndicatorSettings
             {
                 TypeEnum = IndicatorType.PolarCycleAngularFrequency,
+                PriceSource = PriceType.Typical,
                 Category = CoreIndicatorCategory.Other,
                 IsEnabled = false,
                 ParameterObject = new CorePolarCycleAngularFrequencyParameter(),
@@ -777,6 +784,7 @@ public static class DefaultCoreIndicatorSettings
             new CoreIndicatorSettings
             {
                 TypeEnum = IndicatorType.IFFTBandPassFilter,
+                PriceSource = PriceType.Median,
                 Category = CoreIndicatorCategory.Other,
                 IsEnabled = false,
                 ParameterObject = new CoreIfftBandPassFilterParameter(),
@@ -810,6 +818,7 @@ public static class DefaultCoreIndicatorSettings
             new CoreIndicatorSettings
             {
                 TypeEnum = IndicatorType.HilbertTransform,
+                PriceSource = PriceType.Typical,
                 Category = CoreIndicatorCategory.Other,
                 IsEnabled = false,
                 ParameterObject = new CoreHilbertTransformParameter(),
@@ -827,6 +836,7 @@ public static class DefaultCoreIndicatorSettings
             new CoreIndicatorSettings
             {
                 TypeEnum = IndicatorType.HilbertSine,
+                PriceSource = PriceType.Typical,
                 Category = CoreIndicatorCategory.Oscillator,
                 IsEnabled = false,
                 ParameterObject = new CoreHilbertSineParameter(),
@@ -845,6 +855,7 @@ public static class DefaultCoreIndicatorSettings
             new CoreIndicatorSettings
             {
                 TypeEnum = IndicatorType.HilbertTrendline,
+                PriceSource = PriceType.Typical,
                 Category = CoreIndicatorCategory.Trend,
                 IsEnabled = false,
                 ParameterObject = new CoreHilbertTrendlineParameter(),
@@ -860,6 +871,7 @@ public static class DefaultCoreIndicatorSettings
             new CoreIndicatorSettings
             {
                 TypeEnum = IndicatorType.HilbertTrendMode,
+                PriceSource = PriceType.Typical,
                 Category = CoreIndicatorCategory.Other,
                 IsEnabled = false,
                 ParameterObject = new CoreHilbertTrendModeParameter(),

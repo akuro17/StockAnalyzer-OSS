@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using StockAnalyzer.Core.Models.Export;
@@ -15,7 +16,7 @@ public enum ChartExportManifestMode
     /// <summary>Writes a collision-safe unique manifest file (<c>manifest_&lt;timestamp&gt;_&lt;id&gt;.json</c>).</summary>
     Unique = 0,
 
-    /// <summary>Merges entries into an existing manifest keyed by <c>relativeKey</c>, failing fast on corrupt JSON.</summary>
+    /// <summary>Merges entries into an existing manifest keyed by <c>relativeKey</c>, failing fast on corrupt JSON unless <c>RebuildOnCorrupt</c> is enabled.</summary>
     Merge = 1,
 
     /// <summary>Writes directly to <c>manifest.json</c> for single-run CLI exports.</summary>
@@ -30,6 +31,17 @@ public enum ChartExportWriteStatus
     Succeeded = 0,
     Skipped = 1,
     Failed = 2,
+}
+
+/// <summary>
+/// Outcome status of reading an existing export manifest snapshot in Phase 0.
+/// </summary>
+public enum ChartExportManifestReadStatus
+{
+    Found = 0,
+    NotFound = 1,
+    Corrupt = 2,
+    SizeLimitExceeded = 3,
 }
 
 /// <summary>
@@ -76,6 +88,27 @@ public sealed record ChartExportImageWriteResult
 }
 
 /// <summary>
+/// Result of verifying an existing exported image file in Phase 1 under its per-path lock.
+/// </summary>
+public sealed record ChartExportImageVerificationResult(
+    string RelativeKey,
+    bool IsValidNonEmptyFile,
+    long FileSizeBytes);
+
+/// <summary>
+/// Result of reading a manifest snapshot in Phase 0 under the manifest path lock.
+/// </summary>
+public sealed record ChartExportManifestSnapshot
+{
+    public required string RelativeKey { get; init; }
+    public required ChartExportManifestReadStatus Status { get; init; }
+    public ChartExportManifestDocument? Document { get; init; }
+    public string? ErrorMessage { get; init; }
+
+    public bool Exists => Status == ChartExportManifestReadStatus.Found;
+}
+
+/// <summary>
 /// Single exported chart entry persisted inside an export manifest.
 /// </summary>
 public sealed record ChartExportManifestEntry
@@ -90,6 +123,39 @@ public sealed record ChartExportManifestEntry
     public string? DataAsOf { get; init; }
     public long BytesWritten { get; init; }
     public DateTimeOffset? UpdatedAtUtc { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SourceDailyAsOf { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FirstBarDate { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LastBarDate { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? BarCountDrawn { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? RequestedBarCount { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? NormalizationMode { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? BaseDate { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? BaseClose { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? LastClose { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? IndicatorId { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? Warnings { get; init; }
 }
 
 /// <summary>
@@ -116,6 +182,7 @@ public sealed record ChartExportManifestWriteRequest
     public bool Aborted { get; init; }
     public string? AbortReason { get; init; }
     public DateTimeOffset? GeneratedAtUtc { get; init; }
+    public bool RebuildOnCorrupt { get; init; }
 }
 
 /// <summary>
@@ -128,6 +195,8 @@ public sealed record ChartExportManifestWriteResult
     public required int EntryCount { get; init; }
     public required bool Aborted { get; init; }
     public string? ErrorMessage { get; init; }
+    public bool CorruptManifestRebuilt { get; init; }
+    public string? WarningCode { get; init; }
 }
 
 /// <summary>
@@ -145,6 +214,45 @@ public interface IChartExportWriteGateway
     /// whether the target image already exists so callers can skip rendering when <c>overwrite</c> is false.
     /// </summary>
     bool TryPrecheckExistingImage(string? subdir, string fileName, out string relativeKey);
+
+    /// <summary>
+    /// Phase 0: Reads and validates an existing export manifest snapshot under a standalone manifest lock
+    /// (immediately released before any Phase 1 image locks are acquired).
+    /// </summary>
+    Task<ChartExportManifestSnapshot> ReadManifestSnapshotAsync(
+        string? subdir,
+        string? manifestFileName = null,
+        CancellationToken ct = default)
+    {
+        string effectiveFileName = string.IsNullOrWhiteSpace(manifestFileName)
+            ? FileChartExportWriteGateway.DefaultManifestFileName
+            : manifestFileName;
+        string relativeKey = ChartExportPathValidator.TryValidateSubdir(subdir, out string[] segments, out _)
+            ? ChartExportPathValidator.BuildRelativeKey(segments, effectiveFileName)
+            : effectiveFileName;
+
+        return Task.FromResult(new ChartExportManifestSnapshot
+        {
+            RelativeKey = relativeKey,
+            Status = ChartExportManifestReadStatus.NotFound,
+        });
+    }
+
+    /// <summary>
+    /// Phase 1 helper: Verifies under a standalone PNG path lock that an existing target image
+    /// is present, is not a reparse point or directory, and has a positive byte length.
+    /// </summary>
+    Task<ChartExportImageVerificationResult> VerifyExistingImageAsync(
+        string? subdir,
+        string fileName,
+        CancellationToken ct = default)
+    {
+        bool exists = TryPrecheckExistingImage(subdir, fileName, out string relativeKey);
+        return Task.FromResult(new ChartExportImageVerificationResult(
+            relativeKey,
+            IsValidNonEmptyFile: exists,
+            FileSizeBytes: exists ? 1L : 0L));
+    }
 
     /// <summary>
     /// Phase 1: Validates the target path, optionally injects PNG <c>iTXt</c> metadata, and atomically writes the PNG.

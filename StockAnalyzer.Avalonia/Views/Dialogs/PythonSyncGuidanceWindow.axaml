@@ -1,0 +1,171 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:dialogs="using:StockAnalyzer.Avalonia.ViewModels.Dialogs"
+        xmlns:l="clr-namespace:StockAnalyzer.Avalonia.Markup;assembly=StockAnalyzer.Avalonia"
+        xmlns:ui="using:StockAnalyzer.Avalonia.Common"
+        mc:Ignorable="d" d:DesignWidth="560" d:DesignHeight="520"
+        x:Class="StockAnalyzer.Avalonia.Views.Dialogs.PythonSyncGuidanceWindow"
+        x:DataType="dialogs:PythonSyncGuidanceViewModel"
+        Title="{l:Localize PythonSyncGuide_Title}"
+        Width="560"
+        MaxHeight="680"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterOwner"
+        CanResize="False"
+        Background="{DynamicResource Brush.Background.Primary}"
+        Foreground="{DynamicResource Brush.Text.Primary}"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaChromeHints="NoChrome"
+        ExtendClientAreaTitleBarHeightHint="-1">
+
+    <Design.DataContext>
+        <dialogs:PythonSyncGuidanceViewModel/>
+    </Design.DataContext>
+
+    <Border BorderBrush="{DynamicResource Brush.Border.Primary}" BorderThickness="1">
+        <Grid RowDefinitions="56,*,64">
+            <!-- Header (56px) -->
+            <Border Grid.Row="0"
+                    Background="{DynamicResource Brush.Background.Tertiary}"
+                    BorderBrush="{DynamicResource Brush.Border.Primary}"
+                    BorderThickness="0,0,0,1"
+                    Padding="24,0"
+                    PointerPressed="OnHeaderPointerPressed">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="12">
+                    <PathIcon Data="{x:Static ui:SharedIconGeometries.Settings}"
+                              Width="20" Height="20"
+                              Foreground="{DynamicResource Brush.Accent.Primary}"/>
+                    <TextBlock Text="{l:Localize PythonSyncGuide_Title}"
+                               FontSize="{DynamicResource TitleFontSize}"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource Brush.Text.Primary}"
+                               VerticalAlignment="Center"/>
+                </StackPanel>
+            </Border>
+
+            <!-- Body -->
+            <ScrollViewer Grid.Row="1"
+                          AllowAutoHide="False"
+                          VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled"
+                          Padding="24,16">
+                <StackPanel Spacing="12">
+                    <!-- Ticker Already Registered Banner (shown when invoked from Add Ticker / Bulk Import) -->
+                    <Border Background="{DynamicResource Brush.Background.Tertiary}"
+                            BorderBrush="{DynamicResource Brush.Accent.Primary}"
+                            BorderThickness="1"
+                            CornerRadius="4"
+                            Padding="12,8"
+                            IsVisible="{Binding IsTickerAlreadyRegistered}">
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                            <PathIcon Grid.Column="0"
+                                      Data="{x:Static ui:SharedIconGeometries.Info}"
+                                      Width="16" Height="16"
+                                      VerticalAlignment="Top"
+                                      Margin="0,2,0,0"
+                                      Foreground="{DynamicResource Brush.Accent.Primary}"/>
+                            <TextBlock Grid.Column="1"
+                                       Text="{l:Localize PythonSyncGuide_TickerRegisteredNotice}"
+                                       FontSize="{DynamicResource DetailFontSize}"
+                                       Foreground="{DynamicResource Brush.Text.Primary}"
+                                       TextWrapping="Wrap"/>
+                        </Grid>
+                    </Border>
+
+                    <!-- Reason Summary -->
+                    <TextBlock Text="{Binding ReasonMessage}"
+                               FontSize="{DynamicResource BaseFontSize}"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource Brush.Text.Primary}"
+                               TextWrapping="Wrap"/>
+
+                    <!-- Setup Steps -->
+                    <TextBlock Text="{l:Localize PythonSyncGuide_StepsHeader}"
+                               FontSize="{DynamicResource DetailFontSize}"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource Brush.Text.Secondary}"/>
+
+                    <TextBox Text="{Binding SetupCommandsText, Mode=OneWay}"
+                             IsReadOnly="True"
+                             AcceptsReturn="True"
+                             TextWrapping="Wrap"
+                             FontFamily="Consolas, Roboto Mono, monospace"
+                             FontSize="{DynamicResource HelperFontSize}"
+                             Background="{DynamicResource Brush.Background.Tertiary}"
+                             BorderBrush="{DynamicResource Brush.Border.Primary}"
+                             BorderThickness="1"
+                             CornerRadius="4"
+                             Padding="10,8"/>
+
+                    <!-- appsettings.json PythonPath Configuration -->
+                    <TextBlock Text="{Binding AppSettingsHeaderText}"
+                               FontSize="{DynamicResource DetailFontSize}"
+                               FontWeight="SemiBold"
+                               TextWrapping="Wrap"
+                               Foreground="{DynamicResource Brush.Text.Secondary}"/>
+
+                    <TextBox Text="{Binding AppSettingsSnippetText, Mode=OneWay}"
+                             IsReadOnly="True"
+                             AcceptsReturn="True"
+                             TextWrapping="Wrap"
+                             FontFamily="Consolas, Roboto Mono, monospace"
+                             FontSize="{DynamicResource HelperFontSize}"
+                             Background="{DynamicResource Brush.Background.Tertiary}"
+                             BorderBrush="{DynamicResource Brush.Border.Primary}"
+                             BorderThickness="1"
+                             CornerRadius="4"
+                             Padding="10,8"/>
+
+                    <!-- Sanitized Diagnostic Detail -->
+                    <TextBlock Text="{Binding DiagnosticDetail}"
+                               IsVisible="{Binding HasDiagnosticDetail}"
+                               FontSize="{DynamicResource HelperFontSize}"
+                               Foreground="{DynamicResource Brush.Text.Secondary}"
+                               TextWrapping="Wrap"/>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- Footer (64px): Auxiliary left, Primary right -->
+            <Border Grid.Row="2"
+                    Background="{DynamicResource Brush.Background.Tertiary}"
+                    BorderBrush="{DynamicResource Brush.Border.Primary}"
+                    BorderThickness="0,1,0,0"
+                    Padding="24,0">
+                <Grid ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                        <Button Theme="{DynamicResource SecondaryButtonStyle}"
+                                Command="{Binding CopyCommandsCommand}"
+                                Height="36"
+                                Padding="14,0"
+                                HorizontalContentAlignment="Center"
+                                VerticalContentAlignment="Center">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <PathIcon Data="{x:Static ui:SharedIconGeometries.Copy}" Width="14" Height="14"/>
+                                <TextBlock Text="{l:Localize PythonSyncGuide_Btn_CopyCommands}"
+                                           FontSize="{DynamicResource BaseFontSize}"
+                                           VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <TextBlock Text="{Binding CopyFeedbackMessage}"
+                                   IsVisible="{Binding HasCopyFeedback}"
+                                   FontSize="{DynamicResource HelperFontSize}"
+                                   Foreground="{DynamicResource Brush.Semantic.Success}"
+                                   VerticalAlignment="Center"/>
+                    </StackPanel>
+
+                    <Button Grid.Column="2"
+                            Content="{l:Localize Btn_OK}"
+                            Theme="{DynamicResource PrimaryButtonStyle}"
+                            IsDefault="True"
+                            Width="96"
+                            Height="36"
+                            HorizontalContentAlignment="Center"
+                            VerticalContentAlignment="Center"
+                            Click="OnOkClick"/>
+                </Grid>
+            </Border>
+        </Grid>
+    </Border>
+</Window>

@@ -5,6 +5,7 @@ using Avalonia;
 using Avalonia.Skia;
 using SkiaSharp;
 using StockAnalyzer.Avalonia.Drawing;
+using StockAnalyzer.Avalonia.Services.Export;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Analysis;
 using StockAnalyzer.Core.Models.Indicators.Chart;
@@ -140,14 +141,18 @@ public sealed class ChartRenderPipeline : IDisposable
         IChartObject? currentDrawingObject,
         LayeredDrawingScene? layeredScene = null,
         ViewModels.RlPresentation? rlPresentation = null, float rlFontSize = 0, SKColor rlForeground = default,
-        AxisHitResult hoveredAxis = default)
+        AxisHitResult hoveredAxis = default,
+        bool skipBackground = false)
     {
         // 0. Update Semantic Paint Cache with current theme
         var theme = renderConfig.ThemeManager?.CurrentTheme ?? ThemeColors.Light;
         _semanticPaintCache.Update(theme);
 
         // 1. Render Background
-        _backgroundRenderer.Render(canvas, layout, renderConfig);
+        if (!skipBackground)
+        {
+            _backgroundRenderer.Render(canvas, layout, renderConfig);
+        }
 
         var chartArea = layout.ChartArea;
         var volumeArea = layout.VolumeArea;
@@ -978,5 +983,215 @@ public sealed class ChartRenderPipeline : IDisposable
                     });
             }
         }
+    }
+
+    /// <summary>
+    /// Renders a single technical indicator onto the canvas without drawing the main price series,
+    /// other indicators, or drawing objects. Sub-window indicators fill the dedicated panel area;
+    /// overlay indicators render in the main chart area using either auto-scaled indicator bounds
+    /// (with 5% vertical padding) or the snapshot price range.
+    /// </summary>
+    public void ExecuteSingleIndicator(
+        SKCanvas canvas,
+        ChartLayoutContext layout,
+        ChartDataSnapshot snapshot,
+        CoreIndicatorSettings targetIndicator,
+        IChartRenderConfig renderConfig,
+        bool skipBackground = false,
+        string? overlayYAxisScaleMode = null)
+    {
+        ArgumentNullException.ThrowIfNull(canvas);
+        ArgumentNullException.ThrowIfNull(layout);
+        ArgumentNullException.ThrowIfNull(snapshot);
+        ArgumentNullException.ThrowIfNull(targetIndicator);
+        ArgumentNullException.ThrowIfNull(renderConfig);
+
+        var theme = renderConfig.ThemeManager?.CurrentTheme ?? ThemeColors.Light;
+        _semanticPaintCache.Update(theme);
+
+        if (!skipBackground)
+        {
+            _backgroundRenderer.Render(canvas, layout, renderConfig);
+        }
+
+        bool isSubPanel = IndicatorPlacementResolver.IsSubWindowCategory(targetIndicator);
+
+        if (isSubPanel)
+        {
+            _panelRanges.Clear();
+            _axisRenderer.Render(canvas, layout, snapshot, renderConfig, _axisLabelRenderer);
+
+            canvas.Save();
+            canvas.Translate((float)layout.ChartArea.Left, 0);
+            RenderSingleIndicatorPass(
+                canvas,
+                layout,
+                snapshot,
+                renderConfig,
+                targetIndicator,
+                isSubWindowContext: true,
+                panelIndex: 0,
+                drawPanelBackground: true,
+                panelRanges: _panelRanges);
+            canvas.Restore();
+            return;
+        }
+
+        decimal? overrideMin = null;
+        decimal? overrideMax = null;
+        bool useAutoIndicatorRange = false;
+        if (string.Equals(overlayYAxisScaleMode, "PriceRange", StringComparison.OrdinalIgnoreCase))
+        {
+            overrideMin = snapshot.MinPrice;
+            overrideMax = snapshot.MaxPrice;
+        }
+        else if (TryComputeVisibleOverlayRange(snapshot, targetIndicator, out decimal indMin, out decimal indMax))
+        {
+            try
+            {
+                decimal span = indMax - indMin;
+                decimal pad = span > 0m ? span * 0.05m : (indMax != 0m ? Math.Abs(indMax) * 0.05m : 1m);
+                decimal candidateMin = indMin - pad;
+                decimal candidateMax = indMax + pad;
+                _ = candidateMax - candidateMin;
+                overrideMin = candidateMin;
+                overrideMax = candidateMax;
+                useAutoIndicatorRange = true;
+            }
+            catch (OverflowException)
+            {
+                overrideMin = null;
+                overrideMax = null;
+            }
+        }
+
+        ChartDataSnapshot effectiveSnapshot = snapshot;
+        IChartRenderConfig effectiveConfig = renderConfig;
+        if (useAutoIndicatorRange && overrideMin.HasValue && overrideMax.HasValue)
+        {
+            try
+            {
+                effectiveSnapshot = new ChartDataSnapshot(
+                    coreCandles: snapshot.Candles,
+                    symbol: snapshot.Symbol,
+                    timeframe: snapshot.Timeframe,
+                    indicatorResults: snapshot.IndicatorResults,
+                    indicatorSettings: snapshot.IndicatorSettings,
+                    startIndex: 0,
+                    count: snapshot.Candles.Count,
+                    minBrickSize: snapshot.MinBrickSize,
+                    maxBrickSize: snapshot.MaxBrickSize,
+                    allCandles: snapshot.AllCandles,
+                    chartType: snapshot.ChartType,
+                    overrideMinPrice: overrideMin.Value,
+                    overrideMaxPrice: overrideMax.Value,
+                    priceScale: snapshot.PriceScale);
+
+                if (renderConfig.Transform != null)
+                {
+                    var yTransform = new GenericCoordinateTransform(
+                        ChartAxisMode.Time,
+                        layout.ChartArea.Width,
+                        layout.ChartArea.Height);
+                    yTransform.PriceScale = renderConfig.Transform.PriceScale;
+                    yTransform.UpdateCanvasSize(
+                        layout.TotalBounds.Width,
+                        layout.TotalBounds.Height,
+                        layout.ChartArea.X,
+                        layout.ChartArea.Y,
+                        layout.ChartArea.Width,
+                        layout.ChartArea.Height);
+                    yTransform.SetPriceRange(overrideMin.Value, overrideMax.Value);
+
+                    var effectiveTransform = new SubWindowCoordinateTransform(renderConfig.Transform, yTransform);
+                    effectiveConfig = new ExportChartRenderConfigProxy(
+                        renderConfig,
+                        renderConfig.ThemeManager,
+                        effectiveTransform,
+                        renderConfig.MousePosition);
+                }
+            }
+            catch (OverflowException)
+            {
+                effectiveSnapshot = snapshot;
+                effectiveConfig = renderConfig;
+                overrideMin = null;
+                overrideMax = null;
+            }
+        }
+
+        _gridRenderer.Render(canvas, layout.ChartArea, effectiveSnapshot, effectiveConfig);
+        _axisRenderer.Render(canvas, layout, effectiveSnapshot, effectiveConfig, _axisLabelRenderer);
+
+        canvas.Save();
+        canvas.Translate((float)layout.ChartArea.Left, 0);
+        RenderSingleIndicatorPass(
+            canvas,
+            layout,
+            effectiveSnapshot,
+            effectiveConfig,
+            targetIndicator,
+            isSubWindowContext: false,
+            overrideMinValue: overrideMin,
+            overrideMaxValue: overrideMax);
+        canvas.Restore();
+    }
+
+    private static bool TryComputeVisibleOverlayRange(
+        ChartDataSnapshot snapshot,
+        CoreIndicatorSettings setting,
+        out decimal minValue,
+        out decimal maxValue)
+    {
+        minValue = decimal.MaxValue;
+        maxValue = decimal.MinValue;
+        bool found = false;
+
+        if (snapshot.IndicatorResults == null
+            || !snapshot.IndicatorResults.TryGetValue(setting.Id, out var result)
+            || !result.IsSuccessful)
+        {
+            return false;
+        }
+
+        int visibleCount = snapshot.Candles.Count;
+        int offset = setting.Offset;
+
+        foreach (var seriesName in result.SeriesNames)
+        {
+            if (SeriesRenderStyleCatalog.ShouldExcludeFromYRange(setting, seriesName))
+            {
+                continue;
+            }
+
+            var series = result.GetSeries(seriesName);
+            if (series == null || series.Count == 0)
+            {
+                continue;
+            }
+
+            int limit = Math.Min(series.Count, visibleCount);
+            for (int i = 0; i < limit; i++)
+            {
+                int valIdx = i - offset;
+                if (valIdx < 0 || valIdx >= series.Count)
+                {
+                    continue;
+                }
+
+                decimal? val = series[valIdx];
+                if (!val.HasValue)
+                {
+                    continue;
+                }
+
+                decimal v = val.Value;
+                if (v < minValue) minValue = v;
+                if (v > maxValue) maxValue = v;
+                found = true;
+            }
+        }
+
+        return found;
     }
 }

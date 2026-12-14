@@ -102,18 +102,23 @@ public sealed class CatalogToolsTests
         Assert.Equal(1000, period.GetProperty("guiMax").GetInt32());
         Assert.DoesNotContain("Simple Moving Average", period.GetProperty("description").GetString()); // the shared Period text must stay generic
         Assert.Equal(new[] { "RSI" }, rsi.GetProperty("outputSeriesNames").EnumerateArray().Select(n => n.GetString()).ToArray());
-        Assert.Equal(JsonValueKind.Null, rsi.GetProperty("unit").ValueKind);
+        Assert.Equal("percent_0_100", rsi.GetProperty("unit").GetString());
+        Assert.Equal("percent_0_100", rsi.GetProperty("seriesUnits").GetProperty("RSI").GetString());
         Assert.False(rsi.GetProperty("isCrossTicker").GetBoolean());
         Assert.Equal("Allowed", rsi.GetProperty("backtestEligibility").GetString());
 
         JsonElement macd = Indicator(response, "MACD");
         Assert.Equal(new[] { "MacdLine", "Signal", "Histogram" }, macd.GetProperty("outputSeriesNames").EnumerateArray().Select(n => n.GetString()).ToArray());
+        Assert.Equal("same_as_input", macd.GetProperty("unit").GetString());
+        Assert.Equal("same_as_input", macd.GetProperty("seriesUnits").GetProperty("MacdLine").GetString());
+        Assert.Equal("same_as_input", macd.GetProperty("seriesUnits").GetProperty("Signal").GetString());
+        Assert.Equal("same_as_input", macd.GetProperty("seriesUnits").GetProperty("Histogram").GetString());
         Assert.Equal(new[] { 12, 26, 9 }, new[] { "ShortPeriod", "LongPeriod", "SignalPeriod" }.Select(n => Parameter(macd, n).GetProperty("default").GetInt32()).ToArray());
         JsonElement shortPeriod = Parameter(macd, "ShortPeriod");
         Assert.Equal(10000, shortPeriod.GetProperty("max").GetInt32());
         Assert.Equal(1000, shortPeriod.GetProperty("guiMax").GetInt32()); // the chart input is narrower than the hard range
 
-        Assert.Equal(new[] { "MACD", "RSI" }, result.GetProperty("unitUndefined").EnumerateArray().Select(n => n.GetString()).OrderBy(n => n, StringComparer.Ordinal).ToArray());
+        Assert.Empty(result.GetProperty("unitUndefined").EnumerateArray());
     }
 
     [Fact]
@@ -260,6 +265,53 @@ public sealed class CatalogToolsTests
         JsonElement rsi = Indicator(response, "RSI");
         Assert.True(rsi.TryGetProperty("backtestEligibility", out _));
         Assert.False(rsi.TryGetProperty("screenerEligibility", out _));
+        Assert.False(rsi.TryGetProperty("unit", out _));
+        Assert.False(rsi.TryGetProperty("seriesUnits", out _));
+    }
+
+    [Fact]
+    public async Task DetailsEmitCanonicalUnitAndSeriesUnits_AndLeaveUnitUndefinedEmpty()
+    {
+        using var response = await CallCapabilitiesAsync("""{"includeDetails":true}""");
+        JsonElement result = McpTestSupport.Structured(response);
+        Assert.Empty(result.GetProperty("unitUndefined").EnumerateArray());
+
+        foreach (JsonElement indicator in result.GetProperty("indicators").EnumerateArray())
+        {
+            bool isRegistered = indicator.GetProperty("isRegistered").GetBoolean();
+            if (!isRegistered)
+            {
+                Assert.False(indicator.TryGetProperty("unit", out _));
+                Assert.False(indicator.TryGetProperty("seriesUnits", out _));
+                continue;
+            }
+
+            string unit = indicator.GetProperty("unit").GetString()!;
+            Assert.False(string.IsNullOrWhiteSpace(unit));
+            string[] seriesNames = indicator.GetProperty("outputSeriesNames").EnumerateArray().Select(s => s.GetString()!).ToArray();
+            JsonElement seriesUnits = indicator.GetProperty("seriesUnits");
+            Assert.Equal(JsonValueKind.Object, seriesUnits.ValueKind);
+
+            string[] unitKeys = seriesUnits.EnumerateObject().Select(p => p.Name).ToArray();
+            Assert.Equal(seriesNames, unitKeys);
+            string[] unitValues = seriesUnits.EnumerateObject().Select(p => p.Value.GetString()!).ToArray();
+            Assert.All(unitValues, v =>
+            {
+                Assert.False(string.IsNullOrWhiteSpace(v));
+                Assert.NotEqual(IndicatorOutputUnitCatalog.MixedUnitToken, v);
+            });
+
+            string[] distinct = unitValues.Distinct(StringComparer.Ordinal).ToArray();
+            Assert.Equal(distinct.Length >= 2 ? IndicatorOutputUnitCatalog.MixedUnitToken : distinct[0], unit);
+        }
+
+        JsonElement ssaCycle = Indicator(response, "SSACycle");
+        Assert.Equal(IndicatorOutputUnitCatalog.MixedUnitToken, ssaCycle.GetProperty("unit").GetString());
+        Assert.Equal("same_as_input", ssaCycle.GetProperty("seriesUnits").GetProperty("Cycle").GetString());
+        Assert.Equal("same_as_input", ssaCycle.GetProperty("seriesUnits").GetProperty("InPhase").GetString());
+        Assert.Equal("same_as_input", ssaCycle.GetProperty("seriesUnits").GetProperty("Quadrature").GetString());
+        Assert.Equal("radians", ssaCycle.GetProperty("seriesUnits").GetProperty("Phase").GetString());
+        Assert.Equal("bars", ssaCycle.GetProperty("seriesUnits").GetProperty("DominantPeriod").GetString());
     }
 
     [Fact]
@@ -321,7 +373,9 @@ public sealed class CatalogToolsTests
         {
             Assert.NotEmpty(entry.OutputSeriesNames);
             Assert.NotNull(entry.Category);
-            Assert.Null(entry.Unit);
+            Assert.False(string.IsNullOrWhiteSpace(entry.Unit));
+            Assert.NotNull(entry.SeriesUnits);
+            Assert.Equal(entry.OutputSeriesNames.Count, entry.SeriesUnits!.Count);
             Assert.Equal(entry.Parameters.Select(p => p.Name).Distinct(StringComparer.Ordinal).Count(), entry.Parameters.Count);
             foreach (IndicatorParameterDescriptor parameter in entry.Parameters)
             {

@@ -41,7 +41,7 @@ internal static class McpHelpText
 
         options.Add((McpCommandLine.VersionToken, "Print the version and the supported MCP protocol versions, and exit. Cannot be combined with another argument."));
         options.Add((McpCommandLine.InitPortfolioToken, "Create the portfolio protocol marker for a data folder that has no saved portfolio, and exit. Cannot be combined with another argument. Do not use while an older StockAnalyzer application may be running on the same data folder."));
-        options.Add(($"{McpCommandLine.ExportChartsToken} [export-options]", "Run headless non-MCP batch chart export (--symbols or --group-id), print summary JSON to stdout, and exit. Cannot be combined with MCP server options."));
+        options.Add(($"{McpCommandLine.ExportChartsToken} [export-options]", "Run headless non-MCP batch chart export (--symbols or --group-id; supports sparklines, --start-date, --skip-unchanged, --export-indicators-separately, --file-name-suffix), print summary JSON to stdout, and exit. Cannot be combined with MCP server options."));
         options.Add((McpCommandLine.EnableExecutionToken, "Offer the opt-in execution tools: they train a model and run it in a temporary folder under current user privileges without OS/network sandboxing (nothing is saved under Data); listed below when this option is given."));
         options.Add((McpCommandLine.EnableDiscussionToken, "Offer the opt-in discussion tools: a volatile board in memory on which several AI agents talk about an analysis (nothing is saved under Data); listed below when this option is given."));
         options.Add((McpCommandLine.EnableNotesWriteToken, "Offer the opt-in note tools: create, read, update and move to the trash the user's Ticker Notes (the only change under Data is the notes database); listed below when this option is given."));
@@ -63,6 +63,7 @@ internal static class McpHelpText
             (McpCommandLine.ExitInitializationFailed.ToString(), "The portfolio ledger could not be initialized or a chart export batch reported failures."),
             (McpCommandLine.ExitInvalidConfiguration.ToString(), "A configured limit is outside its allowed band."),
             (McpCommandLine.ExitInvalidUsage.ToString(), "Wrong command-line arguments."),
+            (McpCommandLine.ExitDegradedRestart.ToString(), "Uncooperative timed-out tasks triggered degraded draining; restart the server."),
         });
 
         text.Append($"{NewLine}Tools (--help <tool> shows the arguments):{NewLine}");

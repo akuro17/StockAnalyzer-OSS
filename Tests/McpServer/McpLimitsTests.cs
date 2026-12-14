@@ -550,4 +550,66 @@ public class McpLimitsTests
         var ex = Assert.Throws<McpLimitsException>(() => McpLimitsContract.Validate(new McpLimits { ChartImageFontFamily = tooLong }));
         Assert.Equal(nameof(McpLimits.ChartImageFontFamily), ex.Key);
     }
+
+    [Fact]
+    public void ChartExportExtensionLimits_HaveExpectedDefaultsAndPassValidation()
+    {
+        var limits = new McpLimits();
+        McpLimitsContract.Validate(limits);
+
+        Assert.Equal(64, limits.MinCompactImageWidthPx);
+        Assert.Equal(20, limits.MinCompactImageHeightPx);
+        Assert.Equal(32_768, limits.CompactChartMaxPixels);
+        Assert.Equal(1_500, limits.MaxCompactChartExportImages);
+        Assert.Equal(2_000, limits.MaxChartExportGroupMembers);
+        Assert.Equal(115_200_000L, limits.MaxBatchTotalPixels);
+        Assert.Equal(4, limits.MaxChartExportParallelism);
+        Assert.Equal(4 * 1024 * 1024, limits.MaxManifestBytes);
+        Assert.Equal(0.5m, limits.MinLineBarSpacingPx);
+        Assert.Equal(5.0m, limits.CompactVerticalPaddingPercent);
+        Assert.Equal(2, limits.MinBarsToRenderNormalized);
+        Assert.Equal(60, limits.DefaultNormalizationBars);
+        Assert.Equal("#2E7D32", limits.DefaultBaselineAboveColor);
+        Assert.Equal("#C62828", limits.DefaultBaselineBelowColor);
+        Assert.Equal("#757575", limits.DefaultBaselineLineColor);
+    }
+
+    [Theory]
+    [InlineData(31)]
+    [InlineData(321)]
+    public void MinCompactImageWidthPx_RejectsOutOfBand(int value)
+    {
+        var ex = Assert.Throws<McpLimitsException>(() => McpLimitsContract.Validate(new McpLimits { MinCompactImageWidthPx = value }));
+        Assert.Equal(nameof(McpLimits.MinCompactImageWidthPx), ex.Key);
+    }
+
+    [Theory]
+    [InlineData(15)]
+    [InlineData(241)]
+    public void MinCompactImageHeightPx_RejectsOutOfBand(int value)
+    {
+        var ex = Assert.Throws<McpLimitsException>(() => McpLimitsContract.Validate(new McpLimits { MinCompactImageHeightPx = value }));
+        Assert.Equal(nameof(McpLimits.MinCompactImageHeightPx), ex.Key);
+    }
+
+    [Theory]
+    [InlineData("not-a-color")]
+    [InlineData("#002E7D32")]
+    [InlineData("")]
+    public void DefaultBaselineAboveColor_RejectsInvalidOrZeroAlphaHex(string invalidHex)
+    {
+        var ex = Assert.Throws<McpLimitsException>(() => McpLimitsContract.Validate(new McpLimits { DefaultBaselineAboveColor = invalidHex }));
+        Assert.Equal(nameof(McpLimits.DefaultBaselineAboveColor), ex.Key);
+    }
+
+    [Fact]
+    public void MinBarsToRenderNormalized_GreaterThanDefaultNormalizationBars_IsRejected()
+    {
+        var ex = Assert.Throws<McpLimitsException>(() => McpLimitsContract.Validate(new McpLimits
+        {
+            MinBarsToRenderNormalized = 20,
+            DefaultNormalizationBars = 10,
+        }));
+        Assert.Equal(nameof(McpLimits.MinBarsToRenderNormalized), ex.Key);
+    }
 }

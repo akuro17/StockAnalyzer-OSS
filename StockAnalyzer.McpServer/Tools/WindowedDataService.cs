@@ -11,12 +11,14 @@ namespace StockAnalyzer.McpServer.Tools;
 internal sealed class WindowedDataService : IDataService
 {
     private readonly CandleWindowLoader _loader;
+    private readonly CancellationToken _cancellationToken;
 
-    public WindowedDataService(CandleWindowLoader loader)
+    public WindowedDataService(CandleWindowLoader loader, CancellationToken cancellationToken = default)
     {
         _loader = loader;
+        _cancellationToken = cancellationToken;
     }
 
     public async Task<IReadOnlyList<CandleData>> LoadCandlesAsync(string symbol, TimeFrame timeFrame, int count = 100)
-        => (await _loader.LoadAsync(symbol, timeFrame, count, CancellationToken.None).ConfigureAwait(false)).Bars;
+        => (await _loader.LoadAsync(symbol, timeFrame, count, _cancellationToken).ConfigureAwait(false)).Bars;
 }

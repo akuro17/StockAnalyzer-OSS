@@ -62,6 +62,7 @@ internal sealed class GetCandlesTool : IMcpTool
             ? $"Round open, high, low and close to this many decimal places (0 to {SeriesOutputOptions.MaxDecimalPlaces}; away from zero at the midpoint). Volume is never rounded. Default {SeriesOutputOptions.DefaultCompactDecimalPlaces}."
             : $"Round open, high, low and close to this many decimal places (0 to {SeriesOutputOptions.MaxDecimalPlaces}; away from zero at the midpoint). Volume is never rounded. Default: prices as stored.", defaultValue: _compactDefaults ? SeriesOutputOptions.DefaultCompactDecimalPlaces : null, minimum: 0, maximum: SeriesOutputOptions.MaxDecimalPlaces)
         .Boolean(CompactRowsArgument, $"true returns 'candles' as an empty array and the bars as '{CandleColumnsKey}' plus '{CandleRowsKey}' (one row per bar, in the order of the columns). Default {(_compactDefaults ? "true" : "false")}.")
+        .Boolean(SymbolResolver.AllowUnregisteredArgument, "Accept symbols outside the ticker list when stored daily bars exist on disk (response includes a warnings entry; never fetches data). Default false.")
         .Build();
 
     public string? OutputSchemaJson => OutputSchema;
@@ -103,6 +104,7 @@ internal sealed class GetCandlesTool : IMcpTool
             .ObjectArray("candles", "OHLCV bars in chronological order; an empty array when compactRows is true.", candleItem, required: true)
             .StringArray(CandleColumnsKey, "Column names of every candleRows row; present only when compactRows is true.")
             .RowArray(CandleRowsKey, "One [timestamp, open, high, low, close, volume] row per bar, oldest first; present only when compactRows is true.")
+            .StringArray("warnings", "Advisories emitted when off-list stored bars are used via allowUnregistered.")
             .Build();
     }
 
@@ -110,7 +112,36 @@ internal sealed class GetCandlesTool : IMcpTool
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)
     {
-        string symbol = await _symbols.ResolveAsync(ToolArgs.String(arguments, SymbolArgument)!, SymbolArgument, cancellationToken).ConfigureAwait(false);
+        string rawSymbol = ToolArgs.String(arguments, SymbolArgument)!;
+        bool allowUnregistered = ToolArgs.Boolean(arguments, SymbolResolver.AllowUnregisteredArgument) ?? false;
+        string symbol;
+        bool isOffList;
+        if (!allowUnregistered)
+        {
+            symbol = await _symbols.ResolveAsync(rawSymbol, SymbolArgument, cancellationToken).ConfigureAwait(false);
+            isOffList = false;
+        }
+        else
+        {
+            SymbolRegistrationStatus status = await _symbols.ClassifyRegistrationAsync(rawSymbol, SymbolArgument, cancellationToken).ConfigureAwait(false);
+            if (status.IsRegistered)
+            {
+                symbol = status.CanonicalSymbol;
+                isOffList = false;
+            }
+            else if (status.SyntheticExpression is not null)
+            {
+                ResolvedSymbol resolved = await _symbols.ResolveStoredAsync(rawSymbol, SymbolArgument, cancellationToken).ConfigureAwait(false);
+                symbol = resolved.Symbol;
+                isOffList = !resolved.IsRegistered;
+            }
+            else
+            {
+                symbol = status.CanonicalSymbol;
+                isOffList = true;
+            }
+        }
+
         TimeFrame timeFrame = ToolArgs.SupportedTimeFrame(arguments, TimeFrameArgument);
         int count = ToolArgs.PositiveWithin(arguments, CountArgument, _limits.DefaultCandleCount, _limits.MaxCandlesPerRequest);
         DateOnly? start = ToolArgs.Date(arguments, StartDateArgument);
@@ -130,6 +161,10 @@ internal sealed class GetCandlesTool : IMcpTool
         // Read before the bars: a Sync can replace the stored file between the two reads, and a reference date read after the bars could be later than
         // the data behind them (a week would then look complete). Read first, it is never later, so the flag can only err towards "partial".
         DateTime? referenceDate = aggregated ? await _loader.ReferenceDateAsync(symbol, end, cancellationToken).ConfigureAwait(false) : null;
+        if (allowUnregistered && aggregated && referenceDate is null)
+        {
+            throw SymbolResolver.NotStored(symbol, SymbolArgument);
+        }
 
         List<CandleData> loaded;
         bool droppedLeadingBar;
@@ -142,6 +177,11 @@ internal sealed class GetCandlesTool : IMcpTool
         else
         {
             (loaded, droppedLeadingBar) = await _loader.LoadAsync(symbol, timeFrame, loadCount, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (allowUnregistered && loaded.Count == 0)
+        {
+            throw SymbolResolver.NotStored(symbol, SymbolArgument);
         }
 
         List<CandleData> selected = loaded;
@@ -237,6 +277,11 @@ internal sealed class GetCandlesTool : IMcpTool
                 }
 
                 writer.WriteEndArray();
+            }
+
+            if (isOffList)
+            {
+                ToolJson.WriteStringArray(writer, "warnings", new[] { SymbolResolver.OffListWarning(new[] { symbol }) });
             }
 
             writer.WriteEndObject();

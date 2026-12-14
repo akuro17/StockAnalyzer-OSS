@@ -535,7 +535,7 @@ internal static class DslIndicatorBindingCatalog
                 new(nameof(CoreCoppockCurveParameter.ShortRocPeriod), DslIndicatorParameterKind.Int),
                 new(nameof(CoreCoppockCurveParameter.WmaPeriod), DslIndicatorParameterKind.Int),
             },
-            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints) },
+            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Percent) },
             DslIndicatorCostClass.Light),
         new(
             "dpo",
@@ -549,7 +549,7 @@ internal static class DslIndicatorBindingCatalog
             IndicatorType.EfficiencyRatio,
             SeriesInput,
             new DslIndicatorParameter[] { new(nameof(CoreEfficiencyRatioParameter.Period), DslIndicatorParameterKind.Int) },
-            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints) },
+            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Ratio) },
             DslIndicatorCostClass.Light),
         new(
             "fdi",
@@ -560,7 +560,7 @@ internal static class DslIndicatorBindingCatalog
                 new(nameof(CoreFDIParameter.Period), DslIndicatorParameterKind.Int),
                 new(nameof(CoreFDIParameter.SmoothingPeriod), DslIndicatorParameterKind.Int),
             },
-            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints) },
+            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Dimensionless) },
             DslIndicatorCostClass.Medium),
         new(
             "ppo",
@@ -667,7 +667,7 @@ internal static class DslIndicatorBindingCatalog
             IndicatorType.Variance,
             SeriesInput,
             PeriodIntParameters,
-            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints) },
+            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Dimensionless) },
             DslIndicatorCostClass.Medium),
         new(
             "tsi",
@@ -681,9 +681,9 @@ internal static class DslIndicatorBindingCatalog
             },
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
-                new(nameof(CoreTsiIndicator.Signal), DslIndicatorUnit.IndexPoints),
-                new(nameof(CoreTsiIndicator.Histogram), DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Percent),
+                new(nameof(CoreTsiIndicator.Signal), DslIndicatorUnit.Percent),
+                new(nameof(CoreTsiIndicator.Histogram), DslIndicatorUnit.Percent),
             },
             DslIndicatorCostClass.Light),
         new(
@@ -715,7 +715,7 @@ internal static class DslIndicatorBindingCatalog
             IndicatorType.BollingerBandsRatio,
             SeriesInput,
             BollingerParameters,
-            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints) },
+            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Ratio) },
             DslIndicatorCostClass.Medium),
     };
 
@@ -729,10 +729,10 @@ internal static class DslIndicatorBindingCatalog
             new DslIndicatorParameter[] { new(nameof(CoreBipowerVariationParameter.Period), DslIndicatorParameterKind.Int) },
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreBipowerVariationIndicator.TotalVolatilitySeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreBipowerVariationIndicator.JumpComponentHistogramSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreBipowerVariationIndicator.JumpRatioSeriesName, DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Ratio),
+                new(CoreBipowerVariationIndicator.TotalVolatilitySeriesName, DslIndicatorUnit.Ratio),
+                new(CoreBipowerVariationIndicator.JumpComponentHistogramSeriesName, DslIndicatorUnit.Ratio),
+                new(CoreBipowerVariationIndicator.JumpRatioSeriesName, DslIndicatorUnit.Ratio),
             },
             DslIndicatorCostClass.Medium),
         new(
@@ -789,10 +789,10 @@ internal static class DslIndicatorBindingCatalog
             },
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreVarianceRatioIndicator.RandomWalkLineSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreVarianceRatioIndicator.ZStarStatisticSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreVarianceRatioIndicator.PValueSeriesName, DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Ratio),
+                new(CoreVarianceRatioIndicator.RandomWalkLineSeriesName, DslIndicatorUnit.Ratio),
+                new(CoreVarianceRatioIndicator.ZStarStatisticSeriesName, DslIndicatorUnit.Dimensionless),
+                new(CoreVarianceRatioIndicator.PValueSeriesName, DslIndicatorUnit.Ratio),
             },
             DslIndicatorCostClass.Medium),
         new(
@@ -811,7 +811,7 @@ internal static class DslIndicatorBindingCatalog
             IndicatorType.ZScore,
             SeriesInput,
             PeriodIntParameters,
-            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints) },
+            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Dimensionless) },
             DslIndicatorCostClass.Medium),
     };
 
@@ -857,9 +857,9 @@ internal static class DslIndicatorBindingCatalog
             },
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
-                new(nameof(CorePolarCycleAngularFrequencyIndicator.PhaseAngularVelocity), DslIndicatorUnit.IndexPoints),
-                new(nameof(CorePolarCycleAngularFrequencyIndicator.PhaseFrequencyError), DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Radians),
+                new(nameof(CorePolarCycleAngularFrequencyIndicator.PhaseAngularVelocity), DslIndicatorUnit.Radians),
+                new(nameof(CorePolarCycleAngularFrequencyIndicator.PhaseFrequencyError), DslIndicatorUnit.Radians),
             },
             DslIndicatorCostClass.Medium)
         {
@@ -879,10 +879,10 @@ internal static class DslIndicatorBindingCatalog
             },
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
-                new(nameof(CorePolarPhaseIndicator.NormalizedInPhase), DslIndicatorUnit.IndexPoints),
-                new(nameof(CorePolarPhaseIndicator.NormalizedQuadrature), DslIndicatorUnit.IndexPoints),
-                new(nameof(CorePolarPhaseIndicator.PhaseStability), DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Degrees),
+                new(nameof(CorePolarPhaseIndicator.NormalizedInPhase), DslIndicatorUnit.Dimensionless),
+                new(nameof(CorePolarPhaseIndicator.NormalizedQuadrature), DslIndicatorUnit.Dimensionless),
+                new(nameof(CorePolarPhaseIndicator.PhaseStability), DslIndicatorUnit.Degrees),
             },
             DslIndicatorCostClass.Medium)
         {
@@ -987,7 +987,7 @@ internal static class DslIndicatorBindingCatalog
             IndicatorType.CMF,
             HighLowCloseVolumeInput,
             PeriodIntParameters,
-            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints) },
+            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Ratio) },
             DslIndicatorCostClass.Medium),
         new(
             "eom",
@@ -1045,14 +1045,14 @@ internal static class DslIndicatorBindingCatalog
             IndicatorType.AmihudIlliquidity,
             SeriesVolumeInput,
             PeriodIntParameters,
-            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints) },
+            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Dimensionless) },
             DslIndicatorCostClass.Medium),
         new(
             "kyles_lambda",
             IndicatorType.KylesLambda,
             SeriesVolumeInput,
             PeriodIntParameters,
-            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints) },
+            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Dimensionless) },
             DslIndicatorCostClass.Medium),
     };
 
@@ -1082,7 +1082,7 @@ internal static class DslIndicatorBindingCatalog
             IndicatorType.DeMarker,
             HighLowCloseInput,
             PeriodIntParameters,
-            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints) },
+            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Ratio) },
             DslIndicatorCostClass.Medium),
         new(
             "fisher_transform",
@@ -1091,8 +1091,8 @@ internal static class DslIndicatorBindingCatalog
             PeriodIntParameters,
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
-                new(nameof(CoreFisherTransformIndicator.Signal), DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Dimensionless),
+                new(nameof(CoreFisherTransformIndicator.Signal), DslIndicatorUnit.Dimensionless),
             },
             DslIndicatorCostClass.Medium),
         new(
@@ -1172,7 +1172,7 @@ internal static class DslIndicatorBindingCatalog
                 new(nameof(CoreAcceleratorOscillatorParameter.SlowPeriod), DslIndicatorParameterKind.Int),
                 new(nameof(CoreAcceleratorOscillatorParameter.SmoothPeriod), DslIndicatorParameterKind.Int),
             },
-            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints) },
+            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.PriceNative) },
             DslIndicatorCostClass.Light),
         new(
             "awesome_oscillator",
@@ -1183,7 +1183,7 @@ internal static class DslIndicatorBindingCatalog
                 new(nameof(CoreAwesomeOscillatorParameter.FastPeriod), DslIndicatorParameterKind.Int),
                 new(nameof(CoreAwesomeOscillatorParameter.SlowPeriod), DslIndicatorParameterKind.Int),
             },
-            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints) },
+            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.PriceNative) },
             DslIndicatorCostClass.Light),
         new(
             "darvas_box_signal",
@@ -1225,7 +1225,7 @@ internal static class DslIndicatorBindingCatalog
                 new(nameof(CorePolarAmplitudeRatioParameter.MinPeriod), DslIndicatorParameterKind.Int),
                 new(nameof(CorePolarAmplitudeRatioParameter.MaxPeriod), DslIndicatorParameterKind.Int),
             },
-            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints) },
+            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Ratio) },
             DslIndicatorCostClass.Medium)
         {
             OrderConstraint = new DslIndicatorParameterOrder(LessIndex: 2, GreaterIndex: 3),
@@ -1242,8 +1242,8 @@ internal static class DslIndicatorBindingCatalog
             },
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
-                new(nameof(CoreSmiIndicator.SignalLine), DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Percent),
+                new(nameof(CoreSmiIndicator.SignalLine), DslIndicatorUnit.Percent),
             },
             DslIndicatorCostClass.Medium),
         new(
@@ -1276,7 +1276,7 @@ internal static class DslIndicatorBindingCatalog
             new DslIndicatorParameter[] { new(nameof(CoreAroonParameter.Period), DslIndicatorParameterKind.Int) },
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Percent),
                 new(nameof(CoreAroonIndicator.AroonUp), DslIndicatorUnit.Percent0To100),
                 new(nameof(CoreAroonIndicator.AroonDown), DslIndicatorUnit.Percent0To100),
             },
@@ -1318,7 +1318,7 @@ internal static class DslIndicatorBindingCatalog
                 new(IndicatorResult.MainSeriesName, DslIndicatorUnit.PriceNative),
                 new(nameof(CoreDonchianChannelIndicator.UpperBand), DslIndicatorUnit.PriceNative),
                 new(nameof(CoreDonchianChannelIndicator.LowerBand), DslIndicatorUnit.PriceNative),
-                new(nameof(CoreDonchianChannelIndicator.Position), DslIndicatorUnit.IndexPoints),
+                new(nameof(CoreDonchianChannelIndicator.Position), DslIndicatorUnit.Ratio),
             },
             DslIndicatorCostClass.Medium),
         new(
@@ -1340,9 +1340,9 @@ internal static class DslIndicatorBindingCatalog
             PeriodIntParameters,
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
-                new(nameof(CoreVortexIndicator.VIPlus), DslIndicatorUnit.IndexPoints),
-                new(nameof(CoreVortexIndicator.VIMinus), DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Ratio),
+                new(nameof(CoreVortexIndicator.VIPlus), DslIndicatorUnit.Ratio),
+                new(nameof(CoreVortexIndicator.VIMinus), DslIndicatorUnit.Ratio),
             },
             DslIndicatorCostClass.Medium),
     };
@@ -1465,7 +1465,7 @@ internal static class DslIndicatorBindingCatalog
             IndicatorType.BOP,
             OpenHighLowCloseInput,
             Array.Empty<DslIndicatorParameter>(),
-            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints) },
+            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Ratio) },
             DslIndicatorCostClass.Light),
         new(
             "qstick",
@@ -1481,8 +1481,8 @@ internal static class DslIndicatorBindingCatalog
             PeriodIntParameters,
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
-                new(nameof(CoreRviIndicator.SignalLine), DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Ratio),
+                new(nameof(CoreRviIndicator.SignalLine), DslIndicatorUnit.Ratio),
             },
             DslIndicatorCostClass.Medium),
         new(
@@ -1495,7 +1495,7 @@ internal static class DslIndicatorBindingCatalog
                 new(nameof(CoreGarmanKlassVolatilityParameter.Annualize), DslIndicatorParameterKind.Bool),
                 new(nameof(CoreGarmanKlassVolatilityParameter.PeriodsPerYear), DslIndicatorParameterKind.Int),
             },
-            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints) },
+            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Ratio) },
             DslIndicatorCostClass.Medium),
         new(
             "rogers_satchell_volatility",
@@ -1559,8 +1559,8 @@ internal static class DslIndicatorBindingCatalog
             new DslIndicatorOutput[]
             {
                 new(IndicatorResult.MainSeriesName, DslIndicatorUnit.SameAsInput),
-                new(nameof(CoreClothoidMovingAverageIndicator.EffectiveLag), DslIndicatorUnit.IndexPoints),
-                new(nameof(CoreClothoidMovingAverageIndicator.EffectiveSampleSize), DslIndicatorUnit.IndexPoints),
+                new(nameof(CoreClothoidMovingAverageIndicator.EffectiveLag), DslIndicatorUnit.PeriodCount),
+                new(nameof(CoreClothoidMovingAverageIndicator.EffectiveSampleSize), DslIndicatorUnit.PeriodCount),
             },
             DslIndicatorCostClass.Medium),
         new(
@@ -1575,10 +1575,10 @@ internal static class DslIndicatorBindingCatalog
             },
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreClothoidOscillatorIndicator.SignalSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreClothoidOscillatorIndicator.HistogramSeriesName, DslIndicatorUnit.IndexPoints),
-                new(nameof(CoreClothoidOscillatorIndicator.RawCurvatureRate), DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Dimensionless),
+                new(CoreClothoidOscillatorIndicator.SignalSeriesName, DslIndicatorUnit.Dimensionless),
+                new(CoreClothoidOscillatorIndicator.HistogramSeriesName, DslIndicatorUnit.Dimensionless),
+                new(nameof(CoreClothoidOscillatorIndicator.RawCurvatureRate), DslIndicatorUnit.Dimensionless),
             },
             DslIndicatorCostClass.Medium),
         new(
@@ -1612,7 +1612,7 @@ internal static class DslIndicatorBindingCatalog
                 new(nameof(CoreKurtosisParameter.Period), DslIndicatorParameterKind.Int),
                 new(nameof(CoreKurtosisParameter.UseLogReturn), DslIndicatorParameterKind.Bool),
             },
-            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints) },
+            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Dimensionless) },
             DslIndicatorCostClass.Medium),
         new(
             "skewness",
@@ -1623,7 +1623,7 @@ internal static class DslIndicatorBindingCatalog
                 new(nameof(CoreSkewnessParameter.Period), DslIndicatorParameterKind.Int),
                 new(nameof(CoreSkewnessParameter.UseLogReturn), DslIndicatorParameterKind.Bool),
             },
-            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints) },
+            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Dimensionless) },
             DslIndicatorCostClass.Medium),
         new(
             "skewness_kurtosis",
@@ -1636,8 +1636,8 @@ internal static class DslIndicatorBindingCatalog
             },
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreSkewnessKurtosisIndicator.ExcessKurtosisSeriesName, DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Dimensionless),
+                new(CoreSkewnessKurtosisIndicator.ExcessKurtosisSeriesName, DslIndicatorUnit.Dimensionless),
             },
             DslIndicatorCostClass.Medium),
         new(
@@ -1661,7 +1661,7 @@ internal static class DslIndicatorBindingCatalog
             IndicatorType.CVaR,
             SeriesInput,
             VarConfidenceParameters,
-            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints) },
+            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Ratio) },
             DslIndicatorCostClass.Medium),
         new(
             "cornish_fisher_var",
@@ -1674,9 +1674,9 @@ internal static class DslIndicatorBindingCatalog
             },
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreCornishFisherVarIndicator.GaussianVarSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreCornishFisherVarIndicator.ProbabilisticSharpeRatioSeriesName, DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Ratio),
+                new(CoreCornishFisherVarIndicator.GaussianVarSeriesName, DslIndicatorUnit.Ratio),
+                new(CoreCornishFisherVarIndicator.ProbabilisticSharpeRatioSeriesName, DslIndicatorUnit.Ratio),
             },
             DslIndicatorCostClass.Medium),
         new(
@@ -1690,10 +1690,10 @@ internal static class DslIndicatorBindingCatalog
             },
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreDownsideDeviationIndicator.UpsideDeviationSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreDownsideDeviationIndicator.RollingSortinoSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreDownsideDeviationIndicator.SemivarianceAsymmetrySeriesName, DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Ratio),
+                new(CoreDownsideDeviationIndicator.UpsideDeviationSeriesName, DslIndicatorUnit.Ratio),
+                new(CoreDownsideDeviationIndicator.RollingSortinoSeriesName, DslIndicatorUnit.Dimensionless),
+                new(CoreDownsideDeviationIndicator.SemivarianceAsymmetrySeriesName, DslIndicatorUnit.Ratio),
             },
             DslIndicatorCostClass.Medium),
         new(
@@ -1731,14 +1731,14 @@ internal static class DslIndicatorBindingCatalog
                 new(nameof(CoreRollingSharpeParameter.PeriodsPerYear), DslIndicatorParameterKind.Int),
                 new(nameof(CoreRollingSharpeParameter.AnnualRiskFreeRate), DslIndicatorParameterKind.Decimal),
             },
-            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints) },
+            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Ratio) },
             DslIndicatorCostClass.Medium),
         new(
             "var",
             IndicatorType.VaR,
             SeriesInput,
             VarConfidenceParameters,
-            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints) },
+            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Ratio) },
             DslIndicatorCostClass.Medium),
     };
 
@@ -1759,9 +1759,9 @@ internal static class DslIndicatorBindingCatalog
             },
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
-                new(nameof(CoreHilbertSineIndicator.Sine), DslIndicatorUnit.IndexPoints),
-                new(nameof(CoreHilbertSineIndicator.LeadSine), DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Dimensionless),
+                new(nameof(CoreHilbertSineIndicator.Sine), DslIndicatorUnit.Dimensionless),
+                new(nameof(CoreHilbertSineIndicator.LeadSine), DslIndicatorUnit.Dimensionless),
             },
             DslIndicatorCostClass.Light)
         {
@@ -1781,7 +1781,7 @@ internal static class DslIndicatorBindingCatalog
             },
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.PeriodCount),
                 new(nameof(CoreHilbertTransformIndicator.InPhase), DslIndicatorUnit.SameAsInput),
                 new(nameof(CoreHilbertTransformIndicator.Quadrature), DslIndicatorUnit.SameAsInput),
             },
@@ -1971,8 +1971,8 @@ internal static class DslIndicatorBindingCatalog
             },
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
-                new(nameof(CoreFFTCycleIndicator.CycleStrength), DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.PeriodCount),
+                new(nameof(CoreFFTCycleIndicator.CycleStrength), DslIndicatorUnit.Ratio),
                 new(nameof(CoreFFTCycleIndicator.Oscillator), DslIndicatorUnit.SameAsInput),
             },
             DslIndicatorCostClass.Heavy),
@@ -2029,12 +2029,12 @@ internal static class DslIndicatorBindingCatalog
             },
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
-                new(nameof(CoreIfftInstantaneousPhaseIndicator.SineWave), DslIndicatorUnit.IndexPoints),
-                new(nameof(CoreIfftInstantaneousPhaseIndicator.LeadSine), DslIndicatorUnit.IndexPoints),
-                new(nameof(CoreIfftInstantaneousPhaseIndicator.PhaseDelta), DslIndicatorUnit.IndexPoints),
-                new(nameof(CoreIfftInstantaneousPhaseIndicator.LocalPeriod), DslIndicatorUnit.IndexPoints),
-                new(nameof(CoreIfftInstantaneousPhaseIndicator.PhaseStability), DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Degrees),
+                new(nameof(CoreIfftInstantaneousPhaseIndicator.SineWave), DslIndicatorUnit.Dimensionless),
+                new(nameof(CoreIfftInstantaneousPhaseIndicator.LeadSine), DslIndicatorUnit.Dimensionless),
+                new(nameof(CoreIfftInstantaneousPhaseIndicator.PhaseDelta), DslIndicatorUnit.Degrees),
+                new(nameof(CoreIfftInstantaneousPhaseIndicator.LocalPeriod), DslIndicatorUnit.PeriodCount),
+                new(nameof(CoreIfftInstantaneousPhaseIndicator.PhaseStability), DslIndicatorUnit.Degrees),
             },
             DslIndicatorCostClass.Heavy),
     };
@@ -2071,8 +2071,8 @@ internal static class DslIndicatorBindingCatalog
                 new(IndicatorResult.MainSeriesName, DslIndicatorUnit.SameAsInput),
                 new(CoreSSACycleIndicator.InPhaseSeriesName, DslIndicatorUnit.SameAsInput),
                 new(CoreSSACycleIndicator.QuadratureSeriesName, DslIndicatorUnit.SameAsInput),
-                new(CoreSSACycleIndicator.PhaseSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreSSACycleIndicator.DominantPeriodSeriesName, DslIndicatorUnit.IndexPoints),
+                new(CoreSSACycleIndicator.PhaseSeriesName, DslIndicatorUnit.Radians),
+                new(CoreSSACycleIndicator.DominantPeriodSeriesName, DslIndicatorUnit.PeriodCount),
             },
             DslIndicatorCostClass.Heavy),
         new(
@@ -2085,7 +2085,7 @@ internal static class DslIndicatorBindingCatalog
                 new(nameof(CoreSSAEntropyParameter.EmbeddingDimension), DslIndicatorParameterKind.Int),
                 new(nameof(CoreSSAEntropyParameter.DetrendMode), DslIndicatorParameterKind.Enum),
             },
-            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints) },
+            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Ratio) },
             DslIndicatorCostClass.Heavy),
         new(
             "ssa_residual_band",
@@ -2121,10 +2121,10 @@ internal static class DslIndicatorBindingCatalog
             },
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Dimensionless),
                 new(CoreSSASNRIndicator.SignalPuritySeriesName, DslIndicatorUnit.Percent0To100),
-                new(CoreSSASNRIndicator.ThresholdHighScoreSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreSSASNRIndicator.ThresholdLowScoreSeriesName, DslIndicatorUnit.IndexPoints),
+                new(CoreSSASNRIndicator.ThresholdHighScoreSeriesName, DslIndicatorUnit.Dimensionless),
+                new(CoreSSASNRIndicator.ThresholdLowScoreSeriesName, DslIndicatorUnit.Dimensionless),
             },
             DslIndicatorCostClass.Heavy)
         {
@@ -2149,7 +2149,7 @@ internal static class DslIndicatorBindingCatalog
             new DslIndicatorOutput[]
             {
                 new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Percent0To100),
-                new(nameof(CoreAdaptiveRsiIndicator.DominantPeriod), DslIndicatorUnit.IndexPoints),
+                new(nameof(CoreAdaptiveRsiIndicator.DominantPeriod), DslIndicatorUnit.PeriodCount),
             },
             DslIndicatorCostClass.Heavy)
         {
@@ -2169,9 +2169,9 @@ internal static class DslIndicatorBindingCatalog
             },
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreAutocorrelationIndicator.DominantPeriodSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreAutocorrelationIndicator.RawPeriodSeriesName, DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Ratio),
+                new(CoreAutocorrelationIndicator.DominantPeriodSeriesName, DslIndicatorUnit.PeriodCount),
+                new(CoreAutocorrelationIndicator.RawPeriodSeriesName, DslIndicatorUnit.PeriodCount),
             },
             DslIndicatorCostClass.Heavy)
         {
@@ -2207,9 +2207,9 @@ internal static class DslIndicatorBindingCatalog
             },
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CorePacfIndicator.UpperConfidenceBandSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CorePacfIndicator.LowerConfidenceBandSeriesName, DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Ratio),
+                new(CorePacfIndicator.UpperConfidenceBandSeriesName, DslIndicatorUnit.Ratio),
+                new(CorePacfIndicator.LowerConfidenceBandSeriesName, DslIndicatorUnit.Ratio),
             },
             DslIndicatorCostClass.Medium),
         new(
@@ -2226,10 +2226,10 @@ internal static class DslIndicatorBindingCatalog
             },
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Dimensionless),
                 new(CoreSSAAnomalyIndicator.AnomalyStateSeriesName, DslIndicatorUnit.SignalFlag),
-                new(CoreSSAAnomalyIndicator.EnterThresholdSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreSSAAnomalyIndicator.ExitThresholdSeriesName, DslIndicatorUnit.IndexPoints),
+                new(CoreSSAAnomalyIndicator.EnterThresholdSeriesName, DslIndicatorUnit.Dimensionless),
+                new(CoreSSAAnomalyIndicator.ExitThresholdSeriesName, DslIndicatorUnit.Dimensionless),
             },
             DslIndicatorCostClass.VeryHeavy),
         new(
@@ -2246,7 +2246,7 @@ internal static class DslIndicatorBindingCatalog
             {
                 new(IndicatorResult.MainSeriesName, DslIndicatorUnit.SameAsInput),
                 new(CoreSSASqueezeIndicator.SqueezeStatusSeriesName, DslIndicatorUnit.BooleanFlag),
-                new(CoreSSASqueezeIndicator.SqueezeRatioSeriesName, DslIndicatorUnit.IndexPoints),
+                new(CoreSSASqueezeIndicator.SqueezeRatioSeriesName, DslIndicatorUnit.Ratio),
             },
             DslIndicatorCostClass.Heavy),
     };
@@ -2266,10 +2266,10 @@ internal static class DslIndicatorBindingCatalog
             },
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreAdfStationarityIndicator.CriticalValue5PctSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreAdfStationarityIndicator.HalfLifeSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreAdfStationarityIndicator.RhoSeriesName, DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Dimensionless),
+                new(CoreAdfStationarityIndicator.CriticalValue5PctSeriesName, DslIndicatorUnit.Dimensionless),
+                new(CoreAdfStationarityIndicator.HalfLifeSeriesName, DslIndicatorUnit.PeriodCount),
+                new(CoreAdfStationarityIndicator.RhoSeriesName, DslIndicatorUnit.Dimensionless),
             },
             DslIndicatorCostClass.Heavy),
         new(
@@ -2286,9 +2286,9 @@ internal static class DslIndicatorBindingCatalog
             },
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreEntropyIndicator.PermutationEntropySeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreEntropyIndicator.SampleEntropySeriesName, DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Ratio),
+                new(CoreEntropyIndicator.PermutationEntropySeriesName, DslIndicatorUnit.Ratio),
+                new(CoreEntropyIndicator.SampleEntropySeriesName, DslIndicatorUnit.Dimensionless),
             },
             DslIndicatorCostClass.Heavy),
         new(
@@ -2303,11 +2303,11 @@ internal static class DslIndicatorBindingCatalog
             },
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreHurstExponentIndicator.ModifiedHurstSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreHurstExponentIndicator.VarianceRatioSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreHurstExponentIndicator.VarianceRatioZScoreSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreHurstExponentIndicator.DfaAlphaSeriesName, DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Dimensionless),
+                new(CoreHurstExponentIndicator.ModifiedHurstSeriesName, DslIndicatorUnit.Dimensionless),
+                new(CoreHurstExponentIndicator.VarianceRatioSeriesName, DslIndicatorUnit.Ratio),
+                new(CoreHurstExponentIndicator.VarianceRatioZScoreSeriesName, DslIndicatorUnit.Dimensionless),
+                new(CoreHurstExponentIndicator.DfaAlphaSeriesName, DslIndicatorUnit.Dimensionless),
             },
             DslIndicatorCostClass.Heavy),
         new(
@@ -2322,9 +2322,9 @@ internal static class DslIndicatorBindingCatalog
             },
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreJarqueBeraIndicator.SignificanceLevelSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreJarqueBeraIndicator.JBStatisticSeriesName, DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Ratio),
+                new(CoreJarqueBeraIndicator.SignificanceLevelSeriesName, DslIndicatorUnit.Ratio),
+                new(CoreJarqueBeraIndicator.JBStatisticSeriesName, DslIndicatorUnit.Dimensionless),
             },
             DslIndicatorCostClass.Medium),
         new(
@@ -2338,9 +2338,9 @@ internal static class DslIndicatorBindingCatalog
             },
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreKpssStationarityIndicator.CriticalValue5PctSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreKpssStationarityIndicator.CriticalValue1PctSeriesName, DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Dimensionless),
+                new(CoreKpssStationarityIndicator.CriticalValue5PctSeriesName, DslIndicatorUnit.Dimensionless),
+                new(CoreKpssStationarityIndicator.CriticalValue1PctSeriesName, DslIndicatorUnit.Dimensionless),
             },
             DslIndicatorCostClass.Heavy),
         new(
@@ -2355,9 +2355,9 @@ internal static class DslIndicatorBindingCatalog
             },
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreLjungBoxQIndicator.SignificanceLevelSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreLjungBoxQIndicator.QStatisticSeriesName, DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Ratio),
+                new(CoreLjungBoxQIndicator.SignificanceLevelSeriesName, DslIndicatorUnit.Ratio),
+                new(CoreLjungBoxQIndicator.QStatisticSeriesName, DslIndicatorUnit.Dimensionless),
             },
             DslIndicatorCostClass.Heavy),
     };
@@ -2376,7 +2376,7 @@ internal static class DslIndicatorBindingCatalog
                 new(nameof(CoreKlDivergenceParameter.UseLogReturn), DslIndicatorParameterKind.Bool),
                 new(nameof(CoreKlDivergenceParameter.BinCount), DslIndicatorParameterKind.Int),
             },
-            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints) },
+            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Dimensionless) },
             DslIndicatorCostClass.Heavy),
         new(
             "ks_two_sample_test",
@@ -2390,8 +2390,8 @@ internal static class DslIndicatorBindingCatalog
             },
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreKsTwoSampleTestIndicator.PValueSeriesName, DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Dimensionless),
+                new(CoreKsTwoSampleTestIndicator.PValueSeriesName, DslIndicatorUnit.Ratio),
             },
             DslIndicatorCostClass.Heavy),
         new(
@@ -2406,8 +2406,8 @@ internal static class DslIndicatorBindingCatalog
             },
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreMannWhitneyUTestIndicator.PValueSeriesName, DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Dimensionless),
+                new(CoreMannWhitneyUTestIndicator.PValueSeriesName, DslIndicatorUnit.Ratio),
             },
             DslIndicatorCostClass.Heavy),
         new(
@@ -2422,8 +2422,8 @@ internal static class DslIndicatorBindingCatalog
             },
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreOneSampleTTestIndicator.PValueSeriesName, DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Dimensionless),
+                new(CoreOneSampleTTestIndicator.PValueSeriesName, DslIndicatorUnit.Ratio),
             },
             DslIndicatorCostClass.Medium),
         new(
@@ -2438,8 +2438,8 @@ internal static class DslIndicatorBindingCatalog
             },
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreTwoSampleTTestIndicator.PValueSeriesName, DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Dimensionless),
+                new(CoreTwoSampleTTestIndicator.PValueSeriesName, DslIndicatorUnit.Ratio),
             },
             DslIndicatorCostClass.Heavy),
         new(
@@ -2451,7 +2451,7 @@ internal static class DslIndicatorBindingCatalog
                 new(nameof(CoreFrechetOscillatorParameter.Period), DslIndicatorParameterKind.Int),
                 new(nameof(CoreFrechetOscillatorParameter.Lag), DslIndicatorParameterKind.Int),
             },
-            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints) },
+            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Dimensionless) },
             DslIndicatorCostClass.Heavy),
         new(
             "structural_dtw",
@@ -2463,7 +2463,7 @@ internal static class DslIndicatorBindingCatalog
                 new(nameof(CoreStructuralDtwParameter.Lag), DslIndicatorParameterKind.Int),
                 new(nameof(CoreStructuralDtwParameter.WarpingRadius), DslIndicatorParameterKind.Int),
             },
-            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints) },
+            new DslIndicatorOutput[] { new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Dimensionless) },
             DslIndicatorCostClass.VeryHeavy),
     };
 
@@ -2499,11 +2499,11 @@ internal static class DslIndicatorBindingCatalog
             },
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreBocpdIndicator.ExpectedRunLengthSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreBocpdIndicator.MapRunLengthSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreBocpdIndicator.CusumUpSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreBocpdIndicator.CusumDownSeriesName, DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Ratio),
+                new(CoreBocpdIndicator.ExpectedRunLengthSeriesName, DslIndicatorUnit.PeriodCount),
+                new(CoreBocpdIndicator.MapRunLengthSeriesName, DslIndicatorUnit.PeriodCount),
+                new(CoreBocpdIndicator.CusumUpSeriesName, DslIndicatorUnit.Dimensionless),
+                new(CoreBocpdIndicator.CusumDownSeriesName, DslIndicatorUnit.Dimensionless),
             },
             DslIndicatorCostClass.VeryHeavy),
         new(
@@ -2583,8 +2583,8 @@ internal static class DslIndicatorBindingCatalog
             new DslIndicatorOutput[]
             {
                 new(IndicatorResult.MainSeriesName, DslIndicatorUnit.SameAsInput),
-                new(CoreNonlinearRegressionIndicator.ParameterBSeriesName, DslIndicatorUnit.IndexPoints),
-                new(CoreNonlinearRegressionIndicator.RSquaredSeriesName, DslIndicatorUnit.IndexPoints),
+                new(CoreNonlinearRegressionIndicator.ParameterBSeriesName, DslIndicatorUnit.Dimensionless),
+                new(CoreNonlinearRegressionIndicator.RSquaredSeriesName, DslIndicatorUnit.Ratio),
             },
             DslIndicatorCostClass.Heavy),
         new(
@@ -2614,7 +2614,7 @@ internal static class DslIndicatorBindingCatalog
                 new(IndicatorResult.MainSeriesName, DslIndicatorUnit.SameAsInput),
                 new(CoreTheilSenRegressionIndicator.UpperBandSeriesName, DslIndicatorUnit.SameAsInput),
                 new(CoreTheilSenRegressionIndicator.LowerBandSeriesName, DslIndicatorUnit.SameAsInput),
-                new(CoreTheilSenRegressionIndicator.SlopeSeriesName, DslIndicatorUnit.IndexPoints),
+                new(CoreTheilSenRegressionIndicator.SlopeSeriesName, DslIndicatorUnit.PriceNative),
                 new(CoreTheilSenRegressionIndicator.InterceptSeriesName, DslIndicatorUnit.SameAsInput),
             },
             DslIndicatorCostClass.Heavy),
@@ -2632,8 +2632,8 @@ internal static class DslIndicatorBindingCatalog
             },
             new DslIndicatorOutput[]
             {
-                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.IndexPoints),
-                new(nameof(CoreKstIndicator.Signal), DslIndicatorUnit.IndexPoints),
+                new(IndicatorResult.MainSeriesName, DslIndicatorUnit.Percent),
+                new(nameof(CoreKstIndicator.Signal), DslIndicatorUnit.Percent),
             },
             DslIndicatorCostClass.Medium),
         new(

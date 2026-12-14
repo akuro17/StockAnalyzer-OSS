@@ -573,4 +573,68 @@ public sealed class McpServerHostTests
         Assert.Equal(string.Empty, line1?.Text);
         Assert.StartsWith("\uFEFF", line2?.Text);
     }
+
+    [Fact]
+    public async Task InProcess_DegradedDrainingShutdownReturnsExitDegradedRestart75_WhileEofReturnsZero()
+    {
+        using var started = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        var stuck = new FakeTool("sa_stuck_host", (_, _) =>
+        {
+            started.Set();
+            release.Wait();
+            return Task.FromResult("{}");
+        });
+        var limits = new McpLimits
+        {
+            ToolTimeoutSeconds = 1,
+            HeavyToolTimeoutSeconds = 1,
+            QueueWaitSeconds = 1,
+            MaxConcurrentReadOnlyCalls = 1,
+            MaxAbandonedCalls = 1,
+        };
+        var logWriter = new StringWriter();
+        var log = new LogSink(logWriter);
+        using var degradedShutdown = new CancellationTokenSource();
+        using var executor = new StockAnalyzer.McpServer.Execution.ToolExecutor(
+            limits,
+            new ErrorMessageSanitizer(Array.Empty<string?>()),
+            log,
+            onDegradedDraining: () => degradedShutdown.Cancel());
+        var dispatcher = new StockAnalyzer.McpServer.Protocol.McpMessageDispatcher(
+            log,
+            new StockAnalyzer.McpServer.Tools.McpToolRegistry(new IMcpTool[] { stuck }),
+            executor);
+
+        using var serverPipe = new AnonymousPipeServerStream(PipeDirection.Out);
+        using var clientPipe = new AnonymousPipeClientStream(PipeDirection.In, serverPipe.ClientSafePipeHandle);
+        var output = new MemoryStream();
+        Task<int> host = McpServerHost.RunAsync(
+            clientPipe,
+            output,
+            dispatcher,
+            1 << 20,
+            log,
+            CancellationToken.None,
+            degradedShutdown.Token,
+            () => executor.IsDegradedDraining);
+
+        try
+        {
+            byte[] initBytes = new UTF8Encoding(false).GetBytes(McpTestSupport.InitializeMessage + "\n");
+            await serverPipe.WriteAsync(initBytes);
+            byte[] callBytes = new UTF8Encoding(false).GetBytes(McpTestSupport.CallMessage(11, "sa_stuck_host") + "\n");
+            await serverPipe.WriteAsync(callBytes);
+            Assert.True(started.Wait(TimeSpan.FromSeconds(5)));
+
+            int exitCode = await host.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(StockAnalyzer.McpServer.CommandLine.McpCommandLine.ExitDegradedRestart, exitCode);
+            Assert.Equal(75, exitCode);
+            Assert.Contains("Degraded draining active", logWriter.ToString());
+        }
+        finally
+        {
+            release.Set();
+        }
+    }
 }

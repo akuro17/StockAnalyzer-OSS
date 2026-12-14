@@ -274,7 +274,7 @@ internal static class PortfolioWriteToolSupport
 
     private static ToolException NotReady()
         => new(ToolErrorCodes.DataUnavailable, "The portfolio ledger is not ready for external writes.", null,
-            "Start the current StockAnalyzer application once so it initializes the portfolio protocol marker, then retry.");
+            "Start the current StockAnalyzer application once, or run 'StockAnalyzer.McpServer --init-portfolio' on a data folder with no saved portfolio, so it initializes the portfolio protocol marker, then retry.");
 
     private static ToolException Busy()
         => new(ToolErrorCodes.ServerBusy, "The portfolio ledger is locked by another process.", null, "Retry in a moment.");

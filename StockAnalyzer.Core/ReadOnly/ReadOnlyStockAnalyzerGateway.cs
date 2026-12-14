@@ -100,6 +100,47 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
         return AsOfCandleWindow.Build(daily, endDate, timeFrame, count);
     }
 
+    public async Task<CandleRangeLoadResult> GetCandlesInRangeAsync(
+        string symbol,
+        TimeFrame timeFrame,
+        DateOnly startDate,
+        DateOnly endDate,
+        int lookbackBars,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        string canonical = RequireCanonical(symbol);
+        RequireSupportedTimeFrame(timeFrame);
+        if (startDate > endDate)
+        {
+            throw new ArgumentOutOfRangeException(nameof(startDate), startDate, "Start date must be on or before end date.");
+        }
+
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(lookbackBars);
+
+        IReadOnlyList<CandleData> daily = await new TimeFrameManager(_dataService)
+            .GetCandlesAsync(canonical, TimeFrame.D1, 0, cancellationToken)
+            .ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        IReadOnlyList<CandleData> cutDaily = AsOfCandleWindow.CutAt(daily, endDate);
+        IReadOnlyList<CandleData> allAggregated = TimeFrameAggregator.AggregateToPeriodStart(cutDaily, timeFrame);
+
+        bool hasOlder = allAggregated.Count > lookbackBars;
+        if (!hasOlder)
+        {
+            return new CandleRangeLoadResult(allAggregated, HasOlderBarsBeforeLookback: false);
+        }
+
+        var tail = new CandleData[lookbackBars];
+        int startIndex = allAggregated.Count - lookbackBars;
+        for (int i = 0; i < lookbackBars; i++)
+        {
+            tail[i] = allAggregated[startIndex + i];
+        }
+
+        return new CandleRangeLoadResult(tail, HasOlderBarsBeforeLookback: true);
+    }
+
     private static void RequireSupportedTimeFrame(TimeFrame timeFrame)
     {
         if (!ReadOnlyGatewayContract.SupportedTimeFrames.Contains(timeFrame))

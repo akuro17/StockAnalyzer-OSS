@@ -88,6 +88,41 @@ public class WorkspaceCoordinatorTests : IDisposable
 
         // Assert: Main indicators initialized with SMA & Volume auto-enabled
         Assert.Empty(vm.GetIndicators());
+        Assert.Equal(1, ((MockLayoutTarget)vm).InitializeDefaultPanelTabsCallCount);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("{corrupt-json")]
+    [InlineData("{\"SchemaVersion\":999}")]
+    public async Task InitializeWorkspace_EmptyUnreadableOrNewerSchema_InitializesDefaultPanelTabs(string fileContent)
+    {
+        var vm = new MockLayoutTarget();
+        _coordinator.Bind(vm);
+        await File.WriteAllTextAsync(_testWorkspacePath, fileContent);
+
+        await _coordinator.InitializeWorkspaceAsync();
+
+        Assert.Equal(1, vm.InitializeDefaultPanelTabsCallCount);
+        Assert.True(vm.IsLeftPanelVisible);
+        Assert.True(vm.IsRightPanelVisible);
+        Assert.True(vm.IsBottomPanelVisible);
+    }
+
+    [Fact]
+    public async Task InitializeWorkspace_ExceptionDuringApplyPanelTabs_CatchFallbackDoesNotInitializeDefaultPanelTabs()
+    {
+        var settings = new WorkspaceSettings { SelectedTicker = "MSFT" };
+        settings.PanelTabIds["Left"] = new System.Collections.Generic.List<string> { "TickerList" };
+        await _serializationService.SaveAsync(settings, _testWorkspacePath);
+
+        var vm = new MockLayoutTarget { ApplyPanelTabsFailure = new InvalidOperationException("injected failure") };
+        _coordinator.Bind(vm);
+
+        await _coordinator.InitializeWorkspaceAsync();
+
+        Assert.Equal(0, vm.InitializeDefaultPanelTabsCallCount);
+        Assert.Equal(AutoSaveLock.RestoreAnomaly, _stateStore.AutoSaveLock);
     }
 
     [Fact]
@@ -982,7 +1017,9 @@ public class WorkspaceCoordinatorTests : IDisposable
         public System.Collections.ObjectModel.ObservableCollection<WorkspaceViewItem> TopPanelTabs { get; } = new();
         public System.Collections.ObjectModel.ObservableCollection<WorkspaceViewItem> BottomPanelTabs { get; } = new();
         public string? SelectedTicker { get; set; }
+        public int InitializeDefaultPanelTabsCallCount { get; private set; }
         public void ApplyPanelTabs(WorkspaceSettings settings) { if (ApplyPanelTabsFailure != null) throw ApplyPanelTabsFailure; }
+        public void InitializeDefaultPanelTabs() => InitializeDefaultPanelTabsCallCount++;
         public void RestoreDetachedTabs(WorkspaceSettings settings) { }
         public void SetTimeframe(TimeframeType timeframe) { }
         public void RestoreChartSettings(WorkspaceSettings settings) { }

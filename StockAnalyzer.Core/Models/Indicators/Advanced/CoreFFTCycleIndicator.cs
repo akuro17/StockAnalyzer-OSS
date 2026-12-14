@@ -13,6 +13,7 @@ public class CoreFFTCycleIndicator : CoreProfileAwareIndicatorBase
     public int WindowSize { get; set; } = IndicatorDefaultConstants.FftCycleDefaultWindowSize;
     public override string Name => $"FFT Cycle ({WindowSize})";
     public override bool IsOverlay => false;
+    public override PriceType PriceSource { get; set; } = PriceType.Median;
 
     public override IndicatorResourceMetadata ResourceMetadata { get; } =
         new(IndicatorComplexityClass.LogLinear, BytesPerElement: 64, SafePeriodHardCap: 16_384);
@@ -68,7 +69,7 @@ public class CoreFFTCycleIndicator : CoreProfileAwareIndicatorBase
     private IIndicatorResult CalculateFromSamples(IReadOnlyList<CoreCandleData> candles, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var samples = PriceDataHelper.ExtractDoubleSeries(candles, PriceType.Median);
+        var samples = PriceDataHelper.ExtractDoubleSeries(candles, PriceSource);
 
         var cycle = new double[samples.Length];
         var strength = new double[samples.Length];

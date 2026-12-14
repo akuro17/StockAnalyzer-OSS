@@ -16,11 +16,12 @@ Returns the state of a job started with sa_start_training, sa_start_rl_training,
 
 ```json
 {
-  "jobId": "00000000-0000-0000-0000-000000000000"
+  "jobId": "20260101-120000000-abcdef12"
 }
 ```
 
 ## Common Errors
 
 - `EXECUTION_BUSY`: Maximum concurrent training/execution jobs already running.
-- `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
+- `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, or malformed `jobId` (expected `yyyyMMdd-HHmmssfff-{8 hex}`).
+- `JOB_NOT_FOUND`: No training job exists for the supplied `jobId`.

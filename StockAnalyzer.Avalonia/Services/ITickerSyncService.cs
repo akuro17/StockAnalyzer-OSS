@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace StockAnalyzer.Avalonia.Services;
@@ -17,4 +18,13 @@ public interface ITickerSyncService
     /// <param name="symbol">The ticker symbol to sync.</param>
     /// <param name="onSyncedAsync">Optional callback invoked after a successful sync (e.g. to reload data for display).</param>
     Task SyncSingleTickerAsync(string symbol, Func<Task>? onSyncedAsync = null);
+
+    /// <summary>
+    /// Opens the Sync Progress window for a single symbol and runs the update pipeline with caller cancellation propagation.
+    /// </summary>
+    /// <param name="symbol">The ticker symbol to sync.</param>
+    /// <param name="onSyncedAsync">Optional callback invoked after a successful sync (e.g. to reload data for display).</param>
+    /// <param name="ct">Cancellation token propagated through pre-sync validation and the sync session.</param>
+    Task SyncSingleTickerAsync(string symbol, Func<Task>? onSyncedAsync, CancellationToken ct)
+        => SyncSingleTickerAsync(symbol, onSyncedAsync);
 }

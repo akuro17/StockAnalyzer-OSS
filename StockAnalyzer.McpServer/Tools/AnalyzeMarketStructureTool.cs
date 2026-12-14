@@ -159,8 +159,8 @@ internal sealed class AnalyzeMarketStructureTool : IMcpTool
         }
 
         // Strictly causal detection
-        var confirmedPivots = MarketStructureDetector.ExtractConfirmedPivots(loaded, threshold);
-        var shifts = MarketStructureDetector.DetectCausal(loaded, threshold);
+        var confirmedPivots = MarketStructureDetector.ExtractConfirmedPivots(loaded, threshold, cancellationToken);
+        var shifts = MarketStructureDetector.DetectCausal(loaded, threshold, cancellationToken);
 
         var latestShift = shifts.Count > 0 ? shifts[^1] : null;
 

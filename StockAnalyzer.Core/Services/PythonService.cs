@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Python.Runtime;
@@ -6,7 +7,9 @@ using Polly;
 using Polly.Retry;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Interfaces;
+using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.UserSeries;
 
 namespace StockAnalyzer.Core.Services
@@ -41,6 +44,72 @@ namespace StockAnalyzer.Core.Services
         internal static bool IsValidPyPiPackageName(string? packageName) =>
             !string.IsNullOrWhiteSpace(packageName) && ValidPyPiPackageNameRegex.IsMatch(packageName);
 
+        private static bool IsKnownSaWarnCode(ReadOnlySpan<char> code) =>
+            code.Equals("YAHOO_RATE_LIMIT".AsSpan(), StringComparison.Ordinal) ||
+            code.Equals("YAHOO_TIMEOUT".AsSpan(), StringComparison.Ordinal) ||
+            code.Equals("YAHOO_EMPTY_AFTER_RETRY".AsSpan(), StringComparison.Ordinal);
+
+        /// <summary>
+        /// Zero-allocation parser for structured <c>SA_WARN:&lt;CODE&gt;:&lt;SYMBOL&gt;:&lt;MESSAGE&gt;</c> lines on child stderr.
+        /// Rejects malformed lines and unknown codes so unrecognised lines remain at <see cref="LogLevel.Debug"/>.
+        /// </summary>
+        internal static bool TryParseSaWarn(
+            ReadOnlySpan<char> line,
+            out ReadOnlySpan<char> code,
+            out ReadOnlySpan<char> symbol,
+            out ReadOnlySpan<char> message)
+        {
+            const string Prefix = "SA_WARN:";
+            const int MaxMessageChars = 512;
+
+            code = default;
+            symbol = default;
+            message = default;
+
+            var trimmed = line.TrimStart();
+            if (!trimmed.StartsWith(Prefix.AsSpan(), StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            var rest = trimmed.Slice(Prefix.Length);
+            int firstColon = rest.IndexOf(':');
+            if (firstColon <= 0)
+            {
+                return false;
+            }
+
+            var parsedCode = rest.Slice(0, firstColon).Trim();
+            if (parsedCode.IsEmpty || !IsKnownSaWarnCode(parsedCode))
+            {
+                return false;
+            }
+
+            var afterCode = rest.Slice(firstColon + 1);
+            int secondColon = afterCode.IndexOf(':');
+            if (secondColon <= 0)
+            {
+                return false;
+            }
+
+            var parsedSymbol = afterCode.Slice(0, secondColon).Trim();
+            if (parsedSymbol.IsEmpty)
+            {
+                return false;
+            }
+
+            var parsedMessage = afterCode.Slice(secondColon + 1).Trim();
+            if (parsedMessage.Length > MaxMessageChars)
+            {
+                parsedMessage = parsedMessage.Slice(0, MaxMessageChars);
+            }
+
+            code = parsedCode;
+            symbol = parsedSymbol;
+            message = parsedMessage;
+            return true;
+        }
+
         private void LogSyncActivity(string message, LogLevel level = LogLevel.Information)
         {
             _logger.Log(level, "{Message}", message);
@@ -61,6 +130,18 @@ namespace StockAnalyzer.Core.Services
         private readonly IPerformanceProfileService? _performanceProfileService;
         private readonly IUserSeriesGuard? _userSeriesGuard;
 
+        internal delegate bool TryResolveExecutableDelegate(out string executablePath);
+        internal delegate Task<IReadOnlyDictionary<string, ModuleInstallState>> BatchModuleProbeDelegate(
+            string fileName,
+            IReadOnlyList<string> importNames,
+            TimeSpan timeout,
+            CancellationToken cancellationToken);
+
+        private readonly Func<bool> _isWindows;
+        private readonly Func<string, bool> _fileExists;
+        private readonly TryResolveExecutableDelegate _tryResolveExecutable;
+        private readonly BatchModuleProbeDelegate _batchModuleProbe;
+
         public PythonService(
             IStockAnalyzerSettings settings,
             ILogger<PythonService>? logger = null,
@@ -68,6 +149,31 @@ namespace StockAnalyzer.Core.Services
             Common.IDataStorageState? dataStorageState = null,
             IPerformanceProfileService? performanceProfileService = null,
             IUserSeriesGuard? userSeriesGuard = null)
+            : this(
+                settings,
+                logger,
+                timeframeGenerator,
+                dataStorageState,
+                performanceProfileService,
+                userSeriesGuard,
+                isWindows: null,
+                fileExists: null,
+                tryResolveExecutable: null,
+                batchModuleProbe: null)
+        {
+        }
+
+        internal PythonService(
+            IStockAnalyzerSettings settings,
+            ILogger<PythonService>? logger,
+            ITimeFrameParquetGenerator? timeframeGenerator,
+            Common.IDataStorageState? dataStorageState,
+            IPerformanceProfileService? performanceProfileService,
+            IUserSeriesGuard? userSeriesGuard,
+            Func<bool>? isWindows,
+            Func<string, bool>? fileExists,
+            TryResolveExecutableDelegate? tryResolveExecutable,
+            BatchModuleProbeDelegate? batchModuleProbe)
         {
             _userSeriesGuard = userSeriesGuard;
             _dataStorageState = dataStorageState;
@@ -75,6 +181,10 @@ namespace StockAnalyzer.Core.Services
             _settings = settings;
             _logger = logger ?? NullLogger<PythonService>.Instance;
             _timeframeGenerator = timeframeGenerator;
+            _isWindows = isWindows ?? (() => System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Windows));
+            _fileExists = fileExists ?? System.IO.File.Exists;
+            _tryResolveExecutable = tryResolveExecutable ?? PythonInterpreterLocator.TryResolveExecutable;
+            _batchModuleProbe = batchModuleProbe ?? ModuleInstallProbe.RunBatchAsync;
             _resiliencePipeline = BuildResiliencePipeline();
         }
 
@@ -567,6 +677,122 @@ namespace StockAnalyzer.Core.Services
             }
         }
 
+        public async Task<PythonSyncEnvironmentStatus> CheckUpdatePipelineEnvironmentAsync(CancellationToken ct = default)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            string? configuredPath = _settings.PythonPath;
+            string pythonExe;
+
+            if (!string.IsNullOrWhiteSpace(configuredPath))
+            {
+                bool isValidConfiguredPath = Execution.ConfiguredPythonExecutableResolver.IsValidConfiguredPath(configuredPath, _fileExists);
+
+                if (!isValidConfiguredPath)
+                {
+                    string sanitizedPath = ExceptionSanitizer.Sanitize(configuredPath);
+                    return new PythonSyncEnvironmentStatus(
+                        PythonSyncEnvironmentState.ConfiguredPythonPathInvalid,
+                        ResolvedExecutablePath: null,
+                        ConfiguredPythonPath: sanitizedPath,
+                        MissingPackages: Array.Empty<string>(),
+                        DiagnosticMessage: $"Configured Python:PythonPath '{sanitizedPath}' does not exist or is not a valid absolute path.");
+                }
+
+                pythonExe = configuredPath;
+            }
+            else if (_isWindows())
+            {
+                // Windows uses automatic embedded Python setup on first sync via InitializeAsync.
+                return PythonSyncEnvironmentStatus.Ready(null);
+            }
+            else
+            {
+                if (!_tryResolveExecutable(out string located) || string.IsNullOrWhiteSpace(located) || !_fileExists(located))
+                {
+                    return new PythonSyncEnvironmentStatus(
+                        PythonSyncEnvironmentState.PythonExecutableMissing,
+                        ResolvedExecutablePath: null,
+                        ConfiguredPythonPath: null,
+                        MissingPackages: PythonPackageSets.Update,
+                        DiagnosticMessage: "No Python 3 interpreter was found in PATH or VIRTUAL_ENV.");
+                }
+
+                pythonExe = located;
+            }
+
+            string[] requiredPackages = PythonPackageSets.Update;
+            if (requiredPackages.Length == 0)
+            {
+                return PythonSyncEnvironmentStatus.Ready(pythonExe);
+            }
+
+            var importNames = new string[requiredPackages.Length];
+            for (int i = 0; i < requiredPackages.Length; i++)
+            {
+                importNames[i] = MapPackageToImportName(requiredPackages[i]);
+            }
+
+            IReadOnlyDictionary<string, ModuleInstallState> probeStates =
+                await _batchModuleProbe(pythonExe, importNames, _settings.PythonImportProbeTimeout, ct).ConfigureAwait(false);
+
+            string sanitizedExe = ExceptionSanitizer.Sanitize(pythonExe);
+            var missingPackages = new List<string>();
+
+            for (int i = 0; i < requiredPackages.Length; i++)
+            {
+                string pkg = requiredPackages[i];
+                string importName = importNames[i];
+
+                if (!probeStates.TryGetValue(importName, out ModuleInstallState state))
+                {
+                    return new PythonSyncEnvironmentStatus(
+                        PythonSyncEnvironmentState.ProbeFailed,
+                        ResolvedExecutablePath: null,
+                        ConfiguredPythonPath: null,
+                        MissingPackages: Array.Empty<string>(),
+                        DiagnosticMessage: $"Failed to inspect Python packages in '{sanitizedExe}'.");
+                }
+
+                if (state == ModuleInstallState.TimedOut)
+                {
+                    return new PythonSyncEnvironmentStatus(
+                        PythonSyncEnvironmentState.ProbeTimedOut,
+                        ResolvedExecutablePath: null,
+                        ConfiguredPythonPath: null,
+                        MissingPackages: Array.Empty<string>(),
+                        DiagnosticMessage: $"Timed out after {_settings.PythonImportProbeTimeout.TotalSeconds:F0}s while checking Python packages in '{sanitizedExe}'.");
+                }
+
+                if (state == ModuleInstallState.Failed)
+                {
+                    return new PythonSyncEnvironmentStatus(
+                        PythonSyncEnvironmentState.ProbeFailed,
+                        ResolvedExecutablePath: null,
+                        ConfiguredPythonPath: null,
+                        MissingPackages: Array.Empty<string>(),
+                        DiagnosticMessage: $"Failed to inspect Python packages in '{sanitizedExe}'.");
+                }
+
+                if (state == ModuleInstallState.Missing)
+                {
+                    missingPackages.Add(pkg);
+                }
+            }
+
+            if (missingPackages.Count > 0)
+            {
+                return new PythonSyncEnvironmentStatus(
+                    PythonSyncEnvironmentState.MissingRequiredPackages,
+                    ResolvedExecutablePath: null,
+                    ConfiguredPythonPath: null,
+                    MissingPackages: missingPackages,
+                    DiagnosticMessage: $"Missing required Python packages ({string.Join(", ", missingPackages)}) for interpreter '{sanitizedExe}'.");
+            }
+
+            return PythonSyncEnvironmentStatus.Ready(pythonExe);
+        }
+
         public async Task<string> ResolvePythonExecutablePathAsync(CancellationToken ct = default)
         {
             if (!_isInitialized)
@@ -665,11 +891,32 @@ namespace StockAnalyzer.Core.Services
                 {
                     LogSyncActivity($"Pipeline task ({logLabel}) started in background...");
 
-                    await InitializeAsync(ct: linkedToken).ConfigureAwait(false);
+                    string pythonExe;
+                    if (_isWindows() && string.IsNullOrWhiteSpace(_settings.PythonPath))
+                    {
+                        await InitializeAsync(ct: linkedToken).ConfigureAwait(false);
 
-                    var pythonExe = ResolvePythonExecutable();
-                    if (!System.IO.File.Exists(pythonExe))
-                        throw new System.IO.FileNotFoundException($"Python executable not found at {pythonExe}");
+                        pythonExe = ResolvePythonExecutable();
+                        if (!_fileExists(pythonExe))
+                            throw new System.IO.FileNotFoundException($"Python executable not found at {ExceptionSanitizer.Sanitize(pythonExe)}");
+                    }
+                    else
+                    {
+                        PythonSyncEnvironmentStatus envStatus = await CheckUpdatePipelineEnvironmentAsync(linkedToken).ConfigureAwait(false);
+                        if (!envStatus.IsReady)
+                        {
+                            throw new InvalidOperationException(envStatus.DiagnosticMessage);
+                        }
+
+                        pythonExe = !string.IsNullOrWhiteSpace(envStatus.ResolvedExecutablePath)
+                            ? envStatus.ResolvedExecutablePath
+                            : throw new System.IO.FileNotFoundException("Resolved Python executable path was unavailable.");
+
+                        if (!_fileExists(pythonExe))
+                        {
+                            throw new System.IO.FileNotFoundException($"Python executable not found at {ExceptionSanitizer.Sanitize(pythonExe)}");
+                        }
+                    }
 
                     var resolvedScriptPath = PythonScriptLocator.Resolve("update_pipeline.py");
 
@@ -719,7 +966,14 @@ namespace StockAnalyzer.Core.Services
                             if (!string.IsNullOrEmpty(e.Data))
                             {
                                 combinedOutput.AppendLine("[STDERR] " + e.Data);
-                                LogSyncActivity($"[Python ERR] {e.Data}", LogLevel.Debug);
+                                if (TryParseSaWarn(e.Data.AsSpan(), out var warnCode, out var warnSymbol, out var warnMessage))
+                                {
+                                    LogSyncActivity($"Python warning [{warnCode}] ({warnSymbol}): {warnMessage}", LogLevel.Warning);
+                                }
+                                else
+                                {
+                                    LogSyncActivity($"[Python ERR] {e.Data}", LogLevel.Debug);
+                                }
                             }
                         };
 

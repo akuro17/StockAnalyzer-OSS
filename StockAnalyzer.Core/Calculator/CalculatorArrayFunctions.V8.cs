@@ -41,7 +41,7 @@ internal static partial class CalculatorArrayFunctions
 
         if (!arena.TryAllocate(n, out DslArrayHandle handle, out Span<decimal> output))
         {
-            return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, position, $"Array arena budget exceeded in '{name}'.", name);
+            return DslEvalOutcome.ArrayArenaExceeded(position, name, n, in arena);
         }
 
         if (n == 0)

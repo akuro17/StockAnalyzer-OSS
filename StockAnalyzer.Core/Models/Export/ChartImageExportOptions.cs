@@ -3,6 +3,21 @@ using StockAnalyzer.Core.Theme;
 namespace StockAnalyzer.Core.Models.Export;
 
 /// <summary>
+/// Target scope for chart image export.
+/// </summary>
+public enum ChartExportTargetMode
+{
+    /// <summary>Export the full chart including main price pane and active panes.</summary>
+    FullChart = 0,
+
+    /// <summary>Export a single selected indicator pane or overlay series.</summary>
+    SelectedIndicator = 1,
+
+    /// <summary>Export each active indicator individually.</summary>
+    AllActiveIndicators = 2
+}
+
+/// <summary>
 /// Options configuring chart image generation and export.
 /// </summary>
 public record ChartImageExportOptions
@@ -96,4 +111,24 @@ public record ChartImageExportOptions
     /// Optional crosshair anchor in data and normalized coordinates for accurate projection at any export size.
     /// </summary>
     public ExportCrosshairAnchor? CrosshairAnchor { get; init; } = null;
+
+    /// <summary>
+    /// Whether to render the exported image with a transparent background (applicable to alpha-capable formats).
+    /// </summary>
+    public bool UseTransparentBackground { get; init; } = false;
+
+    /// <summary>
+    /// Export target mode controlling whether the full chart or individual indicators are exported.
+    /// </summary>
+    public ChartExportTargetMode TargetMode { get; init; } = ChartExportTargetMode.FullChart;
+
+    /// <summary>
+    /// Optional identifier of the specific indicator to export when <see cref="TargetMode"/> is <see cref="ChartExportTargetMode.SelectedIndicator"/>.
+    /// </summary>
+    public string? TargetIndicatorId { get; init; } = null;
+
+    /// <summary>
+    /// Optional Y-axis scale mode override for standalone indicator export ("IndicatorAuto" or "PriceRange").
+    /// </summary>
+    public string? IndicatorYAxisScaleMode { get; init; } = null;
 }

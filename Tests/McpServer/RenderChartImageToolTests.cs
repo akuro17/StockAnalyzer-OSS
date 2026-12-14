@@ -855,4 +855,67 @@ public sealed class RenderChartImageToolTests : IDisposable
             Assert.Equal("aspectRatioPer100", Param(tooShort));
         }
     }
+
+    [Fact]
+    public async Task SparklinePreset_RendersCompactNormalizedChartWithTransparentBackgroundAndThemeMode()
+    {
+        var appearance = new CountingChartAppearanceSource();
+        McpMessageDispatcher dispatcher = await StartWithAppearanceAsync(appearance);
+
+        using JsonDocument response = await RenderAsync(
+            dispatcher,
+            ",\"style\":\"UserSettings\",\"preset\":\"Sparkline\",\"background\":\"Transparent\",\"themeMode\":\"Dark\"");
+
+        Assert.False(McpTestSupport.IsError(response), McpTestSupport.Structured(response).ToString());
+        byte[] png = PngOf(response);
+        using SKBitmap bitmap = SKBitmap.Decode(png);
+        Assert.Equal(160, bitmap.Width);
+        Assert.Equal(40, bitmap.Height);
+        Assert.Equal(0, bitmap.GetPixel(0, 0).Alpha);
+
+        JsonElement result = McpTestSupport.Structured(response);
+        Assert.Equal("Transparent", result.GetProperty("background").GetString());
+        Assert.Equal(60, result.GetProperty("barCountDrawn").GetInt32());
+        Assert.True(result.GetProperty("normalizationBaseClose").GetDecimal() > 0m);
+        Assert.Equal(100m, result.GetProperty("resolvedBaseline").GetDecimal());
+    }
+
+    [Theory]
+    [InlineData(",\"preset\":\"Sparkline\"")]
+    [InlineData(",\"background\":\"Transparent\"")]
+    [InlineData(",\"seriesType\":\"CloseLine\"")]
+    [InlineData(",\"normalize\":\"Index100\"")]
+    [InlineData(",\"minBarsToRender\":5")]
+    public async Task AiRecognitionV1_RejectsFrozenExtensionArguments(string extra)
+    {
+        McpMessageDispatcher dispatcher = await StartAsync();
+        using JsonDocument response = await RenderAsync(dispatcher, $",\"barCount\":30,\"style\":\"AiRecognitionV1\"{extra}");
+        Assert.True(McpTestSupport.IsError(response));
+        Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(response));
+    }
+
+    [Fact]
+    public async Task StandaloneIndicator_SeriesTypeNone_RendersSingleOverlayAndRejectsVolumeTrue()
+    {
+        var appearance = new CountingChartAppearanceSource();
+        McpMessageDispatcher dispatcher = await StartWithAppearanceAsync(appearance);
+
+        using (JsonDocument ok = await RenderAsync(
+            dispatcher,
+            ",\"barCount\":40,\"style\":\"UserSettings\",\"seriesType\":\"None\",\"yAxisScaleMode\":\"IndicatorAuto\",\"overlays\":[{\"id\":\"sma20\",\"type\":\"SMA\",\"parameters\":{\"Period\":20}}]"))
+        {
+            Assert.False(McpTestSupport.IsError(ok), McpTestSupport.Structured(ok).ToString());
+            using SKBitmap bmp = SKBitmap.Decode(PngOf(ok));
+            Assert.Equal(1200, bmp.Width);
+            Assert.Equal(800, bmp.Height);
+        }
+
+        using (JsonDocument badVol = await RenderAsync(
+            dispatcher,
+            ",\"barCount\":40,\"style\":\"UserSettings\",\"seriesType\":\"None\",\"includeVolume\":true,\"overlays\":[{\"id\":\"sma20\",\"type\":\"SMA\",\"parameters\":{\"Period\":20}}]"))
+        {
+            Assert.True(McpTestSupport.IsError(badVol));
+            Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(badVol));
+        }
+    }
 }

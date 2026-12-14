@@ -40,6 +40,9 @@ internal static class ConditionOperatorExpander
     /// <summary>Every name this expander accepts, in the order the tool descriptions list them.</summary>
     public static IReadOnlyList<string> ExpandedComparisonNames { get; } = new[] { CrossesAbove, CrossesBelow, Rising, Falling };
 
+    /// <summary>Short suffix appended after <see cref="ExpandedComparisonNames"/> in tool descriptions to prevent right-side misuse on Rising/Falling.</summary>
+    public const string BarsUsageSuffix = " (Rising/Falling use bars, not right)";
+
     /// <summary>The one sentence group the tool descriptions of the Screener and the Backtest use to explain the expanded names (a single definition).</summary>
     public static string Description { get; } =
         $"Besides those, {string.Join(", ", ExpandedComparisonNames)} are accepted as comparison and are expanded exactly into the comparisons above, joined by And (the result shows the expansion): " +

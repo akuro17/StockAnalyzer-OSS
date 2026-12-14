@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Text;
 using StockAnalyzer.Core.Common;
 
 namespace StockAnalyzer.Core.Services.Export;
@@ -26,6 +27,9 @@ public static class ChartExportPathValidator
     public const int MaxSubdirSegmentLength = 64;
     public const string PngExtension = ".png";
     public const string JsonExtension = ".json";
+    public const int MaxIndicatorIdLength = 48;
+    public const int MaxFileNameSuffixLength = 32;
+    public const string DefaultGuiIndicatorFallback = "indicator";
 
     /// <summary>
     /// Validates an optional relative subdirectory path.
@@ -174,6 +178,301 @@ public static class ChartExportPathValidator
         }
 
         return fileName;
+    }
+
+    /// <summary>
+    /// Validates a raw <c>fileNameSuffix</c> before sanitization, rejecting control characters,
+    /// path separators (<c>/</c>, <c>\</c>), and parent traversal (<c>..</c>).
+    /// </summary>
+    public static bool TryValidateRawFileNameSuffix(string? rawSuffix, out string? errorMessage)
+    {
+        if (rawSuffix is null)
+        {
+            errorMessage = null;
+            return true;
+        }
+
+        for (int i = 0; i < rawSuffix.Length; i++)
+        {
+            char c = rawSuffix[i];
+            if (char.IsControl(c))
+            {
+                errorMessage = "File name suffix must not contain control characters.";
+                return false;
+            }
+
+            if (c == '/' || c == '\\')
+            {
+                errorMessage = "File name suffix must not contain path separators.";
+                return false;
+            }
+        }
+
+        if (rawSuffix.Contains("..", StringComparison.Ordinal))
+        {
+            errorMessage = "File name suffix must not contain parent-directory traversal ('..').";
+            return false;
+        }
+
+        errorMessage = null;
+        return true;
+    }
+
+    /// <summary>
+    /// Sanitizes an arbitrary filename token using NFC normalization, ASCII <c>[A-Za-z0-9_-]</c> filtering,
+    /// consecutive underscore collapsing, edge trimming (<c>_</c>, <c>-</c>, <c>.</c>), max-length truncation,
+    /// and Windows reserved device name prefixing.
+    /// </summary>
+    public static string SanitizeFileNameToken(string? raw, int maxLength, string? emptyFallback = null)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxLength);
+
+        if (string.IsNullOrEmpty(raw))
+        {
+            if (emptyFallback is not null)
+            {
+                return emptyFallback;
+            }
+
+            throw new ArgumentException("File name token must not be empty.", nameof(raw));
+        }
+
+        string normalized = raw.Normalize(NormalizationForm.FormC);
+        var sb = new StringBuilder(Math.Min(normalized.Length, maxLength + 1));
+        bool previousWasUnderscore = false;
+
+        for (int i = 0; i < normalized.Length; i++)
+        {
+            char c = normalized[i];
+            bool isAllowed = (c is >= 'A' and <= 'Z')
+                || (c is >= 'a' and <= 'z')
+                || (c is >= '0' and <= '9')
+                || c == '_'
+                || c == '-';
+
+            if (isAllowed)
+            {
+                if (c == '_')
+                {
+                    if (!previousWasUnderscore)
+                    {
+                        sb.Append('_');
+                        previousWasUnderscore = true;
+                    }
+                }
+                else
+                {
+                    sb.Append(c);
+                    previousWasUnderscore = false;
+                }
+            }
+            else if (!previousWasUnderscore)
+            {
+                sb.Append('_');
+                previousWasUnderscore = true;
+            }
+        }
+
+        string trimmed = sb.ToString().Trim('_', '-', '.');
+        if (trimmed.Length > maxLength)
+        {
+            trimmed = trimmed.Substring(0, maxLength).TrimEnd('_', '-', '.');
+        }
+
+        if (trimmed.Length == 0)
+        {
+            if (emptyFallback is not null)
+            {
+                return emptyFallback;
+            }
+
+            throw new ArgumentException("File name token becomes empty after sanitization.", nameof(raw));
+        }
+
+        if (WindowsDeviceFileName.IsReserved(trimmed))
+        {
+            if (trimmed.Length >= maxLength)
+            {
+                trimmed = maxLength == 1
+                    ? "_"
+                    : "_" + trimmed.Substring(0, maxLength - 1).TrimEnd('_', '-', '.');
+            }
+            else
+            {
+                trimmed = "_" + trimmed;
+            }
+        }
+
+        return trimmed;
+    }
+
+    /// <summary>
+    /// Sanitizes an MCP/CLI indicator identifier to at most <see cref="MaxIndicatorIdLength"/> characters,
+    /// throwing <see cref="ArgumentException"/> when the sanitized result is empty.
+    /// </summary>
+    public static string SanitizeIndicatorId(string? rawIndicatorId)
+        => SanitizeFileNameToken(rawIndicatorId, MaxIndicatorIdLength, emptyFallback: null);
+
+    /// <summary>
+    /// Sanitizes a GUI indicator display name to at most <see cref="MaxIndicatorIdLength"/> characters,
+    /// falling back to <see cref="DefaultGuiIndicatorFallback"/> when the sanitized result is empty.
+    /// </summary>
+    public static string SanitizeGuiIndicatorName(string? rawIndicatorName)
+        => SanitizeFileNameToken(rawIndicatorName, MaxIndicatorIdLength, emptyFallback: DefaultGuiIndicatorFallback);
+
+    /// <summary>
+    /// Validates and sanitizes an optional MCP/CLI <c>fileNameSuffix</c> to at most <see cref="MaxFileNameSuffixLength"/> characters.
+    /// Returns <see langword="null"/> when <paramref name="rawSuffix"/> is <see langword="null"/>.
+    /// </summary>
+    public static string? SanitizeFileNameSuffix(string? rawSuffix)
+    {
+        if (rawSuffix is null)
+        {
+            return null;
+        }
+
+        if (!TryValidateRawFileNameSuffix(rawSuffix, out string? error))
+        {
+            throw new ArgumentException(error ?? "Invalid file name suffix.", nameof(rawSuffix));
+        }
+
+        return SanitizeFileNameToken(rawSuffix, MaxFileNameSuffixLength, emptyFallback: null);
+    }
+
+    /// <summary>
+    /// Builds an MCP/CLI chart PNG filename: <c>{Symbol}_{TimeFrame}[_{SanitizedSuffix}][_{yyyyMMdd}].png</c>.
+    /// </summary>
+    public static string BuildChartPngFileName(
+        string canonicalSymbol,
+        string timeFrameToken,
+        DateOnly? endDate,
+        string? fileNameSuffix)
+    {
+        if (fileNameSuffix is null)
+        {
+            return BuildChartPngFileName(canonicalSymbol, timeFrameToken, endDate);
+        }
+
+        string cleanSymbol = ChartExportFileNameGenerator.SanitizeComponent(canonicalSymbol, "CHART");
+        string cleanTimeFrame = ChartExportFileNameGenerator.SanitizeComponent(timeFrameToken, "Daily");
+        string? cleanSuffix = SanitizeFileNameSuffix(fileNameSuffix);
+
+        var sb = new StringBuilder(cleanSymbol.Length + cleanTimeFrame.Length + 48);
+        sb.Append(cleanSymbol).Append('_').Append(cleanTimeFrame);
+        if (!string.IsNullOrEmpty(cleanSuffix))
+        {
+            sb.Append('_').Append(cleanSuffix);
+        }
+
+        if (endDate.HasValue)
+        {
+            sb.Append('_').Append(endDate.Value.ToString("yyyyMMdd", CultureInfo.InvariantCulture));
+        }
+
+        string stem = ChartExportFileNameGenerator.EnsureNotReserved(sb.ToString());
+        string fileName = stem + PngExtension;
+        if (!TryValidatePngFileName(fileName, out string? error))
+        {
+            throw new ArgumentException(error ?? "Generated PNG filename is invalid.", nameof(canonicalSymbol));
+        }
+
+        return fileName;
+    }
+
+    /// <summary>
+    /// Builds an MCP/CLI standalone indicator PNG filename:
+    /// <c>{Symbol}_{TimeFrame}_ind_{SanitizedIndicatorId}[_{SanitizedSuffix}][_{yyyyMMdd}].png</c>.
+    /// </summary>
+    public static string BuildStandaloneIndicatorPngFileName(
+        string canonicalSymbol,
+        string timeFrameToken,
+        string indicatorId,
+        DateOnly? endDate = null,
+        string? fileNameSuffix = null)
+    {
+        string cleanSymbol = ChartExportFileNameGenerator.SanitizeComponent(canonicalSymbol, "CHART");
+        string cleanTimeFrame = ChartExportFileNameGenerator.SanitizeComponent(timeFrameToken, "Daily");
+        string cleanIndicatorId = SanitizeIndicatorId(indicatorId);
+        string? cleanSuffix = SanitizeFileNameSuffix(fileNameSuffix);
+
+        var sb = new StringBuilder(cleanSymbol.Length + cleanTimeFrame.Length + cleanIndicatorId.Length + 64);
+        sb.Append(cleanSymbol).Append('_').Append(cleanTimeFrame).Append("_ind_").Append(cleanIndicatorId);
+        if (!string.IsNullOrEmpty(cleanSuffix))
+        {
+            sb.Append('_').Append(cleanSuffix);
+        }
+
+        if (endDate.HasValue)
+        {
+            sb.Append('_').Append(endDate.Value.ToString("yyyyMMdd", CultureInfo.InvariantCulture));
+        }
+
+        string stem = ChartExportFileNameGenerator.EnsureNotReserved(sb.ToString());
+        string fileName = stem + PngExtension;
+        if (!TryValidatePngFileName(fileName, out string? error))
+        {
+            throw new ArgumentException(error ?? "Generated standalone indicator PNG filename is invalid.", nameof(indicatorId));
+        }
+
+        return fileName;
+    }
+
+    /// <summary>
+    /// Pre-flight collision check for MCP/CLI batch exports using <see cref="StringComparer.OrdinalIgnoreCase"/>.
+    /// Throws <see cref="ArgumentException"/> before any file is written when two planned names collide.
+    /// </summary>
+    public static void ValidateNoFileNameCollisions(IEnumerable<string> plannedFileNames)
+    {
+        ArgumentNullException.ThrowIfNull(plannedFileNames);
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string fileName in plannedFileNames)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
+            if (!seen.Add(fileName))
+            {
+                throw new ArgumentException(
+                    $"Planned export filenames contain a case-insensitive collision on '{fileName}'.",
+                    nameof(plannedFileNames));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Resolves case-insensitive filename collisions for GUI exports by appending <c>_2</c>, <c>_3</c>, ...
+    /// before the file extension.
+    /// </summary>
+    public static IReadOnlyList<string> ResolveUniqueFileNames(IEnumerable<string> plannedFileNames)
+    {
+        ArgumentNullException.ThrowIfNull(plannedFileNames);
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var resolved = new List<string>();
+
+        foreach (string fileName in plannedFileNames)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
+            if (seen.Add(fileName))
+            {
+                resolved.Add(fileName);
+                continue;
+            }
+
+            string stem = Path.GetFileNameWithoutExtension(fileName);
+            string ext = Path.GetExtension(fileName);
+            int suffix = 2;
+            string candidate;
+            do
+            {
+                candidate = string.Create(CultureInfo.InvariantCulture, $"{stem}_{suffix}{ext}");
+                suffix++;
+            }
+            while (!seen.Add(candidate));
+
+            resolved.Add(candidate);
+        }
+
+        return resolved;
     }
 
     /// <summary>

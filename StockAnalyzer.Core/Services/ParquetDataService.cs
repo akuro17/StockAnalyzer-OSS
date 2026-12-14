@@ -86,9 +86,11 @@ public class ParquetDataService : IDataService, IAttestedMonitoringDataSource, I
                 || reader.IsDBNull(low) || reader.IsDBNull(close) || reader.IsDBNull(volume))
                 throw new InvalidDataException("Monitoring source has a missing OHLCV value.");
             var candle = new CandleData(DateTime.SpecifyKind(reader.GetDateTime(date), DateTimeKind.Utc),
-                Convert.ToDecimal(reader.GetValue(open)), Convert.ToDecimal(reader.GetValue(high)),
-                Convert.ToDecimal(reader.GetValue(low)), Convert.ToDecimal(reader.GetValue(close)),
-                Convert.ToInt64(reader.GetValue(volume)));
+                DuckDbParquetReadHelper.ReadRequiredPriceDecimal(reader.GetValue(open), "open"),
+                DuckDbParquetReadHelper.ReadRequiredPriceDecimal(reader.GetValue(high), "high"),
+                DuckDbParquetReadHelper.ReadRequiredPriceDecimal(reader.GetValue(low), "low"),
+                DuckDbParquetReadHelper.ReadRequiredPriceDecimal(reader.GetValue(close), "close"),
+                DuckDbParquetReadHelper.ReadRequiredVolumeInt64(reader.GetValue(volume)));
             if (!candle.IsValid() || candle.Close <= 0
                 || candles.Count > 0 && candle.Timestamp <= candles[candles.Count - 1].Timestamp)
                 throw new InvalidDataException("Monitoring source has invalid or duplicate chronological bars.");
@@ -335,6 +337,11 @@ public class ParquetDataService : IDataService, IAttestedMonitoringDataSource, I
                 lease.MarkFaulted();
                 throw;
             }
+            catch (InvalidDataException)
+            {
+                // File content anomaly (e.g. non-finite values); the pooled DuckDB connection remains healthy.
+                throw;
+            }
             catch (Exception ex) when (attempt < TransientLockMaxRetries && ReadOnlyDuckDbConnectionPool.IsTransientParquetLock(ex, filePath))
             {
                 lease.MarkFaulted();
@@ -396,11 +403,11 @@ public class ParquetDataService : IDataService, IAttestedMonitoringDataSource, I
             // underlying Parquet data's own UTC timestamps; re-stamp Kind=Utc here so
             // downstream consumers that validate it (e.g. BacktestInput) accept these bars.
             var dt = DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc);
-            var close = Convert.ToDecimal(reader.GetValue(4));
-            var open = reader.IsDBNull(1) ? close : Convert.ToDecimal(reader.GetValue(1));
-            var high = reader.IsDBNull(2) ? Math.Max(open, close) : Convert.ToDecimal(reader.GetValue(2));
-            var low = reader.IsDBNull(3) ? Math.Min(open, close) : Convert.ToDecimal(reader.GetValue(3));
-            var volume = reader.IsDBNull(5) ? 0L : Convert.ToInt64(reader.GetValue(5));
+            var close = DuckDbParquetReadHelper.ReadRequiredPriceDecimal(reader.GetValue(4), "close");
+            var open = reader.IsDBNull(1) ? close : DuckDbParquetReadHelper.ReadRequiredPriceDecimal(reader.GetValue(1), "open");
+            var high = reader.IsDBNull(2) ? Math.Max(open, close) : DuckDbParquetReadHelper.ReadRequiredPriceDecimal(reader.GetValue(2), "high");
+            var low = reader.IsDBNull(3) ? Math.Min(open, close) : DuckDbParquetReadHelper.ReadRequiredPriceDecimal(reader.GetValue(3), "low");
+            var volume = reader.IsDBNull(5) ? 0L : DuckDbParquetReadHelper.ReadRequiredVolumeInt64(reader.GetValue(5));
 
             candles.Add(new CandleData(dt, open, high, low, close, volume));
         }

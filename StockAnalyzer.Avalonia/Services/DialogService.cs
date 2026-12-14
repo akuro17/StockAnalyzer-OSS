@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
@@ -1516,6 +1517,8 @@ public partial class DialogService : IDialogService
             {
                 var exportService = _serviceProvider?.GetService<Services.Export.IChartImageExportService>()
                     ?? new Services.Export.ChartImageExportService();
+                var indicatorExportService = _serviceProvider?.GetService<Services.Export.IIndicatorImageExportService>()
+                    ?? exportService as Services.Export.IIndicatorImageExportService;
                 var logger = _serviceProvider?.GetService<ILogger<ExportChartImageDialogViewModel>>();
                 var marketDataProvider = _serviceProvider?.GetService<StockAnalyzer.Core.Services.IMarketDataProvider>();
                 var themeManager = _serviceProvider?.GetService<StockAnalyzer.Core.Theme.IThemeManager>()
@@ -1637,7 +1640,8 @@ public partial class DialogService : IDialogService
                     layeredScene,
                     chartViewModel.LastCrosshairAnchor,
                     chartSettingsManager,
-                    dataStorageState);
+                    dataStorageState,
+                    indicatorExportService);
 
                 using (vm)
                 {
@@ -2242,6 +2246,47 @@ public partial class DialogService : IDialogService
         if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop && desktop.MainWindow != null)
         {
             desktop.MainWindow.Activate();
+        }
+    }
+
+    public async Task ShowPythonSyncGuidanceAsync(
+        PythonSyncEnvironmentStatus status,
+        bool tickerAlreadyRegistered = false,
+        CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+        {
+            await global::Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(async () =>
+            {
+                ct.ThrowIfCancellationRequested();
+
+                var clipboardService = _serviceProvider?.GetService<StockAnalyzer.Core.Services.IClipboardService>();
+                var vm = new PythonSyncGuidanceViewModel(status, tickerAlreadyRegistered, clipboardService);
+                var window = new PythonSyncGuidanceWindow
+                {
+                    DataContext = vm,
+                    Icon = desktop.MainWindow?.Icon
+                };
+
+                using var cancelReg = ct.Register(() =>
+                {
+                    global::Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                    {
+                        try { window.Close(); } catch { }
+                    });
+                });
+
+                if (desktop.MainWindow != null)
+                {
+                    await window.ShowDialog(desktop.MainWindow);
+                }
+                else
+                {
+                    window.Show();
+                }
+            });
         }
     }
 }

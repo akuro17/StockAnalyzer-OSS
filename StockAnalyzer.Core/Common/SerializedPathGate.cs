@@ -7,10 +7,10 @@ using System.Threading.Tasks;
 namespace StockAnalyzer.Core.Common;
 
 /// <summary>
-/// Lets one writer at a time work on a file path. <see cref="AtomicJsonFile.SaveAsync{T}"/> writes through the fixed name
-/// <c>&lt;file&gt;.tmp</c> opened with <see cref="FileShare.None"/>, so two overlapping saves of the same file make the second one
-/// fail with an <see cref="IOException"/> and its (newer) state is lost. A caller that can be invoked repeatedly (settings saved on
-/// every change) takes the gate around the save instead.
+/// Lets one writer at a time work on a file path. <see cref="AtomicJsonFile.SaveAsync{T}"/> writes through a per-call temporary
+/// file (<c>&lt;file&gt;.&lt;guid&gt;.tmp</c>) opened with <see cref="FileShare.None"/>, and overlapping saves of the same file
+/// without serialization can race on replacement so an older snapshot overwrites a newer one. A caller that can be invoked
+/// repeatedly (settings saved on every change) takes the gate around the save instead.
 /// </summary>
 /// <remarks>
 /// Guarantees: one holder per path at a time; different paths run in parallel. It does NOT guarantee the order in which waiting

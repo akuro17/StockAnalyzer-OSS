@@ -165,6 +165,9 @@ public ref struct DslArrayArena
 
     private readonly int EffectiveCapacity => _capacity > 0 ? _capacity : DefaultMaxArenaElements;
 
+    /// <summary>Total element capacity of this arena instance.</summary>
+    public readonly int Capacity => EffectiveCapacity;
+
     /// <summary>Active isolation contract governing per-array length limits.</summary>
     public readonly DslExpansionMode ExpansionMode => _expansionMode;
 
@@ -192,6 +195,11 @@ public ref struct DslArrayArena
         if (snapshot.SharedBuffer is null)
         {
             return new DslArrayArena(capacity, maxArr, snapshot.ExpansionMode);
+        }
+
+        if (snapshot.BaseCursor < 0 || snapshot.BaseCursor > capacity || snapshot.SharedBuffer.Length < capacity)
+        {
+            throw new ArgumentOutOfRangeException(nameof(snapshot), "Scoped arena snapshot cursor or buffer is outside arena capacity.");
         }
 
         return new DslArrayArena
@@ -228,7 +236,7 @@ public ref struct DslArrayArena
         }
 
         EnsureInitialized();
-        if (_cursor + length > _buffer.Length)
+        if ((uint)_cursor > (uint)_buffer.Length || length < 0 || length > _buffer.Length - _cursor)
         {
             handle = default;
             slice = default;

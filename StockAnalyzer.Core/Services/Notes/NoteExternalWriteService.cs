@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -78,6 +79,8 @@ public sealed class NoteExternalWriteService : INoteExternalWriteService, INoteB
     private const int SqliteBusy = 5;
     private const int SqliteLocked = 6;
     private const int SqliteConstraint = 19;
+    private const int CooperativeConnectionTimeoutSeconds = 1;
+    private const int ImmediateLockPollIntervalMs = 50;
 
     // The stored copy of a replaced row keeps non-ASCII text as it is; it is never rendered as HTML.
     private static readonly JsonSerializerOptions JournalJsonOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
@@ -239,10 +242,11 @@ public sealed class NoteExternalWriteService : INoteExternalWriteService, INoteB
                 }
             }
 
+            // Use 1s (not 0, which Microsoft.Data.Sqlite treats as infinite timeout) so lock polling cancels cooperatively.
             var connections = new NoteDatabaseConnectionManager(notesDirectoryOverride: Path.GetDirectoryName(_location.DatabasePath), pooling: false,
-                defaultTimeoutSeconds: LockWaitSeconds);
+                defaultTimeoutSeconds: CooperativeConnectionTimeoutSeconds);
             using var connection = await connections.OpenConnectionAsync(ct).ConfigureAwait(false);
-            using var transaction = connection.BeginTransaction(deferred: false);
+            using var transaction = await BeginImmediateTransactionAsync(connection, ct).ConfigureAwait(false);
             // Read again under the write lock: the version can change between the probe above and this transaction.
             if (await NoteSchemaInitializer.GetUserVersionAsync(connection, transaction, ct).ConfigureAwait(false) != NoteSchemaInitializer.CurrentSchemaVersion)
             {
@@ -328,6 +332,7 @@ public sealed class NoteExternalWriteService : INoteExternalWriteService, INoteB
         var itemResults = new List<NoteBulkItemResult>(request.Items.Count);
         for (int index = 0; index < request.Items.Count; index++)
         {
+            ct.ThrowIfCancellationRequested();
             var item = request.Items[index];
             if (item.PreValidationErrorCode is not null)
             {
@@ -495,6 +500,42 @@ public sealed class NoteExternalWriteService : INoteExternalWriteService, INoteB
     // The library repeats a locked statement until this time limit (30 s by default), long past the database's own busy timeout. The
     // same value for both lets a caller learn after a few seconds that another writer holds the database.
     private static int LockWaitSeconds => NoteDatabaseConnectionManager.ConnectionBusyTimeoutMs / 1000;
+
+    private static async Task<SqliteTransaction> BeginImmediateTransactionAsync(SqliteConnection connection, CancellationToken ct)
+    {
+        // Poll with short cancellable delays instead of letting SQLite sleep inside native busy_timeout,
+        // so MCP tool timeouts and client cancellations complete cooperatively without detaching a zombie thread.
+        await SetBusyTimeoutAsync(connection, 0, ct).ConfigureAwait(false);
+        TimeSpan maxWait = TimeSpan.FromSeconds(LockWaitSeconds);
+        long started = Stopwatch.GetTimestamp();
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                SqliteTransaction transaction = connection.BeginTransaction(deferred: false);
+                connection.DefaultTimeout = LockWaitSeconds;
+                await SetBusyTimeoutAsync(connection, NoteDatabaseConnectionManager.ConnectionBusyTimeoutMs, ct).ConfigureAwait(false);
+                return transaction;
+            }
+            catch (SqliteException ex) when (ex.SqliteErrorCode is SqliteBusy or SqliteLocked)
+            {
+                if (Stopwatch.GetElapsedTime(started) >= maxWait)
+                {
+                    throw;
+                }
+
+                await Task.Delay(ImmediateLockPollIntervalMs, ct).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static async Task SetBusyTimeoutAsync(SqliteConnection connection, int timeoutMs, CancellationToken ct)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = $"PRAGMA busy_timeout={timeoutMs};";
+        await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
 
     private async Task<SqliteConnection> OpenReadOnlyAsync(CancellationToken ct)
     {

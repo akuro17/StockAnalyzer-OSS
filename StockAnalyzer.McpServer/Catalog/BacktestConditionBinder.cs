@@ -539,7 +539,9 @@ internal sealed class BacktestConditionBinder
         }
 
         ResolvedIndicatorSide resolved = _indicatorSides.Resolve(
-            side, name, "a backtest", path, allowCrossTicker: true, eligibility: BacktestRunIndicatorEligibility.Check);
+            side, name, "a backtest", path, allowCrossTicker: true,
+            eligibility: BacktestRunIndicatorEligibility.Check,
+            consumer: IndicatorSideConsumer.Backtest);
         CoreIndicatorParameterBase? parameters = resolved.Settings.ParameterObject?.Clone();
         if (ScreenerIndicatorEligibility.IsTwoTickerType(resolved.Type))
         {

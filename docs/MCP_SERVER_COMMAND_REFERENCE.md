@@ -21,10 +21,11 @@
 |                               |                                                |  |
 |                               v                                                v  |
 |                     [McpResourceRegistry]                             [McpToolRegistry]  |
-|                     - catalog/indicators                              - 48 Read-Only Tools |
+|                     - catalog/indicators                              - 58 Read-Only Tools |
 |                     - catalog/screener                                - 9 Execution Tools  |
 |                     - settings/current                                  (--enable-execution) |
 |                     - workspace/active                                - 9 Discussion Tools |
+|                     - diagnostics/runtime                                                  |
 |                     - docs/tools/{name} (resource template)             (--enable-discussion)|
 |                               |                                       - 8 Note Tools         |
 |                               |                                         (--enable-notes-write)|
@@ -173,6 +174,7 @@ Combine `--progressive-discovery`, `--response-format text-only`, `--compact-def
 | `1` | `ExitInitializationFailed` | Portfolio ledger not initialized | `--init-portfolio` could not create the marker (see the option row for the outcomes). |
 | `2` | `ExitInvalidConfiguration` | Configuration limit outside hard band | A configured property in `AiIntegration` or `SandboxedExecution` violates invariant bounds defined in `McpLimitsContract`. |
 | `64` | `ExitInvalidUsage` | Invalid CLI invocation | Unrecognized CLI argument, conflicting arguments, or invalid tool name requested in `--help <tool>`. |
+| `75` | `ExitDegradedRestart` | Degraded draining restart required | Detached non-cooperative timed-out/cancelled tool tasks triggered `ToolExecutor` `DegradedDraining` (`EX_TEMPFAIL`; host/supervisor may restart). |
 
 ---
 
@@ -197,7 +199,7 @@ Tunable parameters configured in `appsettings.json` under section `AiIntegration
 | `MaxOutputTailBars` | `int` | `5000` | `1` | `MaxCandlesPerRequest` | Maximum number of trailing calculated bars returned in indicator or chart series calls. |
 | `DefaultOutputTailBars` | `int` | `200` | `1` | `MaxOutputTailBars` | Default trailing bar count when `outputTailCount` is omitted. |
 | `ToolTimeoutSeconds` | `int` | `60` | `1` | `900` | Cancellation timeout for standard read-only tools. |
-| `HeavyToolTimeoutSeconds` | `int` | `180` | `ToolTimeout` | `1800` | Cancellation timeout for heavy computational tools (`sa_run_screener`, `sa_run_backtest`, `sa_filter_tickers`, `sa_optimize_backtest`, `sa_run_walk_forward_analysis`, `sa_calculate_market_breadth`, `sa_run_portfolio_backtest`). |
+| `HeavyToolTimeoutSeconds` | `int` | `180` | `ToolTimeout` | `1800` | Cancellation timeout for heavy computational tools (`sa_run_screener`, `sa_run_backtest`, `sa_filter_tickers`, `sa_optimize_backtest`, `sa_run_walk_forward_analysis`, `sa_calculate_market_breadth`, `sa_run_portfolio_backtest`, `sa_run_rebalance_backtest`, `sa_calculate_indicators_batch`, `sa_screen_cointegrated_pairs`, `sa_backtest_pair_strategy`, `sa_start_portfolio_rl_training`, `sa_export_chart_images`, `sa_discussion_attach_analysis`, plus conditional `sa_detect_chart_patterns` which is Heavy by default unless `lookbackBars <= 1000` or `families` selects `Harmonic`/`ElliottWave` only). |
 | `QueueWaitSeconds` | `int` | `60` | `0` | `600` | Maximum time a request waits in the internal execution queue before timeout. |
 | `MaxBatchIndicatorSymbols` | `int` | `50` | `1` | `200` | Maximum symbols (`symbols` or the members of `groupId`) one `sa_calculate_indicators_batch` call evaluates. Exceeding it raises `LIMIT_EXCEEDED`. |
 | `MaxBatchIndicatorTailBars` | `int` | `5` | `1` | `50` | Maximum trailing bars per series one `sa_calculate_indicators_batch` call returns (`outputTailCount`). Exceeding it raises `LIMIT_EXCEEDED`. |
@@ -265,6 +267,23 @@ Tunable parameters configured in `appsettings.json` under section `AiIntegration
 | `MaxPairBacktestTrades` | `int` | `200` | `0` | `1000` | Maximum number of closed pair trades returned inline by `sa_backtest_pair_strategy` (`maxReturnedTrades`; more raises `LIMIT_EXCEEDED`). |
 | `MaxPairSpreadSeriesBars` | `int` | `252` | `1` | `5000` | Maximum number of trailing spread-series bars returned by pair-trading tools. |
 | `DefaultPairSpreadSeriesBars` | `int` | `60` | `1` | `MaxPairSpreadSeriesBars` | Default number of trailing spread-series bars returned when the caller omits the count. |
+| `MaxAbandonedCalls` | `int` | `2` | `1` | `16` | Maximum active detached non-cooperative timed-out/cancelled tool calls allowed before `ToolExecutor` enters `DegradedDraining` and exits with code `75`. |
+| `MaxAbandonedAgeSeconds` | `int` | `300` | `30` | `3600` | Maximum age in seconds (measured from detachment timestamp, not call start) an active detached non-cooperative call may stay stuck before `DegradedDraining` triggers; full slot exhaustion (`abandonedExclusiveCount >= 1` or `activeAbandonedCount >= MaxConcurrentReadOnlyCalls`) also enforces a 30 s internal grace cap (`ExclusiveAbandonedGraceSeconds`). |
+| `MinCompactImageWidthPx` | `int` | `64` | `32` | `320` | Minimum allowed image width in pixels for compact charts (such as sparklines); upper bound is also clamped to `MaxChartImageWidth`. |
+| `MinCompactImageHeightPx` | `int` | `20` | `16` | `240` | Minimum allowed image height in pixels for compact charts (such as sparklines); upper bound is also clamped to `MaxChartImageHeight`. |
+| `CompactChartMaxPixels` | `int` | `32768` | `1024` | `262144` | Maximum pixel area (`width * height`) that automatically qualifies as compact mode when `preset` is omitted. |
+| `MaxCompactChartExportImages` | `int` | `1500` | `1` | `5000` | Maximum total PNG images produced by a single compact batch chart export request. |
+| `MaxChartExportGroupMembers` | `int` | `2000` | `1` | `5000` | Maximum number of ticker group members expanded for a batch chart export `groupId` request. |
+| `MaxBatchTotalPixels` | `long` | `115200000` | `1000000` | `1000000000` | Maximum cumulative pixel count across all images generated in a single batch chart export request. |
+| `MaxChartExportParallelism` | `int` | `4` | `1` | `16` | Maximum worker parallelism for batch chart image export (clamped by processor count and memory budget). |
+| `MaxManifestBytes` | `int` | `4194304` | `1048576` | `33554432` | Maximum allowed size in bytes for reading or writing a chart export manifest file (default `4 MiB`). |
+| `MinLineBarSpacingPx` | `decimal` | `0.5` | `0.25` | `4.0` | Minimum horizontal spacing in pixels per bar for `CloseLine`, `CloseArea`, and standalone indicator (`None`) charts. |
+| `CompactVerticalPaddingPercent` | `decimal` | `5.0` | `0.0` | `20.0` | Vertical padding percentage applied above and below non-flat compact chart series ranges (`0` to `20`). |
+| `MinBarsToRenderNormalized` | `int` | `2` | `2` | `60` | Minimum number of bars required to render a normalized chart series (`Index100` / `PercentChange`); must not exceed `DefaultNormalizationBars`. |
+| `DefaultNormalizationBars` | `int` | `60` | `2` | `5000` | Default bar count for `Sparkline` preset and normalized chart rendering when `barCount` and `startDate` are omitted. |
+| `DefaultBaselineAboveColor` | `string` | `#2E7D32` | `#RRGGBB` | `#AARRGGBB` | Default non-transparent hex color for series segments at or above the horizontal baseline. |
+| `DefaultBaselineBelowColor` | `string` | `#C62828` | `#RRGGBB` | `#AARRGGBB` | Default non-transparent hex color for series segments below the horizontal baseline. |
+| `DefaultBaselineLineColor` | `string` | `#757575` | `#RRGGBB` | `#AARRGGBB` | Default non-transparent hex color for the horizontal baseline guide line. |
 
 ### Decimal Advisory Settings
 
@@ -766,5 +785,5 @@ StockAnalyzer.McpServer --export-charts --symbols 7203-T,MSFT --timeframes D1,W1
 ```
 
 - **Mutually Exclusive with MCP Flags**: `--export-charts` cannot be combined with `--enable-*`, `--toolset`, `--response-format`, `--compact-defaults`, `--progressive-discovery`, `--init-portfolio`, `--version`, or `--help` (exit code `64`).
-- **Options**: `--symbols <csv>` XOR `--group-id <guid>` (`--offset <n>`, `--limit <n>` valid only with `--group-id`), `--timeframes <csv>` (default `D1`), `--style`, `--background`, `--theme-mode`, `--include-header` / `--no-header`, `--include-volume` / `--no-volume`, `--include-histogram`, `--include-saved-drawings`, `--bar-count <n>`, `--lookback-bars <n>`, `--width <n>`, `--height <n>`, `--aspect-ratio <R>` (`10..1000`, requires `--width` XOR `--height`), `--end-date <yyyy-MM-dd>`, `--overlays-json <json>` XOR `--overlays-file <path>` (loaded via `ChartExportOverlayFileLoader`, 4 MiB cap), `--oscillators-json <json>`, `--export-subdir <path>`, `--overwrite`, `--allow-unregistered`, `--max-parallelism <n>`.
-- **Output & Exit Codes**: Writes a single BOM-free UTF-8 LF summary JSON line to stdout and writes a `CliSingle` manifest under `Data/Exports/Charts`. Exit `0` when all items succeed or are skipped; exit `1` when any item fails or is aborted; exit `2` on invalid `AiIntegration` configuration; exit `64` on invalid CLI arguments.
+- **Options**: `--symbols <csv>` XOR `--group-id <guid>` (`--offset <n>`, `--limit <n>` valid only with `--group-id`), `--timeframes <csv>` (default `D1`), `--style`, `--background` (`White`|`LightGray`|`Transparent`), `--theme-mode`, `--include-header` / `--no-header`, `--include-volume` / `--no-volume`, `--include-histogram`, `--include-saved-drawings`, `--bar-count <n>` XOR `--start-date <yyyy-MM-dd>`, `--end-date <yyyy-MM-dd>`, `--complete-bars-only`, `--lookback-bars <n>`, `--width <n>`, `--height <n>`, `--aspect-ratio <R>` (`10..1000`, requires `--width` XOR `--height`), `--preset <Sparkline>`, `--series-type <Candlestick|CloseLine|CloseArea|None>`, `--normalize <None|Index100|PercentChange>`, `--min-bars-to-render <n>`, `--baseline-mode <Off|Auto|FirstClose|Value>`, `--baseline-value <d>`, `--baseline-above-color <hex>`, `--baseline-below-color <hex>`, `--baseline-line-color <hex>`, `--baseline-line-style <Solid|Dashed|Dotted>`, `--baseline-fill-alpha <0..255>`, `--no-baseline-line`, `--no-price-axis`, `--no-time-axis`, `--no-legend`, `--no-grid`, `--padding-px <0..128>`, `--y-axis-scale-mode <IndicatorAuto|PriceRange>`, `--compact-vertical-padding-percent <0..20>`, `--overlays-json <json>` XOR `--overlays-file <path>` (loaded via `ChartExportOverlayFileLoader`, 4 MiB cap), `--oscillators-json <json>`, `--export-subdir <path>`, `--overwrite`, `--skip-unchanged`, `--export-indicators-separately`, `--file-name-suffix <suffix>`, `--allow-unregistered`, `--max-parallelism <n>`.
+- **Output & Exit Codes**: Writes a single BOM-free UTF-8 LF summary JSON line to stdout and writes a `CliSingle` manifest (`Merge` when `--skip-unchanged` is set) under `Data/Exports/Charts`. Exit `0` when all items succeed or are skipped; exit `1` when any item fails or is aborted; exit `2` on invalid `AiIntegration` configuration; exit `64` on invalid CLI arguments.

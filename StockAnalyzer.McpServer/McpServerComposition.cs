@@ -33,14 +33,25 @@ internal sealed class McpServerRuntime : IDisposable
 {
     private readonly ServiceProvider _services;
     private readonly Action? _prepareExecution;
+    private readonly ToolExecutor? _executor;
+    private readonly CancellationTokenSource? _degradedShutdown;
 
-    public McpServerRuntime(ServiceProvider services, McpLimits limits, McpMessageDispatcher dispatcher, McpToolRegistry tools, Action? prepareExecution = null)
+    public McpServerRuntime(
+        ServiceProvider services,
+        McpLimits limits,
+        McpMessageDispatcher dispatcher,
+        McpToolRegistry tools,
+        Action? prepareExecution = null,
+        ToolExecutor? executor = null,
+        CancellationTokenSource? degradedShutdown = null)
     {
         _services = services;
         Limits = limits;
         Dispatcher = dispatcher;
         Tools = tools;
         _prepareExecution = prepareExecution;
+        _executor = executor;
+        _degradedShutdown = degradedShutdown;
     }
 
     /// <summary>
@@ -56,10 +67,19 @@ internal sealed class McpServerRuntime : IDisposable
 
     public McpMessageDispatcher Dispatcher { get; }
 
+    internal CancellationToken DegradedShutdownToken => _degradedShutdown?.Token ?? CancellationToken.None;
+
+    internal bool IsDegradedDraining => _executor?.IsDegradedDraining ?? false;
+
     /// <summary>Only for tests: what the composition registered.</summary>
     internal IServiceProvider Services => _services;
 
-    public void Dispose() => _services.Dispose();
+    public void Dispose()
+    {
+        _executor?.Dispose();
+        _degradedShutdown?.Dispose();
+        _services.Dispose();
+    }
 }
 
 /// <summary>The composition root of the server: configuration, limits, the read-only gateway, the tools.</summary>
@@ -434,7 +454,7 @@ internal static class McpServerComposition
             ReadOnlyDataTree tree = services.GetRequiredService<ReadOnlyDataTree>();
             if (!tree.AreDataDirectoriesComplete)
             {
-                log.Info($"The data folder is incomplete ({string.Join(", ", tree.MissingItems)}); data tools return empty results until it is complete.");
+                log.Warning($"The data folder is incomplete ({string.Join(", ", tree.MissingItems)}); data tools return empty results until it is complete.");
             }
             else if (!tree.IsComplete)
             {
@@ -649,8 +669,8 @@ internal static class McpServerComposition
             {
                 IChartExportWriteGateway exportGateway = chartExportWriteGateway
                     ?? (chartExportsDirectory is not null
-                        ? new FileChartExportWriteGateway(chartExportsDirectory)
-                        : new FileChartExportWriteGateway());
+                        ? new FileChartExportWriteGateway(chartExportsDirectory, limits.MaxManifestBytes)
+                        : new FileChartExportWriteGateway(PathDiscovery.ResolveChartExportsDirectoryWithoutCreating(), limits.MaxManifestBytes));
                 tools.Add(new ExportChartImagesTool(
                     gateway,
                     symbols,
@@ -689,52 +709,87 @@ internal static class McpServerComposition
             }
 
             registryOfTools = registry;
-            string toolDocPrefix = ToolJson.ToolDocPrefix;
-            var resources = new McpResourceRegistry(
-                new[]
-                {
-                    new McpResource(
-                        $"{McpResourceRegistry.UriScheme}catalog/indicators",
-                        "Indicator catalogue",
-                        "Every indicator type with its parameters (default, range), output series and flags; the same content as sa_get_capabilities with includeDetails, except its execution block.",
-                        McpResourceRegistry.JsonMimeType,
-                        capabilitiesTool.IndicatorCatalogJson),
-                    new McpResource(
-                        $"{McpResourceRegistry.UriScheme}catalog/screener",
-                        "Screener catalogue",
-                        "The columns, patterns, price sources and operators sa_run_screener accepts, and the columns it cannot read.",
-                        McpResourceRegistry.JsonMimeType,
-                        capabilitiesTool.ScreenerCatalogJson),
-                    new McpResource(
-                        $"{McpResourceRegistry.UriScheme}settings/current",
-                        "Current settings",
-                        "The allow-listed application settings (limits and defaults); the same content as sa_get_settings. File locations and credentials are never included.",
-                        McpResourceRegistry.JsonMimeType,
-                        cancellationToken => settingsTool.BuildAsync(null, cancellationToken)),
-                    new McpResource(
-                        GetActiveWorkspaceTool.ResourceUri,
-                        "Active workspace",
-                        "The chart set-up the user last saved (symbol, time frame, active indicators) and the same indicators as an sa_calculate_indicators request; the same content as sa_get_active_workspace. Unsaved edits are not included.",
-                        McpResourceRegistry.JsonMimeType,
-                        cancellationToken => ReadActiveWorkspaceAsync(activeWorkspaceTool, cancellationToken)),
-                },
-                new[]
-                {
-                    new McpResourceTemplate(
-                        $"{toolDocPrefix}{{name}}",
-                        "Tool documentation",
-                        "Full Markdown reference for one active MCP tool.",
-                        McpResourceRegistry.MarkdownMimeType,
-                        uri => ResolveToolDocumentationResource(uri, toolDocPrefix, registry, limits.MaxResponseBytes)),
-                });
-            var dispatcher = new McpMessageDispatcher(
-                log,
-                registry,
-                new ToolExecutor(limits, sanitizer, log, observer, responseFormat, registry, progressiveDiscovery),
-                resources,
-                identity,
-                new McpPromptRegistry(limits, registry, progressiveDiscovery));
-            return new McpServerRuntime(services, limits, dispatcher, registry, prepareExecution);
+            var degradedShutdown = new CancellationTokenSource();
+            ToolExecutor? executor = null;
+            try
+            {
+                executor = new ToolExecutor(
+                    limits,
+                    sanitizer,
+                    log,
+                    observer,
+                    responseFormat,
+                    registry,
+                    progressiveDiscovery,
+                    onDegradedDraining: () =>
+                    {
+                        try
+                        {
+                            degradedShutdown.Cancel();
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                        }
+                    });
+                string toolDocPrefix = ToolJson.ToolDocPrefix;
+                var resources = new McpResourceRegistry(
+                    new[]
+                    {
+                        new McpResource(
+                            $"{McpResourceRegistry.UriScheme}catalog/indicators",
+                            "Indicator catalogue",
+                            "Every indicator type with its parameters (default, range), output series and flags; the same content as sa_get_capabilities with includeDetails, except its execution block.",
+                            McpResourceRegistry.JsonMimeType,
+                            capabilitiesTool.IndicatorCatalogJson),
+                        new McpResource(
+                            $"{McpResourceRegistry.UriScheme}catalog/screener",
+                            "Screener catalogue",
+                            "The columns, patterns, price sources and operators sa_run_screener accepts, and the columns it cannot read.",
+                            McpResourceRegistry.JsonMimeType,
+                            capabilitiesTool.ScreenerCatalogJson),
+                        new McpResource(
+                            $"{McpResourceRegistry.UriScheme}settings/current",
+                            "Current settings",
+                            "The allow-listed application settings (limits and defaults); the same content as sa_get_settings. File locations and credentials are never included.",
+                            McpResourceRegistry.JsonMimeType,
+                            cancellationToken => settingsTool.BuildAsync(null, cancellationToken)),
+                        new McpResource(
+                            GetActiveWorkspaceTool.ResourceUri,
+                            "Active workspace",
+                            "The chart set-up the user last saved (symbol, time frame, active indicators) and the same indicators as an sa_calculate_indicators request; the same content as sa_get_active_workspace. Unsaved edits are not included.",
+                            McpResourceRegistry.JsonMimeType,
+                            cancellationToken => ReadActiveWorkspaceAsync(activeWorkspaceTool, cancellationToken)),
+                        new McpResource(
+                            $"{McpResourceRegistry.UriScheme}diagnostics/runtime",
+                            "Runtime diagnostics",
+                            "Read-only snapshot of executor turn health, abandoned call counts, and degraded-draining state.",
+                            McpResourceRegistry.JsonMimeType,
+                            executor.GetRuntimeDiagnosticsJson),
+                    },
+                    new[]
+                    {
+                        new McpResourceTemplate(
+                            $"{toolDocPrefix}{{name}}",
+                            "Tool documentation",
+                            "Full Markdown reference for one active MCP tool.",
+                            McpResourceRegistry.MarkdownMimeType,
+                            uri => ResolveToolDocumentationResource(uri, toolDocPrefix, registry, limits.MaxResponseBytes)),
+                    });
+                var dispatcher = new McpMessageDispatcher(
+                    log,
+                    registry,
+                    executor,
+                    resources,
+                    identity,
+                    new McpPromptRegistry(limits, registry, progressiveDiscovery));
+                return new McpServerRuntime(services, limits, dispatcher, registry, prepareExecution, executor, degradedShutdown);
+            }
+            catch
+            {
+                executor?.Dispose();
+                degradedShutdown.Dispose();
+                throw;
+            }
         }
         catch
         {

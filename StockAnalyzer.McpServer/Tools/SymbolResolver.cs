@@ -7,6 +7,9 @@ namespace StockAnalyzer.McpServer.Tools;
 /// <summary>A resolved symbol in canonical form and whether the ticker list holds it (false only for a symbol used through allowUnregistered).</summary>
 internal readonly record struct ResolvedSymbol(string Symbol, bool IsRegistered);
 
+/// <summary>Registration classification of a canonical symbol without performing any Parquet read.</summary>
+internal readonly record struct SymbolRegistrationStatus(string CanonicalSymbol, bool IsRegistered, SyntheticSymbolExpression? SyntheticExpression);
+
 /// <summary>
 /// The one definition of symbol input handling for tools: a symbol must be well formed (checked before any lookup), is
 /// canonicalised, and must be one of the available tickers. Responses always carry the canonical form.
@@ -135,6 +138,24 @@ internal sealed class SymbolResolver
 
         await RequireStoredBarsAsync(canonical, parameter, cancellationToken).ConfigureAwait(false);
         return new ResolvedSymbol(canonical, false);
+    }
+
+    /// <summary>
+    /// Validates and canonicalizes <paramref name="symbol"/>, and checks registration in the ticker list once
+    /// without reading any stored Parquet bars (for <c>allowUnregistered</c> callers that perform their own bar load).
+    /// </summary>
+    public async Task<SymbolRegistrationStatus> ClassifyRegistrationAsync(
+        string symbol, string parameter, CancellationToken cancellationToken)
+    {
+        string canonical = Canonical(symbol, parameter, allowSynthetic: true);
+        if (SyntheticSymbolParser.TryParse(canonical, out var expr))
+        {
+            return new SymbolRegistrationStatus(canonical, false, expr);
+        }
+
+        IReadOnlyList<string> available = await _gateway.GetAvailableTickersAsync(cancellationToken).ConfigureAwait(false);
+        bool isRegistered = available.Contains(canonical, StringComparer.OrdinalIgnoreCase);
+        return new SymbolRegistrationStatus(canonical, isRegistered, null);
     }
 
     /// <summary>True when at least one daily bar of the (canonical) symbol is stored.</summary>

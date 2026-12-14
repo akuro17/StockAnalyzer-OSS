@@ -124,4 +124,29 @@ public class CoreAdaptiveRsiIndicatorTests
         Assert.Equal(64, indicator.MaxPeriod);
         Assert.Equal("Adaptive RSI (128, 21)", indicator.Name);
     }
+
+    [Fact]
+    public void PriceSource_HonorsOverrideForRsiWhileKeepingMedianFftDriver()
+    {
+        var candles = new List<CoreCandleData>();
+        var startDate = new DateTime(2023, 1, 1);
+        for (int i = 0; i < 120; i++)
+        {
+            decimal mid = 100m + (decimal)(Math.Sin(2 * Math.PI * i / 16.0) * 8.0);
+            decimal close = mid - (i % 3 == 0 ? 3m : 0m);
+            decimal high = mid + 4m + (i % 2 == 0 ? 2m : 0m);
+            decimal low = 2m * mid - high;
+            candles.Add(new CoreCandleData(startDate.AddDays(i), close, high, low, close, 1000));
+        }
+
+        var closeInd = new CoreAdaptiveRsiIndicator { WindowSize = 64 };
+        Assert.Equal(PriceType.Close, closeInd.PriceSource);
+        closeInd.Calculate(candles);
+
+        var highInd = new CoreAdaptiveRsiIndicator { WindowSize = 64, PriceSource = PriceType.High };
+        highInd.Calculate(candles);
+
+        Assert.Equal(closeInd.DominantPeriod, highInd.DominantPeriod);
+        Assert.NotEqual(closeInd.Values[119], highInd.Values[119]);
+    }
 }

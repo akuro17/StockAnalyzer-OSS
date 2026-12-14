@@ -87,7 +87,7 @@ internal sealed class ExtractSignalEventsTool : IMcpTool
     public string Name => "sa_extract_signal_events";
 
     public string Description =>
-        $"Extracts bars matching a backtest condition tree (supports {string.Join(", ", ConditionOperatorExpander.ExpandedComparisonNames)}), with leaf comparisons, forward return diagnostics, optional {IncludeEventStudyArgument}, booleanSeries, and {CompactRowsArgument}. " +
+        $"Extracts bars matching a backtest condition tree (supports {string.Join(", ", ConditionOperatorExpander.ExpandedComparisonNames)}{ConditionOperatorExpander.BarsUsageSuffix}), with leaf comparisons, forward return diagnostics, optional {IncludeEventStudyArgument}, booleanSeries, and {CompactRowsArgument}. " +
         ToolJson.DocLink(Name);
 
     public bool IsHeavy => false;

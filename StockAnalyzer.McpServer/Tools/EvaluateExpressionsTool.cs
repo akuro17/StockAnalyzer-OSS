@@ -591,7 +591,7 @@ internal sealed class EvaluateExpressionsTool : IMcpTool
                         ToolErrorCodes.InvalidArgument,
                         $"Identifier '{name}' is a reserved function name.",
                         paramPath,
-                        "Function names are reserved.");
+                        "Function names are reserved. Pass allowFunctionNameVariables: true to allow them.");
                 case ExpressionCalculator.DeclaredIdentifierValidationError.NonFiniteLiteral:
                     throw new ToolException(
                         ToolErrorCodes.InvalidArgument,

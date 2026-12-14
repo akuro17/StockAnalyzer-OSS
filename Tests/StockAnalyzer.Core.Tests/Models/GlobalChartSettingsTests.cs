@@ -430,5 +430,113 @@ public class GlobalChartSettingsTests
         Assert.Equal(12.5, valid.Validate().SmartGuideSnapDistance);
         Assert.False(valid.Validate().SmartGuidesEnabled);
     }
+
+    [Fact]
+    public void Validate_ShouldNormalizeChartExportExtensionSettings()
+    {
+        var settings = new GlobalChartSettings
+        {
+            ExportExtension = new ChartExportExtensionSettings
+            {
+                UseTransparentBackground = true,
+                TargetMode = StockAnalyzer.Core.Models.Export.ChartExportTargetMode.SelectedIndicator,
+                IndicatorYAxisScaleMode = "  pricerange ",
+                DefaultNormalizationBars = 60,
+                BaselineAboveColor = " #22AA44 ",
+                BaselineBelowColor = "crimson",
+                BaselineLineColor = "#FF888888",
+                BaselineLineStyle = " dashed "
+            }
+        };
+
+        var validated = settings.Validate();
+
+        Assert.NotNull(validated.ExportExtension);
+        Assert.True(validated.ExportExtension!.UseTransparentBackground);
+        Assert.Equal(StockAnalyzer.Core.Models.Export.ChartExportTargetMode.SelectedIndicator, validated.ExportExtension.TargetMode);
+        Assert.Equal("PriceRange", validated.ExportExtension.IndicatorYAxisScaleMode);
+        Assert.Equal(60, validated.ExportExtension.DefaultNormalizationBars);
+        Assert.Equal("#22AA44", validated.ExportExtension.BaselineAboveColor);
+        Assert.Equal("crimson", validated.ExportExtension.BaselineBelowColor);
+        Assert.Equal("#FF888888", validated.ExportExtension.BaselineLineColor);
+        Assert.Equal("Dashed", validated.ExportExtension.BaselineLineStyle);
+    }
+
+    [Fact]
+    public void Validate_ShouldNullInvalidChartExportExtensionSettings()
+    {
+        var settings = new GlobalChartSettings
+        {
+            ExportExtension = new ChartExportExtensionSettings
+            {
+                UseTransparentBackground = false,
+                TargetMode = (StockAnalyzer.Core.Models.Export.ChartExportTargetMode)99,
+                IndicatorYAxisScaleMode = "UnknownScale",
+                DefaultNormalizationBars = 1,
+                BaselineAboveColor = "transparent",
+                BaselineBelowColor = "#00FFFFFF",
+                BaselineLineColor = "invalid-color",
+                BaselineLineStyle = "ZigZag"
+            }
+        };
+
+        var validated = settings.Validate();
+
+        Assert.NotNull(validated.ExportExtension);
+        Assert.False(validated.ExportExtension!.UseTransparentBackground);
+        Assert.Null(validated.ExportExtension.TargetMode);
+        Assert.Null(validated.ExportExtension.IndicatorYAxisScaleMode);
+        Assert.Null(validated.ExportExtension.DefaultNormalizationBars);
+        Assert.Null(validated.ExportExtension.BaselineAboveColor);
+        Assert.Null(validated.ExportExtension.BaselineBelowColor);
+        Assert.Null(validated.ExportExtension.BaselineLineColor);
+        Assert.Null(validated.ExportExtension.BaselineLineStyle);
+    }
+
+    [Fact]
+    public void JsonContext_ShouldRoundTripChartExportExtensionSettings()
+    {
+        var original = new GlobalChartSettings
+        {
+            ExportExtension = new ChartExportExtensionSettings
+            {
+                UseTransparentBackground = true,
+                TargetMode = StockAnalyzer.Core.Models.Export.ChartExportTargetMode.AllActiveIndicators,
+                IndicatorYAxisScaleMode = "IndicatorAuto",
+                DefaultNormalizationBars = 20,
+                BaselineAboveColor = "#00C853",
+                BaselineBelowColor = "#D50000",
+                BaselineLineColor = "#9E9E9E",
+                BaselineLineStyle = "Dotted"
+            }
+        };
+
+        string json = JsonSerializer.Serialize(original, GlobalChartSettingsJsonContext.Default.GlobalChartSettings);
+        var restored = JsonSerializer.Deserialize(json, GlobalChartSettingsJsonContext.Default.GlobalChartSettings);
+
+        Assert.NotNull(restored);
+        Assert.NotNull(restored!.ExportExtension);
+        Assert.Equal(original.ExportExtension, restored.ExportExtension);
+    }
+
+    [Fact]
+    public void JsonContext_LegacyJsonWithoutExportExtension_DeserializesNullAndPreservesDimensionClamping()
+    {
+        var restored = JsonSerializer.Deserialize("{}", GlobalChartSettingsJsonContext.Default.GlobalChartSettings);
+
+        Assert.NotNull(restored);
+        Assert.Null(restored!.ExportExtension);
+
+        var validatedDefaults = restored.Validate();
+        Assert.Null(validatedDefaults.ExportExtension);
+
+        var lowClamped = (restored with { ExportImageCustomWidth = 50, ExportImageCustomHeight = 10 }).Validate();
+        Assert.Equal(100, lowClamped.ExportImageCustomWidth);
+        Assert.Equal(100, lowClamped.ExportImageCustomHeight);
+
+        var highClamped = (restored with { ExportImageCustomWidth = 10000, ExportImageCustomHeight = 9999 }).Validate();
+        Assert.Equal(8192, highClamped.ExportImageCustomWidth);
+        Assert.Equal(8192, highClamped.ExportImageCustomHeight);
+    }
 }
 

@@ -611,9 +611,25 @@ internal static partial class CalculatorArrayFunctions
 
         ReadOnlySpan<decimal> high = arena.GetSlice(args[0].Array);
         ReadOnlySpan<decimal> low = arena.GetSlice(args[1].Array);
-        if (!DslSwingAndWaveformMath.ValidateZigzagInputs(high, low, mode, atrSeries))
+        DslSwingAndWaveformMath.ZigzagInputValidationError validationError =
+            DslSwingAndWaveformMath.ValidateZigzagInputsDetailed(high, low, mode, atrSeries);
+        if (validationError != DslSwingAndWaveformMath.ZigzagInputValidationError.None)
         {
-            return CalculatorMatrixFunctions.FailMath(MathErrorCode.DomainError, position, name);
+            string diagnostic = validationError switch
+            {
+                DslSwingAndWaveformMath.ZigzagInputValidationError.HighBelowLow =>
+                    "zigzag_causal requires high[t] >= low[t] for every bar.",
+                DslSwingAndWaveformMath.ZigzagInputValidationError.NonPositiveLowInPercentMode =>
+                    "zigzag_causal percent mode (mode = 0) requires low[t] > 0 for every bar.",
+                DslSwingAndWaveformMath.ZigzagInputValidationError.NegativeAtr =>
+                    "zigzag_causal ATR mode (mode = 1) requires atrSeries[t] >= 0 for every bar.",
+                DslSwingAndWaveformMath.ZigzagInputValidationError.LengthMismatch =>
+                    "zigzag_causal requires high, low, and (in ATR mode) atrSeries to have equal length.",
+                DslSwingAndWaveformMath.ZigzagInputValidationError.InvalidMode =>
+                    "zigzag_causal requires mode to be 0 (percent) or 1 (ATR).",
+                _ => "zigzag_causal received invalid input series.",
+            };
+            return DslEvalOutcome.Fail(CalculatorErrorCode.DomainError, position, diagnostic, name);
         }
 
         if (!budget.TryConsume(BudgetCostForOps(2L * n)))

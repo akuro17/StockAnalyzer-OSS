@@ -18,6 +18,33 @@ internal readonly record struct DslEvalOutcome(DslValue Value, CalculatorError? 
 
     public static DslEvalOutcome Fail(CalculatorErrorCode code, int position, string message, string? token = null)
         => new(default, new CalculatorError(code, position, message, token));
+
+    public static DslEvalOutcome ArrayArenaExceeded(
+        int position,
+        string? functionName,
+        int requested,
+        in DslArrayArena arena)
+    {
+        string message;
+        if (requested < 0 || requested > arena.EffectiveMaxArrayLength)
+        {
+            message = string.IsNullOrEmpty(functionName)
+                ? FormattableString.Invariant(
+                    $"Array arena budget exceeded (requested={requested}, maxArrayLength={arena.EffectiveMaxArrayLength}).")
+                : FormattableString.Invariant(
+                    $"Array arena budget exceeded in '{functionName}' (requested={requested}, maxArrayLength={arena.EffectiveMaxArrayLength}).");
+        }
+        else
+        {
+            message = string.IsNullOrEmpty(functionName)
+                ? FormattableString.Invariant(
+                    $"Array arena budget exceeded (used={arena.Cursor}, requested={requested}, limit={arena.Capacity}; shared across batch).")
+                : FormattableString.Invariant(
+                    $"Array arena budget exceeded in '{functionName}' (used={arena.Cursor}, requested={requested}, limit={arena.Capacity}; shared across batch).");
+        }
+
+        return Fail(CalculatorErrorCode.BudgetExceeded, position, message, functionName);
+    }
 }
 
 /// <summary>
@@ -495,7 +522,7 @@ internal static partial class CalculatorArrayFunctions
 
         if (!arena.TryAllocate(len, out DslArrayHandle outHandle, out Span<decimal> outSlice))
         {
-            return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, position, "Array arena budget exceeded in 'arr_slice'.", "arr_slice");
+            return DslEvalOutcome.ArrayArenaExceeded(position, "arr_slice", len, in arena);
         }
 
         arena.GetSlice(arrayArg.Array).Slice(start, len).CopyTo(outSlice);
@@ -521,7 +548,7 @@ internal static partial class CalculatorArrayFunctions
 
         if (!arena.TryAllocate(period, out DslArrayHandle outHandle, out Span<decimal> outSlice))
         {
-            return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, position, "Array arena budget exceeded in 'arr_window'.", "arr_window");
+            return DslEvalOutcome.ArrayArenaExceeded(position, "arr_window", period, in arena);
         }
 
         arena.GetSlice(seriesArg.Array).Slice(sourceLen - period, period).CopyTo(outSlice);
@@ -555,7 +582,7 @@ internal static partial class CalculatorArrayFunctions
 
         if (!arena.TryAllocate(lenA, out DslArrayHandle outHandle, out Span<decimal> outSlice))
         {
-            return DslEvalOutcome.Fail(CalculatorErrorCode.BudgetExceeded, position, $"Array arena budget exceeded in '{name}'.", name);
+            return DslEvalOutcome.ArrayArenaExceeded(position, name, lenA, in arena);
         }
 
         ReadOnlySpan<decimal> a = arena.GetSlice(leftArg.Array);

@@ -780,4 +780,47 @@ public sealed class CalculatorContractTests
         Assert.Throws<ArgumentNullException>(() => ExpressionCalculator.Evaluate("1", null!, CalculatorLimits.Default));
         Assert.Throws<ArgumentNullException>(() => ExpressionCalculator.Evaluate("1", Empty, null!));
     }
+
+    [Fact]
+    public void DslArrayArena_CapacityAndBoundsCheck_DistinguishesSingleLimitFromSharedBatch()
+    {
+        var arena = new DslArrayArena(4_096, 512, DslExpansionMode.StandardContract);
+        try
+        {
+            Assert.Equal(4_096, arena.Capacity);
+            Assert.False(arena.TryAllocate(-1, out _, out _));
+            Assert.False(arena.TryAllocate(513, out _, out _));
+
+            DslEvalOutcome singleWithFn = DslEvalOutcome.ArrayArenaExceeded(4, "arr_zeros", 513, in arena);
+            Assert.Equal(CalculatorErrorCode.BudgetExceeded, singleWithFn.Error!.Code);
+            Assert.Equal("Array arena budget exceeded in 'arr_zeros' (requested=513, maxArrayLength=512).", singleWithFn.Error.Message);
+
+            DslEvalOutcome singleAnon = DslEvalOutcome.ArrayArenaExceeded(0, null, -1, in arena);
+            Assert.Equal("Array arena budget exceeded (requested=-1, maxArrayLength=512).", singleAnon.Error!.Message);
+
+            // Fill entire 4,096 capacity (8 x 512)
+            for (int i = 0; i < 8; i++)
+            {
+                Assert.True(arena.TryAllocate(512, out _, out _));
+            }
+
+            Assert.False(arena.TryAllocate(1, out _, out _));
+            DslEvalOutcome batchWithFn = DslEvalOutcome.ArrayArenaExceeded(7, "arr_ones", 1, in arena);
+            Assert.Equal("Array arena budget exceeded in 'arr_ones' (used=4096, requested=1, limit=4096; shared across batch).", batchWithFn.Error!.Message);
+
+            DslEvalOutcome batchAnon = DslEvalOutcome.ArrayArenaExceeded(0, null, 4, in arena);
+            Assert.Equal("Array arena budget exceeded (used=4096, requested=4, limit=4096; shared across batch).", batchAnon.Error!.Message);
+
+            int arenaCapacity = arena.Capacity;
+            var validSnap = arena.CreateSnapshot();
+            Assert.Throws<ArgumentOutOfRangeException>(() =>
+                DslArrayArena.CreateScopedView(validSnap with { BaseCursor = -1 }));
+            Assert.Throws<ArgumentOutOfRangeException>(() =>
+                DslArrayArena.CreateScopedView(validSnap with { BaseCursor = arenaCapacity + 1 }));
+        }
+        finally
+        {
+            arena.Dispose();
+        }
+    }
 }

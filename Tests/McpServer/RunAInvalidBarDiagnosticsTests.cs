@@ -190,6 +190,10 @@ public sealed class RunAInvalidBarDiagnosticsTests : IDisposable
             Assert.Contains("C=3869.333", message, StringComparison.Ordinal);
             Assert.Contains("V=1000", message, StringComparison.Ordinal);
             Assert.Contains("sa_get_symbol_coverage", hint, StringComparison.Ordinal);
+            Assert.Contains("exclude symbols with persistent upstream OHLCV defects", hint, StringComparison.Ordinal);
+            AssertDoesNotLeakFixturePath(hint, FixtureRoot);
+            Assert.DoesNotContain("startDate", hint, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("endDate", hint, StringComparison.OrdinalIgnoreCase);
         }
     }
 

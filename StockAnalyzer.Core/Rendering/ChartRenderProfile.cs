@@ -37,6 +37,8 @@ public sealed class ChartRenderProfile : IDisposable
 
     public int HeaderHeightPx => HeaderRenderer.HeaderHeightPx;
 
+    internal bool IsAiRecognitionV1 => string.Equals(StyleName, AiChartImageStyle.Name, StringComparison.Ordinal);
+
     internal IChartTextPolicy TextPolicy { get; }
 
     internal IChartHeaderRenderer HeaderRenderer { get; }
@@ -60,10 +62,18 @@ public sealed class ChartRenderProfile : IDisposable
         ChartAppearanceSnapshot snapshot,
         string? preferredFontFamily = null,
         bool includeHeader = true)
+        => CreateUserSettings(snapshot, preferredFontFamily, includeHeader, AiChartBackground.White);
+
+    /// <summary>Creates a user-appearance profile from an immutable appearance snapshot with an explicit background mode.</summary>
+    public static ChartRenderProfile CreateUserSettings(
+        ChartAppearanceSnapshot snapshot,
+        string? preferredFontFamily,
+        bool includeHeader,
+        AiChartBackground background)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
 
-        ChartRenderPalette palette = ChartRenderPalette.FromUserAppearance(snapshot);
+        ChartRenderPalette palette = ChartRenderPalette.FromUserAppearance(snapshot, background);
         var assigner = new UserSettingsSeriesStyleAssigner(snapshot.IndicatorDefaults, palette.IsDark);
         var fontResolver = new SkiaSystemFontResolver();
         var textPolicy = new UnicodeChartTextPolicy(fontResolver, preferredFontFamily, ownsResolver: true);

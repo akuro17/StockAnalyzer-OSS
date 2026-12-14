@@ -324,4 +324,50 @@ public sealed class ExportChartImagesToolTests : IDisposable
             Assert.Equal(ToolErrorCodes.LimitExceeded, McpTestSupport.ErrorCodeOf(tooTall));
         }
     }
+
+    [Fact]
+    public async Task SparklineWithTransparentBackgroundAndThemeMode_ExportsCompactTransparentPng()
+    {
+        var appearance = new CountingChartAppearanceSource();
+        McpMessageDispatcher dispatcher = await StartAsync(enableChartExport: true, appearanceSource: appearance);
+
+        using JsonDocument resp = (await McpTestSupport.CallAsync(
+            dispatcher,
+            "sa_export_chart_images",
+            """{"symbols":["MSFT"],"timeFrames":["D1"],"preset":"Sparkline","background":"Transparent","themeMode":"Dark","exportSubdir":"spark_trans"}"""))!;
+
+        Assert.False(McpTestSupport.IsError(resp), McpTestSupport.Structured(resp).ToString());
+        JsonElement res = McpTestSupport.Structured(resp);
+        Assert.Equal(1, res.GetProperty("succeeded").GetInt32());
+        string pngPath = Path.Combine(_exportRoot, "spark_trans", "MSFT_D1.png");
+        Assert.True(File.Exists(pngPath));
+        using var bmp = global::SkiaSharp.SKBitmap.Decode(pngPath);
+        Assert.Equal(160, bmp.Width);
+        Assert.Equal(40, bmp.Height);
+        Assert.Equal(0, bmp.GetPixel(0, 0).Alpha);
+    }
+
+    [Fact]
+    public async Task AiRecognitionV1_RejectsSparklineAndExportIndicatorsSeparately()
+    {
+        McpMessageDispatcher dispatcher = await StartAsync(enableChartExport: true);
+
+        using (JsonDocument spark = (await McpTestSupport.CallAsync(
+            dispatcher,
+            "sa_export_chart_images",
+            """{"symbols":["MSFT"],"style":"AiRecognitionV1","preset":"Sparkline"}"""))!)
+        {
+            Assert.True(McpTestSupport.IsError(spark));
+            Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(spark));
+        }
+
+        using (JsonDocument sep = (await McpTestSupport.CallAsync(
+            dispatcher,
+            "sa_export_chart_images",
+            """{"symbols":["MSFT"],"style":"AiRecognitionV1","exportIndicatorsSeparately":true,"overlays":[{"id":"sma20","type":"SMA","parameters":{"Period":20}}]}"""))!)
+        {
+            Assert.True(McpTestSupport.IsError(sep));
+            Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(sep));
+        }
+    }
 }

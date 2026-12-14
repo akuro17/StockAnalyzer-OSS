@@ -33,32 +33,43 @@ internal sealed class ExportChartImagesTool : IChartExportWriteTool
     private const string OffsetArgument = "offset";
     private const string LimitArgument = "limit";
     private const string TimeFramesArgument = "timeFrames";
+    private const string StartDateArgument = ChartImageToolSupport.StartDateArgument;
+    private const string EndDateArgument = "endDate";
+    private const string CompleteBarsOnlyArgument = ChartImageToolSupport.CompleteBarsOnlyArgument;
     private const string BarCountArgument = "barCount";
     private const string LookbackArgument = "lookbackBars";
     private const string WidthArgument = "width";
     private const string HeightArgument = "height";
     private const string AspectRatioPer100Argument = "aspectRatioPer100";
-    private const string StyleArgument = "style";
-    private const string BackgroundArgument = "background";
-    private const string ThemeModeArgument = "themeMode";
-    private const string IncludeHeaderArgument = "includeHeader";
+    private const string StyleArgument = ChartImageToolSupport.StyleArgument;
+    private const string BackgroundArgument = ChartImageToolSupport.BackgroundArgument;
+    private const string ThemeModeArgument = ChartImageToolSupport.ThemeModeArgument;
+    private const string IncludeHeaderArgument = ChartImageToolSupport.IncludeHeaderArgument;
     private const string IncludeVolumeArgument = "includeVolume";
     private const string IncludeHistogramArgument = "includeHistogram";
     private const string IncludeSavedDrawingsArgument = "includeSavedDrawings";
-    private const string EndDateArgument = "endDate";
+    private const string PresetArgument = ChartImageToolSupport.PresetArgument;
+    private const string SeriesTypeArgument = ChartImageToolSupport.SeriesTypeArgument;
+    private const string NormalizeArgument = ChartImageToolSupport.NormalizeArgument;
+    private const string MinBarsToRenderArgument = ChartImageToolSupport.MinBarsToRenderArgument;
+    private const string BaselineArgument = ChartImageToolSupport.BaselineArgument;
+    private const string MinimalArgument = ChartImageToolSupport.MinimalArgument;
+    private const string YAxisScaleModeArgument = ChartImageToolSupport.YAxisScaleModeArgument;
+    private const string CompactVerticalPaddingPercentArgument = ChartImageToolSupport.CompactVerticalPaddingPercentArgument;
     private const string OverlaysArgument = "overlays";
     private const string OscillatorsArgument = "oscillators";
     private const string ExportSubdirArgument = "exportSubdir";
     private const string OverwriteArgument = "overwrite";
+    private const string SkipUnchangedArgument = ChartImageToolSupport.SkipUnchangedArgument;
+    private const string ExportIndicatorsSeparatelyArgument = ChartImageToolSupport.ExportIndicatorsSeparatelyArgument;
+    private const string FileNameSuffixArgument = ChartImageToolSupport.FileNameSuffixArgument;
     private const string ManifestModeArgument = "manifestMode";
-    private const string ColorArgument = "color";
-    private const string SeriesColorsArgument = "seriesColors";
+    private const string ColorArgument = ChartImageToolSupport.ColorArgument;
+    private const string SeriesColorsArgument = ChartImageToolSupport.SeriesColorsArgument;
 
-    private const string ThemeModeCurrent = "Current";
-    private const string ThemeModeDark = "Dark";
-    private const string ThemeModeLight = "Light";
-    private const string BackgroundWhite = "White";
-    private const string BackgroundLightGray = "LightGray";
+    private const string ThemeModeCurrent = ChartImageToolSupport.ThemeModeCurrent;
+    private const string ThemeModeDark = ChartImageToolSupport.ThemeModeDark;
+    private const string ThemeModeLight = ChartImageToolSupport.ThemeModeLight;
     private const string ManifestModeUnique = "Unique";
     private const string ManifestModeMerge = "Merge";
 
@@ -96,7 +107,7 @@ internal sealed class ExportChartImagesTool : IChartExportWriteTool
     public string Name => ToolName;
 
     public string Description =>
-        $"Exports batch PNG charts ({ChartRenderProfile.UserSettingsStyleName} or {AiChartImageStyle.Name} style) with manifest to the chart exports directory. Opt-in write tool. " +
+        $"Exports batch PNG charts ({ChartRenderProfile.UserSettingsStyleName} or {AiChartImageStyle.Name}) with sparklines, date range, incremental skip, and manifest. Opt-in write tool. " +
         ToolJson.DocLink(Name);
 
     public bool IsHeavy => true;
@@ -114,66 +125,77 @@ internal sealed class ExportChartImagesTool : IChartExportWriteTool
     public string? ExampleArgumentsJson =>
         "{\"symbols\":[\"7203-T\"],\"timeFrames\":[\"D1\"],\"barCount\":120,\"style\":\"UserSettings\"}";
 
-    public IReadOnlyDictionary<string, string>? MisnamedArgumentHints { get; } = new Dictionary<string, string>(StringComparer.Ordinal)
-    {
-        ["asOfDate"] = $"This tool names the last-bar date '{EndDateArgument}'.",
-        ["toDate"] = $"This tool names the last-bar date '{EndDateArgument}'.",
-        ["symbol"] = $"This tool takes '{SymbolsArgument}' (array) or '{GroupIdArgument}', not 'symbol'.",
-        ["timeFrame"] = $"This tool takes '{TimeFramesArgument}' (array), not 'timeFrame'.",
-        ["indicators"] = $"This tool takes '{OverlaysArgument}' (price-scale indicators) and '{OscillatorsArgument}' (one panel each), not 'indicators'.",
-    };
+    public IReadOnlyDictionary<string, string>? MisnamedArgumentHints { get; } = DateArgumentHints.Merge(
+        DateArgumentHints.ForStartAndEndDate,
+        ("symbol", $"This tool takes '{SymbolsArgument}' (array) or '{GroupIdArgument}', not 'symbol'."),
+        ("timeFrame", $"This tool takes '{TimeFramesArgument}' (array), not 'timeFrame'."),
+        ("indicators", $"This tool takes '{OverlaysArgument}' (price-scale indicators) and '{OscillatorsArgument}' (one panel each), not 'indicators'."));
 
     public string InputSchemaJson
     {
         get
         {
+            int effectiveMaxSymbols = Math.Max(_limits.MaxChartExportSymbols, _limits.MaxCompactChartExportImages);
             ToolSchema indicator = ToolSchema.Object()
-                .String("id", "Unique id chosen by the client; the legend and panels are named by it.", required: true)
-                .String("type", "Indicator type name from sa_get_capabilities (case-insensitive), for example SMA.", required: true)
-                .FreeObject("parameters", "Parameter values by name (case-insensitive), for example {\"Period\": 25}.")
-                .String("priceSource", "Price the indicator reads (for example Close).", allowedValues: Enum.GetNames<PriceType>())
-                .String("sourceIndicatorId", "Id of another indicator in this call whose output series is this indicator's input.")
-                .String("sourceOutputSeriesName", "Output series of the source indicator (default: its main series).")
-                .String("dynamicPeriodIndicatorId", "Id of another indicator in this call whose output series drives adaptive period.")
-                .String("dynamicPeriodOutputSeriesName", "Output series of the dynamic-period indicator (default: its main series).")
-                .String(ColorArgument, "Optional hex color (#RRGGBB or #AARRGGBB) for UserSettings.")
-                .FreeObject(SeriesColorsArgument, "Optional series-to-hex color map for UserSettings.");
+                .String("id", "Unique id for legend and panel.", required: true)
+                .String("type", "Indicator type from sa_get_capabilities.", required: true)
+                .FreeObject("parameters", "Parameter map by name, e.g. {\"Period\":25}.")
+                .String("priceSource", "Input price field (default: indicator default).", allowedValues: Enum.GetNames<PriceType>())
+                .String("sourceIndicatorId", "Source indicator id for chaining.")
+                .String("sourceOutputSeriesName", "Source indicator output series name.")
+                .String("dynamicPeriodIndicatorId", "Adaptive period source indicator id.")
+                .String("dynamicPeriodOutputSeriesName", "Adaptive period output series name.")
+                .String(ColorArgument, "Optional hex color (#RRGGBB or #AARRGGBB).")
+                .FreeObject(SeriesColorsArgument, "Optional series-to-hex color map.");
 
             return ToolSchema.Object()
-                .StringArray(SymbolsArgument, $"Ticker symbols to export (mutually exclusive with {GroupIdArgument}). At most {_limits.MaxChartExportSymbols}.", minItems: 1)
-                .String(GroupIdArgument, $"Saved ticker group Guid to export (mutually exclusive with {SymbolsArgument}).")
-                .Integer(OffsetArgument, $"Zero-based offset into sorted {GroupIdArgument} members (invalid with {SymbolsArgument}).", defaultValue: 0, minimum: 0)
-                .Integer(LimitArgument, $"Maximum {GroupIdArgument} members to export (invalid with {SymbolsArgument}).", defaultValue: _limits.MaxChartExportSymbols, minimum: 1, maximum: _limits.MaxChartExportSymbols)
-                .StringArray(TimeFramesArgument, $"Time frames to export for each symbol. Default [\"D1\"]. Supported: {ToolArgs.SupportedTimeFrameNames}.", minItems: 1)
+                .StringArray(SymbolsArgument, $"Symbols to export (exclusive with groupId; max {effectiveMaxSymbols}).", minItems: 1)
+                .String(GroupIdArgument, "Saved ticker group Guid (exclusive with symbols).")
+                .Integer(OffsetArgument, "Zero-based offset into sorted groupId members.", defaultValue: 0, minimum: 0)
+                .Integer(LimitArgument, "Maximum groupId members to export.", defaultValue: _limits.MaxChartExportSymbols, minimum: 1, maximum: effectiveMaxSymbols)
+                .StringArray(TimeFramesArgument, $"Timeframes to export ({ToolArgs.SupportedTimeFrameNames}). Default [\"D1\"].", minItems: 1)
+                .String(StartDateArgument, $"First bar date ({ToolJson.DateFormat}, exclusive with barCount).")
+                .String(EndDateArgument, $"Last bar date ({ToolJson.DateFormat}, inclusive). Default latest.")
+                .Boolean(CompleteBarsOnlyArgument, "Drop partial trailing W1/MN1 bar. Default false.")
                 .Integer(
                     BarCountArgument,
-                    $"Bars to draw up to {EndDateArgument}. At most {McpLimitsContract.EffectiveMaxChartImageBars(_limits)}.",
+                    $"Bars to draw up to endDate (max {McpLimitsContract.EffectiveMaxChartImageBars(_limits)}).",
                     defaultValue: McpLimitsContract.EffectiveDefaultChartImageBars(_limits),
                     minimum: 1,
                     maximum: McpLimitsContract.EffectiveMaxChartImageBars(_limits))
                 .Integer(
                     LookbackArgument,
-                    $"Stored bars loaded up to {EndDateArgument} for indicator/drawing calculations. Default and max {_limits.MaxCandlesPerRequest}.",
+                    $"Stored bars loaded for indicator calculations (max {_limits.MaxCandlesPerRequest}).",
                     defaultValue: _limits.MaxCandlesPerRequest,
                     minimum: 1,
                     maximum: _limits.MaxCandlesPerRequest)
-                .Integer(WidthArgument, "Image width in pixels.", defaultValue: _limits.DefaultChartImageWidth, minimum: AiChartImageStyle.MinImageWidthPx, maximum: _limits.MaxChartImageWidth)
-                .Integer(HeightArgument, "Image height in pixels.", defaultValue: _limits.DefaultChartImageHeight, minimum: AiChartImageStyle.MinImageHeightPx, maximum: _limits.MaxChartImageHeight)
-                .Number(AspectRatioPer100Argument, "Aspect ratio R as Width 100 : Height R (10..1000). Requires either width or height, not both.", minimum: ChartImageExportLimits.MinAspectRatioPercent, maximum: ChartImageExportLimits.MaxAspectRatioPercent)
-                .String(StyleArgument, $"Chart style. Default {ChartRenderProfile.UserSettingsStyleName}.", allowedValues: new[] { ChartRenderProfile.UserSettingsStyleName, AiChartImageStyle.Name })
-                .String(BackgroundArgument, $"Background colour: {BackgroundWhite} or {BackgroundLightGray}. Mutually exclusive with {ThemeModeArgument} under {ChartRenderProfile.UserSettingsStyleName}.", allowedValues: new[] { BackgroundWhite, BackgroundLightGray })
-                .String(ThemeModeArgument, $"Theme for {ChartRenderProfile.UserSettingsStyleName} (exclusive with {BackgroundArgument}). Default {ThemeModeCurrent}.", allowedValues: new[] { ThemeModeCurrent, ThemeModeDark, ThemeModeLight })
-                .Boolean(IncludeHeaderArgument, $"Draw header band ({ChartRenderProfile.UserSettingsStyleName} default true; true is invalid on {AiChartImageStyle.Name}).")
-                .Boolean(IncludeVolumeArgument, "Draw the volume panel under the price panel. Default true.")
-                .Boolean(IncludeHistogramArgument, "Also draw oscillator histogram series as bars from zero behind lines. Default false.")
-                .Boolean(IncludeSavedDrawingsArgument, "Also draw saved drawings on the price panel. Default false.")
-                .String(EndDateArgument, $"Date ({ToolJson.DateFormat}) of the last bar to draw (inclusive). Default: latest stored bar.")
-                .ObjectArray(OverlaysArgument, $"Indicators drawn on the price panel. At most {_limits.MaxImageOverlays}.", indicator)
-                .ObjectArray(OscillatorsArgument, $"Indicators that get a panel each. At most {AiChartImageStyle.MaxOscillatorPanels}.", indicator)
-                .String(ExportSubdirArgument, "Optional relative subdirectory below the chart exports root (no '..' or absolute paths).")
-                .Boolean(OverwriteArgument, "Overwrite existing PNG files when true; skip existing files when false. Default false.")
-                .String(ManifestModeArgument, $"Manifest write mode: {ManifestModeUnique} (default) or {ManifestModeMerge}.", allowedValues: new[] { ManifestModeUnique, ManifestModeMerge })
-                .Boolean(SymbolResolver.AllowUnregisteredArgument, "Also accept unregistered symbols that have stored daily bars. Default false.")
+                .Integer(WidthArgument, "Image width in pixels.", defaultValue: _limits.DefaultChartImageWidth, minimum: _limits.MinCompactImageWidthPx, maximum: _limits.MaxChartImageWidth)
+                .Integer(HeightArgument, "Image height in pixels.", defaultValue: _limits.DefaultChartImageHeight, minimum: _limits.MinCompactImageHeightPx, maximum: _limits.MaxChartImageHeight)
+                .Number(AspectRatioPer100Argument, "Aspect ratio R as Width 100 : Height R (10..1000).", minimum: ChartImageExportLimits.MinAspectRatioPercent, maximum: ChartImageExportLimits.MaxAspectRatioPercent)
+                .String(StyleArgument, "Chart style. Default UserSettings.", allowedValues: new[] { ChartRenderProfile.UserSettingsStyleName, AiChartImageStyle.Name })
+                .String(BackgroundArgument, "Background: White, LightGray, or Transparent (UserSettings).", allowedValues: ChartImageToolSupport.AllowedBackgroundValues)
+                .String(ThemeModeArgument, "Theme for UserSettings. Default Current.", allowedValues: new[] { ThemeModeCurrent, ThemeModeDark, ThemeModeLight })
+                .Boolean(IncludeHeaderArgument, "Draw header band (UserSettings default true).")
+                .Boolean(IncludeVolumeArgument, "Draw volume panel. Default true (false for Sparkline/None).")
+                .Boolean(IncludeHistogramArgument, "Draw oscillator histogram bars. Default false.")
+                .Boolean(IncludeSavedDrawingsArgument, "Draw saved user chart drawings. Default false.")
+                .String(PresetArgument, "Layout preset (Sparkline; UserSettings only).", allowedValues: ChartImageToolSupport.AllowedPresetValues)
+                .String(SeriesTypeArgument, "Primary series: Candlestick, CloseLine, CloseArea, None.", allowedValues: ChartImageToolSupport.AllowedSeriesTypeValues)
+                .String(NormalizeArgument, "Normalization: None, Index100, PercentChange.", allowedValues: ChartImageToolSupport.AllowedNormalizeValues)
+                .Integer(MinBarsToRenderArgument, "Minimum bars for normalized series (2..60).", defaultValue: _limits.MinBarsToRenderNormalized, minimum: 2, maximum: 60)
+                .NestedObject(BaselineArgument, "Horizontal baseline split options.", ChartImageToolSupport.BuildBaselineSchema())
+                .NestedObject(MinimalArgument, "Chrome visibility and outer padding options.", ChartImageToolSupport.BuildMinimalSchema())
+                .String(YAxisScaleModeArgument, "Standalone indicator Y-axis: IndicatorAuto or PriceRange.", allowedValues: ChartImageToolSupport.AllowedYAxisScaleModeValues)
+                .Number(CompactVerticalPaddingPercentArgument, "Compact vertical padding percent (0..20).", minimum: 0m, maximum: 20m)
+                .ObjectArray(OverlaysArgument, $"Price-scale overlay indicators (max {_limits.MaxImageOverlays}).", indicator)
+                .ObjectArray(OscillatorsArgument, $"Oscillator panel indicators (max {AiChartImageStyle.MaxOscillatorPanels}).", indicator)
+                .String(ExportSubdirArgument, "Optional relative subdirectory below chart exports root.")
+                .Boolean(OverwriteArgument, "Overwrite existing PNG files when true. Default false.")
+                .Boolean(SkipUnchangedArgument, "Skip unchanged PNGs via manifest and latest daily date. Default false.")
+                .Boolean(ExportIndicatorsSeparatelyArgument, "Export each indicator as a standalone PNG. Default false.")
+                .String(FileNameSuffixArgument, "Optional filename suffix (max 32 sanitized chars).")
+                .String(ManifestModeArgument, "Manifest mode: Unique (default) or Merge.", allowedValues: new[] { ManifestModeUnique, ManifestModeMerge })
+                .Boolean(SymbolResolver.AllowUnregisteredArgument, "Accept unregistered symbols with stored daily bars. Default false.")
                 .Build();
         }
     }
@@ -284,7 +306,66 @@ internal sealed class ExportChartImagesTool : IChartExportWriteTool
             offset = (int)offsetArg.Value;
         }
 
-        int limit = _limits.MaxChartExportSymbols;
+        List<TimeFrame> timeFrames = ParseTimeFrames(arguments);
+        DateOnly? startDate = ToolArgs.Date(arguments, StartDateArgument);
+        DateOnly? endDate = ToolArgs.Date(arguments, EndDateArgument);
+        bool completeBarsOnly = ToolArgs.Boolean(arguments, CompleteBarsOnlyArgument) ?? false;
+        bool allowUnregistered = ToolArgs.Boolean(arguments, SymbolResolver.AllowUnregisteredArgument) ?? false;
+        bool? explicitIncludeVolume = ToolArgs.Boolean(arguments, IncludeVolumeArgument);
+        bool includeHistogram = ToolArgs.Boolean(arguments, IncludeHistogramArgument) ?? false;
+        bool includeSavedDrawings = ToolArgs.Boolean(arguments, IncludeSavedDrawingsArgument) ?? false;
+        bool overwrite = ToolArgs.Boolean(arguments, OverwriteArgument) ?? false;
+        bool skipUnchanged = ToolArgs.Boolean(arguments, SkipUnchangedArgument) ?? false;
+        bool exportIndicatorsSeparately = ToolArgs.Boolean(arguments, ExportIndicatorsSeparatelyArgument) ?? false;
+        string? fileNameSuffix = ToolArgs.String(arguments, FileNameSuffixArgument);
+
+        string? styleRaw = ToolArgs.String(arguments, StyleArgument);
+        bool isUserSettings = ChartImageToolSupport.ParseStyle(styleRaw, defaultUserSettings: true);
+        string? backgroundRaw = ToolArgs.String(arguments, BackgroundArgument);
+        AiChartBackground? explicitBackground = ChartImageToolSupport.ParseBackground(backgroundRaw, isUserSettings);
+        string? themeModeRaw = ToolArgs.String(arguments, ThemeModeArgument);
+        bool? includeHeaderArg = ToolArgs.Boolean(arguments, IncludeHeaderArgument);
+
+        List<JsonElement> overlayItems = ChartImageToolSupport.ReadItems(arguments, OverlaysArgument, _limits.MaxImageOverlays);
+        List<JsonElement> oscillatorItems = ChartImageToolSupport.ReadItems(arguments, OscillatorsArgument, AiChartImageStyle.MaxOscillatorPanels);
+
+        ParsedChartExtensionOptions ext = ChartImageToolSupport.ParseExtensionOptions(
+            arguments,
+            isUserSettings,
+            explicitBackground,
+            _limits,
+            explicitIncludeVolume,
+            includeSavedDrawings,
+            markerCount: 0,
+            overlayItems.Count,
+            oscillatorItems.Count,
+            exportIndicatorsSeparately: exportIndicatorsSeparately,
+            isBatchExport: true);
+
+        (ChartAppearanceThemeRequest themeRequest, bool effectiveIncludeHeader) = ChartImageToolSupport.ResolveStyleOptions(
+            isUserSettings,
+            backgroundRaw,
+            themeModeRaw,
+            includeHeaderArg,
+            ext.Preset);
+
+        bool includeVolume = explicitIncludeVolume
+            ?? (ext.SeriesType == AiChartPrimarySeriesType.None || ext.Preset == AiChartPreset.Sparkline ? false : true);
+
+        decimal? aspectRatioPer100 = ToolArgs.Decimal(arguments, AspectRatioPer100Argument);
+        (int width, int height, bool isCompact) = ChartImageSizeResolver.ResolveWithCompactMode(
+            ToolArgs.Integer(arguments, WidthArgument),
+            ToolArgs.Integer(arguments, HeightArgument),
+            aspectRatioPer100,
+            _limits,
+            ext.Preset,
+            isUserSettings);
+
+        int effectiveMaxSymbols = isCompact
+            ? Math.Max(_limits.MaxChartExportSymbols, _limits.MaxCompactChartExportImages)
+            : _limits.MaxChartExportSymbols;
+
+        int limit = effectiveMaxSymbols;
         if (limitArg is not null)
         {
             if (limitArg.Value < 1)
@@ -292,11 +373,11 @@ internal sealed class ExportChartImagesTool : IChartExportWriteTool
                 throw new ToolException(ToolErrorCodes.InvalidArgument, $"'{LimitArgument}' must be at least 1.", LimitArgument);
             }
 
-            if (limitArg.Value > _limits.MaxChartExportSymbols)
+            if (limitArg.Value > effectiveMaxSymbols)
             {
                 throw new ToolException(
                     ToolErrorCodes.LimitExceeded,
-                    $"'{LimitArgument}' ({limitArg.Value}) exceeds the limit {_limits.MaxChartExportSymbols}.",
+                    $"'{LimitArgument}' ({limitArg.Value}) exceeds the limit {effectiveMaxSymbols}.",
                     LimitArgument);
             }
 
@@ -306,10 +387,22 @@ internal sealed class ExportChartImagesTool : IChartExportWriteTool
         List<string>? explicitSymbols = null;
         if (hasSymbols)
         {
+            if (symbolsEl.ValueKind != JsonValueKind.Array)
+            {
+                throw new ToolException(ToolErrorCodes.InvalidArgument, $"'{SymbolsArgument}' must be an array of symbol strings.", SymbolsArgument);
+            }
+
             explicitSymbols = new List<string>(symbolsEl.GetArrayLength());
+            int symIndex = 0;
             foreach (JsonElement item in symbolsEl.EnumerateArray())
             {
-                explicitSymbols.Add(item.GetString()!);
+                if (item.ValueKind != JsonValueKind.String || item.GetString() is not { } symText)
+                {
+                    throw new ToolException(ToolErrorCodes.InvalidArgument, $"'{SymbolsArgument}[{symIndex}]' must be a string.", $"{SymbolsArgument}[{symIndex}]");
+                }
+
+                explicitSymbols.Add(symText);
+                symIndex++;
             }
 
             if (explicitSymbols.Count == 0)
@@ -317,58 +410,51 @@ internal sealed class ExportChartImagesTool : IChartExportWriteTool
                 throw new ToolException(ToolErrorCodes.InvalidArgument, $"'{SymbolsArgument}' must contain at least one symbol.", SymbolsArgument);
             }
 
-            if (explicitSymbols.Count > _limits.MaxChartExportSymbols)
+            if (explicitSymbols.Count > effectiveMaxSymbols)
             {
                 throw new ToolException(
                     ToolErrorCodes.LimitExceeded,
-                    $"At most {_limits.MaxChartExportSymbols} symbols in '{SymbolsArgument}'.",
+                    $"At most {effectiveMaxSymbols} symbols in '{SymbolsArgument}'.",
                     SymbolsArgument);
             }
         }
 
-        List<TimeFrame> timeFrames = ParseTimeFrames(arguments);
-        DateOnly? endDate = ToolArgs.Date(arguments, EndDateArgument);
-        bool allowUnregistered = ToolArgs.Boolean(arguments, SymbolResolver.AllowUnregisteredArgument) ?? false;
-        bool includeVolume = ToolArgs.Boolean(arguments, IncludeVolumeArgument) ?? true;
-        bool includeHistogram = ToolArgs.Boolean(arguments, IncludeHistogramArgument) ?? false;
-        bool includeSavedDrawings = ToolArgs.Boolean(arguments, IncludeSavedDrawingsArgument) ?? false;
-        bool overwrite = ToolArgs.Boolean(arguments, OverwriteArgument) ?? false;
-
-        string? styleRaw = ToolArgs.String(arguments, StyleArgument);
-        bool isUserSettings = ChartImageToolSupport.ParseStyle(styleRaw, defaultUserSettings: true);
-        string? backgroundRaw = ToolArgs.String(arguments, BackgroundArgument);
-        string? themeModeRaw = ToolArgs.String(arguments, ThemeModeArgument);
-        bool? includeHeaderArg = ToolArgs.Boolean(arguments, IncludeHeaderArgument);
-        (ChartAppearanceThemeRequest themeRequest, bool effectiveIncludeHeader) = ChartImageToolSupport.ResolveStyleOptions(
-            isUserSettings,
-            backgroundRaw,
-            themeModeRaw,
-            includeHeaderArg);
-
-        int barCount = ToolArgs.PositiveWithin(
-            arguments,
-            BarCountArgument,
-            McpLimitsContract.EffectiveDefaultChartImageBars(_limits),
-            McpLimitsContract.EffectiveMaxChartImageBars(_limits));
-        decimal? aspectRatioPer100 = ToolArgs.Decimal(arguments, AspectRatioPer100Argument);
-        (int width, int height) = ChartImageSizeResolver.Resolve(
-            ToolArgs.Integer(arguments, WidthArgument),
-            ToolArgs.Integer(arguments, HeightArgument),
-            aspectRatioPer100,
-            _limits.DefaultChartImageWidth,
-            AiChartImageStyle.MinImageWidthPx,
-            _limits.MaxChartImageWidth,
-            _limits.DefaultChartImageHeight,
-            AiChartImageStyle.MinImageHeightPx,
-            _limits.MaxChartImageHeight);
-        int lookback = ToolArgs.PositiveWithin(arguments, LookbackArgument, _limits.MaxCandlesPerRequest, _limits.MaxCandlesPerRequest);
-        if (ToolArgs.Integer(arguments, LookbackArgument) is not null && lookback < barCount)
+        long? explicitBarCountArg = ToolArgs.Integer(arguments, BarCountArgument);
+        if (startDate.HasValue && explicitBarCountArg.HasValue)
         {
             throw new ToolException(
                 ToolErrorCodes.InvalidArgument,
-                $"'{LookbackArgument}' ({lookback}) is smaller than '{BarCountArgument}' ({barCount}).",
+                $"'{StartDateArgument}' and '{BarCountArgument}' are mutually exclusive.",
+                StartDateArgument,
+                $"Provide either '{StartDateArgument}' or '{BarCountArgument}', not both.");
+        }
+
+        if (startDate.HasValue && endDate.HasValue && startDate.Value > endDate.Value)
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                $"'{StartDateArgument}' must be on or before '{EndDateArgument}'.",
+                StartDateArgument);
+        }
+
+        int effectiveMaxBars = McpLimitsContract.EffectiveMaxChartImageBars(_limits);
+        int defaultBars = ext.Preset == AiChartPreset.Sparkline
+            ? McpLimitsContract.EffectiveDefaultNormalizationBars(_limits)
+            : McpLimitsContract.EffectiveDefaultChartImageBars(_limits);
+        int? requestedBarCount = startDate.HasValue
+            ? null
+            : ToolArgs.PositiveWithin(arguments, BarCountArgument, defaultBars, effectiveMaxBars);
+        int barCount = requestedBarCount ?? defaultBars;
+
+        long? explicitLookbackArg = ToolArgs.Integer(arguments, LookbackArgument);
+        int lookback = ToolArgs.PositiveWithin(arguments, LookbackArgument, _limits.MaxCandlesPerRequest, _limits.MaxCandlesPerRequest);
+        if (explicitLookbackArg is not null && requestedBarCount.HasValue && lookback < requestedBarCount.Value)
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                $"'{LookbackArgument}' ({lookback}) is smaller than '{BarCountArgument}' ({requestedBarCount.Value}).",
                 LookbackArgument,
-                $"Give at least {barCount}, or omit {LookbackArgument}.");
+                $"Give at least {requestedBarCount.Value}, or omit {LookbackArgument}.");
         }
 
         string? exportSubdir = ToolArgs.String(arguments, ExportSubdirArgument);
@@ -378,6 +464,18 @@ internal sealed class ExportChartImagesTool : IChartExportWriteTool
                 ToolErrorCodes.InvalidArgument,
                 subdirError ?? $"Invalid '{ExportSubdirArgument}'.",
                 ExportSubdirArgument);
+        }
+
+        if (fileNameSuffix is not null)
+        {
+            try
+            {
+                _ = ChartExportPathValidator.SanitizeFileNameSuffix(fileNameSuffix);
+            }
+            catch (ArgumentException ex)
+            {
+                throw new ToolException(ToolErrorCodes.InvalidArgument, ex.Message, FileNameSuffixArgument);
+            }
         }
 
         string? manifestModeRaw = ToolArgs.String(arguments, ManifestModeArgument);
@@ -392,8 +490,23 @@ internal sealed class ExportChartImagesTool : IChartExportWriteTool
                 $"Use '{ManifestModeUnique}' or '{ManifestModeMerge}'."),
         };
 
-        List<JsonElement> overlayItems = ChartImageToolSupport.ReadItems(arguments, OverlaysArgument, _limits.MaxImageOverlays);
-        List<JsonElement> oscillatorItems = ChartImageToolSupport.ReadItems(arguments, OscillatorsArgument, AiChartImageStyle.MaxOscillatorPanels);
+        if (skipUnchanged && overwrite)
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                $"'{SkipUnchangedArgument}' and '{OverwriteArgument}' cannot both be true.",
+                SkipUnchangedArgument,
+                $"Set either '{SkipUnchangedArgument}' or '{OverwriteArgument}', not both.");
+        }
+
+        if (skipUnchanged && manifestMode == ChartExportManifestMode.Unique)
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                $"'{SkipUnchangedArgument}' true requires '{ManifestModeArgument}' '{ManifestModeMerge}'.",
+                ManifestModeArgument,
+                $"Set '{ManifestModeArgument}' to '{ManifestModeMerge}'.");
+        }
 
         return new ChartExportBatchRequest(
             ExplicitSymbols: explicitSymbols,
@@ -407,7 +520,7 @@ internal sealed class ExportChartImagesTool : IChartExportWriteTool
             Width: width,
             Height: height,
             IsUserSettings: isUserSettings,
-            LightGrayBackground: string.Equals(backgroundRaw, BackgroundLightGray, StringComparison.Ordinal),
+            LightGrayBackground: explicitBackground == AiChartBackground.LightGray,
             ThemeRequest: themeRequest,
             IncludeHeader: effectiveIncludeHeader,
             IncludeVolume: includeVolume,
@@ -420,7 +533,17 @@ internal sealed class ExportChartImagesTool : IChartExportWriteTool
             ManifestMode: manifestMode,
             AllowUnregistered: allowUnregistered,
             EnforceMcpBatchLimits: true,
-            MaxParallelismOverride: null);
+            MaxParallelismOverride: null,
+            StartDate: startDate,
+            CompleteBarsOnly: completeBarsOnly,
+            RequestedBarCount: requestedBarCount,
+            ExplicitLookback: explicitLookbackArg is not null,
+            IsCompact: isCompact,
+            ExplicitBackground: explicitBackground,
+            ExtensionOptions: ext,
+            SkipUnchanged: skipUnchanged,
+            ExportIndicatorsSeparately: exportIndicatorsSeparately,
+            FileNameSuffix: fileNameSuffix);
     }
 
     private static List<TimeFrame> ParseTimeFrames(JsonElement arguments)
@@ -506,7 +629,17 @@ internal sealed record ChartExportBatchRequest(
     ChartExportManifestMode ManifestMode,
     bool AllowUnregistered,
     bool EnforceMcpBatchLimits,
-    int? MaxParallelismOverride);
+    int? MaxParallelismOverride,
+    DateOnly? StartDate = null,
+    bool CompleteBarsOnly = false,
+    int? RequestedBarCount = null,
+    bool ExplicitLookback = false,
+    bool IsCompact = false,
+    AiChartBackground? ExplicitBackground = null,
+    ParsedChartExtensionOptions? ExtensionOptions = null,
+    bool SkipUnchanged = false,
+    bool ExportIndicatorsSeparately = false,
+    string? FileNameSuffix = null);
 
 internal sealed record ChartExportFailureSample(
     string Symbol,
@@ -576,7 +709,7 @@ internal sealed class ChartExportBatchEngine
 
     public async Task<ChartExportBatchResult> ExecuteAsync(ChartExportBatchRequest request, CancellationToken cancellationToken)
     {
-        // 1. Validate single-image buffer guard (64 MiB) and base geometry.
+        // 1. Validate single-image buffer guard (64 MiB), skip/overwrite matrix, suffix, and base geometry.
         long singleImageBytes = (long)request.Width * request.Height * 4L;
         if (singleImageBytes > ExportChartImagesTool.MaxSingleImageBufferBytes)
         {
@@ -586,12 +719,58 @@ internal sealed class ChartExportBatchEngine
                 "width");
         }
 
+        if (request.SkipUnchanged && request.Overwrite)
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                "'skipUnchanged' and 'overwrite' cannot both be true.",
+                ChartImageToolSupport.SkipUnchangedArgument);
+        }
+
+        if (request.SkipUnchanged && request.ManifestMode == ChartExportManifestMode.Unique)
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                "'skipUnchanged' true requires 'manifestMode' 'Merge'.",
+                "manifestMode");
+        }
+
         if (request.ExportSubdir is not null && !ChartExportPathValidator.TryValidateSubdir(request.ExportSubdir, out _, out string? subdirError))
         {
             throw new ToolException(ToolErrorCodes.InvalidArgument, subdirError ?? "Invalid exportSubdir.", "exportSubdir");
         }
 
-        CheckSize(request.Width, request.Height, request.BarCount, request.IncludeVolume, request.OscillatorItems.Count, headerHeightPx: 0);
+        if (request.FileNameSuffix is not null)
+        {
+            try
+            {
+                _ = ChartExportPathValidator.SanitizeFileNameSuffix(request.FileNameSuffix);
+            }
+            catch (ArgumentException ex)
+            {
+                throw new ToolException(ToolErrorCodes.InvalidArgument, ex.Message, ChartImageToolSupport.FileNameSuffixArgument);
+            }
+        }
+
+        ParsedChartExtensionOptions ext = request.ExtensionOptions ?? new ParsedChartExtensionOptions(
+            Preset: null,
+            SeriesType: AiChartPrimarySeriesType.Candlestick,
+            ExplicitSeriesType: false,
+            Normalization: ChartNormalizationMode.None,
+            ExplicitNormalization: false,
+            MinBarsToRender: _limits.MinBarsToRenderNormalized,
+            ExplicitMinBarsToRender: false,
+            Baseline: null,
+            ExplicitBaseline: false,
+            Minimal: null,
+            ExplicitMinimal: false,
+            YAxisScaleMode: null,
+            CompactVerticalPaddingPercent: null,
+            ExplicitBackground: request.ExplicitBackground ?? (request.LightGrayBackground ? AiChartBackground.LightGray : null));
+
+        int? effectiveRequestedBarCount = request.StartDate.HasValue
+            ? null
+            : (request.RequestedBarCount ?? request.BarCount);
 
         // 2. Bind and validate indicators upfront before loading any market data or appearance files.
         var bindItems = new List<(JsonElement Item, string Path)>(request.OverlayItems.Count + request.OscillatorItems.Count);
@@ -611,7 +790,6 @@ internal sealed class ChartExportBatchEngine
             colorOverrides.Add(ChartImageToolSupport.ReadIndicatorColorOverrides(bindItems[i].Item, bindItems[i].Path));
         }
 
-        // Bind indicator templates once per requested timeframe so timeframe-aware binding is exact.
         var boundByTimeFrame = new Dictionary<TimeFrame, List<RequestedIndicator>>();
         for (int t = 0; t < request.TimeFrames.Count; t++)
         {
@@ -626,13 +804,29 @@ internal sealed class ChartExportBatchEngine
             boundByTimeFrame[tf] = tfRequests;
         }
 
+        // Validate base layout geometry when bar count is known upfront.
+        AiChartLayoutOptions? precheckLayoutOptions = ChartImageToolSupport.BuildLayoutOptions(
+            ext,
+            request.IsUserSettings,
+            request.IsCompact,
+            snapshot: null,
+            _limits,
+            effectiveRequestedBarCount,
+            request.IncludeHeader);
+
+        if (effectiveRequestedBarCount.HasValue && ext.SeriesType != AiChartPrimarySeriesType.None)
+        {
+            int oscPanels = request.ExportIndicatorsSeparately ? 0 : request.OscillatorItems.Count;
+            CheckSize(request.Width, request.Height, effectiveRequestedBarCount.Value, request.IncludeVolume, oscPanels, headerHeightPx: 0, precheckLayoutOptions);
+        }
+
         // 3. Resolve target symbol list (symbols XOR groupId).
         List<string> rawSymbols = await ResolveTargetSymbolsAsync(request, cancellationToken).ConfigureAwait(false);
         string styleName = request.IsUserSettings ? ChartRenderProfile.UserSettingsStyleName : AiChartImageStyle.Name;
         string? resolvedFontFamily = request.IsUserSettings
             ? (string.IsNullOrWhiteSpace(_limits.ChartImageFontFamily) ? DefaultResolvedFontFamily : _limits.ChartImageFontFamily.Trim())
             : null;
-        int parallelism = ComputeParallelism(request.Width, request.Height, request.MaxParallelismOverride);
+        int parallelism = ComputeParallelism(request.Width, request.Height, request.MaxParallelismOverride, _limits.MaxChartExportParallelism);
 
         if (rawSymbols.Count == 0)
         {
@@ -680,36 +874,73 @@ internal sealed class ChartExportBatchEngine
         }
 
         rawSymbols = dedupedSymbols;
-        long imageCountLong = (long)rawSymbols.Count * request.TimeFrames.Count;
+
+        bool includeMainChart = !request.ExportIndicatorsSeparately || ext.SeriesType != AiChartPrimarySeriesType.None;
+        int imagesPerSymbolTimeFrame = request.ExportIndicatorsSeparately
+            ? (ext.SeriesType == AiChartPrimarySeriesType.None ? bindItems.Count : 1 + bindItems.Count)
+            : 1;
+        long imageCountLong = (long)rawSymbols.Count * request.TimeFrames.Count * imagesPerSymbolTimeFrame;
+
         if (request.EnforceMcpBatchLimits)
         {
-            if (rawSymbols.Count > _limits.MaxChartExportSymbols)
+            int maxSymbols = request.IsCompact
+                ? Math.Max(_limits.MaxChartExportSymbols, _limits.MaxCompactChartExportImages)
+                : _limits.MaxChartExportSymbols;
+            if (rawSymbols.Count > maxSymbols)
             {
                 throw new ToolException(
                     ToolErrorCodes.LimitExceeded,
-                    $"Symbol count ({rawSymbols.Count}) exceeds MaxChartExportSymbols ({_limits.MaxChartExportSymbols}).",
+                    $"Symbol count ({rawSymbols.Count}) exceeds limit ({maxSymbols}).",
                     request.GroupId is not null ? "limit" : "symbols");
             }
 
-            if (imageCountLong > _limits.MaxChartExportImages)
+            int maxImages = request.IsCompact ? _limits.MaxCompactChartExportImages : _limits.MaxChartExportImages;
+            if (imageCountLong > maxImages)
             {
                 throw new ToolException(
                     ToolErrorCodes.LimitExceeded,
-                    $"Requested image count ({imageCountLong.ToString(CultureInfo.InvariantCulture)}) exceeds MaxChartExportImages ({_limits.MaxChartExportImages}).",
+                    $"Requested image count ({imageCountLong.ToString(CultureInfo.InvariantCulture)}) exceeds limit ({maxImages}).",
                     "timeFrames");
             }
 
-            long totalPixels = imageCountLong * request.Width * request.Height;
-            if (totalPixels > ExportChartImagesTool.MaxBatchTotalPixels)
+            long totalPixels;
+            try
+            {
+                totalPixels = checked(imageCountLong * request.Width * request.Height);
+            }
+            catch (OverflowException)
             {
                 throw new ToolException(
                     ToolErrorCodes.LimitExceeded,
-                    $"Total batch pixels ({totalPixels.ToString(CultureInfo.InvariantCulture)}) exceeds the {ExportChartImagesTool.MaxBatchTotalPixels.ToString(CultureInfo.InvariantCulture)} pixel limit.",
+                    $"Total batch pixels exceeds the {_limits.MaxBatchTotalPixels.ToString(CultureInfo.InvariantCulture)} pixel limit.",
+                    "width");
+            }
+
+            if (totalPixels > _limits.MaxBatchTotalPixels)
+            {
+                throw new ToolException(
+                    ToolErrorCodes.LimitExceeded,
+                    $"Total batch pixels ({totalPixels.ToString(CultureInfo.InvariantCulture)}) exceeds the {_limits.MaxBatchTotalPixels.ToString(CultureInfo.InvariantCulture)} pixel limit.",
                     "width");
             }
         }
 
-        int requestedCount = checked((int)imageCountLong);
+        int requestedCount;
+        try
+        {
+            requestedCount = checked((int)imageCountLong);
+        }
+        catch (OverflowException)
+        {
+            throw new ToolException(
+                ToolErrorCodes.LimitExceeded,
+                "Requested image count exceeds the maximum supported batch size.",
+                "timeFrames");
+        }
+
+        // Pre-flight filename collision check (OrdinalIgnoreCase) before writing any file (spec section 5.3).
+        List<RequestedIndicator> firstTfBound = boundByTimeFrame[request.TimeFrames[0]];
+        ValidatePlannedFileNameCollisions(rawSymbols, request, ext, firstTfBound, requestedCount);
 
         // 4. Load UserSettings appearance snapshot ONCE per batch (0 times for AiRecognitionV1).
         ChartAppearanceSnapshot? appearanceSnapshot = null;
@@ -738,31 +969,89 @@ internal sealed class ChartExportBatchEngine
 
             AddUniqueWarnings(warnings, appearanceSnapshot.Warnings);
 
-            // Validate header height once with a temporary profile check.
+            AiChartBackground probeBackground = ChartImageToolSupport.ResolveEffectiveBackground(
+                isUserSettings: true,
+                ext.ExplicitBackground,
+                appearanceSnapshot);
+
             using (ChartRenderProfile probeProfile = ChartRenderProfile.CreateUserSettings(
                        appearanceSnapshot,
                        _limits.ChartImageFontFamily,
-                       request.IncludeHeader))
+                       request.IncludeHeader,
+                       probeBackground))
             {
-                if (probeProfile.HeaderHeightPx > 0)
+                if (probeProfile.HeaderHeightPx > 0 && effectiveRequestedBarCount.HasValue && ext.SeriesType != AiChartPrimarySeriesType.None)
                 {
-                    CheckSize(request.Width, request.Height, request.BarCount, request.IncludeVolume, request.OscillatorItems.Count, probeProfile.HeaderHeightPx);
+                    AiChartLayoutOptions? probeLayout = ChartImageToolSupport.BuildLayoutOptions(
+                        ext,
+                        isUserSettings: true,
+                        request.IsCompact,
+                        appearanceSnapshot,
+                        _limits,
+                        effectiveRequestedBarCount,
+                        request.IncludeHeader);
+                    int oscPanels = request.ExportIndicatorsSeparately ? 0 : request.OscillatorItems.Count;
+                    CheckSize(request.Width, request.Height, effectiveRequestedBarCount.Value, request.IncludeVolume, oscPanels, probeProfile.HeaderHeightPx, probeLayout);
+                }
+            }
+        }
+
+        AiChartBackground effectiveBackground = ChartImageToolSupport.ResolveEffectiveBackground(
+            request.IsUserSettings,
+            ext.ExplicitBackground,
+            appearanceSnapshot);
+
+        // Phase 0: Read existing manifest snapshot under standalone manifest lock when skipUnchanged is true.
+        Dictionary<string, ChartExportManifestEntry>? existingManifestEntries = null;
+        if (request.SkipUnchanged)
+        {
+            ChartExportManifestSnapshot snapshot = await _writeGateway
+                .ReadManifestSnapshotAsync(request.ExportSubdir, manifestFileName: null, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (snapshot.Status is ChartExportManifestReadStatus.Corrupt or ChartExportManifestReadStatus.SizeLimitExceeded)
+            {
+                throw new ToolException(
+                    ToolErrorCodes.DataUnavailable,
+                    _sanitizer.Sanitize(snapshot.ErrorMessage ?? "Existing manifest is corrupt or exceeds the size limit."),
+                    hint: "Repair the existing manifest or run with overwrite: true.");
+            }
+
+            if (snapshot.Status == ChartExportManifestReadStatus.Found && snapshot.Document is not null)
+            {
+                existingManifestEntries = new Dictionary<string, ChartExportManifestEntry>(StringComparer.Ordinal);
+                for (int i = 0; i < snapshot.Document.Entries.Count; i++)
+                {
+                    ChartExportManifestEntry entry = snapshot.Document.Entries[i];
+                    existingManifestEntries[entry.RelativeKey] = entry;
                 }
             }
         }
 
         // 5. Build deterministic work queue in (symbol, timeFrame) order.
-        var workItems = new List<(int Index, string RawSymbol, TimeFrame TimeFrame)>(requestedCount);
-        int idx = 0;
+        int unitCount;
+        try
+        {
+            unitCount = checked(rawSymbols.Count * request.TimeFrames.Count);
+        }
+        catch (OverflowException)
+        {
+            throw new ToolException(
+                ToolErrorCodes.LimitExceeded,
+                "Requested symbol and timeFrame combinations exceed the maximum supported batch size.",
+                "timeFrames");
+        }
+        var workItems = new List<(int UnitIndex, string RawSymbol, TimeFrame TimeFrame)>(unitCount);
+        int unitIdx = 0;
         for (int s = 0; s < rawSymbols.Count; s++)
         {
             for (int t = 0; t < request.TimeFrames.Count; t++)
             {
-                workItems.Add((idx++, rawSymbols[s], request.TimeFrames[t]));
+                workItems.Add((unitIdx++, rawSymbols[s], request.TimeFrames[t]));
             }
         }
 
-        var entriesByIndex = new ChartExportManifestEntry?[requestedCount];
+        var entriesByUnit = new List<ChartExportManifestEntry>?[unitCount];
         var warningsLock = new object();
         var failuresLock = new object();
         var failures = new List<ChartExportFailureSample>();
@@ -773,7 +1062,7 @@ internal sealed class ChartExportBatchEngine
         int abortedFlag = 0;
         string? abortReason = null;
 
-        var queue = new ConcurrentQueue<(int Index, string RawSymbol, TimeFrame TimeFrame)>(workItems);
+        var queue = new ConcurrentQueue<(int UnitIndex, string RawSymbol, TimeFrame TimeFrame)>(workItems);
         int workerCount = Math.Min(parallelism, workItems.Count);
         using var batchCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
@@ -790,56 +1079,69 @@ internal sealed class ChartExportBatchEngine
                         workerProfile = ChartRenderProfile.CreateUserSettings(
                             appearanceSnapshot!,
                             _limits.ChartImageFontFamily,
-                            request.IncludeHeader);
+                            request.IncludeHeader,
+                            effectiveBackground);
                     }
 
                     while (!batchCts.IsCancellationRequested && queue.TryDequeue(out var item))
                     {
                         try
                         {
-                            WorkItemOutcome outcome = await ProcessSingleItemAsync(
+                            List<WorkItemOutcome> outcomes = await ProcessSymbolTimeFrameAsync(
                                 item.RawSymbol,
                                 item.TimeFrame,
                                 request,
+                                ext,
+                                effectiveBackground,
+                                effectiveRequestedBarCount,
+                                includeMainChart,
                                 bindItems,
                                 colorOverrides,
                                 boundByTimeFrame[item.TimeFrame],
                                 appearanceSnapshot,
                                 workerProfile,
+                                existingManifestEntries,
                                 styleName,
                                 batchCts.Token).ConfigureAwait(false);
 
-                            entriesByIndex[item.Index] = outcome.ManifestEntry;
-
-                            if (outcome.Warnings.Count > 0)
+                            var unitEntries = new List<ChartExportManifestEntry>(outcomes.Count);
+                            for (int o = 0; o < outcomes.Count; o++)
                             {
-                                lock (warningsLock)
+                                WorkItemOutcome outcome = outcomes[o];
+                                unitEntries.Add(outcome.ManifestEntry);
+
+                                if (outcome.Warnings.Count > 0)
                                 {
-                                    AddUniqueWarnings(warnings, outcome.Warnings);
+                                    lock (warningsLock)
+                                    {
+                                        AddUniqueWarnings(warnings, outcome.Warnings);
+                                    }
+                                }
+
+                                if (outcome.Status == ChartExportWriteStatus.Succeeded)
+                                {
+                                    Interlocked.Increment(ref succeeded);
+                                }
+                                else if (outcome.Status == ChartExportWriteStatus.Skipped)
+                                {
+                                    Interlocked.Increment(ref skipped);
+                                }
+                                else
+                                {
+                                    Interlocked.Increment(ref failed);
+                                    RecordFailure(
+                                        failures,
+                                        failuresLock,
+                                        ref totalFailures,
+                                        outcome.Failure ?? new ChartExportFailureSample(
+                                            item.RawSymbol,
+                                            item.TimeFrame.ToString(),
+                                            ToolErrorCodes.InternalError,
+                                            "Export failed."));
                                 }
                             }
 
-                            if (outcome.Status == ChartExportWriteStatus.Succeeded)
-                            {
-                                Interlocked.Increment(ref succeeded);
-                            }
-                            else if (outcome.Status == ChartExportWriteStatus.Skipped)
-                            {
-                                Interlocked.Increment(ref skipped);
-                            }
-                            else
-                            {
-                                Interlocked.Increment(ref failed);
-                                RecordFailure(
-                                    failures,
-                                    failuresLock,
-                                    ref totalFailures,
-                                    outcome.Failure ?? new ChartExportFailureSample(
-                                        item.RawSymbol,
-                                        item.TimeFrame.ToString(),
-                                        ToolErrorCodes.InternalError,
-                                        "Export failed."));
-                            }
+                            entriesByUnit[item.UnitIndex] = unitEntries;
                         }
                         catch (OperationCanceledException)
                         {
@@ -853,30 +1155,49 @@ internal sealed class ChartExportBatchEngine
                             batchCts.Cancel();
                             break;
                         }
+                        catch (AiChartRenderException ex)
+                        {
+                            string safeMessage = _sanitizer.Sanitize(ex.Message);
+                            List<ChartExportManifestEntry> unitEntries = BuildUnitFailureEntries(
+                                item.RawSymbol,
+                                item.TimeFrame,
+                                request,
+                                ext,
+                                boundByTimeFrame[item.TimeFrame],
+                                styleName,
+                                ex.ErrorCode);
+                            entriesByUnit[item.UnitIndex] = unitEntries;
+                            for (int f = 0; f < unitEntries.Count; f++)
+                            {
+                                Interlocked.Increment(ref failed);
+                                RecordFailure(
+                                    failures,
+                                    failuresLock,
+                                    ref totalFailures,
+                                    new ChartExportFailureSample(item.RawSymbol, item.TimeFrame.ToString(), ex.ErrorCode, safeMessage));
+                            }
+                        }
                         catch (ToolException ex)
                         {
                             string safeMessage = _sanitizer.Sanitize(ex.Message);
-                            string fileName = BuildSafePngFileName(item.RawSymbol, item.TimeFrame);
-                            string relKey = string.IsNullOrWhiteSpace(request.ExportSubdir)
-                                ? fileName
-                                : $"{request.ExportSubdir.Trim('/').Replace('\\', '/')}/{fileName}";
-                            entriesByIndex[item.Index] = new ChartExportManifestEntry
+                            List<ChartExportManifestEntry> unitEntries = BuildUnitFailureEntries(
+                                item.RawSymbol,
+                                item.TimeFrame,
+                                request,
+                                ext,
+                                boundByTimeFrame[item.TimeFrame],
+                                styleName,
+                                ex.Code);
+                            entriesByUnit[item.UnitIndex] = unitEntries;
+                            for (int f = 0; f < unitEntries.Count; f++)
                             {
-                                RelativeKey = relKey,
-                                Symbol = item.RawSymbol,
-                                Status = FileChartExportWriteGateway.StatusFailed,
-                                Reason = ex.Code,
-                                Timeframe = item.TimeFrame.ToString(),
-                                Style = styleName,
-                                BytesWritten = 0,
-                                UpdatedAtUtc = DateTimeOffset.UtcNow,
-                            };
-                            Interlocked.Increment(ref failed);
-                            RecordFailure(
-                                failures,
-                                failuresLock,
-                                ref totalFailures,
-                                new ChartExportFailureSample(item.RawSymbol, item.TimeFrame.ToString(), ex.Code, safeMessage));
+                                Interlocked.Increment(ref failed);
+                                RecordFailure(
+                                    failures,
+                                    failuresLock,
+                                    ref totalFailures,
+                                    new ChartExportFailureSample(item.RawSymbol, item.TimeFrame.ToString(), ex.Code, safeMessage));
+                            }
                         }
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
                         {
@@ -886,27 +1207,25 @@ internal sealed class ChartExportBatchEngine
                                 abortReason = safeMessage;
                             }
 
-                            string fileName = BuildSafePngFileName(item.RawSymbol, item.TimeFrame);
-                            string relKey = string.IsNullOrWhiteSpace(request.ExportSubdir)
-                                ? fileName
-                                : $"{request.ExportSubdir.Trim('/').Replace('\\', '/')}/{fileName}";
-                            entriesByIndex[item.Index] = new ChartExportManifestEntry
+                            List<ChartExportManifestEntry> unitEntries = BuildUnitFailureEntries(
+                                item.RawSymbol,
+                                item.TimeFrame,
+                                request,
+                                ext,
+                                boundByTimeFrame[item.TimeFrame],
+                                styleName,
+                                ToolErrorCodes.DataUnavailable);
+                            entriesByUnit[item.UnitIndex] = unitEntries;
+                            for (int f = 0; f < unitEntries.Count; f++)
                             {
-                                RelativeKey = relKey,
-                                Symbol = item.RawSymbol,
-                                Status = FileChartExportWriteGateway.StatusFailed,
-                                Reason = ToolErrorCodes.DataUnavailable,
-                                Timeframe = item.TimeFrame.ToString(),
-                                Style = styleName,
-                                BytesWritten = 0,
-                                UpdatedAtUtc = DateTimeOffset.UtcNow,
-                            };
-                            Interlocked.Increment(ref failed);
-                            RecordFailure(
-                                failures,
-                                failuresLock,
-                                ref totalFailures,
-                                new ChartExportFailureSample(item.RawSymbol, item.TimeFrame.ToString(), ToolErrorCodes.DataUnavailable, safeMessage));
+                                Interlocked.Increment(ref failed);
+                                RecordFailure(
+                                    failures,
+                                    failuresLock,
+                                    ref totalFailures,
+                                    new ChartExportFailureSample(item.RawSymbol, item.TimeFrame.ToString(), ToolErrorCodes.DataUnavailable, safeMessage));
+                            }
+
                             batchCts.Cancel();
                             break;
                         }
@@ -923,17 +1242,26 @@ internal sealed class ChartExportBatchEngine
 
         var manifestEntries = new List<ChartExportManifestEntry>(requestedCount);
         string? batchStyleHash = null;
-        for (int i = 0; i < entriesByIndex.Length; i++)
+        for (int i = 0; i < entriesByUnit.Length; i++)
         {
-            if (entriesByIndex[i] is { } entry)
+            if (entriesByUnit[i] is { } unitEntries)
             {
-                manifestEntries.Add(entry);
-                if (batchStyleHash is null && !string.IsNullOrEmpty(entry.StyleHash))
+                for (int j = 0; j < unitEntries.Count; j++)
                 {
-                    batchStyleHash = entry.StyleHash;
+                    ChartExportManifestEntry entry = unitEntries[j];
+                    manifestEntries.Add(entry);
+                    if (batchStyleHash is null && !string.IsNullOrEmpty(entry.StyleHash))
+                    {
+                        batchStyleHash = entry.StyleHash;
+                    }
                 }
             }
         }
+
+        ChartExportManifestMode effectiveManifestMode = request.ManifestMode == ChartExportManifestMode.CliSingle && request.SkipUnchanged
+            ? ChartExportManifestMode.Merge
+            : request.ManifestMode;
+        bool rebuildOnCorrupt = !request.SkipUnchanged && request.Overwrite;
 
         bool isAborted = abortedFlag != 0 || cancellationToken.IsCancellationRequested;
         if (isAborted)
@@ -941,11 +1269,12 @@ internal sealed class ChartExportBatchEngine
             var abortedRequest = new ChartExportManifestWriteRequest
             {
                 Subdir = request.ExportSubdir,
-                Mode = request.ManifestMode,
+                Mode = effectiveManifestMode,
                 Entries = manifestEntries,
                 Aborted = true,
                 AbortReason = abortReason ?? "Batch export was aborted.",
                 GeneratedAtUtc = DateTimeOffset.UtcNow,
+                RebuildOnCorrupt = rebuildOnCorrupt,
             };
 
             ChartExportManifestWriteResult abortedResult = await _writeGateway
@@ -972,11 +1301,12 @@ internal sealed class ChartExportBatchEngine
         var manifestRequest = new ChartExportManifestWriteRequest
         {
             Subdir = request.ExportSubdir,
-            Mode = request.ManifestMode,
+            Mode = effectiveManifestMode,
             Entries = manifestEntries,
             Aborted = false,
             AbortReason = null,
             GeneratedAtUtc = DateTimeOffset.UtcNow,
+            RebuildOnCorrupt = rebuildOnCorrupt,
         };
 
         ChartExportManifestWriteResult manifestResult;
@@ -989,11 +1319,12 @@ internal sealed class ChartExportBatchEngine
             var abortedRequest = new ChartExportManifestWriteRequest
             {
                 Subdir = request.ExportSubdir,
-                Mode = request.ManifestMode,
+                Mode = effectiveManifestMode,
                 Entries = manifestEntries,
                 Aborted = true,
                 AbortReason = "Batch export was cancelled while writing the manifest.",
                 GeneratedAtUtc = DateTimeOffset.UtcNow,
+                RebuildOnCorrupt = rebuildOnCorrupt,
             };
 
             ChartExportManifestWriteResult abortedResult = await _writeGateway
@@ -1030,6 +1361,11 @@ internal sealed class ChartExportBatchEngine
                 _sanitizer.Sanitize(ex.Message));
         }
 
+        if (manifestResult.CorruptManifestRebuilt && !string.IsNullOrWhiteSpace(manifestResult.WarningCode))
+        {
+            AddUniqueWarnings(warnings, new[] { manifestResult.WarningCode });
+        }
+
         return new ChartExportBatchResult(
             ManifestRelativeKey: manifestResult.ManifestWritten ? manifestResult.RelativeKey : null,
             Requested: requestedCount,
@@ -1058,7 +1394,7 @@ internal sealed class ChartExportBatchEngine
             _groupResolver,
             request.GroupId!,
             "groupId",
-            request.EnforceMcpBatchLimits ? _limits.MaxFilterEvaluationSymbols : int.MaxValue,
+            request.EnforceMcpBatchLimits ? _limits.MaxChartExportGroupMembers : int.MaxValue,
             cancellationToken).ConfigureAwait(false);
 
         var sorted = group.Members.Symbols
@@ -1074,82 +1410,196 @@ internal sealed class ChartExportBatchEngine
         return sorted.GetRange(request.Offset, count);
     }
 
-    private async Task<WorkItemOutcome> ProcessSingleItemAsync(
+    private async Task<List<WorkItemOutcome>> ProcessSymbolTimeFrameAsync(
         string rawSymbol,
         TimeFrame timeFrame,
         ChartExportBatchRequest request,
+        ParsedChartExtensionOptions ext,
+        AiChartBackground effectiveBackground,
+        int? effectiveRequestedBarCount,
+        bool includeMainChart,
         IReadOnlyList<(JsonElement Item, string Path)> bindItems,
         IReadOnlyList<(string? ColorHex, IReadOnlyDictionary<string, string>? SeriesColors)> colorOverrides,
         IReadOnlyList<RequestedIndicator> indicatorRequests,
         ChartAppearanceSnapshot? appearanceSnapshot,
         ChartRenderProfile? workerProfile,
+        IReadOnlyDictionary<string, ChartExportManifestEntry>? existingManifestEntries,
         string styleName,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        var itemWarnings = new List<string>();
+        var baseWarnings = new List<string>();
         ResolvedSymbol resolved = await _symbols.ResolveAsync(rawSymbol, "symbols", request.AllowUnregistered, cancellationToken).ConfigureAwait(false);
         string symbol = resolved.Symbol;
         if (!resolved.IsRegistered)
         {
-            itemWarnings.Add(SymbolResolver.OffListWarning(new[] { symbol }));
+            baseWarnings.Add(SymbolResolver.OffListWarning(new[] { symbol }));
         }
 
-        string fileName = BuildSafePngFileName(symbol, timeFrame);
-        if (!request.Overwrite && _writeGateway.TryPrecheckExistingImage(request.ExportSubdir, fileName, out string existingKey))
+        // Build target output list for this (symbol, timeFrame).
+        var targets = BuildPlannedTargets(symbol, timeFrame, request, ext, indicatorRequests, includeMainChart);
+
+        // Phase 1 fast-path precheck (legacy overwrite:false OR skipUnchanged:true 4-condition short-circuit).
+        DateOnly? latestDailyDate = null;
+        string? latestDailyStr = null;
+        if (request.SkipUnchanged)
         {
-            return new WorkItemOutcome(
-                ChartExportWriteStatus.Skipped,
-                new ChartExportManifestEntry
+            latestDailyDate = await _loader.GetLatestDailyDateAsync(symbol, cancellationToken).ConfigureAwait(false);
+            if (latestDailyDate.HasValue)
+            {
+                latestDailyStr = latestDailyDate.Value.ToString(ToolJson.DateFormat, CultureInfo.InvariantCulture);
+            }
+        }
+
+        var preSkippedOutcomes = new Dictionary<int, WorkItemOutcome>();
+        bool anyNeedRender = false;
+        for (int t = 0; t < targets.Count; t++)
+        {
+            PlannedOutputTarget target = targets[t];
+            if (!request.Overwrite && !request.SkipUnchanged)
+            {
+                if (_writeGateway.TryPrecheckExistingImage(request.ExportSubdir, target.FileName, out string existingKey))
                 {
-                    RelativeKey = existingKey,
-                    Symbol = symbol,
-                    Status = FileChartExportWriteGateway.StatusSkipped,
-                    Reason = FileChartExportWriteGateway.FileAlreadyExistsReason,
-                    Timeframe = timeFrame.ToString(),
-                    Style = styleName,
-                    BytesWritten = 0,
-                    UpdatedAtUtc = DateTimeOffset.UtcNow,
-                },
-                StyleHash: null,
-                Failure: null,
-                Warnings: itemWarnings);
+                    preSkippedOutcomes[t] = new WorkItemOutcome(
+                        ChartExportWriteStatus.Skipped,
+                        new ChartExportManifestEntry
+                        {
+                            RelativeKey = existingKey,
+                            Symbol = symbol,
+                            Status = FileChartExportWriteGateway.StatusSkipped,
+                            Reason = FileChartExportWriteGateway.FileAlreadyExistsReason,
+                            Timeframe = timeFrame.ToString(),
+                            Style = styleName,
+                            IndicatorId = target.StandaloneIndicatorId,
+                            BytesWritten = 0,
+                            UpdatedAtUtc = DateTimeOffset.UtcNow,
+                        },
+                        StyleHash: null,
+                        Failure: null,
+                        Warnings: new List<string>(baseWarnings));
+                    continue;
+                }
+            }
+            else if (request.SkipUnchanged && existingManifestEntries is not null && latestDailyStr is not null)
+            {
+                ChartExportImageVerificationResult verification = await _writeGateway
+                    .VerifyExistingImageAsync(request.ExportSubdir, target.FileName, cancellationToken)
+                    .ConfigureAwait(false);
+
+                if (verification.IsValidNonEmptyFile
+                    && existingManifestEntries.TryGetValue(verification.RelativeKey, out ChartExportManifestEntry? prev)
+                    && string.Equals(prev.Status, FileChartExportWriteGateway.StatusSucceeded, StringComparison.Ordinal)
+                    && string.Equals(prev.Style, styleName, StringComparison.Ordinal)
+                    && string.Equals(prev.SourceDailyAsOf, latestDailyStr, StringComparison.Ordinal)
+                    && prev.RequestedBarCount == effectiveRequestedBarCount)
+                {
+                    bool canShortCircuitStyleHash = false;
+                    if (request.IsUserSettings
+                        && !string.IsNullOrEmpty(prev.StyleHash)
+                        && target.IndicatorIndices.Count == 0)
+                    {
+                        AiChartLayoutOptions? targetLayout = ChartImageToolSupport.BuildLayoutOptions(
+                            ext,
+                            isUserSettings: true,
+                            request.IsCompact,
+                            appearanceSnapshot,
+                            _limits,
+                            effectiveRequestedBarCount,
+                            request.IncludeHeader,
+                            target.SeriesTypeOverride,
+                            target.YAxisScaleModeOverride);
+
+                        int hashBarCount = prev.BarCountDrawn ?? effectiveRequestedBarCount ?? request.BarCount;
+                        string expectedHash = ChartImageToolSupport.ComputeStyleHash(
+                            appearanceSnapshot!,
+                            workerProfile!.Palette,
+                            request.IncludeHeader,
+                            target.IncludeVolume,
+                            request.IncludeHistogram,
+                            target.IncludeSavedDrawings,
+                            request.Width,
+                            request.Height,
+                            hashBarCount,
+                            Array.Empty<(string, string, string, JsonElement, IReadOnlyList<string>)>(),
+                            Array.Empty<AiChartLegendEntry>(),
+                            request.StartDate,
+                            request.EndDate,
+                            request.CompleteBarsOnly,
+                            targetLayout,
+                            effectiveBackground,
+                            target.StandaloneIndicatorId);
+
+                        canShortCircuitStyleHash = string.Equals(prev.StyleHash, expectedHash, StringComparison.Ordinal);
+                    }
+
+                    if (canShortCircuitStyleHash)
+                    {
+                        preSkippedOutcomes[t] = new WorkItemOutcome(
+                            ChartExportWriteStatus.Skipped,
+                            prev,
+                            StyleHash: prev.StyleHash,
+                            Failure: null,
+                            Warnings: new List<string>(baseWarnings));
+                        continue;
+                    }
+                }
+            }
+
+            anyNeedRender = true;
         }
 
-        int loadCount = indicatorRequests.Count > 0 || request.IncludeSavedDrawings ? request.LookbackBars : request.BarCount;
-        List<CandleData> loaded;
-        if (request.EndDate is { } asOf)
+        if (!anyNeedRender)
         {
-            loaded = await _loader.LoadUpToAsync(symbol, timeFrame, asOf, loadCount, cancellationToken).ConfigureAwait(false);
-            if (loaded.Count == 0)
+            var allSkipped = new List<WorkItemOutcome>(targets.Count);
+            for (int t = 0; t < targets.Count; t++)
             {
-                throw new ToolException(
-                    ToolErrorCodes.InsufficientMarketData,
-                    $"No stored {timeFrame} bars exist on or before {asOf.ToString(ToolJson.DateFormat, CultureInfo.InvariantCulture)} for {symbol}.",
-                    "endDate");
+                allSkipped.Add(preSkippedOutcomes[t]);
             }
-        }
-        else
-        {
-            (loaded, _) = await _loader.LoadAsync(symbol, timeFrame, loadCount, cancellationToken).ConfigureAwait(false);
-            if (loaded.Count == 0)
-            {
-                throw new ToolException(ToolErrorCodes.InsufficientMarketData, $"No stored {timeFrame} bars exist for {symbol}.", "symbols");
-            }
+
+            return allSkipped;
         }
 
-        int drawn = Math.Min(request.BarCount, loaded.Count);
-        int windowStart = loaded.Count - drawn;
+        // Load candles via 5-stage pipeline (or legacy path when startDate == null && !completeBarsOnly).
+        int effectiveMaxBars = McpLimitsContract.EffectiveMaxChartImageBars(_limits);
+        int loadCount = request.StartDate.HasValue || indicatorRequests.Count > 0 || request.IncludeSavedDrawings
+            ? request.LookbackBars
+            : (effectiveRequestedBarCount ?? request.BarCount);
+
+        CandleRangeWindowResult window = await _loader.LoadInRangeAsync(
+            symbol,
+            timeFrame,
+            request.StartDate,
+            request.EndDate,
+            effectiveRequestedBarCount,
+            loadCount,
+            effectiveMaxBars,
+            request.ExplicitLookback,
+            request.CompleteBarsOnly,
+            cancellationToken,
+            knownLatestDailyDate: latestDailyDate).ConfigureAwait(false);
+
+        List<CandleData> loaded = window.LoadedBars;
+        int windowStart = window.WindowStart;
+        int drawn = window.DrawnCount;
         List<CandleData> drawnCandles = loaded.GetRange(windowStart, drawn);
+        string sourceDailyAsOfStr = window.SourceDailyAsOf.ToString(ToolJson.DateFormat, CultureInfo.InvariantCulture);
+        string firstBarDateStr = ToolJson.FormatDate(drawnCandles[0].Timestamp);
+        string lastBarDateStr = ToolJson.FormatDate(drawnCandles[^1].Timestamp);
 
-        var overlays = new List<AiChartOverlay>();
-        var oscillators = new List<AiChartOscillator>();
-        var drawnIndicatorSpecs = new List<(string Id, string Type, string Panel, JsonElement Item, IReadOnlyList<string> SeriesNames)>();
+        // Calculate indicators once across loaded bars.
+        var allOverlays = new Dictionary<int, AiChartOverlay>();
+        var allOscillators = new Dictionary<int, AiChartOscillator>();
+        var allIndicatorSpecs = new Dictionary<int, (string Id, string Type, string Panel, JsonElement Item, IReadOnlyList<string> SeriesNames)>();
 
         if (indicatorRequests.Count > 0)
         {
-            List<CoreCandleData> core = loaded.Select(c => new CoreCandleData(c.Timestamp, c.Open, c.High, c.Low, c.Close, c.Volume)).ToList();
+            var core = new CoreCandleData[loaded.Count];
+            for (int cIdx = 0; cIdx < loaded.Count; cIdx++)
+            {
+                CandleData candle = loaded[cIdx];
+                core[cIdx] = new CoreCandleData(candle.Timestamp, candle.Open, candle.High, candle.Low, candle.Close, candle.Volume);
+            }
             Dictionary<string, IIndicatorResult> results = await CalculateAsync(
                 core,
                 indicatorRequests.Select(r => r.Settings).ToList(),
@@ -1188,7 +1638,7 @@ internal sealed class ChartExportBatchEngine
                 {
                     AiChartCloud? cloud = ichimoku ? ChartImageToolSupport.CloudOf(selected) : null;
                     AiChartLineShape shape = type == IndicatorType.ParabolicSAR ? AiChartLineShape.Dots : AiChartLineShape.Line;
-                    overlays.Add(new AiChartOverlay(
+                    allOverlays[i] = new AiChartOverlay(
                         indReq.Id,
                         type,
                         AiChartMovingAverageSet.RepresentativePeriod(type, indReq.Settings.ParameterObject),
@@ -1196,15 +1646,15 @@ internal sealed class ChartExportBatchEngine
                         shape,
                         cloud,
                         colorHexOverride,
-                        seriesColorOverrides));
-                    drawnIndicatorSpecs.Add((indReq.Id, indReq.Entry.Type, "price", bindItems[i].Item, selected.Select(s => s.Name).ToArray()));
+                        seriesColorOverrides);
+                    allIndicatorSpecs[i] = (indReq.Id, indReq.Entry.Type, "price", bindItems[i].Item, selected.Select(s => s.Name).ToArray());
                 }
                 else
                 {
                     IReadOnlyList<decimal?>? histogram = request.IncludeHistogram
                         ? AiChartSeriesSelector.SelectHistogram(type, result, windowStart, drawn, indReq.Settings.ParameterObject)
                         : null;
-                    oscillators.Add(new AiChartOscillator(
+                    allOscillators[i] = new AiChartOscillator(
                         indReq.Id,
                         series,
                         indReq.Settings.MinValue,
@@ -1213,14 +1663,14 @@ internal sealed class ChartExportBatchEngine
                         histogram,
                         request.IsUserSettings ? type : null,
                         colorHexOverride,
-                        seriesColorOverrides));
-                    drawnIndicatorSpecs.Add((indReq.Id, indReq.Entry.Type, indReq.Id, bindItems[i].Item, selected.Select(s => s.Name).ToArray()));
+                        seriesColorOverrides);
+                    allIndicatorSpecs[i] = (indReq.Id, indReq.Entry.Type, indReq.Id, bindItems[i].Item, selected.Select(s => s.Name).ToArray());
                 }
             }
         }
 
         IReadOnlyList<ImageSavedDrawing> savedDrawings = Array.Empty<ImageSavedDrawing>();
-        if (request.IncludeSavedDrawings && _drawings is not null)
+        if (request.IncludeSavedDrawings && includeMainChart && _drawings is not null)
         {
             DrawingDocumentReadResult read;
             try
@@ -1240,10 +1690,9 @@ internal sealed class ChartExportBatchEngine
                 _limits.MaxImageSavedDrawings,
                 request.EndDate,
                 dummyNotes,
-                itemWarnings).Drawings;
+                baseWarnings).Drawings;
         }
 
-        string dataAsOf = ToolJson.FormatDate(drawnCandles[^1].Timestamp);
         TickerMetadata? tickerMetadata = null;
         if (request.IsUserSettings && request.IncludeHeader)
         {
@@ -1257,119 +1706,449 @@ internal sealed class ChartExportBatchEngine
             }
         }
 
-        string? indicatorSummary = drawnIndicatorSpecs.Count > 0
-            ? string.Join(", ", drawnIndicatorSpecs.Select(spec => spec.Id))
-            : null;
-        AiChartHeaderMetadata? headerMetadata = request.IsUserSettings && request.IncludeHeader
-            ? new AiChartHeaderMetadata(
-                Symbol: symbol,
-                ShortName: tickerMetadata?.ShortName,
-                LongName: tickerMetadata?.LongName,
-                Timeframe: timeFrame.ToString(),
-                IndicatorSummary: indicatorSummary,
-                Brand: HeaderBrand,
-                DataAsOf: dataAsOf)
-            : null;
-
-        cancellationToken.ThrowIfCancellationRequested();
-        var renderRequest = new AiChartImageRequest(
-            drawnCandles,
-            request.Width,
-            request.Height,
-            request.LightGrayBackground ? AiChartBackground.LightGray : AiChartBackground.White,
-            request.IncludeVolume,
-            overlays,
-            oscillators,
-            Array.Empty<AiChartMarker>(),
-            request.IncludeSavedDrawings ? savedDrawings.Select(d => d.Drawing).ToList() : null,
-            PriceScaleType.Linear,
-            headerMetadata);
-
-        AiChartImageResult image = request.IsUserSettings
-            ? AiChartImageRenderer.Render(renderRequest, workerProfile!, cancellationToken)
-            : AiChartImageRenderer.Render(renderRequest, cancellationToken);
-
-        if (request.IsUserSettings)
+        var outcomes = new List<WorkItemOutcome>(targets.Count);
+        for (int t = 0; t < targets.Count; t++)
         {
-            AddUniqueWarnings(itemWarnings, image.Warnings);
-        }
+            if (preSkippedOutcomes.TryGetValue(t, out WorkItemOutcome? skippedOutcome))
+            {
+                outcomes.Add(skippedOutcome);
+                continue;
+            }
 
-        string? styleHash = request.IsUserSettings
-            ? ChartImageToolSupport.ComputeStyleHash(
-                appearanceSnapshot!,
-                workerProfile!.Palette,
+            PlannedOutputTarget target = targets[t];
+            var itemWarnings = new List<string>(baseWarnings);
+
+            var targetOverlays = new List<AiChartOverlay>();
+            var targetOscillators = new List<AiChartOscillator>();
+            var targetSpecs = new List<(string Id, string Type, string Panel, JsonElement Item, IReadOnlyList<string> SeriesNames)>();
+
+            for (int k = 0; k < target.IndicatorIndices.Count; k++)
+            {
+                int indIdx = target.IndicatorIndices[k];
+                if (allOverlays.TryGetValue(indIdx, out AiChartOverlay? ov))
+                {
+                    targetOverlays.Add(ov);
+                }
+
+                if (allOscillators.TryGetValue(indIdx, out AiChartOscillator? osc))
+                {
+                    targetOscillators.Add(osc);
+                }
+
+                if (allIndicatorSpecs.TryGetValue(indIdx, out var spec))
+                {
+                    targetSpecs.Add(spec);
+                }
+            }
+
+            if (target.SeriesTypeOverride == AiChartPrimarySeriesType.None
+                && targetOverlays.Count == 0
+                && targetOscillators.Count == 0)
+            {
+                string relKey = BuildRelativeKey(request.ExportSubdir, target.FileName);
+                const string allNullMsg = "Indicator produced no non-null values in the drawn window.";
+                outcomes.Add(new WorkItemOutcome(
+                    ChartExportWriteStatus.Failed,
+                    new ChartExportManifestEntry
+                    {
+                        RelativeKey = relKey,
+                        Symbol = symbol,
+                        Status = FileChartExportWriteGateway.StatusFailed,
+                        Reason = AiChartRenderException.IndicatorAllNullCode,
+                        Timeframe = timeFrame.ToString(),
+                        Style = styleName,
+                        IndicatorId = target.StandaloneIndicatorId,
+                        BytesWritten = 0,
+                        UpdatedAtUtc = DateTimeOffset.UtcNow,
+                    },
+                    StyleHash: null,
+                    Failure: new ChartExportFailureSample(symbol, timeFrame.ToString(), AiChartRenderException.IndicatorAllNullCode, allNullMsg),
+                    Warnings: itemWarnings));
+                continue;
+            }
+
+            AiChartLayoutOptions? layoutOptions = ChartImageToolSupport.BuildLayoutOptions(
+                ext,
+                request.IsUserSettings,
+                request.IsCompact,
+                appearanceSnapshot,
+                _limits,
+                effectiveRequestedBarCount,
                 request.IncludeHeader,
-                request.IncludeVolume,
-                request.IncludeHistogram,
-                request.IncludeSavedDrawings,
+                target.SeriesTypeOverride,
+                target.YAxisScaleModeOverride);
+
+            CheckSize(
                 request.Width,
                 request.Height,
                 drawnCandles.Count,
-                drawnIndicatorSpecs,
-                image.Legend)
-            : null;
+                target.IncludeVolume,
+                targetOscillators.Count,
+                workerProfile?.HeaderHeightPx ?? 0,
+                layoutOptions);
 
-        var metadata = new ChartImageMetadata
-        {
-            Symbol = symbol,
-            CompanyName = tickerMetadata?.ShortName ?? tickerMetadata?.LongName ?? string.Empty,
-            Timeframe = timeFrame.ToString(),
-            StartDate = DateTime.SpecifyKind(drawnCandles[0].Timestamp, DateTimeKind.Utc),
-            EndDate = DateTime.SpecifyKind(drawnCandles[^1].Timestamp, DateTimeKind.Utc),
-            IndicatorsSummary = indicatorSummary ?? string.Empty,
-            GeneratedAt = DateTime.UtcNow,
-            Style = styleName,
-            StyleHash = styleHash,
-            DataAsOf = dataAsOf,
-        };
+            string? indicatorSummary = targetSpecs.Count > 0
+                ? string.Join(", ", targetSpecs.Select(spec => spec.Id))
+                : null;
+            AiChartHeaderMetadata? headerMetadata = request.IsUserSettings && request.IncludeHeader
+                ? new AiChartHeaderMetadata(
+                    Symbol: symbol,
+                    ShortName: tickerMetadata?.ShortName,
+                    LongName: tickerMetadata?.LongName,
+                    Timeframe: timeFrame.ToString(),
+                    IndicatorSummary: indicatorSummary,
+                    Brand: HeaderBrand,
+                    DataAsOf: lastBarDateStr)
+                : null;
 
-        ChartExportImageWriteResult writeResult = await _writeGateway.WriteImageAsync(
-            new ChartExportImageWriteRequest
+            cancellationToken.ThrowIfCancellationRequested();
+            var renderRequest = new AiChartImageRequest(
+                drawnCandles,
+                request.Width,
+                request.Height,
+                effectiveBackground,
+                target.IncludeVolume,
+                targetOverlays,
+                targetOscillators,
+                Array.Empty<AiChartMarker>(),
+                target.IncludeSavedDrawings ? savedDrawings.Select(d => d.Drawing).ToList() : null,
+                PriceScaleType.Linear,
+                headerMetadata,
+                layoutOptions);
+
+            AiChartImageResult image;
+            try
             {
-                FileName = fileName,
-                Subdir = request.ExportSubdir,
-                PngBytes = image.Png,
-                Metadata = metadata,
-                Overwrite = request.Overwrite,
-            },
-            cancellationToken).ConfigureAwait(false);
+                image = request.IsUserSettings
+                    ? AiChartImageRenderer.Render(renderRequest, workerProfile!, cancellationToken)
+                    : AiChartImageRenderer.Render(renderRequest, cancellationToken);
+            }
+            catch (AiChartRenderException ex)
+            {
+                string safeMsg = _sanitizer.Sanitize(ex.Message);
+                string relKey = BuildRelativeKey(request.ExportSubdir, target.FileName);
+                outcomes.Add(new WorkItemOutcome(
+                    ChartExportWriteStatus.Failed,
+                    new ChartExportManifestEntry
+                    {
+                        RelativeKey = relKey,
+                        Symbol = symbol,
+                        Status = FileChartExportWriteGateway.StatusFailed,
+                        Reason = ex.ErrorCode,
+                        Timeframe = timeFrame.ToString(),
+                        Style = styleName,
+                        IndicatorId = target.StandaloneIndicatorId,
+                        BytesWritten = 0,
+                        UpdatedAtUtc = DateTimeOffset.UtcNow,
+                    },
+                    StyleHash: null,
+                    Failure: new ChartExportFailureSample(symbol, timeFrame.ToString(), ex.ErrorCode, safeMsg),
+                    Warnings: itemWarnings));
+                continue;
+            }
 
-        string statusString = writeResult.Status switch
-        {
-            ChartExportWriteStatus.Succeeded => FileChartExportWriteGateway.StatusSucceeded,
-            ChartExportWriteStatus.Skipped => FileChartExportWriteGateway.StatusSkipped,
-            _ => FileChartExportWriteGateway.StatusFailed,
-        };
+            AddUniqueWarnings(itemWarnings, image.Warnings);
 
-        var entry = new ChartExportManifestEntry
-        {
-            RelativeKey = writeResult.RelativeKey,
-            Symbol = symbol,
-            Status = statusString,
-            Reason = writeResult.Reason,
-            Timeframe = timeFrame.ToString(),
-            Style = styleName,
-            StyleHash = styleHash,
-            DataAsOf = dataAsOf,
-            BytesWritten = writeResult.BytesWritten,
-            UpdatedAtUtc = DateTimeOffset.UtcNow,
-        };
+            string? styleHash = request.IsUserSettings
+                ? ChartImageToolSupport.ComputeStyleHash(
+                    appearanceSnapshot!,
+                    workerProfile!.Palette,
+                    request.IncludeHeader,
+                    target.IncludeVolume,
+                    request.IncludeHistogram,
+                    target.IncludeSavedDrawings,
+                    request.Width,
+                    request.Height,
+                    drawnCandles.Count,
+                    targetSpecs,
+                    image.Legend,
+                    request.StartDate,
+                    request.EndDate,
+                    request.CompleteBarsOnly,
+                    layoutOptions,
+                    effectiveBackground,
+                    target.StandaloneIndicatorId)
+                : null;
 
-        ChartExportFailureSample? failureSample = writeResult.Status == ChartExportWriteStatus.Failed
-            ? new ChartExportFailureSample(
-                symbol,
-                timeFrame.ToString(),
-                ToolErrorCodes.DataUnavailable,
-                _sanitizer.Sanitize(writeResult.Reason ?? "Failed to write chart image."))
-            : null;
+            // Post-render skip check for indicator-bearing targets when skipUnchanged is true.
+            if (request.SkipUnchanged && existingManifestEntries is not null && latestDailyStr is not null)
+            {
+                ChartExportImageVerificationResult verification = await _writeGateway
+                    .VerifyExistingImageAsync(request.ExportSubdir, target.FileName, cancellationToken)
+                    .ConfigureAwait(false);
+                if (verification.IsValidNonEmptyFile
+                    && existingManifestEntries.TryGetValue(verification.RelativeKey, out ChartExportManifestEntry? prev)
+                    && string.Equals(prev.Status, FileChartExportWriteGateway.StatusSucceeded, StringComparison.Ordinal)
+                    && string.Equals(prev.Style, styleName, StringComparison.Ordinal)
+                    && !string.IsNullOrEmpty(prev.StyleHash)
+                    && !string.IsNullOrEmpty(styleHash)
+                    && string.Equals(prev.StyleHash, styleHash, StringComparison.Ordinal)
+                    && string.Equals(prev.SourceDailyAsOf, latestDailyStr, StringComparison.Ordinal)
+                    && prev.RequestedBarCount == effectiveRequestedBarCount)
+                {
+                    outcomes.Add(new WorkItemOutcome(
+                        ChartExportWriteStatus.Skipped,
+                        prev,
+                        StyleHash: prev.StyleHash,
+                        Failure: null,
+                        Warnings: itemWarnings));
+                    continue;
+                }
+            }
 
-        return new WorkItemOutcome(writeResult.Status, entry, styleHash, failureSample, itemWarnings);
+            var metadata = new ChartImageMetadata
+            {
+                Symbol = symbol,
+                CompanyName = tickerMetadata?.ShortName ?? tickerMetadata?.LongName ?? string.Empty,
+                Timeframe = timeFrame.ToString(),
+                StartDate = DateTime.SpecifyKind(drawnCandles[0].Timestamp, DateTimeKind.Utc),
+                EndDate = DateTime.SpecifyKind(drawnCandles[^1].Timestamp, DateTimeKind.Utc),
+                IndicatorsSummary = indicatorSummary ?? string.Empty,
+                GeneratedAt = DateTime.UtcNow,
+                Style = styleName,
+                StyleHash = styleHash,
+                DataAsOf = lastBarDateStr,
+            };
+
+            bool effectiveOverwrite = request.Overwrite || request.SkipUnchanged;
+            ChartExportImageWriteResult writeResult = await _writeGateway.WriteImageAsync(
+                new ChartExportImageWriteRequest
+                {
+                    FileName = target.FileName,
+                    Subdir = request.ExportSubdir,
+                    PngBytes = image.Png,
+                    Metadata = metadata,
+                    Overwrite = effectiveOverwrite,
+                },
+                cancellationToken).ConfigureAwait(false);
+
+            string statusString = writeResult.Status switch
+            {
+                ChartExportWriteStatus.Succeeded => FileChartExportWriteGateway.StatusSucceeded,
+                ChartExportWriteStatus.Skipped => FileChartExportWriteGateway.StatusSkipped,
+                _ => FileChartExportWriteGateway.StatusFailed,
+            };
+
+            bool hasNorm = layoutOptions is not null && layoutOptions.Normalization != ChartNormalizationMode.None;
+            var entry = new ChartExportManifestEntry
+            {
+                RelativeKey = writeResult.RelativeKey,
+                Symbol = symbol,
+                Status = statusString,
+                Reason = writeResult.Reason,
+                Timeframe = timeFrame.ToString(),
+                Style = styleName,
+                StyleHash = styleHash,
+                DataAsOf = lastBarDateStr,
+                BytesWritten = writeResult.BytesWritten,
+                UpdatedAtUtc = DateTimeOffset.UtcNow,
+                SourceDailyAsOf = sourceDailyAsOfStr,
+                FirstBarDate = firstBarDateStr,
+                LastBarDate = lastBarDateStr,
+                BarCountDrawn = drawnCandles.Count,
+                RequestedBarCount = effectiveRequestedBarCount,
+                NormalizationMode = hasNorm ? layoutOptions!.Normalization.ToString() : null,
+                BaseDate = hasNorm ? firstBarDateStr : null,
+                BaseClose = image.NormalizationBaseClose,
+                LastClose = drawnCandles[^1].Close,
+                IndicatorId = target.StandaloneIndicatorId,
+                Warnings = itemWarnings.Count > 0 ? itemWarnings.ToArray() : null,
+            };
+
+            ChartExportFailureSample? failureSample = writeResult.Status == ChartExportWriteStatus.Failed
+                ? new ChartExportFailureSample(
+                    symbol,
+                    timeFrame.ToString(),
+                    ToolErrorCodes.DataUnavailable,
+                    _sanitizer.Sanitize(writeResult.Reason ?? "Failed to write chart image."))
+                : null;
+
+            outcomes.Add(new WorkItemOutcome(writeResult.Status, entry, styleHash, failureSample, itemWarnings));
+        }
+
+        return outcomes;
     }
 
-    internal static int ComputeParallelism(int width, int height, int? maxParallelismOverride)
+    private static void ValidatePlannedFileNameCollisions(
+        IReadOnlyList<string> rawSymbols,
+        ChartExportBatchRequest request,
+        ParsedChartExtensionOptions ext,
+        IReadOnlyList<RequestedIndicator> indicatorRequests,
+        int expectedCapacity)
+    {
+        bool includeMainChart = !request.ExportIndicatorsSeparately || ext.SeriesType != AiChartPrimarySeriesType.None;
+        var plannedNames = new List<string>(Math.Max(0, expectedCapacity));
+        for (int s = 0; s < rawSymbols.Count; s++)
+        {
+            for (int t = 0; t < request.TimeFrames.Count; t++)
+            {
+                List<PlannedOutputTarget> targets = BuildPlannedTargets(
+                    rawSymbols[s],
+                    request.TimeFrames[t],
+                    request,
+                    ext,
+                    indicatorRequests,
+                    includeMainChart);
+                for (int k = 0; k < targets.Count; k++)
+                {
+                    plannedNames.Add(targets[k].FileName);
+                }
+            }
+        }
+
+        try
+        {
+            ChartExportPathValidator.ValidateNoFileNameCollisions(plannedNames);
+        }
+        catch (ArgumentException ex)
+        {
+            throw new ToolException(ToolErrorCodes.InvalidArgument, ex.Message, ChartImageToolSupport.FileNameSuffixArgument);
+        }
+    }
+
+    private static List<PlannedOutputTarget> BuildPlannedTargets(
+        string symbol,
+        TimeFrame timeFrame,
+        ChartExportBatchRequest request,
+        ParsedChartExtensionOptions ext,
+        IReadOnlyList<RequestedIndicator> indicatorRequests,
+        bool includeMainChart)
+    {
+        string tfToken = timeFrame.ToString();
+        var targets = new List<PlannedOutputTarget>();
+
+        if (!request.ExportIndicatorsSeparately)
+        {
+            if (ext.SeriesType == AiChartPrimarySeriesType.None && indicatorRequests.Count == 1)
+            {
+                string indId = indicatorRequests[0].Id;
+                string fileName = BuildStandaloneFileName(symbol, tfToken, indId, request.EndDate, request.FileNameSuffix);
+                bool isOverlay = request.OverlayItems.Count > 0;
+                targets.Add(new PlannedOutputTarget(
+                    FileName: fileName,
+                    StandaloneIndicatorId: indId,
+                    SeriesTypeOverride: AiChartPrimarySeriesType.None,
+                    YAxisScaleModeOverride: isOverlay ? ext.YAxisScaleMode : AiChartYAxisScaleMode.IndicatorAuto,
+                    IncludeVolume: false,
+                    IncludeSavedDrawings: false,
+                    IndicatorIndices: new[] { 0 }));
+                return targets;
+            }
+
+            string mainFile = BuildMainFileName(symbol, tfToken, request.EndDate, request.FileNameSuffix);
+            int[] allIndices = new int[indicatorRequests.Count];
+            for (int i = 0; i < indicatorRequests.Count; i++)
+            {
+                allIndices[i] = i;
+            }
+
+            targets.Add(new PlannedOutputTarget(
+                FileName: mainFile,
+                StandaloneIndicatorId: null,
+                SeriesTypeOverride: null,
+                YAxisScaleModeOverride: null,
+                IncludeVolume: request.IncludeVolume,
+                IncludeSavedDrawings: request.IncludeSavedDrawings,
+                IndicatorIndices: allIndices));
+            return targets;
+        }
+
+        if (includeMainChart)
+        {
+            string mainFile = BuildMainFileName(symbol, tfToken, request.EndDate, request.FileNameSuffix);
+            targets.Add(new PlannedOutputTarget(
+                FileName: mainFile,
+                StandaloneIndicatorId: null,
+                SeriesTypeOverride: null,
+                YAxisScaleModeOverride: null,
+                IncludeVolume: request.IncludeVolume,
+                IncludeSavedDrawings: request.IncludeSavedDrawings,
+                IndicatorIndices: Array.Empty<int>()));
+        }
+
+        for (int i = 0; i < indicatorRequests.Count; i++)
+        {
+            string indId = indicatorRequests[i].Id;
+            bool isOverlay = i < request.OverlayItems.Count;
+            string indFile = BuildStandaloneFileName(symbol, tfToken, indId, request.EndDate, request.FileNameSuffix);
+            targets.Add(new PlannedOutputTarget(
+                FileName: indFile,
+                StandaloneIndicatorId: indId,
+                SeriesTypeOverride: AiChartPrimarySeriesType.None,
+                YAxisScaleModeOverride: isOverlay ? ext.YAxisScaleMode : AiChartYAxisScaleMode.IndicatorAuto,
+                IncludeVolume: false,
+                IncludeSavedDrawings: false,
+                IndicatorIndices: new[] { i }));
+        }
+
+        return targets;
+    }
+
+    private static List<ChartExportManifestEntry> BuildUnitFailureEntries(
+        string symbol,
+        TimeFrame timeFrame,
+        ChartExportBatchRequest request,
+        ParsedChartExtensionOptions ext,
+        IReadOnlyList<RequestedIndicator> indicatorRequests,
+        string styleName,
+        string reasonCode)
+    {
+        bool includeMainChart = !request.ExportIndicatorsSeparately || ext.SeriesType != AiChartPrimarySeriesType.None;
+        List<PlannedOutputTarget> targets = BuildPlannedTargets(symbol, timeFrame, request, ext, indicatorRequests, includeMainChart);
+        var entries = new List<ChartExportManifestEntry>(targets.Count);
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        for (int i = 0; i < targets.Count; i++)
+        {
+            entries.Add(new ChartExportManifestEntry
+            {
+                RelativeKey = BuildRelativeKey(request.ExportSubdir, targets[i].FileName),
+                Symbol = symbol,
+                Status = FileChartExportWriteGateway.StatusFailed,
+                Reason = reasonCode,
+                Timeframe = timeFrame.ToString(),
+                Style = styleName,
+                IndicatorId = targets[i].StandaloneIndicatorId,
+                BytesWritten = 0,
+                UpdatedAtUtc = now,
+            });
+        }
+
+        return entries;
+    }
+
+    private static string BuildMainFileName(string symbol, string timeFrameToken, DateOnly? endDate, string? fileNameSuffix)
+    {
+        try
+        {
+            return ChartExportPathValidator.BuildChartPngFileName(symbol, timeFrameToken, endDate, fileNameSuffix);
+        }
+        catch (ArgumentException ex)
+        {
+            throw new ToolException(ToolErrorCodes.InvalidArgument, ex.Message, ChartImageToolSupport.FileNameSuffixArgument);
+        }
+    }
+
+    private static string BuildStandaloneFileName(string symbol, string timeFrameToken, string indicatorId, DateOnly? endDate, string? fileNameSuffix)
+    {
+        try
+        {
+            return ChartExportPathValidator.BuildStandaloneIndicatorPngFileName(symbol, timeFrameToken, indicatorId, endDate, fileNameSuffix);
+        }
+        catch (ArgumentException ex)
+        {
+            throw new ToolException(ToolErrorCodes.InvalidArgument, ex.Message, "id");
+        }
+    }
+
+    private static string BuildRelativeKey(string? exportSubdir, string fileName)
+        => string.IsNullOrWhiteSpace(exportSubdir)
+            ? fileName
+            : $"{exportSubdir.Trim('/').Replace('\\', '/')}/{fileName}";
+
+    internal static int ComputeParallelism(int width, int height, int? maxParallelismOverride, int maxConfiguredParallelism = 4)
     {
         long perWorkerBytes = Math.Max(1L, (long)width * height * 10L);
-        int cpuCap = Math.Min(4, Math.Max(1, Environment.ProcessorCount));
+        int cpuCap = Math.Min(Math.Max(1, maxConfiguredParallelism), Math.Max(1, Environment.ProcessorCount));
         int budgetCap = (int)Math.Clamp(ExportChartImagesTool.ParallelWorkerBudgetBytes / perWorkerBytes, 1L, cpuCap);
         if (maxParallelismOverride is int requested)
         {
@@ -1377,25 +2156,6 @@ internal sealed class ChartExportBatchEngine
         }
 
         return budgetCap;
-    }
-
-    private static string BuildSafePngFileName(string symbol, TimeFrame timeFrame)
-    {
-        string candidate = $"{symbol}_{timeFrame}.png";
-        if (ChartExportPathValidator.TryValidatePngFileName(candidate, out _))
-        {
-            return candidate;
-        }
-
-        char[] chars = new char[symbol.Length];
-        for (int i = 0; i < symbol.Length; i++)
-        {
-            char c = symbol[i];
-            bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
-            chars[i] = ok ? c : '_';
-        }
-
-        return $"{new string(chars)}_{timeFrame}.png";
     }
 
     private static void RecordFailure(
@@ -1417,8 +2177,8 @@ internal sealed class ChartExportBatchEngine
     private void AddUniqueWarnings(List<string> target, IReadOnlyList<string>? source)
         => ChartImageToolSupport.AddUniqueWarnings(target, source, _sanitizer.Sanitize);
 
-    private void CheckSize(int width, int height, int barCount, bool includeVolume, int oscillatorCount, int headerHeightPx = 0)
-        => ChartImageToolSupport.ValidateLayoutSize(width, height, barCount, includeVolume, oscillatorCount, headerHeightPx, _limits, includeDetailedHints: false);
+    private void CheckSize(int width, int height, int barCount, bool includeVolume, int oscillatorCount, int headerHeightPx = 0, AiChartLayoutOptions? layoutOptions = null)
+        => ChartImageToolSupport.ValidateLayoutSize(width, height, barCount, includeVolume, oscillatorCount, headerHeightPx, _limits, includeDetailedHints: false, layoutOptions: layoutOptions);
 
     private void CheckDrawable(RequestedIndicator request, IReadOnlyList<RequestedIndicator> requests, bool isOverlay)
     {
@@ -1486,6 +2246,15 @@ internal sealed class ChartExportBatchEngine
             : _gateway is ICancellableIndicatorCalculation cancellable
                 ? cancellable.CalculateIndicatorsAsync(candles, settings, null, cancellationToken)
                 : _gateway.CalculateIndicatorsAsync(candles, settings, null);
+
+    private sealed record PlannedOutputTarget(
+        string FileName,
+        string? StandaloneIndicatorId,
+        AiChartPrimarySeriesType? SeriesTypeOverride,
+        AiChartYAxisScaleMode? YAxisScaleModeOverride,
+        bool IncludeVolume,
+        bool IncludeSavedDrawings,
+        IReadOnlyList<int> IndicatorIndices);
 
     private sealed record WorkItemOutcome(
         ChartExportWriteStatus Status,

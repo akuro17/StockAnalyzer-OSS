@@ -190,6 +190,21 @@ public sealed class RunRebalanceBacktestToolTests : IDisposable
             $$$"""{"symbolsFromResultId":"{{{synthResultId}}}","rankBy":[{"price":"Close","direction":"Descending"}],"holdings":1,"startDate":"{{{start:yyyy-MM-dd}}}","endDate":"{{{end:yyyy-MM-dd}}}"}""");
         Assert.Equal("INVALID_ARGUMENT", McpTestSupport.ErrorCodeOf(synthRebal!));
         Assert.Equal("symbolsFromResultId", McpTestSupport.Structured(synthRebal!).GetProperty("param").GetString());
+
+        // 7. Mixed-currency universe via symbolsFromResultId reports param == "symbolsFromResultId".
+        using var mixedFilter = await McpTestSupport.CallAsync(
+            dispatcher,
+            "sa_filter_tickers",
+            """{"symbols":["MSFT","7203-T"],"storeResult":true}""");
+        Assert.False(McpTestSupport.IsError(mixedFilter!), McpTestSupport.Structured(mixedFilter!).ToString());
+        string mixedResultId = McpTestSupport.Structured(mixedFilter!).GetProperty("resultId").GetString()!;
+
+        using var mixedFromHandle = await McpTestSupport.CallAsync(
+            dispatcher,
+            "sa_run_rebalance_backtest",
+            $$$"""{"symbolsFromResultId":"{{{mixedResultId}}}","rankBy":[{"price":"Close","direction":"Descending"}],"holdings":1,"startDate":"{{{start:yyyy-MM-dd}}}","endDate":"{{{end:yyyy-MM-dd}}}"}""");
+        Assert.Equal("INVALID_ARGUMENT", McpTestSupport.ErrorCodeOf(mixedFromHandle!));
+        Assert.Equal("symbolsFromResultId", McpTestSupport.Structured(mixedFromHandle!).GetProperty("param").GetString());
     }
 
     private void SeedFacts(string symbol, params (string Item, decimal Value, DateOnly PeriodEnd, DateOnly FiledDate)[] rows)

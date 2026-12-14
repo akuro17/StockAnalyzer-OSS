@@ -18,11 +18,17 @@ namespace StockAnalyzer.McpServer.Execution;
 /// task ends, not when the caller stops waiting: a tool that cannot be cancelled (it keeps running after a timeout) keeps the
 /// turn, so abandoned work never accumulates. Returns the MCP call result as JSON text, or null when the client cancelled.
 /// </summary>
-internal sealed class ToolExecutor
+internal sealed class ToolExecutor : IDisposable
 {
     private const string TruncatedSuffix = "...";
     private const int MinTruncatedFieldChars = 16;
     private const long BytesPerEstimatedToken = 4L;
+    private const string DegradedRestartMessage = "Server is draining due to uncooperative timed-out tasks.";
+    private const string DegradedRestartHint = "Server is draining due to uncooperative timed-out tasks and is exiting for restart.";
+    private const string TurnStateHealthy = "healthy";
+    private const string TurnStateDegradedDraining = "degraded_draining";
+    private const long MinWatchdogDelayMs = 10L;
+    private const double MillisecondsPerSecond = 1000.0;
     private static readonly JsonElement EmptyArguments = JsonDocument.Parse("{}").RootElement;
 
     private readonly McpLimits _limits;
@@ -37,14 +43,31 @@ internal sealed class ToolExecutor
     private readonly McpResponseFormat _responseFormat;
     private readonly McpToolRegistry? _registry;
     private readonly bool _progressiveDiscovery;
+    private readonly TimeProvider _timeProvider;
+    private readonly Action? _onDegradedDraining;
+    private readonly object _abandonLock = new();
+    private readonly Dictionary<long, (long AbandonedAtTicks, bool IsExclusive)> _abandoned = new();
+    private ITimer? _watchdogTimer;
+    private long _nextCallId;
+    private long _allSlotsExhaustedSinceTicks;
+    private bool _allSlotsExhausted;
     private int _observerFailureLogged;
+    private int _abandonedCalls;
+    private int _degradedState;
+    private bool _disposed;
 
     internal McpResponseFormat ResponseFormat => _responseFormat;
+
+    internal int AbandonedCallCount => Volatile.Read(ref _abandonedCalls);
+
+    internal bool IsDegradedDraining => Volatile.Read(ref _degradedState) != 0;
 
     /// <param name="observer">Told once about every call that reaches the executor (see <see cref="IToolCallObserver"/>); null tells nobody and costs nothing.</param>
     /// <param name="responseFormat">Selects whether <c>structuredContent</c> is emitted next to <c>content[0].text</c> (<see cref="McpResponseFormat.Dual"/>) or omitted (<see cref="McpResponseFormat.TextOnly"/>).</param>
     /// <param name="registry">Optional tool registry used to unwrap <see cref="InvokeToolProxyTool"/> calls in progressive discovery mode.</param>
     /// <param name="progressiveDiscovery">When true, hidden non-listed callable tools emit progressive discovery argument hints instead of referencing <c>tools/list</c>.</param>
+    /// <param name="onDegradedDraining">Optional callback invoked once when the executor transitions from healthy to <c>DegradedDraining</c>.</param>
+    /// <param name="timeProvider">Optional clock/timer abstraction (defaults to <see cref="TimeProvider.System"/>).</param>
     public ToolExecutor(
         McpLimits limits,
         ErrorMessageSanitizer sanitizer,
@@ -52,7 +75,9 @@ internal sealed class ToolExecutor
         IToolCallObserver? observer = null,
         McpResponseFormat responseFormat = McpResponseFormat.Dual,
         McpToolRegistry? registry = null,
-        bool progressiveDiscovery = false)
+        bool progressiveDiscovery = false,
+        Action? onDegradedDraining = null,
+        TimeProvider? timeProvider = null)
     {
         _limits = limits;
         _sanitizer = sanitizer;
@@ -61,8 +86,71 @@ internal sealed class ToolExecutor
         _responseFormat = responseFormat;
         _registry = registry;
         _progressiveDiscovery = progressiveDiscovery;
+        _onDegradedDraining = onDegradedDraining;
+        _timeProvider = timeProvider ?? TimeProvider.System;
         _readOnlySlots = Math.Max(1, limits.MaxConcurrentReadOnlyCalls); // the start-up check keeps it inside 1..16; a semaphore cannot have no slot
         _readOnlyTurn = new SemaphoreSlim(_readOnlySlots, _readOnlySlots);
+    }
+
+    public void Dispose()
+    {
+        ITimer? timerToDispose;
+        lock (_abandonLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            timerToDispose = _watchdogTimer;
+            _watchdogTimer = null;
+        }
+
+        timerToDispose?.Dispose();
+    }
+
+    /// <summary>Returns a path-free, deterministic JSON snapshot of executor health for <c>stockanalyzer://diagnostics/runtime</c>.</summary>
+    internal string GetRuntimeDiagnosticsJson()
+    {
+        int abandonedCount;
+        int abandonedExclusiveCount;
+        double? oldestAbandonedAgeSeconds;
+        bool degraded;
+        lock (_abandonLock)
+        {
+            long now = _timeProvider.GetTimestamp();
+            ComputeAbandonedMetricsLocked(now, out abandonedCount, out abandonedExclusiveCount, out double oldestAge, out _);
+            oldestAbandonedAgeSeconds = abandonedCount > 0 ? oldestAge : null;
+            degraded = Volatile.Read(ref _degradedState) != 0;
+        }
+
+        double effectiveExclusiveGrace = Math.Min(McpLimitsContract.ExclusiveAbandonedGraceSeconds, _limits.MaxAbandonedAgeSeconds);
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream))
+        {
+            writer.WriteStartObject();
+            writer.WriteNumber("abandonedCallCount", abandonedCount);
+            writer.WriteNumber("abandonedExclusiveCallCount", abandonedExclusiveCount);
+            if (oldestAbandonedAgeSeconds.HasValue)
+            {
+                writer.WriteNumber("oldestAbandonedAgeSeconds", oldestAbandonedAgeSeconds.Value);
+            }
+            else
+            {
+                writer.WriteNull("oldestAbandonedAgeSeconds");
+            }
+
+            writer.WriteNumber("maxAbandonedCalls", _limits.MaxAbandonedCalls);
+            writer.WriteNumber("maxAbandonedAgeSeconds", _limits.MaxAbandonedAgeSeconds);
+            writer.WriteNumber("exclusiveAbandonedGraceSeconds", effectiveExclusiveGrace);
+            writer.WriteNumber("inFlightCount", _inFlight.Count);
+            writer.WriteString("turnState", degraded ? TurnStateDegradedDraining : TurnStateHealthy);
+            writer.WriteBoolean("degraded", degraded);
+            writer.WriteEndObject();
+        }
+
+        return Encoding.UTF8.GetString(stream.ToArray());
     }
 
     /// <summary>What a call holds of the turn, so that exactly that is given back when the tool's own task ends.</summary>
@@ -107,7 +195,9 @@ internal sealed class ToolExecutor
     {
         long started = Stopwatch.GetTimestamp();
         var outcome = new CallOutcome();
-        using var callCancellation = CancellationTokenSource.CreateLinkedTokenSource(shutdown);
+        var callCancellation = CancellationTokenSource.CreateLinkedTokenSource(shutdown);
+        CancellationToken callToken = callCancellation.Token;
+        bool ctsOwnedByContinuation = false;
         bool registeredForCancel = _inFlight.TryAdd(requestKey, callCancellation);
         RegisteredTool effectiveTool = registered;
         JsonElement effectiveArgs = arguments;
@@ -136,6 +226,18 @@ internal sealed class ToolExecutor
                 {
                     return Fail(outcome, error, effectiveFormat, effectiveMaxTokens);
                 }
+            }
+
+            if (IsDegradedDraining)
+            {
+                return Fail(
+                    outcome,
+                    new ToolException(
+                        ToolErrorCodes.ServerBusy,
+                        DegradedRestartMessage,
+                        hint: DegradedRestartHint),
+                    effectiveFormat,
+                    effectiveMaxTokens);
             }
 
             bool isProxiedCall = registered.Tool is InvokeToolProxyTool;
@@ -180,11 +282,25 @@ internal sealed class ToolExecutor
                 }
 
                 hold = acquired;
+                if (IsDegradedDraining)
+                {
+                    ReleaseTurn(hold);
+                    hold = TurnHold.None;
+                    return Fail(
+                        outcome,
+                        new ToolException(
+                            ToolErrorCodes.ServerBusy,
+                            DegradedRestartMessage,
+                            hint: DegradedRestartHint),
+                        effectiveFormat,
+                        effectiveMaxTokens);
+                }
             }
 
+            ctsOwnedByContinuation = true;
             return await RunAsync(effectiveTool, effectiveArgs, callCancellation, hold, outcome, isProxiedCall, effectiveIsHeavy, effectiveFormat, effectiveMaxTokens).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (callCancellation.IsCancellationRequested)
+        catch (OperationCanceledException) when (callToken.IsCancellationRequested)
         {
             return null;
         }
@@ -198,6 +314,11 @@ internal sealed class ToolExecutor
             if (registeredForCancel)
             {
                 _inFlight.TryRemove(requestKey, out _);
+            }
+
+            if (!ctsOwnedByContinuation)
+            {
+                callCancellation.Dispose();
             }
 
             Notify(requestKey, effectiveTool, effectiveArgs, outcome, started);
@@ -387,25 +508,108 @@ internal sealed class ToolExecutor
         int effectiveMaxTokens)
     {
         int timeoutSeconds = effectiveIsHeavy ? _limits.HeavyToolTimeoutSeconds : _limits.ToolTimeoutSeconds;
-        var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
-        var execution = CancellationTokenSource.CreateLinkedTokenSource(callCancellation.Token, timeout.Token);
-
-        // Read once, before the work starts: the continuation below disposes `execution` as soon as `work` finishes, which for a tool that
-        // finishes at once can be before the wait below begins, and CancellationTokenSource.Token throws once the source is disposed.
-        CancellationToken executionToken = execution.Token;
-
-        Task<ToolOutput> work = Task.Run(() => InvokeToolAsync(registered.Tool, arguments, executionToken));
-        _ = work.ContinueWith(
-            finished =>
+        int turnReleased = 0;
+        void ReleaseTurnOnce()
+        {
+            if (Interlocked.Exchange(ref turnReleased, 1) == 0)
             {
-                _ = finished.Exception; // observed: an abandoned call must not raise an unobserved-task event
-                execution.Dispose();
-                timeout.Dispose();
                 ReleaseTurn(hold);
-            },
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
+            }
+        }
+
+        long callId = Interlocked.Increment(ref _nextCallId);
+        int detachState = 0; // 0 = Active, 1 = DetachedZombie, 2 = WorkCompleted
+        bool cleanupTransferred = false;
+        CancellationTokenSource? timeout = null;
+        CancellationTokenSource? execution = null;
+        CancellationToken callToken = callCancellation.Token;
+        CancellationToken timeoutToken = default;
+        CancellationToken executionToken = default;
+        Task<ToolOutput> work;
+        try
+        {
+            timeout = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds), _timeProvider);
+            execution = CancellationTokenSource.CreateLinkedTokenSource(callToken, timeout.Token);
+
+            // Read once, before the work starts: the continuation below disposes `execution`, `timeout`, and `callCancellation`
+            // as soon as `work` finishes, which for a tool that finishes at once can be before the wait below begins,
+            // and CancellationTokenSource.Token / IsCancellationRequested throws once the source is disposed.
+            timeoutToken = timeout.Token;
+            executionToken = execution.Token;
+
+            work = Task.Run(() => InvokeToolAsync(registered.Tool, arguments, executionToken));
+            _ = work.ContinueWith(
+                finished =>
+                {
+                    _ = finished.Exception; // observed: an abandoned call must not raise an unobserved-task event
+                    try
+                    {
+                        execution.Dispose();
+                    }
+                    finally
+                    {
+                        try
+                        {
+                            timeout.Dispose();
+                        }
+                        finally
+                        {
+                            try
+                            {
+                                callCancellation.Dispose();
+                            }
+                            finally
+                            {
+                                lock (_abandonLock)
+                                {
+                                    if (Interlocked.Exchange(ref detachState, 2) == 1)
+                                    {
+                                        _abandoned.Remove(callId);
+                                        Volatile.Write(ref _abandonedCalls, _abandoned.Count);
+                                        long nowTicks = _timeProvider.GetTimestamp();
+                                        UpdateAllSlotsExhaustedLocked(nowTicks);
+                                        UpdateWatchdogTimerLocked(nowTicks);
+                                    }
+                                }
+
+                                ReleaseTurnOnce();
+                            }
+                        }
+                    }
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+            cleanupTransferred = true;
+        }
+        finally
+        {
+            if (!cleanupTransferred)
+            {
+                try
+                {
+                    execution?.Dispose();
+                }
+                finally
+                {
+                    try
+                    {
+                        timeout?.Dispose();
+                    }
+                    finally
+                    {
+                        try
+                        {
+                            callCancellation.Dispose();
+                        }
+                        finally
+                        {
+                            ReleaseTurnOnce();
+                        }
+                    }
+                }
+            }
+        }
 
         try
         {
@@ -414,7 +618,44 @@ internal sealed class ToolExecutor
         }
         catch (OperationCanceledException)
         {
-            if (callCancellation.IsCancellationRequested)
+            if (!callToken.IsCancellationRequested && !timeoutToken.IsCancellationRequested)
+            {
+                _log.Error($"Tool '{registered.Tool.Name}' threw OperationCanceledException without cancellation or timeout.");
+                return Fail(outcome, new ToolException(ToolErrorCodes.InternalError, ToolErrorCodes.UnexpectedErrorMessage), effectiveFormat, effectiveMaxTokens);
+            }
+
+            if (!work.IsCompleted)
+            {
+                bool newlyAbandoned = false;
+                int abandonedCount = 0;
+                bool triggeredDegraded = false;
+                lock (_abandonLock)
+                {
+                    if (Interlocked.CompareExchange(ref detachState, 1, 0) == 0)
+                    {
+                        long abandonedAt = _timeProvider.GetTimestamp();
+                        _abandoned[callId] = (abandonedAt, hold.IsExclusive);
+                        abandonedCount = _abandoned.Count;
+                        Volatile.Write(ref _abandonedCalls, abandonedCount);
+                        newlyAbandoned = true;
+                        UpdateAllSlotsExhaustedLocked(abandonedAt);
+                        triggeredDegraded = EvaluateDegradedTransitionLocked(abandonedAt);
+                        UpdateWatchdogTimerLocked(abandonedAt);
+                    }
+                }
+
+                if (newlyAbandoned)
+                {
+                    _log.Error($"Tool '{registered.Tool.Name}' did not stop after cancellation/timeout and still holds its execution turn (abandoned calls: {abandonedCount}).");
+                }
+
+                if (triggeredDegraded)
+                {
+                    _onDegradedDraining?.Invoke();
+                }
+            }
+
+            if (callToken.IsCancellationRequested)
             {
                 return null;
             }
@@ -460,6 +701,140 @@ internal sealed class ToolExecutor
     {
         outcome.Value = error.Code;
         return ErrorResult(error, responseFormatOverride ?? _responseFormat, maxResponseTokensOverride ?? _limits.MaxResponseTokens);
+    }
+
+    private void ComputeAbandonedMetricsLocked(
+        long nowTicks,
+        out int abandonedCount,
+        out int abandonedExclusiveCount,
+        out double oldestAgeSeconds,
+        out double oldestExclusiveAgeSeconds)
+    {
+        abandonedCount = _abandoned.Count;
+        abandonedExclusiveCount = 0;
+        oldestAgeSeconds = 0.0;
+        oldestExclusiveAgeSeconds = 0.0;
+        foreach ((long abandonedAtTicks, bool isExclusive) in _abandoned.Values)
+        {
+            double ageSeconds = Math.Max(0.0, _timeProvider.GetElapsedTime(abandonedAtTicks, nowTicks).TotalSeconds);
+            if (ageSeconds > oldestAgeSeconds)
+            {
+                oldestAgeSeconds = ageSeconds;
+            }
+
+            if (isExclusive)
+            {
+                abandonedExclusiveCount++;
+                if (ageSeconds > oldestExclusiveAgeSeconds)
+                {
+                    oldestExclusiveAgeSeconds = ageSeconds;
+                }
+            }
+        }
+    }
+
+    private void UpdateAllSlotsExhaustedLocked(long nowTicks)
+    {
+        ComputeAbandonedMetricsLocked(nowTicks, out int abandonedCount, out int abandonedExclusiveCount, out _, out _);
+        bool exhausted = abandonedExclusiveCount >= 1 || abandonedCount >= _readOnlySlots;
+        if (exhausted && !_allSlotsExhausted)
+        {
+            _allSlotsExhausted = true;
+            _allSlotsExhaustedSinceTicks = nowTicks;
+        }
+        else if (!exhausted)
+        {
+            _allSlotsExhausted = false;
+            _allSlotsExhaustedSinceTicks = 0;
+        }
+    }
+
+    private bool EvaluateDegradedTransitionLocked(long nowTicks)
+    {
+        if (Volatile.Read(ref _degradedState) != 0 || _abandoned.Count == 0)
+        {
+            return false;
+        }
+
+        ComputeAbandonedMetricsLocked(
+            nowTicks,
+            out int abandonedCount,
+            out int abandonedExclusiveCount,
+            out double oldestAgeSeconds,
+            out _);
+
+        double effectiveExclusiveGrace = Math.Min(McpLimitsContract.ExclusiveAbandonedGraceSeconds, _limits.MaxAbandonedAgeSeconds);
+        double exhaustedAgeSeconds = _allSlotsExhausted
+            ? Math.Max(0.0, _timeProvider.GetElapsedTime(_allSlotsExhaustedSinceTicks, nowTicks).TotalSeconds)
+            : 0.0;
+
+        bool shouldDegrade = abandonedCount >= _limits.MaxAbandonedCalls
+            || oldestAgeSeconds >= _limits.MaxAbandonedAgeSeconds
+            || (_allSlotsExhausted && exhaustedAgeSeconds >= effectiveExclusiveGrace);
+
+        if (!shouldDegrade)
+        {
+            return false;
+        }
+
+        Volatile.Write(ref _degradedState, 1);
+        _log.Error($"Entering degraded draining state (abandoned: {abandonedCount}, exclusive: {abandonedExclusiveCount}, oldestAgeSeconds: {oldestAgeSeconds:F1}, allSlotsExhausted: {_allSlotsExhausted}); exiting for restart.");
+        return true;
+    }
+
+    private void UpdateWatchdogTimerLocked(long? nowTicksOverride = null)
+    {
+        if (_disposed || Volatile.Read(ref _degradedState) != 0 || _abandoned.Count == 0)
+        {
+            _watchdogTimer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            return;
+        }
+
+        long nowTicks = nowTicksOverride ?? _timeProvider.GetTimestamp();
+        ComputeAbandonedMetricsLocked(
+            nowTicks,
+            out _,
+            out _,
+            out double oldestAgeSeconds,
+            out _);
+
+        double remainingSeconds = Math.Max(0.0, _limits.MaxAbandonedAgeSeconds - oldestAgeSeconds);
+        if (_allSlotsExhausted)
+        {
+            double effectiveExclusiveGrace = Math.Min(McpLimitsContract.ExclusiveAbandonedGraceSeconds, _limits.MaxAbandonedAgeSeconds);
+            double exhaustedAgeSeconds = Math.Max(0.0, _timeProvider.GetElapsedTime(_allSlotsExhaustedSinceTicks, nowTicks).TotalSeconds);
+            double exhaustedRemaining = Math.Max(0.0, effectiveExclusiveGrace - exhaustedAgeSeconds);
+            remainingSeconds = Math.Min(remainingSeconds, exhaustedRemaining);
+        }
+
+        long delayMs = Math.Clamp((long)Math.Ceiling(remainingSeconds * MillisecondsPerSecond), MinWatchdogDelayMs, int.MaxValue - 1);
+        _watchdogTimer ??= _timeProvider.CreateTimer(
+            static state => ((ToolExecutor)state!).OnWatchdogTick(),
+            this,
+            Timeout.InfiniteTimeSpan,
+            Timeout.InfiniteTimeSpan);
+        _watchdogTimer.Change(TimeSpan.FromMilliseconds(delayMs), Timeout.InfiniteTimeSpan);
+    }
+
+    private void OnWatchdogTick()
+    {
+        bool triggeredDegraded = false;
+        lock (_abandonLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            long nowTicks = _timeProvider.GetTimestamp();
+            triggeredDegraded = EvaluateDegradedTransitionLocked(nowTicks);
+            UpdateWatchdogTimerLocked(nowTicks);
+        }
+
+        if (triggeredDegraded)
+        {
+            _onDegradedDraining?.Invoke();
+        }
     }
 
     /// <summary>Tells the observer about the finished call. Runs in a finally, so it never throws: an observer failure is logged once (the type only, never a message) and ignored.</summary>

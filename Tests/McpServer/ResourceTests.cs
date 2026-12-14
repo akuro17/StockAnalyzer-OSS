@@ -260,7 +260,14 @@ public sealed class ResourceTests : IDisposable
         using var response = await SendAsync(dispatcher, "resources/list");
 
         Assert.Equal(
-            new[] { "stockanalyzer://catalog/indicators", "stockanalyzer://catalog/screener", "stockanalyzer://settings/current", "stockanalyzer://workspace/active" },
+            new[]
+            {
+                "stockanalyzer://catalog/indicators",
+                "stockanalyzer://catalog/screener",
+                "stockanalyzer://settings/current",
+                "stockanalyzer://workspace/active",
+                "stockanalyzer://diagnostics/runtime",
+            },
             response.RootElement.GetProperty("result").GetProperty("resources").EnumerateArray().Select(r => r.GetProperty("uri").GetString()).ToArray());
     }
 
@@ -276,7 +283,12 @@ public sealed class ResourceTests : IDisposable
         JsonObject toolResult = JsonNode.Parse(McpTestSupport.Structured(tool).GetRawText())!.AsObject();
         Assert.True(toolResult.Remove("execution"));
         Assert.Equal(toolResult.ToJsonString(), ReadText(resource));
-        Assert.True(JsonDocument.Parse(ReadText(resource)).RootElement.GetProperty("indicatorCount").GetInt32() > 150);
+        JsonElement resourceJson = JsonDocument.Parse(ReadText(resource)).RootElement;
+        Assert.True(resourceJson.GetProperty("indicatorCount").GetInt32() > 150);
+        Assert.Empty(resourceJson.GetProperty("unitUndefined").EnumerateArray());
+        JsonElement firstRegistered = resourceJson.GetProperty("indicators").EnumerateArray().First(i => i.GetProperty("isRegistered").GetBoolean());
+        Assert.True(firstRegistered.TryGetProperty("unit", out _));
+        Assert.True(firstRegistered.TryGetProperty("seriesUnits", out _));
     }
 
     [Fact]
@@ -310,7 +322,7 @@ public sealed class ResourceTests : IDisposable
         var before = _fixture.Snapshot();
         McpMessageDispatcher dispatcher = await StartRealAsync();
 
-        foreach (string uri in new[] { "stockanalyzer://catalog/indicators", "stockanalyzer://catalog/screener", "stockanalyzer://settings/current", "stockanalyzer://workspace/active", "stockanalyzer://nothing" })
+        foreach (string uri in new[] { "stockanalyzer://catalog/indicators", "stockanalyzer://catalog/screener", "stockanalyzer://settings/current", "stockanalyzer://workspace/active", "stockanalyzer://diagnostics/runtime", "stockanalyzer://nothing" })
         {
             (await SendAsync(dispatcher, "resources/read", $$"""{"uri":"{{uri}}"}""")).Dispose();
         }
@@ -324,11 +336,34 @@ public sealed class ResourceTests : IDisposable
         McpMessageDispatcher dispatcher = await StartRealAsync();
         int limit = new StockAnalyzer.McpServer.Limits.McpLimits().MaxResponseBytes;
 
-        foreach (string uri in new[] { "stockanalyzer://catalog/indicators", "stockanalyzer://catalog/screener", "stockanalyzer://settings/current", "stockanalyzer://workspace/active" })
+        foreach (string uri in new[] { "stockanalyzer://catalog/indicators", "stockanalyzer://catalog/screener", "stockanalyzer://settings/current", "stockanalyzer://workspace/active", "stockanalyzer://diagnostics/runtime" })
         {
             string response = (await dispatcher.DispatchAsync($$$"""{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"{{{uri}}}"}}""", CancellationToken.None))!;
             Assert.True(System.Text.Encoding.UTF8.GetByteCount(response) < limit, uri);
         }
+    }
+
+    [Fact]
+    public async Task TheRuntimeDiagnosticsResource_ReturnsReadOnlyPathFreeSnapshot()
+    {
+        McpMessageDispatcher dispatcher = await StartRealAsync();
+
+        using var response = await SendAsync(dispatcher, "resources/read", """{"uri":"stockanalyzer://diagnostics/runtime"}""");
+        string text = ReadText(response);
+        Assert.DoesNotContain(_fixture.Root, text, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotMatch(@"[A-Za-z]:\\", text);
+
+        using JsonDocument doc = JsonDocument.Parse(text);
+        JsonElement root = doc.RootElement;
+        Assert.Equal(0, root.GetProperty("abandonedCallCount").GetInt32());
+        Assert.Equal(0, root.GetProperty("abandonedExclusiveCallCount").GetInt32());
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("oldestAbandonedAgeSeconds").ValueKind);
+        Assert.Equal(2, root.GetProperty("maxAbandonedCalls").GetInt32());
+        Assert.Equal(300, root.GetProperty("maxAbandonedAgeSeconds").GetInt32());
+        Assert.Equal(30.0, root.GetProperty("exclusiveAbandonedGraceSeconds").GetDouble());
+        Assert.Equal(0, root.GetProperty("inFlightCount").GetInt32());
+        Assert.Equal("healthy", root.GetProperty("turnState").GetString());
+        Assert.False(root.GetProperty("degraded").GetBoolean());
     }
 
     [Fact]

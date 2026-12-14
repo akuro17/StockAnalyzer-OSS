@@ -137,12 +137,12 @@ public sealed class EvaluateExpressionsToolTests
             using JsonDocument varResp = await CallAsync(dispatcher, $$"""{"variables":{"{{fn.Name}}":1},"expressions":[{"name":"r","expression":"1"}]}""");
             Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(varResp));
             Assert.Equal($"variables.{fn.Name}", McpTestSupport.Structured(varResp).GetProperty("param").GetString());
-            Assert.Equal("Function names are reserved.", McpTestSupport.Structured(varResp).GetProperty("hint").GetString());
+            Assert.Equal("Function names are reserved. Pass allowFunctionNameVariables: true to allow them.", McpTestSupport.Structured(varResp).GetProperty("hint").GetString());
 
             using JsonDocument exprResp = await CallAsync(dispatcher, $$"""{"expressions":[{"name":"{{fn.Name}}","expression":"1"}]}""");
             Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(exprResp));
             Assert.Equal("expressions[0].name", McpTestSupport.Structured(exprResp).GetProperty("param").GetString());
-            Assert.Equal("Function names are reserved.", McpTestSupport.Structured(exprResp).GetProperty("hint").GetString());
+            Assert.Equal("Function names are reserved. Pass allowFunctionNameVariables: true to allow them.", McpTestSupport.Structured(exprResp).GetProperty("hint").GetString());
         }
     }
 
@@ -1337,5 +1337,28 @@ public sealed class EvaluateExpressionsToolTests
         Assert.Equal(new[] { 10m, 15m, 10m, 20m }, Values(1));
         Assert.Equal(new[] { -1m, 12.5m, 12.5m, 15m }, Values(2));
         Assert.Equal(new[] { 100m, 105m, 106.6667m }, Values(3));
+    }
+
+    [Fact]
+    public async Task SharedBatchArena_RejectsOverflowWithStructuredUsedRequestedLimitDiagnostic()
+    {
+        McpMessageDispatcher dispatcher = await StartAsync();
+        string exprs = string.Join(",", Enumerable.Range(0, 9).Select(i => $$$"""{"name":"a{{{i}}}","expression":"arr_zeros(512)"}"""));
+        using JsonDocument resp = await CallAsync(dispatcher, $$$"""{"expressions":[{{{exprs}}}]}""");
+
+        Assert.False(McpTestSupport.IsError(resp), McpTestSupport.Structured(resp).ToString());
+        JsonElement root = McpTestSupport.Structured(resp);
+        Assert.Equal(11, root.GetProperty("calculatorVersion").GetInt32());
+        Assert.Equal(8, root.GetProperty("okCount").GetInt32());
+        Assert.Equal(1, root.GetProperty("errorCount").GetInt32());
+
+        JsonElement ninth = root.GetProperty("results")[8];
+        Assert.Equal("Error", ninth.GetProperty("status").GetString());
+        Assert.Equal("BUDGET_EXCEEDED", ninth.GetProperty("errorCode").GetString());
+        string errorMessage = ninth.GetProperty("errorMessage").GetString()!;
+        Assert.Contains("used=4096", errorMessage, StringComparison.Ordinal);
+        Assert.Contains("requested=512", errorMessage, StringComparison.Ordinal);
+        Assert.Contains("limit=4096", errorMessage, StringComparison.Ordinal);
+        Assert.Contains("shared across batch", errorMessage, StringComparison.Ordinal);
     }
 }

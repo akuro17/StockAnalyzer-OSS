@@ -39,6 +39,10 @@ public interface IWorkspaceLayoutTarget
     string? SelectedTicker { get; set; }
 
     void ApplyPanelTabs(WorkspaceSettings settings);
+
+    /// <summary>Populates default panel tabs when no workspace tab configuration is present.</summary>
+    void InitializeDefaultPanelTabs() { }
+
     void RestoreDetachedTabs(WorkspaceSettings settings);
     void SetTimeframe(TimeframeType timeframe);
     void CaptureWorkspaceSettings(WorkspaceSettings settings);

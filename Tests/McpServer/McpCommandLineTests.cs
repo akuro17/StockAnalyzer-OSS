@@ -154,6 +154,7 @@ public sealed class McpCommandLineTests : IDisposable
         Assert.Contains(text.Split('\n'), line => line.StartsWith("  1 ", StringComparison.Ordinal));
         Assert.Contains(text.Split('\n'), line => line.StartsWith("  2 ", StringComparison.Ordinal));
         Assert.Contains(text.Split('\n'), line => line.StartsWith("  64 ", StringComparison.Ordinal));
+        Assert.Contains(text.Split('\n'), line => line.StartsWith("  75 ", StringComparison.Ordinal));
     }
 
     [Theory]

@@ -4,8 +4,11 @@ using System.Text.Json;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
 using StockAnalyzer.Core.Models.Portfolio;
+using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services;
+using StockAnalyzer.Core.Tests.TestHelpers;
 using StockAnalyzer.McpServer;
+using StockAnalyzer.McpServer.Limits;
 using StockAnalyzer.McpServer.Protocol;
 using StockAnalyzer.McpServer.Tools;
 using StockAnalyzer.TestSupport;
@@ -704,5 +707,146 @@ public sealed class DataToolsTests : IDisposable
 
         Assert.False(File.Exists(_fixture.TickerListPath));
         Assert.Equal(before, _fixture.Snapshot());
+    }
+
+    [Fact]
+    public async Task MissingWeeklyOrMonthlyDirectory_LogsWarningWithoutPathsAndCreatesNothing()
+    {
+        Directory.Delete(_fixture.Settings.WeeklyDataPath!, recursive: true);
+        Directory.Delete(_fixture.Settings.MonthlyDataPath!, recursive: true);
+        var before = _fixture.Snapshot();
+
+        var values = new Dictionary<string, string?>
+        {
+            ["MarketDataSettings:DailyDataPath"] = _fixture.Settings.DailyDataPath,
+            ["MarketDataSettings:WeeklyDataPath"] = _fixture.Settings.WeeklyDataPath,
+            ["MarketDataSettings:MonthlyDataPath"] = _fixture.Settings.MonthlyDataPath,
+            ["MarketDataSettings:MetadataPath"] = _fixture.Settings.MetadataPath,
+            ["MarketDataSettings:TickerListPath"] = _fixture.Settings.TickerListPath,
+        };
+        IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
+        var logBuffer = new StringWriter();
+        McpServerRuntime runtime = McpServerComposition.Create(configuration, new LogSink(logBuffer));
+        _runtimes.Add(runtime);
+        await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+
+        string startupLogs = logBuffer.ToString();
+        Assert.Contains("WARN The data folder is incomplete", startupLogs, StringComparison.Ordinal);
+        Assert.Contains(nameof(MarketDataSettings.WeeklyDataPath), startupLogs, StringComparison.Ordinal);
+        Assert.Contains(nameof(MarketDataSettings.MonthlyDataPath), startupLogs, StringComparison.Ordinal);
+        Assert.DoesNotContain(_fixture.Root, startupLogs, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Data/Weekly", startupLogs, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(before, _fixture.Snapshot());
+    }
+
+    [Fact]
+    public async Task GetTickerMetadata_EmitsMeceNotFoundReasonOnlyWhenNotFound_AndOmitsWhenFound()
+    {
+        await _fixture.SeedMetadataAsync("7203.T", TickerMetadata.Unknown with { ShortName = "Toyota Motor" });
+        ParquetFixtureBuilder.SeedDailyOhlcv(_fixture.DailyDirectory, "UNREG1", 10);
+        var dispatcher = await StartAsync();
+
+        using var response = await CallAsync(
+            dispatcher,
+            "sa_get_ticker_metadata",
+            """{"symbols":["7203-T","MSFT + 7203-T","MSFT","ZZZ-EMPTY","UNREG1","NOSUCH"],"fields":["shortName","notFoundReason"]}""");
+
+        Assert.False(McpTestSupport.IsError(response), McpTestSupport.Structured(response).ToString());
+        JsonElement[] results = Results(response);
+        Assert.Equal(6, results.Length);
+
+        // 7203-T: found == true -> notFoundReason must be completely omitted
+        Assert.True(results[0].GetProperty("found").GetBoolean());
+        Assert.False(results[0].TryGetProperty("notFoundReason", out _));
+
+        // 5 MECE not-found reasons
+        Assert.Equal("SyntheticSymbol", results[1].GetProperty("notFoundReason").GetString());
+        Assert.Equal("MetadataMissing", results[2].GetProperty("notFoundReason").GetString());
+        Assert.Equal("ListedWithoutData", results[3].GetProperty("notFoundReason").GetString());
+        Assert.Equal("UnregisteredWithBars", results[4].GetProperty("notFoundReason").GetString());
+        Assert.Equal("NoStoredData", results[5].GetProperty("notFoundReason").GetString());
+    }
+
+    [Fact]
+    public async Task GetTickerMetadata_WithoutTickerListFile_ClassifiesFactsWithoutInversion()
+    {
+        File.Delete(_fixture.TickerListPath);
+        var dispatcher = await StartAsync();
+
+        using var response = await CallAsync(dispatcher, "sa_get_ticker_metadata", """{"symbols":["MSFT","NOSUCH"]}""");
+
+        Assert.False(McpTestSupport.IsError(response), McpTestSupport.Structured(response).ToString());
+        JsonElement[] results = Results(response);
+        Assert.Equal("MetadataMissing", results[0].GetProperty("notFoundReason").GetString());
+        Assert.Equal("NoStoredData", results[1].GetProperty("notFoundReason").GetString());
+    }
+
+    [Fact]
+    public async Task GetTickerMetadata_OutputSchemaIsNull_AndAvailableTickersIsQueriedLazilyOnce()
+    {
+        int tickerListCalls = 0;
+        var gateway = new MetadataCountingGateway(
+            onGetAvailableTickers: () => { tickerListCalls++; return new[] { "MSFT", "ZZZ" }; },
+            onGetMetadata: symbol => symbol == "MSFT" ? TickerMetadata.Unknown with { ShortName = "Microsoft" } : null,
+            onGetLastUpdated: symbol => symbol == "UNREG" ? DateTimeOffset.UtcNow : null);
+        var tool = new GetTickerMetadataTool(gateway, new McpLimits());
+
+        Assert.Null(((IMcpTool)tool).OutputSchemaJson);
+
+        // 1. All found -> 0 GetAvailableTickersAsync calls
+        using (var args = JsonDocument.Parse("""{"symbols":["MSFT"]}"""))
+        {
+            string json = await tool.InvokeAsync(args.RootElement, CancellationToken.None);
+            using var doc = JsonDocument.Parse(json);
+            Assert.False(doc.RootElement.GetProperty("results")[0].TryGetProperty("notFoundReason", out _));
+            Assert.Equal(0, tickerListCalls);
+        }
+
+        // 2. Synthetic only -> 0 GetAvailableTickersAsync calls
+        using (var args = JsonDocument.Parse("""{"symbols":["MSFT + AAPL"]}"""))
+        {
+            string json = await tool.InvokeAsync(args.RootElement, CancellationToken.None);
+            using var doc = JsonDocument.Parse(json);
+            Assert.Equal("SyntheticSymbol", doc.RootElement.GetProperty("results")[0].GetProperty("notFoundReason").GetString());
+            Assert.Equal(0, tickerListCalls);
+        }
+
+        // 3. Multiple non-synthetic not-found -> exactly 1 GetAvailableTickersAsync call total
+        using (var args = JsonDocument.Parse("""{"symbols":["ZZZ","UNREG","NOSUCH"]}"""))
+        {
+            string json = await tool.InvokeAsync(args.RootElement, CancellationToken.None);
+            using var doc = JsonDocument.Parse(json);
+            JsonElement[] items = doc.RootElement.GetProperty("results").EnumerateArray().ToArray();
+            Assert.Equal("ListedWithoutData", items[0].GetProperty("notFoundReason").GetString());
+            Assert.Equal("UnregisteredWithBars", items[1].GetProperty("notFoundReason").GetString());
+            Assert.Equal("NoStoredData", items[2].GetProperty("notFoundReason").GetString());
+            Assert.Equal(1, tickerListCalls);
+        }
+    }
+
+    private sealed class MetadataCountingGateway : EmptyReadOnlyStockAnalyzerGateway
+    {
+        private readonly Func<IReadOnlyList<string>> _onGetAvailableTickers;
+        private readonly Func<string, TickerMetadata?> _onGetMetadata;
+        private readonly Func<string, DateTimeOffset?> _onGetLastUpdated;
+
+        public MetadataCountingGateway(
+            Func<IReadOnlyList<string>> onGetAvailableTickers,
+            Func<string, TickerMetadata?> onGetMetadata,
+            Func<string, DateTimeOffset?> onGetLastUpdated)
+        {
+            _onGetAvailableTickers = onGetAvailableTickers;
+            _onGetMetadata = onGetMetadata;
+            _onGetLastUpdated = onGetLastUpdated;
+        }
+
+        public override Task<IReadOnlyList<string>> GetAvailableTickersAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(_onGetAvailableTickers());
+
+        public override Task<TickerMetadata?> GetStoredTickerMetadataAsync(string symbol, CancellationToken cancellationToken = default)
+            => Task.FromResult(_onGetMetadata(symbol));
+
+        public override Task<DateTimeOffset?> GetTimeSeriesLastUpdatedAsync(string symbol, CancellationToken cancellationToken = default)
+            => Task.FromResult(_onGetLastUpdated(symbol));
     }
 }

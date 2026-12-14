@@ -1,4 +1,6 @@
 using System;
+using System.Buffers;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -15,6 +17,7 @@ public static class ChartExportFileNameGenerator
 {
     private static readonly Regex InvalidCharRegex = new(@"[\\/:*?""<>|\p{C}]+", RegexOptions.Compiled);
     private static readonly Regex WhitespaceRegex = new(@"\s+", RegexOptions.Compiled);
+    private static readonly SearchValues<char> InvalidFileNameCharValues = SearchValues.Create(Path.GetInvalidFileNameChars());
 
     /// <summary>
     /// Generates a standardized, sanitized file name in the format: {Ticker}-{CompanyName}-{Date}.{ext}
@@ -41,6 +44,45 @@ public static class ChartExportFileNameGenerator
     }
 
     /// <summary>
+    /// Generates a standardized, sanitized file name for a GUI standalone indicator export in the format:
+    /// {Ticker}-{CompanyName}-{SanitizedIndicatorName}-{yyyy-MM-dd}.{ext}
+    /// (omitting CompanyName when empty or identical to Ticker).
+    /// </summary>
+    public static string GenerateStandaloneIndicatorFileName(
+        string symbol,
+        string? companyName,
+        string? indicatorName,
+        DateTime date,
+        ImageExportFormat format)
+    {
+        string cleanSymbol = SanitizeComponent(symbol, "CHART");
+        string cleanCompany = string.IsNullOrWhiteSpace(companyName) ? string.Empty : SanitizeComponent(companyName, string.Empty);
+        string cleanIndicator = ChartExportPathValidator.SanitizeGuiIndicatorName(indicatorName);
+
+        string baseName;
+        if (string.IsNullOrEmpty(cleanCompany) || string.Equals(cleanSymbol, cleanCompany, StringComparison.OrdinalIgnoreCase))
+        {
+            baseName = string.Create(CultureInfo.InvariantCulture, $"{cleanSymbol}-{cleanIndicator}-{date:yyyy-MM-dd}");
+        }
+        else
+        {
+            baseName = string.Create(CultureInfo.InvariantCulture, $"{cleanSymbol}-{cleanCompany}-{cleanIndicator}-{date:yyyy-MM-dd}");
+        }
+
+        baseName = EnsureNotReserved(baseName);
+        string extension = GetFileExtension(format);
+
+        return $"{baseName}{extension}";
+    }
+
+    /// <summary>
+    /// Resolves case-insensitive filename collisions for GUI batch exports by appending
+    /// <c>_2</c>, <c>_3</c>, etc. before the file extension.
+    /// </summary>
+    public static IReadOnlyList<string> ResolveGuiUniqueFileNames(IEnumerable<string> plannedFileNames)
+        => ChartExportPathValidator.ResolveUniqueFileNames(plannedFileNames);
+
+    /// <summary>
     /// Sanitizes an arbitrary string so it can be safely used as a file name component.
     /// </summary>
     public static string SanitizeComponent(string raw, string fallback = "chart")
@@ -50,25 +92,20 @@ public static class ChartExportFileNameGenerator
             return fallback;
         }
 
+        // Normalize to NFC before character filtering
+        string normalized = raw.Trim().Normalize(NormalizationForm.FormC);
+
         // Replace invalid chars and control characters with underscore
-        var sanitized = InvalidCharRegex.Replace(raw.Trim(), "_");
+        var sanitized = InvalidCharRegex.Replace(normalized, "_");
 
         // Replace whitespace with underscore
         sanitized = WhitespaceRegex.Replace(sanitized, "_");
 
-        // Replace any remaining Path.GetInvalidFileNameChars()
-        var invalidChars = Path.GetInvalidFileNameChars();
+        // Replace any remaining invalid filename characters using cached SearchValues
         var sb = new StringBuilder(sanitized.Length);
         foreach (var c in sanitized)
         {
-            if (Array.IndexOf(invalidChars, c) >= 0)
-            {
-                sb.Append('_');
-            }
-            else
-            {
-                sb.Append(c);
-            }
+            sb.Append(InvalidFileNameCharValues.Contains(c) ? '_' : c);
         }
 
         var result = sb.ToString().Trim('.', ' ', '_');
@@ -85,7 +122,9 @@ public static class ChartExportFileNameGenerator
             return "chart";
         }
 
-        return WindowsDeviceFileName.IsReserved(name) ? $"_{name}" : name;
+        int dot = name.IndexOf('.');
+        string firstSegment = dot >= 0 ? name[..dot] : name;
+        return WindowsDeviceFileName.IsReserved(firstSegment) ? $"_{name}" : name;
     }
 
     /// <summary>

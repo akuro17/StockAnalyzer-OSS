@@ -55,7 +55,7 @@ public static class ClothoidMath
 
         int n = prices.Length;
 
-        // Calculate sample mean and variance for volatility scaling strictly in decimal financial arithmetic
+        // Calculate population mean and variance for volatility scaling strictly in decimal financial arithmetic
         decimal sum = 0m;
         for (int i = 0; i < n; i++)
         {

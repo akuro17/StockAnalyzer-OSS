@@ -119,7 +119,7 @@ internal static class ExecutionToolSupport
         string jobId = ToolArgs.String(arguments, JobIdArgument)!;
         if (!TrainingRunId.IsValid(jobId))
         {
-            throw new ToolException(ToolErrorCodes.InvalidArgument, $"Argument '{JobIdArgument}' is not a job id.", JobIdArgument, "Use the jobId returned by sa_start_training.");
+            throw new ToolException(ToolErrorCodes.InvalidArgument, $"Argument '{JobIdArgument}' is not a job id.", JobIdArgument, "Use the jobId returned by sa_start_training, sa_start_rl_training, or sa_start_portfolio_rl_training (format: yyyyMMdd-HHmmssfff-{8 hex}).");
         }
 
         return jobId;

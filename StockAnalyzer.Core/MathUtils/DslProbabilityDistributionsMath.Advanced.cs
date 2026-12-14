@@ -673,7 +673,11 @@ public static partial class DslProbabilityDistributionsMath
         // Analytic mode k* where term_{k+1} / term_k == 1.
         double bQuad = c - halfD1 - 1.0;
         double disc = bQuad * bQuad + 4.0 * (c * (halfD1 + halfD2) - halfD1);
-        int kStar = disc > 0.0 ? Math.Max(0, (int)Math.Floor(0.5 * (bQuad + Math.Sqrt(disc)))) : 0;
+        double rawMode = disc > 0.0 ? Math.Floor(0.5 * (bQuad + Math.Sqrt(disc))) : 0.0;
+        int maxKStar = int.MaxValue - MaxSeriesTerms;
+        int kStar = !double.IsFinite(rawMode) || rawMode <= 0.0
+            ? 0
+            : rawMode >= maxKStar ? maxKStar : (int)rawMode;
 
         double logT0 = kStar * Math.Log(halfLam) - halfLam - DslElementaryMath.LogGammaPositive(kStar + 1.0)
             + DslElementaryMath.LogGammaPositive(halfD1 + halfD2 + kStar)

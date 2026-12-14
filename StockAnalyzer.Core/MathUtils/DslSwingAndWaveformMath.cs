@@ -96,6 +96,62 @@ public static partial class DslSwingAndWaveformMath
         }
     }
 
+    internal enum ZigzagInputValidationError : byte
+    {
+        None = 0,
+        LengthMismatch = 1,
+        InvalidMode = 2,
+        HighBelowLow = 3,
+        NonPositiveLowInPercentMode = 4,
+        NegativeAtr = 5,
+    }
+
+    /// <summary>
+    /// Validates ZigZag input invariants upfront and returns the highest-priority violation code
+    /// (per-bar priority: <c>HighBelowLow &gt; NonPositiveLowInPercentMode &gt; NegativeAtr</c>).
+    /// </summary>
+    internal static ZigzagInputValidationError ValidateZigzagInputsDetailed(
+        scoped ReadOnlySpan<decimal> high,
+        scoped ReadOnlySpan<decimal> low,
+        int mode,
+        scoped ReadOnlySpan<decimal> atrSeries)
+    {
+        if (high.Length != low.Length)
+        {
+            return ZigzagInputValidationError.LengthMismatch;
+        }
+
+        if (mode != 0 && mode != 1)
+        {
+            return ZigzagInputValidationError.InvalidMode;
+        }
+
+        if (mode == 1 && atrSeries.Length != high.Length)
+        {
+            return ZigzagInputValidationError.LengthMismatch;
+        }
+
+        for (int t = 0; t < high.Length; t++)
+        {
+            if (high[t] < low[t])
+            {
+                return ZigzagInputValidationError.HighBelowLow;
+            }
+
+            if (mode == 0 && low[t] <= 0m)
+            {
+                return ZigzagInputValidationError.NonPositiveLowInPercentMode;
+            }
+
+            if (mode == 1 && atrSeries[t] < 0m)
+            {
+                return ZigzagInputValidationError.NegativeAtr;
+            }
+        }
+
+        return ZigzagInputValidationError.None;
+    }
+
     /// <summary>
     /// Validates ZigZag input invariants upfront: <c>high[t] &gt;= low[t]</c>, positive lows in percent mode (<c>mode == 0</c>),
     /// and non-negative ATR values in ATR mode (<c>mode == 1</c>).
@@ -105,27 +161,7 @@ public static partial class DslSwingAndWaveformMath
         scoped ReadOnlySpan<decimal> low,
         int mode,
         scoped ReadOnlySpan<decimal> atrSeries)
-    {
-        for (int t = 0; t < high.Length; t++)
-        {
-            if (high[t] < low[t])
-            {
-                return false;
-            }
-
-            if (mode == 0 && low[t] <= 0m)
-            {
-                return false;
-            }
-
-            if (mode == 1 && atrSeries[t] < 0m)
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
+        => ValidateZigzagInputsDetailed(high, low, mode, atrSeries) == ZigzagInputValidationError.None;
 
     /// <summary>
     /// Executes strictly causal ZigZag pivot detection over pure <see cref="decimal"/> OHLC arrays (D-08:
