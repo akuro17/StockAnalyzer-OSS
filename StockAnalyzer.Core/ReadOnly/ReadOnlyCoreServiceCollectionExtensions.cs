@@ -76,14 +76,36 @@ public static class ReadOnlyCoreServiceCollectionExtensions
                 ReadOnlyHostStorageState))
             : new EmptyReadOnlyMarketDataSource());
 
-        // Pure read-only metadata search snapshot provider. Never register IMetadataSearchSnapshotInvalidator or the concrete type here.
-        services.AddSingleton<IMetadataSearchSnapshotProvider>(sp => sp.GetRequiredService<ReadOnlyDataTree>().AreDataDirectoriesComplete
-            ? new DuckDbMetadataSearchSnapshotProvider(
-                sp.GetRequiredService<IReadOnlyParquetConnectionPool>(),
-                sp.GetRequiredService<IOptions<MarketDataSettings>>(),
-                sp.GetService<IPerformanceProfileService>(),
-                sp.GetService<ILogger<DuckDbMetadataSearchSnapshotProvider>>())
-            : new EmptyMetadataSearchSnapshotProvider());
+        // Pure read-only metadata search snapshot provider (Layer-2 read-only disk index + Layer-1 fallback).
+        // Never register IMetadataSearchSnapshotInvalidator or concrete providers here, and never write under Data/.
+        services.AddSingleton<IMetadataSearchSnapshotProvider>(sp =>
+        {
+            if (!sp.GetRequiredService<ReadOnlyDataTree>().AreDataDirectoriesComplete)
+            {
+                return new EmptyMetadataSearchSnapshotProvider();
+            }
+
+            IReadOnlyParquetConnectionPool pool = sp.GetRequiredService<IReadOnlyParquetConnectionPool>();
+            IOptions<MarketDataSettings> marketSettings = sp.GetRequiredService<IOptions<MarketDataSettings>>();
+            IPerformanceProfileService? perfProfile = sp.GetService<IPerformanceProfileService>();
+
+            var layer1 = new DuckDbMetadataSearchSnapshotProvider(
+                pool,
+                marketSettings,
+                perfProfile,
+                sp.GetService<ILogger<DuckDbMetadataSearchSnapshotProvider>>());
+
+            return new ParquetDiskIndexMetadataSnapshotProvider(
+                layer1,
+                pool,
+                layer1.MetadataDirectory,
+                perfProfile,
+                allowWrite: false,
+                dataStorageState: ReadOnlyHostStorageState,
+                logger: sp.GetService<ILogger<ParquetDiskIndexMetadataSnapshotProvider>>(),
+                testEvictionThresholdBytes: null,
+                ownsInnerProvider: true);
+        });
 
         services.AddSingleton<IReadOnlyFundamentalsSource>(sp => new ParquetFundamentalsSource(
             sp.GetRequiredService<IOptions<MarketDataSettings>>(),

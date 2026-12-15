@@ -1,11 +1,14 @@
+using System.Collections.Immutable;
 using System.IO;
 using System.Reflection;
 using System.Text.Json;
+using DuckDB.NET.Data;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services;
+using StockAnalyzer.Core.Services.Search;
 using StockAnalyzer.Core.Tests.TestHelpers;
 using StockAnalyzer.McpServer;
 using StockAnalyzer.McpServer.Limits;
@@ -143,6 +146,426 @@ public sealed class DataToolsTests : IDisposable
         Assert.Equal("INVALID_ARGUMENT", await CodeOf("""{"unknown":1}"""));
         Assert.Equal("LIMIT_EXCEEDED", await CodeOf("""{"limit":6}"""));
         Assert.Equal("LIMIT_EXCEEDED", await CodeOf("""{"limit":3,"includeMetadataSummary":true}"""));
+    }
+
+    [Fact]
+    public async Task ListTickers_SearchAndSummary_UseMetadataSnapshotOnceWithoutPerSymbolMetadataReads()
+    {
+        var snapshot = CreateSnapshot(
+            records: new[]
+            {
+                new TickerSearchRecord(
+                    CanonicalSymbol: "7203-T",
+                    ShortName: "Toyota Motor Corp",
+                    LongName: "Toyota Motor Corporation",
+                    Region: "JP",
+                    Sector: "Consumer Cyclical",
+                    Industry: "Auto Manufacturers",
+                    Currency: "JPY",
+                    Tag: null,
+                    MetadataLastUpdatedUtc: null,
+                    HasBusinessSummary: false),
+                new TickerSearchRecord(
+                    CanonicalSymbol: "MSFT",
+                    ShortName: "Microsoft Corp",
+                    LongName: null,
+                    Region: null,
+                    Sector: null,
+                    Industry: null,
+                    Currency: null,
+                    Tag: null,
+                    MetadataLastUpdatedUtc: null,
+                    HasBusinessSummary: false),
+            });
+        var gateway = new SnapshotCountingGateway(new[] { "7203-T", "MSFT", "NVDA" }, snapshot);
+        var tool = new ListTickersTool(gateway, new McpLimits());
+
+        using (var args = JsonDocument.Parse("""{"searchQuery":"corp","includeMetadataSummary":true}"""))
+        {
+            string raw = await tool.InvokeAsync(args.RootElement, CancellationToken.None);
+            using var response = JsonDocument.Parse(raw);
+            JsonElement root = response.RootElement;
+            Assert.Equal(2, root.GetProperty("totalCount").GetInt32());
+
+            JsonElement[] tickers = root.GetProperty("tickers").EnumerateArray().ToArray();
+            Assert.Equal(2, tickers.Length);
+
+            Assert.Equal("7203-T", tickers[0].GetProperty("symbol").GetString());
+            Assert.True(tickers[0].GetProperty("hasMetadata").GetBoolean());
+            Assert.Equal("Toyota Motor Corp", tickers[0].GetProperty("shortName").GetString());
+            Assert.Equal("Toyota Motor Corporation", tickers[0].GetProperty("longName").GetString());
+            Assert.Equal("JP", tickers[0].GetProperty("region").GetString());
+            Assert.Equal("Consumer Cyclical", tickers[0].GetProperty("sector").GetString());
+            Assert.Equal("Auto Manufacturers", tickers[0].GetProperty("industry").GetString());
+            Assert.Equal("JPY", tickers[0].GetProperty("currency").GetString());
+
+            Assert.Equal("MSFT", tickers[1].GetProperty("symbol").GetString());
+            Assert.True(tickers[1].GetProperty("hasMetadata").GetBoolean());
+            Assert.Equal("Microsoft Corp", tickers[1].GetProperty("shortName").GetString());
+            Assert.Equal("MSFT", tickers[1].GetProperty("longName").GetString());
+            Assert.Equal(string.Empty, tickers[1].GetProperty("region").GetString());
+            Assert.Equal(string.Empty, tickers[1].GetProperty("sector").GetString());
+            Assert.Equal(string.Empty, tickers[1].GetProperty("industry").GetString());
+            Assert.Equal("USD", tickers[1].GetProperty("currency").GetString());
+        }
+
+        Assert.Equal(1, gateway.SnapshotCallCount);
+        Assert.Equal(0, gateway.MetadataCallCount);
+
+        using (var filteredArgs = JsonDocument.Parse("""{"includeMetadataSummary":true,"fields":["shortName","currency"]}"""))
+        {
+            string raw = await tool.InvokeAsync(filteredArgs.RootElement, CancellationToken.None);
+            using var response = JsonDocument.Parse(raw);
+            JsonElement[] tickers = response.RootElement.GetProperty("tickers").EnumerateArray().ToArray();
+            Assert.Equal(3, tickers.Length);
+
+            Assert.Equal("7203-T", tickers[0].GetProperty("symbol").GetString());
+            Assert.True(tickers[0].GetProperty("hasMetadata").GetBoolean());
+            Assert.Equal("Toyota Motor Corp", tickers[0].GetProperty("shortName").GetString());
+            Assert.Equal("JPY", tickers[0].GetProperty("currency").GetString());
+            Assert.False(tickers[0].TryGetProperty("sector", out _));
+            Assert.False(tickers[0].TryGetProperty("longName", out _));
+
+            Assert.Equal("NVDA", tickers[2].GetProperty("symbol").GetString());
+            Assert.False(tickers[2].GetProperty("hasMetadata").GetBoolean());
+            Assert.False(tickers[2].TryGetProperty("shortName", out _));
+        }
+
+        Assert.Equal(2, gateway.SnapshotCallCount);
+        Assert.Equal(0, gateway.MetadataCallCount);
+    }
+
+    [Fact]
+    public async Task ListTickers_UnreadableSymbolInSnapshot_ThrowsDataUnavailable()
+    {
+        var snapshot = CreateSnapshot(
+            records: new[]
+            {
+                new TickerSearchRecord(
+                    CanonicalSymbol: "7203-T",
+                    ShortName: "Toyota Motor Corp",
+                    LongName: "Toyota Motor Corporation",
+                    Region: "JP",
+                    Sector: "Autos",
+                    Industry: "Auto Manufacturers",
+                    Currency: "JPY",
+                    Tag: null,
+                    MetadataLastUpdatedUtc: null,
+                    HasBusinessSummary: false),
+            },
+            unreadableSymbols: new[] { "BAD-T" });
+        var gateway = new SnapshotCountingGateway(new[] { "7203-T", "BAD-T" }, snapshot);
+        var tool = new ListTickersTool(gateway, new McpLimits());
+
+        using (var summaryArgs = JsonDocument.Parse("""{"includeMetadataSummary":true}"""))
+        {
+            ToolException ex = await Assert.ThrowsAsync<ToolException>(
+                () => tool.InvokeAsync(summaryArgs.RootElement, CancellationToken.None));
+            Assert.Equal(ToolErrorCodes.DataUnavailable, ex.Code);
+        }
+
+        Assert.Equal(1, gateway.SnapshotCallCount);
+        Assert.Equal(0, gateway.MetadataCallCount);
+
+        using (var searchArgs = JsonDocument.Parse("""{"searchQuery":"toyota"}"""))
+        {
+            ToolException ex = await Assert.ThrowsAsync<ToolException>(
+                () => tool.InvokeAsync(searchArgs.RootElement, CancellationToken.None));
+            Assert.Equal(ToolErrorCodes.DataUnavailable, ex.Code);
+        }
+
+        Assert.Equal(2, gateway.SnapshotCallCount);
+        Assert.Equal(0, gateway.MetadataCallCount);
+    }
+
+    [Fact]
+    public async Task ListTickers_EmptySnapshot_FallsBackToPerSymbolMetadataRead()
+    {
+        var perSymbol = new Dictionary<string, TickerMetadata?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["7203-T"] = TickerMetadata.Unknown with
+            {
+                ShortName = "Toyota Motor",
+                LongName = "Toyota Motor Corp",
+                Sector = "Autos",
+                Currency = "JPY",
+            },
+            ["MSFT"] = null,
+        };
+        var gateway = new SnapshotCountingGateway(
+            new[] { "7203-T", "MSFT" },
+            MetadataSearchSnapshot.Empty,
+            perSymbol);
+        var tool = new ListTickersTool(gateway, new McpLimits());
+
+        using var args = JsonDocument.Parse("""{"searchQuery":"toyota","includeMetadataSummary":true}""");
+        string raw = await tool.InvokeAsync(args.RootElement, CancellationToken.None);
+        using var response = JsonDocument.Parse(raw);
+        JsonElement[] tickers = response.RootElement.GetProperty("tickers").EnumerateArray().ToArray();
+
+        Assert.Single(tickers);
+        Assert.Equal("7203-T", tickers[0].GetProperty("symbol").GetString());
+        Assert.True(tickers[0].GetProperty("hasMetadata").GetBoolean());
+        Assert.Equal("Toyota Motor", tickers[0].GetProperty("shortName").GetString());
+        Assert.Equal("Autos", tickers[0].GetProperty("sector").GetString());
+        Assert.Equal("JPY", tickers[0].GetProperty("currency").GetString());
+        Assert.Equal(1, gateway.SnapshotCallCount);
+        Assert.True(gateway.MetadataCallCount > 0);
+    }
+
+    [Fact]
+    public async Task ListTickers_AllSymbolsMatchQueryWithoutSummary_DoesNotFetchSnapshot()
+    {
+        var snapshot = CreateSnapshot(Array.Empty<TickerSearchRecord>());
+        var gateway = new SnapshotCountingGateway(new[] { "MSFT", "MSF2" }, snapshot);
+        var tool = new ListTickersTool(gateway, new McpLimits());
+
+        using var args = JsonDocument.Parse("""{"searchQuery":"msf"}""");
+        string raw = await tool.InvokeAsync(args.RootElement, CancellationToken.None);
+        using var response = JsonDocument.Parse(raw);
+        string[] symbols = response.RootElement.GetProperty("tickers").EnumerateArray().Select(t => t.GetProperty("symbol").GetString()!).ToArray();
+
+        Assert.Equal(new[] { "MSF2", "MSFT" }, symbols);
+        Assert.Equal(0, gateway.SnapshotCallCount);
+        Assert.Equal(0, gateway.MetadataCallCount);
+    }
+
+    [Fact]
+    public async Task ListTickers_NullShortName_DoesNotMatchSearchQueryAndFallsBackInSummary()
+    {
+        var snapshot = CreateSnapshot(
+            records: new[]
+            {
+                new TickerSearchRecord(
+                    CanonicalSymbol: "7203-T",
+                    ShortName: null,
+                    LongName: null,
+                    Region: null,
+                    Sector: null,
+                    Industry: null,
+                    Currency: null,
+                    Tag: null,
+                    MetadataLastUpdatedUtc: null,
+                    HasBusinessSummary: false),
+            });
+        var gateway = new SnapshotCountingGateway(new[] { "7203-T" }, snapshot);
+        var tool = new ListTickersTool(gateway, new McpLimits());
+
+        using (var searchArgs = JsonDocument.Parse("""{"searchQuery":"toyota"}"""))
+        {
+            string raw = await tool.InvokeAsync(searchArgs.RootElement, CancellationToken.None);
+            using var response = JsonDocument.Parse(raw);
+            Assert.Equal(0, response.RootElement.GetProperty("totalCount").GetInt32());
+        }
+
+        using (var summaryArgs = JsonDocument.Parse("""{"includeMetadataSummary":true}"""))
+        {
+            string raw = await tool.InvokeAsync(summaryArgs.RootElement, CancellationToken.None);
+            using var response = JsonDocument.Parse(raw);
+            JsonElement ticker = response.RootElement.GetProperty("tickers").EnumerateArray().Single();
+            Assert.True(ticker.GetProperty("hasMetadata").GetBoolean());
+            Assert.Equal("7203-T", ticker.GetProperty("shortName").GetString());
+            Assert.Equal("7203-T", ticker.GetProperty("longName").GetString());
+            Assert.Equal(string.Empty, ticker.GetProperty("region").GetString());
+            Assert.Equal(string.Empty, ticker.GetProperty("sector").GetString());
+            Assert.Equal(string.Empty, ticker.GetProperty("industry").GetString());
+            Assert.Equal("USD", ticker.GetProperty("currency").GetString());
+        }
+
+        Assert.Equal(2, gateway.SnapshotCallCount);
+        Assert.Equal(0, gateway.MetadataCallCount);
+    }
+
+    [Fact]
+    public async Task ListTickers_SnapshotThrowsDataUnavailable_TranslatesToToolError()
+    {
+        var gateway = new SnapshotCountingGateway(
+            new[] { "7203-T" },
+            MetadataSearchSnapshot.Empty,
+            throwOnSnapshot: true);
+        var tool = new ListTickersTool(gateway, new McpLimits());
+
+        using (var searchArgs = JsonDocument.Parse("""{"searchQuery":"toyota"}"""))
+        {
+            ToolException ex = await Assert.ThrowsAsync<ToolException>(
+                () => tool.InvokeAsync(searchArgs.RootElement, CancellationToken.None));
+            Assert.Equal(ToolErrorCodes.DataUnavailable, ex.Code);
+        }
+
+        using (var summaryArgs = JsonDocument.Parse("""{"includeMetadataSummary":true}"""))
+        {
+            ToolException ex = await Assert.ThrowsAsync<ToolException>(
+                () => tool.InvokeAsync(summaryArgs.RootElement, CancellationToken.None));
+            Assert.Equal(ToolErrorCodes.DataUnavailable, ex.Code);
+        }
+
+        Assert.Equal(2, gateway.SnapshotCallCount);
+        Assert.Equal(0, gateway.MetadataCallCount);
+    }
+
+    [Fact]
+    public async Task ListTickers_ScannedEmptyDirectorySnapshot_DoesNotFallBackToPerSymbolMetadataRead()
+    {
+        var emptyScannedSnapshot = CreateSnapshot(
+            Array.Empty<TickerSearchRecord>(),
+            directoryFingerprintSha256: "scanned-empty-dir-sha256");
+        var perSymbol = new Dictionary<string, TickerMetadata?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["7203-T"] = TickerMetadata.Unknown with { ShortName = "Toyota Motor" },
+        };
+        var gateway = new SnapshotCountingGateway(
+            new[] { "7203-T" },
+            emptyScannedSnapshot,
+            perSymbol);
+        var tool = new ListTickersTool(gateway, new McpLimits());
+
+        using (var summaryArgs = JsonDocument.Parse("""{"includeMetadataSummary":true}"""))
+        {
+            string raw = await tool.InvokeAsync(summaryArgs.RootElement, CancellationToken.None);
+            using var response = JsonDocument.Parse(raw);
+            JsonElement ticker = response.RootElement.GetProperty("tickers").EnumerateArray().Single();
+            Assert.Equal("7203-T", ticker.GetProperty("symbol").GetString());
+            Assert.False(ticker.GetProperty("hasMetadata").GetBoolean());
+        }
+
+        using (var searchArgs = JsonDocument.Parse("""{"searchQuery":"toyota"}"""))
+        {
+            string raw = await tool.InvokeAsync(searchArgs.RootElement, CancellationToken.None);
+            using var response = JsonDocument.Parse(raw);
+            Assert.Equal(0, response.RootElement.GetProperty("totalCount").GetInt32());
+        }
+
+        Assert.Equal(2, gateway.SnapshotCallCount);
+        Assert.Equal(0, gateway.MetadataCallCount);
+    }
+
+    [Fact]
+    public async Task ListTickers_NullIdentityFields_SnapshotSummaryMatchesParquetStoredMetadataJson()
+    {
+        string parquetPath = Path.Combine(_fixture.MetadataDirectory, "7203-T.meta.parquet");
+        string duckPath = parquetPath.Replace("\\", "/").Replace("'", "''");
+        using (var conn = new DuckDBConnection("DataSource=:memory:"))
+        {
+            conn.Open();
+            using DuckDBCommand cmd = conn.CreateCommand();
+            cmd.CommandText = $"""
+                COPY (
+                    SELECT
+                        CAST(NULL AS VARCHAR) AS short_name,
+                        CAST(NULL AS VARCHAR) AS long_name,
+                        CAST(NULL AS VARCHAR) AS region,
+                        CAST(NULL AS VARCHAR) AS sector,
+                        CAST(NULL AS VARCHAR) AS industry,
+                        CAST(NULL AS VARCHAR) AS currency,
+                        CAST(NULL AS TIMESTAMP) AS metadata_last_updated
+                ) TO '{duckPath}' (FORMAT PARQUET)
+                """;
+            cmd.ExecuteNonQuery();
+        }
+
+        McpMessageDispatcher dispatcher = await StartAsync();
+        using JsonDocument snapshotResponse = await CallAsync(dispatcher, "sa_list_tickers", """{"includeMetadataSummary":true}""");
+        JsonElement snapshotTicker = McpTestSupport.Structured(snapshotResponse).GetProperty("tickers").EnumerateArray()
+            .Single(t => t.GetProperty("symbol").GetString() == "7203-T");
+
+        using var db = new DuckDBConnectionManager();
+        var provider = new ParquetMarketDataProvider(db, UnavailablePythonService.Instance, Options.Create(_fixture.Settings));
+        var dataSource = new ParquetReadOnlyMarketDataSource(provider);
+        TickerMetadata? stored = await dataSource.TryGetStoredMetadataAsync("7203-T", CancellationToken.None);
+        Assert.NotNull(stored);
+
+        string perSymbolJson = ToolJson.Build(writer =>
+        {
+            writer.WriteStartObject();
+            writer.WriteString("symbol", "7203-T");
+            writer.WriteBoolean("hasMetadata", true);
+            TickerMetadataJson.WriteSummaryFields(writer, stored.Value, onlyFields: null);
+            writer.WriteEndObject();
+        });
+
+        Assert.Equal(perSymbolJson, snapshotTicker.GetRawText());
+        Assert.Equal("7203-T", snapshotTicker.GetProperty("shortName").GetString());
+        Assert.Equal("7203-T", snapshotTicker.GetProperty("longName").GetString());
+        Assert.Equal(string.Empty, snapshotTicker.GetProperty("region").GetString());
+        Assert.Equal(string.Empty, snapshotTicker.GetProperty("sector").GetString());
+        Assert.Equal(string.Empty, snapshotTicker.GetProperty("industry").GetString());
+        Assert.Equal("USD", snapshotTicker.GetProperty("currency").GetString());
+    }
+
+    private static MetadataSearchSnapshot CreateSnapshot(
+        IEnumerable<TickerSearchRecord> records,
+        IEnumerable<string>? unreadableSymbols = null,
+        string directoryFingerprintSha256 = "test")
+    {
+        var bySymbol = records.ToDictionary(r => r.CanonicalSymbol, StringComparer.OrdinalIgnoreCase);
+        ImmutableHashSet<string> unreadable = unreadableSymbols is null
+            ? ImmutableHashSet<string>.Empty.WithComparer(StringComparer.OrdinalIgnoreCase)
+            : unreadableSymbols.ToImmutableHashSet(StringComparer.OrdinalIgnoreCase);
+
+        return new MetadataSearchSnapshot(
+            recordsBySymbol: bySymbol,
+            registeredTags: ImmutableArray<string>.Empty,
+            tagToSymbols: ImmutableDictionary<string, ImmutableHashSet<string>>.Empty.WithComparers(StringComparer.OrdinalIgnoreCase),
+            symbolToTags: ImmutableDictionary<string, ImmutableArray<string>>.Empty.WithComparers(StringComparer.OrdinalIgnoreCase),
+            unreadableSymbols: unreadable,
+            diagnostics: new MetadataSnapshotDiagnostics(
+                DirectoryFingerprintSha256: directoryFingerprintSha256,
+                IndexedFileCount: bySymbol.Count,
+                UnreadableMetadataCount: unreadable.Count,
+                MaxMetadataLastUpdatedUtc: null,
+                BuiltAtUtc: new DateTime(2026, 12, 15, 0, 0, 0, DateTimeKind.Utc),
+                IndexStatus: MetadataSnapshotIndexStatus.MemoryHit,
+                LongTextMode: MetadataLongTextMode.Full,
+                BuildElapsedMilliseconds: 0));
+    }
+
+    private sealed class SnapshotCountingGateway : EmptyReadOnlyStockAnalyzerGateway
+    {
+        private readonly IReadOnlyList<string> _tickers;
+        private readonly MetadataSearchSnapshot _snapshot;
+        private readonly IReadOnlyDictionary<string, TickerMetadata?>? _perSymbolMetadata;
+        private readonly bool _throwOnSnapshot;
+
+        public SnapshotCountingGateway(
+            IReadOnlyList<string> tickers,
+            MetadataSearchSnapshot snapshot,
+            IReadOnlyDictionary<string, TickerMetadata?>? perSymbolMetadata = null,
+            bool throwOnSnapshot = false)
+        {
+            _tickers = tickers;
+            _snapshot = snapshot;
+            _perSymbolMetadata = perSymbolMetadata;
+            _throwOnSnapshot = throwOnSnapshot;
+        }
+
+        public int SnapshotCallCount { get; private set; }
+
+        public int MetadataCallCount { get; private set; }
+
+        public override Task<IReadOnlyList<string>> GetAvailableTickersAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(_tickers);
+
+        public override Task<MetadataSearchSnapshot> GetMetadataSearchSnapshotAsync(CancellationToken cancellationToken = default)
+        {
+            SnapshotCallCount++;
+            if (_throwOnSnapshot)
+            {
+                throw new DataUnavailableException("Simulated snapshot read failure.");
+            }
+
+            return Task.FromResult(_snapshot);
+        }
+
+        public override Task<TickerMetadata?> GetStoredTickerMetadataAsync(string symbol, CancellationToken cancellationToken = default)
+        {
+            MetadataCallCount++;
+            if (_perSymbolMetadata is not null && _perSymbolMetadata.TryGetValue(symbol, out TickerMetadata? metadata))
+            {
+                return Task.FromResult(metadata);
+            }
+
+            return Task.FromResult<TickerMetadata?>(null);
+        }
     }
 
     // ---- sa_get_candles -------------------------------------------------------------------------------------------

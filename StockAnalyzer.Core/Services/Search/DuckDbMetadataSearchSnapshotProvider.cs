@@ -117,6 +117,8 @@ public sealed class DuckDbMetadataSearchSnapshotProvider
         _onBuildStartedAsync = onBuildStartedAsync;
     }
 
+    internal string MetadataDirectory => _metadataDirectory;
+
     public void Invalidate()
     {
         Interlocked.Increment(ref _invalidationEpoch);
@@ -217,9 +219,16 @@ public sealed class DuckDbMetadataSearchSnapshotProvider
         }
     }
 
+    public Task StreamLongTextChunksAsync(
+        IReadOnlyCollection<string> canonicalSymbols,
+        Func<IReadOnlyDictionary<string, TickerLongTextProjection>, CancellationToken, Task> onChunkAsync,
+        CancellationToken cancellationToken = default)
+        => StreamLongTextChunksAsync(canonicalSymbols, onChunkAsync, onUnreadableSymbols: null, cancellationToken);
+
     public async Task StreamLongTextChunksAsync(
         IReadOnlyCollection<string> canonicalSymbols,
         Func<IReadOnlyDictionary<string, TickerLongTextProjection>, CancellationToken, Task> onChunkAsync,
+        Action<IReadOnlyCollection<string>>? onUnreadableSymbols,
         CancellationToken cancellationToken = default)
     {
         if (canonicalSymbols is null)
@@ -287,6 +296,10 @@ public sealed class DuckDbMetadataSearchSnapshotProvider
 
             // Stream directly in bounded 256-file chunks without acquiring _buildGate and without mutating cache.
             int maxDepth = ComputeMaxIsolationDepth(ChunkSize);
+            HashSet<string>? allUnreadable = onUnreadableSymbols is null
+                ? null
+                : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
             for (int offset = 0; offset < targetFiles.Count; offset += ChunkSize)
             {
                 effectiveCt.ThrowIfCancellationRequested();
@@ -296,13 +309,35 @@ public sealed class DuckDbMetadataSearchSnapshotProvider
                 var chunkResults = new ConcurrentDictionary<string, TickerLongTextProjection>(StringComparer.OrdinalIgnoreCase);
                 var unreadable = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
 
-                await ReadLongTextSliceWithIsolationAsync(chunk, depth: 0, maxDepth, chunkResults, unreadable, effectiveCt)
-                    .ConfigureAwait(false);
+                await ReadSliceWithIsolationAsync(
+                    chunk,
+                    depth: 0,
+                    maxDepth,
+                    chunkResults,
+                    unreadable,
+                    ExecuteLongTextProjectionQueryAsync,
+                    "Isolated unreadable metadata Parquet during long-text stream for symbol {Symbol}.",
+                    effectiveCt).ConfigureAwait(false);
+
+                if (allUnreadable is not null && !unreadable.IsEmpty)
+                {
+                    foreach (string symbol in unreadable.Keys)
+                    {
+                        allUnreadable.Add(symbol);
+                    }
+                }
 
                 if (chunkResults.Count > 0)
                 {
                     await onChunkAsync(chunkResults, effectiveCt).ConfigureAwait(false);
                 }
+            }
+
+            if (allUnreadable is { Count: > 0 })
+            {
+                string[] unreadableArray = new string[allUnreadable.Count];
+                allUnreadable.CopyTo(unreadableArray);
+                onUnreadableSymbols!(unreadableArray);
             }
         }
         finally
@@ -580,8 +615,15 @@ public sealed class DuckDbMetadataSearchSnapshotProvider
             for (int i = 0; i < chunks.Count; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                await ReadFullSliceWithIsolationAsync(chunks[i], depth: 0, maxDepth, records, unreadable, cancellationToken)
-                    .ConfigureAwait(false);
+                await ReadSliceWithIsolationAsync(
+                    chunks[i],
+                    depth: 0,
+                    maxDepth,
+                    records,
+                    unreadable,
+                    ExecuteFullProjectionQueryAsync,
+                    "Isolated unreadable metadata Parquet for symbol {Symbol}.",
+                    cancellationToken).ConfigureAwait(false);
             }
         }
         else
@@ -597,6 +639,37 @@ public sealed class DuckDbMetadataSearchSnapshotProvider
             await Task.WhenAll(tasks).ConfigureAwait(false);
         }
 
+        ImmutableHashSet<string>.Builder unreadableBuilder =
+            ImmutableHashSet.CreateBuilder<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string symbol in unreadable.Keys)
+        {
+            unreadableBuilder.Add(symbol);
+        }
+
+        ImmutableHashSet<string> unreadableSet = unreadableBuilder.ToImmutable();
+        long workingBudgetBytes = _performanceProfileService?.ResolveEffectiveResources().MaxWorkingMemoryBudgetBytes.Value
+            ?? MinWorkingMemoryBudgetBytes;
+        long elapsedMs = Math.Max(0L, (long)Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds);
+
+        return FinalizeSnapshot(
+            records,
+            unreadableSet,
+            fingerprint,
+            workingBudgetBytes,
+            _testEvictionThresholdBytes,
+            MetadataSnapshotIndexStatus.MemoryRebuilt,
+            elapsedMs);
+    }
+
+    internal static MetadataSearchSnapshot FinalizeSnapshot(
+        IEnumerable<KeyValuePair<string, TickerSearchRecord>> records,
+        ImmutableHashSet<string> unreadableSet,
+        string fingerprint,
+        long workingBudgetBytes,
+        long? testEvictionThresholdBytes,
+        MetadataSnapshotIndexStatus indexStatus,
+        long elapsedMs)
+    {
         // Build tag reverse index (excluding USR-* synthetic symbols) and compute memory footprint.
         BuildTagIndicesAndMemoryEstimates(
             records,
@@ -608,14 +681,12 @@ public sealed class DuckDbMetadataSearchSnapshotProvider
             out long tagBytes,
             out long longTextBytes);
 
-        long workingBudgetBytes = _performanceProfileService?.ResolveEffectiveResources().MaxWorkingMemoryBudgetBytes.Value
-            ?? MinWorkingMemoryBudgetBytes;
         bool evictLongText = ShouldEvictLongText(
             lightBytes,
             tagBytes,
             longTextBytes,
             workingBudgetBytes,
-            _testEvictionThresholdBytes);
+            testEvictionThresholdBytes);
 
         ImmutableDictionary<string, TickerSearchRecord>.Builder finalRecordsBuilder =
             ImmutableDictionary.CreateBuilder<string, TickerSearchRecord>(StringComparer.OrdinalIgnoreCase);
@@ -624,8 +695,7 @@ public sealed class DuckDbMetadataSearchSnapshotProvider
         {
             foreach (KeyValuePair<string, TickerSearchRecord> entry in records)
             {
-                TickerSearchRecord rec = entry.Value;
-                finalRecordsBuilder[entry.Key] = rec with
+                finalRecordsBuilder[entry.Key] = entry.Value with
                 {
                     LongBusinessSummary = null,
                     Reminder = null,
@@ -641,23 +711,13 @@ public sealed class DuckDbMetadataSearchSnapshotProvider
             }
         }
 
-        ImmutableHashSet<string>.Builder unreadableBuilder =
-            ImmutableHashSet.CreateBuilder<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (string symbol in unreadable.Keys)
-        {
-            unreadableBuilder.Add(symbol);
-        }
-
-        ImmutableHashSet<string> unreadableSet = unreadableBuilder.ToImmutable();
-        long elapsedMs = Math.Max(0L, (long)Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds);
-
         var diagnostics = new MetadataSnapshotDiagnostics(
             DirectoryFingerprintSha256: fingerprint,
             IndexedFileCount: finalRecordsBuilder.Count,
             UnreadableMetadataCount: unreadableSet.Count,
             MaxMetadataLastUpdatedUtc: maxLastUpdatedUtc,
             BuiltAtUtc: DateTime.UtcNow,
-            IndexStatus: MetadataSnapshotIndexStatus.MemoryRebuilt,
+            IndexStatus: indexStatus,
             LongTextMode: evictLongText ? MetadataLongTextMode.CompactEvicted : MetadataLongTextMode.Full,
             BuildElapsedMilliseconds: elapsedMs);
 
@@ -681,8 +741,15 @@ public sealed class DuckDbMetadataSearchSnapshotProvider
         await throttle.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await ReadFullSliceWithIsolationAsync(chunk, depth: 0, maxDepth, records, unreadable, cancellationToken)
-                .ConfigureAwait(false);
+            await ReadSliceWithIsolationAsync(
+                chunk,
+                depth: 0,
+                maxDepth,
+                records,
+                unreadable,
+                ExecuteFullProjectionQueryAsync,
+                "Isolated unreadable metadata Parquet for symbol {Symbol}.",
+                cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -690,12 +757,14 @@ public sealed class DuckDbMetadataSearchSnapshotProvider
         }
     }
 
-    private async Task ReadFullSliceWithIsolationAsync(
+    private async Task ReadSliceWithIsolationAsync<TValue>(
         IReadOnlyList<DiscoveredMetadataFile> slice,
         int depth,
         int maxDepth,
-        ConcurrentDictionary<string, TickerSearchRecord> records,
+        ConcurrentDictionary<string, TValue> destination,
         ConcurrentDictionary<string, byte> unreadable,
+        Func<IReadOnlyList<DiscoveredMetadataFile>, ConcurrentDictionary<string, TValue>, CancellationToken, Task> queryExecutor,
+        string isolationLogMessage,
         CancellationToken cancellationToken)
     {
         if (slice.Count == 0)
@@ -707,7 +776,7 @@ public sealed class DuckDbMetadataSearchSnapshotProvider
 
         try
         {
-            await ReadFullBatchWithRetryAsync(slice, records, cancellationToken).ConfigureAwait(false);
+            await ReadBatchWithRetryAsync(slice, destination, queryExecutor, cancellationToken).ConfigureAwait(false);
             return;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -720,7 +789,7 @@ public sealed class DuckDbMetadataSearchSnapshotProvider
             {
                 DiscoveredMetadataFile bad = slice[0];
                 unreadable[bad.CanonicalSymbol] = 0;
-                _logger.LogWarning(ex, "Isolated unreadable metadata Parquet for symbol {Symbol}.", bad.CanonicalSymbol);
+                _logger.LogWarning(ex, isolationLogMessage, bad.CanonicalSymbol);
                 return;
             }
         }
@@ -733,7 +802,7 @@ public sealed class DuckDbMetadataSearchSnapshotProvider
                 DiscoveredMetadataFile single = slice[i];
                 try
                 {
-                    await ReadFullBatchWithRetryAsync([single], records, cancellationToken).ConfigureAwait(false);
+                    await ReadBatchWithRetryAsync([single], destination, queryExecutor, cancellationToken).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -742,7 +811,7 @@ public sealed class DuckDbMetadataSearchSnapshotProvider
                 catch (Exception ex)
                 {
                     unreadable[single.CanonicalSymbol] = 0;
-                    _logger.LogWarning(ex, "Isolated unreadable metadata Parquet for symbol {Symbol}.", single.CanonicalSymbol);
+                    _logger.LogWarning(ex, isolationLogMessage, single.CanonicalSymbol);
                 }
             }
 
@@ -762,93 +831,16 @@ public sealed class DuckDbMetadataSearchSnapshotProvider
             right.Add(slice[i]);
         }
 
-        await ReadFullSliceWithIsolationAsync(left, depth + 1, maxDepth, records, unreadable, cancellationToken)
+        await ReadSliceWithIsolationAsync(left, depth + 1, maxDepth, destination, unreadable, queryExecutor, isolationLogMessage, cancellationToken)
             .ConfigureAwait(false);
-        await ReadFullSliceWithIsolationAsync(right, depth + 1, maxDepth, records, unreadable, cancellationToken)
-            .ConfigureAwait(false);
-    }
-
-    private async Task ReadLongTextSliceWithIsolationAsync(
-        IReadOnlyList<DiscoveredMetadataFile> slice,
-        int depth,
-        int maxDepth,
-        ConcurrentDictionary<string, TickerLongTextProjection> results,
-        ConcurrentDictionary<string, byte> unreadable,
-        CancellationToken cancellationToken)
-    {
-        if (slice.Count == 0)
-        {
-            return;
-        }
-
-        cancellationToken.ThrowIfCancellationRequested();
-
-        try
-        {
-            await ReadLongTextBatchWithRetryAsync(slice, results, cancellationToken).ConfigureAwait(false);
-            return;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            if (slice.Count == 1)
-            {
-                DiscoveredMetadataFile bad = slice[0];
-                unreadable[bad.CanonicalSymbol] = 0;
-                _logger.LogWarning(ex, "Isolated unreadable metadata Parquet during long-text stream for symbol {Symbol}.", bad.CanonicalSymbol);
-                return;
-            }
-        }
-
-        if (slice.Count <= IsolationLeafThreshold || depth >= maxDepth)
-        {
-            for (int i = 0; i < slice.Count; i++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                DiscoveredMetadataFile single = slice[i];
-                try
-                {
-                    await ReadLongTextBatchWithRetryAsync([single], results, cancellationToken).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    unreadable[single.CanonicalSymbol] = 0;
-                    _logger.LogWarning(ex, "Isolated unreadable metadata Parquet during long-text stream for symbol {Symbol}.", single.CanonicalSymbol);
-                }
-            }
-
-            return;
-        }
-
-        int mid = slice.Count / 2;
-        var left = new List<DiscoveredMetadataFile>(mid);
-        for (int i = 0; i < mid; i++)
-        {
-            left.Add(slice[i]);
-        }
-
-        var right = new List<DiscoveredMetadataFile>(slice.Count - mid);
-        for (int i = mid; i < slice.Count; i++)
-        {
-            right.Add(slice[i]);
-        }
-
-        await ReadLongTextSliceWithIsolationAsync(left, depth + 1, maxDepth, results, unreadable, cancellationToken)
-            .ConfigureAwait(false);
-        await ReadLongTextSliceWithIsolationAsync(right, depth + 1, maxDepth, results, unreadable, cancellationToken)
+        await ReadSliceWithIsolationAsync(right, depth + 1, maxDepth, destination, unreadable, queryExecutor, isolationLogMessage, cancellationToken)
             .ConfigureAwait(false);
     }
 
-    private async Task ReadFullBatchWithRetryAsync(
+    private async Task ReadBatchWithRetryAsync<TValue>(
         IReadOnlyList<DiscoveredMetadataFile> files,
-        ConcurrentDictionary<string, TickerSearchRecord> destination,
+        ConcurrentDictionary<string, TValue> destination,
+        Func<IReadOnlyList<DiscoveredMetadataFile>, ConcurrentDictionary<string, TValue>, CancellationToken, Task> queryExecutor,
         CancellationToken cancellationToken)
     {
         for (int attempt = 0; ; attempt++)
@@ -856,31 +848,7 @@ public sealed class DuckDbMetadataSearchSnapshotProvider
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                await ExecuteFullProjectionQueryAsync(files, destination, cancellationToken).ConfigureAwait(false);
-                return;
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex) when (attempt < TransientLockBackoffMs.Length && IsTransientLockForAny(ex, files))
-            {
-                await Task.Delay(TransientLockBackoffMs[attempt], cancellationToken).ConfigureAwait(false);
-            }
-        }
-    }
-
-    private async Task ReadLongTextBatchWithRetryAsync(
-        IReadOnlyList<DiscoveredMetadataFile> files,
-        ConcurrentDictionary<string, TickerLongTextProjection> destination,
-        CancellationToken cancellationToken)
-    {
-        for (int attempt = 0; ; attempt++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            try
-            {
-                await ExecuteLongTextProjectionQueryAsync(files, destination, cancellationToken).ConfigureAwait(false);
+                await queryExecutor(files, destination, cancellationToken).ConfigureAwait(false);
                 return;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -1133,10 +1101,10 @@ public sealed class DuckDbMetadataSearchSnapshotProvider
         return false;
     }
 
-    private static string? GetNullableString(DbDataReader reader, int ordinal) =>
+    internal static string? GetNullableString(DbDataReader reader, int ordinal) =>
         reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
 
-    private static string? GetNullableNonWhitespaceString(DbDataReader reader, int ordinal)
+    internal static string? GetNullableNonWhitespaceString(DbDataReader reader, int ordinal)
     {
         if (reader.IsDBNull(ordinal))
         {
@@ -1147,7 +1115,7 @@ public sealed class DuckDbMetadataSearchSnapshotProvider
         return string.IsNullOrWhiteSpace(value) ? null : value;
     }
 
-    private static DateTime? GetNullableUtcDateTime(DbDataReader reader, int ordinal)
+    internal static DateTime? GetNullableUtcDateTime(DbDataReader reader, int ordinal)
     {
         if (reader.IsDBNull(ordinal))
         {
@@ -1183,8 +1151,8 @@ public sealed class DuckDbMetadataSearchSnapshotProvider
         return null;
     }
 
-    private static void BuildTagIndicesAndMemoryEstimates(
-        ConcurrentDictionary<string, TickerSearchRecord> records,
+    internal static void BuildTagIndicesAndMemoryEstimates(
+        IEnumerable<KeyValuePair<string, TickerSearchRecord>> records,
         out ImmutableArray<string> registeredTags,
         out ImmutableDictionary<string, ImmutableHashSet<string>> tagToSymbols,
         out ImmutableDictionary<string, ImmutableArray<string>> symbolToTags,

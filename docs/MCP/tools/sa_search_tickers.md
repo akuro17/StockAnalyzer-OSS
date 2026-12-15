@@ -14,6 +14,7 @@ Full-text search across stored ticker metadata (`symbol`, `shortName`, `longName
 - `storeResult: true` stores all pre-pagination matching symbols in `McpResultHandleStore` and returns `resultId` for downstream tools such as `sa_run_screener` or `sa_filter_tickers`.
 - `includeMatches: false` requires `storeResult: true` and `includeSnippets: false`.
 - `groupId` and `symbolsFromResultId` are mutually exclusive; unregistered and synthetic `USR-*` symbols are excluded with English, path-free warnings.
+- `indexStatus` reports snapshot source provenance: `memory_hit`, `memory_rebuilt`, `disk_index_hit`, `disk_index_stale_fallback`, or `disk_index_corrupt_fallback`. The MCP server reads the Layer-2 disk index (`Data/Metadata/.cache/_search_index.parquet`) strictly read-only and falls back to Layer-1 (`DuckDbMetadataSearchSnapshotProvider`) on missing, stale, or corrupt indexes without creating or modifying files under `Data/`.
 - For simple alphabetical paging or quick symbol/shortName listing, use `sa_list_tickers`.
 
 ## Arguments (`inputSchema`)

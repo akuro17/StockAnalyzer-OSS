@@ -875,7 +875,7 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
             IsShort,
             IsTPShort,
             IsSLShort,
-            Reminder);
+            Reminder ?? string.Empty);
 
         UserStrategyMetadataRepository.Instance.SaveSignalBundles(Symbol, BundledConditions);
         return Task.CompletedTask;

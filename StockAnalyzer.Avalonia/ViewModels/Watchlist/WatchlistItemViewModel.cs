@@ -704,6 +704,13 @@ namespace StockAnalyzer.Avalonia.ViewModels.Watchlist
                 dirtyFields: null);
         }
 
+        /// <summary>
+        /// Core implementation of <see cref="ApplyStoredMetadata"/> that merges stored metadata with an optional
+        /// cached strategy item. Because the current UI has no inline row editing for <c>Notes</c> or <c>Reminder</c>,
+        /// <paramref name="dirtyFields"/> is retained as a future inline-edit hook while cleared dialog saves normalize
+        /// cached strings to <see cref="string.Empty"/> so <c>cachedStrategy?.Notes ?? row.Notes</c> and
+        /// <c>cachedStrategy?.Reminder ?? row.Reminder</c> never resurrect stale Parquet values.
+        /// </summary>
         internal void ApplyStoredMetadataCore(
             StockAnalyzer.Core.Models.Portfolio.TickerMetadata meta,
             StockAnalyzer.Core.Services.UserStrategyItem? cachedStrategy,

@@ -312,8 +312,10 @@ internal sealed class SearchTickersTool : IMcpTool
                 ? GroupNotesBySymbol(notes)
                 : null;
 
+        var streamingUnreadableSymbols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         ImmutableArray<TickerSearchMatch> allMatches = useCompactStreaming
-            ? await SearchWithCompactStreamingAsync(universe.Symbols, snapshot, searchRequest, notesBySymbol, cancellationToken).ConfigureAwait(false)
+            ? await SearchWithCompactStreamingAsync(universe.Symbols, snapshot, searchRequest, notesBySymbol, streamingUnreadableSymbols, cancellationToken).ConfigureAwait(false)
             : _searchEngine.Search(universe.Symbols, snapshot.RecordsBySymbol, searchRequest, notes, cancellationToken);
 
         string? storedResultId = storeResult
@@ -333,10 +335,16 @@ internal sealed class SearchTickersTool : IMcpTool
                 searchRequest with { SnippetOptions = TickerSearchSnippetOptions.Default },
                 notesBySymbol,
                 useCompactStreaming,
+                streamingUnreadableSymbols,
                 cancellationToken).ConfigureAwait(false);
         }
 
-        CoverageSummary coverage = ComputeCoverage(universe.Symbols, snapshot);
+        if (streamingUnreadableSymbols.Count > 0)
+        {
+            warnings.Add($"{streamingUnreadableSymbols.Count} metadata file(s) were unreadable during long-text streaming and skipped.");
+        }
+
+        CoverageSummary coverage = ComputeCoverage(universe.Symbols, snapshot, streamingUnreadableSymbols);
         long elapsedMs = Math.Max(0L, (long)Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds);
         string[] searchFieldJsonNames = searchFields.Select(TickerSearchFieldNames.ToJsonName).ToArray();
         string indexStatusText = FormatIndexStatus(snapshot.Diagnostics.IndexStatus);
@@ -478,6 +486,7 @@ internal sealed class SearchTickersTool : IMcpTool
         MetadataSearchSnapshot snapshot,
         TickerSearchRequest searchRequest,
         IReadOnlyDictionary<string, IReadOnlyList<Note>>? notesBySymbol,
+        HashSet<string> streamingUnreadableSymbols,
         CancellationToken cancellationToken)
     {
         var evaluatedSymbols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -522,6 +531,7 @@ internal sealed class SearchTickersTool : IMcpTool
 
                     return Task.CompletedTask;
                 },
+                unreadableBatch => RecordUnreadableSymbols(streamingUnreadableSymbols, unreadableBatch),
                 cancellationToken).ConfigureAwait(false);
         }
         catch (DataUnavailableException)
@@ -532,7 +542,7 @@ internal sealed class SearchTickersTool : IMcpTool
         var remainingSymbols = new List<string>();
         foreach (string symbol in universeSymbols)
         {
-            if (!evaluatedSymbols.Contains(symbol))
+            if (!evaluatedSymbols.Contains(symbol) && !streamingUnreadableSymbols.Contains(symbol))
             {
                 remainingSymbols.Add(symbol);
             }
@@ -555,6 +565,7 @@ internal sealed class SearchTickersTool : IMcpTool
         TickerSearchRequest snippetRequest,
         IReadOnlyDictionary<string, IReadOnlyList<Note>>? notesBySymbol,
         bool useCompactStreaming,
+        HashSet<string> streamingUnreadableSymbols,
         CancellationToken cancellationToken)
     {
         Dictionary<string, TickerLongTextProjection>? streamedPageLongText = null;
@@ -586,6 +597,7 @@ internal sealed class SearchTickersTool : IMcpTool
 
                             return Task.CompletedTask;
                         },
+                        unreadableBatch => RecordUnreadableSymbols(streamingUnreadableSymbols, unreadableBatch),
                         cancellationToken).ConfigureAwait(false);
                 }
                 catch (DataUnavailableException)
@@ -924,7 +936,29 @@ internal sealed class SearchTickersTool : IMcpTool
         return collected;
     }
 
-    private static CoverageSummary ComputeCoverage(IReadOnlyList<string> universeSymbols, MetadataSearchSnapshot snapshot)
+    private static void RecordUnreadableSymbols(HashSet<string> target, IReadOnlyCollection<string> symbols)
+    {
+        if (symbols.Count == 0)
+        {
+            return;
+        }
+
+        lock (target)
+        {
+            foreach (string symbol in symbols)
+            {
+                if (!string.IsNullOrWhiteSpace(symbol))
+                {
+                    target.Add(TickerSymbol.Canonicalize(symbol));
+                }
+            }
+        }
+    }
+
+    private static CoverageSummary ComputeCoverage(
+        IReadOnlyList<string> universeSymbols,
+        MetadataSearchSnapshot snapshot,
+        IReadOnlySet<string>? streamingUnreadableSymbols)
     {
         int withMetadata = 0;
         int withBusinessSummary = 0;
@@ -934,6 +968,12 @@ internal sealed class SearchTickersTool : IMcpTool
 
         foreach (string symbol in universeSymbols)
         {
+            if (streamingUnreadableSymbols is not null && streamingUnreadableSymbols.Contains(symbol))
+            {
+                unreadableMetadata++;
+                continue;
+            }
+
             if (!snapshot.RecordsBySymbol.TryGetValue(symbol, out TickerSearchRecord? record))
             {
                 if (snapshot.UnreadableSymbols.Contains(symbol))

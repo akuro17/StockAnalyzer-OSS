@@ -529,6 +529,69 @@ public sealed class SearchTickersToolTests
         Assert.Equal(ToolErrorCodes.DataUnavailable, streamEx.Code);
     }
 
+    [Fact]
+    public async Task CompactEvicted_StreamingUnreadableSymbols_AggregatesWithoutDoubleCountOrFallbackAndKeepsPartialResultFalse()
+    {
+        var msftRecord = MakeRecord("MSFT", shortName: "Microsoft", summary: null, hasBusinessSummary: true);
+        var bad1Record = MakeRecord("BAD1", shortName: "CorruptOne", summary: null, hasBusinessSummary: true);
+        var bad2Record = MakeRecord("BAD2", shortName: "CorruptTwo", summary: null, hasBusinessSummary: true);
+        var snapshot = CreateSnapshot(new[] { msftRecord, bad1Record, bad2Record }, longTextMode: MetadataLongTextMode.CompactEvicted);
+
+        var longText = new Dictionary<string, TickerLongTextProjection>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["MSFT"] = new("Cloud GPU platform summary", null, null),
+            // BAD1 fails during phase 1 search streaming (so it must not fall back to ShortName match on "CorruptOne" or "GPU" and must not be double-counted).
+            // BAD2 succeeds in phase 1 (or was matched via ShortName) and fails in phase 2 snippet streaming, testing deduplicated aggregation across both phases.
+            ["BAD2"] = new("Cloud GPU platform summary", null, null),
+        };
+
+        int streamInvocation = 0;
+        var provider = new TestSnapshotProvider(
+            snapshot,
+            longText,
+            unreadableSelector: _ =>
+            {
+                streamInvocation++;
+                return streamInvocation == 1
+                    ? new[] { "BAD1" }
+                    : new[] { "BAD1", "BAD2" };
+            });
+
+        // Query matches MSFT + BAD2 via streamed longBusinessSummary ("GPU"), plus BAD1 if fallback weren't suppressed? Wait: BAD1 has ShortName "CorruptOne" so query "GPU" wouldn't match BAD1 anyway;
+        // also verify ShortName token would NOT match BAD1 when BAD1 is reported unreadable during streaming!
+        var tool = CreateTool(new TestSearchGateway(new[] { "MSFT", "BAD1", "BAD2" }, snapshot), snapshotProvider: provider);
+
+        using JsonDocument resp = await InvokeJsonAsync(
+            tool,
+            """{"query":"GPU","searchFields":["longBusinessSummary","shortName"],"includeSnippets":true}""");
+        JsonElement root = resp.RootElement;
+
+        Assert.False(root.GetProperty("partialResult").GetBoolean());
+        Assert.Equal("ok", root.GetProperty("sourceStatuses").GetProperty("metadata").GetString());
+
+        JsonElement coverage = root.GetProperty("metadataCoverage");
+        Assert.Equal(3, coverage.GetProperty("universeCount").GetInt32());
+        Assert.Equal(1, coverage.GetProperty("withMetadataCount").GetInt32());
+        Assert.Equal(2, coverage.GetProperty("unreadableMetadataCount").GetInt32());
+
+        string[] warnings = root.GetProperty("warnings").EnumerateArray().Select(w => w.GetString()!).ToArray();
+        string streamingWarning = Assert.Single(warnings, w => w.Contains("long-text streaming", StringComparison.Ordinal));
+        Assert.Contains("2 metadata file(s) were unreadable during long-text streaming and skipped.", streamingWarning, StringComparison.Ordinal);
+        Assert.DoesNotContain(".parquet", streamingWarning, StringComparison.OrdinalIgnoreCase);
+
+        // Verify fallback exclusion: when searching "CorruptOne", BAD1 failed streaming so it must NOT fall back to RecordsBySymbol["BAD1"].
+        streamInvocation = 0;
+        var providerFallbackCheck = new TestSnapshotProvider(
+            snapshot,
+            longText,
+            unreadableSelector: _ => new[] { "BAD1" });
+        var toolFallbackCheck = CreateTool(new TestSearchGateway(new[] { "MSFT", "BAD1", "BAD2" }, snapshot), snapshotProvider: providerFallbackCheck);
+        using JsonDocument fallbackResp = await InvokeJsonAsync(
+            toolFallbackCheck,
+            """{"query":"CorruptOne","searchFields":["longBusinessSummary","shortName"]}""");
+        Assert.Equal(0, fallbackResp.RootElement.GetProperty("totalMatchCount").GetInt32());
+    }
+
     private static SearchTickersTool CreateTool(
         IReadOnlyStockAnalyzerGateway gateway,
         IMetadataSearchSnapshotProvider? snapshotProvider = null,
@@ -638,15 +701,18 @@ public sealed class SearchTickersToolTests
         private readonly MetadataSearchSnapshot _snapshot;
         private readonly IReadOnlyDictionary<string, TickerLongTextProjection> _longText;
         private readonly Exception? _streamException;
+        private readonly Func<IReadOnlyCollection<string>, IReadOnlyCollection<string>>? _unreadableSelector;
 
         public TestSnapshotProvider(
             MetadataSearchSnapshot snapshot,
             IReadOnlyDictionary<string, TickerLongTextProjection> longText,
-            Exception? streamException = null)
+            Exception? streamException = null,
+            Func<IReadOnlyCollection<string>, IReadOnlyCollection<string>>? unreadableSelector = null)
         {
             _snapshot = snapshot;
             _longText = longText;
             _streamException = streamException;
+            _unreadableSelector = unreadableSelector;
         }
 
         public int StreamCallCount { get; private set; }
@@ -654,9 +720,16 @@ public sealed class SearchTickersToolTests
         public Task<MetadataSearchSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default)
             => Task.FromResult(_snapshot);
 
+        public Task StreamLongTextChunksAsync(
+            IReadOnlyCollection<string> canonicalSymbols,
+            Func<IReadOnlyDictionary<string, TickerLongTextProjection>, CancellationToken, Task> onChunkAsync,
+            CancellationToken cancellationToken = default)
+            => StreamLongTextChunksAsync(canonicalSymbols, onChunkAsync, onUnreadableSymbols: null, cancellationToken);
+
         public async Task StreamLongTextChunksAsync(
             IReadOnlyCollection<string> canonicalSymbols,
             Func<IReadOnlyDictionary<string, TickerLongTextProjection>, CancellationToken, Task> onChunkAsync,
+            Action<IReadOnlyCollection<string>>? onUnreadableSymbols,
             CancellationToken cancellationToken = default)
         {
             StreamCallCount++;
@@ -664,9 +737,20 @@ public sealed class SearchTickersToolTests
             {
                 throw _streamException;
             }
+
+            IReadOnlyCollection<string>? unreadable = _unreadableSelector?.Invoke(canonicalSymbols);
+            var unreadableSet = unreadable is { Count: > 0 }
+                ? new HashSet<string>(unreadable, StringComparer.OrdinalIgnoreCase)
+                : null;
+
             var chunk = new Dictionary<string, TickerLongTextProjection>(StringComparer.OrdinalIgnoreCase);
             foreach (string symbol in canonicalSymbols)
             {
+                if (unreadableSet is not null && unreadableSet.Contains(symbol))
+                {
+                    continue;
+                }
+
                 if (_longText.TryGetValue(symbol, out TickerLongTextProjection? projection))
                 {
                     chunk[symbol] = projection;
@@ -676,6 +760,11 @@ public sealed class SearchTickersToolTests
             if (chunk.Count > 0)
             {
                 await onChunkAsync(chunk, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (unreadable is { Count: > 0 })
+            {
+                onUnreadableSymbols?.Invoke(unreadable);
             }
         }
     }

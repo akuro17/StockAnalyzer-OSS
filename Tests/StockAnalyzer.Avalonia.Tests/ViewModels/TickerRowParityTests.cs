@@ -506,6 +506,34 @@ public class TickerRowParityTests
         mockMarket.Verify(m => m.GetMetadataAsync(It.IsAny<string>()), Times.Never);
     }
 
+    [Fact]
+    public void ApplyStoredMetadataCore_EmptySavedNotesAndReminderInCachedStrategy_AreNotOverwrittenByStaleMetadata()
+    {
+        var item = new WatchlistItemViewModel("AAPL", "Apple", "Tech", "Hardware", 0, 0, 0, 0, 0, 0, 0)
+        {
+            Notes = "Old notes",
+            Reminder = "Old reminder"
+        };
+
+        var staleParquetMeta = TickerMetadata.Unknown with
+        {
+            ShortName = "Apple Inc.",
+            Notes = "Stale Parquet notes",
+            Reminder = "Stale Parquet reminder"
+        };
+
+        var cachedStrategy = new UserStrategyItem
+        {
+            Notes = string.Empty,
+            Reminder = string.Empty
+        };
+
+        item.ApplyStoredMetadataCore(staleParquetMeta, cachedStrategy, dirtyFields: null);
+
+        Assert.Equal(string.Empty, item.Notes);
+        Assert.Equal(string.Empty, item.Reminder);
+    }
+
     private sealed class StubParitySnapshotProvider : IMetadataSearchSnapshotProvider
     {
         private readonly MetadataSearchSnapshot _snapshot;

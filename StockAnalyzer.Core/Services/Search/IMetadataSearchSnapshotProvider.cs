@@ -31,4 +31,15 @@ public interface IMetadataSearchSnapshotProvider
         IReadOnlyCollection<string> canonicalSymbols,
         Func<IReadOnlyDictionary<string, TickerLongTextProjection>, CancellationToken, Task> onChunkAsync,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Streams long-text columns in bounded chunks and optionally notifies the caller of canonical
+    /// symbols whose metadata files could not be read during streaming.
+    /// </summary>
+    Task StreamLongTextChunksAsync(
+        IReadOnlyCollection<string> canonicalSymbols,
+        Func<IReadOnlyDictionary<string, TickerLongTextProjection>, CancellationToken, Task> onChunkAsync,
+        Action<IReadOnlyCollection<string>>? onUnreadableSymbols,
+        CancellationToken cancellationToken = default)
+        => StreamLongTextChunksAsync(canonicalSymbols, onChunkAsync, cancellationToken);
 }

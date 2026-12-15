@@ -152,6 +152,23 @@ public partial class TickerListView : UserControl
         }
     }
 
+    private void TickerTagFilterBox_KeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape || sender is not AutoCompleteBox box)
+        {
+            return;
+        }
+
+        if (DataContext is TickerListViewModel vm)
+        {
+            vm.TickerTagFilter.ClearFilterImmediate();
+        }
+
+        box.IsDropDownOpen = false;
+        box.Text = string.Empty;
+        e.Handled = true;
+    }
+
     private static bool FilterTickerTagSuggestion(string? search, object? item) =>
         item is TickerTagFilterSuggestion suggestion &&
         (string.IsNullOrEmpty(search) || suggestion.Value.Contains(search, StringComparison.OrdinalIgnoreCase));

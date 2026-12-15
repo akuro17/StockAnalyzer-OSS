@@ -99,7 +99,7 @@ namespace StockAnalyzer.Core.Models.Watchlist
             new WatchlistColumnMetadata("Col_LastUpdatedUtc", "LastUpdatedUtc", "120", 91, "TS Updated", "Timestamp of the last time-series data synchronization", "Basic", "Time-Series Retrieval Timestamp (UTC)"),
             new WatchlistColumnMetadata("Col_MetadataLastUpdated", "MetadataLastUpdated", "120", 92, "Meta Updated", "Timestamp of the last metadata synchronization (excludes time series update time)", "Basic", "Metadata Retrieval Timestamp (UTC)"),
             new WatchlistColumnMetadata("Col_Tag", "Tag", "100", 93, "Tag", "User-defined custom tags. For multiple tags, use comma separation (e.g. Growth,Tech)", "Basic", "User Input String"),
-            new WatchlistColumnMetadata("Col_Notes", "Notes", "150", 94, "Notes", "Latest single note body cached without hashtags (for full note history, use the Notes tab)", "Basic", "User Input String"),
+            new WatchlistColumnMetadata("Col_Notes", "Notes", "150", 94, "Notes", "Latest single note body cached without hashtags (for full note history, use the Notes tab or sa_search_tickers)", "Basic", "User Input String"),
             new WatchlistColumnMetadata("Col_Long", "Long", "100", 95, "Long", "Target or actual Long entry price", "Basic", "User Input Number"),
             new WatchlistColumnMetadata("Col_ExitLong", "ExitLong", "120", 96, "Take Profit Long", "Long take-profit target price", "Basic", "User Input Number"),
             new WatchlistColumnMetadata("Col_StopLossLong", "StopLossLong", "120", 97, "Stop Loss Long", "Long stop-loss threshold price", "Basic", "User Input Number"),

@@ -1063,12 +1063,13 @@ public sealed class ReadOnlyGatewayTests : IDisposable
 
         Assert.DoesNotContain(services, d => d.ServiceType == typeof(IMetadataSearchSnapshotInvalidator));
         Assert.DoesNotContain(services, d => d.ServiceType == typeof(DuckDbMetadataSearchSnapshotProvider));
+        Assert.DoesNotContain(services, d => d.ServiceType == typeof(ParquetDiskIndexMetadataSnapshotProvider));
 
         ServiceDescriptor dataTreeDescriptor = Assert.Single(services, d => d.ServiceType == typeof(ReadOnlyDataTree));
         var dataTreeFactory = dataTreeDescriptor.ImplementationFactory;
         Assert.NotNull(dataTreeFactory);
 
-        // Complete data tree resolves DuckDbMetadataSearchSnapshotProvider.
+        // Complete data tree resolves read-only ParquetDiskIndexMetadataSnapshotProvider.
         using (var pool = new ReadOnlyDuckDbConnectionPool(poolSize: 2))
         {
             var completeSp = new StubServiceProvider();
@@ -1081,7 +1082,8 @@ public sealed class ReadOnlyGatewayTests : IDisposable
             object resolvedComplete = snapshotFactory(completeSp);
             try
             {
-                Assert.IsType<DuckDbMetadataSearchSnapshotProvider>(resolvedComplete);
+                var layer2 = Assert.IsType<ParquetDiskIndexMetadataSnapshotProvider>(resolvedComplete);
+                Assert.False(layer2.CanWrite);
             }
             finally
             {

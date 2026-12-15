@@ -490,6 +490,47 @@ public sealed class MetadataSearchSnapshotProviderTests : IDisposable
     }
 
     [Fact]
+    public async Task StreamLongTextChunksAsync_WithUnreadableCallback_IsolatesCorruptFileAndReportsSymbolOnce()
+    {
+        WriteMetadataParquet(
+            Path.Combine(_metadataDir, "NVDA.meta.parquet"),
+            shortName: "NVIDIA",
+            longBusinessSummary: "Long business summary for NVIDIA GPUs.");
+        File.WriteAllBytes(Path.Combine(_metadataDir, "BAD-T.meta.parquet"), new byte[] { 1, 2, 3, 4, 5 });
+
+        using var provider = new DuckDbMetadataSearchSnapshotProvider(
+            _pool,
+            _metadataDir,
+            testEvictionThresholdBytes: 1L);
+
+        var streamed = new Dictionary<string, TickerLongTextProjection>(StringComparer.OrdinalIgnoreCase);
+        var reportedUnreadable = new List<string>();
+        int callbackInvocations = 0;
+
+        await provider.StreamLongTextChunksAsync(
+            new[] { "NVDA", "BAD-T" },
+            (chunk, _) =>
+            {
+                foreach (KeyValuePair<string, TickerLongTextProjection> entry in chunk)
+                {
+                    streamed[entry.Key] = entry.Value;
+                }
+
+                return Task.CompletedTask;
+            },
+            unreadable =>
+            {
+                callbackInvocations++;
+                reportedUnreadable.AddRange(unreadable);
+            });
+
+        Assert.True(streamed.ContainsKey("NVDA"));
+        Assert.False(streamed.ContainsKey("BAD-T"));
+        Assert.Equal(1, callbackInvocations);
+        Assert.Equal(new[] { "BAD-T" }, reportedUnreadable);
+    }
+
+    [Fact]
     public void SqliteReadOnlyNoteSource_DatabaseFileExists_ReflectsDiskState()
     {
         string dbPath = Path.Combine(_tempRoot, "notes.db");

@@ -9,6 +9,7 @@ using StockAnalyzer.Core.Constants;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.ReadOnly;
+using StockAnalyzer.Core.Services.Search;
 using StockAnalyzer.McpServer.Limits;
 
 namespace StockAnalyzer.McpServer.Tools;
@@ -188,18 +189,43 @@ internal sealed class ListTickersTool : IMcpTool
                 .ToList();
         }
 
+        MetadataSearchSnapshot? cachedSnapshot = null;
+        ValueTask<MetadataSearchSnapshot> GetSnapshotOnceAsync()
+        {
+            if (cachedSnapshot is not null)
+            {
+                return ValueTask.FromResult(cachedSnapshot);
+            }
+
+            return LoadSnapshotAsync();
+        }
+
+        async ValueTask<MetadataSearchSnapshot> LoadSnapshotAsync()
+        {
+            try
+            {
+                cachedSnapshot = await _gateway.GetMetadataSearchSnapshotAsync(cancellationToken).ConfigureAwait(false);
+                return cachedSnapshot;
+            }
+            catch (DataUnavailableException)
+            {
+                throw MetadataUnavailable();
+            }
+        }
+
         if (query is not null)
         {
-            tickers = await FilterAsync(tickers, query, cancellationToken).ConfigureAwait(false);
+            tickers = await FilterAsync(tickers, query, GetSnapshotOnceAsync, cancellationToken).ConfigureAwait(false);
         }
 
         List<string> page = tickers.Skip((int)Math.Min(offset, int.MaxValue)).Take(limit).ToList();
-        var summaries = new Dictionary<string, TickerMetadata?>(StringComparer.Ordinal);
+        var summaries = new Dictionary<string, TickerMetadata?>(includeSummary ? page.Count : 0, StringComparer.Ordinal);
         if (includeSummary)
         {
             foreach (string symbol in page)
             {
-                summaries[symbol] = await StoredMetadataAsync(symbol, cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                summaries[symbol] = await ResolveSummaryMetadataAsync(symbol, GetSnapshotOnceAsync, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -247,26 +273,118 @@ internal sealed class ListTickersTool : IMcpTool
         });
     }
 
-    private async Task<List<string>> FilterAsync(List<string> tickers, string query, CancellationToken cancellationToken)
+    private async Task<List<string>> FilterAsync(
+        List<string> tickers,
+        string query,
+        Func<ValueTask<MetadataSearchSnapshot>> getSnapshotAsync,
+        CancellationToken cancellationToken)
     {
         var matches = new List<string>();
+        MetadataSearchSnapshot? snapshot = null;
+        bool useSnapshot = false;
+
         foreach (string symbol in tickers)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (symbol.Contains(query, StringComparison.OrdinalIgnoreCase))
             {
                 matches.Add(symbol);
                 continue;
             }
 
-            TickerMetadata? metadata = await StoredMetadataAsync(symbol, cancellationToken).ConfigureAwait(false);
-            if (metadata is { ShortName: { } shortName } && shortName.Contains(query, StringComparison.OrdinalIgnoreCase))
+            if (!TickerSymbol.IsWellFormed(symbol))
             {
-                matches.Add(symbol);
+                continue;
+            }
+
+            if (snapshot is null)
+            {
+                snapshot = await getSnapshotAsync().ConfigureAwait(false);
+                useSnapshot = UseSnapshot(snapshot);
+            }
+
+            if (useSnapshot)
+            {
+                if (TryGetSnapshotRecord(snapshot, symbol, out TickerSearchRecord? record)
+                    && record is { ShortName: { } shortName }
+                    && shortName.Contains(query, StringComparison.OrdinalIgnoreCase))
+                {
+                    matches.Add(symbol);
+                }
+            }
+            else
+            {
+                TickerMetadata? metadata = await StoredMetadataAsync(symbol, cancellationToken).ConfigureAwait(false);
+                if (metadata is { ShortName: { } shortName } && shortName.Contains(query, StringComparison.OrdinalIgnoreCase))
+                {
+                    matches.Add(symbol);
+                }
             }
         }
 
         return matches;
     }
+
+    private async Task<TickerMetadata?> ResolveSummaryMetadataAsync(
+        string symbol,
+        Func<ValueTask<MetadataSearchSnapshot>> getSnapshotAsync,
+        CancellationToken cancellationToken)
+    {
+        // A malformed entry in the user's ticker list has no usable file name, so it has no stored metadata.
+        if (!TickerSymbol.IsWellFormed(symbol))
+        {
+            return null;
+        }
+
+        MetadataSearchSnapshot snapshot = await getSnapshotAsync().ConfigureAwait(false);
+        if (UseSnapshot(snapshot))
+        {
+            return TryGetSnapshotRecord(snapshot, symbol, out TickerSearchRecord? record) && record is not null
+                ? ToSummaryMetadata(record)
+                : null;
+        }
+
+        return await StoredMetadataAsync(symbol, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static bool UseSnapshot(MetadataSearchSnapshot snapshot) =>
+        snapshot.RecordsBySymbol.Count > 0
+        || snapshot.UnreadableSymbols.Count > 0
+        || !string.IsNullOrEmpty(snapshot.Diagnostics.DirectoryFingerprintSha256);
+
+    private static bool TryGetSnapshotRecord(
+        MetadataSearchSnapshot snapshot,
+        string symbol,
+        out TickerSearchRecord? record)
+    {
+        string canonical = TickerSymbol.Canonicalize(symbol);
+        if (snapshot.RecordsBySymbol.TryGetValue(canonical, out record))
+        {
+            return true;
+        }
+
+        if (snapshot.UnreadableSymbols.Contains(canonical))
+        {
+            throw MetadataUnavailable();
+        }
+
+        return false;
+    }
+
+    private static TickerMetadata ToSummaryMetadata(TickerSearchRecord record) =>
+        TickerMetadata.Unknown with
+        {
+            ShortName = record.ShortName ?? record.CanonicalSymbol,
+            LongName = record.LongName ?? record.CanonicalSymbol,
+            Region = record.Region ?? string.Empty,
+            Sector = record.Sector ?? string.Empty,
+            Industry = record.Industry ?? string.Empty,
+            Currency = record.Currency ?? "USD",
+            MetadataLastUpdated = record.MetadataLastUpdatedUtc,
+        };
+
+    private static ToolException MetadataUnavailable() =>
+        new(ToolErrorCodes.DataUnavailable, "Stored metadata is temporarily unreadable.", hint: "Retry in a moment.");
 
     private async Task<TickerMetadata?> StoredMetadataAsync(string symbol, CancellationToken cancellationToken)
     {
@@ -282,7 +400,7 @@ internal sealed class ListTickersTool : IMcpTool
         }
         catch (DataUnavailableException)
         {
-            throw new ToolException(ToolErrorCodes.DataUnavailable, "Stored metadata is temporarily unreadable.", hint: "Retry in a moment.");
+            throw MetadataUnavailable();
         }
     }
 }

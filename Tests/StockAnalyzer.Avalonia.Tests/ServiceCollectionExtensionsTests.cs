@@ -508,7 +508,7 @@ public class ViewModelServiceGraphResolutionTests
         services.AddViewModels();
         await using var provider = services.BuildServiceProvider();
 
-        var concrete = provider.GetRequiredService<StockAnalyzer.Core.Services.Search.DuckDbMetadataSearchSnapshotProvider>();
+        var concrete = provider.GetRequiredService<StockAnalyzer.Core.Services.Search.ParquetDiskIndexMetadataSnapshotProvider>();
         var snapshotProvider = provider.GetRequiredService<StockAnalyzer.Core.Services.Search.IMetadataSearchSnapshotProvider>();
         var snapshotInvalidator = provider.GetRequiredService<StockAnalyzer.Core.Services.Search.IMetadataSearchSnapshotInvalidator>();
         var searchEngine1 = provider.GetRequiredService<StockAnalyzer.Core.Services.Search.TickerSearchEngine>();
@@ -518,14 +518,19 @@ public class ViewModelServiceGraphResolutionTests
 
         Assert.Same(concrete, snapshotProvider);
         Assert.Same(concrete, snapshotInvalidator);
+        Assert.True(concrete.CanWrite);
         Assert.Same(searchEngine1, searchEngine2);
 
         var marketDataProvider = provider.GetRequiredService<StockAnalyzer.Core.Services.IMarketDataProvider>();
         Assert.IsType<StockAnalyzer.Core.Services.ParquetMarketDataProvider>(marketDataProvider);
 
+        var gateway = provider.GetRequiredService<StockAnalyzer.Core.ReadOnly.IReadOnlyStockAnalyzerGateway>();
+        Assert.IsType<StockAnalyzer.Core.ReadOnly.ReadOnlyStockAnalyzerGateway>(gateway);
+
         const System.Reflection.BindingFlags nonPublicInstance = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
         Assert.Same(snapshotInvalidator, typeof(StockAnalyzer.Avalonia.Services.TickerSyncService).GetField("_snapshotInvalidator", nonPublicInstance)!.GetValue(syncService));
         Assert.Same(snapshotProvider, typeof(StockAnalyzer.Avalonia.Services.TickerSourceResolver).GetField("_snapshotProvider", nonPublicInstance)!.GetValue(resolver));
         Assert.Same(snapshotInvalidator, typeof(StockAnalyzer.Core.Services.ParquetMarketDataProvider).GetField("_metadataSearchSnapshotInvalidator", nonPublicInstance)!.GetValue(marketDataProvider));
+        Assert.Same(snapshotProvider, typeof(StockAnalyzer.Core.ReadOnly.ReadOnlyStockAnalyzerGateway).GetField("_metadataSearchSnapshotProvider", nonPublicInstance)!.GetValue(gateway));
     }
 }

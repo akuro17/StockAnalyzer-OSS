@@ -102,10 +102,19 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<ITickerSyncService, Services.TickerSyncService>();
         services.AddSingleton<Core.Services.IReadOnlyParquetConnectionPool, Core.Services.ReadOnlyDuckDbConnectionPool>();
         services.AddSingleton<Core.Services.Search.DuckDbMetadataSearchSnapshotProvider>();
+        services.AddSingleton<Core.Services.Search.ParquetDiskIndexMetadataSnapshotProvider>(sp =>
+            new Core.Services.Search.ParquetDiskIndexMetadataSnapshotProvider(
+                sp.GetRequiredService<Core.Services.Search.DuckDbMetadataSearchSnapshotProvider>(),
+                sp.GetRequiredService<Core.Services.IReadOnlyParquetConnectionPool>(),
+                sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<Core.Models.MarketDataSettings>>(),
+                sp.GetService<Core.Services.IPerformanceProfileService>(),
+                allowWrite: true,
+                dataStorageState: sp.GetService<Core.Common.IDataStorageState>(),
+                logger: sp.GetService<ILogger<Core.Services.Search.ParquetDiskIndexMetadataSnapshotProvider>>()));
         services.AddSingleton<Core.Services.Search.IMetadataSearchSnapshotProvider>(sp =>
-            sp.GetRequiredService<Core.Services.Search.DuckDbMetadataSearchSnapshotProvider>());
+            sp.GetRequiredService<Core.Services.Search.ParquetDiskIndexMetadataSnapshotProvider>());
         services.AddSingleton<Core.Services.Search.IMetadataSearchSnapshotInvalidator>(sp =>
-            sp.GetRequiredService<Core.Services.Search.DuckDbMetadataSearchSnapshotProvider>());
+            sp.GetRequiredService<Core.Services.Search.ParquetDiskIndexMetadataSnapshotProvider>());
         services.AddSingleton<Core.Services.Search.TickerSearchEngine>();
         services.AddSingleton<Core.Services.ParquetDataService>();
         services.AddSingleton<Core.Services.PairTrading.IPairRawBarSource>(sp =>
@@ -345,7 +354,8 @@ public static class ServiceCollectionExtensions
                 fundamentalsSource: sp.GetService<Core.ReadOnly.IReadOnlyFundamentalsSource>(),
                 splitDividendSource: sp.GetService<Core.ReadOnly.ISplitDividendSource>(),
                 timeProvider: sp.GetService<TimeProvider>(),
-                pairTradingService: sp.GetService<Core.Services.PairTrading.IPairTradingService>()));
+                pairTradingService: sp.GetService<Core.Services.PairTrading.IPairTradingService>(),
+                metadataSearchSnapshotProvider: sp.GetService<Core.Services.Search.IMetadataSearchSnapshotProvider>()));
         services.AddSingleton<Core.ReadOnly.ITickerGroupResolver>(sp => new Core.ReadOnly.TickerGroupResolver(
             new Lazy<Core.ReadOnly.IReadOnlyStockAnalyzerGateway>(() => sp.GetRequiredService<Core.ReadOnly.IReadOnlyStockAnalyzerGateway>(), System.Threading.LazyThreadSafetyMode.ExecutionAndPublication),
             sp.GetRequiredService<Core.ReadOnly.IReadOnlyWorkspaceSource>()));

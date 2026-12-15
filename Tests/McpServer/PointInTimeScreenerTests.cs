@@ -268,6 +268,10 @@ public sealed class PointInTimeScreenerTests : IDisposable
     [Theory]
     [InlineData("""{"left":{"column":"Market Cap"},"comparison":"GreaterThan","right":0}""", "conditionTree.left.column")]
     [InlineData("""{"left":{"column":"Sector"},"comparison":"Equal","right":"Technology"}""", "conditionTree.left.column")]
+    [InlineData("""{"left":{"column":"Business Summary"},"comparison":"Contains","right":"AI"}""", "conditionTree.left.column")]
+    [InlineData("""{"left":{"column":"Notes"},"comparison":"Contains","right":"thesis"}""", "conditionTree.left.column")]
+    [InlineData("""{"left":{"column":"Reminder"},"comparison":"Contains","right":"earnings"}""", "conditionTree.left.column")]
+    [InlineData("""{"left":{"column":"Short Name"},"comparison":"Contains","right":"Apple"}""", "conditionTree.left.column")]
     [InlineData("""{"left":{"price":"Close"},"comparison":"GreaterThan","right":{"column":"Book Value"}}""", "conditionTree.right.column")]
     [InlineData("""{"operator":"And","children":[{"left":{"price":"Close"},"comparison":"GreaterThan","right":0},{"left":{"column":"P/B Ratio"},"comparison":"LessThan","right":1}]}""", "conditionTree.children[1].left.column")]
     public async Task ASnapshotColumnWithADateIsInvalidArgumentNamingTheSideAndListingTheColumnsThatRemain(string conditionJson, string parameter)

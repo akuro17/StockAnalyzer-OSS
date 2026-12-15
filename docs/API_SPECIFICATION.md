@@ -9549,3 +9549,38 @@ verification:
 - 'Tests/StockAnalyzer.Core.Tests/ReadOnly/LocalMarketCapCalculatorTests.cs'
 - 'Tests/McpServer/SharedDataMcpToolsTests.cs'
 ```
+
+## 47. Metadata Full-Text Search Snapshot & Screener Text Columns API
+
+```yaml
+id: api_specification_0237
+kind: api
+scope: StockAnalyzer.Core.Services.Search & ScreenerTextFields
+definition:
+  summary: 'Two-layer metadata search snapshot cache, deterministic full-text search engine, and 9-field Screener text condition contract.'
+  snapshot_provider:
+    interface: 'IMetadataSearchSnapshotProvider (+ IMetadataSearchSnapshotInvalidator)'
+    signatures:
+    - 'ValueTask<MetadataSearchSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default)'
+    - 'Task StreamLongTextChunksAsync(IReadOnlyCollection<string> canonicalSymbols, Func<IReadOnlyDictionary<string, TickerLongTextProjection>, CancellationToken, Task> onChunkAsync, CancellationToken cancellationToken = default)'
+    - 'Task StreamLongTextChunksAsync(IReadOnlyCollection<string> canonicalSymbols, Func<IReadOnlyDictionary<string, TickerLongTextProjection>, CancellationToken, Task> onChunkAsync, Action<IReadOnlyCollection<string>>? onUnreadableSymbols, CancellationToken cancellationToken = default) (default interface overload forwarding to 3-arg or unreadable callback)'
+    layer1: 'DuckDbMetadataSearchSnapshotProvider (ChunkSize = 256, MinWorkingMemoryBudgetBytes = 64 MiB, FinalizeSnapshot SSoT, ShouldEvictLongText)'
+    layer2: 'ParquetDiskIndexMetadataSnapshotProvider (Data/Metadata/.cache/_search_index.parquet; GUI registers allowWrite: true + IDataStorageState, MCP registers allowWrite: false + ReadOnlyHostStorageState without IMetadataSearchSnapshotInvalidator)'
+    index_statuses: '[MemoryHit, MemoryRebuilt, DiskIndexHit, DiskIndexStaleFallback, DiskIndexCorruptFallback]'
+    gateway_method: 'IReadOnlyStockAnalyzerGateway.GetMetadataSearchSnapshotAsync(CancellationToken)'
+  search_engine:
+    normalizer: 'TickerSearchTextNormalizer (NFKC, U+FEFF strip, ParseQuery 1..10 tokens, PrepareHashtagTokens, grapheme-safe truncation)'
+    engine: 'TickerSearchEngine (32-bit token mask scoring & 2-phase snippet extraction; 8 metadata fields + notes/hashtags via IReadOnlyNoteSource)'
+  screener_text_and_pit:
+    screener_text_fields: '[Sector, Industry, Region, Name, Short Name, Business Summary, Notes, Reminder, Tag] (ScreenerTextFields; Tag matching via TagTokenEnumerator / TagMatcher)'
+    scatter_eligibility: 'ScatterMetricEligibility.ColumnsWithoutAValue excludes 11 non-numeric non-text columns (LongBusinessSummary/Notes/Reminder moved to ScreenerTextFields)'
+    pit_guard: 'WatchlistColumnRegistry rejects Business Summary, Notes, Reminder, and Short Name when combined with Screener asOfDate'
+verification:
+- 'Tests/StockAnalyzer.Core.Tests/Services/Search/MetadataSearchSnapshotProviderTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Services/Search/MetadataSearchIndexLayer2Tests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Services/Search/TickerSearchEngineTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Services/Search/TickerSearchTextNormalizerTests.cs'
+- 'Tests/McpServer/SearchTickersToolTests.cs'
+- 'Tests/McpServer/PointInTimeScreenerTests.cs'
+- 'Tests/StockAnalyzer.Avalonia.Tests/ViewModels/TickerTagFilterAsyncTests.cs'
+```

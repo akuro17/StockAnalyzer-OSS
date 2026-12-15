@@ -544,18 +544,50 @@
                      code-behind because the suggestion source contains rich display objects. -->
                 <AutoCompleteBox x:Name="TickerTagFilterBox" Width="180" Height="28"
                                  VerticalAlignment="Center"
-                                 Watermark="{l:Localize TickerList_TickerTagFilter_Placeholder}"
+                                 Watermark="{Binding TickerTagFilter.WatermarkText}"
                                  Text="{Binding TickerTagFilter.FilterText, Mode=OneWay}"
                                  ItemsSource="{Binding TickerTagFilter.AvailableSuggestions}"
                                  FilterMode="Custom"
                                  TextChanged="TickerTagFilterBox_TextChanged"
-                                 BorderBrush="{DynamicResource Brush.Border}"
+                                 KeyDown="TickerTagFilterBox_KeyDown"
+                                 Classes.query-limit-exceeded="{Binding TickerTagFilter.IsQueryLimitExceeded}"
                                  BorderThickness="1"
                                  CornerRadius="6">
+                    <AutoCompleteBox.Styles>
+                        <Style Selector="AutoCompleteBox">
+                            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
+                        </Style>
+                        <Style Selector="AutoCompleteBox.query-limit-exceeded">
+                            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Semantic.Warning}"/>
+                        </Style>
+                        <Style Selector="AutoCompleteBox.query-limit-exceeded /template/ TextBox#PART_TextBox">
+                            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Semantic.Warning}"/>
+                        </Style>
+                    </AutoCompleteBox.Styles>
                     <AutoCompleteBox.ItemTemplate>
                         <StaticResource ResourceKey="SuggestionRowTemplate"/>
                     </AutoCompleteBox.ItemTemplate>
                 </AutoCompleteBox>
+                <PathIcon x:Name="TickerTagFilterLimitIcon"
+                          Width="14" Height="14"
+                          VerticalAlignment="Center"
+                          Data="{x:Static c:SharedIconGeometries.Warning}"
+                          Foreground="{DynamicResource Brush.Semantic.Warning}"
+                          IsVisible="{Binding TickerTagFilter.IsQueryLimitExceeded}"
+                          ToolTip.Tip="{Binding TickerTagFilter.QueryLimitExceededToolTip}"/>
+                <ToggleButton x:Name="TickerTagFilterScopeToggle"
+                              Height="28"
+                              MinWidth="64"
+                              CornerRadius="6"
+                              VerticalAlignment="Center"
+                              AutomationProperties.AutomationId="TickerTagFilterScopeToggle"
+                              IsChecked="{Binding TickerTagFilter.IsExtendedScope, Mode=TwoWay}"
+                              Content="{Binding TickerTagFilter.ScopeToggleLabel}"
+                              ToolTip.Tip="{l:Localize TickerList_TickerTagFilter_Scope_ToolTip}"/>
+                <ProgressBar Width="16" MinWidth="16" Height="16" VerticalAlignment="Center"
+                             IsIndeterminate="True"
+                             IsVisible="{Binding TickerTagFilter.IsSearching}"
+                             ToolTip.Tip="{l:Localize TickerList_TickerTagFilter_Searching_ToolTip}"/>
                 <!-- Screener Templates filter (Feature B-2): "Screener Templates off" (first entry)
                      clears the filter. Re-fetches from ITemplateService whenever the dropdown opens,
                      so a template saved earlier in the same run appears without restarting the app. -->
@@ -710,7 +742,6 @@
                         <MenuItem Header="{l:Localize TickerList_Columns}" 
                                   Command="{Binding ShowColumnChooserCommand}"/>
                         <MenuItem Header="{l:Localize TickerList_SyncSelected}" 
-                                  AutomationProperties.AutomationId="GridMenu_SyncSelected"
                                   Command="{Binding SyncSelectedTickersCommand}" ToolTip.Tip="{Binding StorageDisabledToolTip}" ToolTip.ShowOnDisabled="True"/>
                         
                         <Separator />
