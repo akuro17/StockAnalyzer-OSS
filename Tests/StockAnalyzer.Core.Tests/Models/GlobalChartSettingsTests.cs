@@ -538,5 +538,17 @@ public class GlobalChartSettingsTests
         Assert.Equal(8192, highClamped.ExportImageCustomWidth);
         Assert.Equal(8192, highClamped.ExportImageCustomHeight);
     }
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData(1, null)]
+    [InlineData(2, 2)]
+    [InlineData(5000, 5000)]
+    [InlineData(6000, 5000)]
+    public void ChartExportExtensionSettings_Validate_NormalizesDefaultNormalizationBars(int? input, int? expected)
+    {
+        var validated = new ChartExportExtensionSettings { DefaultNormalizationBars = input }.Validate();
+        Assert.Equal(expected, validated.DefaultNormalizationBars);
+    }
 }
 

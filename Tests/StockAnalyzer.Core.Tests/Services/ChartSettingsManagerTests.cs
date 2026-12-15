@@ -455,4 +455,56 @@ public class ChartSettingsManagerTests
             }
         }
     }
+
+    [Fact]
+    public async Task ChartSettingsManager_SourceGeneratedSaveAndLoad_PreservesCamelCaseAndLegacyOptionsOverload()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"chart_settings_aot_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        string managerPath = Path.Combine(tempDir, "user_chart_settings.json");
+        string legacyPath = Path.Combine(tempDir, "legacy_options.json");
+
+        try
+        {
+            var manager = new ChartSettingsManager(managerPath);
+            await manager.UpdateAsync(new GlobalChartSettings
+            {
+                DefaultStrokeThickness = 3.5,
+                BacktestEquityColorMode = StockAnalyzer.Core.Models.Backtest.Configuration.BacktestEquityColorMode.PreviousBar,
+                ExportExtension = new ChartExportExtensionSettings { DefaultNormalizationBars = 120 }
+            });
+
+            string persisted = await File.ReadAllTextAsync(managerPath);
+            Assert.Contains("\"defaultStrokeThickness\": 3.5", persisted, StringComparison.Ordinal);
+            Assert.Contains("\"backtestEquityColorMode\": 1", persisted, StringComparison.Ordinal);
+            Assert.Contains("\"defaultNormalizationBars\": 120", persisted, StringComparison.Ordinal);
+
+            var reloaded = new ChartSettingsManager(managerPath);
+            await reloaded.LoadAsync();
+            Assert.Equal(3.5, reloaded.Current.DefaultStrokeThickness);
+            Assert.Equal(StockAnalyzer.Core.Models.Backtest.Configuration.BacktestEquityColorMode.PreviousBar, reloaded.Current.BacktestEquityColorMode);
+            Assert.Equal(120, reloaded.Current.ExportExtension?.DefaultNormalizationBars);
+
+            GlobalChartSettings? aotFullLoaded = await AtomicJsonFile.LoadAsync(managerPath, GlobalChartSettingsJsonContext.Default.GlobalChartSettings);
+            Assert.NotNull(aotFullLoaded);
+            Assert.Equal(3.5, aotFullLoaded!.DefaultStrokeThickness);
+            Assert.Equal(StockAnalyzer.Core.Models.Backtest.Configuration.BacktestEquityColorMode.PreviousBar, aotFullLoaded.BacktestEquityColorMode);
+            Assert.Equal(120, aotFullLoaded.ExportExtension?.DefaultNormalizationBars);
+
+            // Prove existing JsonSerializerOptions? AtomicJsonFile overloads remain unchanged.
+            var legacyPayload = new GlobalChartSettings { DefaultStrokeThickness = 2.25 };
+            var legacyOptions = new System.Text.Json.JsonSerializerOptions { WriteIndented = false };
+            await AtomicJsonFile.SaveAsync(legacyPath, legacyPayload, legacyOptions, preserveBackup: true);
+            GlobalChartSettings? legacyLoaded = await AtomicJsonFile.LoadAsync<GlobalChartSettings>(legacyPath, legacyOptions);
+            Assert.NotNull(legacyLoaded);
+            Assert.Equal(2.25, legacyLoaded!.DefaultStrokeThickness);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
 }

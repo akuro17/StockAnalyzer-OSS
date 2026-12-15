@@ -146,7 +146,7 @@ public sealed class ExportChartImagesToolTests : IDisposable
         Assert.False(McpTestSupport.IsError(ok), McpTestSupport.Structured(ok).ToString());
         JsonElement result = McpTestSupport.Structured(ok);
         Assert.Equal(AiChartImageStyle.Name, result.GetProperty("style").GetString());
-        Assert.Equal(JsonValueKind.Null, result.GetProperty("styleHash").ValueKind);
+        Assert.Equal(64, result.GetProperty("styleHash").GetString()!.Length);
         Assert.Equal(0, appearance.LoadCount);
     }
 
@@ -369,5 +369,47 @@ public sealed class ExportChartImagesToolTests : IDisposable
             Assert.True(McpTestSupport.IsError(sep));
             Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(sep));
         }
+    }
+
+    [Fact]
+    public void ComputeStyleHash_AiRecognitionV1_IgnoresNonNullSnapshotThemeMode()
+    {
+        ChartRenderPalette palette = ChartRenderPalette.FromAiRecognitionV1(AiChartBackground.White);
+        var darkSnapshot = new ChartAppearanceSnapshot(
+            new GlobalChartSettings(),
+            AppThemeMode.Dark,
+            ThemeColors.Dark,
+            new Dictionary<IndicatorType, CoreIndicatorSettings>(),
+            Array.Empty<string>());
+
+        string hashWithNull = ChartImageToolSupport.ComputeStyleHash(
+            snapshot: null,
+            palette,
+            includeHeader: false,
+            includeVolume: true,
+            includeHistogram: false,
+            includeSavedDrawings: false,
+            width: 640,
+            height: 420,
+            barCount: 30,
+            Array.Empty<(string, string, string, JsonElement, IReadOnlyList<string>)>(),
+            Array.Empty<AiChartLegendEntry>(),
+            styleName: AiChartImageStyle.Name);
+
+        string hashWithSnapshot = ChartImageToolSupport.ComputeStyleHash(
+            snapshot: darkSnapshot,
+            palette,
+            includeHeader: false,
+            includeVolume: true,
+            includeHistogram: false,
+            includeSavedDrawings: false,
+            width: 640,
+            height: 420,
+            barCount: 30,
+            Array.Empty<(string, string, string, JsonElement, IReadOnlyList<string>)>(),
+            Array.Empty<AiChartLegendEntry>(),
+            styleName: AiChartImageStyle.Name);
+
+        Assert.Equal(hashWithNull, hashWithSnapshot);
     }
 }

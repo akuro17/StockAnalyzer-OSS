@@ -9,6 +9,7 @@ using StockAnalyzer.Avalonia.ViewModels;
 using StockAnalyzer.Core.Interfaces;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Services;
+using StockAnalyzer.Core.Services.Search;
 
 namespace StockAnalyzer.Avalonia.Services;
 
@@ -25,6 +26,7 @@ public class TickerSyncService : ITickerSyncService
     private readonly ILogger<TickerSyncService> _logger;
     private readonly StorageFeatureGate _storageGate;
     private readonly IUserSeriesGuard? _userSeriesGuard;
+    private readonly IMetadataSearchSnapshotInvalidator? _snapshotInvalidator;
     private int _isPreflightRunning;
 
     public TickerSyncService(
@@ -37,9 +39,11 @@ public class TickerSyncService : ITickerSyncService
         ILogger<TickerSyncService>? logger = null,
         StockAnalyzer.Core.Common.IDataStorageState? dataStorageState = null,
         StockAnalyzer.Core.Services.Analysis.IMarketBreadthSeriesProvider? marketBreadthSeriesProvider = null,
-        IUserSeriesGuard? userSeriesGuard = null)
+        IUserSeriesGuard? userSeriesGuard = null,
+        IMetadataSearchSnapshotInvalidator? snapshotInvalidator = null)
     {
         _userSeriesGuard = userSeriesGuard;
+        _snapshotInvalidator = snapshotInvalidator;
         _storageGate = new StorageFeatureGate(dataStorageState);
         _pythonService = pythonService;
         _dialogService = dialogService;
@@ -145,6 +149,7 @@ public class TickerSyncService : ITickerSyncService
                 {
                     await _marketDataProvider.DeleteLatestTickerDataAsync(symbol, vm.DeleteLatestBarsCount);
                     _marketDataProvider.InvalidateMetadataCache(symbol);
+                    _snapshotInvalidator?.Invalidate();
                     _timeFrameManager?.InvalidateCache(symbol);
                     _marketBreadthSeriesProvider?.ClearCache();
                 }
@@ -152,6 +157,7 @@ public class TickerSyncService : ITickerSyncService
                 await _pythonService.RunUpdatePipelineAsync(symbol, currentConfig, ivm.ProgressReporter, linkedCts.Token);
 
                 _marketDataProvider?.InvalidateMetadataCache(symbol);
+                _snapshotInvalidator?.Invalidate();
                 _timeFrameManager?.InvalidateCache(symbol);
                 _marketBreadthSeriesProvider?.ClearCache();
 

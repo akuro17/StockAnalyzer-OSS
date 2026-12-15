@@ -15,6 +15,7 @@ using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Analysis;
 using StockAnalyzer.Core.Services.Backtest.Evaluation;
+using StockAnalyzer.Core.Services.Search;
 using StockAnalyzer.Core.Tests.TestHelpers;
 using StockAnalyzer.Core.Utilities;
 using StockAnalyzer.McpServer;
@@ -287,6 +288,7 @@ public sealed class CalculateChartSeriesToolTests : IDisposable
         public Task<IReadOnlyList<CandleData>> GetCandlesAsync(string symbol, TimeFrame timeFrame, int count, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<IReadOnlyList<CandleData>> GetCandlesUpToAsync(string symbol, TimeFrame timeFrame, DateOnly endDate, int count, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<TickerMetadata?> GetStoredTickerMetadataAsync(string symbol, CancellationToken cancellationToken = default) => throw new NotImplementedException();
+        public Task<MetadataSearchSnapshot> GetMetadataSearchSnapshotAsync(CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<DateTimeOffset?> GetTimeSeriesLastUpdatedAsync(string symbol, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<SymbolCoverage> GetCoverageAsync(string symbol, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<Dictionary<string, IIndicatorResult>> CalculateIndicatorsAsync(IReadOnlyList<CoreCandleData> candles, IEnumerable<CoreIndicatorSettings> settings, IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData?>>? secondaryCandlesBySymbol = null) => throw new NotImplementedException();

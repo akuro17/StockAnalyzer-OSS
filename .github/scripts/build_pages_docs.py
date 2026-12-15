@@ -607,16 +607,46 @@ def stage_docs(source_dir: Path, output_dir: Path, dev_layout: bool) -> None:
     print(f"Staged {len(rewritten_md)} Markdown pages and {len(staged_assets)} assets into {output_dir}")
 
 
+def _write_text_atomic(path: Path, content: str) -> None:
+    tmp_path = path.with_name(f".{path.name}.tmp")
+    tmp_path.write_text(content, encoding="utf-8", newline="\n")
+    os.replace(tmp_path, path)
+
+
 def postprocess_site(site_dir: Path) -> None:
     sitemap = site_dir / "sitemap.xml"
     if not sitemap.is_file() or sitemap.stat().st_size == 0:
         raise RuntimeError(f"Missing or empty sitemap.xml in {site_dir}")
 
-    robots = site_dir / "robots.txt"
-    robots.write_text(
+    _write_text_atomic(
+        site_dir / "robots.txt",
         "User-agent: *\nAllow: /\n\nSitemap: https://akuro17.github.io/sitemap.xml\n",
-        encoding="utf-8",
-        newline="\n",
+    )
+
+    _write_text_atomic(
+        site_dir / "llms.txt",
+        "# StockAnalyzer OSS\n"
+        "\n"
+        "> Cross-platform stock analysis, technical charting, backtesting, and read-only-by-default MCP server (.NET 8 & Python).\n"
+        "\n"
+        "## AI Agent Entry Points (Read First)\n"
+        "- [AI Agent Playbook](https://akuro17.github.io/docs/AI_AGENT/): 6-phase autonomous execution model, preflight checklist, opt-in CLI flag matrix, and exit codes.\n"
+        "- [MCP vs. GUI Routing Matrix](https://akuro17.github.io/docs/AI_AGENT/routing-matrix/): deterministic routing table (`MCP_DEFAULT`, `MCP_OPT_IN`, `CLI_HEADLESS`, `GUI_REQUIRED`, `UNSUPPORTED_OR_BLOCKED`).\n"
+        "- [GUI Automation Reference](https://akuro17.github.io/docs/AI_AGENT/gui-automation/): verified AutomationIds, async completion signals, and error recovery for MCP-unreachable workflows.\n"
+        "\n"
+        "## Safety Boundary\n"
+        "- `StockAnalyzer.McpServer` is read-only and zero-mutation by default (`zero_mutation`, `no_external_effects`).\n"
+        "- Opt-in flags scope writes/execution strictly: `--enable-notes-write`, `--enable-portfolio-write`, `--enable-chart-export`, `--enable-execution` (OS temp sandbox only), `--enable-discussion` (in-memory only).\n"
+        "- `sa_invoke_action` under `--progressive-discovery` dispatches opt-in MCP tools only; it never controls GUI windows, settings, ticker sync, or production model registration.\n"
+        "\n"
+        "## MCP Specifications\n"
+        "- [MCP Server Command Reference](https://akuro17.github.io/docs/MCP_SERVER_COMMAND_REFERENCE/)\n"
+        "- [MCP Tool Reference Index](https://akuro17.github.io/docs/MCP/)\n"
+        "\n"
+        "## Technical References\n"
+        "- [API Specification](https://akuro17.github.io/docs/API_SPECIFICATION/)\n"
+        "- [Indicator Formulas](https://akuro17.github.io/docs/indicators_formulas/)\n"
+        "- [Training & Reinforcement Learning Guide](https://akuro17.github.io/docs/TRAINING_AND_REINFORCEMENT_LEARNING_GUIDE/)\n",
     )
 
     # Ensure GitHub Pages does not treat generated site as a Jekyll project

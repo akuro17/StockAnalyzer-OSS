@@ -11,6 +11,7 @@ using StockAnalyzer.Core.Models.Templates;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Backtest.Evaluation;
+using StockAnalyzer.Core.Services.Search;
 
 namespace StockAnalyzer.Core.Tests.ReadOnly;
 
@@ -24,12 +25,14 @@ internal sealed class CountingTickerGateway : IReadOnlyStockAnalyzerGateway
     public List<string> Registry { get; set; } = new();
     public Dictionary<string, TickerMetadata> Metadata { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, List<CandleData>> Candles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public MetadataSearchSnapshot? Snapshot { get; set; }
 
     /// <summary>When set and it returns an exception for a symbol, that exception is thrown by <see cref="GetCandlesAsync"/>.</summary>
     public Func<string, Exception?>? CandleFailure { get; set; }
 
     public int CandlesCallCount { get; private set; }
     public int MetadataCallCount { get; private set; }
+    public int SnapshotCallCount { get; private set; }
     public List<string> CandleSymbols { get; } = new();
     public List<string> MetadataSymbols { get; } = new();
 
@@ -62,6 +65,12 @@ internal sealed class CountingTickerGateway : IReadOnlyStockAnalyzerGateway
         MetadataSymbols.Add(symbol);
         Metadata.TryGetValue(symbol, out var meta);
         return Task.FromResult<TickerMetadata?>(meta);
+    }
+
+    public Task<MetadataSearchSnapshot> GetMetadataSearchSnapshotAsync(CancellationToken cancellationToken = default)
+    {
+        SnapshotCallCount++;
+        return Task.FromResult(Snapshot ?? MetadataSearchSnapshot.Empty);
     }
 
     public Task<IReadOnlyList<CandleData>> GetCandlesUpToAsync(string symbol, TimeFrame timeFrame, DateOnly endDate, int count, CancellationToken cancellationToken = default)

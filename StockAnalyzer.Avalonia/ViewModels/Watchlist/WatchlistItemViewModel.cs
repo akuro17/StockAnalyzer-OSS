@@ -1,9 +1,11 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using StockAnalyzer.Avalonia.Common;
 using StockAnalyzer.Core.Services.Notes;
+using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Models.Watchlist;
 using StockAnalyzer.Core.Models.Screener;
 using StockAnalyzer.Core.Services.Backtest.Reporting;
@@ -26,6 +28,10 @@ namespace StockAnalyzer.Avalonia.ViewModels.Watchlist
 
         [ObservableProperty]
         private string _name;
+
+        [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(DisplayShortName))]
+        private string? _shortName;
 
         [ObservableProperty]
         [NotifyPropertyChangedFor(nameof(DisplaySector))]
@@ -305,6 +311,8 @@ namespace StockAnalyzer.Avalonia.ViewModels.Watchlist
             OnPropertyChanged(nameof(NotesPopupText));
             OnPropertyChanged(nameof(HasNotesPopupText));
         }
+        public string DisplayShortName => string.IsNullOrWhiteSpace(ShortName) ? "-" : ShortName;
+
         public string DisplayReminder => string.IsNullOrWhiteSpace(Reminder) ? "-" : Reminder;
         public string DisplayLong => Long == null || Long == 0 ? "-" : FormatDecimal(Long);
         public string DisplayExitLong => ExitLong == null || ExitLong == 0 ? "-" : FormatDecimal(ExitLong);
@@ -420,7 +428,7 @@ namespace StockAnalyzer.Avalonia.ViewModels.Watchlist
             }
         }
 
-        public System.Collections.ObjectModel.ObservableCollection<string> TagsList { get; } = new();
+        public BulkObservableCollection<string> TagsList { get; } = new();
 
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<decimal, string> _percentCache = new();
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<decimal, string> _decimalCache = new();
@@ -597,8 +605,14 @@ namespace StockAnalyzer.Avalonia.ViewModels.Watchlist
         public static StockAnalyzer.Core.Services.IDispatcherService? DispatcherService { get; set; }
 
         private bool _isUpdatingTagsList;
+        private bool _hasExplicitTagEdit;
+
+        /// <summary>True once stored metadata has been hydrated onto this row or <see cref="Tag"/> has been explicitly assigned, so even an empty/cleared tag overrides snapshot values.</summary>
+        internal bool HasAuthoritativeTag => IsMetadataLoaded || _hasExplicitTagEdit;
+
         partial void OnTagChanged(string? value)
         {
+            _hasExplicitTagEdit = true;
             var dispatcher = DispatcherService;
             if (dispatcher == null)
             {
@@ -612,7 +626,7 @@ namespace StockAnalyzer.Avalonia.ViewModels.Watchlist
             }
             else
             {
-                dispatcher.Post(() => UpdateTagsListInternal(value));
+                dispatcher.Post(static state => state.Self.UpdateTagsListInternal(state.Value), (Self: this, Value: value));
             }
         }
 
@@ -622,18 +636,32 @@ namespace StockAnalyzer.Avalonia.ViewModels.Watchlist
             _isUpdatingTagsList = true;
             try
             {
-                TagsList.Clear();
-                if (!string.IsNullOrEmpty(value))
+                if (string.IsNullOrWhiteSpace(value))
                 {
-                    foreach (var t in value.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
+                    if (TagsList.Count > 0)
                     {
-                        var trimmed = t.Trim();
-                        if (!string.IsNullOrEmpty(trimmed) && !TagsList.Contains(trimmed))
-                        {
-                            TagsList.Add(trimmed);
-                        }
+                        TagsList.ReplaceRange(Array.Empty<string>());
+                    }
+                    return;
+                }
+
+                var nextTags = new List<string>();
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (ReadOnlySpan<char> token in new TagTokenEnumerator(value.AsSpan()))
+                {
+                    string trimmed = token.ToString();
+                    if (seen.Add(trimmed))
+                    {
+                        nextTags.Add(trimmed);
                     }
                 }
+
+                if (nextTags.Count == 0 && TagsList.Count == 0)
+                {
+                    return;
+                }
+
+                TagsList.ReplaceRange(nextTags);
             }
             finally
             {
@@ -670,6 +698,17 @@ namespace StockAnalyzer.Avalonia.ViewModels.Watchlist
         /// </summary>
         internal void ApplyStoredMetadata(StockAnalyzer.Core.Models.Portfolio.TickerMetadata meta)
         {
+            ApplyStoredMetadataCore(
+                meta,
+                StockAnalyzer.Core.Services.UserStrategyMetadataRepository.Instance.GetCachedStrategy(Symbol),
+                dirtyFields: null);
+        }
+
+        internal void ApplyStoredMetadataCore(
+            StockAnalyzer.Core.Models.Portfolio.TickerMetadata meta,
+            StockAnalyzer.Core.Services.UserStrategyItem? cachedStrategy,
+            IReadOnlySet<string>? dirtyFields = null)
+        {
             IsMetadataLoaded = true;
 
             var row = StockAnalyzer.Core.Services.Watchlist.TickerRowCalculator.Compute(
@@ -680,6 +719,7 @@ namespace StockAnalyzer.Avalonia.ViewModels.Watchlist
                     : null);
 
             Name = row.Name;
+            ShortName = row.ShortName;
             Sector = row.Sector;
             Industry = row.Industry;
             if (!string.IsNullOrEmpty(row.Tag) || string.IsNullOrEmpty(Tag))
@@ -788,6 +828,18 @@ namespace StockAnalyzer.Avalonia.ViewModels.Watchlist
             if (row.IsTPShort.HasValue) IsTPShort = row.IsTPShort;
             if (row.IsSLShort.HasValue) IsSLShort = row.IsSLShort;
 
+            bool isNotesDirty = dirtyFields != null && dirtyFields.Contains(nameof(Notes));
+            if (!isNotesDirty)
+            {
+                Notes = cachedStrategy?.Notes ?? row.Notes;
+            }
+
+            bool isReminderDirty = dirtyFields != null && dirtyFields.Contains(nameof(Reminder));
+            if (!isReminderDirty)
+            {
+                Reminder = cachedStrategy?.Reminder ?? row.Reminder;
+            }
+
             MetadataLastUpdated = row.MetadataLastUpdated;
         }
 
@@ -816,6 +868,7 @@ namespace StockAnalyzer.Avalonia.ViewModels.Watchlist
         {
             "Symbol" => Symbol,
             "Name" => Name,
+            "ShortName" => DisplayShortName,
             "Sector" => DisplaySector,
             "Industry" => DisplayIndustry,
             "Open" => DisplayOpen,
@@ -983,6 +1036,7 @@ namespace StockAnalyzer.Avalonia.ViewModels.Watchlist
         {
             "Symbol" => Symbol,
             "Name" => Name,
+            "ShortName" or "Short Name" => ShortName,
             "Sector" => Sector,
             "Industry" => Industry,
             "Open" => Open,

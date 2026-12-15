@@ -10,6 +10,7 @@ using StockAnalyzer.Core.Interfaces;
 using StockAnalyzer.Core.Models.Screener;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Services;
+using StockAnalyzer.Core.Services.Search;
 
 namespace StockAnalyzer.Avalonia.Services;
 
@@ -81,13 +82,19 @@ public sealed class TickerSourceResolver : ITickerSourceResolver
     private readonly IMarketDataProvider _market;
     private readonly IWatchlistManager _watchlists;
     private readonly ITickerStateStore _store;
+    private readonly IMetadataSearchSnapshotProvider? _snapshotProvider;
     private readonly WatchlistFilterEngine _filters = new();
 
-    public TickerSourceResolver(IMarketDataProvider market, IWatchlistManager watchlists, ITickerStateStore store)
+    public TickerSourceResolver(
+        IMarketDataProvider market,
+        IWatchlistManager watchlists,
+        ITickerStateStore store,
+        IMetadataSearchSnapshotProvider? snapshotProvider = null)
     {
         _market = market ?? throw new ArgumentNullException(nameof(market));
         _watchlists = watchlists ?? throw new ArgumentNullException(nameof(watchlists));
         _store = store ?? throw new ArgumentNullException(nameof(store));
+        _snapshotProvider = snapshotProvider;
     }
 
     /// <summary>
@@ -162,6 +169,55 @@ public sealed class TickerSourceResolver : ITickerSourceResolver
     private async Task<IReadOnlyList<string>> ResolveTagAsync(string tag, CancellationToken ct)
     {
         var display = DisplayBySymbol();
+        if (_snapshotProvider is not null)
+        {
+            var authoritativeLiveTags = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+            foreach (KeyValuePair<string, IFilterableSymbol> entry in display)
+            {
+                if (entry.Key.StartsWith("USR-", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (entry.Value is WatchlistItemViewModel vm ? vm.HasAuthoritativeTag : !string.IsNullOrEmpty(entry.Value.Tag))
+                {
+                    authoritativeLiveTags[entry.Key] = entry.Value.Tag;
+                }
+            }
+
+            MetadataSearchSnapshot snapshot = await _snapshotProvider.GetSnapshotAsync(ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            var matched = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            if (snapshot.TagToSymbols.TryGetValue(tag, out ImmutableHashSet<string>? indexedSymbols))
+            {
+                foreach (string symbol in indexedSymbols)
+                {
+                    if (authoritativeLiveTags.TryGetValue(symbol, out string? liveTag))
+                    {
+                        if (!string.IsNullOrWhiteSpace(liveTag) && WatchlistFilterEngine.ContainsTag(liveTag, tag))
+                        {
+                            matched.Add(symbol);
+                        }
+                    }
+                    else
+                    {
+                        matched.Add(symbol);
+                    }
+                }
+            }
+
+            foreach (KeyValuePair<string, string?> entry in authoritativeLiveTags)
+            {
+                if (!string.IsNullOrWhiteSpace(entry.Value) && WatchlistFilterEngine.ContainsTag(entry.Value, tag))
+                {
+                    matched.Add(entry.Key);
+                }
+            }
+
+            return matched.ToList();
+        }
+
         var result = new List<string>();
         foreach (string ticker in await CandidatesAsync())
         {

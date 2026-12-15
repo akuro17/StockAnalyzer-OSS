@@ -7,6 +7,7 @@ using StockAnalyzer.Core.Models.Screener;
 using StockAnalyzer.Core.Models.Templates;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Screener;
+using StockAnalyzer.Core.Services.Search;
 using StockAnalyzer.Core.Services.Backtest.Evaluation;
 
 namespace StockAnalyzer.Core.ReadOnly;
@@ -84,6 +85,12 @@ public interface IReadOnlyStockAnalyzerGateway
     /// <summary>Stored metadata for <paramref name="symbol"/>, or null when none is stored. Never fetches from an external source.</summary>
     /// <exception cref="DataUnavailableException">The stored file exists but could not be read.</exception>
     Task<TickerMetadata?> GetStoredTickerMetadataAsync(string symbol, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Immutable metadata search snapshot covering all stored metadata files (lightweight fields, tag indices,
+    /// and optionally resident long-text fields). Never fetches from external sources or modifies disk.
+    /// </summary>
+    Task<MetadataSearchSnapshot> GetMetadataSearchSnapshotAsync(CancellationToken cancellationToken = default);
 
     /// <summary>Latest stored bar timestamp (e.g. DuckDB <c>MAX(date)</c>) of <paramref name="symbol"/>, or null when nothing is stored.</summary>
     Task<DateTimeOffset?> GetTimeSeriesLastUpdatedAsync(string symbol, CancellationToken cancellationToken = default);

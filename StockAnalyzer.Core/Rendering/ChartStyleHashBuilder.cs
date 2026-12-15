@@ -52,7 +52,8 @@ public sealed record ChartStyleHashSnapshot(
     string? BackgroundMode = null,
     string? YAxisScaleMode = null,
     decimal? CompactVerticalPaddingPercent = null,
-    string? IndicatorId = null);
+    string? IndicatorId = null,
+    int? LookbackBars = null);
 
 /// <summary>
 /// Builds canonical <c>key=value\n</c> text from resolved logical chart settings and hashes it with <see cref="ContentHash.OfText"/>.
@@ -159,7 +160,7 @@ public static class ChartStyleHashBuilder
             }
         }
 
-        // Sparse extension keys (13 keys): omitted when default/null so legacy styleHash remains bit-for-bit identical.
+        // Sparse extension keys (14 keys): omitted when default/null so legacy styleHash remains bit-for-bit identical.
         if (!string.IsNullOrEmpty(snapshot.StartDate))
         {
             AppendLine(sb, "startDate", snapshot.StartDate);
@@ -228,6 +229,11 @@ public static class ChartStyleHashBuilder
         if (!string.IsNullOrEmpty(snapshot.IndicatorId))
         {
             AppendLine(sb, "indicatorId", snapshot.IndicatorId);
+        }
+
+        if (snapshot.LookbackBars is { } lookbackBars)
+        {
+            AppendIntLine(sb, "lookbackBars", lookbackBars);
         }
 
         return sb.ToString();

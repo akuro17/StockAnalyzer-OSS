@@ -710,6 +710,7 @@
                         <MenuItem Header="{l:Localize TickerList_Columns}" 
                                   Command="{Binding ShowColumnChooserCommand}"/>
                         <MenuItem Header="{l:Localize TickerList_SyncSelected}" 
+                                  AutomationProperties.AutomationId="GridMenu_SyncSelected"
                                   Command="{Binding SyncSelectedTickersCommand}" ToolTip.Tip="{Binding StorageDisabledToolTip}" ToolTip.ShowOnDisabled="True"/>
                         
                         <Separator />

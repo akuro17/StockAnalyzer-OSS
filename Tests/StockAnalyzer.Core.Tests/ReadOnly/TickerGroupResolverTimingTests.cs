@@ -14,6 +14,7 @@ using StockAnalyzer.Core.Models.Templates;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Backtest.Evaluation;
+using StockAnalyzer.Core.Services.Search;
 using Xunit;
 
 namespace StockAnalyzer.Core.Tests.ReadOnly;
@@ -62,6 +63,9 @@ public sealed class TickerGroupResolverTimingTests
 
         public Task<TickerMetadata?> GetStoredTickerMetadataAsync(string symbol, CancellationToken cancellationToken = default)
             => Task.FromResult<TickerMetadata?>(_metadata);
+
+        public Task<MetadataSearchSnapshot> GetMetadataSearchSnapshotAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(MetadataSearchSnapshot.Empty);
 
         public Task<IReadOnlyList<CandleData>> GetCandlesAsync(string symbol, TimeFrame timeFrame, int count, CancellationToken cancellationToken = default)
             => Task.FromResult<IReadOnlyList<CandleData>>(_candles);

@@ -167,6 +167,9 @@ Data/
 Explore the technical guides, reference manuals, and mathematical specifications (also hosted on the [StockAnalyzer OSS Documentation Site](https://akuro17.github.io/)):
 
 ### User Guides & Configuration
+- [Getting Started (5-Step Quick Start)](docs/getting-started.md) — First launch, data sync, charting, screening, and backtesting in five steps, plus a task-based settings lookup.
+- [GUI Workflows Guide](docs/ui-workflows-guide.md) — Day-to-day desktop operations across charts, tabs, detached windows, Indicator Manager, DSL Workbench, Screener, Backtest, Portfolio, and Notes.
+- [Pattern Screening Guide](docs/pattern-screening-guide.md) — Candlestick, geometric, harmonic, Elliott Wave, and causal market-structure (`BOS`/`CHoCH`) pattern screening reference.
 - [Add Ticker and Sync Guide](docs/add-ticker-and-sync.md) — Step-by-step instructions for adding tickers via **Tools > Add Ticker** (or bulk CSV/TXT import) and monitoring downloads in **Sync Progress**.
 - [Chart Drawing Tools Guide](docs/DRAWING_TOOLS_GUIDE.md) — Interactive drawing shortcuts, editing controls, analytical parameters, and custom icon stamps under `Data/Drawings/Icon/`.
 - [Training and Reinforcement Learning Guide](docs/TRAINING_AND_REINFORCEMENT_LEARNING_GUIDE.md) — Configuration and output artifact reference for **Training Wizard**, **Reinforcement Learning**, and **Portfolio Reinforcement Learning**.

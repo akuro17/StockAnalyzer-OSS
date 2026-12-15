@@ -34,7 +34,7 @@ internal sealed class ScreenerCatalog
         _items = new Lazy<Items>(() => Items.Build(catalogProvider.GetCatalogItemsForScreener(factory, includeFiledColumns: true)));
     }
 
-    /// <summary>Columns a condition can use, in catalogue order. A text column (Sector, Industry, Region, Name, Tag) is compared with text, every other one with a number.</summary>
+    /// <summary>Columns a condition can use, in catalogue order. A text column (Sector, Industry, Region, Name, Short Name, Business Summary, Notes, Reminder, Tag) is compared with text, every other one with a number.</summary>
     public IReadOnlyList<ScreenerCatalogName> Columns => _items.Value.ColumnItems
         .Where(item => _items.Value.Evaluable.Contains(item.ShortName))
         .Select(item => ToName(item, IsTextColumn(item.ShortName))).ToList();
@@ -74,7 +74,7 @@ internal sealed class ScreenerCatalog
 
     /// <summary>True when the column named <paramref name="name"/> holds text (compared with Equal, NotEqual, Contains or DoesNotContain).</summary>
     public static bool IsTextColumn(string name)
-        => ScreenerTextFields.Names.Any(text => string.Equals(text, name, StringComparison.OrdinalIgnoreCase));
+        => ScreenerTextFields.Resolve(name) is not null;
 
     /// <summary>The side of a condition that reads <paramref name="column"/>: the short name is the lookup key and the description is left out (see the type remarks).</summary>
     public static ScreenerIndicatorSideConfig ColumnSide(ScreenerCatalogItem column, int offset)

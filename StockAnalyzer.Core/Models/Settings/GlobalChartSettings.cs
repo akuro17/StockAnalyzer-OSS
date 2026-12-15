@@ -546,6 +546,10 @@ public sealed record GlobalChartSettings
 /// <summary>
 /// GS-7-1: AOT-compatible JSON serialization context for settings.
 /// </summary>
+[JsonSourceGenerationOptions(
+    WriteIndented = true,
+    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    PropertyNameCaseInsensitive = true)]
 [JsonSerializable(typeof(GlobalChartSettings))]
 [JsonSerializable(typeof(ChartExportExtensionSettings))]
 internal partial class GlobalChartSettingsJsonContext : JsonSerializerContext

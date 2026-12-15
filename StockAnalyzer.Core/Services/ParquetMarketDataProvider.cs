@@ -35,6 +35,7 @@ public class ParquetMarketDataProvider : IMarketDataProvider
     private readonly string _metadataPath;
     private readonly string? _tickerListPath;
     private readonly ResiliencePipeline _resiliencePipeline;
+    private readonly Search.IMetadataSearchSnapshotInvalidator? _metadataSearchSnapshotInvalidator;
 
     // Low-allocation cache for ticker metadata (Sector/Industry) with TTL
     private readonly ConcurrentDictionary<string, (TickerMetadata Meta, DateTime Timestamp)> _metadataCache = new(StringComparer.OrdinalIgnoreCase);
@@ -288,11 +289,13 @@ public class ParquetMarketDataProvider : IMarketDataProvider
         IPythonService pythonService,
         IOptions<MarketDataSettings> settings,
         ILogger<ParquetMarketDataProvider>? logger = null,
-        Common.IDataStorageState? dataStorageState = null)
+        Common.IDataStorageState? dataStorageState = null,
+        Search.IMetadataSearchSnapshotInvalidator? metadataSearchSnapshotInvalidator = null)
     {
         _dbManager = dbManager;
         _pythonService = pythonService;
         _logger = logger ?? NullLogger<ParquetMarketDataProvider>.Instance;
+        _metadataSearchSnapshotInvalidator = metadataSearchSnapshotInvalidator;
 
         // Fail-Fast: Validate settings immediately
         settings.Value.Validate();
@@ -1432,6 +1435,8 @@ public class ParquetMarketDataProvider : IMarketDataProvider
                             Common.BestEffortFile.TryDelete(dotAliasPath);
                         }
                     }
+
+                    _metadataSearchSnapshotInvalidator?.Invalidate();
                 }
                 else
                 {
@@ -1753,6 +1758,7 @@ public class ParquetMarketDataProvider : IMarketDataProvider
             _metadataCache.TryRemove(canonical, out _);
         }
         _metadataCache.TryRemove(ticker.Trim(), out _);
+        _metadataSearchSnapshotInvalidator?.Invalidate();
     }
 
     /// <summary>
@@ -1771,6 +1777,7 @@ public class ParquetMarketDataProvider : IMarketDataProvider
         _userTags.TryRemove(canonical, out _);
         _metadataCache.TryRemove(canonical, out _);
         Common.BestEffortFile.TryDelete(path);
+        _metadataSearchSnapshotInvalidator?.Invalidate();
         return !File.Exists(path);
     }
 

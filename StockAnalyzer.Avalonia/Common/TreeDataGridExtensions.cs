@@ -618,6 +618,7 @@ public static class TreeDataGridExtensions
                     return CreateColoredColumn(header, memberName, width);
                 }
                 bool isText = memberName == "LongBusinessSummary" ||
+                              memberName == "ShortName" ||
                               memberName == "Region" ||
                               memberName == "QuoteType" ||
                               memberName == "ExchangeTimezoneName" ||

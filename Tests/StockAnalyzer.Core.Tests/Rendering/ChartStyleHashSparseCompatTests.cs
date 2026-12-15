@@ -59,6 +59,7 @@ public sealed class ChartStyleHashSparseCompatTests
             YAxisScaleMode = "IndicatorAuto",
             CompactVerticalPaddingPercent = 5.0m,
             IndicatorId = null,
+            LookbackBars = null,
         };
 
         string legacyText = ChartStyleHashBuilder.BuildCanonicalText(legacy);
@@ -69,6 +70,7 @@ public sealed class ChartStyleHashSparseCompatTests
         Assert.DoesNotContain("startDate=", legacyText, StringComparison.Ordinal);
         Assert.DoesNotContain("seriesType=", legacyText, StringComparison.Ordinal);
         Assert.DoesNotContain("compactVerticalPaddingPercent=", legacyText, StringComparison.Ordinal);
+        Assert.DoesNotContain("lookbackBars=", legacyText, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -104,6 +106,19 @@ public sealed class ChartStyleHashSparseCompatTests
             Assert.NotEqual(baselineHash, hash);
             Assert.True(seenHashes.Add(hash), $"Duplicate hash produced for fragment: {expectedFragment}");
         }
+    }
+
+    [Fact]
+    public void LookbackBars_WhenNonNull_ChangesCanonicalTextAndHash()
+    {
+        ChartStyleHashSnapshot baseline = CreateLegacyBaselineSnapshot();
+        ChartStyleHashSnapshot withLookback = baseline with { LookbackBars = 200 };
+
+        string text = ChartStyleHashBuilder.BuildCanonicalText(withLookback);
+        Assert.Contains("lookbackBars=200\n", text, StringComparison.Ordinal);
+        Assert.NotEqual(
+            ChartStyleHashBuilder.ComputeHash(baseline),
+            ChartStyleHashBuilder.ComputeHash(withLookback));
     }
 
     [Fact]

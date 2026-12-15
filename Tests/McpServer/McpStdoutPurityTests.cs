@@ -22,7 +22,7 @@ public sealed class McpStdoutPurityTests
     private static readonly TimeSpan SessionTimeout = TimeSpan.FromSeconds(90);
     private static readonly string[] Tools =
     {
-        "sa_list_tickers", "sa_list_ticker_groups", "sa_get_candles", "sa_get_ticker_metadata", "sa_get_capabilities", "sa_get_settings",
+        "sa_list_tickers", "sa_search_tickers", "sa_list_ticker_groups", "sa_get_candles", "sa_get_ticker_metadata", "sa_get_capabilities", "sa_get_settings",
         "sa_calculate_indicators", "sa_calculate_indicators_batch", "sa_get_portfolio_summary", "sa_analyze_portfolio_risk", "sa_search_notes", "sa_list_upcoming_catalysts", "sa_get_active_workspace", "sa_get_chart_drawings", "sa_run_screener", "sa_list_templates", "sa_run_backtest", "sa_calculate_reverse_watch", "sa_calculate_chart_series",
         "sa_check_portfolio_rl_preflight", "sa_check_rl_playback_preflight", "sa_calculate_relative_performance", "sa_calculate_cross_asset_stats", "sa_calculate_market_breadth", "sa_filter_tickers", "sa_optimize_backtest", "sa_run_walk_forward_analysis",
         "sa_run_portfolio_backtest",
@@ -115,6 +115,7 @@ public sealed class McpStdoutPurityTests
             (78, McpTestSupport.CallMessage(78, "sa_query_company_master", """{"symbol":"NOSUCH"}""")),
             (79, McpTestSupport.CallMessage(79, "sa_list_index_constituents", """{"indexCode":"NOSUCH"}""")),
             (80, McpTestSupport.CallMessage(80, "sa_calculate_local_market_cap", """{"symbols":["NOSUCH"]}""")),
+            (81, McpTestSupport.CallMessage(81, "sa_search_tickers", """{"query":"NOSUCH"}""")),
             (24, McpTestSupport.CallMessage(24, "sa_calculate_chart_series", """{"symbol":"NOSUCH","timeFrame":"D1","chartType":"HeikinAshi"}""")),
             (25, McpTestSupport.CallMessage(25, "sa_check_portfolio_rl_preflight", """{"symbols":["NOSUCH1","NOSUCH2"]}""")),
             (26, McpTestSupport.CallMessage(26, "sa_check_rl_playback_preflight", """{"modelId":"NOSUCH"}""")),

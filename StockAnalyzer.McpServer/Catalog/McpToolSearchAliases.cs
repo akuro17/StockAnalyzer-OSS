@@ -103,6 +103,9 @@ internal static class McpToolSearchAliases
                 "net_shares", "jquants", "valuation", "decimal"),
             ["sa_export_chart_images"] = Aliases(
                 "export", "charts", "batch", "png", "images", "save", "manifest"),
+            ["sa_search_tickers"] = Aliases(
+                "search", "fulltext", "business_summary", "summary", "company_description",
+                "tag", "reminder", "notes", "hashtags", "snippet", "keyword"),
         };
 
         return map.ToFrozenDictionary(StringComparer.Ordinal);

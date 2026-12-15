@@ -30,13 +30,13 @@ StockAnalyzer's drawing engine is optimized for high responsiveness and fluid in
 
 | Shortcut / Action | Tool Types | Description |
 |---|---|---|
-| **`Enter`**<br>_or_ **Double-Click** | Variable-Length Tools<br>_(Polyline, NURBS, Elliott Wave, Clothoid Arrow, Curve Text)_ | Finalizes the shape with current control points and commits the object. Duplicate consecutive endpoints from rapid clicking are automatically cleaned. |
+| **`Enter`**<br>_or_ **Double-Click** | Variable-Length Tools<br>_(Polyline, NURBS [smooth curve], Elliott Wave, Clothoid Arrow [gradually curved arrow], Curve Text)_ | Finalizes the shape with current control points (the draggable anchor handles of a shape) and commits the object. Duplicate consecutive endpoints from rapid clicking are automatically cleaned. |
 | **`Ctrl + Click`**<br>_or_ **`Ctrl` Key**<br>_or_ **`Escape`** | Any Drawing Tool | **Cancels in-progress drawing** and immediately returns the active tool to **Pointer** mode without leaving ghost points. |
 | **`Shift + Left-Click`** | Existing Object | **Quick Delete**: Clicking directly on an existing unselected or selected object immediately deletes it (locked objects are protected). |
 
 ### Magnet Snapping & Viewport Navigation
 
-- **Magnet Snap**: Automatically snaps control points to the nearest candle price levels (**Open**, **High**, **Low**, **Close**) when drawing or dragging handles near candles.
+- **Magnet Snap**: Automatically snaps control points (draggable anchor handles) to the nearest candle price levels (**Open**, **High**, **Low**, **Close**) when drawing or dragging handles near candles.
 - **Mouse Wheel**: Smooth horizontal chart scrolling.
 - **`Ctrl + Mouse Wheel`**: Zoom in and zoom out centered on the cursor position.
 - **Handle Precedence**: When pointing near an existing shape's control handle, handle manipulation takes precedence over starting a new drawing.
@@ -169,3 +169,11 @@ Double-clicking a placed analytical drawing opens its parameter settings dialog 
 ## 5. Related Mathematical Specifications
 
 Manual annotations and Elliott Wave / harmonic / pattern drawings complement StockAnalyzer's automated [chart pattern mathematical definitions](ChartPatterns/00_COMMON_MATHEMATICAL_DEFINITIONS.md).
+
+---
+
+## 6. Next Steps & Related References
+
+- **Chart & visual configuration**: [03. Chart & Visual Settings](ReferenceManual/03_chart_and_visual_settings.md).
+- **Automated pattern catalog**: [Chart Patterns & Market Structure](ChartPatterns/README.md).
+- **Load more symbols first**: [Adding Tickers & Sync](add-ticker-and-sync.md).

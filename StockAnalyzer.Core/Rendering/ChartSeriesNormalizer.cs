@@ -8,7 +8,7 @@ namespace StockAnalyzer.Core.Rendering;
 /// </summary>
 public enum ChartNormalizationMode
 {
-    /// <summary>Raw close prices without normalization.</summary>
+    /// <summary>Raw close prices without normalization (preserves synthetic zero or negative prices as-is).</summary>
     None = 0,
 
     /// <summary>Indexed to 100 at the first drawn bar: 100 + ((Close - BaseClose) * 100 / BaseClose).</summary>
@@ -55,6 +55,7 @@ public static class ChartSeriesNormalizer
 
     /// <summary>
     /// Normalizes the close values of <paramref name="drawn"/> into <paramref name="destination"/> using decimal arithmetic.
+    /// When <paramref name="mode"/> is <see cref="ChartNormalizationMode.None"/>, raw close values (including synthetic zero or negative prices) are copied as-is.
     /// When the returned result has <see cref="ChartNormalizationResult.IsSuccess"/> equal to <c>false</c>,
     /// the contents of <paramref name="destination"/> are undefined and must not be read.
     /// </summary>
@@ -70,9 +71,12 @@ public static class ChartSeriesNormalizer
             throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unknown chart normalization mode.");
         }
 
-        if (minBarsToRender < 2)
+        if (minBarsToRender < AiChartLayoutOptions.DefaultMinBarsToRender)
         {
-            throw new ArgumentOutOfRangeException(nameof(minBarsToRender), minBarsToRender, "Minimum bars to render must be at least 2.");
+            throw new ArgumentOutOfRangeException(
+                nameof(minBarsToRender),
+                minBarsToRender,
+                $"Minimum bars to render must be at least {AiChartLayoutOptions.DefaultMinBarsToRender}.");
         }
 
         if (requestedBarCount is < 1)

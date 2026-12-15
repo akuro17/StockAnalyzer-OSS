@@ -5128,7 +5128,7 @@ definition:
     - subject: ChartImageExportOptions
       value: 'DTO specifying `Format`, `Scale`, `SizeMode`, `Quality` (`ChartImageExportLimits.DefaultQuality = 90`; `1-100` in service, `10-100` in UI), `ThemeMode`, `OverrideThemeColors`, visual header banner toggles, `EmbedFileMetadata`, `IncludeCrosshair`, `UseTransparentBackground` (PNG/WebP alpha background), `IndicatorYAxisScaleMode`, `CustomWidth`/`CustomHeight` (direct pixel canvas dimensions with `Scale = 1.0f` and automatic layout/transform reflow; `MaxDimensionLimit = 8192`), and optional `CrosshairAnchor`.'
     - subject: ChartImageMetadata
-      value: 'DTO holding `Symbol`, `CompanyName`, `Timeframe`, `StartDate`, `EndDate`, `IndicatorsSummary`, `GeneratedAt` (OS-local `DateTime.Now`, rendered with explicit `(zzz)` offset in header watermark), `ApplicationName`, `Version`, `DetailedJson`, and optional headless export fields (`Style`, `StyleHash`, `DataAsOf`).'
+      value: 'DTO holding `Symbol`, `CompanyName`, `Timeframe`, `StartDate`, `EndDate` (exchange-local calendar dates without timezone conversion), `IndicatorsSummary`, `GeneratedAt` (OS-local `DateTime.Now`, rendered with explicit `(zzz)` offset in header watermark), `ApplicationName`, `Version`, `DetailedJson`, and optional headless export fields (`Style`, `StyleHash`, `DataAsOf`).'
   - subject: Core Services & Encoders (`StockAnalyzer.Core.Services.Export` & Headless Rendering)
     items:
     - subject: ChartExportAspectRatioCalculator

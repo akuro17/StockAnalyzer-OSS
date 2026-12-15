@@ -21,7 +21,7 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
     {
         public static readonly HashSet<string> ExcludedFieldKeys = new(StringComparer.OrdinalIgnoreCase)
         {
-            "IsChecked", "Symbol", "Name", "LongBusinessSummary"
+            "IsChecked", "Symbol", "Name"
         };
 
         private readonly Guid _id;

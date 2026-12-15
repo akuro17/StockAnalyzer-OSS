@@ -60,9 +60,9 @@ public sealed class McpToolsetAndResponseFormatTests : IDisposable
     {
         McpServerRuntime full = CreateRuntime();
         string[] allReadOnlyNames = full.Tools.Tools.Select(t => t.Tool.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray();
-        Assert.Equal(58, allReadOnlyNames.Length);
+        Assert.Equal(59, allReadOnlyNames.Length);
         Assert.Equal(8, McpToolsetCatalog.Profiles.Count);
-        Assert.Equal(16, McpToolsetCatalog.Profiles["core"].Count);
+        Assert.Equal(17, McpToolsetCatalog.Profiles["core"].Count);
         Assert.Equal(6, McpToolsetCatalog.Profiles["backtest"].Count);
         Assert.Equal(6, McpToolsetCatalog.Profiles["technical"].Count);
         Assert.Equal(10, McpToolsetCatalog.Profiles["technical-extended"].Count);
@@ -210,19 +210,19 @@ public sealed class McpToolsetAndResponseFormatTests : IDisposable
         Assert.Equal(McpToolsetCatalog.Profiles["core"].OrderBy(n => n, StringComparer.Ordinal).ToArray(), coreNames);
 
         McpServerRuntime coreAndMl = CreateRuntime(toolsets: new[] { "core", "ml" });
-        Assert.Equal(20, coreAndMl.Tools.Tools.Count);
+        Assert.Equal(21, coreAndMl.Tools.Tools.Count);
 
         McpServerRuntime coreWithExecAndDisc = CreateRuntime(enableExecution: true, enableDiscussion: true, toolsets: new[] { "core" });
-        Assert.Equal(16 + 9 + 9, coreWithExecAndDisc.Tools.Tools.Count);
+        Assert.Equal(17 + 9 + 9, coreWithExecAndDisc.Tools.Tools.Count);
 
         McpServerRuntime pairTradingOnly = CreateRuntime(toolsets: new[] { "pair-trading" });
         Assert.Equal(4, pairTradingOnly.Tools.Tools.Count);
 
         McpServerRuntime allExplicit = CreateRuntime(toolsets: new[] { "all" });
-        Assert.Equal(58, allExplicit.Tools.Tools.Count);
+        Assert.Equal(59, allExplicit.Tools.Tools.Count);
 
         McpServerRuntime coreWithChartExport = CreateRuntime(toolsets: new[] { "core" }, enableChartExport: true);
-        Assert.Equal(16 + 1, coreWithChartExport.Tools.Tools.Count);
+        Assert.Equal(17 + 1, coreWithChartExport.Tools.Tools.Count);
         RegisteredTool exportRegistered = Assert.Single(coreWithChartExport.Tools.Tools, t => t.Tool.Name == "sa_export_chart_images");
         Assert.Equal(McpToolsetCatalog.TechnicalProfile, McpToolsetCatalog.ProfileOf(exportRegistered.Tool));
     }
@@ -311,7 +311,7 @@ public sealed class McpToolsetAndResponseFormatTests : IDisposable
 
             using JsonDocument list = await Ask("""{"jsonrpc":"2.0","id":1,"method":"tools/list"}""");
             string[] names = list.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray().Select(t => t.GetProperty("name").GetString()!).ToArray();
-            Assert.Equal(16, names.Length);
+            Assert.Equal(17, names.Length);
             Assert.Contains("sa_get_settings", names);
             Assert.DoesNotContain("sa_run_backtest", names);
 

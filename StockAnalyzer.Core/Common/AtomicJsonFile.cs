@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 using System.Threading.Tasks;
 
 namespace StockAnalyzer.Core.Common;
@@ -47,7 +48,20 @@ public static class AtomicJsonFile
     /// then atomically replaces (or creates) the target. Exceptions propagate to the caller,
     /// which retains its own try/catch for feature-specific error logging.
     /// </summary>
-    public static async Task SaveAsync<T>(string filePath, T data, JsonSerializerOptions? options = null, bool preserveBackup = false)
+    public static Task SaveAsync<T>(string filePath, T data, JsonSerializerOptions? options = null, bool preserveBackup = false)
+        => SaveAsyncCore(filePath, stream => JsonSerializer.SerializeAsync(stream, data, options), preserveBackup);
+
+    /// <summary>
+    /// Source-generated AOT overload of <see cref="SaveAsync{T}(string, T, JsonSerializerOptions?, bool)"/>
+    /// using <see cref="JsonTypeInfo{T}"/>.
+    /// </summary>
+    public static Task SaveAsync<T>(string filePath, T data, JsonTypeInfo<T> jsonTypeInfo, bool preserveBackup = false)
+    {
+        ArgumentNullException.ThrowIfNull(jsonTypeInfo);
+        return SaveAsyncCore(filePath, stream => JsonSerializer.SerializeAsync(stream, data, jsonTypeInfo), preserveBackup);
+    }
+
+    private static async Task SaveAsyncCore(string filePath, Func<FileStream, Task> serializeAsync, bool preserveBackup)
     {
         string tempPath = $"{filePath}.{Guid.NewGuid():N}{TemporarySuffix}";
         try
@@ -60,7 +74,7 @@ public static class AtomicJsonFile
 
             using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, StreamBufferSize, useAsync: true))
             {
-                await JsonSerializer.SerializeAsync(stream, data, options);
+                await serializeAsync(stream);
             }
 
             Commit(tempPath, filePath, preserveBackup ? null : filePath + BackupSuffix, File.Replace);
@@ -131,5 +145,16 @@ public static class AtomicJsonFile
     {
         using var stream = OpenForRead(filePath);
         return await JsonSerializer.DeserializeAsync<T>(stream, options);
+    }
+
+    /// <summary>
+    /// Source-generated AOT overload of <see cref="LoadAsync{T}(string, JsonSerializerOptions?)"/>
+    /// using <see cref="JsonTypeInfo{T}"/>.
+    /// </summary>
+    public static async Task<T?> LoadAsync<T>(string filePath, JsonTypeInfo<T> jsonTypeInfo)
+    {
+        ArgumentNullException.ThrowIfNull(jsonTypeInfo);
+        using var stream = OpenForRead(filePath);
+        return await JsonSerializer.DeserializeAsync(stream, jsonTypeInfo);
     }
 }

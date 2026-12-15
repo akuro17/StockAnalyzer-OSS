@@ -147,6 +147,43 @@ public sealed class IndicatorImageExportServiceTests
         Assert.Equal(expectedHeight, panel.Height, 3);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void ChartLayoutProviderBase_SubPanelsWithoutMainWindow_StayWithinVerticalMargins(int panelCount)
+    {
+        var (_, _, _, _, settings) = CreateIndicatorContext();
+        var subIndicators = Enumerable.Range(0, panelCount)
+            .Select(i => new CoreIndicatorSettings
+            {
+                Id = $"sub_{i}",
+                DisplayName = $"Sub_{i}",
+                TypeEnum = IndicatorType.RSI,
+                IsEnabled = true,
+                IsOverlay = false,
+                Color = settings[1].Color,
+                Thickness = 2.0
+            })
+            .ToList();
+        var bounds = new Rect(0, 0, 800, 400);
+
+        var layout = ChartLayoutService.CreateLayout(
+            bounds,
+            ChartType.Candlestick,
+            subIndicators,
+            showIndicators: true,
+            isMainWindowVisible: false);
+
+        Assert.Equal(panelCount, layout.PanelAreas.Count);
+        Assert.Equal(bounds.Y + layout.MarginTop, layout.PanelAreas[0].Top, 6);
+        Assert.True(layout.PanelAreas[^1].Bottom <= bounds.Y + bounds.Height - layout.MarginBottom + 1e-6);
+        Assert.Equal(bounds.Y + bounds.Height - layout.MarginBottom, layout.PanelAreas[^1].Bottom, 6);
+        if (panelCount == 2)
+        {
+            Assert.Equal(ChartTheme.PanelGap, layout.PanelAreas[1].Top - layout.PanelAreas[0].Bottom, 6);
+        }
+    }
+
     [Fact]
     public async Task RenderSingleIndicatorImageAsync_SubPanelTransparentPng_HasTransparentBackgroundAndDrawnPixels()
     {

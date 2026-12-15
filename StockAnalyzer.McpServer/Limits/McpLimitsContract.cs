@@ -121,7 +121,7 @@ public static class McpLimitsContract
         Band(nameof(McpLimits.MaxTickersPerPage), limits.MaxTickersPerPage, 1, 5000);
         Band(nameof(McpLimits.DefaultTickerPageSize), limits.DefaultTickerPageSize, 1, limits.MaxTickersPerPage);
         Band(nameof(McpLimits.MaxGroupNodes), limits.MaxGroupNodes, 1, 5000);
-        Band(nameof(McpLimits.MaxFilterEvaluationSymbols), limits.MaxFilterEvaluationSymbols, 1, 5000);
+        Band(nameof(McpLimits.MaxFilterEvaluationSymbols), limits.MaxFilterEvaluationSymbols, 1, 10000);
         Band(nameof(McpLimits.MaxInlineFilterRules), limits.MaxInlineFilterRules, 1, 128);
         Band(nameof(McpLimits.MaxEquityCurvePoints), limits.MaxEquityCurvePoints, 1, 50000);
         Band(nameof(McpLimits.MaxDrawdownEpisodes), limits.MaxDrawdownEpisodes, 1, 50);

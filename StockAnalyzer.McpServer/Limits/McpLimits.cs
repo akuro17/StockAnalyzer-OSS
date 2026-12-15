@@ -14,8 +14,9 @@ namespace StockAnalyzer.McpServer.Limits;
 public sealed class McpLimits
 {
     public const string SectionName = "AiIntegration";
+    public const int DefaultMaxCandlesPerRequest = 10000;
 
-    public int MaxCandlesPerRequest { get; set; } = 10000;
+    public int MaxCandlesPerRequest { get; set; } = DefaultMaxCandlesPerRequest;
 
     public int DefaultCandleCount { get; set; } = 200;
 
@@ -166,7 +167,7 @@ public sealed class McpLimits
     public int MaxGroupNodes { get; set; } = 500;
 
     /// <summary>Most symbols a Tickers-tab filter is evaluated on; more is LIMIT_EXCEEDED (the list is never cut).</summary>
-    public int MaxFilterEvaluationSymbols { get; set; } = 1000;
+    public int MaxFilterEvaluationSymbols { get; set; } = 5000;
 
     /// <summary>Most rules one sa_filter_tickers call evaluates; more is LIMIT_EXCEEDED (the list is never cut).</summary>
     public int MaxInlineFilterRules { get; set; } = 32;

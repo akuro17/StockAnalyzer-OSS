@@ -24,6 +24,10 @@ namespace StockAnalyzer.Avalonia.Views.Chart.Renderers;
 /// </summary>
 public sealed class ChartRenderPipeline : IDisposable
 {
+    // Divide by 20 (5% padding) rather than multiplying by 0.05m so large decimal magnitudes do not overflow.
+    private const decimal StandaloneOverlayPaddingDivisor = 20m;
+    private const decimal StandaloneOverlayFlatFallbackPadding = 1m;
+
     private readonly BackgroundRenderer _backgroundRenderer;
     private readonly TrainingPeriodRenderer _trainingPeriodRenderer = new();
     private readonly AttentionHeatmapRenderer _attentionHeatmapRenderer = new();
@@ -989,7 +993,9 @@ public sealed class ChartRenderPipeline : IDisposable
     /// Renders a single technical indicator onto the canvas without drawing the main price series,
     /// other indicators, or drawing objects. Sub-window indicators fill the dedicated panel area;
     /// overlay indicators render in the main chart area using either auto-scaled indicator bounds
-    /// (with 5% vertical padding) or the snapshot price range.
+    /// (price-area preview padding of 5% of span, or 5% of magnitude / 1m when flat, contrasting with
+    /// Core's 10% / 0.05m oscillator-parity flat padding in <c>AiChartPriceRange.ComputeStandaloneIndicatorRange</c>)
+    /// or the snapshot price range. On arithmetic overflow, auto-scaling safely falls back to the snapshot price range.
     /// </summary>
     public void ExecuteSingleIndicator(
         SKCanvas canvas,
@@ -1050,7 +1056,9 @@ public sealed class ChartRenderPipeline : IDisposable
             try
             {
                 decimal span = indMax - indMin;
-                decimal pad = span > 0m ? span * 0.05m : (indMax != 0m ? Math.Abs(indMax) * 0.05m : 1m);
+                decimal pad = span > 0m
+                    ? span / StandaloneOverlayPaddingDivisor
+                    : (indMax != 0m ? Math.Abs(indMax / StandaloneOverlayPaddingDivisor) : StandaloneOverlayFlatFallbackPadding);
                 decimal candidateMin = indMin - pad;
                 decimal candidateMax = indMax + pad;
                 _ = candidateMax - candidateMin;
@@ -1060,6 +1068,7 @@ public sealed class ChartRenderPipeline : IDisposable
             }
             catch (OverflowException)
             {
+                // Fall back to the caller's snapshot price range when indicator bounds overflow decimal arithmetic.
                 overrideMin = null;
                 overrideMax = null;
             }

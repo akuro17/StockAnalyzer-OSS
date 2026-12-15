@@ -768,7 +768,7 @@ public class ScreenerServiceTests : IDisposable
 
         // Act 2: Verify ALL 93 Watchlist columns using their exact UI DisplayNames
         var stringColumns = new HashSet<string> {
-            "IsChecked", "Symbol", "Name", "Sector", "Industry", "Country", "Region", "Exchange", "QuoteType", "Currency", "FinancialCurrency",
+            "IsChecked", "Symbol", "Name", "ShortName", "Sector", "Industry", "Country", "Region", "Exchange", "QuoteType", "Currency", "FinancialCurrency",
             "LongBusinessSummary", "City", "State", "Zip", "Website", "Phone", "Address1", "Address2", "FullTimeEmployees",
             "ExDividendDate", "LastFiscalYearEnd", "MostRecentQuarter", "ExchangeTimezoneName", "ExchangeTimezoneShortName", "GmtOffSetMilliseconds", "RecommendationKey",
             "LastUpdatedUtc", "FetchedAtUtc", "MetadataLastUpdated", "Tag", "Notes", "Reminder", "CustomGroup"
@@ -835,5 +835,43 @@ public class ScreenerServiceTests : IDisposable
 
             Assert.Equal(sortedShortNames, shortNames);
         }
+    }
+
+    [Fact]
+    public void ScreenerTextFields_ResolvesAndEvaluatesExpandedTextColumns()
+    {
+        Assert.Equal(9, ScreenerTextFields.Names.Count);
+        Assert.Equal(ScreenerTextFields.ShortName, ScreenerTextFields.Resolve("ShortName"));
+        Assert.Equal(ScreenerTextFields.ShortName, ScreenerTextFields.Resolve("Short Name"));
+        Assert.Equal(ScreenerTextFields.LongBusinessSummary, ScreenerTextFields.Resolve("LongBusinessSummary"));
+        Assert.Equal(ScreenerTextFields.LongBusinessSummary, ScreenerTextFields.Resolve("Business Summary"));
+        Assert.Equal(ScreenerTextFields.Notes, ScreenerTextFields.Resolve("Notes"));
+        Assert.Equal(ScreenerTextFields.Reminder, ScreenerTextFields.Resolve("Reminder"));
+
+        var meta = new TickerMetadata(
+            ShortName: "NVIDIA Corp.",
+            LongName: "NVIDIA Corporation",
+            Region: "US",
+            Sector: "Technology",
+            Industry: "Semiconductors",
+            Currency: "USD")
+        {
+            LongBusinessSummary = "Designs GPUs and AI accelerators for data centers.",
+            Notes = "Watch margin expansion in data center segment",
+            Reminder = "Check Q4 guidance",
+            Tag = "AI, Semiconductor"
+        };
+
+        Assert.Equal("NVIDIA Corp.", ScreenerTextFields.GetValue(meta, "Short Name"));
+        Assert.Equal(meta.LongBusinessSummary, ScreenerTextFields.GetValue(meta, "Business Summary"));
+        Assert.Equal(meta.Notes, ScreenerTextFields.GetValue(meta, "Notes"));
+        Assert.Equal(meta.Reminder, ScreenerTextFields.GetValue(meta, "Reminder"));
+
+        Assert.True(ScreenerTextFields.IsMet(ComparisonOperator.Contains, "Business Summary", ScreenerTextFields.GetValue(meta, "Business Summary"), "accelerators"));
+        Assert.True(ScreenerTextFields.IsMet(ComparisonOperator.Contains, "Short Name", ScreenerTextFields.GetValue(meta, "Short Name"), "nvidia"));
+        Assert.True(ScreenerTextFields.IsMet(ComparisonOperator.Contains, "Notes", ScreenerTextFields.GetValue(meta, "Notes"), "margin"));
+        Assert.True(ScreenerTextFields.IsMet(ComparisonOperator.Contains, "Reminder", ScreenerTextFields.GetValue(meta, "Reminder"), "Q4"));
+        Assert.True(ScreenerTextFields.IsMet(ComparisonOperator.Contains, "Tag", ScreenerTextFields.GetValue(meta, "Tag"), "Semiconductor"));
+        Assert.False(ScreenerTextFields.IsMet(ComparisonOperator.Contains, "Tag", ScreenerTextFields.GetValue(meta, "Tag"), "Semi"));
     }
 }

@@ -101,6 +101,12 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<Services.Export.IIndicatorImageExportService>(sp => sp.GetRequiredService<Services.Export.ChartImageExportService>());
         services.AddSingleton<ITickerSyncService, Services.TickerSyncService>();
         services.AddSingleton<Core.Services.IReadOnlyParquetConnectionPool, Core.Services.ReadOnlyDuckDbConnectionPool>();
+        services.AddSingleton<Core.Services.Search.DuckDbMetadataSearchSnapshotProvider>();
+        services.AddSingleton<Core.Services.Search.IMetadataSearchSnapshotProvider>(sp =>
+            sp.GetRequiredService<Core.Services.Search.DuckDbMetadataSearchSnapshotProvider>());
+        services.AddSingleton<Core.Services.Search.IMetadataSearchSnapshotInvalidator>(sp =>
+            sp.GetRequiredService<Core.Services.Search.DuckDbMetadataSearchSnapshotProvider>());
+        services.AddSingleton<Core.Services.Search.TickerSearchEngine>();
         services.AddSingleton<Core.Services.ParquetDataService>();
         services.AddSingleton<Core.Services.PairTrading.IPairRawBarSource>(sp =>
             sp.GetRequiredService<Core.Services.ParquetDataService>());
@@ -249,7 +255,8 @@ public static class ServiceCollectionExtensions
             new Core.Services.ReinforcementLearning.RlPortfolioTransferService(portfolioSettings, sp.GetRequiredService<Core.Services.TrainingJobGate>()));
         services.AddSingleton<Services.ITickerSourceResolver>(sp => new Services.TickerSourceResolver(
             sp.GetRequiredService<Core.Services.IMarketDataProvider>(), sp.GetRequiredService<Core.Interfaces.IWatchlistManager>(),
-            sp.GetRequiredService<Services.ITickerStateStore>()));
+            sp.GetRequiredService<Services.ITickerStateStore>(),
+            sp.GetService<Core.Services.Search.IMetadataSearchSnapshotProvider>()));
         services.AddSingleton<Core.Services.ReinforcementLearning.IQValueService>(sp => sp.GetRequiredService<Core.Services.ReinforcementLearning.QValueService>());
         services.AddSingleton<Core.Services.IModelAnalysisService, Core.Services.ModelAnalysisService>();
         services.AddSingleton<Core.Services.IModelMetadataAnnotationService, Core.Services.ModelMetadataAnnotationService>();

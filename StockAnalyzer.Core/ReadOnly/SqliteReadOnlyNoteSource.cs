@@ -21,6 +21,11 @@ public sealed class SqliteReadOnlyNoteSource : IReadOnlyNoteSource
         _databasePath = databasePath ?? throw new ArgumentNullException(nameof(databasePath));
     }
 
+    /// <summary>
+    /// Returns <see langword="true"/> when the underlying SQLite database file exists on disk.
+    /// </summary>
+    public bool DatabaseFileExists => File.Exists(_databasePath);
+
     public Task<IReadOnlyList<Note>> GetActiveNotesAsync(CancellationToken cancellationToken = default)
         => QueryAsync(ActiveNotesSql, null, cancellationToken);
 

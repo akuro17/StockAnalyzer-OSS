@@ -358,8 +358,12 @@ public sealed class RunScreenerToolTests : IDisposable
         Assert.Contains("Trailing P/E", offered);
         Assert.Contains("Close", offered);
         Assert.Contains("Sector", offered);
-        Assert.Contains("Business Summary", unavailable);
-        Assert.Contains("Notes", unavailable);
+        Assert.Contains("Business Summary", offered);
+        Assert.Contains("Notes", offered);
+        Assert.Contains("Reminder", offered);
+        Assert.Contains("Short Name", offered);
+        Assert.Contains("Exchange Timezone", unavailable);
+        Assert.Contains("Quote Type", unavailable);
         Assert.Empty(offered.Intersect(unavailable, StringComparer.OrdinalIgnoreCase));
         // The screener catalog is the one of the Screener (the plain catalog plus the relative columns and MCP-only point-in-time filed columns).
         Assert.Equal(provider.GetCatalogItemsForScreener(Factory, includeFiledColumns: true).Count(i => i.CategoryType == ScreenerItemCategoryType.Column), offered.Length + unavailable.Length);
@@ -493,7 +497,7 @@ public sealed class RunScreenerToolTests : IDisposable
 
     [Theory]
     [InlineData("""{"left":{"price":"Close"},"comparison":"GreaterThan","right":1,"extra":true}""", "INVALID_ARGUMENT", "conditionTree.extra")]
-    [InlineData("""{"left":{"column":"Business Summary"},"comparison":"GreaterThan","right":1}""", "INVALID_ARGUMENT", "conditionTree.left.column")]
+    [InlineData("""{"left":{"column":"Exchange Timezone"},"comparison":"GreaterThan","right":1}""", "INVALID_ARGUMENT", "conditionTree.left.column")]
     [InlineData("""{"left":{"price":"Close","indicator":"RSI"},"comparison":"GreaterThan","right":1}""", "INVALID_ARGUMENT", "conditionTree.left")]
     [InlineData("""{"left":{"offset":1},"comparison":"GreaterThan","right":1}""", "INVALID_ARGUMENT", "conditionTree.left")]
     [InlineData("""{"left":{"price":"Close","parameters":{"Period":1}},"comparison":"GreaterThan","right":1}""", "INVALID_ARGUMENT", "conditionTree.left")]
@@ -609,7 +613,7 @@ public sealed class RunScreenerToolTests : IDisposable
         JsonElement sector = screener.GetProperty("columns").EnumerateArray().Single(c => c.GetProperty("name").GetString() == "Sector");
         Assert.True(sector.GetProperty("isText").GetBoolean());
         Assert.Contains(screener.GetProperty("columns").EnumerateArray(), c => c.GetProperty("name").GetString() == "Trailing P/E" && !c.TryGetProperty("isText", out _));
-        Assert.Contains("Business Summary", screener.GetProperty("unavailableColumns").EnumerateArray().Select(c => c.GetString()));
+        Assert.Contains("Exchange Timezone", screener.GetProperty("unavailableColumns").EnumerateArray().Select(c => c.GetString()));
         Assert.Contains(screener.GetProperty("criteria").EnumerateArray(), c => c.GetProperty("name").GetString() == "Bullish Engulfing");
         Assert.Contains(screener.GetProperty("prices").EnumerateArray(), c => c.GetProperty("name").GetString() == "Close");
     }

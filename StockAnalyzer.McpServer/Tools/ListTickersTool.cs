@@ -45,6 +45,7 @@ internal sealed class ListTickersTool : IMcpTool
 
     public string Description =>
         $"Lists registered canonical ticker symbols (ascending), filtered optionally by searchQuery or groupId, with optional metadata summary (up to {_limits.MaxSymbolsPerMetadataCall} items) and {FieldsArgument}. Read-only. " +
+        "For business summary, tag, reminder, or notes full-text search with snippets, use sa_search_tickers. " +
         ToolJson.DocLink(Name);
 
     public bool IsHeavy => false;

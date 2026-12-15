@@ -30,11 +30,54 @@ theme:
   features:
     - navigation.instant
     - navigation.tabs
+    - navigation.prune
     - navigation.top
     - navigation.indexes
     - search.suggest
     - search.highlight
     - content.code.copy
+
+nav:
+  - Home: index.md
+  - Getting Started:
+      - 5-Step Quick Start: docs/getting-started.md
+      - Adding Tickers & Sync: docs/add-ticker-and-sync.md
+      - Installation & Data Pipeline: docs/ReferenceManual/10_installation_and_data_pipeline.md
+  - User Guides:
+      - GUI Workflows Guide: docs/ui-workflows-guide.md
+      - Pattern Screening Guide: docs/pattern-screening-guide.md
+      - Drawing Tools & Custom Icons: docs/DRAWING_TOOLS_GUIDE.md
+      - Training & Reinforcement Learning: docs/TRAINING_AND_REINFORCEMENT_LEARNING_GUIDE.md
+  - Reference Manual:
+      - docs/ReferenceManual/README.md
+      - 01. Global Appsettings: docs/ReferenceManual/01_appsettings_configuration.md
+      - 02. Workspace Configuration: docs/ReferenceManual/02_workspace_configuration.md
+      - 03. Chart & Visual Settings: docs/ReferenceManual/03_chart_and_visual_settings.md
+      - 04. Ticker & Screener Settings: docs/ReferenceManual/04_ticker_and_screener_settings.md
+      - 05. AI Prediction & ML Settings: docs/ReferenceManual/05_ai_prediction_and_ml_settings.md
+      - 06. Backtest Configuration: docs/ReferenceManual/06_backtest_configuration.md
+      - 07. Indicator Defaults & Drivers: docs/ReferenceManual/07_indicator_defaults_and_drivers.md
+      - 08. Domain Templates: docs/ReferenceManual/08_templates_reference.md
+      - 09. Indicator Catalog: docs/ReferenceManual/09_indicator_catalog.md
+  - Chart Patterns:
+      - docs/ChartPatterns/README.md
+      - Common Mathematical Definitions: docs/ChartPatterns/00_COMMON_MATHEMATICAL_DEFINITIONS.md
+  - Technical Specs:
+      - Indicator Formulas: docs/indicators_formulas.md
+      - API Specification: docs/API_SPECIFICATION.md
+      - Formula & Code Reference Policy: docs/formula_code_reference_policy.md
+  - MCP Integration:
+      - docs/MCP/README.md
+      - MCP Server Command Reference: docs/MCP_SERVER_COMMAND_REFERENCE.md
+  - AI Agent Playbook:
+      - docs/AI_AGENT/index.md
+      - MCP vs. GUI Routing Matrix: docs/AI_AGENT/routing-matrix.md
+      - GUI Automation Reference: docs/AI_AGENT/gui-automation.md
+  - Project:
+      - Changelog: CHANGELOG.md
+      - Contributing: CONTRIBUTING.md
+      - Security Policy: SECURITY.md
+      - Third-Party Notices: THIRD_PARTY_NOTICES.md
 
 markdown_extensions:
   - admonition

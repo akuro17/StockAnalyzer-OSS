@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -7,6 +8,7 @@ using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.ReadOnly;
+using StockAnalyzer.Core.Services.Search;
 using Xunit;
 
 namespace StockAnalyzer.Core.Tests.ReadOnly;
@@ -279,5 +281,182 @@ public sealed class TickerFilterEvaluatorTests
 
         Assert.Empty(result);
         Assert.Equal(Array.Empty<string>(), result.ToArray());
+    }
+
+    private static MetadataSearchSnapshot CreateSnapshot(
+        MetadataLongTextMode longTextMode,
+        params TickerSearchRecord[] records)
+    {
+        var map = new Dictionary<string, TickerSearchRecord>(StringComparer.OrdinalIgnoreCase);
+        foreach (TickerSearchRecord record in records)
+        {
+            map[record.CanonicalSymbol] = record;
+        }
+
+        return new MetadataSearchSnapshot(
+            recordsBySymbol: map,
+            registeredTags: ImmutableArray<string>.Empty,
+            tagToSymbols: ImmutableDictionary<string, ImmutableHashSet<string>>.Empty.WithComparers(StringComparer.OrdinalIgnoreCase),
+            symbolToTags: ImmutableDictionary<string, ImmutableArray<string>>.Empty.WithComparers(StringComparer.OrdinalIgnoreCase),
+            unreadableSymbols: ImmutableHashSet<string>.Empty.WithComparer(StringComparer.OrdinalIgnoreCase),
+            diagnostics: new MetadataSnapshotDiagnostics(
+                DirectoryFingerprintSha256: "snap-fp",
+                IndexedFileCount: records.Length,
+                UnreadableMetadataCount: 0,
+                MaxMetadataLastUpdatedUtc: new DateTime(2026, 12, 15, 0, 0, 0, DateTimeKind.Utc),
+                BuiltAtUtc: new DateTime(2026, 12, 15, 0, 0, 0, DateTimeKind.Utc),
+                IndexStatus: MetadataSnapshotIndexStatus.MemoryHit,
+                LongTextMode: longTextMode,
+                BuildElapsedMilliseconds: 1));
+    }
+
+    [Fact]
+    public async Task FilterAsync_SnapshotProjection_EvaluatesProjectedFieldsWithoutIndividualMetadataReads()
+    {
+        var snapshot = CreateSnapshot(
+            MetadataLongTextMode.Full,
+            new TickerSearchRecord("NVDA", "NVIDIA Corp", "NVIDIA Corporation", "US", "Technology", "Semiconductors", "USD", "AI, GPU", null, true, "Designs AI GPU accelerators."),
+            new TickerSearchRecord("MSFT", "Microsoft Corp", "Microsoft Corporation", "US", "Technology", "Software", "USD", "AI, Cloud", null, true, "Enterprise cloud software."),
+            new TickerSearchRecord("XOM", "Exxon Mobil", "Exxon Mobil Corporation", "US", "Energy", "Oil & Gas", "USD", "Value", null, true, "Integrated energy company."));
+
+        var gateway = new CountingTickerGateway { Snapshot = snapshot };
+        var evaluator = new TickerFilterEvaluator(gateway);
+
+        var result = await evaluator.FilterAsync(
+            new[] { "NVDA", "MSFT", "XOM" },
+            new[]
+            {
+                Rule("Sector", "==", "Technology"),
+                Rule("Tag", "Contains", "AI"),
+                Rule("Short Name", "Contains", "NVIDIA"),
+                Rule("LongBusinessSummary", "Contains", "GPU"),
+            });
+
+        Assert.Equal(new[] { "NVDA" }, result);
+        Assert.Equal(1, gateway.SnapshotCallCount);
+        Assert.Equal(0, gateway.MetadataCallCount);
+        Assert.Equal(0, gateway.CandlesCallCount);
+    }
+
+    [Fact]
+    public async Task FilterAsync_NonProjectedField_FallsBackToIndividualMetadata()
+    {
+        var snapshot = CreateSnapshot(
+            MetadataLongTextMode.Full,
+            new TickerSearchRecord("NVDA", "NVIDIA", null, "US", "Technology", "Semiconductors", "USD", "AI", null, true, "GPU leader."),
+            new TickerSearchRecord("SMALL", "SmallCo", null, "US", "Technology", "Software", "USD", "AI", null, true, "Small software."));
+
+        var gateway = new CountingTickerGateway
+        {
+            Snapshot = snapshot,
+            Metadata = new()
+            {
+                ["NVDA"] = new TickerMetadata { Sector = "Technology", MarketCap = 3_000_000_000_000m, TrailingEps = 10m },
+                ["SMALL"] = new TickerMetadata { Sector = "Technology", MarketCap = 500_000_000m, TrailingEps = 1m },
+            }
+        };
+        var evaluator = new TickerFilterEvaluator(gateway);
+
+        var result = await evaluator.FilterAsync(
+            new[] { "NVDA", "SMALL" },
+            new[] { Rule("TrailingEps", ">", "5") });
+
+        Assert.Equal(new[] { "NVDA" }, result);
+        Assert.Equal(0, gateway.SnapshotCallCount);
+        Assert.Equal(2, gateway.MetadataCallCount);
+    }
+
+    [Fact]
+    public async Task FilterAsync_CompactEvictedLongTextRule_FallsBackToIndividualMetadata()
+    {
+        var snapshot = CreateSnapshot(
+            MetadataLongTextMode.CompactEvicted,
+            new TickerSearchRecord("NVDA", "NVIDIA", null, "US", "Technology", "Semiconductors", "USD", "AI", null, true, LongBusinessSummary: null),
+            new TickerSearchRecord("MSFT", "Microsoft", null, "US", "Technology", "Software", "USD", "Cloud", null, true, LongBusinessSummary: null));
+
+        var gateway = new CountingTickerGateway
+        {
+            Snapshot = snapshot,
+            Metadata = new()
+            {
+                ["NVDA"] = new TickerMetadata { Sector = "Technology", LongBusinessSummary = "Designs AI GPU accelerators." },
+                ["MSFT"] = new TickerMetadata { Sector = "Technology", LongBusinessSummary = "Enterprise cloud software." },
+            }
+        };
+        var evaluator = new TickerFilterEvaluator(gateway);
+
+        var result = await evaluator.FilterAsync(
+            new[] { "NVDA", "MSFT" },
+            new[] { Rule("LongBusinessSummary", "Contains", "GPU") });
+
+        Assert.Equal(new[] { "NVDA" }, result);
+        Assert.Equal(1, gateway.SnapshotCallCount);
+        Assert.Equal(2, gateway.MetadataCallCount);
+    }
+
+    [Fact]
+    public async Task FilterAsync_ProjectedRuleThenMarketCapRule_DoesNotPolluteMetadataCache()
+    {
+        var snapshot = CreateSnapshot(
+            MetadataLongTextMode.Full,
+            new TickerSearchRecord("NVDA", "NVIDIA", null, "US", "Technology", "Semiconductors", "USD", "AI", null, true, "GPU leader."),
+            new TickerSearchRecord("SMALL", "SmallCo", null, "US", "Technology", "Software", "USD", "AI", null, true, "Small software."));
+
+        var gateway = new CountingTickerGateway
+        {
+            Snapshot = snapshot,
+            Metadata = new()
+            {
+                ["NVDA"] = new TickerMetadata { Sector = "Technology", MarketCap = 3_000_000_000_000m, SharesOutstanding = 10_000_000m },
+                ["SMALL"] = new TickerMetadata { Sector = "Technology", MarketCap = 500_000_000m, SharesOutstanding = 1_000_000m },
+            },
+            Candles = new()
+            {
+                ["NVDA"] = new() { Bar(300_000m) },
+                ["SMALL"] = new() { Bar(500m) },
+            }
+        };
+        var evaluator = new TickerFilterEvaluator(gateway);
+
+        // First pass uses snapshot projection only (zero individual metadata reads).
+        var first = await evaluator.FilterAsync(new[] { "NVDA", "SMALL" }, new[] { Rule("Sector", "==", "Technology") });
+        Assert.Equal(new[] { "NVDA", "SMALL" }, first);
+        Assert.Equal(1, gateway.SnapshotCallCount);
+        Assert.Equal(0, gateway.MetadataCallCount);
+
+        // Second pass on the same evaluator requires MarketCap; projected rows must not pollute full metadata/row caches.
+        var second = await evaluator.FilterAsync(new[] { "NVDA", "SMALL" }, new[] { Rule("MarketCap", ">", "1000000000") });
+        Assert.Equal(new[] { "NVDA" }, second);
+        Assert.Equal(1, gateway.SnapshotCallCount);
+        Assert.Equal(2, gateway.MetadataCallCount);
+    }
+
+    [Fact]
+    public async Task FilterAsync_SnapshotWithCandleRuleAndNoStoredBars_FallsBackToFullMetadataCurrentPriceWithoutDoubleCandleRead()
+    {
+        var snapshot = CreateSnapshot(
+            MetadataLongTextMode.Full,
+            new TickerSearchRecord("NVDA", "NVIDIA", null, "US", "Technology", "Semiconductors", "USD", "AI", null, true, "GPU leader."),
+            new TickerSearchRecord("LOWP", "LowPrice", null, "US", "Technology", "Software", "USD", "AI", null, true, "Small cap."));
+
+        var gateway = new CountingTickerGateway
+        {
+            Snapshot = snapshot,
+            Metadata = new()
+            {
+                ["NVDA"] = new TickerMetadata { Sector = "Technology", CurrentPrice = 150m },
+                ["LOWP"] = new TickerMetadata { Sector = "Technology", CurrentPrice = 50m },
+            }
+        };
+        var evaluator = new TickerFilterEvaluator(gateway);
+
+        var result = await evaluator.FilterAsync(
+            new[] { "NVDA", "LOWP" },
+            new[] { Rule("Close", ">", "100") });
+
+        Assert.Equal(new[] { "NVDA" }, result);
+        Assert.Equal(1, gateway.SnapshotCallCount);
+        Assert.Equal(2, gateway.CandlesCallCount);
+        Assert.Equal(2, gateway.MetadataCallCount);
     }
 }

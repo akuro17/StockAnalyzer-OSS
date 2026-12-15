@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using System.Reflection;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using StockAnalyzer.McpServer.Limits;
 using StockAnalyzer.TestSupport;
@@ -475,5 +476,79 @@ public sealed class McpLimitsDocumentParityTests
         int codeValue = 10000;
         int docValue = 9999;
         Assert.NotEqual(codeValue, docValue);
+    }
+
+    /// <summary>
+    /// Verifies that every key present under <c>AiIntegration</c> in <c>StockAnalyzer.Avalonia/appsettings.example.json</c>
+    /// (an intentional example subset focusing on compact/export/baseline settings) exists on <see cref="McpLimits"/>
+    /// and matches its default value.
+    /// </summary>
+    [Fact]
+    public void AppsettingsExampleAiIntegrationKeysMatchMcpLimitsDefaults()
+    {
+        string examplePath = Path.Combine(TestRepositoryRoot.Find(), "StockAnalyzer.Avalonia", "appsettings.example.json");
+        Assert.True(File.Exists(examplePath), $"appsettings.example.json not found: {examplePath}");
+
+        using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(examplePath));
+        Assert.True(doc.RootElement.TryGetProperty(McpLimits.SectionName, out JsonElement aiSection),
+            $"Missing '{McpLimits.SectionName}' section in appsettings.example.json.");
+        Assert.Equal(JsonValueKind.Object, aiSection.ValueKind);
+
+        Dictionary<string, PropertyInfo> propsByName = GetMcpLimitsProperties()
+            .ToDictionary(p => p.Name, StringComparer.Ordinal);
+        var defaults = new McpLimits();
+        var mismatches = new List<string>();
+        int checkedCount = 0;
+
+        foreach (JsonProperty entry in aiSection.EnumerateObject())
+        {
+            checkedCount++;
+            if (!propsByName.TryGetValue(entry.Name, out PropertyInfo? prop))
+            {
+                mismatches.Add($"Key '{entry.Name}' does not exist on McpLimits.");
+                continue;
+            }
+
+            object? expected = prop.GetValue(defaults);
+            if (prop.PropertyType == typeof(int))
+            {
+                if (!entry.Value.TryGetInt32(out int actual) || actual != (int)expected!)
+                {
+                    mismatches.Add($"{entry.Name}: appsettings.example.json={entry.Value}, McpLimits={expected}");
+                }
+            }
+            else if (prop.PropertyType == typeof(long))
+            {
+                if (!entry.Value.TryGetInt64(out long actual) || actual != (long)expected!)
+                {
+                    mismatches.Add($"{entry.Name}: appsettings.example.json={entry.Value}, McpLimits={expected}");
+                }
+            }
+            else if (prop.PropertyType == typeof(decimal))
+            {
+                if (!entry.Value.TryGetDecimal(out decimal actual) || actual != (decimal)expected!)
+                {
+                    mismatches.Add($"{entry.Name}: appsettings.example.json={entry.Value}, McpLimits={expected}");
+                }
+            }
+            else if (prop.PropertyType == typeof(double))
+            {
+                if (!entry.Value.TryGetDouble(out double actual) || Math.Abs(actual - (double)expected!) > 1e-9)
+                {
+                    mismatches.Add($"{entry.Name}: appsettings.example.json={entry.Value}, McpLimits={expected}");
+                }
+            }
+            else if (prop.PropertyType == typeof(string))
+            {
+                string? actual = entry.Value.ValueKind == JsonValueKind.Null ? null : entry.Value.GetString();
+                if (!string.Equals(actual, (string?)expected, StringComparison.Ordinal))
+                {
+                    mismatches.Add($"{entry.Name}: appsettings.example.json='{actual ?? "null"}', McpLimits='{expected ?? "null"}'");
+                }
+            }
+        }
+
+        Assert.True(checkedCount >= 15, $"Expected at least 15 AiIntegration example keys, found {checkedCount}.");
+        Assert.True(mismatches.Count == 0, $"appsettings.example.json parity mismatches:\n{string.Join("\n", mismatches)}");
     }
 }

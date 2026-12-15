@@ -857,15 +857,18 @@
                         <!-- Start and Cancel are two buttons, both always shown (Cancel is enabled only while a run is active); both take the
                              Theme > Button colours (Background / Text / Hover / Pressed) through Primary / SecondaryButtonStyle. -->
                         <Button Content="{l:Localize TrainingWizard_StartButton}"
+                                AutomationProperties.AutomationId="TrainingWizard_Btn_Start"
                                 Theme="{DynamicResource PrimaryButtonStyle}"
                                 Padding="16,0" Height="36"
                                 FontWeight="Bold"
                                 Command="{Binding StartTrainingCommand}"/>
                         <Button Content="{l:Localize TrainingWizard_CancelButton}"
+                                AutomationProperties.AutomationId="TrainingWizard_Btn_Cancel"
                                 Theme="{DynamicResource SecondaryButtonStyle}"
                                 Padding="16,0" Height="36"
                                 Command="{Binding CancelTrainingCommand}"/>
                         <Button Content="{l:Localize TrainingWizard_CloseButton}"
+                                AutomationProperties.AutomationId="TrainingWizard_Btn_Close"
                                 Theme="{DynamicResource SecondaryButtonStyle}"
                                 Padding="16,0" Height="36"
                                 Command="{Binding $parent[Window].Close}"/>

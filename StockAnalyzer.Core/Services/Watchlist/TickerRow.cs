@@ -17,6 +17,7 @@ public sealed record TickerRow : IFilterableSymbol
     // Basic Identifiers
     public string Symbol { get; init; } = string.Empty;
     public string Name { get; init; } = string.Empty;
+    public string? ShortName { get; init; }
     public string Sector { get; init; } = string.Empty;
     public string Industry { get; init; } = string.Empty;
 
@@ -287,6 +288,7 @@ public sealed record TickerRow : IFilterableSymbol
         AddAlias("Stop Loss Short", nameof(StopLossShort));
         AddAlias("SL Short", nameof(StopLossShort));
         AddAlias("RS Rating", nameof(RsRating));
+        AddAlias("Short Name", nameof(ShortName));
 
         _propertyGetters = getters;
         _normalizedGetters = normalized;

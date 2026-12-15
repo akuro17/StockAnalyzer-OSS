@@ -858,7 +858,8 @@ public partial class IndicatorRegistrationViewModel : ViewModelBase, IDisposable
             HasMultipleLeftOutputs = LeftAvailableOutputs.Count > 1;
 
             bool isTextCol = catalogItem.CategoryType == ScreenerItemCategoryType.Column &&
-                             StringColumnNames.Contains(catalogItem.ColumnMemberName ?? catalogItem.ShortName);
+                             (ScreenerTextFields.Resolve(catalogItem.ColumnMemberName) is not null ||
+                              ScreenerTextFields.Resolve(catalogItem.ShortName) is not null);
             IsLeftTextColumn = isTextCol;
 
             var targetOp = isTextCol ? ComparisonOperator.Contains : ComparisonOperator.GreaterThan;

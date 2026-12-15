@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -13,6 +14,7 @@ using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Screener;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Models.Watchlist;
+using StockAnalyzer.Core.Services.Search;
 using Xunit;
 
 namespace StockAnalyzer.Avalonia.Tests.Services;
@@ -226,5 +228,97 @@ public sealed class TickerSourceResolverTests : IDisposable
             var expected = screener.TargetSymbols.OrderBy(s => s, StringComparer.Ordinal).ToArray();
             Assert.Equal(expected, (await resolver.ResolveAsync(new[] { source })).Symbols);
         }
+    }
+
+    [Fact]
+    public async Task SnapshotProvider_ResolvesTagInO1WithoutPerTickerMetadataReads_AndOverlaysLiveRowTags()
+    {
+        var tagToSymbols = ImmutableDictionary.CreateBuilder<string, ImmutableHashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        tagToSymbols["Growth"] = ImmutableHashSet.Create(StringComparer.OrdinalIgnoreCase, "AAPL", "MSFT");
+        tagToSymbols["Value"] = ImmutableHashSet.Create(StringComparer.OrdinalIgnoreCase, "JPM");
+
+        var snapshot = new MetadataSearchSnapshot(
+            recordsBySymbol: new Dictionary<string, TickerSearchRecord>(StringComparer.OrdinalIgnoreCase),
+            registeredTags: ImmutableArray.Create("Growth", "Value"),
+            tagToSymbols: tagToSymbols.ToImmutable(),
+            symbolToTags: ImmutableDictionary<string, ImmutableArray<string>>.Empty.WithComparers(StringComparer.OrdinalIgnoreCase),
+            unreadableSymbols: ImmutableHashSet<string>.Empty.WithComparer(StringComparer.OrdinalIgnoreCase),
+            diagnostics: new MetadataSnapshotDiagnostics("fp", 3, 0, DateTime.UtcNow, DateTime.UtcNow, MetadataSnapshotIndexStatus.MemoryHit, MetadataLongTextMode.Full, 1));
+
+        var snapshotProvider = new StubSnapshotProvider(snapshot);
+        var market = new Moq.Mock<StockAnalyzer.Core.Services.IMarketDataProvider>(Moq.MockBehavior.Strict);
+
+        var rows = new[]
+        {
+            // MSFT live edit removed Growth and replaced with Value -> must be excluded from Growth
+            new WatchlistItemViewModel("MSFT", "Microsoft", "", "", 0, 0, 0, 0, 0, 0, 0) { Tag = "Value" },
+            // NVDA live unsaved edit added Growth -> must be included in Growth
+            new WatchlistItemViewModel("NVDA", "NVIDIA", "", "", 0, 0, 0, 0, 0, 0, 0) { Tag = "Growth, AI" },
+            // AAPL unhydrated row (no live tag) -> keeps stored Growth from snapshot
+            new WatchlistItemViewModel("AAPL", "Apple", "", "", 0, 0, 0, 0, 0, 0, 0),
+        };
+        var store = RowStore(new AllTickersNode("All Tickers"), rows);
+        var resolver = new TickerSourceResolver(market.Object, new FakeWatchlistManager(), store, snapshotProvider);
+
+        var result = await resolver.ResolveAsync(new[] { RlSourceDescriptor.Tag("growth") });
+
+        Assert.Equal(new[] { "AAPL", "NVDA" }, result.Symbols);
+        Assert.Equal(1, snapshotProvider.CallCount);
+        market.Verify(m => m.GetMetadataAsync(Moq.It.IsAny<string>()), Moq.Times.Never);
+    }
+
+    [Fact]
+    public async Task SnapshotProvider_ExcludesClearedLiveTagsAndUserSeries_AndPreservesUnhydratedRows()
+    {
+        var tagToSymbols = ImmutableDictionary.CreateBuilder<string, ImmutableHashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        tagToSymbols["Growth"] = ImmutableHashSet.Create(StringComparer.OrdinalIgnoreCase, "AAPL", "MSFT", "META");
+
+        var snapshot = new MetadataSearchSnapshot(
+            recordsBySymbol: new Dictionary<string, TickerSearchRecord>(StringComparer.OrdinalIgnoreCase),
+            registeredTags: ImmutableArray.Create("Growth"),
+            tagToSymbols: tagToSymbols.ToImmutable(),
+            symbolToTags: ImmutableDictionary<string, ImmutableArray<string>>.Empty.WithComparers(StringComparer.OrdinalIgnoreCase),
+            unreadableSymbols: ImmutableHashSet<string>.Empty.WithComparer(StringComparer.OrdinalIgnoreCase),
+            diagnostics: new MetadataSnapshotDiagnostics("fp", 3, 0, DateTime.UtcNow, DateTime.UtcNow, MetadataSnapshotIndexStatus.MemoryHit, MetadataLongTextMode.Full, 1));
+
+        var snapshotProvider = new StubSnapshotProvider(snapshot);
+        var market = new Moq.Mock<StockAnalyzer.Core.Services.IMarketDataProvider>(Moq.MockBehavior.Strict);
+
+        var rows = new[]
+        {
+            // Explicitly cleared to empty or whitespace -> excluded from snapshot Growth match
+            new WatchlistItemViewModel("MSFT", "Microsoft", "", "", 0, 0, 0, 0, 0, 0, 0) { Tag = "" },
+            new WatchlistItemViewModel("META", "Meta", "", "", 0, 0, 0, 0, 0, 0, 0) { Tag = "   " },
+            // Unhydrated row (Tag never edited, IsMetadataLoaded == false) -> keeps snapshot Growth match
+            new WatchlistItemViewModel("AAPL", "Apple", "", "", 0, 0, 0, 0, 0, 0, 0),
+            // User time series -> must be excluded from live tag overlay
+            new WatchlistItemViewModel("USR-LIVE", "Custom Series", "", "", 0, 0, 0, 0, 0, 0, 0) { Tag = "Growth" },
+            // Live unsaved addition -> included
+            new WatchlistItemViewModel("NVDA", "NVIDIA", "", "", 0, 0, 0, 0, 0, 0, 0) { Tag = "Growth" },
+        };
+        var store = RowStore(new AllTickersNode("All Tickers"), rows);
+        var resolver = new TickerSourceResolver(market.Object, new FakeWatchlistManager(), store, snapshotProvider);
+
+        var result = await resolver.ResolveAsync(new[] { RlSourceDescriptor.Tag("growth") });
+
+        Assert.Equal(new[] { "AAPL", "NVDA" }, result.Symbols);
+        Assert.Equal(1, snapshotProvider.CallCount);
+        market.Verify(m => m.GetMetadataAsync(Moq.It.IsAny<string>()), Moq.Times.Never);
+    }
+
+    private sealed class StubSnapshotProvider : IMetadataSearchSnapshotProvider
+    {
+        private readonly MetadataSearchSnapshot _snapshot;
+        public StubSnapshotProvider(MetadataSearchSnapshot snapshot) => _snapshot = snapshot;
+        public int CallCount { get; private set; }
+        public Task<MetadataSearchSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default)
+        {
+            CallCount++;
+            return Task.FromResult(_snapshot);
+        }
+        public Task StreamLongTextChunksAsync(
+            IReadOnlyCollection<string> canonicalSymbols,
+            Func<IReadOnlyDictionary<string, TickerLongTextProjection>, CancellationToken, Task> onChunkAsync,
+            CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 }

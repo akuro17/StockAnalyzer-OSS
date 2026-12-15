@@ -99,7 +99,7 @@ namespace StockAnalyzer.Core.Models.Watchlist
             new WatchlistColumnMetadata("Col_LastUpdatedUtc", "LastUpdatedUtc", "120", 91, "TS Updated", "Timestamp of the last time-series data synchronization", "Basic", "Time-Series Retrieval Timestamp (UTC)"),
             new WatchlistColumnMetadata("Col_MetadataLastUpdated", "MetadataLastUpdated", "120", 92, "Meta Updated", "Timestamp of the last metadata synchronization (excludes time series update time)", "Basic", "Metadata Retrieval Timestamp (UTC)"),
             new WatchlistColumnMetadata("Col_Tag", "Tag", "100", 93, "Tag", "User-defined custom tags. For multiple tags, use comma separation (e.g. Growth,Tech)", "Basic", "User Input String"),
-            new WatchlistColumnMetadata("Col_Notes", "Notes", "150", 94, "Notes", "User notes or strategy details for position/transaction", "Basic", "User Input String"),
+            new WatchlistColumnMetadata("Col_Notes", "Notes", "150", 94, "Notes", "Latest single note body cached without hashtags (for full note history, use the Notes tab)", "Basic", "User Input String"),
             new WatchlistColumnMetadata("Col_Long", "Long", "100", 95, "Long", "Target or actual Long entry price", "Basic", "User Input Number"),
             new WatchlistColumnMetadata("Col_ExitLong", "ExitLong", "120", 96, "Take Profit Long", "Long take-profit target price", "Basic", "User Input Number"),
             new WatchlistColumnMetadata("Col_StopLossLong", "StopLossLong", "120", 97, "Stop Loss Long", "Long stop-loss threshold price", "Basic", "User Input Number"),
@@ -113,7 +113,8 @@ namespace StockAnalyzer.Core.Models.Watchlist
             new WatchlistColumnMetadata("Col_IsTPShort", "IsTPShort", "80", 105, "IsTP Short", "Signal flag indicating active Take-Profit Short condition", "Basic", "Boolean Signal Flag"),
             new WatchlistColumnMetadata("Col_IsSLShort", "IsSLShort", "80", 106, "IsSL Short", "Signal flag indicating active Stop-Loss Short condition", "Basic", "Boolean Signal Flag"),
             new WatchlistColumnMetadata("Col_Reminder", "Reminder", "150", 107, "Reminder", "User-entered reminder for position/transaction, edited via the Ticker Dashboard", "Basic", "User Input String"),
-            new WatchlistColumnMetadata("Col_RsRating", "RsRating", "85", 108, "RS Rating", "IBD-style approximation: rank (1-99) of 0.4*ROC63 + 0.2*ROC126 + 0.2*ROC189 + 0.2*ROC252 among all symbols of the selected watchlist (before filters). Blank when the symbol has fewer than 253 closes or its latest bar is older than the universe's latest bar by more than the allowed days.", "PriceVolume", "RsRating = PercentileRank_1_99(0.4*R_63 + 0.2*R_126 + 0.2*R_189 + 0.2*R_252)")
+            new WatchlistColumnMetadata("Col_RsRating", "RsRating", "85", 108, "RS Rating", "IBD-style approximation: rank (1-99) of 0.4*ROC63 + 0.2*ROC126 + 0.2*ROC189 + 0.2*ROC252 among all symbols of the selected watchlist (before filters). Blank when the symbol has fewer than 253 closes or its latest bar is older than the universe's latest bar by more than the allowed days.", "PriceVolume", "RsRating = PercentileRank_1_99(0.4*R_63 + 0.2*R_126 + 0.2*R_189 + 0.2*R_252)"),
+            new WatchlistColumnMetadata("Col_ShortName", "ShortName", WatchlistConstants.WidthName, 109, "Short Name", "Stored short display name of the company from metadata (null when missing)", "Basic", "Company Short Name")
         };
     }
 }

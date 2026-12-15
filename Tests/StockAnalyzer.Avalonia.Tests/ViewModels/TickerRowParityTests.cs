@@ -1,5 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.Collections.Specialized;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Reflection;
 using Moq;
 using StockAnalyzer.Avalonia.Services;
@@ -11,6 +16,8 @@ using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Models.Watchlist;
 using StockAnalyzer.Core.Services;
+using StockAnalyzer.Avalonia.Common;
+using StockAnalyzer.Core.Services.Search;
 using StockAnalyzer.Core.Services.Watchlist;
 using Xunit;
 
@@ -19,13 +26,6 @@ namespace StockAnalyzer.Avalonia.Tests.ViewModels;
 [Collection("MessengerSharedState")]
 public class TickerRowParityTests
 {
-    private static readonly MethodInfo ApplyMetadataMethod = typeof(TickerListViewModel).GetMethod(
-        "ApplyMetadataToItem",
-        BindingFlags.NonPublic | BindingFlags.Instance,
-        null,
-        new[] { typeof(WatchlistItemViewModel), typeof(TickerMetadata?) },
-        null)!;
-
     private static readonly MethodInfo ApplyTimeSeriesMethod = typeof(TickerListViewModel).GetMethod(
         "ApplyTimeSeriesDataToItem",
         BindingFlags.NonPublic | BindingFlags.Instance,
@@ -42,7 +42,10 @@ public class TickerRowParityTests
 
     private static void ApplyViaVm(TickerListViewModel vm, WatchlistItemViewModel item, TickerMetadata? meta, IReadOnlyList<CandleData>? candles)
     {
-        ApplyMetadataMethod.Invoke(vm, new object?[] { item, meta });
+        if (meta.HasValue)
+        {
+            item.ApplyStoredMetadataCore(meta.Value, cachedStrategy: null);
+        }
         if (candles != null && candles.Count > 0)
         {
             ApplyTimeSeriesMethod.Invoke(vm, new object?[] { item, candles });
@@ -274,6 +277,79 @@ public class TickerRowParityTests
         }
     }
 
+    [Fact]
+    public void WatchlistColumnRegistry_Contains109ColumnsIncludingShortNameAtPriority109()
+    {
+        Assert.Equal(109, WatchlistColumnRegistry.AllColumns.Count);
+        var shortNameCol = Assert.Single(WatchlistColumnRegistry.AllColumns, c => c.HeaderKey == "Col_ShortName");
+        Assert.Equal("ShortName", shortNameCol.MemberName);
+        Assert.Equal(109, shortNameCol.Priority);
+        Assert.Equal("Short Name", shortNameCol.DisplayName);
+    }
+
+    [Fact]
+    public void Parity_WhitespaceShortName_StaysNullInBothVmAndRow()
+    {
+        using var vm = CreateListViewModel();
+        var item = new WatchlistItemViewModel("WS", "WS", "Tech", "Software", 0, 0, 0, 0, 0, 0, 0);
+        var meta = new TickerMetadata(
+            ShortName: "   ",
+            LongName: "Whitespace Corp",
+            Region: "US",
+            Sector: "Technology",
+            Industry: "Software",
+            Currency: "USD")
+        {
+            Notes = "Note A",
+            Reminder = "Reminder A"
+        };
+
+        ApplyViaVm(vm, item, meta, null);
+        var row = TickerRowCalculator.Compute("WS", meta, null);
+
+        Assert.Equal("WS", item.Name);
+        Assert.Null(item.ShortName);
+        Assert.Equal("-", item.DisplayShortName);
+        Assert.Equal("-", item.GetDisplayValue("ShortName"));
+        AssertRowsMatch(item, row);
+    }
+
+    [Fact]
+    public void ApplyStoredMetadataCore_DirtyFieldsProtectIntentionalTombstoneClearAgainstParquetValues()
+    {
+        var item = new WatchlistItemViewModel("DIRTY", "Dirty Corp", "Tech", "Software", 0, 0, 0, 0, 0, 0, 0)
+        {
+            Notes = null,
+            Reminder = string.Empty
+        };
+
+        var meta = new TickerMetadata(
+            ShortName: "Dirty Co",
+            LongName: "Dirty Corporation",
+            Region: "US",
+            Sector: "Technology",
+            Industry: "Software",
+            Currency: "USD")
+        {
+            Notes = "Stale parquet note",
+            Reminder = "Stale parquet reminder"
+        };
+
+        var dirtyFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Notes", "Reminder" };
+        item.ApplyStoredMetadataCore(meta, cachedStrategy: null, dirtyFields: dirtyFields);
+
+        Assert.Equal("Dirty Co", item.ShortName);
+        Assert.Null(item.Notes);
+        Assert.Equal(string.Empty, item.Reminder);
+
+        // When fields are not dirty, cachedStrategy takes precedence over Parquet values, falling back to Parquet.
+        var strategy = new UserStrategyItem { Notes = "Cached strategy note", Reminder = null };
+        item.ApplyStoredMetadataCore(meta, cachedStrategy: strategy, dirtyFields: null);
+
+        Assert.Equal("Cached strategy note", item.Notes);
+        Assert.Equal("Stale parquet reminder", item.Reminder);
+    }
+
     private static void AssertRowsMatch(WatchlistItemViewModel item, TickerRow row)
     {
         foreach (var col in WatchlistColumnRegistry.AllColumns)
@@ -311,5 +387,134 @@ public class TickerRowParityTests
                 Assert.True(Equals(itemVal, rowVal), $"Mismatch on {col.MemberName}: VM={itemVal}, Row={rowVal}");
             }
         }
+    }
+
+    [Fact]
+    public void TagsList_MultiTagUpdate_FiresSingleResetNotificationAndPreservesDedupedOrder()
+    {
+        var item = new WatchlistItemViewModel("NVDA", "NVIDIA", "Tech", "Semiconductors", 0, 0, 0, 0, 0, 0, 0);
+        Assert.IsType<BulkObservableCollection<string>>(item.TagsList);
+
+        var actions = new List<NotifyCollectionChangedAction>();
+        item.TagsList.CollectionChanged += (_, e) => actions.Add(e.Action);
+
+        item.Tag = " AI , Semiconductors ; Growth , ai ; DataCenter , ";
+
+        Assert.Single(actions);
+        Assert.Equal(NotifyCollectionChangedAction.Reset, actions[0]);
+        Assert.Equal(new[] { "AI", "Semiconductors", "Growth", "DataCenter" }, item.TagsList.ToArray());
+
+        // Clearing to null also fires exactly one Reset
+        actions.Clear();
+        item.Tag = null;
+        Assert.Single(actions);
+        Assert.Equal(NotifyCollectionChangedAction.Reset, actions[0]);
+        Assert.Empty(item.TagsList);
+
+        // Empty-to-empty whitespace update fires zero notifications
+        actions.Clear();
+        item.Tag = "   ";
+        Assert.Empty(actions);
+        Assert.Empty(item.TagsList);
+    }
+
+    [Fact]
+    public async Task RefreshExistingTagsAsync_WithSnapshotProvider_MergesSnapshotAndUnsavedLiveOverlayWithoutMetadataScan()
+    {
+        var symbolToTags = ImmutableDictionary.CreateBuilder<string, ImmutableArray<string>>(StringComparer.OrdinalIgnoreCase);
+        symbolToTags["AAPL"] = ImmutableArray.Create("Hardware");
+        symbolToTags["MSFT"] = ImmutableArray.Create("MegaCap");
+        var snapshot = new MetadataSearchSnapshot(
+            recordsBySymbol: new Dictionary<string, TickerSearchRecord>(StringComparer.OrdinalIgnoreCase),
+            registeredTags: ImmutableArray.Create("Hardware", "MegaCap"),
+            tagToSymbols: ImmutableDictionary<string, ImmutableHashSet<string>>.Empty.WithComparers(StringComparer.OrdinalIgnoreCase),
+            symbolToTags: symbolToTags.ToImmutable(),
+            unreadableSymbols: ImmutableHashSet<string>.Empty.WithComparer(StringComparer.OrdinalIgnoreCase),
+            diagnostics: new MetadataSnapshotDiagnostics("fp", 2, 0, DateTime.UtcNow, DateTime.UtcNow, MetadataSnapshotIndexStatus.MemoryHit, MetadataLongTextMode.Full, 1));
+
+        var snapshotProvider = new StubParitySnapshotProvider(snapshot);
+        var mockMarket = new Mock<IMarketDataProvider>(MockBehavior.Strict);
+        mockMarket.Setup(m => m.GetAvailableTickersAsync()).ReturnsAsync(new List<string>());
+        var mockWatchlist = new Mock<StockAnalyzer.Core.Interfaces.IWatchlistManager>();
+        mockWatchlist.Setup(w => w.GetAllProfiles()).Returns(new List<WatchlistProfile>());
+
+        using var vm = new TickerListViewModel(
+            marketDataProvider: mockMarket.Object,
+            pythonService: null!,
+            messenger: new CommunityToolkit.Mvvm.Messaging.StrongReferenceMessenger(),
+            dispatcherService: new StockAnalyzer.Avalonia.Tests.Services.SynchronousDispatcherService(),
+            watchlistManager: mockWatchlist.Object,
+            portfolioManager: null!,
+            dialogService: null!,
+            tickerImportService: null!,
+            snapshotProvider: snapshotProvider);
+
+        // Simulate an unsaved live tag edit on a displayed row
+        vm.DisplayItems.Add(new WatchlistItemViewModel("NVDA", "NVIDIA", "Tech", "Semiconductors", 0, 0, 0, 0, 0, 0, 0)
+        {
+            Tag = "UnsavedDraft; AI"
+        });
+
+        await vm.RefreshExistingTagsAsync();
+
+        Assert.Equal(new[] { "AI", "Hardware", "MegaCap", "UnsavedDraft" }, vm.ExistingTags.ToArray());
+        mockMarket.Verify(m => m.GetMetadataAsync(It.IsAny<string>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task RefreshExistingTagsAsync_WithSnapshotProvider_RemovesGhostTagsWhenLiveRowClearsOrReplacesTag_AndPreservesUnhydratedRows()
+    {
+        var symbolToTags = ImmutableDictionary.CreateBuilder<string, ImmutableArray<string>>(StringComparer.OrdinalIgnoreCase);
+        symbolToTags["AAPL"] = ImmutableArray.Create("OnlyApple", "Shared");
+        symbolToTags["MSFT"] = ImmutableArray.Create("OnlyMsft", "Shared");
+        symbolToTags["GOOGL"] = ImmutableArray.Create("UnhydratedKeep");
+        var snapshot = new MetadataSearchSnapshot(
+            recordsBySymbol: new Dictionary<string, TickerSearchRecord>(StringComparer.OrdinalIgnoreCase),
+            registeredTags: ImmutableArray.Create("OnlyApple", "OnlyMsft", "Shared", "UnhydratedKeep"),
+            tagToSymbols: ImmutableDictionary<string, ImmutableHashSet<string>>.Empty.WithComparers(StringComparer.OrdinalIgnoreCase),
+            symbolToTags: symbolToTags.ToImmutable(),
+            unreadableSymbols: ImmutableHashSet<string>.Empty.WithComparer(StringComparer.OrdinalIgnoreCase),
+            diagnostics: new MetadataSnapshotDiagnostics("fp", 3, 0, DateTime.UtcNow, DateTime.UtcNow, MetadataSnapshotIndexStatus.MemoryHit, MetadataLongTextMode.Full, 1));
+
+        var snapshotProvider = new StubParitySnapshotProvider(snapshot);
+        var mockMarket = new Mock<IMarketDataProvider>(MockBehavior.Strict);
+        mockMarket.Setup(m => m.GetAvailableTickersAsync()).ReturnsAsync(new List<string>());
+        var mockWatchlist = new Mock<StockAnalyzer.Core.Interfaces.IWatchlistManager>();
+        mockWatchlist.Setup(w => w.GetAllProfiles()).Returns(new List<WatchlistProfile>());
+
+        using var vm = new TickerListViewModel(
+            marketDataProvider: mockMarket.Object,
+            pythonService: null!,
+            messenger: new CommunityToolkit.Mvvm.Messaging.StrongReferenceMessenger(),
+            dispatcherService: new StockAnalyzer.Avalonia.Tests.Services.SynchronousDispatcherService(),
+            watchlistManager: mockWatchlist.Object,
+            portfolioManager: null!,
+            dialogService: null!,
+            tickerImportService: null!,
+            snapshotProvider: snapshotProvider);
+
+        // AAPL explicitly cleared to empty string -> OnlyApple must be removed as a ghost tag
+        vm.DisplayItems.Add(new WatchlistItemViewModel("AAPL", "Apple", "", "", 0, 0, 0, 0, 0, 0, 0) { Tag = "" });
+        // MSFT explicitly replaced -> OnlyMsft and Shared (last remaining holder) must both be removed
+        vm.DisplayItems.Add(new WatchlistItemViewModel("MSFT", "Microsoft", "", "", 0, 0, 0, 0, 0, 0, 0) { Tag = "ReplacedTag" });
+        // GOOGL unhydrated row -> must preserve snapshot tag UnhydratedKeep
+        vm.DisplayItems.Add(new WatchlistItemViewModel("GOOGL", "Alphabet", "", "", 0, 0, 0, 0, 0, 0, 0));
+
+        await vm.RefreshExistingTagsAsync();
+
+        Assert.Equal(new[] { "ReplacedTag", "UnhydratedKeep" }, vm.ExistingTags.ToArray());
+        mockMarket.Verify(m => m.GetMetadataAsync(It.IsAny<string>()), Times.Never);
+    }
+
+    private sealed class StubParitySnapshotProvider : IMetadataSearchSnapshotProvider
+    {
+        private readonly MetadataSearchSnapshot _snapshot;
+        public StubParitySnapshotProvider(MetadataSearchSnapshot snapshot) => _snapshot = snapshot;
+        public Task<MetadataSearchSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(_snapshot);
+        public Task StreamLongTextChunksAsync(
+            IReadOnlyCollection<string> canonicalSymbols,
+            Func<IReadOnlyDictionary<string, TickerLongTextProjection>, CancellationToken, Task> onChunkAsync,
+            CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 }

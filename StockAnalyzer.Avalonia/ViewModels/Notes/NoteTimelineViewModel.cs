@@ -21,7 +21,9 @@ using StockAnalyzer.Core.Models.Notes;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Models.Watchlist;
 using StockAnalyzer.Core.Services;
+using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Services.Notes;
+using StockAnalyzer.Core.Services.Search;
 
 namespace StockAnalyzer.Avalonia.ViewModels.Notes;
 
@@ -150,7 +152,7 @@ public sealed partial class NoteTimelineItemViewModel : ObservableObject
     /// token beyond that limit degrades to rendering nothing, same as the bottom row's own "+N"
     /// fallback for the overflow.</summary>
     private readonly Dictionary<Guid, NoteThumbnailItem> _thumbnailsByAttachmentId = new();
-    private readonly IDispatcherService? _dispatcherService;
+    private readonly IDispatcherService _dispatcherService;
 
     internal IReadOnlyDictionary<Guid, NoteThumbnailItem> ThumbnailsByAttachmentId => _thumbnailsByAttachmentId;
 
@@ -199,7 +201,7 @@ public sealed partial class NoteTimelineItemViewModel : ObservableObject
         IDispatcherService? dispatcherService = null)
     {
         _storageGate = storageGate ?? new StockAnalyzer.Avalonia.Services.StorageFeatureGate(null);
-        _dispatcherService = dispatcherService;
+        _dispatcherService = dispatcherService ?? new StockAnalyzer.Avalonia.Services.DispatcherService();
         Note = note;
         HighlightColor = highlightColor ?? IndicatorColor.FromUInt(NotesSettingsConstants.DefaultHighlightColorArgb);
         _selectionTarget = selectionTarget;
@@ -275,17 +277,13 @@ public sealed partial class NoteTimelineItemViewModel : ObservableObject
     private async Task ExpandRemainingThumbnailsAsync()
     {
         await LoadThumbnailsForAsync(Note.AttachmentIds.Skip(MaxRenderedThumbnails), isOverflow: true).ConfigureAwait(false);
-        if (_dispatcherService is not null)
-        {
-            _dispatcherService.Post(() => AllThumbnailsExpanded = true);
-        }
-        else if (global::Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+        if (_dispatcherService.CheckAccess())
         {
             AllThumbnailsExpanded = true;
         }
         else
         {
-            global::Avalonia.Threading.Dispatcher.UIThread.Post(() => AllThumbnailsExpanded = true);
+            _dispatcherService.Post(static self => self.AllThumbnailsExpanded = true, this);
         }
     }
 
@@ -329,17 +327,13 @@ public sealed partial class NoteTimelineItemViewModel : ObservableObject
 
                 if (!shouldExcludeFromBottomRow)
                 {
-                    if (_dispatcherService is not null)
-                    {
-                        _dispatcherService.Post(() => Thumbnails.Add(thumbnailItem));
-                    }
-                    else if (global::Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+                    if (_dispatcherService.CheckAccess())
                     {
                         Thumbnails.Add(thumbnailItem);
                     }
                     else
                     {
-                        global::Avalonia.Threading.Dispatcher.UIThread.Post(() => Thumbnails.Add(thumbnailItem));
+                        _dispatcherService.Post(static state => state.Self.Thumbnails.Add(state.Item), (Self: this, Item: thumbnailItem));
                     }
                 }
             }
@@ -796,6 +790,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     private readonly INotesSettingsManager _notesSettingsManager;
     private readonly IExternalFileOpener _fileOpener;
     private readonly ILogger<NoteTimelineViewModel> _logger;
+    private readonly IMetadataSearchSnapshotProvider? _snapshotProvider;
     private readonly Dictionary<Guid, bool> _expandedState = new();
     private bool _schemaInitialized;
 
@@ -839,7 +834,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     /// <summary>Registered-tag -&gt; tickers carrying that tag (case-insensitive), built once by
     /// <see cref="LoadAvailableFilterOptionsAsync"/> from IMarketDataProvider metadata (mirrors
     /// ScreenerViewModel.LoadTargetSourcesAsync's tag-scanning approach).</summary>
-    private Dictionary<string, ImmutableHashSet<string>> _tagToTickers = new(StringComparer.OrdinalIgnoreCase);
+    private IReadOnlyDictionary<string, ImmutableHashSet<string>> _tagToTickers = ImmutableDictionary<string, ImmutableHashSet<string>>.Empty.WithComparers(StringComparer.OrdinalIgnoreCase);
 
     [ObservableProperty]
     private NoteFilterCriteria _filterCriteria = NoteFilterCriteria.None;
@@ -1024,8 +1019,10 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         IExternalFileOpener? fileOpener = null,
         ILogger<NoteTimelineViewModel>? logger = null,
         StockAnalyzer.Core.Common.IDataStorageState? dataStorageState = null,
-        IMessenger? messenger = null)
+        IMessenger? messenger = null,
+        IMetadataSearchSnapshotProvider? snapshotProvider = null)
     {
+        _snapshotProvider = snapshotProvider;
         _storageGate = new StockAnalyzer.Avalonia.Services.StorageFeatureGate(dataStorageState);
         _messenger = messenger ?? WeakReferenceMessenger.Default;
         _noteRepository = noteRepository;
@@ -1036,7 +1033,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         _watchlistManager = watchlistManager;
         _marketDataProvider = marketDataProvider;
         _attachmentRepository = attachmentRepository;
-        _dispatcherService = dispatcherService;
+        _dispatcherService = dispatcherService ?? throw new ArgumentNullException(nameof(dispatcherService));
         _tickerStateStore = tickerStateStore;
         _orphanedAttachmentHolder = orphanedAttachmentHolder;
         _notesSettingsManager = notesSettingsManager;
@@ -1085,52 +1082,67 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         // capture of `this`/`availableTickers` would create.
         _dispatcherService.Post(static state => state.Self.AvailableTickers.ReplaceRange(state.Tickers), (Self: this, Tickers: availableTickers));
 
-        var candidateTickers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var ticker in availableTickers)
+        IReadOnlyDictionary<string, ImmutableHashSet<string>> resolvedTagToTickers;
+        IReadOnlyList<string> orderedTags;
+        if (_snapshotProvider is not null)
         {
-            candidateTickers.Add(ticker);
+            MetadataSearchSnapshot snapshot = await _snapshotProvider.GetSnapshotAsync(ct).ConfigureAwait(false);
+            resolvedTagToTickers = snapshot.TagToSymbols;
+            orderedTags = snapshot.RegisteredTags.OrderBy(t => t, StringComparer.OrdinalIgnoreCase).ToArray();
         }
-        foreach (var profile in profiles)
+        else
         {
-            foreach (var item in profile.Items)
+            var candidateTickers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var ticker in availableTickers)
             {
-                candidateTickers.Add(item.Ticker);
+                candidateTickers.Add(ticker);
             }
-        }
-
-        var tagToTickers = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
-        foreach (var ticker in candidateTickers)
-        {
-            ct.ThrowIfCancellationRequested();
-            var meta = await _marketDataProvider.GetMetadataAsync(ticker).ConfigureAwait(false);
-            if (string.IsNullOrEmpty(meta.Tag))
+            foreach (var profile in profiles)
             {
-                continue;
+                foreach (var item in profile.Items)
+                {
+                    candidateTickers.Add(item.Ticker);
+                }
             }
 
-            foreach (var rawTag in meta.Tag.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries))
+            var tagToTickers = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var ticker in candidateTickers)
             {
-                var tag = rawTag.Trim();
-                if (tag.Length == 0)
+                ct.ThrowIfCancellationRequested();
+                var meta = await _marketDataProvider.GetMetadataAsync(ticker).ConfigureAwait(false);
+                if (string.IsNullOrEmpty(meta.Tag))
                 {
                     continue;
                 }
 
-                if (!tagToTickers.TryGetValue(tag, out var tickers))
-                {
-                    tickers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    tagToTickers[tag] = tickers;
-                }
-
-                tickers.Add(ticker);
+                AddTagsToMap(meta.Tag, ticker, tagToTickers);
             }
+
+            resolvedTagToTickers = tagToTickers.ToDictionary(kv => kv.Key, kv => kv.Value.ToImmutableHashSet(StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
+            orderedTags = resolvedTagToTickers.Keys.OrderBy(t => t, StringComparer.OrdinalIgnoreCase).ToArray();
         }
 
-        _tagToTickers = tagToTickers.ToDictionary(kv => kv.Key, kv => kv.Value.ToImmutableHashSet(StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
+        _dispatcherService.Post(static state =>
+        {
+            state.Self._tagToTickers = state.TagToTickers;
+            state.Self.AvailableRegisteredTags.ReplaceRange(state.Tags);
+            state.Self.RebuildAvailableSearchSuggestions();
+        }, (Self: this, TagToTickers: resolvedTagToTickers, Tags: orderedTags));
+    }
 
-        AvailableRegisteredTags.ReplaceRange(_tagToTickers.Keys.OrderBy(t => t, StringComparer.OrdinalIgnoreCase));
+    private static void AddTagsToMap(string rawTagValue, string ticker, Dictionary<string, HashSet<string>> tagToTickers)
+    {
+        foreach (ReadOnlySpan<char> rawTag in new TagTokenEnumerator(rawTagValue.AsSpan()))
+        {
+            var tag = rawTag.ToString();
+            if (!tagToTickers.TryGetValue(tag, out var tickers))
+            {
+                tickers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                tagToTickers[tag] = tickers;
+            }
 
-        _dispatcherService.Post(static self => self.RebuildAvailableSearchSuggestions(), this);
+            tickers.Add(ticker);
+        }
     }
 
     private static NoteScopeSuggestionKind? ClassifyScopeNodeKind(TickerGroupNode node) => node switch

@@ -799,7 +799,7 @@ internal static class ChartImageToolSupport
     }
 
     public static string ComputeStyleHash(
-        ChartAppearanceSnapshot snapshot,
+        ChartAppearanceSnapshot? snapshot,
         ChartRenderPalette palette,
         bool includeHeader,
         bool includeVolume,
@@ -815,8 +815,22 @@ internal static class ChartImageToolSupport
         bool completeBarsOnly = false,
         AiChartLayoutOptions? layoutOptions = null,
         AiChartBackground? effectiveBackground = null,
-        string? standaloneIndicatorId = null)
+        string? standaloneIndicatorId = null,
+        string styleName = ChartRenderProfile.UserSettingsStyleName,
+        string? themeModeOverride = null,
+        int? lookbackBars = null,
+        int defaultLookbackBars = McpLimits.DefaultMaxCandlesPerRequest)
     {
+        bool isAiRecognitionV1 = string.Equals(styleName, AiChartImageStyle.Name, StringComparison.Ordinal);
+        if (snapshot is null && !isAiRecognitionV1)
+        {
+            throw new ArgumentNullException(nameof(snapshot), $"Appearance snapshot is required when styleName is '{styleName}'.");
+        }
+
+        string resolvedThemeMode = isAiRecognitionV1
+            ? (themeModeOverride ?? "Fixed")
+            : (themeModeOverride ?? snapshot!.EffectiveThemeMode.ToString());
+
         var entries = new List<ChartStyleHashIndicatorEntry>(drawnIndicators.Count);
         for (int i = 0; i < drawnIndicators.Count; i++)
         {
@@ -871,7 +885,7 @@ internal static class ChartImageToolSupport
         string? normalizeStr = layoutOptions is not null && layoutOptions.Normalization != ChartNormalizationMode.None
             ? layoutOptions.Normalization.ToString()
             : null;
-        int? minBars = layoutOptions is not null && layoutOptions.MinBarsToRender != 2
+        int? minBars = layoutOptions is not null && layoutOptions.MinBarsToRender != AiChartLayoutOptions.DefaultMinBarsToRender
             ? layoutOptions.MinBarsToRender
             : null;
         string? baselineStr = FormatBaselineForHash(layoutOptions?.Baseline);
@@ -886,10 +900,15 @@ internal static class ChartImageToolSupport
             && layoutOptions.CompactVerticalPaddingPercent != AiChartLayoutOptions.DefaultCompactVerticalPaddingPercent
             ? layoutOptions.CompactVerticalPaddingPercent
             : null;
+        int? sparseLookbackBars = (drawnIndicators.Count > 0 || includeSavedDrawings)
+            && lookbackBars is { } lb
+            && lb != defaultLookbackBars
+            ? lb
+            : null;
 
         return ChartStyleHashBuilder.ComputeHash(new ChartStyleHashSnapshot(
-            StyleName: ChartRenderProfile.UserSettingsStyleName,
-            ThemeMode: snapshot.EffectiveThemeMode.ToString(),
+            StyleName: styleName,
+            ThemeMode: resolvedThemeMode,
             IncludeHeader: includeHeader,
             IncludeVolume: includeVolume,
             IncludeHistogram: includeHistogram,
@@ -918,7 +937,8 @@ internal static class ChartImageToolSupport
             BackgroundMode: backgroundModeStr,
             YAxisScaleMode: yAxisStr,
             CompactVerticalPaddingPercent: compactPad,
-            IndicatorId: standaloneIndicatorId));
+            IndicatorId: standaloneIndicatorId,
+            LookbackBars: sparseLookbackBars));
     }
 
     public static void ValidateLayoutSize(

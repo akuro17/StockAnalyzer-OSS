@@ -9,7 +9,9 @@ using CommunityToolkit.Mvvm.Input;
 using CommunityToolkit.Mvvm.Messaging;
 using StockAnalyzer.Avalonia.Common;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Services;
+using StockAnalyzer.Core.Services.Search;
 using StockAnalyzer.Core.Services.Analysis;
 using StockAnalyzer.Core.Services.Screener;
 using StockAnalyzer.Core;
@@ -42,6 +44,7 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
     private readonly ITickerSourceResolver? _tickerSourceResolver;
     private readonly IRsRatingClosesProvider? _rsRatingClosesProvider;
     private readonly IMarketBreadthSeriesProvider? _marketBreadthProvider;
+    private readonly IMetadataSearchSnapshotProvider? _snapshotProvider;
     private CancellationTokenSource? _cts;
     private CancellationTokenSource? _statusResetCts;
     private CancellationTokenSource? _targetSymbolsCts;
@@ -298,8 +301,10 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
         ILogger<ScreenerViewModel>? logger = null,
         ITickerSourceResolver? tickerSourceResolver = null,
         IRsRatingClosesProvider? rsRatingClosesProvider = null,
-        IMarketBreadthSeriesProvider? marketBreadthProvider = null)
+        IMarketBreadthSeriesProvider? marketBreadthProvider = null,
+        IMetadataSearchSnapshotProvider? snapshotProvider = null)
     {
+        _snapshotProvider = snapshotProvider;
         _tickerSourceResolver = tickerSourceResolver;
         _rsRatingClosesProvider = rsRatingClosesProvider;
         _marketBreadthProvider = marketBreadthProvider;
@@ -391,36 +396,91 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
             sources.Add(new ScreenerTargetSource(TargetSourceType.AllTickers, allTickersLabel));
         }
 
-        // Load unique metadata tags from MarketDataProvider and append as TagFilter sub-items under All Tickers
-        if (_marketDataProvider != null)
+        // Load unique metadata tags from snapshot provider (or fallback to MarketDataProvider) and append as TagFilter sub-items under All Tickers
+        if (_snapshotProvider != null || _marketDataProvider != null)
         {
             try
             {
-                var allCandidateTickers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                var masterTickers = await _marketDataProvider.GetAvailableTickersAsync();
-                foreach (var t in masterTickers) allCandidateTickers.Add(t);
-                if (_watchlistManager != null)
+                var uniqueTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (_snapshotProvider != null)
                 {
-                    foreach (var profile in _watchlistManager.GetAllProfiles())
+                    var liveOverrides = new List<(string Symbol, string? Tag)>();
+                    if (_tickerStateStore != null)
                     {
-                        foreach (var item in profile.Items) allCandidateTickers.Add(item.Ticker);
+                        foreach (var liveItem in _tickerStateStore.DisplayItems)
+                        {
+                            if (liveItem.Symbol.StartsWith("USR-", StringComparison.OrdinalIgnoreCase)) continue;
+                            if (liveItem is WatchlistItemViewModel vm ? vm.HasAuthoritativeTag : !string.IsNullOrEmpty(liveItem.Tag))
+                            {
+                                liveOverrides.Add((liveItem.Symbol, liveItem.Tag));
+                            }
+                        }
+                    }
+
+                    MetadataSearchSnapshot snapshot = await _snapshotProvider.GetSnapshotAsync();
+                    if (snapshot.SymbolToTags.Count == 0 && liveOverrides.Count == 0)
+                    {
+                        foreach (string tag in snapshot.RegisteredTags)
+                        {
+                            uniqueTags.Add(tag);
+                        }
+                    }
+                    else
+                    {
+                        var symbolTags = new Dictionary<string, List<string>>(snapshot.SymbolToTags.Count, StringComparer.OrdinalIgnoreCase);
+                        foreach (var kvp in snapshot.SymbolToTags)
+                        {
+                            symbolTags[kvp.Key] = new List<string>(kvp.Value);
+                        }
+
+                        foreach (var (symbol, rawTag) in liveOverrides)
+                        {
+                            if (string.IsNullOrWhiteSpace(rawTag))
+                            {
+                                symbolTags.Remove(symbol);
+                                continue;
+                            }
+
+                            var parsed = ParseTagTokens(rawTag);
+
+                            if (parsed.Count > 0)
+                            {
+                                symbolTags[symbol] = parsed;
+                            }
+                            else
+                            {
+                                symbolTags.Remove(symbol);
+                            }
+                        }
+
+                        foreach (var list in symbolTags.Values)
+                        {
+                            foreach (string tag in list)
+                            {
+                                uniqueTags.Add(tag);
+                            }
+                        }
                     }
                 }
-
-                var uniqueTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var ticker in allCandidateTickers)
+                else if (_marketDataProvider != null)
                 {
-                    var meta = await _marketDataProvider.GetMetadataAsync(ticker);
-                    if (!string.IsNullOrEmpty(meta.Tag))
+                    var allCandidateTickers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var masterTickers = await _marketDataProvider.GetAvailableTickersAsync();
+                    foreach (var t in masterTickers) allCandidateTickers.Add(t);
+                    if (_watchlistManager != null)
                     {
-                        var parts = meta.Tag.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries);
-                        foreach (var part in parts)
+                        foreach (var profile in _watchlistManager.GetAllProfiles())
                         {
-                            var trimmed = part.Trim();
-                            if (!string.IsNullOrEmpty(trimmed))
-                            {
-                                uniqueTags.Add(trimmed);
-                            }
+                            foreach (var item in profile.Items) allCandidateTickers.Add(item.Ticker);
+                        }
+                    }
+
+                    foreach (var ticker in allCandidateTickers)
+                    {
+                        var meta = await _marketDataProvider.GetMetadataAsync(ticker);
+                        if (!string.IsNullOrEmpty(meta.Tag))
+                        {
+                            AddTagTokens(meta.Tag, uniqueTags);
                         }
                     }
                 }
@@ -443,6 +503,25 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
             catch (Exception ex)
             {
                 _logger?.LogWarning(ex, "Failed to load metadata tags for Screener target sources.");
+            }
+        }
+
+        static List<string> ParseTagTokens(string rawTag)
+        {
+            var parsed = new List<string>();
+            foreach (ReadOnlySpan<char> token in new TagTokenEnumerator(rawTag.AsSpan()))
+            {
+                parsed.Add(token.ToString());
+            }
+
+            return parsed;
+        }
+
+        static void AddTagTokens(string rawTag, HashSet<string> destination)
+        {
+            foreach (ReadOnlySpan<char> token in new TagTokenEnumerator(rawTag.AsSpan()))
+            {
+                destination.Add(token.ToString());
             }
         }
 
@@ -685,36 +764,96 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
                 break;
 
             case TargetSourceType.TagFilter:
-                if (!string.IsNullOrEmpty(source.TagName) && _marketDataProvider != null)
+                if (!string.IsNullOrEmpty(source.TagName))
                 {
                     var searchTag = source.TagName.Trim();
-                    var candidateTickers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    var masterTickers = await _marketDataProvider.GetAvailableTickersAsync();
-                    cancellationToken.ThrowIfCancellationRequested();
-                    foreach (var t in masterTickers) candidateTickers.Add(t);
-                    if (_watchlistManager != null)
-                    {
-                        foreach (var profile in _watchlistManager.GetAllProfiles())
-                        {
-                            foreach (var item in profile.Items) candidateTickers.Add(item.Ticker);
-                        }
-                    }
+                    Dictionary<string, string?>? liveTagBySymbol = null;
                     if (_tickerStateStore != null)
                     {
-                        foreach (var item in _tickerStateStore.DisplayItems) candidateTickers.Add(item.Symbol);
+                        liveTagBySymbol = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+                        foreach (var item in _tickerStateStore.DisplayItems)
+                        {
+                            liveTagBySymbol.TryAdd(item.Symbol, item.Tag);
+                        }
                     }
 
-                    foreach (var ticker in candidateTickers)
+                    if (_snapshotProvider != null)
                     {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        var meta = await _marketDataProvider.GetMetadataAsync(ticker);
-                        cancellationToken.ThrowIfCancellationRequested();
-                        var liveTag = _tickerStateStore?.DisplayItems.FirstOrDefault(x => string.Equals(x.Symbol, ticker, StringComparison.OrdinalIgnoreCase))?.Tag;
-                        var finalTag = !string.IsNullOrEmpty(liveTag) ? liveTag : meta.Tag;
-
-                        if (!string.IsNullOrEmpty(finalTag) && WatchlistFilterEngine.ContainsTag(finalTag, searchTag))
+                        var authoritativeLiveTags = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+                        if (_tickerStateStore != null)
                         {
-                            staged.Add(ticker);
+                            foreach (var item in _tickerStateStore.DisplayItems)
+                            {
+                                if (item.Symbol.StartsWith("USR-", StringComparison.OrdinalIgnoreCase)) continue;
+                                if (item is WatchlistItemViewModel vm ? vm.HasAuthoritativeTag : !string.IsNullOrEmpty(item.Tag))
+                                {
+                                    authoritativeLiveTags[item.Symbol] = item.Tag;
+                                }
+                            }
+                        }
+
+                        MetadataSearchSnapshot snapshot = await _snapshotProvider.GetSnapshotAsync(cancellationToken);
+                        cancellationToken.ThrowIfCancellationRequested();
+                        var matched = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                        if (snapshot.TagToSymbols.TryGetValue(searchTag, out var indexedSymbols))
+                        {
+                            foreach (var symbol in indexedSymbols)
+                            {
+                                if (authoritativeLiveTags.TryGetValue(symbol, out var liveTag))
+                                {
+                                    if (!string.IsNullOrWhiteSpace(liveTag) && WatchlistFilterEngine.ContainsTag(liveTag, searchTag))
+                                    {
+                                        matched.Add(symbol);
+                                    }
+                                }
+                                else
+                                {
+                                    matched.Add(symbol);
+                                }
+                            }
+                        }
+
+                        foreach (var kvp in authoritativeLiveTags)
+                        {
+                            if (!string.IsNullOrWhiteSpace(kvp.Value) && WatchlistFilterEngine.ContainsTag(kvp.Value, searchTag))
+                            {
+                                matched.Add(kvp.Key);
+                            }
+                        }
+
+                        staged.AddRange(matched);
+                    }
+                    else if (_marketDataProvider != null)
+                    {
+                        var candidateTickers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        var masterTickers = await _marketDataProvider.GetAvailableTickersAsync();
+                        cancellationToken.ThrowIfCancellationRequested();
+                        foreach (var t in masterTickers) candidateTickers.Add(t);
+                        if (_watchlistManager != null)
+                        {
+                            foreach (var profile in _watchlistManager.GetAllProfiles())
+                            {
+                                foreach (var item in profile.Items) candidateTickers.Add(item.Ticker);
+                            }
+                        }
+                        if (liveTagBySymbol != null)
+                        {
+                            foreach (var symbol in liveTagBySymbol.Keys) candidateTickers.Add(symbol);
+                        }
+
+                        foreach (var ticker in candidateTickers)
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            var meta = await _marketDataProvider.GetMetadataAsync(ticker);
+                            cancellationToken.ThrowIfCancellationRequested();
+                            string? liveTag = liveTagBySymbol != null && liveTagBySymbol.TryGetValue(ticker, out var t) ? t : null;
+                            var finalTag = !string.IsNullOrEmpty(liveTag) ? liveTag : meta.Tag;
+
+                            if (!string.IsNullOrEmpty(finalTag) && WatchlistFilterEngine.ContainsTag(finalTag, searchTag))
+                            {
+                                staged.Add(ticker);
+                            }
                         }
                     }
                 }

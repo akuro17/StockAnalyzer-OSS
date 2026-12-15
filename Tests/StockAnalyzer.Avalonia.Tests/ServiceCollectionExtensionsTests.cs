@@ -499,4 +499,33 @@ public class ViewModelServiceGraphResolutionTests
         Assert.Same(suggestionProvider, lazySuggestionProvider.Value);
         Assert.NotNull(tickerSourceResolver);
     }
+
+    [Fact]
+    public async System.Threading.Tasks.Task AddCommonServices_RegistersSingleDuckDbSnapshotSingletonForProviderAndInvalidator_AndTickerSearchEngine()
+    {
+        var services = new ServiceCollection();
+        services.AddCommonServices(new ConfigurationBuilder().Build());
+        services.AddViewModels();
+        await using var provider = services.BuildServiceProvider();
+
+        var concrete = provider.GetRequiredService<StockAnalyzer.Core.Services.Search.DuckDbMetadataSearchSnapshotProvider>();
+        var snapshotProvider = provider.GetRequiredService<StockAnalyzer.Core.Services.Search.IMetadataSearchSnapshotProvider>();
+        var snapshotInvalidator = provider.GetRequiredService<StockAnalyzer.Core.Services.Search.IMetadataSearchSnapshotInvalidator>();
+        var searchEngine1 = provider.GetRequiredService<StockAnalyzer.Core.Services.Search.TickerSearchEngine>();
+        var searchEngine2 = provider.GetRequiredService<StockAnalyzer.Core.Services.Search.TickerSearchEngine>();
+        var syncService = provider.GetRequiredService<StockAnalyzer.Avalonia.Services.ITickerSyncService>();
+        var resolver = provider.GetRequiredService<StockAnalyzer.Avalonia.Services.ITickerSourceResolver>();
+
+        Assert.Same(concrete, snapshotProvider);
+        Assert.Same(concrete, snapshotInvalidator);
+        Assert.Same(searchEngine1, searchEngine2);
+
+        var marketDataProvider = provider.GetRequiredService<StockAnalyzer.Core.Services.IMarketDataProvider>();
+        Assert.IsType<StockAnalyzer.Core.Services.ParquetMarketDataProvider>(marketDataProvider);
+
+        const System.Reflection.BindingFlags nonPublicInstance = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        Assert.Same(snapshotInvalidator, typeof(StockAnalyzer.Avalonia.Services.TickerSyncService).GetField("_snapshotInvalidator", nonPublicInstance)!.GetValue(syncService));
+        Assert.Same(snapshotProvider, typeof(StockAnalyzer.Avalonia.Services.TickerSourceResolver).GetField("_snapshotProvider", nonPublicInstance)!.GetValue(resolver));
+        Assert.Same(snapshotInvalidator, typeof(StockAnalyzer.Core.Services.ParquetMarketDataProvider).GetField("_metadataSearchSnapshotInvalidator", nonPublicInstance)!.GetValue(marketDataProvider));
+    }
 }

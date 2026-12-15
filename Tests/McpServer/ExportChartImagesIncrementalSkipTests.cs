@@ -1,6 +1,7 @@
 #nullable enable
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.Configuration;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Settings;
@@ -262,22 +263,119 @@ public sealed class ExportChartImagesIncrementalSkipTests : IDisposable
     }
 
     [Fact]
-    public async Task SkipUnchanged_NeverSkipsWhenExistingStyleHashIsNullForAiRecognitionV1()
+    public async Task SkipUnchanged_AiRecognitionV1_ComputesStyleHashAndSkipsSecondRun()
     {
         McpMessageDispatcher dispatcher = await StartAsync();
-        const string aiArgs = """{"symbols":["MSFT"],"timeFrames":["D1"],"style":"AiRecognitionV1","barCount":30,"width":640,"height":420,"exportSubdir":"ai_no_hash","manifestMode":"Merge","skipUnchanged":true}""";
+        const string aiArgs = """{"symbols":["MSFT"],"timeFrames":["D1"],"style":"AiRecognitionV1","barCount":30,"width":640,"height":420,"exportSubdir":"ai_skip","manifestMode":"Merge","skipUnchanged":true}""";
 
+        string initialStyleHash;
         using (JsonDocument first = (await McpTestSupport.CallAsync(dispatcher, "sa_export_chart_images", aiArgs))!)
         {
             Assert.False(McpTestSupport.IsError(first), McpTestSupport.Structured(first).ToString());
             JsonElement res = McpTestSupport.Structured(first);
             Assert.Equal(1, res.GetProperty("succeeded").GetInt32());
             Assert.Equal(0, res.GetProperty("skipped").GetInt32());
-            Assert.Equal(JsonValueKind.Null, res.GetProperty("styleHash").ValueKind);
+            initialStyleHash = res.GetProperty("styleHash").GetString()!;
+            Assert.Equal(64, initialStyleHash.Length);
         }
 
-        // Second run must NOT false-skip on null == null StyleHash; it must re-render and overwrite.
+        string pngPath = Path.Combine(_exportRoot, "ai_skip", "MSFT_D1.png");
+        DateTime initialWriteUtc = File.GetLastWriteTimeUtc(pngPath);
+
         using (JsonDocument second = (await McpTestSupport.CallAsync(dispatcher, "sa_export_chart_images", aiArgs))!)
+        {
+            Assert.False(McpTestSupport.IsError(second), McpTestSupport.Structured(second).ToString());
+            JsonElement res = McpTestSupport.Structured(second);
+            Assert.Equal(0, res.GetProperty("succeeded").GetInt32());
+            Assert.Equal(1, res.GetProperty("skipped").GetInt32());
+            Assert.Equal(initialStyleHash, res.GetProperty("styleHash").GetString());
+        }
+
+        Assert.Equal(initialWriteUtc, File.GetLastWriteTimeUtc(pngPath));
+    }
+
+    [Fact]
+    public async Task SkipUnchanged_LegacyManifestWithNullStyleHash_DoesNotFalseSkipAndUpgradesHash()
+    {
+        McpMessageDispatcher dispatcher = await StartAsync();
+        const string aiArgs = """{"symbols":["MSFT"],"timeFrames":["D1"],"style":"AiRecognitionV1","barCount":30,"width":640,"height":420,"exportSubdir":"ai_legacy_null","manifestMode":"Merge","skipUnchanged":true}""";
+
+        using (JsonDocument seed = (await McpTestSupport.CallAsync(dispatcher, "sa_export_chart_images", aiArgs))!)
+        {
+            Assert.False(McpTestSupport.IsError(seed), McpTestSupport.Structured(seed).ToString());
+            Assert.Equal(1, McpTestSupport.Structured(seed).GetProperty("succeeded").GetInt32());
+        }
+
+        string manifestPath = Path.Combine(_exportRoot, "ai_legacy_null", "manifest.json");
+        JsonNode root = JsonNode.Parse(File.ReadAllText(manifestPath))!;
+        root["entries"]![0]!["styleHash"] = null;
+        File.WriteAllText(manifestPath, root.ToJsonString());
+
+        // Legacy manifest entry with styleHash: null must NOT false-skip; it must re-render and upgrade styleHash.
+        using (JsonDocument rerun = (await McpTestSupport.CallAsync(dispatcher, "sa_export_chart_images", aiArgs))!)
+        {
+            Assert.False(McpTestSupport.IsError(rerun), McpTestSupport.Structured(rerun).ToString());
+            JsonElement res = McpTestSupport.Structured(rerun);
+            Assert.Equal(1, res.GetProperty("succeeded").GetInt32());
+            Assert.Equal(0, res.GetProperty("skipped").GetInt32());
+            Assert.Equal(64, res.GetProperty("styleHash").GetString()!.Length);
+        }
+
+        using JsonDocument upgraded = JsonDocument.Parse(File.ReadAllText(manifestPath));
+        JsonElement upgradedEntry = Assert.Single(upgraded.RootElement.GetProperty("entries").EnumerateArray());
+        Assert.Equal(64, upgradedEntry.GetProperty("styleHash").GetString()!.Length);
+    }
+
+    [Fact]
+    public async Task SkipUnchanged_IndicatorTarget_ReRendersWhenLookbackBarsChanges()
+    {
+        McpMessageDispatcher dispatcher = await StartAsync();
+        const string args50 = """{"symbols":["MSFT"],"timeFrames":["D1"],"barCount":30,"lookbackBars":50,"width":640,"height":420,"overlays":[{"id":"sma20","type":"SMA","parameters":{"Period":20}}],"exportSubdir":"ind_lookback","manifestMode":"Merge","skipUnchanged":true}""";
+        const string args150 = """{"symbols":["MSFT"],"timeFrames":["D1"],"barCount":30,"lookbackBars":150,"width":640,"height":420,"overlays":[{"id":"sma20","type":"SMA","parameters":{"Period":20}}],"exportSubdir":"ind_lookback","manifestMode":"Merge","skipUnchanged":true}""";
+
+        string hash50;
+        using (JsonDocument first = (await McpTestSupport.CallAsync(dispatcher, "sa_export_chart_images", args50))!)
+        {
+            Assert.False(McpTestSupport.IsError(first), McpTestSupport.Structured(first).ToString());
+            JsonElement res = McpTestSupport.Structured(first);
+            Assert.Equal(1, res.GetProperty("succeeded").GetInt32());
+            Assert.Equal(0, res.GetProperty("skipped").GetInt32());
+            hash50 = res.GetProperty("styleHash").GetString()!;
+        }
+
+        using (JsonDocument second = (await McpTestSupport.CallAsync(dispatcher, "sa_export_chart_images", args50))!)
+        {
+            Assert.False(McpTestSupport.IsError(second), McpTestSupport.Structured(second).ToString());
+            JsonElement res = McpTestSupport.Structured(second);
+            Assert.Equal(0, res.GetProperty("succeeded").GetInt32());
+            Assert.Equal(1, res.GetProperty("skipped").GetInt32());
+        }
+
+        using (JsonDocument changedLookback = (await McpTestSupport.CallAsync(dispatcher, "sa_export_chart_images", args150))!)
+        {
+            Assert.False(McpTestSupport.IsError(changedLookback), McpTestSupport.Structured(changedLookback).ToString());
+            JsonElement res = McpTestSupport.Structured(changedLookback);
+            Assert.Equal(1, res.GetProperty("succeeded").GetInt32());
+            Assert.Equal(0, res.GetProperty("skipped").GetInt32());
+            Assert.NotEqual(hash50, res.GetProperty("styleHash").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task SkipUnchanged_IncludeSavedDrawingsTrue_NeverSkips()
+    {
+        McpMessageDispatcher dispatcher = await StartAsync();
+        const string drawingArgs = """{"symbols":["MSFT"],"timeFrames":["D1"],"barCount":30,"width":640,"height":420,"includeSavedDrawings":true,"exportSubdir":"drawings_no_skip","manifestMode":"Merge","skipUnchanged":true}""";
+
+        using (JsonDocument first = (await McpTestSupport.CallAsync(dispatcher, "sa_export_chart_images", drawingArgs))!)
+        {
+            Assert.False(McpTestSupport.IsError(first), McpTestSupport.Structured(first).ToString());
+            JsonElement res = McpTestSupport.Structured(first);
+            Assert.Equal(1, res.GetProperty("succeeded").GetInt32());
+            Assert.Equal(0, res.GetProperty("skipped").GetInt32());
+        }
+
+        using (JsonDocument second = (await McpTestSupport.CallAsync(dispatcher, "sa_export_chart_images", drawingArgs))!)
         {
             Assert.False(McpTestSupport.IsError(second), McpTestSupport.Structured(second).ToString());
             JsonElement res = McpTestSupport.Structured(second);

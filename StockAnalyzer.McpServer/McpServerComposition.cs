@@ -17,6 +17,7 @@ using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Export;
 using StockAnalyzer.Core.Services.Notes;
 using StockAnalyzer.Core.Services.ReinforcementLearning;
+using StockAnalyzer.Core.Services.Search;
 using StockAnalyzer.McpServer.Catalog;
 using StockAnalyzer.McpServer.Execution;
 using StockAnalyzer.McpServer.Limits;
@@ -515,6 +516,7 @@ internal static class McpServerComposition
             var tools = new List<IMcpTool>
             {
                 new ListTickersTool(gateway, groupResolver, limits),
+                new SearchTickersTool(gateway, services.GetRequiredService<IMetadataSearchSnapshotProvider>(), groupResolver, services.GetRequiredService<IReadOnlyNoteSource>(), limits, resultHandles),
                 new ListTickerGroupsTool(gateway, resolvedWorkspaceSource, limits),
                 new FilterTickersTool(gateway, groupResolver, screenerBinder, limits, resultHandles),
                 new GetCandlesTool(gateway, symbols, limits, compactDefaults),

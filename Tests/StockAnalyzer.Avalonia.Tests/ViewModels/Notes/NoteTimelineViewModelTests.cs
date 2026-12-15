@@ -28,6 +28,7 @@ using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Models.Screener;
 using StockAnalyzer.Core.Models.Watchlist;
 using StockAnalyzer.Core.Services;
+using StockAnalyzer.Core.Services.Search;
 using StockAnalyzer.Core.Services.Notes;
 using Xunit;
 
@@ -3173,5 +3174,72 @@ public class NoteTimelineViewModelTests
         {
             try { Directory.Delete(tempDir, true); } catch { /* best-effort cleanup */ }
         }
+    }
+
+    [Fact]
+    public async Task LoadAvailableFilterOptionsAsync_HeadlessWithSynchronousDispatcher_UsesSnapshotProviderWithoutPerTickerMetadataReads()
+    {
+        var tempDir = CreateIsolatedTempDirectory();
+        try
+        {
+            var tagToSymbols = ImmutableDictionary.CreateBuilder<string, ImmutableHashSet<string>>(StringComparer.OrdinalIgnoreCase);
+            tagToSymbols["AI"] = ImmutableHashSet.Create(StringComparer.OrdinalIgnoreCase, "NVDA");
+            tagToSymbols["Cloud"] = ImmutableHashSet.Create(StringComparer.OrdinalIgnoreCase, "MSFT");
+
+            var snapshot = new MetadataSearchSnapshot(
+                recordsBySymbol: new Dictionary<string, TickerSearchRecord>(StringComparer.OrdinalIgnoreCase),
+                registeredTags: ImmutableArray.Create("Cloud", "AI"),
+                tagToSymbols: tagToSymbols.ToImmutable(),
+                symbolToTags: ImmutableDictionary<string, ImmutableArray<string>>.Empty.WithComparers(StringComparer.OrdinalIgnoreCase),
+                unreadableSymbols: ImmutableHashSet<string>.Empty.WithComparer(StringComparer.OrdinalIgnoreCase),
+                diagnostics: new MetadataSnapshotDiagnostics("fp", 2, 0, DateTime.UtcNow, DateTime.UtcNow, MetadataSnapshotIndexStatus.MemoryHit, MetadataLongTextMode.Full, 1));
+
+            var snapshotProvider = new StubNoteSnapshotProvider(snapshot);
+            var strictMarket = new Moq.Mock<IMarketDataProvider>(Moq.MockBehavior.Strict);
+            strictMarket.Setup(m => m.GetAvailableTickersAsync()).Returns(Task.FromResult<IReadOnlyList<string>>(new[] { "MSFT", "NVDA" }));
+
+            var (timeline, noteRepository, _) = await CreateTimelineAsync(
+                tempDir,
+                marketDataProvider: strictMarket.Object,
+                dispatcherService: new SynchronousDispatcherService(),
+                snapshotProvider: snapshotProvider);
+            using (timeline)
+            {
+                await noteRepository.CreateAsync(MakeNote("NVDA GPU thesis", DateTime.UtcNow) with { RelatedTicker = "NVDA" });
+                await noteRepository.CreateAsync(MakeNote("MSFT Azure thesis", DateTime.UtcNow.AddMinutes(-1)) with { RelatedTicker = "MSFT" });
+
+                await timeline.LoadAvailableFilterOptionsAsync();
+
+                Assert.Equal(new[] { "AI", "Cloud" }, timeline.AvailableRegisteredTags.ToArray());
+                Assert.True(snapshotProvider.CallCount >= 1);
+                strictMarket.Verify(m => m.GetMetadataAsync(Moq.It.IsAny<string>()), Moq.Times.Never);
+
+                // Select the "AI" registered tag suggestion and verify filtering resolves via snapshot TagToSymbols
+                timeline.SelectSuggestion(NoteScopeSuggestion.ForTag("AI"));
+                await timeline.RefreshAsync();
+                Assert.Single(timeline.DisplayedNotes);
+                Assert.Equal("NVDA", timeline.DisplayedNotes[0].Note.RelatedTicker);
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { /* best-effort cleanup */ }
+        }
+    }
+
+    private sealed class StubNoteSnapshotProvider : IMetadataSearchSnapshotProvider
+    {
+        private readonly MetadataSearchSnapshot _snapshot;
+        public StubNoteSnapshotProvider(MetadataSearchSnapshot snapshot) => _snapshot = snapshot;
+        public int CallCount { get; private set; }
+        public Task<MetadataSearchSnapshot> GetSnapshotAsync(System.Threading.CancellationToken cancellationToken = default)
+        {
+            CallCount++;
+            return Task.FromResult(_snapshot);
+        }
+        public Task StreamLongTextChunksAsync(
+            IReadOnlyCollection<string> canonicalSymbols,
+            Func<IReadOnlyDictionary<string, TickerLongTextProjection>, System.Threading.CancellationToken, Task> onChunkAsync,
+            System.Threading.CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 }

@@ -16,6 +16,8 @@ using StockAnalyzer.Core.Services.Screener;
 using StockAnalyzer.Avalonia.ViewModels.Watchlist;
 
 using StockAnalyzer.Avalonia.Services;
+using StockAnalyzer.Avalonia.ViewModels.TickerList;
+using StockAnalyzer.Core.Services.Search;
 using System.Collections.Immutable;
 
 namespace StockAnalyzer.Tests.ViewModels;
@@ -44,8 +46,11 @@ public class ScreenerViewModelTests
         /// <summary>Tickers whose metadata call waits until the given task completes (to hold a target-symbol load half way).</summary>
         public Dictionary<string, Task> MetadataGates { get; } = new();
 
+        public int MetadataCallCount { get; private set; }
+
         public async ValueTask<TickerMetadata> GetMetadataAsync(string ticker)
         {
+            MetadataCallCount++;
             if (MetadataGates.TryGetValue(ticker, out var gate))
             {
                 await gate;
@@ -1164,5 +1169,94 @@ public class ScreenerViewModelTests
 
         await vm.UpdateTargetSymbolsAsync(vm.TargetSources.First(s => s.Type == TargetSourceType.Portfolio && s.IsHeader));
         Assert.Equal(new[] { "MSFT" }, vm.TargetSymbols);
+    }
+
+    private sealed class StubScreenerSnapshotProvider : IMetadataSearchSnapshotProvider
+    {
+        private readonly MetadataSearchSnapshot _snapshot;
+        public StubScreenerSnapshotProvider(MetadataSearchSnapshot snapshot) => _snapshot = snapshot;
+        public int CallCount { get; private set; }
+        public Task<MetadataSearchSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default)
+        {
+            CallCount++;
+            return Task.FromResult(_snapshot);
+        }
+        public Task StreamLongTextChunksAsync(
+            IReadOnlyCollection<string> canonicalSymbols,
+            Func<IReadOnlyDictionary<string, TickerLongTextProjection>, CancellationToken, Task> onChunkAsync,
+            CancellationToken cancellationToken = default) => Task.CompletedTask;
+    }
+
+    private sealed class StubScreenerTickerStateStore : ITickerStateStore
+    {
+        public List<TickerGroupNode> GroupList { get; } = new();
+        public List<IFilterableSymbol> RowList { get; } = new();
+        public IEnumerable<TickerGroupNode> Groups => GroupList;
+        public IEnumerable<IFilterableSymbol> DisplayItems => RowList;
+        public IReadOnlyList<string> GetTickersForNode(TickerGroupNode? node) => Array.Empty<string>();
+    }
+
+    [Fact]
+    public async Task SnapshotProvider_LoadTargetSourcesAndTagFilter_AppliesLiveOverridesClearsGhostTagsAndSkipsUserSeries()
+    {
+        var symbolToTags = ImmutableDictionary.CreateBuilder<string, ImmutableArray<string>>(StringComparer.OrdinalIgnoreCase);
+        symbolToTags["AAPL"] = ImmutableArray.Create("OnlyApple", "Shared");
+        symbolToTags["MSFT"] = ImmutableArray.Create("OnlyMsft", "Shared");
+        symbolToTags["GOOGL"] = ImmutableArray.Create("UnhydratedKeep");
+
+        var tagToSymbols = ImmutableDictionary.CreateBuilder<string, ImmutableHashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        tagToSymbols["OnlyApple"] = ImmutableHashSet.Create(StringComparer.OrdinalIgnoreCase, "AAPL");
+        tagToSymbols["OnlyMsft"] = ImmutableHashSet.Create(StringComparer.OrdinalIgnoreCase, "MSFT");
+        tagToSymbols["Shared"] = ImmutableHashSet.Create(StringComparer.OrdinalIgnoreCase, "AAPL", "MSFT");
+        tagToSymbols["UnhydratedKeep"] = ImmutableHashSet.Create(StringComparer.OrdinalIgnoreCase, "GOOGL");
+
+        var snapshot = new MetadataSearchSnapshot(
+            recordsBySymbol: new Dictionary<string, TickerSearchRecord>(StringComparer.OrdinalIgnoreCase),
+            registeredTags: ImmutableArray.Create("OnlyApple", "OnlyMsft", "Shared", "UnhydratedKeep"),
+            tagToSymbols: tagToSymbols.ToImmutable(),
+            symbolToTags: symbolToTags.ToImmutable(),
+            unreadableSymbols: ImmutableHashSet<string>.Empty.WithComparer(StringComparer.OrdinalIgnoreCase),
+            diagnostics: new MetadataSnapshotDiagnostics("fp", 3, 0, DateTime.UtcNow, DateTime.UtcNow, MetadataSnapshotIndexStatus.MemoryHit, MetadataLongTextMode.Full, 1));
+
+        var snapshotProvider = new StubScreenerSnapshotProvider(snapshot);
+        var market = new DummyMarketDataProvider(new List<string> { "AAPL", "MSFT", "GOOGL", "USR-CUSTOM" });
+        var stateStore = new StubScreenerTickerStateStore();
+        // AAPL explicitly cleared -> OnlyApple ghost tag removed; AAPL excluded from OnlyApple and Shared
+        stateStore.RowList.Add(new WatchlistItemViewModel("AAPL", "Apple", "", "", 0, 0, 0, 0, 0, 0, 0) { Tag = "" });
+        // MSFT explicitly replaced -> OnlyMsft and Shared ghost tags removed; LiveNew added
+        stateStore.RowList.Add(new WatchlistItemViewModel("MSFT", "Microsoft", "", "", 0, 0, 0, 0, 0, 0, 0) { Tag = "LiveNew" });
+        // GOOGL unhydrated -> preserves snapshot UnhydratedKeep tag
+        stateStore.RowList.Add(new WatchlistItemViewModel("GOOGL", "Alphabet", "", "", 0, 0, 0, 0, 0, 0, 0));
+        // User time series -> must be excluded from both LoadTargetSourcesAsync and TagFilter resolution
+        stateStore.RowList.Add(new WatchlistItemViewModel("USR-CUSTOM", "Custom", "", "", 0, 0, 0, 0, 0, 0, 0) { Tag = "UserSeriesTag, LiveNew" });
+
+        var vm = new ScreenerViewModel(
+            screenerService: null,
+            settings: null,
+            marketDataProvider: market,
+            watchlistManager: new DummyWatchlistManager(Array.Empty<WatchlistProfile>()),
+            tickerStateStore: stateStore,
+            snapshotProvider: snapshotProvider);
+
+        await vm.LoadTargetSourcesAsync();
+
+        var tagNames = vm.TargetSources
+            .Where(s => s.Type == TargetSourceType.TagFilter && !s.IsHeader)
+            .Select(s => s.TagName)
+            .ToArray();
+        Assert.Equal(new[] { "LiveNew", "UnhydratedKeep" }, tagNames);
+        Assert.Equal(0, market.MetadataCallCount);
+
+        await vm.UpdateTargetSymbolsAsync(new ScreenerTargetSource(TargetSourceType.TagFilter, "LiveNew", tagName: "LiveNew"));
+        Assert.Equal(new[] { "MSFT" }, vm.TargetSymbols.ToArray());
+
+        await vm.UpdateTargetSymbolsAsync(new ScreenerTargetSource(TargetSourceType.TagFilter, "UnhydratedKeep", tagName: "UnhydratedKeep"));
+        Assert.Equal(new[] { "GOOGL" }, vm.TargetSymbols.ToArray());
+
+        await vm.UpdateTargetSymbolsAsync(new ScreenerTargetSource(TargetSourceType.TagFilter, "Shared", tagName: "Shared"));
+        Assert.Empty(vm.TargetSymbols);
+
+        Assert.Equal(0, market.MetadataCallCount);
+        Assert.True(snapshotProvider.CallCount >= 4);
     }
 }

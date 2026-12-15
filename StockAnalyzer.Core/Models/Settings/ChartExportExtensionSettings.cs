@@ -11,6 +11,12 @@ namespace StockAnalyzer.Core.Models.Settings;
 /// </summary>
 public sealed record ChartExportExtensionSettings
 {
+    /// <summary>Minimum allowed value for <see cref="DefaultNormalizationBars"/>.</summary>
+    public const int MinNormalizationBars = 2;
+
+    /// <summary>Maximum allowed value for <see cref="DefaultNormalizationBars"/>.</summary>
+    public const int MaxNormalizationBars = 5000;
+
     /// <summary>Default preference for transparent PNG/WebP chart image background.</summary>
     public bool? UseTransparentBackground { get; init; } = null;
 
@@ -20,7 +26,11 @@ public sealed record ChartExportExtensionSettings
     /// <summary>Default Y-axis scale mode for standalone indicator export ("IndicatorAuto" or "PriceRange").</summary>
     public string? IndicatorYAxisScaleMode { get; init; } = null;
 
-    /// <summary>Default bar count used for normalized series rendering (must be at least 2).</summary>
+    /// <summary>
+    /// Reserved user-settings default bar count for normalized series rendering.
+    /// Values below 2 reset to <c>null</c>; values above 5000 clamp to <c>5000</c>.
+    /// MCP tools and CLI export ignore this reserved property in favor of <c>McpLimits.DefaultNormalizationBars</c>.
+    /// </summary>
     public int? DefaultNormalizationBars { get; init; } = null;
 
     /// <summary>Default color string for segments above the baseline.</summary>
@@ -36,7 +46,8 @@ public sealed record ChartExportExtensionSettings
     public string? BaselineLineStyle { get; init; } = null;
 
     /// <summary>
-    /// Validates and normalizes all fields, resetting invalid or out-of-range values to <c>null</c>.
+    /// Validates and normalizes all fields: invalid values reset to <c>null</c>, and
+    /// <see cref="DefaultNormalizationBars"/> resets values below <c>2</c> to <c>null</c> and clamps values above <c>5000</c> to <c>5000</c>.
     /// </summary>
     public ChartExportExtensionSettings Validate()
     {
@@ -45,7 +56,12 @@ public sealed record ChartExportExtensionSettings
             UseTransparentBackground = UseTransparentBackground,
             TargetMode = TargetMode is { } mode && Enum.IsDefined(mode) ? mode : null,
             IndicatorYAxisScaleMode = NormalizeIndicatorYAxisScaleMode(IndicatorYAxisScaleMode),
-            DefaultNormalizationBars = DefaultNormalizationBars is >= 2 ? DefaultNormalizationBars : null,
+            DefaultNormalizationBars = DefaultNormalizationBars switch
+            {
+                null or < MinNormalizationBars => null,
+                > MaxNormalizationBars => MaxNormalizationBars,
+                var value => value
+            },
             BaselineAboveColor = SanitizeColor(BaselineAboveColor),
             BaselineBelowColor = SanitizeColor(BaselineBelowColor),
             BaselineLineColor = SanitizeColor(BaselineLineColor),

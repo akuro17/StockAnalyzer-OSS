@@ -19,6 +19,7 @@ using StockAnalyzer.Core.Services.Backtest.Engine;
 using StockAnalyzer.Core.Services.Backtest.Evaluation;
 using StockAnalyzer.Core.Services.Backtest.Reporting;
 using StockAnalyzer.Core.Services.Screener;
+using StockAnalyzer.Core.Services.Search;
 using StockAnalyzer.Core.Tests.TestHelpers;
 using StockAnalyzer.TestSupport;
 using Xunit;
@@ -280,6 +281,9 @@ public sealed class ReadOnlyGatewayCandleRangeTests : IDisposable
 
         public Task<TickerMetadata?> GetStoredTickerMetadataAsync(string symbol, CancellationToken cancellationToken = default)
             => Task.FromResult<TickerMetadata?>(null);
+
+        public Task<MetadataSearchSnapshot> GetMetadataSearchSnapshotAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(MetadataSearchSnapshot.Empty);
 
         public Task<DateTimeOffset?> GetTimeSeriesLastUpdatedAsync(string symbol, CancellationToken cancellationToken = default)
             => Task.FromResult<DateTimeOffset?>(null);

@@ -10,8 +10,8 @@ using System;
 namespace StockAnalyzer.Avalonia.Views.Chart;
 
 /// <summary>
-/// マージンとパネル高さを計算するレイアウトプロバイダーの共通基底クラス。
-/// サブクラスにてマージンやボリューム表示要件をオーバーライドする。
+/// Base class for layout providers that calculate chart margins and panel heights.
+/// Subclasses override margin and volume visibility requirements.
 /// </summary>
 public abstract class ChartLayoutProviderBase : IChartLayoutProvider
 {

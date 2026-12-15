@@ -21,7 +21,7 @@
 |                               |                                                |  |
 |                               v                                                v  |
 |                     [McpResourceRegistry]                             [McpToolRegistry]  |
-|                     - catalog/indicators                              - 58 Read-Only Tools |
+|                     - catalog/indicators                              - 59 Read-Only Tools |
 |                     - catalog/screener                                - 9 Execution Tools  |
 |                     - settings/current                                  (--enable-execution) |
 |                     - workspace/active                                - 9 Discussion Tools |
@@ -43,6 +43,7 @@
 ```
 
 ### 1.1 Technical Specifications
+- **AI Entry & Boundary Note**: AI agents should read the [AI Agent Playbook](https://akuro17.github.io/docs/AI_AGENT/) and [MCP vs. GUI Routing Matrix](https://akuro17.github.io/docs/AI_AGENT/routing-matrix/) first. `StockAnalyzer.McpServer` is read-only by default, and `sa_invoke_action` (under `--progressive-discovery`) dispatches opt-in MCP tools only -- never GUI windows, settings, chart drawings, ticker sync, or production model registration.
 - **Target Runtime**: .NET 8.0 (C# 12)
 - **Transport**: Standard Input/Output (`stdio`).
 - **Stream Purity**: `Console.Out` is redirected to `Console.Error` at startup. `Console.OpenStandardOutput()` is retained strictly for JSON-RPC 2.0 framing.
@@ -80,11 +81,11 @@ CLI tokens are case-sensitive and parsed strictly from left to right.
 
 #### 2.2.1 `--toolset` Profiles & Role-Based Launch Templates
 
-`McpToolsetCatalog` partitions the 58 read-only tools into 8 non-overlapping domain profiles (`all` selects all 58). Execution tools (`--enable-execution`), discussion tools (`--enable-discussion`), note tools (`--enable-notes-write`), and portfolio write tools (`--enable-portfolio-write`) remain governed by their own flags (`IUserDataWriteTool` implementations map to `portfolio` in `ProfileOf`). Note: the legacy 16-tool `technical` profile was split into `technical` (6 core tools) and `technical-extended` (10 specialized tools); existing setups specifying `--toolset technical` (or upgrading with the GUI `Technical` profile enabled) should also select `technical-extended` if those 10 tools are required.
+`McpToolsetCatalog` partitions the 59 read-only tools into 8 non-overlapping domain profiles (`all` selects all 59). Execution tools (`--enable-execution`), discussion tools (`--enable-discussion`), note tools (`--enable-notes-write`), and portfolio write tools (`--enable-portfolio-write`) remain governed by their own flags (`IUserDataWriteTool` implementations map to `portfolio` in `ProfileOf`). Note: the legacy 16-tool `technical` profile was split into `technical` (6 core tools) and `technical-extended` (10 specialized tools); existing setups specifying `--toolset technical` (or upgrading with the GUI `Technical` profile enabled) should also select `technical-extended` if those 10 tools are required.
 
 | Profile | Read-Only Tools | Typical Role |
 |---|---:|---|
-| `core` | 16 | Tickers, groups, filter rules, result handles (`sa_list_result_handles`), candles, metadata, fundamentals (`sa_get_fundamentals`), coverage, capabilities, settings, active workspace, expression calculator, and Shared Data read-only tools (`sa_list_edinet_filings`, `sa_query_company_master`, `sa_list_index_constituents`, `sa_calculate_local_market_cap`) |
+| `core` | 17 | Tickers, full-text ticker search (`sa_search_tickers`), groups, filter rules, result handles (`sa_list_result_handles`), candles, metadata, fundamentals (`sa_get_fundamentals`), coverage, capabilities, settings, active workspace, expression calculator, and Shared Data read-only tools (`sa_list_edinet_filings`, `sa_query_company_master`, `sa_list_index_constituents`, `sa_calculate_local_market_cap`) |
 | `technical` | 6 | Core technical diagnosis: `sa_calculate_indicators`, `sa_analyze_market_structure`, `sa_find_support_resistance`, `sa_detect_candle_patterns`, `sa_detect_divergences`, `sa_render_chart_image` |
 | `technical-extended` | 10 | Specialized & batch technical tools: `sa_calculate_indicators_batch`, `sa_calculate_chart_series`, `sa_calculate_reverse_watch`, `sa_calculate_volume_profile`, `sa_calculate_drawing_values`, `sa_get_chart_drawings`, `sa_detect_chart_patterns`, `sa_analyze_cycles`, `sa_project_price_path`, `sa_get_seasonality` |
 | `screener` | 5 | Screener scan, saved templates (`sa_list_templates`, `sa_get_template_detail`, `sa_build_template`), condition validator |
@@ -92,7 +93,7 @@ CLI tokens are case-sensitive and parsed strictly from left to right.
 | `portfolio` | 7 | Portfolio summary, portfolio VaR/CVaR risk, notes search, upcoming catalysts, relative performance, cross-asset stats, market breadth |
 | `ml` | 4 | Portfolio RL / RL playback preflight checks, registered model list, Shapley/PDP explanation |
 | `pair-trading` | 4 | Pair-trading cointegration screening, spread diagnostics, causal strategy backtesting, and risk evaluation: `sa_screen_cointegrated_pairs`, `sa_analyze_pair_spread`, `sa_backtest_pair_strategy`, `sa_evaluate_pair_risks` |
-| `all` | 58 | All read-only tools (default when `--toolset` is omitted) |
+| `all` | 59 | All read-only tools (default when `--toolset` is omitted) |
 
 **Standard Recommended Token-Saving Configuration (<1K initial `tools/list` tokens)**:
 
@@ -222,7 +223,7 @@ Tunable parameters configured in `appsettings.json` under section `AiIntegration
 | `DefaultTickerPageSize` | `int` | `100` | `1` | `MaxTickersPerPage` | Default page size when `limit` is omitted in `sa_list_tickers` and `sa_filter_tickers`. |
 | `MaxTickersPerPage` | `int` | `1000` | `1` | `5000` | Maximum page size allowed in `sa_list_tickers` and `sa_filter_tickers`. |
 | `MaxGroupNodes` | `int` | `500` | `1` | `5000` | Maximum number of group nodes returned by `sa_list_ticker_groups`. |
-| `MaxFilterEvaluationSymbols` | `int` | `1000` | `1` | `5000` | Maximum number of symbols evaluated when filtering ticker lists; for `sa_filter_tickers` the most symbols of its universe (more raises `LIMIT_EXCEEDED`, never cut). |
+| `MaxFilterEvaluationSymbols` | `int` | `5000` | `1` | `10000` | Maximum number of symbols evaluated when filtering ticker lists; for `sa_filter_tickers` and `sa_search_tickers` (`resultLimit`) the most symbols of the universe (more raises `LIMIT_EXCEEDED`, never cut). |
 | `MaxInlineFilterRules` | `int` | `32` | `1` | `128` | Maximum number of rules in one `sa_filter_tickers` call (more raises `LIMIT_EXCEEDED`, never cut). |
 | `MaxEquityCurvePoints` | `int` | `5000` | `1` | `50000` | Maximum number of points of one `sa_run_backtest` equity curve (`includeEquityCurve`); more points of the chosen resolution raises `LIMIT_EXCEEDED`, never cut (for `Bar` it is checked before the run from the stored bars in the period). The limit in force is also capped at `MaxResponseBytes / 160` at run time. |
 | `MaxDrawdownEpisodes` | `int` | `5` | `1` | `50` | Maximum value of `includeDrawdownEpisodes` in `sa_run_backtest` (more raises `LIMIT_EXCEEDED`). |
@@ -384,7 +385,7 @@ Starting with protocol enhancement, `tools/list` conditionally advertises `outpu
 
 ---
 
-## 6. Read-Only Tools Reference (58 Tools; Shared Data in Section 11)
+## 6. Read-Only Tools Reference (59 Tools; Shared Data in Section 11)
 
 All read-only tools are marked read-only and non-destructive in `tools/list`. Ticker symbols can be single symbols (e.g. `7203-T`, `AAPL`) or custom formula symbols (+, -, /; * rejected; e.g. `7203-T / 7267-T`, `AAPL + MSFT`). For formula symbols, constituent symbols are resolved against available registered tickers (or stored daily bars if `allowUnregistered` is true). Formula symbols are supported across data, indicator, and backtest tools, and prohibited on ML/RL training tools that require physical Parquet files. Every `timeFrame` schema lists all time-frame names, but only `D1`, `W1` and `MN1` are accepted (`UNSUPPORTED_TIMEFRAME` otherwise). The date that ends a calculation is `endDate` for tools that return a series over a window and `asOfDate` for tools that evaluate one bar per symbol or predict (`sa_run_screener`, `sa_run_onnx_prediction`, `sa_get_rl_playback`); there is no alias, and the other spelling is `INVALID_ARGUMENT` (for `sa_calculate_indicators` with `asOfDate` and `sa_run_screener` with `endDate` the hint names the right argument). With a date a symbol is read as it was known on that date (the daily series is cut before `W1` and `MN1` bars are built); a date removes look-ahead only, not survivorship bias: the universe is today's ticker list. Heavy tools run under `HeavyToolTimeoutSeconds` (default 180 s), the others under `ToolTimeoutSeconds` (default 60 s).
 
@@ -550,6 +551,9 @@ All read-only tools are marked read-only and non-destructive in `tools/list`. Ti
 ### 6.54 `sa_evaluate_pair_risks`
 - [MCP/tools/sa_evaluate_pair_risks.md](MCP/tools/sa_evaluate_pair_risks.md)
 
+### 6.55 `sa_search_tickers`
+- [MCP/tools/sa_search_tickers.md](MCP/tools/sa_search_tickers.md)
+
 ---
 
 ## 7. Execution Tools Reference (9 Tools, `--enable-execution` Required)
@@ -643,6 +647,8 @@ Add `--enable-discussion` to the arguments of the registration (examples only; v
 Restart the client after the change; a running server instance does not pick up new arguments. Settings go in `appsettings.json` next to the executable, section `AiIntegration:Discussion` (all optional; see `SA_AI_INTEGRATION.md` block `sa_ai_integration_0004`).
 
 ### 8.11 Starter prompt for the agents
+**Audience: AI Agent -- Machine-Executable**
+
 Give each agent this text once (replace the sessionId and the name). It is the fixed rule text the server also returns from `sa_discussion_join`, so an agent that skips this prompt still receives the rules when it joins:
 
 ```text
@@ -652,6 +658,8 @@ You take part in a discussion with other AI agents on a shared board, through th
 (A test checks that this text contains the rule text of the server, character for character.)
 
 ### 8.12 Trying it: click-by-click steps for the owner
+**Audience: Human Owner -- Manual Verification Only.** AI agents should ignore the manual UI steps below and use §8.11 and the [AI Agent Playbook](https://akuro17.github.io/docs/AI_AGENT/) instead.
+
 Check each expected result on screen; if one differs, stop and report which step.
 
 1. In VS Code open the MCP configuration of the StockAnalyzer server (`.vscode/mcp.json`), add `"--enable-discussion"` to `args`, save, then restart VS Code (or the MCP server from the MCP panel). **Expect:** the tool list of the server shows nine `sa_discussion_...` tools.
@@ -770,12 +778,12 @@ All four Shared Data tools belong to the `core` `--toolset` profile, require zer
 Without `--enable-chart-export`, `sa_export_chart_images` is absent from `tools/list`, `tools/call` answers `-32602`, and nothing under `Data/Exports/Charts` is written. With it, the tool renders and writes PNG chart images and a JSON manifest exclusively under `Data/Exports/Charts` (or a validated relative `exportSubdir` inside it) via `IChartExportWriteGateway`. `sa_export_chart_images` is heavy, non-read-only, and destructive; under `--progressive-discovery` it is routed through `sa_invoke_action`, and under `--toolset` it is preserved regardless of the selected read-only profile and maps to the `technical` discovery profile. It cannot be attached to a discussion.
 
 ### 12.1 `sa_export_chart_images`
-Renders and writes a batch of PNG charts (`UserSettings` default or `AiRecognitionV1`) and a manifest (`Unique` default or `Merge`) under `Data/Exports/Charts`. Full contract: [sa_export_chart_images.md](MCP/tools/sa_export_chart_images.md).
+Renders and writes a batch of PNG charts (`UserSettings` default or `AiRecognitionV1`) and a manifest (`Unique` default or `Merge`; supports `skipUnchanged` incremental skip using `styleHash`, `requestedBarCount`, and latest daily bar date while excluding `includeSavedDrawings: true` targets and re-rendering legacy null-hash entries) under `Data/Exports/Charts`. Full contract: [sa_export_chart_images.md](MCP/tools/sa_export_chart_images.md).
 
 - **Heavy**: `true`
-- **Arguments**: `symbols` (mutually exclusive with `groupId`), `groupId`, `offset` (`0`), `limit` (`50`), `timeFrames` (`["D1"]`), `barCount` (`200`), `lookbackBars` (`10000`), `width` (`1200`), `height` (`800`), `aspectRatioPer100` (`10..1000`, requires `width` XOR `height`), `style` (`UserSettings` | `AiRecognitionV1`), `background`, `themeMode`, `includeHeader`, `includeVolume` (`true`), `includeHistogram` (`false`), `includeSavedDrawings` (`false`), `endDate`, `overlays`, `oscillators`, `exportSubdir`, `overwrite` (`false`), `manifestMode` (`Unique` | `Merge`), `allowUnregistered` (`false`).
+- **Arguments**: `symbols` (mutually exclusive with `groupId`), `groupId`, `offset` (`0`), `limit` (`50`), `timeFrames` (`["D1"]`), `startDate` (mutually exclusive with `barCount`), `endDate`, `completeBarsOnly` (`false`), `barCount` (`200`, or `60` under `Sparkline`), `lookbackBars` (`10000`), `width` (`1200`), `height` (`800`), `aspectRatioPer100` (`10..1000`, requires `width` XOR `height`), `style` (`UserSettings` | `AiRecognitionV1`), `background`, `themeMode`, `includeHeader`, `includeVolume` (`true`, `false` for `Sparkline`/`None`), `includeHistogram` (`false`), `includeSavedDrawings` (`false`), `preset` (`Sparkline`), `seriesType` (`Candlestick` | `CloseLine` | `CloseArea` | `None`), `normalize` (`None` | `Index100` | `PercentChange`), `minBarsToRender` (`2`), `baseline`, `minimal`, `yAxisScaleMode` (`IndicatorAuto` | `PriceRange`), `compactVerticalPaddingPercent` (`5.0`), `overlays`, `oscillators`, `exportSubdir`, `overwrite` (`false`), `skipUnchanged` (`false`), `exportIndicatorsSeparately` (`false`), `fileNameSuffix`, `manifestMode` (`Unique` | `Merge`), `allowUnregistered` (`false`).
 - **Return Fields**: `manifestRelativeKey`, `requested`, `succeeded`, `skipped`, `failed`, `aborted`, `manifestWritten`, `style`, `styleHash`, `resolvedFontFamily`, `parallelism`, `failures`, `failuresTruncated`, `warnings`.
-- **Error Codes**: `INVALID_ARGUMENT`, `UNSUPPORTED_TIMEFRAME`, `GROUP_NOT_FOUND`, `INVALID_INDICATOR_PARAMETER`, `LIMIT_EXCEEDED`, `DATA_UNAVAILABLE`, `EXECUTION_TIMEOUT`, `SERVER_BUSY`.
+- **Error Codes**: `INVALID_ARGUMENT` (including `AiChartUndrawableTypes` and invalid `#RRGGBB`/`#AARRGGBB` hex colors), `UNSUPPORTED_TIMEFRAME`, `GROUP_NOT_FOUND`, `INSUFFICIENT_MARKET_DATA`, `INVALID_INDICATOR_PARAMETER`, `LIMIT_EXCEEDED`, `DATA_UNAVAILABLE`, `EXECUTION_TIMEOUT`, `SERVER_BUSY`.
 
 ### 12.2 Headless CLI Batch Export (`--export-charts`)
 For large or automated batch exports outside MCP protocol limits (50 images / 115.2M batch pixels), run `StockAnalyzer.McpServer --export-charts` directly from a shell:

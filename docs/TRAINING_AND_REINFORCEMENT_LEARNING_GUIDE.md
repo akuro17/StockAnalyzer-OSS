@@ -4,15 +4,16 @@ StockAnalyzer can create three kinds of files from your stored price data: a pre
 
 ## Table of contents
 
-- 1. Overview: which tool creates which file and where it is used
-- 2. Before you start
-- 3. Quick start with the default settings
-- 4. Training Wizard reference (changing the defaults)
-- 5. Reinforcement Learning reference (changing the defaults)
-- 6. Portfolio Reinforcement Learning reference (changing the defaults)
-- 7. Files and folders
-- 8. Limitations and disclaimer
-- 9. Troubleshooting
+- [1. Overview: which tool creates which file and where it is used](#1-overview-which-tool-creates-which-file-and-where-it-is-used)
+- [2. Before you start](#2-before-you-start)
+- [3. Quick start with the default settings](#3-quick-start-with-the-default-settings)
+- [4. Training Wizard reference (changing the defaults)](#4-training-wizard-reference-changing-the-defaults)
+- [5. Reinforcement Learning reference (changing the defaults)](#5-reinforcement-learning-reference-changing-the-defaults)
+- [6. Portfolio Reinforcement Learning reference (changing the defaults)](#6-portfolio-reinforcement-learning-reference-changing-the-defaults)
+- [7. Files and folders](#7-files-and-folders)
+- [8. Limitations and disclaimer](#8-limitations-and-disclaimer)
+- [9. Troubleshooting](#9-troubleshooting)
+- [10. Next steps & related references](#10-next-steps-related-references)
 
 ---
 
@@ -20,22 +21,25 @@ StockAnalyzer can create three kinds of files from your stored price data: a pre
 
 | Tool | Menu path | Creates | Stored in | Used in | Not usable in |
 |---|---|---|---|---|---|
-| Training Wizard | Tools > Model Training > Training Wizard | A prediction model: an `.onnx` file with its `.onnx.metrics.json` (and scaler and analysis files where the trainer writes them) | Working files in `Data/TrainingArtifacts/TW`, registered copy in `Data/Models/Generations` | Tools > Model Execution > Prediction Models (the prediction shown on a chart) | Tools > Model Execution > Reinforcement Learning Playback |
+| Training Wizard | Tools > Model Training > Training Wizard | A prediction model: an `.onnx` file (Open Neural Network Exchange format) with its `.onnx.metrics.json` (and scaler—feature normalization stats—and analysis files where the trainer writes them) | Working files in `Data/TrainingArtifacts/TW`, registered copy in `Data/Models/Generations` | Tools > Model Execution > Prediction Models (the prediction shown on a chart) | Tools > Model Execution > Reinforcement Learning Playback |
 | Reinforcement Learning | Tools > Model Training > Reinforcement Learning | A trading agent for one ticker (daily bars), registered automatically after a non-trial run | Working files in `Data/TrainingArtifacts/RL`, registered copy in `Data/Models/Generations/RL` | Tools > Model Execution > Reinforcement Learning Playback (historical replay of the agent on the chart) | Tools > Model Execution > Prediction Models, Backtest, Screener |
 | Portfolio Reinforcement Learning | Tools > Model Training > Portfolio Reinforcement Learning | An asset-allocation policy and its evaluation report, stored as a verified run folder | `Data/TrainingArtifacts/RLPortfolio` | The same window (evaluation result, base-model transfer, comparison of two runs) | Charts, Tools > Model Execution > Prediction Models, Backtest, Screener |
 
 The Reinforcement Learning window only creates and reviews agents. Replaying an agent on the chart is done in Tools > Model Execution > Reinforcement Learning Playback.
 
-An AI client connected to the MCP server (started with `--enable-execution`, see `docs/SA_AI_INTEGRATION.md`) can also train a prediction model and run it. That model is temporary: it is written only to a folder of the operating system's temporary files, it is not registered, it does not appear in Tools > Model Execution > Prediction Models, and it is deleted when the MCP server stops. To keep a model, train it in the Training Wizard with the same settings.
+> [!NOTE]
+> If you only want to run these tools in the desktop GUI, jump straight to [section 3](#3-quick-start-with-the-default-settings). The next two paragraphs describe optional MCP / command-line execution for AI clients.
 
-The same AI client can also start one reinforcement-learning smoke run (the trial run of the Reinforcement Learning window: one seed, 1,024 transitions, the factory costs of the Backtest window) with `sa_start_rl_training`. It reads the stored bars and the metadata of one symbol without changing them, registers nothing, keeps no model (the files are deleted when the job ends) and reports only the validation mean return, the seed, the checkpoint, the model size and its hash. It uses the same Python environment as the Reinforcement Learning window (`StockAnalyzer.Python/.venv`, with the pinned `gymnasium` and `stable-baselines3`), not the embedded Python.
+An AI client connected to the MCP server (started with `--enable-execution`, see [MCP Server Command Reference](MCP_SERVER_COMMAND_REFERENCE.md)) can also train a prediction model and run it. That model is temporary: it is written only to a folder of the operating system's temporary files, it is not registered, it does not appear in Tools > Model Execution > Prediction Models, and it is deleted when the MCP server stops. To keep a model, train it in the Training Wizard with the same settings.
+
+The same AI client can also start one reinforcement-learning smoke run (a quick minimal trial run of the Reinforcement Learning window: one seed, 1,024 transitions, the factory costs of the Backtest window) with `sa_start_rl_training`. It reads the stored bars and the metadata of one symbol without changing them, registers nothing, keeps no model (the files are deleted when the job ends) and reports only the validation mean return, the seed, the checkpoint, the model size and its hash. It uses the same Python environment as the Reinforcement Learning window (`StockAnalyzer.Python/.venv`, with the pinned `gymnasium` and `stable-baselines3`), not the embedded Python.
 
 ---
 
 ## 2. Before you start
 
-- **Python and training packages.** All three tools train with Python. Install the packages from Settings > Python and from Settings > AI Predictions > ONNX Environment & Dependencies (the **Automatic Setup** button).
-- **Stored prices.** The tools read the stored daily prices of your tickers (`Data/Daily`). A ticker without stored prices cannot be used (Portfolio Reinforcement Learning lists it with the status "Local price or metadata file is missing").
+- **Python and training packages.** All three tools train with Python. Install the packages from Settings > Python and from Settings > AI Predictions > ONNX Environment & Dependencies (the **Automatic Setup** button). See [AI Prediction & ML Settings](ReferenceManual/05_ai_prediction_and_ml_settings.md) for the configuration files.
+- **Stored prices.** The tools read the stored daily prices of your tickers (`Data/Daily`). A ticker without stored prices cannot be used (Portfolio Reinforcement Learning lists it with the status "Local price or metadata file is missing"). See [Adding Tickers & Sync](add-ticker-and-sync.md) or [Installation & Data Pipeline](ReferenceManual/10_installation_and_data_pipeline.md) to download data first.
 - **Enough history.** The Training Wizard shows the number of bars the data must hold under the input fields ("Minimum bars required: N"). Reinforcement Learning reports "Insufficient data" when the period is too short. Portfolio Reinforcement Learning shows "Data check (bars in period / bars needed)" for every ticker.
 
 ---
@@ -116,7 +120,7 @@ The columns of every table are: the setting as it is labelled in the application
 | Exclusion gap (bars) | Training Wizard > Advanced Settings > Validation | none (optional) | Whole number of bars; empty keeps the default. | Purge gap in bars between each fold's train and validation blocks. Empty leaves the split at its default (window + horizon - 1). |
 | Final test period (days) | Training Wizard > Advanced Settings > Validation | none (optional) | Whole number of days; empty disables the holdout. | Fixed out-of-sample holdout length in trailing calendar days, excluded from training and walk-forward validation and scored once at the end. |
 | Calibrate predicted probabilities | Training Wizard > Advanced Settings > Validation | off | On or off. Calibration requires a classification target and a source that is not prepared from a finalized weekly/monthly manifest. | Not described in the application. |
-| Evaluate with CPCV | Training Wizard > Advanced Settings > Validation | off | On or off. CPCV evaluates a fresh single-model recipe: turn off the ensemble and use Fresh initialization. | The common calendar is cut into consecutive groups and every combination of test groups is scored by a fresh model trained on the remaining windows, with overlapping windows purged and an embargo of one horizon after each test span. Only each combination's own scores are reported: no backtest path is built, the count is not a number of paths, and the released model is not one of these fits. CPCV scores are a robustness diagnostic, not an estimate of deployed performance: the combinations share training windows and train on both sides of each test group (unlike the walk-forward folds, which train on the past only), so their mean and spread are not independent samples and must not be read next to the out-of-sample results. |
+| Evaluate with CPCV | Training Wizard > Advanced Settings > Validation | off | On or off. CPCV (Combinatorial Purged Cross-Validation, a multi-split robustness check) evaluates a fresh single-model recipe: turn off the ensemble and use Fresh initialization. | The common calendar is cut into consecutive groups and every combination of test groups is scored by a fresh model trained on the remaining windows, with overlapping windows purged and an embargo of one horizon after each test span. Only each combination's own scores are reported: no backtest path is built, the count is not a number of paths, and the released model is not one of these fits. CPCV scores are a robustness diagnostic, not an estimate of deployed performance: the combinations share training windows and train on both sides of each test group (unlike the walk-forward folds—sequential out-of-sample tests that train on the past only), so their mean and spread are not independent samples and must not be read next to the out-of-sample results. |
 | Number of groups | Training Wizard > Advanced Settings > Validation | 6 | Whole number, at most 20 groups and at most 45 combinations in total. | N combinations will be evaluated |
 | Test groups per combination | Training Wizard > Advanced Settings > Validation | 2 | Whole number, at least 1 and below the number of groups. | N combinations will be evaluated |
 | Standardize with Z-score | Training Wizard > Advanced Settings > Preprocessing | off | On or off. | Not described in the application. |
@@ -391,3 +395,12 @@ All folders are below the `Data` folder, except the temporary folder in the last
 | Training stops with insufficient history | The period holds fewer bars than the window, horizon and splits need | Move the start date earlier or reduce the input length; the Training Wizard shows the bars required. Reinforcement Learning says: "Not enough price history for this symbol and period to build the required independent episodes. Use an earlier start date, or enable the trial run." |
 | Replay is unavailable for an agent | The agent's stored data cannot be read or the agent is not usable | Press **Refresh** on the Reinforcement Learning Playback page and read the message; inspect the agent in the Reinforcement Learning window. |
 | Python packages are missing | The training environment is not installed | Use **Automatic Setup** in Settings > AI Predictions > ONNX Environment & Dependencies, or **Configure Manually**. |
+
+---
+
+## 10. Next steps & related references
+
+- **Configuration files**: [05. AI Prediction & ML Settings](ReferenceManual/05_ai_prediction_and_ml_settings.md) (training, Python, ensemble, resource profiles, RL artifacts).
+- **Backtest cost & execution defaults**: [06. Backtest Configuration](ReferenceManual/06_backtest_configuration.md).
+- **Prepare historical data**: [Adding Tickers & Sync](add-ticker-and-sync.md) and [10. Installation & Data Pipeline](ReferenceManual/10_installation_and_data_pipeline.md).
+- **MCP automation & tool specs**: [MCP Integration Overview](MCP/README.md) and [MCP Server Command Reference](MCP_SERVER_COMMAND_REFERENCE.md).

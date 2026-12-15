@@ -10,7 +10,7 @@ public static class BaselineCrossingMath
     /// <summary>Maximum allowed absolute value for a user-supplied baseline guide value.</summary>
     public const decimal MaxAbsBaselineValue = 1_000_000_000_000_000m;
 
-    private const decimal HalfMax = (decimal.MaxValue - 1m) / 2m;
+    internal const decimal HalfMax = (decimal.MaxValue - 1m) / 2m;
 
     /// <summary>
     /// Returns <c>true</c> when <paramref name="baseline"/> is within <c>[-MaxAbsBaselineValue, +MaxAbsBaselineValue]</c>.

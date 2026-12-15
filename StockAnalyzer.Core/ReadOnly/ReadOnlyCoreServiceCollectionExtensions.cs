@@ -15,6 +15,7 @@ using StockAnalyzer.Core.Services.Backtest.Evaluation;
 using StockAnalyzer.Core.Services.Backtest.Reporting;
 using StockAnalyzer.Core.Services.PairTrading;
 using StockAnalyzer.Core.Services.Screener;
+using StockAnalyzer.Core.Services.Search;
 using StockAnalyzer.Core.Models.Templates;
 
 namespace StockAnalyzer.Core.ReadOnly;
@@ -74,6 +75,15 @@ public static class ReadOnlyCoreServiceCollectionExtensions
                 sp.GetService<ILogger<ParquetMarketDataProvider>>(),
                 ReadOnlyHostStorageState))
             : new EmptyReadOnlyMarketDataSource());
+
+        // Pure read-only metadata search snapshot provider. Never register IMetadataSearchSnapshotInvalidator or the concrete type here.
+        services.AddSingleton<IMetadataSearchSnapshotProvider>(sp => sp.GetRequiredService<ReadOnlyDataTree>().AreDataDirectoriesComplete
+            ? new DuckDbMetadataSearchSnapshotProvider(
+                sp.GetRequiredService<IReadOnlyParquetConnectionPool>(),
+                sp.GetRequiredService<IOptions<MarketDataSettings>>(),
+                sp.GetService<IPerformanceProfileService>(),
+                sp.GetService<ILogger<DuckDbMetadataSearchSnapshotProvider>>())
+            : new EmptyMetadataSearchSnapshotProvider());
 
         services.AddSingleton<IReadOnlyFundamentalsSource>(sp => new ParquetFundamentalsSource(
             sp.GetRequiredService<IOptions<MarketDataSettings>>(),

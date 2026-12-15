@@ -20,6 +20,7 @@ using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Models.Watchlist;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Services;
+using StockAnalyzer.Core.Services.Search;
 using StockAnalyzer.Core.Services.Analysis;
 using StockAnalyzer.Avalonia.ViewModels.TickerList;
 using StockAnalyzer.Avalonia.ViewModels.Watchlist;
@@ -121,6 +122,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
     // alongside ExistingTags in RefreshExistingTagsAsync so ApplyTickerTagFilter can match tags
     // synchronously per keystroke without re-reading metadata each time.
     private readonly Dictionary<string, List<string>> _tickerTags = new(StringComparer.OrdinalIgnoreCase);
+    private readonly IMetadataSearchSnapshotProvider? _snapshotProvider;
 
     /// <summary>Ticker/Tag filter (TickerTagFilter Phase 2):
     /// free-form substring match against ticker symbols and registered tags, combined (AND) with the
@@ -1258,8 +1260,10 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         StockAnalyzer.Core.Services.IPerformanceProfileService? performanceProfileService = null,
         IUserSeriesGuard? userSeriesGuard = null,
         IUserSeriesRegistryReader? userSeriesRegistry = null,
-        IUserSeriesImportService? userSeriesImport = null)
+        IUserSeriesImportService? userSeriesImport = null,
+        IMetadataSearchSnapshotProvider? snapshotProvider = null)
     {
+        _snapshotProvider = snapshotProvider;
         _userSeriesGuard = userSeriesGuard;
         _userSeriesRegistry = userSeriesRegistry;
         _userSeriesImport = userSeriesImport;
@@ -4399,35 +4403,100 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
     {
         try
         {
-            var tickers = _allTickers.Concat(_userSeriesSymbols).ToList();
-            var (uniqueTags, tickerTags) = await Task.Run(async () =>
+            List<string> uniqueTags;
+            Dictionary<string, List<string>> tickerTags;
+
+            if (_snapshotProvider is not null)
             {
-                var tags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                var perTicker = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-                foreach (var ticker in tickers)
+                var liveOverrides = new List<(string Symbol, string? Tag)>();
+                foreach (var item in DisplayItems)
                 {
-                    var meta = await _marketDataProvider.GetMetadataAsync(ticker);
-                    if (!string.IsNullOrEmpty(meta.Tag))
+                    if (item.HasAuthoritativeTag)
                     {
-                        var parts = meta.Tag.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
-                        var tickerTagList = new List<string>();
-                        foreach (var part in parts)
-                        {
-                            var trimmed = part.Trim();
-                            if (!string.IsNullOrEmpty(trimmed))
-                            {
-                                tags.Add(trimmed);
-                                tickerTagList.Add(trimmed);
-                            }
-                        }
+                        liveOverrides.Add((item.Symbol, item.Tag));
+                    }
+                }
+
+                var userSeries = _userSeriesSymbols.ToList();
+                MetadataSearchSnapshot snapshot = await _snapshotProvider.GetSnapshotAsync().ConfigureAwait(false);
+
+                var perTicker = new Dictionary<string, List<string>>(snapshot.SymbolToTags.Count, StringComparer.OrdinalIgnoreCase);
+                foreach (var kvp in snapshot.SymbolToTags)
+                {
+                    perTicker[kvp.Key] = new List<string>(kvp.Value);
+                }
+
+                foreach (var userSymbol in userSeries)
+                {
+                    var meta = await _marketDataProvider.GetMetadataAsync(userSymbol).ConfigureAwait(false);
+                    if (!string.IsNullOrWhiteSpace(meta.Tag))
+                    {
+                        var tickerTagList = ParseUniqueTags(meta.Tag);
                         if (tickerTagList.Count > 0)
                         {
-                            perTicker[ticker] = tickerTagList;
+                            perTicker[userSymbol] = tickerTagList;
                         }
                     }
                 }
-                return (tags.OrderBy(t => t).ToList(), perTicker);
-            });
+
+                foreach (var (symbol, rawTag) in liveOverrides)
+                {
+                    if (string.IsNullOrWhiteSpace(rawTag))
+                    {
+                        perTicker.Remove(symbol);
+                        continue;
+                    }
+
+                    var tickerTagList = ParseUniqueTags(rawTag);
+                    if (tickerTagList.Count > 0)
+                    {
+                        perTicker[symbol] = tickerTagList;
+                    }
+                    else
+                    {
+                        perTicker.Remove(symbol);
+                    }
+                }
+
+                var tags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (snapshot.SymbolToTags.Count == 0 && liveOverrides.Count == 0 && userSeries.Count == 0)
+                {
+                    foreach (var t in snapshot.RegisteredTags) tags.Add(t);
+                }
+                else
+                {
+                    foreach (var list in perTicker.Values)
+                    {
+                        foreach (var t in list) tags.Add(t);
+                    }
+                }
+
+                uniqueTags = tags.OrderBy(t => t, StringComparer.OrdinalIgnoreCase).ToList();
+                tickerTags = perTicker;
+            }
+            else
+            {
+                var tickers = _allTickers.Concat(_userSeriesSymbols).ToList();
+                (uniqueTags, tickerTags) = await Task.Run(async () =>
+                {
+                    var tags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var perTicker = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var ticker in tickers)
+                    {
+                        var meta = await _marketDataProvider.GetMetadataAsync(ticker);
+                        if (!string.IsNullOrEmpty(meta.Tag))
+                        {
+                            var tickerTagList = ParseUniqueTags(meta.Tag);
+                            if (tickerTagList.Count > 0)
+                            {
+                                perTicker[ticker] = tickerTagList;
+                                foreach (var t in tickerTagList) tags.Add(t);
+                            }
+                        }
+                    }
+                    return (tags.OrderBy(t => t, StringComparer.OrdinalIgnoreCase).ToList(), perTicker);
+                });
+            }
 
             _dispatcherService.Post(static state =>
             {
@@ -4451,6 +4520,21 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         {
             _logger.LogError(ex, "Failed to refresh existing tags.");
         }
+    }
+
+    private static List<string> ParseUniqueTags(string rawTag)
+    {
+        var list = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (ReadOnlySpan<char> token in new TagTokenEnumerator(rawTag.AsSpan()))
+        {
+            string trimmed = token.ToString();
+            if (seen.Add(trimmed))
+            {
+                list.Add(trimmed);
+            }
+        }
+        return list;
     }
 
     private async Task ExecuteBulkAddTagsAsync(List<WatchlistItemViewModel> selectedItems, string tags)

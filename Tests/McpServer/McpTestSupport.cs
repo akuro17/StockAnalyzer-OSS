@@ -16,6 +16,7 @@ using StockAnalyzer.Core.Models.Templates;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Screener;
+using StockAnalyzer.Core.Services.Search;
 using StockAnalyzer.Core.Services.Backtest.Evaluation;
 
 namespace StockAnalyzer.Tests.McpServer;
@@ -192,6 +193,9 @@ internal class EmptyReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
 
     public virtual Task<TickerMetadata?> GetStoredTickerMetadataAsync(string symbol, CancellationToken cancellationToken = default)
         => Task.FromResult<TickerMetadata?>(null);
+
+    public virtual Task<MetadataSearchSnapshot> GetMetadataSearchSnapshotAsync(CancellationToken cancellationToken = default)
+        => Task.FromResult(MetadataSearchSnapshot.Empty);
 
     public virtual Task<DateTimeOffset?> GetTimeSeriesLastUpdatedAsync(string symbol, CancellationToken cancellationToken = default)
         => Task.FromResult<DateTimeOffset?>(null);

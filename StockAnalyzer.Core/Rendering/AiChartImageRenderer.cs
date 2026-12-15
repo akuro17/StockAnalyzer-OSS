@@ -7,6 +7,7 @@ using System.Text;
 using System.Threading;
 using SkiaSharp;
 using StockAnalyzer.Core.Common;
+using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Models;
 
 namespace StockAnalyzer.Core.Rendering;
@@ -35,8 +36,6 @@ public static class AiChartImageRenderer
 
     /// <summary>Warning code emitted when a compact or line/area series has more bars than plot width pixels.</summary>
     public const string OverplottedSeriesWarning = "OVERPLOTTED_SERIES";
-
-    private const int StackAllocThreshold = 256;
 
     private static readonly float[] DashIntervals = [6f, 3f];
     private static readonly float[] DotIntervals = [2f, 3f];
@@ -402,7 +401,7 @@ public static class AiChartImageRenderer
                 candleSpan = rentedCandles.AsSpan(0, count);
             }
 
-            Span<decimal> seriesSpan = count <= StackAllocThreshold
+            Span<decimal> seriesSpan = count <= MathBufferLimits.DecimalStackAllocThreshold
                 ? stackalloc decimal[count]
                 : (rentedSeries = ArrayPool<decimal>.Shared.Rent(count)).AsSpan(0, count);
 
@@ -1729,11 +1728,40 @@ public static class AiChartImageRenderer
             float yb0 = useSubpixel ? transform.SubpixelYPx(b0) : Row(transform, b0);
             float ya1 = useSubpixel ? transform.SubpixelYPx(a1) : Row(transform, a1);
             float yb1 = useSubpixel ? transform.SubpixelYPx(b1) : Row(transform, b1);
-            decimal d0 = a0 - b0;
-            decimal d1 = a1 - b1;
-            if ((d0 > 0m && d1 < 0m) || (d0 < 0m && d1 > 0m))
+            decimal sa0 = a0;
+            decimal sb0 = b0;
+            decimal sa1 = a1;
+            decimal sb1 = b1;
+            if (Math.Abs(sa0) > BaselineCrossingMath.HalfMax
+                || Math.Abs(sb0) > BaselineCrossingMath.HalfMax
+                || Math.Abs(sa1) > BaselineCrossingMath.HalfMax
+                || Math.Abs(sb1) > BaselineCrossingMath.HalfMax)
             {
-                float t = (float)(d0 / (d0 - d1));
+                sa0 /= 2m;
+                sb0 /= 2m;
+                sa1 /= 2m;
+                sb1 /= 2m;
+            }
+
+            decimal d0;
+            decimal d1;
+            try
+            {
+                checked
+                {
+                    d0 = sa0 - sb0;
+                    d1 = sa1 - sb1;
+                }
+            }
+            catch (OverflowException)
+            {
+                AddQuad(sa0 >= sb0 ? bullish : bearish, x0, ya0, x1, ya1, x1, yb1, x0, yb0);
+                continue;
+            }
+
+            if (BaselineCrossingMath.TryComputeCrossingT(d0, d1, 0m, out decimal tDec))
+            {
+                float t = (float)tDec;
                 float xc = x0 + ((x1 - x0) * t);
                 float yc = ya0 + ((ya1 - ya0) * t);
                 AddTriangle(d0 > 0m ? bullish : bearish, x0, ya0, xc, yc, x0, yb0);
@@ -1741,7 +1769,15 @@ public static class AiChartImageRenderer
             }
             else
             {
-                AddQuad(d0 + d1 >= 0m ? bullish : bearish, x0, ya0, x1, ya1, x1, yb1, x0, yb0);
+                decimal sumD0 = d0;
+                decimal sumD1 = d1;
+                if (Math.Abs(sumD0) > BaselineCrossingMath.HalfMax || Math.Abs(sumD1) > BaselineCrossingMath.HalfMax)
+                {
+                    sumD0 /= 2m;
+                    sumD1 /= 2m;
+                }
+
+                AddQuad(sumD0 + sumD1 >= 0m ? bullish : bearish, x0, ya0, x1, ya1, x1, yb1, x0, yb0);
             }
         }
 

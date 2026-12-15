@@ -9,6 +9,7 @@
         mc:Ignorable="d" d:DesignWidth="1060" d:DesignHeight="760"
         x:Class="StockAnalyzer.Avalonia.Views.Dialogs.SettingsWindow"
         x:DataType="vm:SettingsViewModel"
+        AutomationProperties.AutomationId="Settings_Window"
         Title="Settings"
         Width="1060" Height="760"
         WindowStartupLocation="CenterOwner"
@@ -63,6 +64,7 @@
                 <!-- Sidebar Navigation -->
                 <TreeView Grid.Row="1"
                           x:Name="CategoryTreeView"
+                          AutomationProperties.AutomationId="Settings_CategoryTreeView"
                           ItemsSource="{Binding Categories}"
                           SelectedItem="{Binding SelectedCategory}"
                           Background="Transparent"
@@ -95,6 +97,7 @@
                 PointerPressed="OnHeaderPointerPressed"
                 Background="Transparent">
             <TextBlock Text="{Binding SelectedCategory.TitleKey, Converter={StaticResource LocalizeConverter}}" 
+                       AutomationProperties.AutomationId="Settings_HeaderTitle"
                        FontSize="{DynamicResource TitleFontSize}" 
                        FontWeight="SemiBold" 
                        VerticalAlignment="Center"

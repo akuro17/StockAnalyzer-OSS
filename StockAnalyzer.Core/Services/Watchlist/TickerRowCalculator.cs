@@ -15,12 +15,13 @@ public static class TickerRowCalculator
     public static TickerRow Compute(string symbol, TickerMetadata? metadata, IReadOnlyList<CandleData>? lastBarsAscending)
     {
         string canonicalSymbol = TickerSymbol.Canonicalize(symbol);
-        string name = string.IsNullOrEmpty(metadata?.ShortName) ? symbol : metadata.Value.ShortName;
+        string name = string.IsNullOrWhiteSpace(metadata?.ShortName) ? symbol : metadata.Value.ShortName;
+        string? shortName = string.IsNullOrWhiteSpace(metadata?.ShortName) ? null : metadata.Value.ShortName;
         string sector = metadata?.Sector ?? string.Empty;
         string industry = metadata?.Industry ?? string.Empty;
         string? tag = metadata?.Tag;
-        string? notes = null; // Notes is not populated by ApplyMetadataToItem (loaded in UI from UserStrategyMetadataRepository)
-        string? reminder = null; // Reminder is not populated by ApplyMetadataToItem
+        string? notes = metadata?.Notes;
+        string? reminder = metadata?.Reminder;
 
         // Base fundamental fields copied from metadata
         decimal? returnOnEquity = metadata?.ReturnOnEquity;
@@ -263,6 +264,7 @@ public static class TickerRowCalculator
         {
             Symbol = canonicalSymbol,
             Name = name,
+            ShortName = shortName,
             Sector = sector,
             Industry = industry,
             Open = open,

@@ -38,11 +38,12 @@ public class TickerRowCalculatorTests
 
         Assert.Equal("AAPL", row.Symbol);
         Assert.Equal("Apple Inc.", row.Name);
+        Assert.Equal("Apple Inc.", row.ShortName);
         Assert.Equal("Technology", row.Sector);
         Assert.Equal("Consumer Electronics", row.Industry);
         Assert.Equal("MegaCap, Tech", row.Tag);
-        Assert.Null(row.Notes);
-        Assert.Null(row.Reminder);
+        Assert.Equal("Core holding", row.Notes);
+        Assert.Equal("Check quarterly report", row.Reminder);
         Assert.Equal(150m, row.Close);
         Assert.Equal(10m, row.Change);
         Assert.Equal((double)(10m / 140m * 100m), row.ChangePercent, precision: 4);
@@ -390,5 +391,34 @@ public class TickerRowCalculatorTests
         Assert.NotNull(row);
         Assert.Null(row.FiftyTwoWeekRangePosition);
         Assert.Null(row.NetCashRatio);
+    }
+
+    [Fact]
+    public void Compute_ShortNameNullOrWhitespace_RemainsNullWhileNameFallsBackToSymbol()
+    {
+        var metaWhitespace = new TickerMetadata(
+            ShortName: "   ",
+            LongName: "",
+            Region: "US",
+            Sector: "Technology",
+            Industry: "Software",
+            Currency: "USD")
+        {
+            Notes = "Latest note body",
+            Reminder = "Earnings next week"
+        };
+
+        var rowWhitespace = TickerRowCalculator.Compute("TEST", metaWhitespace, null);
+
+        Assert.Equal("TEST", rowWhitespace.Name);
+        Assert.Null(rowWhitespace.ShortName);
+        Assert.Equal("Latest note body", rowWhitespace.Notes);
+        Assert.Equal("Earnings next week", rowWhitespace.Reminder);
+
+        var rowNoMeta = TickerRowCalculator.Compute("EMPTY", null, null);
+        Assert.Equal("EMPTY", rowNoMeta.Name);
+        Assert.Null(rowNoMeta.ShortName);
+        Assert.Null(rowNoMeta.Notes);
+        Assert.Null(rowNoMeta.Reminder);
     }
 }

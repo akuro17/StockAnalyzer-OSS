@@ -7,6 +7,8 @@ using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Models;
@@ -18,6 +20,7 @@ using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Models.Screener;
 using StockAnalyzer.Core.Models.Templates;
 using StockAnalyzer.Core.Services.Screener;
+using StockAnalyzer.Core.Services.Search;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Analysis;
@@ -965,6 +968,7 @@ public sealed class ReadOnlyGatewayTests : IDisposable
                 // A configuration value the gateway only reads: the gap limit of the comparison bars it loads.
                 typeof(Microsoft.Extensions.Options.IOptions<StockAnalyzer.Core.Models.Settings.CrossTickerAlignmentSettings>),
                 typeof(StockAnalyzer.Core.Services.PairTrading.IPairTradingService),
+                typeof(StockAnalyzer.Core.Services.Search.IMetadataSearchSnapshotProvider),
             },
             parameters);
     }
@@ -975,5 +979,160 @@ public sealed class ReadOnlyGatewayTests : IDisposable
         string[] names = typeof(IReadOnlyMarketDataSource).GetMethods().Select(m => m.Name).ToArray();
 
         Assert.Equal(new[] { "GetAvailableTickersAsync", "TryGetStoredMetadataAsync", "GetTimeSeriesLastUpdatedAsync" }, names);
+    }
+
+    [Fact]
+    public async Task GetMetadataSearchSnapshotAsync_DefaultsToEmptyWhenProviderOmitted()
+    {
+        var gateway = CreateGateway();
+
+        MetadataSearchSnapshot snapshot = await gateway.GetMetadataSearchSnapshotAsync();
+
+        Assert.Same(MetadataSearchSnapshot.Empty, snapshot);
+    }
+
+    [Fact]
+    public async Task GetMetadataSearchSnapshotAsync_DelegatesToInjectedProvider()
+    {
+        var expected = new MetadataSearchSnapshot(
+            recordsBySymbol: new Dictionary<string, TickerSearchRecord>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["MSFT"] = new TickerSearchRecord(
+                    CanonicalSymbol: "MSFT",
+                    ShortName: "Microsoft",
+                    LongName: "Microsoft Corporation",
+                    Region: "US",
+                    Sector: "Technology",
+                    Industry: "Software",
+                    Currency: "USD",
+                    Tag: "AI",
+                    MetadataLastUpdatedUtc: new DateTime(2026, 12, 15, 0, 0, 0, DateTimeKind.Utc),
+                    HasBusinessSummary: true,
+                    LongBusinessSummary: "Cloud and AI software.")
+            },
+            registeredTags: ImmutableArray.Create("AI"),
+            tagToSymbols: new Dictionary<string, ImmutableHashSet<string>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["AI"] = ImmutableHashSet.Create(StringComparer.OrdinalIgnoreCase, "MSFT")
+            },
+            symbolToTags: new Dictionary<string, ImmutableArray<string>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["MSFT"] = ImmutableArray.Create("AI")
+            },
+            unreadableSymbols: ImmutableHashSet<string>.Empty.WithComparer(StringComparer.OrdinalIgnoreCase),
+            diagnostics: new MetadataSnapshotDiagnostics(
+                DirectoryFingerprintSha256: "abc123",
+                IndexedFileCount: 1,
+                UnreadableMetadataCount: 0,
+                MaxMetadataLastUpdatedUtc: new DateTime(2026, 12, 15, 0, 0, 0, DateTimeKind.Utc),
+                BuiltAtUtc: new DateTime(2026, 12, 15, 0, 0, 0, DateTimeKind.Utc),
+                IndexStatus: MetadataSnapshotIndexStatus.MemoryHit,
+                LongTextMode: MetadataLongTextMode.Full,
+                BuildElapsedMilliseconds: 1));
+
+        var source = new ParquetReadOnlyMarketDataSource(new ParquetMarketDataProvider(_db, UnavailablePythonService.Instance, MarketDataOptions));
+        var parquet = new ParquetDataService(_db, MarketDataOptions);
+        var screener = new ScreenerService(parquet, new PythonIpcTestSettingsBase(), new IMarketDataProvider[] { new ReadOnlyMetadataMarketDataProvider(source) });
+        var gateway = new ReadOnlyStockAnalyzerGateway(
+            source,
+            parquet,
+            new AnalysisPipelineService(pythonService: null, indicatorFactory: IndicatorFactory.Default),
+            screener,
+            new FileReadOnlyTemplateSource(TemplateDirectory),
+            new ScreenerTemplateEvaluator(screener),
+            new BacktestRunPreparationService(parquet),
+            CreateEvaluationService(),
+            metadataSearchSnapshotProvider: new StubMetadataSearchSnapshotProvider(expected));
+
+        MetadataSearchSnapshot actual = await gateway.GetMetadataSearchSnapshotAsync();
+
+        Assert.Same(expected, actual);
+    }
+
+    [Fact]
+    public void AddStockAnalyzerReadOnlyCore_RegistersMetadataSearchSnapshotProviderOnlyAndNeverInvalidator()
+    {
+        IConfiguration config = new ConfigurationBuilder().Build();
+        var services = new ServiceCollection();
+        services.AddStockAnalyzerReadOnlyCore(config);
+
+        ServiceDescriptor snapshotDescriptor = Assert.Single(services, d => d.ServiceType == typeof(IMetadataSearchSnapshotProvider));
+        Assert.Equal(ServiceLifetime.Singleton, snapshotDescriptor.Lifetime);
+        var snapshotFactory = snapshotDescriptor.ImplementationFactory;
+        Assert.NotNull(snapshotFactory);
+
+        Assert.DoesNotContain(services, d => d.ServiceType == typeof(IMetadataSearchSnapshotInvalidator));
+        Assert.DoesNotContain(services, d => d.ServiceType == typeof(DuckDbMetadataSearchSnapshotProvider));
+
+        ServiceDescriptor dataTreeDescriptor = Assert.Single(services, d => d.ServiceType == typeof(ReadOnlyDataTree));
+        var dataTreeFactory = dataTreeDescriptor.ImplementationFactory;
+        Assert.NotNull(dataTreeFactory);
+
+        // Complete data tree resolves DuckDbMetadataSearchSnapshotProvider.
+        using (var pool = new ReadOnlyDuckDbConnectionPool(poolSize: 2))
+        {
+            var completeSp = new StubServiceProvider();
+            completeSp.Register<IOptions<MarketDataSettings>>(MarketDataOptions);
+            var completeTree = Assert.IsType<ReadOnlyDataTree>(dataTreeFactory(completeSp));
+            Assert.True(completeTree.AreDataDirectoriesComplete);
+            completeSp.Register(completeTree);
+            completeSp.Register<IReadOnlyParquetConnectionPool>(pool);
+
+            object resolvedComplete = snapshotFactory(completeSp);
+            try
+            {
+                Assert.IsType<DuckDbMetadataSearchSnapshotProvider>(resolvedComplete);
+            }
+            finally
+            {
+                (resolvedComplete as IDisposable)?.Dispose();
+            }
+        }
+
+        // Incomplete data tree resolves EmptyMetadataSearchSnapshotProvider.
+        string missingRoot = Path.Combine(Path.GetTempPath(), "sa_missing_tree_" + Guid.NewGuid().ToString("N"));
+        var incompleteSettings = new MarketDataSettings
+        {
+            DailyDataPath = Path.Combine(missingRoot, "Daily"),
+            WeeklyDataPath = Path.Combine(missingRoot, "Weekly"),
+            MonthlyDataPath = Path.Combine(missingRoot, "Monthly"),
+            MetadataPath = Path.Combine(missingRoot, "Metadata"),
+            TickerListPath = Path.Combine(missingRoot, "tickers.json"),
+        };
+        var incompleteSp = new StubServiceProvider();
+        incompleteSp.Register<IOptions<MarketDataSettings>>(Options.Create(incompleteSettings));
+        var incompleteTree = Assert.IsType<ReadOnlyDataTree>(dataTreeFactory(incompleteSp));
+        Assert.False(incompleteTree.AreDataDirectoriesComplete);
+        incompleteSp.Register(incompleteTree);
+
+        object resolvedIncomplete = snapshotFactory(incompleteSp);
+        Assert.IsType<EmptyMetadataSearchSnapshotProvider>(resolvedIncomplete);
+    }
+
+    private sealed class StubMetadataSearchSnapshotProvider : IMetadataSearchSnapshotProvider
+    {
+        private readonly MetadataSearchSnapshot _snapshot;
+
+        public StubMetadataSearchSnapshotProvider(MetadataSearchSnapshot snapshot) => _snapshot = snapshot;
+
+        public Task<MetadataSearchSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(_snapshot);
+
+        public Task StreamLongTextChunksAsync(
+            IReadOnlyCollection<string> canonicalSymbols,
+            Func<IReadOnlyDictionary<string, TickerLongTextProjection>, CancellationToken, Task> onChunkAsync,
+            CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+    }
+
+    private sealed class StubServiceProvider : IServiceProvider
+    {
+        private readonly Dictionary<Type, object> _services = new();
+
+        public void Register<T>(T instance) where T : notnull
+            => _services[typeof(T)] = instance;
+
+        public object GetService(Type serviceType)
+            => _services.TryGetValue(serviceType, out object instance) ? instance : null;
     }
 }

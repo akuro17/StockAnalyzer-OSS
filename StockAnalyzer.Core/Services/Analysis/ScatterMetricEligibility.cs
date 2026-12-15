@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using StockAnalyzer.Core.Models.Screener;
 using StockAnalyzer.Core.Models.Watchlist;
 
@@ -8,7 +7,7 @@ namespace StockAnalyzer.Core.Services.Analysis;
 
 /// <summary>
 /// Which Screener catalog items the registration screen offers as scatter metrics: every Indicator (the Price items included) and every Column that
-/// holds a number the Screener's extractor can read. A Criteria (pattern), a text Column (Sector, Industry, Region, Name, Tag) and a Column that never
+/// holds a number the Screener's extractor can read. A Criteria (pattern), a text Column (Sector, Industry, Region, Name, Short Name, Business Summary, Notes, Reminder, Tag) and a Column that never
 /// yields a number (<see cref="ColumnsWithoutAValue"/>) are not offered, and <see cref="ScatterMetricRules"/> refuses them in a saved definition.
 /// The catalog itself already leaves out the blocked (look-ahead) indicators and series, so that is not judged again here.
 /// </summary>
@@ -17,9 +16,9 @@ public static class ScatterMetricEligibility
     /// <summary>
     /// The Columns (by <see cref="ScreenerCatalogItem.ColumnMemberName"/>) that give no number for a ticker whose metadata is completely filled in, when
     /// they are built the way the registration screen builds them (the extractor resolves a Column by its registry member name, see ScreenerValueExtractor.ResolveColumnName).
-    /// Measured 2026-10-24 (plan finding F-28, measured again after the extractor resolved Columns by member name): 13 of the 100 non-text Columns,
-    /// plus RsRating (14 of 101, added in WebAiExpansion plan 09) which requires a cross-sectional DuckDB batch context and yields null in single-ticker extraction. They are not
-    /// numbers at all (summary, notes, time zone, dates, quote type), are flags that carry no value in the metadata, or require a scan-level universe context. The first measurement (2026-10-21) found 48,
+    /// Measured 2026-10-24 (plan finding F-28, measured again after the extractor resolved Columns by member name) and updated to 11 of the 98 non-text Columns after
+    /// LongBusinessSummary, Notes, and Reminder became Screener text columns (plus RsRating, added in WebAiExpansion plan 09, which requires a cross-sectional DuckDB batch context and yields null in single-ticker extraction). They are not
+    /// numbers at all (time zone, dates, quote type), are flags that carry no value in the metadata, or require a scan-level universe context. The first measurement (2026-10-21) found 48,
     /// because the extractor then looked a Column up by its catalog description. The owner decided (F-28 = B) to offer only the Columns that give a value. The test
     /// <c>ScatterMetricColumnAvailabilityTests</c> measures the extractor again and fails when this table and the measurement differ in either direction.
     /// Sorted by ordinal comparison.
@@ -34,11 +33,8 @@ public static class ScatterMetricEligibility
         "IsTPLong",
         "IsTPShort",
         "LastUpdatedUtc",
-        "LongBusinessSummary",
         "MetadataLastUpdated",
-        "Notes",
         "QuoteType",
-        "Reminder",
         "RsRating",
     };
 
@@ -90,8 +86,7 @@ public static class ScatterMetricEligibility
         };
 
     private static bool IsTextColumn(string? name)
-        => !string.IsNullOrWhiteSpace(name)
-           && ScreenerTextFields.Names.Any(field => string.Equals(field, name, StringComparison.OrdinalIgnoreCase));
+        => ScreenerTextFields.Resolve(name) is not null;
 
     private static HashSet<string> BuildExcludedLookupNames()
     {

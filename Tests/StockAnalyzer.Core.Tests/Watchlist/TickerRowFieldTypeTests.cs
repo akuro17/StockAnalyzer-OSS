@@ -14,6 +14,7 @@ public sealed class TickerRowFieldTypeTests
     [InlineData("FullTimeEmployees", typeof(long))]
     [InlineData("ChangePercent", typeof(double))]
     [InlineData("Symbol", typeof(string))]
+    [InlineData("ShortName", typeof(string))]
     [InlineData("Tag", typeof(string))]
     [InlineData("IsLong", typeof(bool))]
     [InlineData("LastUpdatedUtc", typeof(DateTimeOffset))]
@@ -29,6 +30,7 @@ public sealed class TickerRowFieldTypeTests
     [InlineData("Trailing P/E", "TrailingPE")]
     [InlineData("Change %", "ChangePercent")]
     [InlineData("52W High", "FiftyTwoWeekHigh")]
+    [InlineData("Short Name", "ShortName")]
     public void TryGetFieldType_AnAliasHasTheTypeOfItsTarget(string alias, string target)
     {
         Assert.True(TickerRow.TryGetFieldType(alias, out Type aliasType));

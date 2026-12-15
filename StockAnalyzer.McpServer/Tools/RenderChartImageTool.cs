@@ -661,7 +661,9 @@ internal sealed class RenderChartImageTool : IMcpImageTool
                     completeBarsOnly,
                     layoutOptions,
                     effectiveBackground,
-                    standaloneIndicatorId);
+                    standaloneIndicatorId,
+                    lookbackBars: lookback,
+                    defaultLookbackBars: _limits.MaxCandlesPerRequest);
                 string resolvedFontFamily = string.IsNullOrWhiteSpace(_limits.ChartImageFontFamily)
                     ? DefaultResolvedFontFamily
                     : _limits.ChartImageFontFamily.Trim();

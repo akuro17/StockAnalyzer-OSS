@@ -17,37 +17,14 @@ public static class TagMatcher
         var targetSpan = targetTag.AsSpan().Trim();
         if (targetSpan.IsEmpty) return false;
 
-        var span = tags.AsSpan();
-        while (!span.IsEmpty)
+        foreach (ReadOnlySpan<char> token in new TagTokenEnumerator(tags.AsSpan()))
         {
-            // Find the nearest separator (comma or semicolon)
-            int commaIndex = span.IndexOf(',');
-            int semicolonIndex = span.IndexOf(';');
-            int separatorIndex;
-            if (commaIndex >= 0 && semicolonIndex >= 0)
-                separatorIndex = Math.Min(commaIndex, semicolonIndex);
-            else if (commaIndex >= 0)
-                separatorIndex = commaIndex;
-            else
-                separatorIndex = semicolonIndex;
-
-            ReadOnlySpan<char> tagSpan;
-            if (separatorIndex >= 0)
-            {
-                tagSpan = span.Slice(0, separatorIndex).Trim();
-                span = span.Slice(separatorIndex + 1);
-            }
-            else
-            {
-                tagSpan = span.Trim();
-                span = ReadOnlySpan<char>.Empty;
-            }
-
-            if (tagSpan.Equals(targetSpan, StringComparison.OrdinalIgnoreCase))
+            if (token.Equals(targetSpan, StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
         }
+
         return false;
     }
 }

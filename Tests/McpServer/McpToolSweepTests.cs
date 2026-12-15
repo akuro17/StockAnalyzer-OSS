@@ -162,6 +162,7 @@ public sealed class McpToolSweepTests : IDisposable
     private static readonly (string Tool, string Arguments)[] Baselines =
     {
         ("sa_list_tickers", """{"limit":5,"includeMetadataSummary":true}"""),
+        ("sa_search_tickers", """{"query":"MSFT","limit":5,"includeSnippets":true}"""),
         ("sa_list_ticker_groups", "{}"),
         ("sa_list_result_handles", "{}"),
         ("sa_filter_tickers", """{"symbols":["MSFT","7203.T"],"rules":[{"field":"Close","operator":">","value":"1"}],"includeFields":["Close","Sector"]}"""),
@@ -469,6 +470,8 @@ public sealed class McpToolSweepTests : IDisposable
         return new (string Tool, string Arguments, string Parameter)[]
         {
             ("sa_list_tickers", $"{{\"limit\":{limits.MaxTickersPerPage + 1}}}", "limit"),
+            ("sa_search_tickers", """{"query":"MSFT","limit":101}""", "limit"),
+            ("sa_search_tickers", """{"query":"MSFT","includeSnippets":true,"limit":21}""", "limit"),
             ("sa_get_candles", $"{{{Frame},\"count\":{limits.MaxCandlesPerRequest + 1}}}", "count"),
             ("sa_get_ticker_metadata", $"{{\"symbols\":[{Symbols(limits.MaxSymbolsPerMetadataCall + 1)}]}}", "symbols"),
             ("sa_get_symbol_coverage", $"{{\"symbols\":[{Symbols(limits.MaxSymbolsPerMetadataCall + 1)}]}}", "symbols"),
@@ -572,6 +575,9 @@ public sealed class McpToolSweepTests : IDisposable
     [InlineData("sa_get_candles", """{"symbol":"MSFT","timeFrame":"D1","count":"5"}""")]
     [InlineData("sa_get_candles", """{"symbol":"MSFT","timeFrame":"D1","count":99999999999999999999}""")]
     [InlineData("sa_list_tickers", """{"offset":-1}""")]
+    [InlineData("sa_search_tickers", """{"query":"MSFT","offset":-1}""")]
+    [InlineData("sa_search_tickers", """{"query":"MSFT","limit":0}""")]
+    [InlineData("sa_search_tickers", """{"query":"MSFT","searchFields":["businessSummary"]}""")]
     [InlineData("sa_list_tickers", """{"limit":1e9}""")]
     [InlineData("sa_run_backtest", """{"symbol":"MSFT","conditions":{},"maxReturnedTrades":-5}""")]
     [InlineData("sa_optimize_backtest", """{"symbol":"MSFT","conditions":{},"parameterRanges":[{"name":"a","start":1,"end":2,"step":1}],"objective":"totalPnL","topK":-5}""")]

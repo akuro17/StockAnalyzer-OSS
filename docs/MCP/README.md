@@ -2,6 +2,21 @@
 
 Detailed per-tool reference specifications extracted from `StockAnalyzer.McpServer` to minimize `tools/list` prompt token usage.
 
+## What You Can Ask an AI Client
+
+When connected via stdio, an AI assistant can call read-only StockAnalyzer tools against your local `Data/` directory to answer practical research questions, for example:
+
+- **Screen your watchlist**: filter tickers by fundamentals or screener conditions (`sa_filter_tickers`, `sa_run_screener`).
+- **Calculate indicators & statistics**: run the same indicator pipeline used by charts (`sa_calculate_indicators`, `sa_calculate_indicators_batch`, `sa_calculate_volume_profile`).
+- **Review chart structure & patterns**: inspect confirmed candlestick, chart, and market-structure patterns (`sa_detect_candle_patterns`, `sa_detect_chart_patterns`, `sa_analyze_market_structure`).
+- **Check portfolio risk & backtests**: summarize holdings, VaR/CVaR, or run causal backtests (`sa_get_portfolio_summary`, `sa_analyze_portfolio_risk`, `sa_run_backtest`).
+
+For server startup flags, client setup, and permission modes, see the [MCP Server Command Reference](../MCP_SERVER_COMMAND_REFERENCE.md).
+
+For AI agents determining whether a task belongs in MCP or requires the GUI, see the [AI Agent Playbook](https://akuro17.github.io/docs/AI_AGENT/) and [MCP vs. GUI Routing Matrix](https://akuro17.github.io/docs/AI_AGENT/routing-matrix/).
+
+## Tool Reference Index
+
 | Tool | Mode | File | Summary |
 |---|---|---|---|
 | `sa_add_portfolio_transaction` | Write (`--enable-portfolio-write`) | [tools/sa_add_portfolio_transaction.md](tools/sa_add_portfolio_transaction.md) | Adds one transaction to the portfolio ledger; pass transactionId for idempotent retries. |
@@ -88,6 +103,7 @@ Detailed per-tool reference specifications extracted from `StockAnalyzer.McpServ
 | `sa_run_walk_forward_analysis` | Read-Only | [tools/sa_run_walk_forward_analysis.md](tools/sa_run_walk_forward_analysis.md) | Walk-forward analysis of a backtest: for every window it runs the grid of sa_optimize_backtest (conditions with {"$param": name} placeholders, parameterRanges, objective, object... |
 | `sa_screen_cointegrated_pairs` | Read-Only | [tools/sa_screen_cointegrated_pairs.md](tools/sa_screen_cointegrated_pairs.md) | Screens unordered stock pairs across a symbol universe using I(1) prechecks, bidirectional Engle-Granger cointegration, KPSS stationarity, OU half-life, and Benjamini-Hochberg FDR control. |
 | `sa_search_notes` | Read-Only | [tools/sa_search_notes.md](tools/sa_search_notes.md) | Searches the user's Ticker Notes (investment journal entries): each note's text, related ticker, hashtags, catalyst date, creation time and thread links, newest first. |
+| `sa_search_tickers` | Read-Only | [tools/sa_search_tickers.md](tools/sa_search_tickers.md) | Full-text search across business summary, names, sector, industry, tag, reminder, and optional notes/hashtags with bounded context snippets. |
 | `sa_search_tools` | Meta-Tool (`--progressive-discovery`) | [tools/sa_search_tools.md](tools/sa_search_tools.md) | Searches active StockAnalyzer tools by keyword, profile, or exact names; use includeSchema: true (or toolNames) before calling sa_invoke_tool (or sa_invoke_action when non-read-only tools are active). |
 | `sa_start_portfolio_rl_training` | Execution (`--enable-execution`) | [tools/sa_start_portfolio_rl_training.md](tools/sa_start_portfolio_rl_training.md) | Starts one sandboxed reinforcement-learning portfolio training run across 2 to 100 tickers in the temporary sandbox and returns at once with a jobId; poll sa_get_training_status... |
 | `sa_start_rl_training` | Execution (`--enable-execution`) | [tools/sa_start_rl_training.md](tools/sa_start_rl_training.md) | Starts one reinforcement-learning smoke run (the trial run of the RL window: one seed, 1024 transitions, the Backtest window's factory costs) on the stored daily bars of one sym... |
@@ -116,12 +132,12 @@ The portfolio write tools need `Data/portfolio.protocol.json`, which the StockAn
 
 ## Role-Based Toolset Profiles (`--toolset`)
 
-To restrict exposed read-only tools directly without progressive discovery, pass comma-separated profiles from `all`, `core` (16), `technical` (6), `technical-extended` (10), `screener` (5), `backtest` (6), `portfolio` (7), `ml` (4), and `pair-trading` (4) via `--toolset`:
+To restrict exposed read-only tools directly without progressive discovery, pass comma-separated profiles from `all`, `core` (17), `technical` (6), `technical-extended` (10), `screener` (5), `backtest` (6), `portfolio` (7), `ml` (4), and `pair-trading` (4) via `--toolset`:
 
 - **Direct Toolset Preset (~10K `tools/list` tokens, no discovery proxy)**: `StockAnalyzer.McpServer --toolset core,technical --response-format text-only --compact-defaults` (with `AiIntegration:MaxResponseTokens = 24576`; one-click direct preset also available in **Settings > McpServer**)
-- **Minimal Data & Calculator**: `StockAnalyzer.McpServer --toolset core` (16 tools)
-- **Core Technical Diagnosis**: `StockAnalyzer.McpServer --toolset core,technical` (22 tools; add `technical-extended` for batch, converted series, drawings, patterns, cycles, seasonality, and projections)
-- **Screener & Backtest Research**: `StockAnalyzer.McpServer --toolset core,screener,backtest` (27 tools)
+- **Minimal Data & Calculator**: `StockAnalyzer.McpServer --toolset core` (17 tools)
+- **Core Technical Diagnosis**: `StockAnalyzer.McpServer --toolset core,technical` (23 tools; add `technical-extended` for batch, converted series, drawings, patterns, cycles, seasonality, and projections)
+- **Screener & Backtest Research**: `StockAnalyzer.McpServer --toolset core,screener,backtest` (28 tools)
 - **Portfolio & Catalysts + Text-Only + Compact Defaults**: `StockAnalyzer.McpServer --toolset core,portfolio --response-format text-only --compact-defaults`
 - **ML/RL Inspection + Sandboxed Execution**: `StockAnalyzer.McpServer --toolset core,ml --enable-execution`
 - **Standard Progressive Discovery (<1K `tools/list` tokens across all permitted tools)**: `StockAnalyzer.McpServer --progressive-discovery --response-format text-only --compact-defaults` (combines with `--toolset`, `--enable-execution`, `--enable-discussion`, `--enable-notes-write`, `--enable-portfolio-write`, and `--enable-chart-export`)

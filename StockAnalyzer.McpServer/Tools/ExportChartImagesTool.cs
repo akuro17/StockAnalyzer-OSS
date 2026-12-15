@@ -1074,14 +1074,13 @@ internal sealed class ChartExportBatchEngine
                 ChartRenderProfile? workerProfile = null;
                 try
                 {
-                    if (request.IsUserSettings)
-                    {
-                        workerProfile = ChartRenderProfile.CreateUserSettings(
+                    workerProfile = request.IsUserSettings
+                        ? ChartRenderProfile.CreateUserSettings(
                             appearanceSnapshot!,
                             _limits.ChartImageFontFamily,
                             request.IncludeHeader,
-                            effectiveBackground);
-                    }
+                            effectiveBackground)
+                        : ChartRenderProfile.CreateAiRecognitionV1(effectiveBackground);
 
                     while (!batchCts.IsCancellationRequested && queue.TryDequeue(out var item))
                     {
@@ -1495,13 +1494,13 @@ internal sealed class ChartExportBatchEngine
                     && prev.RequestedBarCount == effectiveRequestedBarCount)
                 {
                     bool canShortCircuitStyleHash = false;
-                    if (request.IsUserSettings
-                        && !string.IsNullOrEmpty(prev.StyleHash)
-                        && target.IndicatorIndices.Count == 0)
+                    if (!string.IsNullOrEmpty(prev.StyleHash)
+                        && target.IndicatorIndices.Count == 0
+                        && !target.IncludeSavedDrawings)
                     {
                         AiChartLayoutOptions? targetLayout = ChartImageToolSupport.BuildLayoutOptions(
                             ext,
-                            isUserSettings: true,
+                            isUserSettings: request.IsUserSettings,
                             request.IsCompact,
                             appearanceSnapshot,
                             _limits,
@@ -1512,7 +1511,7 @@ internal sealed class ChartExportBatchEngine
 
                         int hashBarCount = prev.BarCountDrawn ?? effectiveRequestedBarCount ?? request.BarCount;
                         string expectedHash = ChartImageToolSupport.ComputeStyleHash(
-                            appearanceSnapshot!,
+                            appearanceSnapshot,
                             workerProfile!.Palette,
                             request.IncludeHeader,
                             target.IncludeVolume,
@@ -1528,7 +1527,10 @@ internal sealed class ChartExportBatchEngine
                             request.CompleteBarsOnly,
                             targetLayout,
                             effectiveBackground,
-                            target.StandaloneIndicatorId);
+                            target.StandaloneIndicatorId,
+                            styleName: styleName,
+                            lookbackBars: request.LookbackBars,
+                            defaultLookbackBars: _limits.MaxCandlesPerRequest);
 
                         canShortCircuitStyleHash = string.Equals(prev.StyleHash, expectedHash, StringComparison.Ordinal);
                     }
@@ -1819,9 +1821,7 @@ internal sealed class ChartExportBatchEngine
             AiChartImageResult image;
             try
             {
-                image = request.IsUserSettings
-                    ? AiChartImageRenderer.Render(renderRequest, workerProfile!, cancellationToken)
-                    : AiChartImageRenderer.Render(renderRequest, cancellationToken);
+                image = AiChartImageRenderer.Render(renderRequest, workerProfile!, cancellationToken);
             }
             catch (AiChartRenderException ex)
             {
@@ -1849,29 +1849,31 @@ internal sealed class ChartExportBatchEngine
 
             AddUniqueWarnings(itemWarnings, image.Warnings);
 
-            string? styleHash = request.IsUserSettings
-                ? ChartImageToolSupport.ComputeStyleHash(
-                    appearanceSnapshot!,
-                    workerProfile!.Palette,
-                    request.IncludeHeader,
-                    target.IncludeVolume,
-                    request.IncludeHistogram,
-                    target.IncludeSavedDrawings,
-                    request.Width,
-                    request.Height,
-                    drawnCandles.Count,
-                    targetSpecs,
-                    image.Legend,
-                    request.StartDate,
-                    request.EndDate,
-                    request.CompleteBarsOnly,
-                    layoutOptions,
-                    effectiveBackground,
-                    target.StandaloneIndicatorId)
-                : null;
+            string styleHash = ChartImageToolSupport.ComputeStyleHash(
+                appearanceSnapshot,
+                workerProfile!.Palette,
+                request.IncludeHeader,
+                target.IncludeVolume,
+                request.IncludeHistogram,
+                target.IncludeSavedDrawings,
+                request.Width,
+                request.Height,
+                drawnCandles.Count,
+                targetSpecs,
+                image.Legend,
+                request.StartDate,
+                request.EndDate,
+                request.CompleteBarsOnly,
+                layoutOptions,
+                effectiveBackground,
+                target.StandaloneIndicatorId,
+                styleName: styleName,
+                lookbackBars: request.LookbackBars,
+                defaultLookbackBars: _limits.MaxCandlesPerRequest);
 
             // Post-render skip check for indicator-bearing targets when skipUnchanged is true.
-            if (request.SkipUnchanged && existingManifestEntries is not null && latestDailyStr is not null)
+            // Targets with includeSavedDrawings: true are excluded because saved drawing file edits on disk are untracked.
+            if (request.SkipUnchanged && !target.IncludeSavedDrawings && existingManifestEntries is not null && latestDailyStr is not null)
             {
                 ChartExportImageVerificationResult verification = await _writeGateway
                     .VerifyExistingImageAsync(request.ExportSubdir, target.FileName, cancellationToken)
@@ -1901,8 +1903,8 @@ internal sealed class ChartExportBatchEngine
                 Symbol = symbol,
                 CompanyName = tickerMetadata?.ShortName ?? tickerMetadata?.LongName ?? string.Empty,
                 Timeframe = timeFrame.ToString(),
-                StartDate = DateTime.SpecifyKind(drawnCandles[0].Timestamp, DateTimeKind.Utc),
-                EndDate = DateTime.SpecifyKind(drawnCandles[^1].Timestamp, DateTimeKind.Utc),
+                StartDate = drawnCandles[0].Timestamp,
+                EndDate = drawnCandles[^1].Timestamp,
                 IndicatorsSummary = indicatorSummary ?? string.Empty,
                 GeneratedAt = DateTime.UtcNow,
                 Style = styleName,

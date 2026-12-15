@@ -169,14 +169,15 @@ public static class AiChartPriceRange
             }
         }
 
-        decimal range = max - min;
-        if (range == 0m)
+        decimal halfSpan = SafeSubtract(max / 2m, min / 2m);
+        if (max == min)
         {
-            range = 1m;
+            halfSpan = 0.5m;
         }
 
-        decimal pricePerPixel = range / Math.Max(1, plotHeightPx);
-        return (min - (AiChartImageStyle.PricePaddingPx * pricePerPixel), max + (AiChartImageStyle.PricePaddingPx * pricePerPixel));
+        decimal halfPricePerPixel = halfSpan / Math.Max(1, plotHeightPx);
+        decimal pad = SafeMultiply(halfPricePerPixel, 2m * AiChartImageStyle.PricePaddingPx);
+        return EnsureDoubleDistinctRange(SafeSubtract(min, pad), SafeAdd(max, pad), min, max);
     }
 
     /// <summary>
@@ -301,6 +302,9 @@ public static class AiChartPriceRange
     /// <summary>
     /// Computes the Y-axis range for a standalone indicator export (<see cref="AiChartPrimarySeriesType.None"/>).
     /// Supports <see cref="AiChartYAxisScaleMode.IndicatorAuto"/> and <see cref="AiChartYAxisScaleMode.PriceRange"/>.
+    /// Flat non-compact ranges use Core oscillator/sub-panel parity (10% of magnitude, or 0.05m when zero),
+    /// whereas GUI standalone overlay previews in <c>ChartRenderPipeline.ExecuteSingleIndicator</c> use
+    /// price-area preview padding (5% of magnitude, or 1m when zero).
     /// </summary>
     public static (decimal Min, decimal Max) ComputeStandaloneIndicatorRange(
         IReadOnlyList<CandleData> candles,

@@ -8,6 +8,7 @@
     <!-- Single definition of the toast overlay display convention (SA_UI_INTERACTION, Toast Notification Overlay).
          Hosts place it (Grid.Row/RowSpan, alignment, Margin, ZIndex) and bind Service; nothing here depends on the host's DataContext. -->
     <Border IsVisible="{Binding #Host.Service.IsNotificationVisible, FallbackValue=False}"
+            AutomationProperties.AutomationId="ToastOverlay_Banner"
             Padding="16,10"
             Background="{DynamicResource Brush.Background.Tertiary}"
             CornerRadius="8" BoxShadow="0 4 10 0 #40000000">
@@ -22,6 +23,7 @@
                        Margin="0,0,8,0" VerticalAlignment="Center"
                        FontSize="{DynamicResource TitleFontSize}"/>
             <TextBlock Text="{Binding #Host.Service.NotificationMessage}"
+                       AutomationProperties.AutomationId="ToastOverlay_Message"
                        Foreground="{DynamicResource Brush.Text.Primary}"
                        FontSize="{DynamicResource BaseFontSize}" FontWeight="SemiBold"
                        VerticalAlignment="Center"/>

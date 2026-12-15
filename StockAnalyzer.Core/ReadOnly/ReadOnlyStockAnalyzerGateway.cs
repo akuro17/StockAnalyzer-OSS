@@ -14,6 +14,7 @@ using StockAnalyzer.Core.Services.Analysis;
 using StockAnalyzer.Core.Services.Backtest.Evaluation;
 using StockAnalyzer.Core.Services.PairTrading;
 using StockAnalyzer.Core.Services.Screener;
+using StockAnalyzer.Core.Services.Search;
 
 namespace StockAnalyzer.Core.ReadOnly;
 
@@ -37,6 +38,7 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
     private readonly TimeProvider? _timeProvider;
     private readonly int _crossTickerMaxGapBars;
     private readonly IPairTradingService? _pairTradingService;
+    private readonly IMetadataSearchSnapshotProvider _metadataSearchSnapshotProvider;
 
     public ReadOnlyStockAnalyzerGateway(
         IReadOnlyMarketDataSource marketData,
@@ -55,7 +57,8 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
         ISplitDividendSource? splitDividendSource = null,
         TimeProvider? timeProvider = null,
         Microsoft.Extensions.Options.IOptions<Models.Settings.CrossTickerAlignmentSettings>? crossTickerAlignment = null,
-        IPairTradingService? pairTradingService = null)
+        IPairTradingService? pairTradingService = null,
+        IMetadataSearchSnapshotProvider? metadataSearchSnapshotProvider = null)
     {
         _crossTickerMaxGapBars = Models.Settings.CrossTickerAlignmentSettings.Resolve(crossTickerAlignment);
         _marketData = marketData ?? throw new ArgumentNullException(nameof(marketData));
@@ -74,6 +77,7 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
         _splitDividendSource = splitDividendSource;
         _timeProvider = timeProvider;
         _pairTradingService = pairTradingService;
+        _metadataSearchSnapshotProvider = metadataSearchSnapshotProvider ?? new EmptyMetadataSearchSnapshotProvider();
     }
 
     public Task<IReadOnlyList<string>> GetAvailableTickersAsync(CancellationToken cancellationToken = default)
@@ -159,6 +163,9 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
 
         return await _marketData.TryGetStoredMetadataAsync(canonical, cancellationToken).ConfigureAwait(false);
     }
+
+    public Task<MetadataSearchSnapshot> GetMetadataSearchSnapshotAsync(CancellationToken cancellationToken = default)
+        => _metadataSearchSnapshotProvider.GetSnapshotAsync(cancellationToken);
 
     public async Task<DateTimeOffset?> GetTimeSeriesLastUpdatedAsync(string symbol, CancellationToken cancellationToken = default)
     {

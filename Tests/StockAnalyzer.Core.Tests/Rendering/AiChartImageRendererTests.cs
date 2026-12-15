@@ -4,8 +4,11 @@ using System.Linq;
 using System.Threading;
 using SkiaSharp;
 using StockAnalyzer.Core.Models;
-using Xunit;
+using StockAnalyzer.Core.Models.Settings;
+using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Rendering;
+using StockAnalyzer.Core.Theme;
+using Xunit;
 
 namespace StockAnalyzer.Core.Tests.Rendering;
 
@@ -359,5 +362,86 @@ public sealed class AiChartImageRendererTests
         Assert.Equal("AiRecognitionV1", AiChartImageStyle.Name);
         Assert.Equal(StockAnalyzer.Core.Models.Settings.ChartSettingsConstants.DefaultNeutralColor, AiChartImageStyle.DojiHex);
         Assert.Equal(6, AiChartImageStyle.AuxiliaryHex.Count);
+    }
+
+    [Fact]
+    public void AiChartPriceRangeCompute_SaturatesExtremeDecimalsWithoutOverflowAndKeepsFiniteDoubleWidth()
+    {
+        var extremeSpan = new List<CandleData>
+        {
+            new(new DateTime(2026, 1, 1), 0m, decimal.MaxValue, decimal.MinValue, 0m, 1)
+        };
+        (decimal spanMin, decimal spanMax) = AiChartPriceRange.Compute(extremeSpan, null, 200);
+        Assert.True(spanMin < spanMax);
+        Assert.True(double.IsFinite((double)spanMin) && double.IsFinite((double)spanMax));
+        Assert.True((double)spanMax > (double)spanMin);
+
+        var flatMax = new List<CandleData>
+        {
+            new(new DateTime(2026, 1, 1), decimal.MaxValue, decimal.MaxValue, decimal.MaxValue, decimal.MaxValue, 1)
+        };
+        (decimal flatMin, decimal flatHigh) = AiChartPriceRange.Compute(flatMax, null, 200);
+        Assert.True(flatMin < flatHigh);
+        Assert.True(double.IsFinite((double)flatMin) && double.IsFinite((double)flatHigh));
+        Assert.True((double)flatHigh > (double)flatMin);
+    }
+
+    [Fact]
+    public void DrawCloud_WithExtremeDecimalCrossingsAndSums_RendersWithoutOverflow()
+    {
+        var candles = new List<CandleData>
+        {
+            new(new DateTime(2026, 1, 1), 0m, decimal.MaxValue, decimal.MinValue, 0m, 100),
+            new(new DateTime(2026, 1, 2), 0m, decimal.MaxValue, decimal.MinValue, 0m, 100),
+            new(new DateTime(2026, 1, 3), 0m, decimal.MaxValue, decimal.MinValue, 0m, 100),
+        };
+        decimal?[] spanA = { decimal.MaxValue, decimal.MinValue, decimal.MaxValue };
+        decimal?[] spanB = { decimal.MinValue, decimal.MaxValue, decimal.MinValue };
+        var cloud = new AiChartCloud(spanA, spanB);
+        var overlay = new AiChartOverlay(
+            "ichimoku",
+            IndicatorType.Ichimoku,
+            null,
+            new[]
+            {
+                new AiChartLineSeries("SenkouSpanA", spanA),
+                new AiChartLineSeries("SenkouSpanB", spanB),
+            },
+            Cloud: cloud);
+
+        AiChartImageResult result = AiChartImageRenderer.Render(
+            Request(candles, width: 320, height: 240) with { Overlays = new[] { overlay } });
+
+        Assert.NotEmpty(result.Png);
+        using SKBitmap bitmap = Decode(result);
+        Assert.Equal(320, bitmap.Width);
+        Assert.Equal(240, bitmap.Height);
+    }
+
+    [Fact]
+    public void RenderExtended_AboveDecimalStackAllocThreshold_UsesPooledBufferCleanly()
+    {
+        IReadOnlyList<CandleData> candles = Candles(100);
+        var snapshot = new ChartAppearanceSnapshot(
+            new GlobalChartSettings(),
+            AppThemeMode.Light,
+            ThemeColors.Light,
+            new Dictionary<IndicatorType, CoreIndicatorSettings>(),
+            Array.Empty<string>());
+        using ChartRenderProfile profile = ChartRenderProfile.CreateUserSettings(snapshot, preferredFontFamily: null, includeHeader: false);
+        var options = new AiChartLayoutOptions(
+            Preset: AiChartPreset.Sparkline,
+            SeriesType: AiChartPrimarySeriesType.CloseLine,
+            Normalization: ChartNormalizationMode.Index100,
+            MinBarsToRender: 2,
+            RequestedBarCount: 100,
+            IncludeHeader: false);
+
+        AiChartImageResult result = AiChartImageRenderer.Render(
+            new AiChartImageRequest(candles, 320, 120, AiChartBackground.White, IncludeVolume: false, LayoutOptions: options),
+            profile);
+
+        Assert.Equal(100, result.Bars.Count);
+        Assert.NotEmpty(result.Png);
     }
 }

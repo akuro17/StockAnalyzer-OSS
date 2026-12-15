@@ -15,6 +15,8 @@ namespace StockAnalyzer.Core.Services;
 /// </summary>
 public sealed class ChartSettingsManager : IChartSettingsManager
 {
+    // Retained for LoadCoreAsync: .NET 8 System.Text.Json source generation uses parameterized ctor binding for
+    // init-only properties and overwrites omitted JSON keys with default(T) instead of C# property initializers.
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
         WriteIndented = true,
@@ -136,7 +138,7 @@ public sealed class ChartSettingsManager : IChartSettingsManager
         {
             using (await SerializedPathGate.AcquireAsync(_settingsFilePath).ConfigureAwait(false))
             {
-                await AtomicJsonFile.SaveAsync(_settingsFilePath, settings, SerializerOptions, preserveBackup: true).ConfigureAwait(false);
+                await AtomicJsonFile.SaveAsync(_settingsFilePath, settings, GlobalChartSettingsJsonContext.Default.GlobalChartSettings, preserveBackup: true).ConfigureAwait(false);
             }
         }
         catch (Exception ex)

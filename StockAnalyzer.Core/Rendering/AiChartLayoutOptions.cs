@@ -112,7 +112,7 @@ public sealed record AiChartLayoutOptions(
     AiChartPreset? Preset = null,
     AiChartPrimarySeriesType SeriesType = AiChartPrimarySeriesType.Candlestick,
     ChartNormalizationMode Normalization = ChartNormalizationMode.None,
-    int MinBarsToRender = 2,
+    int MinBarsToRender = AiChartLayoutOptions.DefaultMinBarsToRender,
     int? RequestedBarCount = null,
     AiChartBaselineOptions? Baseline = null,
     AiChartMinimalOptions? Minimal = null,
@@ -124,6 +124,7 @@ public sealed record AiChartLayoutOptions(
     int CompactChartMaxPixels = AiChartLayoutOptions.DefaultCompactChartMaxPixels,
     bool IncludeHeader = true)
 {
+    public const int DefaultMinBarsToRender = 2;
     public const decimal DefaultCompactVerticalPaddingPercent = 5.0m;
     public const decimal DefaultMinLineBarSpacingPx = 0.5m;
     public const int DefaultMinCompactImageWidthPx = 64;

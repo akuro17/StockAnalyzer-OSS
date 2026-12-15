@@ -239,4 +239,13 @@ Select the User Time Series node, select one or more series (checkboxes or the h
 - A series does not appear in the Tickers panel: select the User Time Series node; imported series are never listed under All Tickers.
 - Sync skips the series: this is intentional. To change the data, delete the series and import the corrected file.
 - The name is refused: use 1 to 12 ASCII letters, digits, `-` or `.`. A name that already exists as a series is refused.
-- External AI tools (MCP): the daily bars of an imported series can be read with the `allowUnregistered` argument (see the MCP server command reference). They are not listed by the ticker tools.
+- External AI tools (MCP): the daily bars of an imported series can be read with the `allowUnregistered` argument (see the [MCP Server Command Reference](MCP_SERVER_COMMAND_REFERENCE.md)). They are not listed by the ticker tools.
+
+---
+
+## 7. Next Steps & Related References
+
+- **Display your first chart**: [10. Installation & Data Pipeline — Quick Start](ReferenceManual/10_installation_and_data_pipeline.md#9-quick-start-displaying-your-first-chart-in-the-gui).
+- **Annotate charts**: [Chart Drawing Tools & Custom Icons Guide](DRAWING_TOOLS_GUIDE.md).
+- **Train prediction & RL models**: [Training & Reinforcement Learning Guide](TRAINING_AND_REINFORCEMENT_LEARNING_GUIDE.md).
+- **Configure ticker & screener settings**: [04. Ticker & Screener Settings](ReferenceManual/04_ticker_and_screener_settings.md).

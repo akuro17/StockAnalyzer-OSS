@@ -23,12 +23,12 @@ public record ChartImageMetadata
     public string Timeframe { get; init; } = string.Empty;
 
     /// <summary>
-    /// Start date of the visible chart slice.
+    /// Start date of the visible chart slice (exchange-local calendar date with no timezone conversion).
     /// </summary>
     public DateTime? StartDate { get; init; }
 
     /// <summary>
-    /// End date of the visible chart slice.
+    /// End date of the visible chart slice (exchange-local calendar date with no timezone conversion).
     /// </summary>
     public DateTime? EndDate { get; init; }
 
