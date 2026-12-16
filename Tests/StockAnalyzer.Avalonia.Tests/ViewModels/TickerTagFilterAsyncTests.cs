@@ -683,4 +683,23 @@ public sealed class TickerTagFilterAsyncTests
         await vm.ActiveQuickFilterTask.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.False(vm.TickerTagFilter.IsQueryLimitExceeded);
     }
+
+    [Fact]
+    public async Task UnsavedLiveTagEdit_WithSemicolonAndCommaDelimiters_MatchesIndividualTags()
+    {
+        var provider = new ControlledSnapshotProvider(BuildSampleSnapshot());
+        var (vm, clock, _, _) = CreateViewModel(provider);
+        using (vm)
+        {
+            var nvdaRow = vm.DisplayItems.Single(i => i.Symbol == "NVDA");
+            nvdaRow.Tag = "AlphaTag; BetaTag, GammaTag";
+
+            vm.TickerTagFilter.FilterText = "BetaTag";
+            await clock.TimerArmed.WaitAsync(TimeSpan.FromSeconds(5));
+            clock.Advance(TimeSpan.FromMilliseconds(200));
+            await vm.ActiveQuickFilterTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.Equal(new[] { "NVDA" }, vm.DisplayItems.Select(i => i.Symbol).ToArray());
+        }
+    }
 }

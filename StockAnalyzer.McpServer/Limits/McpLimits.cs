@@ -1,3 +1,4 @@
+using StockAnalyzer.Core.Calculator;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Models.Watchlist;
 using StockAnalyzer.Core.ReadOnly;
@@ -148,7 +149,7 @@ public sealed class McpLimits
     public int MaxCalculatorExpressions { get; set; } = 20;
 
     /// <summary>Most variables one sa_evaluate_expressions call may carry; more is LIMIT_EXCEEDED. Standard value: 50.</summary>
-    public int MaxCalculatorVariables { get; set; } = 50;
+    public int MaxCalculatorVariables { get; set; } = CalculatorLimits.DefaultMaxInputVariables;
 
     /// <summary>Most days ahead of fromDate sa_list_upcoming_catalysts looks (horizonDays); more is LIMIT_EXCEEDED. Standard value: 365 (owner decision U-09).</summary>
     public int MaxCatalystHorizonDays { get; set; } = 365;

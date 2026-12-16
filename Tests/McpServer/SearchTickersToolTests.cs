@@ -10,8 +10,12 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
 using StockAnalyzer.Core.Models.Notes;
 using StockAnalyzer.Core.Models.Portfolio;
+using StockAnalyzer.Core.Models.Search;
+using StockAnalyzer.Core.Models.Templates;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services.Search;
+using StockAnalyzer.Core.Services.Search.Knowledge;
+using StockAnalyzer.Core.Services.Search.Query;
 using StockAnalyzer.McpServer;
 using StockAnalyzer.McpServer.Catalog;
 using StockAnalyzer.McpServer.Execution;
@@ -368,6 +372,11 @@ public sealed class SearchTickersToolTests
         using McpServerRuntime runtime = McpServerComposition.Create(configuration, new LogSink(new StringWriter()));
         await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
 
+        using JsonDocument advanced = (await McpTestSupport.CallAsync(runtime.Dispatcher, "sa_search_tickers",
+            """{"query":"hybrid ONEAR/1 vehicles NOT computing","querySyntax":"advanced","searchFields":["longBusinessSummary"]}"""))!;
+        Assert.False(McpTestSupport.IsError(advanced), advanced.RootElement.ToString());
+        Assert.Equal(new[] { "7203-T" }, MatchedSymbols(McpTestSupport.Structured(advanced)));
+
         // 1. sa_search_tickers with storeResult: true -> resultId -> sa_run_screener
         using JsonDocument searchResp = (await McpTestSupport.CallAsync(
             runtime.Dispatcher,
@@ -592,18 +601,454 @@ public sealed class SearchTickersToolTests
         Assert.Equal(0, fallbackResp.RootElement.GetProperty("totalMatchCount").GetInt32());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AdvancedSearch_UsesRealAstAndMeasuredRelevance_InFullAndCompact(bool compact)
+    {
+        var rows = new[]
+        {
+            MakeRecord("ZZZ", summary: "alpha beta", shortName: "allowed"),
+            MakeRecord("AAA", summary: "alpha  beta alpha  beta", shortName: "allowed"),
+            MakeRecord("REV", summary: "beta alpha", shortName: "allowed"),
+            MakeRecord("DENY", summary: "alpha beta", shortName: "allowed blocked"),
+            MakeRecord("FIELD", summary: "allowed alpha beta", shortName: "not qualified"),
+            MakeRecord("SPLIT", summary: "alpha", reminder: "beta", shortName: "allowed"),
+        };
+        var snapshot = compact
+            ? CreateSnapshot(rows.Select(row => row with { LongBusinessSummary = null, Reminder = null }),
+                longTextMode: MetadataLongTextMode.CompactEvicted)
+            : CreateSnapshot(rows);
+        var provider = new TestSnapshotProvider(snapshot, rows.ToDictionary(row => row.CanonicalSymbol,
+            row => new TickerLongTextProjection(row.LongBusinessSummary, row.Reminder, null), StringComparer.OrdinalIgnoreCase));
+        var handles = new McpResultHandleStore();
+        var tool = CreateTool(new TestSearchGateway(rows.Select(row => row.CanonicalSymbol).ToArray(), snapshot),
+            snapshotProvider: provider, handles: handles);
+
+        using JsonDocument ordered = await InvokeJsonAsync(tool,
+            """{"query":"shortName:allowed alpha ONEAR/2 beta NOT shortName:blocked","querySyntax":"advanced","searchFields":["shortName","longBusinessSummary","reminder"],"sortBy":"relevance","includeSnippets":true,"storeResult":true}""");
+        Assert.Equal(new[] { "ZZZ", "AAA" }, MatchedSymbols(ordered));
+        Assert.False(ordered.RootElement.GetProperty("partialResult").GetBoolean());
+        string id = ordered.RootElement.GetProperty("resultId").GetString()!;
+        Assert.Equal(new[] { "ZZZ", "AAA" }, handles.ResolveSymbols(id, 0, 10));
+
+        using JsonDocument undirected = await InvokeJsonAsync(tool,
+            """{"query":"shortName:allowed alpha NEAR/2 beta -shortName:blocked","querySyntax":"advanced","searchFields":["shortName","longBusinessSummary","reminder"],"sortBy":"symbol"}""");
+        Assert.Equal(new[] { "AAA", "REV", "ZZZ" }, MatchedSymbols(undirected));
+
+        using JsonDocument phrase = await InvokeJsonAsync(tool,
+            """{"query":"shortName:allowed \"alpha beta\"","querySyntax":"advanced","searchFields":["shortName","longBusinessSummary","reminder"],"sortBy":"symbol"}""");
+        Assert.Equal(new[] { "DENY", "ZZZ" }, MatchedSymbols(phrase));
+
+        using JsonDocument legacy = await InvokeJsonAsync(tool,
+            """{"query":"alpha beta","searchFields":["longBusinessSummary","reminder"],"sortBy":"symbol"}""");
+        Assert.Equal(new[] { "AAA", "DENY", "FIELD", "REV", "SPLIT", "ZZZ" }, MatchedSymbols(legacy));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AdvancedEvidenceFailure_DoesNotReturnAnIncompletePageOrStoreAHandle(bool compact)
+    {
+        var snapshot = CreateSnapshot(
+            new[] { MakeRecord("OK", summary: compact ? null : "alpha beta"), MakeRecord("LOST", hasBusinessSummary: true) },
+            unreadableSymbols: compact ? null : new[] { "LOST" },
+            longTextMode: compact ? MetadataLongTextMode.CompactEvicted : MetadataLongTextMode.Full);
+        var handles = new McpResultHandleStore();
+        var provider = new TestSnapshotProvider(snapshot, new Dictionary<string, TickerLongTextProjection>
+        {
+            ["OK"] = new("alpha beta", null, null),
+            // No callback or projection for a row that was already loaded into the compact snapshot.
+        });
+        var gateway = new TestSearchGateway(new[] { "OK", "LOST" }, snapshot);
+        var tool = CreateTool(gateway, snapshotProvider: provider, handles: handles);
+        ToolException unavailable = await Assert.ThrowsAsync<ToolException>(() => InvokeAsync(tool,
+            """{"query":"alpha ONEAR/1 beta","querySyntax":"advanced","searchFields":["longBusinessSummary"],"limit":1,"storeResult":true}"""));
+        Assert.Equal(ToolErrorCodes.DataUnavailable, unavailable.Code);
+        Assert.Empty(handles.SnapshotMostRecentFirst());
+
+        // The unavailable row can be proved false without knowing its long text.
+        using JsonDocument proven = await InvokeJsonAsync(tool,
+            """{"query":"symbol:OK alpha ONEAR/1 beta","querySyntax":"advanced","searchFields":["symbol","longBusinessSummary"],"storeResult":true}""");
+        Assert.Equal(new[] { "OK" }, MatchedSymbols(proven));
+        Assert.Single(handles.SnapshotMostRecentFirst());
+    }
+
+    [Fact]
+    public async Task AdvancedMissingAndBusyNotes_AreUnknownUnderNot_ButHealthyEmptyIsFalse()
+    {
+        var snapshot = CreateSnapshot(new[] { MakeRecord("MSFT", summary: "alpha beta") });
+        var gateway = new TestSearchGateway(new[] { "MSFT" }, snapshot);
+        var handles = new McpResultHandleStore();
+        const string query = """{"query":"symbol:MSFT NOT notes:coal","querySyntax":"advanced","searchFields":["symbol","notes"],"storeResult":true}""";
+        string missingPath = Path.Combine(Path.GetTempPath(), $"sa_missing_notes_{Guid.NewGuid():N}.db");
+        var missing = CreateTool(gateway, noteSource: new SqliteReadOnlyNoteSource(missingPath), handles: handles);
+        Assert.Equal(ToolErrorCodes.DataUnavailable, (await Assert.ThrowsAsync<ToolException>(() => InvokeAsync(missing, query))).Code);
+        var busy = CreateTool(gateway, noteSource: new TestNoteSource(exception: new DataUnavailableException("Locked", isBusy: true)), handles: handles);
+        Assert.Equal(ToolErrorCodes.DataUnavailable, (await Assert.ThrowsAsync<ToolException>(() => InvokeAsync(busy, query))).Code);
+        Assert.Empty(handles.SnapshotMostRecentFirst());
+
+        using JsonDocument healthy = await InvokeJsonAsync(CreateTool(gateway, handles: handles), query);
+        Assert.Equal(new[] { "MSFT" }, MatchedSymbols(healthy));
+        Assert.Single(handles.SnapshotMostRecentFirst());
+    }
+
+    [Fact]
+    public async Task AdvancedOccurrenceLimit_DoesNotStoreTruncatedResults()
+    {
+        var snapshot = CreateSnapshot(new[]
+        {
+            MakeRecord("OK", summary: "a b"),
+            MakeRecord("LATE", summary: "a b" + new string('a', AstQueryEvaluator.MaxOccurrencesPerToken + 1) + "b"),
+        });
+        var handles = new McpResultHandleStore();
+        var tool = CreateTool(new TestSearchGateway(new[] { "OK", "LATE" }, snapshot), handles: handles);
+        ToolException ex = await Assert.ThrowsAsync<ToolException>(() => InvokeAsync(tool,
+            """{"query":"a ONEAR/1 b","querySyntax":"advanced","searchFields":["longBusinessSummary"],"sortBy":"relevance","limit":1,"storeResult":true}"""));
+        Assert.Equal(ToolErrorCodes.LimitExceeded, ex.Code);
+        Assert.Empty(handles.SnapshotMostRecentFirst());
+    }
+
+    [Fact]
+    public async Task SavedQueries_RespectExplicitSyntaxRejectFiltersAndLeaveSavedStateUnchanged()
+    {
+        var snapshot = CreateSnapshot(new[]
+        {
+            MakeRecord("AAA", summary: "plain"),
+            MakeRecord("BBB", summary: "plain NOT denied"),
+        });
+        var saved = new SearchQueryTemplate
+        {
+            PresetId = "preset:good",
+            QuerySyntax = "advanced",
+            QueryText = "plain NOT denied",
+            SearchFields = new() { "tag" },
+            MatchMode = "Any",
+            SortBy = "symbol",
+            LastExecutionCoverage = new() { MatchedCount = 42 },
+        };
+        var invalidTag = new SearchQueryTemplate { PresetId = "preset:tag", QueryText = "plain", TagFilter = "tag" };
+        var invalidRelation = new SearchQueryTemplate { QueryText = "plain", RelationFilter = " " };
+        var defaultSyntax = new SearchQueryTemplate { QueryText = "plain NOT denied", QuerySyntax = "" };
+        var invalidSyntax = new SearchQueryTemplate { QueryText = "plain", QuerySyntax = "future" };
+        var futureSchema = new SearchQueryTemplate { QueryText = "plain", SchemaVersion = SearchQueryTemplate.CurrentSchemaVersion + 1 };
+        var gateway = new TestSearchGateway(new[] { "AAA", "BBB" }, snapshot);
+        var tool = new SearchTickersTool(gateway, new EmptyMetadataSearchSnapshotProvider(), new EmptyTickerGroupResolver(),
+            new TestNoteSource(), new McpLimits(), templateSource: new TestSavedQuerySource(invalidRelation, defaultSyntax, invalidSyntax, futureSchema),
+            presetCatalog: new TestPresetCatalog(saved, invalidTag));
+
+        using JsonDocument scheduled = await InvokeJsonAsync(tool, """{"savedQueryId":"preset:good","searchFields":["longBusinessSummary"]}""");
+        Assert.Equal(new[] { "AAA" }, MatchedSymbols(scheduled));
+        using JsonDocument explicitPlain = await InvokeJsonAsync(tool, """{"savedQueryId":"preset:good","querySyntax":"plain"}""");
+        Assert.Equal(new[] { "BBB" }, MatchedSymbols(explicitPlain));
+        using JsonDocument inheritedPlain = await InvokeJsonAsync(tool, JsonSerializer.Serialize(new { savedQueryId = defaultSyntax.Id }));
+        Assert.Equal(new[] { "BBB" }, MatchedSymbols(inheritedPlain));
+        using JsonDocument overriddenInvalid = await InvokeJsonAsync(tool, JsonSerializer.Serialize(new { savedQueryId = invalidSyntax.Id, querySyntax = "plain" }));
+        Assert.Equal(2, MatchedSymbols(overriddenInvalid).Length);
+
+        foreach (string args in new[]
+        {
+            """{"query":"plain","savedQueryId":"preset:good"}""",
+            """{"savedQueryId":"preset:tag","querySyntax":"plain"}""",
+            JsonSerializer.Serialize(new { savedQueryId = invalidRelation.Id }),
+            JsonSerializer.Serialize(new { savedQueryId = invalidSyntax.Id }),
+            JsonSerializer.Serialize(new { savedQueryId = futureSchema.Id }),
+        })
+        {
+            ToolException ex = await Assert.ThrowsAsync<ToolException>(() => InvokeAsync(tool, args));
+            Assert.Equal(ToolErrorCodes.InvalidArgument, ex.Code);
+            Assert.Equal("savedQueryId", ex.Parameter);
+        }
+
+        Assert.Equal(42, saved.LastExecutionCoverage!.MatchedCount);
+    }
+
+    private static string?[] MatchedSymbols(JsonDocument response) => MatchedSymbols(response.RootElement);
+
+    private static string?[] MatchedSymbols(JsonElement response) =>
+        response.GetProperty("matches").EnumerateArray().Select(match => match.GetProperty("symbol").GetString()).ToArray();
+
+    private sealed class TestPresetCatalog(params SearchQueryTemplate[] presets) : IRelationPresetCatalog
+    {
+        public IReadOnlyList<SearchQueryTemplate> GetPresets() => presets;
+
+        public bool TryGetByPresetId(string presetId, out SearchQueryTemplate? template)
+        {
+            template = presets.SingleOrDefault(preset => preset.PresetId == presetId);
+            return template is not null;
+        }
+    }
+
+    private sealed class TestSavedQuerySource(params SearchQueryTemplate[] templates) : IReadOnlyTemplateSource
+    {
+        public Task<SearchQueryTemplate?> GetSearchQueryTemplateAsync(Guid id, CancellationToken cancellationToken = default)
+            => Task.FromResult(templates.SingleOrDefault(template => template.Id == id));
+
+        public Task<ScreenerTemplateListing> ListScreenerTemplatesAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<BacktestConditionTemplateListing> ListBacktestConditionTemplatesAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<ScreenerIndicatorTemplate?> GetScreenerTemplateAsync(Guid id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<BacktestConditionTemplate?> GetBacktestConditionTemplateAsync(Guid id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OutOfScopeCheck_ComputesExactOutsideCountWithSameAstAndDoesNotBroadenHandle(bool compact)
+    {
+        var rows = new[]
+        {
+            MakeRecord("AAA", summary: "alpha not-near",
+                reminder: "inside evidence"),
+            MakeRecord("BBB", summary: "alpha beta", reminder: null),
+            MakeRecord("CCC", summary: "beta alpha", reminder: null),
+            MakeRecord("DDD", summary: "alpha beta excluded", reminder: null),
+        };
+        var snapshot = compact
+            ? CreateSnapshot(rows.Select(r => r with { LongBusinessSummary = null, Reminder = null }),
+                longTextMode: MetadataLongTextMode.CompactEvicted)
+            : CreateSnapshot(rows);
+        var provider = new TestSnapshotProvider(snapshot, rows.ToDictionary(r => r.CanonicalSymbol,
+            r => new TickerLongTextProjection(r.LongBusinessSummary, r.Reminder, null)));
+        var handles = new McpResultHandleStore();
+        string id = handles.Store("fixture", new[] { "AAA" }).ResultId;
+        var gateway = new TestSearchGateway(rows.Select(r => r.CanonicalSymbol).ToArray(), snapshot);
+        var tool = CreateTool(gateway, snapshotProvider: provider, handles: handles);
+        Task<JsonDocument> Run(bool check) => InvokeJsonAsync(tool, JsonSerializer.Serialize(new
+        {
+            query = "alpha ONEAR/1 beta NOT excluded", querySyntax = "advanced",
+            searchFields = new[] { "longBusinessSummary", "reminder" }, symbolsFromResultId = id,
+            checkOutOfScope = check, storeResult = true,
+        }));
+        using JsonDocument off = await Run(false);
+        Assert.False(off.RootElement.GetProperty("outOfScopeChecked").GetBoolean());
+        Assert.False(off.RootElement.TryGetProperty("outOfScopeMatchCount", out _));
+        Assert.Equal("not_mentioned", off.RootElement.GetProperty("zeroMatchReason").GetString());
+        Assert.Equal(compact ? 1 : 0, provider.StreamCallCount);
+
+        using JsonDocument on = await Run(true);
+        Assert.True(on.RootElement.GetProperty("outOfScopeChecked").GetBoolean());
+        Assert.Equal(1, on.RootElement.GetProperty("outOfScopeMatchCount").GetInt32());
+        Assert.Equal("out_of_scope", on.RootElement.GetProperty("zeroMatchReason").GetString());
+        Assert.Equal(0, on.RootElement.GetProperty("totalMatchCount").GetInt32());
+        Assert.Empty(handles.ResolveSymbols(on.RootElement.GetProperty("resultId").GetString(), 0, 10));
+        Assert.Equal(compact ? 3 : 0, provider.StreamCallCount);
+    }
+
+    [Fact]
+    public async Task OutOfScopeCheck_DoesNotInferFromSkippedEmptyCappedOrUnreadableScopes()
+    {
+        string[] registered = { "AAA", "BBB", "CCC" };
+        var rows = new[] { MakeRecord("AAA", shortName: "Other"), MakeRecord("BBB", shortName: "Target") };
+        var handleStore = new McpResultHandleStore();
+        string id = handleStore.Store("fixture", new[] { "AAA" }).ResultId;
+        string emptyId = handleStore.Store("fixture", Array.Empty<string>()).ResultId;
+        async Task<JsonDocument> Run(TestSearchGateway gateway, string handle, McpLimits? limits = null) =>
+            await InvokeJsonAsync(CreateTool(gateway, handles: handleStore, limits: limits), JsonSerializer.Serialize(new
+            {
+                query = "Target", searchFields = new[] { "shortName" }, symbolsFromResultId = handle, checkOutOfScope = true,
+            }));
+
+        using JsonDocument empty = await Run(new TestSearchGateway(registered, CreateSnapshot(rows)), emptyId);
+        Assert.False(empty.RootElement.GetProperty("outOfScopeChecked").GetBoolean());
+        Assert.Equal("out_of_scope", empty.RootElement.GetProperty("zeroMatchReason").GetString()); // known empty scope, not a claimed outside hit
+        Assert.False(empty.RootElement.TryGetProperty("outOfScopeMatchCount", out _));
+
+        using JsonDocument capped = await Run(new TestSearchGateway(registered, CreateSnapshot(rows)), id, new McpLimits { MaxFilterEvaluationSymbols = 1 });
+        Assert.False(capped.RootElement.GetProperty("outOfScopeChecked").GetBoolean());
+        Assert.Equal("not_mentioned", capped.RootElement.GetProperty("zeroMatchReason").GetString());
+        Assert.False(capped.RootElement.TryGetProperty("outOfScopeMatchCount", out _));
+
+        using JsonDocument unreadable = await Run(new TestSearchGateway(registered, CreateSnapshot(rows, new[] { "CCC" })), id);
+        Assert.False(unreadable.RootElement.GetProperty("outOfScopeChecked").GetBoolean());
+        Assert.Equal("not_mentioned", unreadable.RootElement.GetProperty("zeroMatchReason").GetString());
+
+        using JsonDocument complete = await Run(new TestSearchGateway(new[] { "AAA" }, CreateSnapshot(rows)), id);
+        Assert.True(complete.RootElement.GetProperty("outOfScopeChecked").GetBoolean());
+        Assert.Equal(0, complete.RootElement.GetProperty("outOfScopeMatchCount").GetInt32());
+    }
+
+    [Fact]
+    public async Task ZeroMatchReason_UsesRequestedFieldsNotUnrelatedMetadata_AndPreservesNotesOnlyCoverage()
+    {
+        var snapshot = CreateSnapshot(new[] { MakeRecord("AAA", tag: "populated"), MakeRecord("BBB", shortName: "Target") });
+        var gateway = new TestSearchGateway(new[] { "AAA", "BBB" }, snapshot);
+        var handles = new McpResultHandleStore();
+        string id = handles.Store("fixture", new[] { "AAA" }).ResultId;
+        var notes = new TestNoteSource(new[]
+        {
+            new Note(Guid.NewGuid(), "unrelated body", FixedUtc, FixedUtc) { RelatedTicker = "AAA" },
+        });
+        var tool = CreateTool(gateway, noteSource: notes, handles: handles);
+        using JsonDocument noShortName = await InvokeJsonAsync(tool, JsonSerializer.Serialize(new
+        {
+            query = "Target", searchFields = new[] { "shortName" }, symbolsFromResultId = id, checkOutOfScope = true,
+        }));
+        Assert.False(noShortName.RootElement.GetProperty("outOfScopeChecked").GetBoolean());
+        Assert.Equal("data_insufficient", noShortName.RootElement.GetProperty("zeroMatchReason").GetString());
+
+        var notesOnly = CreateTool(new TestSearchGateway(new[] { "AAA" }, MetadataSearchSnapshot.Empty), noteSource: notes);
+        using JsonDocument notePresent = await InvokeJsonAsync(notesOnly, """{"query":"target","searchFields":["notes"],"checkOutOfScope":true}""");
+        Assert.False(notePresent.RootElement.GetProperty("outOfScopeChecked").GetBoolean()); // unrestricted
+        Assert.Equal("not_mentioned", notePresent.RootElement.GetProperty("zeroMatchReason").GetString());
+        using JsonDocument hashtagAbsent = await InvokeJsonAsync(notesOnly, """{"query":"target","searchFields":["hashtags"]}""");
+        Assert.Equal("data_insufficient", hashtagAbsent.RootElement.GetProperty("zeroMatchReason").GetString());
+    }
+
+    [Fact]
+    public async Task OutOfScopeCheck_CompactMissingProjectionDoesNotReportAnUnverifiedCount()
+    {
+        var snapshot = CreateSnapshot(new[] { MakeRecord("AAA", hasBusinessSummary: true), MakeRecord("BBB", hasBusinessSummary: true) },
+            longTextMode: MetadataLongTextMode.CompactEvicted);
+        var provider = new TestSnapshotProvider(snapshot, new Dictionary<string, TickerLongTextProjection> { ["AAA"] = new("other", null, null) });
+        var handles = new McpResultHandleStore();
+        string id = handles.Store("fixture", new[] { "AAA" }).ResultId;
+        var tool = CreateTool(new TestSearchGateway(new[] { "AAA", "BBB" }, snapshot), snapshotProvider: provider, handles: handles);
+        using JsonDocument response = await InvokeJsonAsync(tool, JsonSerializer.Serialize(new
+        {
+            query = "target", searchFields = new[] { "longBusinessSummary" }, symbolsFromResultId = id, checkOutOfScope = true,
+        }));
+        Assert.Equal(2, provider.StreamCallCount);
+        Assert.False(response.RootElement.GetProperty("outOfScopeChecked").GetBoolean());
+        Assert.False(response.RootElement.TryGetProperty("outOfScopeMatchCount", out _));
+    }
+
+    [Fact]
+    public async Task AliasDiagnostics_AreOptIn_AndNeverChangeRegisteredMatchesOrHandles()
+    {
+        var rows = CreateSnapshot(new[] { MakeRecord("MSFT", summary: "Alpha Beta") });
+        var gateway = new TestSearchGateway(new[] { "MSFT" }, rows);
+        var handles = new McpResultHandleStore();
+        using var dictionary = new CandidateSource(new(KnowledgeStoreStatus.Ok, ImmutableArray.Create(
+            AliasEntry("u-alpha", "Alpha"),
+            AliasEntry("u-beta", "Beta"),
+            AliasEntry("u-live", "Live", symbol: "msft"),
+            AliasEntry("u-guarded", "AI", guarded: true),
+            AliasEntry("u-collision", "Power"),
+            AliasEntry("r-collision", "Power", registered: true))));
+        var tool = CreateTool(gateway, handles: handles, knowledge: dictionary);
+
+        using JsonDocument disabled = await InvokeJsonAsync(tool, """{"query":"Alpha Beta","storeResult":true}""");
+        Assert.Equal(0, dictionary.DictionaryReads);
+        Assert.False(disabled.RootElement.GetProperty("aliasDictionaryLoaded").GetBoolean());
+        Assert.False(disabled.RootElement.TryGetProperty("unregisteredCandidates", out _));
+
+        using JsonDocument enabled = await InvokeJsonAsync(tool,
+            """{"query":"Alpha Beta","storeResult":true,"includeUnregisteredCandidates":true,"unregisteredCandidateLimit":1}""");
+        Assert.Equal(1, dictionary.DictionaryReads);
+        Assert.Equal("ok", enabled.RootElement.GetProperty("aliasDictionaryStatus").GetString());
+        Assert.Equal(2, enabled.RootElement.GetProperty("totalUnregisteredCandidateCount").GetInt32());
+        Assert.Equal("u-alpha", Assert.Single(enabled.RootElement.GetProperty("unregisteredCandidates").EnumerateArray()).GetProperty("entityId").GetString());
+        Assert.Equal(MatchedSymbols(disabled), MatchedSymbols(enabled));
+        var original = handles.ResolveSymbols(disabled.RootElement.GetProperty("resultId").GetString(), 0, 10);
+        var diagnostic = handles.ResolveSymbols(enabled.RootElement.GetProperty("resultId").GetString(), 0, 10);
+        Assert.Equal(new[] { "MSFT" }, diagnostic);
+        Assert.Equal(original, diagnostic);
+
+        using JsonDocument negated = await InvokeJsonAsync(tool,
+            """{"query":"Alpha NOT Beta","querySyntax":"advanced","includeUnregisteredCandidates":true}""");
+        Assert.Equal("u-alpha", Assert.Single(negated.RootElement.GetProperty("unregisteredCandidates").EnumerateArray()).GetProperty("entityId").GetString());
+        using JsonDocument collision = await InvokeJsonAsync(tool,
+            """{"query":"POWER live RAIL AI","includeUnregisteredCandidates":true}""");
+        Assert.Equal(0, collision.RootElement.GetProperty("totalUnregisteredCandidateCount").GetInt32());
+        Assert.True(collision.RootElement.GetProperty("aliasDictionaryLoaded").GetBoolean());
+        using JsonDocument protectedAlias = await InvokeJsonAsync(tool, """{"query":"株式会社AI","includeUnregisteredCandidates":true}""");
+        Assert.Equal("u-guarded", Assert.Single(protectedAlias.RootElement.GetProperty("unregisteredCandidates").EnumerateArray()).GetProperty("entityId").GetString());
+    }
+
+    [Theory]
+    [InlineData(KnowledgeStoreStatus.Ok, true, "limit_exceeded")]
+    [InlineData(KnowledgeStoreStatus.Missing, false, "missing")]
+    [InlineData(KnowledgeStoreStatus.Corrupt, false, "corrupt")]
+    [InlineData(KnowledgeStoreStatus.UnsupportedVersion, false, "unsupported_version")]
+    public async Task AliasDiagnostics_UnknownCountsAreNotMistakenForValidEmpty(KnowledgeStoreStatus status, bool loaded, string provenance)
+    {
+        var snapshot = CreateSnapshot(new[] { MakeRecord("MSFT", summary: "Something else") });
+        using var dictionary = new CandidateSource(new(status, ImmutableArray.Create(AliasEntry("u1", "Alpha"), AliasEntry("u2", "Beta"))));
+        var tool = CreateTool(new TestSearchGateway(new[] { "MSFT" }, snapshot), knowledge: dictionary, limits: new McpLimits { MaxFilterEvaluationSymbols = 1 });
+        using JsonDocument response = await InvokeJsonAsync(tool,
+            """{"query":"Alpha","searchFields":["longBusinessSummary"],"includeUnregisteredCandidates":true}""");
+        Assert.Equal(provenance, response.RootElement.GetProperty("aliasDictionaryStatus").GetString());
+        Assert.Equal(loaded, response.RootElement.GetProperty("aliasDictionaryLoaded").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, response.RootElement.GetProperty("totalUnregisteredCandidateCount").ValueKind);
+        Assert.Empty(response.RootElement.GetProperty("unregisteredCandidates").EnumerateArray());
+        Assert.Equal("not_mentioned", response.RootElement.GetProperty("zeroMatchReason").GetString());
+    }
+
+    [Theory]
+    [InlineData("""{"query":"alpha","unregisteredCandidateLimit":1}""")]
+    [InlineData("""{"query":"alpha","includeUnregisteredCandidates":true,"unregisteredCandidateLimit":0}""")]
+    [InlineData("""{"query":"alpha","includeUnregisteredCandidates":true,"unregisteredCandidateLimit":21}""")]
+    [InlineData("""{"query":"alpha","includeUnregisteredCandidates":true,"unregisteredCandidateLimit":4294967297}""")]
+    public async Task AliasDiagnostics_RejectsInvalidPageLimitBeforeReadingDictionary(string args)
+    {
+        using var dictionary = new CandidateSource(new(KnowledgeStoreStatus.Ok, ImmutableArray<EntityDictionaryEntry>.Empty));
+        var tool = CreateTool(new TestSearchGateway(Array.Empty<string>(), MetadataSearchSnapshot.Empty), knowledge: dictionary);
+        var ex = await Assert.ThrowsAsync<ToolException>(() => InvokeAsync(tool, args));
+        Assert.Equal(ToolErrorCodes.InvalidArgument, ex.Code);
+        Assert.Equal("unregisteredCandidateLimit", ex.Parameter);
+        Assert.Equal(0, dictionary.DictionaryReads);
+    }
+
+    [Fact]
+    public async Task AliasDiagnostics_DefaultPageIsTenWithKnownTotalAndZeroReason()
+    {
+        var snapshot = CreateSnapshot(new[] { MakeRecord("MSFT", summary: "Something else") });
+        var entities = Enumerable.Range(1, 12).Select(i => AliasEntry($"u{i}", $"alias{i}")).ToImmutableArray();
+        using var dictionary = new CandidateSource(new(KnowledgeStoreStatus.Ok, entities));
+        var tool = CreateTool(new TestSearchGateway(new[] { "MSFT" }, snapshot), knowledge: dictionary);
+        using JsonDocument response = await InvokeJsonAsync(tool, JsonSerializer.Serialize(new
+        {
+            query = string.Join(" ", entities.Take(10).Select(entity => entity.CanonicalName)),
+            includeUnregisteredCandidates = true, searchFields = new[] { "longBusinessSummary" },
+        }));
+        Assert.Equal(10, response.RootElement.GetProperty("totalUnregisteredCandidateCount").GetInt32());
+        Assert.Equal(10, response.RootElement.GetProperty("unregisteredCandidates").GetArrayLength());
+        Assert.Equal("unregistered", response.RootElement.GetProperty("zeroMatchReason").GetString());
+
+        // Advanced syntax allows more unique leaves than the plain 10-token limit.
+        using JsonDocument paged = await InvokeJsonAsync(tool, JsonSerializer.Serialize(new
+        {
+            query = string.Join(" ", entities.Select(entity => entity.CanonicalName)), querySyntax = "advanced", includeUnregisteredCandidates = true,
+        }));
+        Assert.Equal(12, paged.RootElement.GetProperty("totalUnregisteredCandidateCount").GetInt32());
+        Assert.Equal(10, paged.RootElement.GetProperty("unregisteredCandidates").GetArrayLength());
+    }
+
+    private static EntityDictionaryEntry AliasEntry(string id, string name, string? symbol = null, bool registered = false, bool guarded = false) =>
+        new(EntityDictionaryEntry.CurrentSchemaVersion, id, symbol, name, EntityKind.UnlistedCompany,
+            ImmutableArray<string>.Empty, null, null, registered, 0, guarded, "fixture", FixedUtc);
+
+    private sealed class CandidateSource(EntityDictionarySnapshot result) : IKnowledgeSnapshotProvider, IEntityDictionarySnapshotProvider
+    {
+        public int DictionaryReads { get; private set; }
+
+        public Task<EntityDictionarySnapshot> GetEntityDictionaryAsync(CancellationToken cancellationToken = default)
+        {
+            DictionaryReads++;
+            return Task.FromResult(result);
+        }
+
+        public Task<KnowledgeSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Alias diagnostics must not read other knowledge stores.");
+
+        public void Dispose() { }
+    }
+
     private static SearchTickersTool CreateTool(
         IReadOnlyStockAnalyzerGateway gateway,
         IMetadataSearchSnapshotProvider? snapshotProvider = null,
         IReadOnlyNoteSource? noteSource = null,
-        McpResultHandleStore? handles = null) =>
+        McpResultHandleStore? handles = null,
+        McpLimits? limits = null,
+        IKnowledgeSnapshotProvider? knowledge = null) =>
         new(
             gateway,
             snapshotProvider ?? new EmptyMetadataSearchSnapshotProvider(),
             new EmptyTickerGroupResolver(),
             noteSource ?? new TestNoteSource(),
-            new McpLimits(),
-            handles);
+            limits ?? new McpLimits(),
+            handles,
+            knowledgeProvider: knowledge);
 
     private static async Task<string> InvokeAsync(SearchTickersTool tool, string argumentsJson)
     {

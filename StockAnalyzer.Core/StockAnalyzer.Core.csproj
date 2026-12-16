@@ -28,6 +28,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Resources\SearchQueryPresets\*.json" />
+  </ItemGroup>
+
+  <ItemGroup>
     <None Update="Scripts\**\*.py">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>

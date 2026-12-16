@@ -8,7 +8,7 @@ namespace StockAnalyzer.Core.Calculator;
 /// Pure, thread-safe, deterministic <see cref="decimal"/> arithmetic expression evaluator.
 /// Not a rendering or per-bar hot path; standard managed allocation during lexing and AST construction is intentional.
 /// </summary>
-public static class ExpressionCalculator
+public static partial class ExpressionCalculator
 {
     /// <summary>Maximum decimal digits accepted by <c>round(x, digits)</c>.</summary>
     public const int MaxRoundDigits = 10;
@@ -22,7 +22,7 @@ public static class ExpressionCalculator
     private static readonly IReadOnlyDictionary<string, decimal> EmptyNames = new Dictionary<string, decimal>(0, StringComparer.Ordinal);
 
     /// <summary>
-    /// Built-in functions of calculator version 3 in canonical order (v1/v2 indices 0..17 preserved).
+    /// Built-in calculator functions in canonical append-only order (v1..v12; indices 0..1050 frozen).
     /// </summary>
     public static IReadOnlyList<CalculatorFunctionInfo> Functions { get; } = new CalculatorFunctionInfo[]
     {
@@ -858,6 +858,8 @@ public static class ExpressionCalculator
     })
     // DSL indicator-bridge extended functions (append-only from index 796).
     .Concat(DslIndicatorBindingCatalog.ExtendedFunctionInfos)
+    // DSL v12 math gap expansion (append-only at indices 1051..1079).
+    .Concat(CreateV12FunctionInfos())
     .ToArray();
 
     /// <summary>Input item for sequential batch evaluation in <see cref="EvaluateBatch"/>.</summary>

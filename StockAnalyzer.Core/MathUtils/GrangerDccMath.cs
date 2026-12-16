@@ -274,7 +274,7 @@ public static class GrangerDccMath
     /// (window end index len - 1) using EWMA-standardized innovations z_0 .. z_{len - 2} (loop i = 1 .. len - 1).
     /// This outputs conditional Q_{t|t-1} given F_{t-1}, distinct from post-innovation filtered Q_{t+1|t}.
     /// </summary>
-    private static double ComputeDccCorrelation(ReadOnlySpan<double> r1, ReadOnlySpan<double> r2)
+    internal static double ComputeDccCorrelation(ReadOnlySpan<double> r1, ReadOnlySpan<double> r2)
     {
         int len = r1.Length;
         double[]? pooled = len * 2 > MathBufferLimits.StackAllocThreshold ? ArrayPool<double>.Shared.Rent(len * 2) : null;

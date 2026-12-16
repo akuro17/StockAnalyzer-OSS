@@ -2296,7 +2296,7 @@ definition:
 ### Geometric Pattern Recognition
 
 ```yaml
-id: api_specification_0237
+id: api_specification_0240
 kind: api
 scope: 9. Pattern Recognition & Market Structure / Geometric Pattern Recognition
 definition:
@@ -9211,6 +9211,14 @@ definition:
     inputs: 'ScalarVariables, ArrayVariables, Expressions, optional SymbolBindings (D1/W1/MN1 via DataServiceTimeFrames.Supported), optional OverrideLimits'
     outputs: 'DslExecutionResult(EffectiveLimits, Results)'
     preconditions: 'EvaluateBatch throws InvalidOperationException when SymbolBindings is non-empty; EvaluateBatchAsync loads chronological OHLCV arrays via IDataService and reserves working memory (LargeMatrixScratchBufferFactor = 3L under ProfileExpanded) via IResourceBudgetCoordinator'
+  - subject: 'Effective-Date PIT (opt-in Core and Avalonia Workbench only)'
+    signature: 'IDslEffectiveDateExecutionService.EvaluateWithEffectiveDateAsync(DslEffectiveDateExecutionRequest, CancellationToken)'
+    inputs: 'Calculator request plus explicitly named decimal scalar bindings from search_tags/search_relations; each lookup specifies registered canonical symbol, field and requested effective date.'
+    outputs: 'Ordinary calculator results plus DslEffectiveDateBindingMetadata (dataset, field, symbol, decimal value/unit, requested and selected effective dates) and availability caveat. The Workbench displays data from the same calculation and exports PIT results only as JSON with effectiveDatePit. An edited input or a failed or cancelled run cannot be exported with stale PIT results; rerun successfully before exporting. Legacy JSON and CSV paths are unchanged.'
+    constraints: 'Deduplicates identical lookups. Counts scalar, array and candle-series variable names plus external bindings against MaxCalculatorVariables (default 50, hard maximum 200); not array elements or expression outputs. Rejects invalid names/collisions before binding; no implicit Boolean/string/array/date conversion. Missing decimal evidence fails, while proven numeric zero remains valid.'
+    errors: [InvalidArgument, LimitExceeded, UnknownDatasetOrField, NonDecimalValue, UnregisteredSymbol, NoStore, NoDataAsOf, DataSourceUnreadable, InvalidSourceEvidence, HistoricalUseNotSupported]
+    effective_date_semantics: 'AsOf is the effective date; UpdatedAtUtc is ingestion/update time. Neither is publication time. An item effective March 31 but published May 15 was not necessarily knowable April 1. Historical trading, backtests, strategy simulation and then-known features are unsupported; this is not publication point-in-time availability.'
+    mcp: 'No direct MCP binding. Query with sa_query_knowledge first, then explicitly pass selected decimal inputs to the unchanged sa_evaluate_expressions tool.'
   - subject: '`IDslWorkbenchFileService` / `DslWorkbenchFileService`'
     signature: 'ImportArraysAsync(filePath, maxImportBytes, limits, existingElementCounts, ct), ExportResultsAsync(filePath, rows, expansionMode, ct), static TryParseStrictDecimal'
     constraints: 'Rejects files exceeding maxImportBytes (MaxWorkingMemoryBudgetBytes / 4) before full read, enforces per-array MaxArrayLength and cumulative MaxArenaElements with 1-based line diagnostics, and exports atomically via AtomicFileWriter.WriteStreamAsync (BOM-free UTF-8 LF CSV or indented JSON)'
@@ -9570,7 +9578,12 @@ definition:
     gateway_method: 'IReadOnlyStockAnalyzerGateway.GetMetadataSearchSnapshotAsync(CancellationToken)'
   search_engine:
     normalizer: 'TickerSearchTextNormalizer (NFKC, U+FEFF strip, ParseQuery 1..10 tokens, PrepareHashtagTokens, grapheme-safe truncation)'
-    engine: 'TickerSearchEngine (32-bit token mask scoring & 2-phase snippet extraction; 8 metadata fields + notes/hashtags via IReadOnlyNoteSource)'
+    engine: 'TickerSearchEngine retains legacy plain-token matching and independent snippet extraction. Advanced queries use AstQueryParser and AstQueryEvaluator, with true/false/unknown evidence and verified proximity; query, ranking, and diagnostic contracts: docs/MCP/tools/sa_search_tickers.md.'
+    knowledge_admission: 'ParquetKnowledgeSnapshotProvider checks estimates and reserves through SearchMemoryBudgetCoordinator before materializing the shared six-file snapshot used by ordinary relations, tags and entities calls. The reservation covers concurrent materialization, not total process memory or returned snapshot lifetime. Mode exceptions, entity-only search diagnostics, LIMIT_EXCEEDED, units and handle semantics: docs/MCP/tools/sa_query_knowledge.md.'
+    knowledge_winner_evidence: 'For an effective-date projection, a relevant tie between non-equivalent top-ranked relation or tag records returns unavailable evidence, not zero or a partial result handle. The shared selection is owned by KnowledgeLayerMerger; MCP query protocol: docs/MCP/tools/sa_query_knowledge.md.'
+  maintenance:
+    service: 'SearchIndexRebuildService and KnowledgeImportService; the writable architecture and lease are owned by docs/SA_ARCHITECTURE_RULES.md (Two-Layer Metadata Search Snapshot Cache & Write Boundary).'
+    cli_reference: 'MCP_SERVER_COMMAND_REFERENCE.md 2.4; these commands are separate from MCP tools. Relation import is a human CLI operation with no Tools menu entry.'
   screener_text_and_pit:
     screener_text_fields: '[Sector, Industry, Region, Name, Short Name, Business Summary, Notes, Reminder, Tag] (ScreenerTextFields; Tag matching via TagTokenEnumerator / TagMatcher)'
     scatter_eligibility: 'ScatterMetricEligibility.ColumnsWithoutAValue excludes 11 non-numeric non-text columns (LongBusinessSummary/Notes/Reminder moved to ScreenerTextFields)'

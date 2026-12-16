@@ -38,8 +38,8 @@ The same AI client can also start one reinforcement-learning smoke run (a quick 
 
 ## 2. Before you start
 
-- **Python and training packages.** All three tools train with Python. Install the packages from Settings > Python and from Settings > AI Predictions > ONNX Environment & Dependencies (the **Automatic Setup** button). See [AI Prediction & ML Settings](ReferenceManual/05_ai_prediction_and_ml_settings.md) for the configuration files.
-- **Stored prices.** The tools read the stored daily prices of your tickers (`Data/Daily`). A ticker without stored prices cannot be used (Portfolio Reinforcement Learning lists it with the status "Local price or metadata file is missing"). See [Adding Tickers & Sync](add-ticker-and-sync.md) or [Installation & Data Pipeline](ReferenceManual/10_installation_and_data_pipeline.md) to download data first.
+- **Python and training packages.** All three tools train with Python. Install the packages from Settings > Python and from Settings > AI Predictions > ONNX Environment & Dependencies (the **Automatic Setup** button). See [AI Prediction & ML Settings](../docs/ReferenceManual/05_ai_prediction_and_ml_settings.md) for the configuration files.
+- **Stored prices.** The tools read the stored daily prices of your tickers (`Data/Daily`). A ticker without stored prices cannot be used (Portfolio Reinforcement Learning lists it with the status "Local price or metadata file is missing"). See [Adding Tickers & Sync](add-ticker-and-sync.md) or [Installation & Data Pipeline](../docs/ReferenceManual/10_installation_and_data_pipeline.md) to download data first.
 - **Enough history.** The Training Wizard shows the number of bars the data must hold under the input fields ("Minimum bars required: N"). Reinforcement Learning reports "Insufficient data" when the period is too short. Portfolio Reinforcement Learning shows "Data check (bars in period / bars needed)" for every ticker.
 
 ---
@@ -400,7 +400,7 @@ All folders are below the `Data` folder, except the temporary folder in the last
 
 ## 10. Next steps & related references
 
-- **Configuration files**: [05. AI Prediction & ML Settings](ReferenceManual/05_ai_prediction_and_ml_settings.md) (training, Python, ensemble, resource profiles, RL artifacts).
-- **Backtest cost & execution defaults**: [06. Backtest Configuration](ReferenceManual/06_backtest_configuration.md).
-- **Prepare historical data**: [Adding Tickers & Sync](add-ticker-and-sync.md) and [10. Installation & Data Pipeline](ReferenceManual/10_installation_and_data_pipeline.md).
+- **Configuration files**: [05. AI Prediction & ML Settings](../docs/ReferenceManual/05_ai_prediction_and_ml_settings.md) (training, Python, ensemble, resource profiles, RL artifacts).
+- **Backtest cost & execution defaults**: [06. Backtest Configuration](../docs/ReferenceManual/06_backtest_configuration.md).
+- **Prepare historical data**: [Adding Tickers & Sync](add-ticker-and-sync.md) and [10. Installation & Data Pipeline](../docs/ReferenceManual/10_installation_and_data_pipeline.md).
 - **MCP automation & tool specs**: [MCP Integration Overview](MCP/README.md) and [MCP Server Command Reference](MCP_SERVER_COMMAND_REFERENCE.md).

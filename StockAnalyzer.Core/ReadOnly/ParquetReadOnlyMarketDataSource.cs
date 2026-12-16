@@ -29,6 +29,9 @@ public sealed class ParquetReadOnlyMarketDataSource : IReadOnlyMarketDataSource
         return _provider.GetAvailableTickersAsync().WaitAsync(cancellationToken);
     }
 
+    public Task<IReadOnlyList<string>> GetVerifiedRegisteredTickersAsync(CancellationToken cancellationToken = default)
+        => _provider.GetVerifiedRegisteredTickersAsync(cancellationToken);
+
     public async Task<TickerMetadata?> TryGetStoredMetadataAsync(string canonicalSymbol, CancellationToken cancellationToken = default)
     {
         MetadataDiskLoad load = await _provider.TryLoadStoredMetadataAsync(canonicalSymbol).WaitAsync(cancellationToken).ConfigureAwait(false);

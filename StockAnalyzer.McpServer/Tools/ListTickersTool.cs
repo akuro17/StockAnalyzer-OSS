@@ -279,6 +279,7 @@ internal sealed class ListTickersTool : IMcpTool
         Func<ValueTask<MetadataSearchSnapshot>> getSnapshotAsync,
         CancellationToken cancellationToken)
     {
+        string normalizedQuery = TickerSearchTextNormalizer.NormalizeText(query);
         var matches = new List<string>();
         MetadataSearchSnapshot? snapshot = null;
         bool useSnapshot = false;
@@ -286,7 +287,8 @@ internal sealed class ListTickersTool : IMcpTool
         foreach (string symbol in tickers)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (symbol.Contains(query, StringComparison.OrdinalIgnoreCase))
+            string normalizedSymbol = TickerSearchTextNormalizer.NormalizeText(symbol);
+            if (normalizedSymbol.Contains(normalizedQuery, StringComparison.OrdinalIgnoreCase))
             {
                 matches.Add(symbol);
                 continue;
@@ -307,7 +309,7 @@ internal sealed class ListTickersTool : IMcpTool
             {
                 if (TryGetSnapshotRecord(snapshot, symbol, out TickerSearchRecord? record)
                     && record is { ShortName: { } shortName }
-                    && shortName.Contains(query, StringComparison.OrdinalIgnoreCase))
+                    && TickerSearchTextNormalizer.NormalizeText(shortName).Contains(normalizedQuery, StringComparison.OrdinalIgnoreCase))
                 {
                     matches.Add(symbol);
                 }
@@ -315,7 +317,8 @@ internal sealed class ListTickersTool : IMcpTool
             else
             {
                 TickerMetadata? metadata = await StoredMetadataAsync(symbol, cancellationToken).ConfigureAwait(false);
-                if (metadata is { ShortName: { } shortName } && shortName.Contains(query, StringComparison.OrdinalIgnoreCase))
+                if (metadata is { ShortName: { } shortName }
+                    && TickerSearchTextNormalizer.NormalizeText(shortName).Contains(normalizedQuery, StringComparison.OrdinalIgnoreCase))
                 {
                     matches.Add(symbol);
                 }

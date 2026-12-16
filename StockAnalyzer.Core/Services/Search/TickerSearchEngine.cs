@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Globalization;
@@ -7,6 +8,7 @@ using System.Threading;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Notes;
 using StockAnalyzer.Core.Models.Portfolio;
+using StockAnalyzer.Core.Services.Search.Query;
 
 namespace StockAnalyzer.Core.Services.Search;
 
@@ -136,10 +138,91 @@ public sealed class TickerSearchEngine
             return ImmutableArray<TickerSearchMatch>.Empty;
         }
 
-        matches.Sort(request.SortBy == TickerSearchSortBy.Symbol
-            ? CompareBySymbol
-            : CompareByMatchCount);
+        matches.Sort(request.SortBy switch
+        {
+            TickerSearchSortBy.Symbol => CompareBySymbol,
+            TickerSearchSortBy.Relevance => CompareByRelevance,
+            _ => CompareByMatchCount
+        });
 
+        return ToImmutableArray(matches);
+    }
+
+    public ImmutableArray<TickerSearchMatch> SearchAdvanced(
+        IReadOnlyList<string> universeSymbols,
+        IReadOnlyDictionary<string, TickerSearchRecord> recordsBySymbol,
+        TickerSearchRequest request,
+        AndQueryNode root,
+        IReadOnlyList<Note>? notes,
+        bool metadataAvailable,
+        bool notesAvailable,
+        IReadOnlySet<string> unreadableMetadataSymbols,
+        IReadOnlySet<string>? unreadableLongTextSymbols,
+        CancellationToken cancellationToken,
+        out AdvancedSearchIssue issue)
+    {
+        issue = AdvancedSearchIssue.None;
+        List<TickerSearchField> fields = DeduplicateFields(request.SearchFields, out _, out bool includesNotes, out bool includesHashtags);
+        if (universeSymbols.Count == 0 || fields.Count == 0)
+        {
+            return ImmutableArray<TickerSearchMatch>.Empty;
+        }
+
+        Dictionary<string, List<Note>>? notesBySymbol = notesAvailable && (includesNotes || includesHashtags) && notes is { Count: > 0 }
+            ? BuildNotesBySymbol(notes)
+            : null;
+        var matches = new List<TickerSearchMatch>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string[] scoringTokens = ArrayPool<string>.Shared.Rent(AstQueryParser.MaxLeafTerms);
+        try
+        {
+            foreach (string rawSymbol in universeSymbols)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (string.IsNullOrWhiteSpace(rawSymbol))
+                {
+                    continue;
+                }
+
+                string symbol = TickerSymbol.Canonicalize(rawSymbol);
+                if (!seen.Add(symbol))
+                {
+                    continue;
+                }
+
+                recordsBySymbol.TryGetValue(symbol, out TickerSearchRecord? record);
+                List<Note>? symbolNotes = null;
+                notesBySymbol?.TryGetValue(symbol, out symbolNotes);
+                List<string>? hashtags = includesHashtags && symbolNotes is not null ? CollectUniqueSortedHashtags(symbolNotes) : null;
+                TickerSearchMatch? match = AstQueryEvaluator.EvaluateTicker(
+                    root, symbol, record, symbolNotes, hashtags, fields,
+                    metadataAvailable && !unreadableMetadataSymbols.Contains(symbol),
+                    unreadableLongTextSymbols?.Contains(symbol) != true,
+                    notesAvailable, scoringTokens, cancellationToken, out AdvancedSearchIssue tickerIssue);
+                issue |= tickerIssue;
+                if (match is not null)
+                {
+                    matches.Add(match);
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<string>.Shared.Return(scoringTokens, clearArray: true);
+        }
+
+        // Callers must not receive a partial list if any ticker could change membership or rank.
+        if (issue != AdvancedSearchIssue.None)
+        {
+            return ImmutableArray<TickerSearchMatch>.Empty;
+        }
+
+        matches.Sort(request.SortBy switch
+        {
+            TickerSearchSortBy.Symbol => CompareBySymbol,
+            TickerSearchSortBy.Relevance => CompareByRelevance,
+            _ => CompareByMatchCount,
+        });
         return ToImmutableArray(matches);
     }
 
@@ -316,9 +399,7 @@ public sealed class TickerSearchEngine
                 matchedFieldMask |= 1 << (int)field;
 
                 totalMatchCountLong += fieldCount;
-                if (field == TickerSearchField.LongBusinessSummary
-                    || field == TickerSearchField.ShortName
-                    || field == TickerSearchField.LongName)
+                if (IsStructuredSearchField(field))
                 {
                     structuredMatchCountLong += fieldCount;
                 }
@@ -370,7 +451,7 @@ public sealed class TickerSearchEngine
         }
 
         string normalized = TickerSearchTextNormalizer.NormalizeText(rawValue);
-        return CountNonOverlappingMatches(normalized.AsSpan(), tokens, tokenOriginalMasks: null, ref matchedMask);
+        return CountNonOverlappingMatches(normalized.AsSpan(), tokens.AsSpan(), tokenOriginalMasks: null, ref matchedMask);
     }
 
     private static long EvaluateTagField(
@@ -388,12 +469,12 @@ public sealed class TickerSearchEngine
         {
             if (Ascii.IsValid(tagSpan))
             {
-                count += CountNonOverlappingMatches(tagSpan, tokens, tokenOriginalMasks: null, ref matchedMask);
+                count += CountNonOverlappingMatches(tagSpan, tokens.AsSpan(), tokenOriginalMasks: null, ref matchedMask);
             }
             else
             {
                 string normalizedTag = TickerSearchTextNormalizer.NormalizeText(tagSpan.ToString());
-                count += CountNonOverlappingMatches(normalizedTag.AsSpan(), tokens, tokenOriginalMasks: null, ref matchedMask);
+                count += CountNonOverlappingMatches(normalizedTag.AsSpan(), tokens.AsSpan(), tokenOriginalMasks: null, ref matchedMask);
             }
         }
 
@@ -420,7 +501,7 @@ public sealed class TickerSearchEngine
             }
 
             string normalizedBody = TickerSearchTextNormalizer.NormalizeText(body);
-            count += CountNonOverlappingMatches(normalizedBody.AsSpan(), tokens, tokenOriginalMasks: null, ref matchedMask);
+            count += CountNonOverlappingMatches(normalizedBody.AsSpan(), tokens.AsSpan(), tokenOriginalMasks: null, ref matchedMask);
         }
 
         return count;
@@ -441,19 +522,28 @@ public sealed class TickerSearchEngine
         for (int i = 0; i < sortedHashtags.Count; i++)
         {
             string normalizedTag = TickerSearchTextNormalizer.NormalizeText(sortedHashtags[i]);
-            count += CountNonOverlappingMatches(normalizedTag.AsSpan(), hashtagTokens, hashtagTokenMasks, ref matchedMask);
+            count += CountNonOverlappingMatches(normalizedTag.AsSpan(), hashtagTokens.AsSpan(), hashtagTokenMasks, ref matchedMask);
         }
 
         return count;
     }
 
+    internal static bool IsStructuredSearchField(TickerSearchField field) =>
+        field is TickerSearchField.LongBusinessSummary or TickerSearchField.ShortName or TickerSearchField.LongName;
+
+    internal static long CountAdvancedPositiveHits(ReadOnlySpan<char> normalizedText, ReadOnlySpan<string> tokens)
+    {
+        uint unused = 0;
+        return CountNonOverlappingMatches(normalizedText, tokens, tokenOriginalMasks: null, ref unused);
+    }
+
     private static long CountNonOverlappingMatches(
         ReadOnlySpan<char> normalizedText,
-        ImmutableArray<string> tokens,
+        ReadOnlySpan<string> tokens,
         uint[]? tokenOriginalMasks,
         ref uint matchedMask)
     {
-        if (normalizedText.IsEmpty || tokens.IsDefaultOrEmpty)
+        if (normalizedText.IsEmpty || tokens.IsEmpty)
         {
             return 0;
         }
@@ -1242,6 +1332,28 @@ public sealed class TickerSearchEngine
 
     private static int CompareBySymbol(TickerSearchMatch a, TickerSearchMatch b) =>
         string.CompareOrdinal(a.Symbol, b.Symbol);
+
+    /// <summary>
+    /// 6-element strict total order for relevance (Phase 2 Section 3.4):
+    /// MatchTier DESC, MinProximityGap ASC, MatchedFieldCount DESC,
+    /// min(MatchCount, 100) DESC, StructuredMatchCount DESC, Symbol Ordinal ASC.
+    /// </summary>
+    public static int CompareByRelevance(TickerSearchMatch a, TickerSearchMatch b)
+    {
+        int cmp = b.MatchTier.CompareTo(a.MatchTier);
+        if (cmp != 0) return cmp;
+        cmp = a.MinProximityGap.CompareTo(b.MinProximityGap);
+        if (cmp != 0) return cmp;
+        cmp = b.MatchedFields.Length.CompareTo(a.MatchedFields.Length);
+        if (cmp != 0) return cmp;
+        int capA = Math.Min(a.MatchCount, 100);
+        int capB = Math.Min(b.MatchCount, 100);
+        cmp = capB.CompareTo(capA);
+        if (cmp != 0) return cmp;
+        cmp = b.StructuredMatchCount.CompareTo(a.StructuredMatchCount);
+        if (cmp != 0) return cmp;
+        return string.CompareOrdinal(a.Symbol, b.Symbol);
+    }
 
     private static ImmutableArray<T> ToImmutableArray<T>(List<T> list)
     {

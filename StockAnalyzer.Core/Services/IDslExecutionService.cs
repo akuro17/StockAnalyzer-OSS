@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using StockAnalyzer.Core.Calculator;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.ReadOnly.Search;
 
 namespace StockAnalyzer.Core.Services;
 
@@ -71,5 +72,77 @@ public interface IDslExecutionService
     /// </summary>
     Task<DslExecutionResult> EvaluateBatchAsync(
         DslExecutionRequest request,
+        CancellationToken cancellationToken = default);
+}
+
+/// <summary>Only standalone evaluation is authorized; the explicit historical contexts always fail closed.</summary>
+public enum DslEffectiveDatePurpose
+{
+    StandaloneWorkbench = 0,
+    HistoricalBacktest = 1,
+    StrategySimulation = 2,
+    HistoricalFeatureGeneration = 3,
+}
+
+public sealed record DslEffectiveDateScalarBinding(
+    string VariableName,
+    ExternalSearchDatasetLookupRequest Lookup);
+
+public sealed record DslEffectiveDateExecutionRequest(
+    DslExecutionRequest Calculator,
+    IReadOnlyList<DslEffectiveDateScalarBinding> Bindings,
+    int MaxCalculatorVariables = CalculatorLimits.DefaultMaxInputVariables,
+    DslEffectiveDatePurpose Purpose = DslEffectiveDatePurpose.StandaloneWorkbench);
+
+public sealed record DslEffectiveDateBindingMetadata(
+    string VariableName,
+    string DatasetName,
+    string FieldName,
+    string CanonicalSymbol,
+    decimal NumericValue,
+    string UnitOrCurrency,
+    DateOnly RequestedEffectiveDate,
+    DateOnly? SelectedEffectiveDate)
+{
+    public const string Classification = "Effective-Date PIT";
+    public const string AvailabilityCaveat = "AsOf is an effective date; UpdatedAtUtc is an ingestion/update time, not a publication time. An item effective March 31 but published May 15 was not necessarily knowable April 1. Do not use this binding for historical trading, backtests, or then-known features.";
+}
+
+public sealed record DslEffectiveDateExecutionResult(
+    DslExecutionResult Evaluation,
+    IReadOnlyList<DslEffectiveDateBindingMetadata> Bindings)
+{
+    public string Classification => DslEffectiveDateBindingMetadata.Classification;
+    public string AvailabilityCaveat => DslEffectiveDateBindingMetadata.AvailabilityCaveat;
+}
+
+public enum DslEffectiveDateBindingError
+{
+    InvalidArgument,
+    LimitExceeded,
+    UnknownDatasetOrField,
+    NonDecimalValue,
+    UnregisteredSymbol,
+    NoStore,
+    NoDataAsOf,
+    DataSourceUnreadable,
+    InvalidSourceEvidence,
+    HistoricalUseNotSupported,
+}
+
+public sealed class DslEffectiveDateBindingException(
+    DslEffectiveDateBindingError code,
+    string message,
+    string? variableName = null) : Exception(message)
+{
+    public DslEffectiveDateBindingError Code { get; } = code;
+    public string? VariableName { get; } = variableName;
+}
+
+/// <summary>Optional local standalone API; not referenced by the pure calculator or the MCP execution surface.</summary>
+public interface IDslEffectiveDateExecutionService
+{
+    Task<DslEffectiveDateExecutionResult> EvaluateWithEffectiveDateAsync(
+        DslEffectiveDateExecutionRequest request,
         CancellationToken cancellationToken = default);
 }

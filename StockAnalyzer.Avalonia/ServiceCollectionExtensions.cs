@@ -52,11 +52,15 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<Core.Services.ITrainingLimitSource, Core.Services.ProfileTrainingLimitSource>();
         services.AddSingleton(sp => new Core.Services.TrainingBudgetCoordinator(
             new Core.Services.ResourceBudgetCoordinator(sp.GetRequiredService<Core.Services.IPerformanceProfileService>())));
-        services.AddSingleton<Core.Services.IDslExecutionService>(sp =>
+        services.AddSingleton(sp =>
             new Core.Services.DslExecutionService(
                 sp.GetService<Core.Services.IPerformanceProfileService>(),
                 sp.GetService<Core.Services.IDataService>(),
-                sp.GetService<Core.Services.IResourceBudgetCoordinator>()));
+                sp.GetService<Core.Services.IResourceBudgetCoordinator>(),
+                sp.GetRequiredService<Core.ReadOnly.Search.IExternalSearchDatasetProvider>(),
+                sp.GetRequiredService<Core.ReadOnly.IReadOnlyMarketDataSource>()));
+        services.AddSingleton<Core.Services.IDslExecutionService>(sp => sp.GetRequiredService<Core.Services.DslExecutionService>());
+        services.AddSingleton<Core.Services.IDslEffectiveDateExecutionService>(sp => sp.GetRequiredService<Core.Services.DslExecutionService>());
         services.AddSingleton<Core.Services.IDslWorkbenchFileService, Core.Services.DslWorkbenchFileService>();
         services.AddSingleton<Core.Services.Notes.INotesSettingsManager, NotesSettingsManager>();
         services.AddSingleton<Core.Services.Tickers.ITickersSettingsManager, TickersSettingsManager>();
@@ -101,6 +105,25 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<Services.Export.IIndicatorImageExportService>(sp => sp.GetRequiredService<Services.Export.ChartImageExportService>());
         services.AddSingleton<ITickerSyncService, Services.TickerSyncService>();
         services.AddSingleton<Core.Services.IReadOnlyParquetConnectionPool, Core.Services.ReadOnlyDuckDbConnectionPool>();
+        services.TryAddSingleton(sp =>
+        {
+            long? hostBudget = sp.GetService<Core.Services.IPerformanceProfileService>()?.ResolveEffectiveResources().MaxWorkingMemoryBudgetBytes.Value;
+            return new Core.Services.Search.Knowledge.SearchMemoryBudgetCoordinator(hostBudget);
+        });
+        services.TryAddSingleton<Core.Services.Search.Query.IRelationPresetCatalog, Core.Services.Search.Query.EmbeddedRelationPresetCatalog>();
+        services.TryAddSingleton<Core.Services.Search.Knowledge.IEntityAliasResolver, Core.Services.Search.Knowledge.EntityAliasResolver>();
+        services.TryAddSingleton<Core.Services.Search.Knowledge.IKnowledgeSnapshotProvider>(sp =>
+        {
+            string dataRoot = Core.Common.PathDiscovery.ResolveDataRootWithoutCreating();
+            string searchDir = System.IO.Path.Combine(dataRoot, Core.Common.PathDiscovery.SearchFolderName);
+            return new Core.Services.Search.Knowledge.ParquetKnowledgeSnapshotProvider(
+                searchDir,
+                sp.GetRequiredService<Core.Services.Search.Knowledge.SearchMemoryBudgetCoordinator>());
+        });
+        services.TryAddSingleton<Core.Services.Search.Knowledge.IStructuredTagQueryService, Core.Services.Search.Knowledge.StructuredTagQueryService>();
+        services.TryAddSingleton<Core.Services.Search.Knowledge.IRelationGraphQueryService, Core.Services.Search.Knowledge.RelationGraphQueryService>();
+        services.TryAddSingleton<Core.ReadOnly.Search.IExternalSearchDatasetProvider, Core.ReadOnly.Search.KnowledgeExternalDatasetProvider>();
+
         services.AddSingleton<Core.Services.Search.DuckDbMetadataSearchSnapshotProvider>();
         services.AddSingleton<Core.Services.Search.ParquetDiskIndexMetadataSnapshotProvider>(sp =>
             new Core.Services.Search.ParquetDiskIndexMetadataSnapshotProvider(
@@ -110,7 +133,8 @@ public static class ServiceCollectionExtensions
                 sp.GetService<Core.Services.IPerformanceProfileService>(),
                 allowWrite: true,
                 dataStorageState: sp.GetService<Core.Common.IDataStorageState>(),
-                logger: sp.GetService<ILogger<Core.Services.Search.ParquetDiskIndexMetadataSnapshotProvider>>()));
+                logger: sp.GetService<ILogger<Core.Services.Search.ParquetDiskIndexMetadataSnapshotProvider>>(),
+                budgetCoordinator: sp.GetRequiredService<Core.Services.Search.Knowledge.SearchMemoryBudgetCoordinator>()));
         services.AddSingleton<Core.Services.Search.IMetadataSearchSnapshotProvider>(sp =>
             sp.GetRequiredService<Core.Services.Search.ParquetDiskIndexMetadataSnapshotProvider>());
         services.AddSingleton<Core.Services.Search.IMetadataSearchSnapshotInvalidator>(sp =>
@@ -318,7 +342,8 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<Core.ReadOnly.IReadOnlyTemplateSource>(_ =>
             new Core.ReadOnly.FileReadOnlyTemplateSource(
                 Core.Common.PathDiscovery.ResolveTemplatesDirectoryWithoutCreating(Core.Models.Templates.TemplateType.Screener),
-                Core.Common.PathDiscovery.ResolveTemplatesDirectoryWithoutCreating(Core.Models.Templates.TemplateType.BacktestCondition)));
+                Core.Common.PathDiscovery.ResolveTemplatesDirectoryWithoutCreating(Core.Models.Templates.TemplateType.BacktestCondition),
+                Core.Common.PathDiscovery.ResolveTemplatesDirectoryWithoutCreating(Core.Models.Templates.TemplateType.SearchQuery)));
         services.AddSingleton<Core.ReadOnly.IReadOnlyWorkspaceSource>(_ =>
             new Core.ReadOnly.FileReadOnlyWorkspaceSource(
                 Core.Common.PathDiscovery.ResolveConfigPathWithoutCreating(Core.Constants.LayoutConstants.DefaultWorkspaceFileName)));
@@ -378,6 +403,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<Core.Services.DuckDBConnectionManager>();
         services.AddSingleton<Core.Services.IMarketDataProvider, Core.Services.ParquetMarketDataProvider>();
         services.AddSingleton<Core.Interfaces.ITickerImportService, Core.Services.TickerImportService>();
+        services.AddSingleton<Core.Services.Search.Indexing.KnowledgeImportService>();
 
         // User time series (import, registry, guard). The read-only gateway host registers none of them: it does not list user series (the market registry stays as it is).
         services.AddSingleton<Core.Interfaces.IUserSeriesImportParser, Core.Services.UserSeries.UserSeriesImportParser>();

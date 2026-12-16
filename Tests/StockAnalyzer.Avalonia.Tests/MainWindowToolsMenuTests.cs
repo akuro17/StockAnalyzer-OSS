@@ -17,7 +17,7 @@ namespace StockAnalyzer.Avalonia.Tests;
 [Collection("LocalizationSharedState")]
 public class MainWindowToolsMenuTests
 {
-    /// <summary>The Tools menu in the owner's order: 3 tools, the two model groups, the tab and ticker actions, then the application's own windows; 3 separators, 4 groups. Import Time Series sits directly below Add Ticker (owner placement, user time series T6).</summary>
+    /// <summary>The Tools menu keeps the owner's four groups; Import Time Series stays under Add Ticker. Search-relation import is not a GUI menu action.</summary>
     [AvaloniaFact]
     public void ToolsMenu_HasTheFourGroupsInTheOwnerOrder()
     {
@@ -49,6 +49,9 @@ public class MainWindowToolsMenuTests
             "Menu_McpServer", "Menu_ThemeSettings", "DiagnosticLogs",
         };
 
+        Assert.DoesNotContain(tools.GetLogicalDescendants().OfType<MenuItem>(), item =>
+            AutomationProperties.GetAutomationId(item) == "Menu_ImportSearchRelations"
+            || Equals(item.Header, LocalizationManager.Instance["SearchRelationsImport_Menu"]));
         Assert.Equal(15, children.Count);                                   // 12 items + 3 separators
         Assert.Equal(expected, children.Select(Identify));
         Assert.Equal(new[] { 4, 7, 11 }, children.Select((c, i) => (c, i)).Where(t => t.c is Separator).Select(t => t.i));   // none first, last or adjacent
@@ -56,7 +59,7 @@ public class MainWindowToolsMenuTests
         Assert.Equal("DSL Workbench", LocalizationManager.Instance.Get("Menu_DslWorkbench"));
         Assert.Equal("DSL Workbench", LocalizationManager.Instance.Get("DslWorkbench_Title"));
 
-        // Add Ticker stays right after Tab Window; the import item is directly below it and right before a separator.
+        // Add Ticker stays right after Tab Window; Import Time Series stays right before the separator.
         int addTicker = expected.ToList().IndexOf("Menu_AddTicker");
         Assert.Equal("TabWindow", Identify(children[addTicker - 1]));
         Assert.Equal("Menu_ImportUserSeries", Identify(children[addTicker + 1]));

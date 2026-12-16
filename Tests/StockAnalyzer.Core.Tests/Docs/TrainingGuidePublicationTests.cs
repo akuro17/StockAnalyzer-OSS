@@ -31,6 +31,7 @@ public sealed class TrainingGuidePublicationTests
         "## 7. Files and folders",
         "## 8. Limitations and disclaimer",
         "## 9. Troubleshooting",
+        "## 10. Next steps & related references",
     };
 
     // Case-insensitive substrings that must never reach the public guide (internal paths, confidential and internal files, source files).

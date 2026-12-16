@@ -54,7 +54,7 @@ For AI agents determining whether a task belongs in MCP or requires the GUI, see
 | `sa_discussion_post` | Discussion (`--enable-discussion`) | [tools/sa_discussion_post.md](tools/sa_discussion_post.md) | Appends one message to a discussion; messages cannot be edited or deleted. |
 | `sa_discussion_read` | Discussion (`--enable-discussion`) | [tools/sa_discussion_read.md](tools/sa_discussion_read.md) | Reads the messages after afterSequence in order, at most limit of them; continue with nextAfterSequence while hasMore is true. |
 | `sa_discussion_status` | Discussion (`--enable-discussion`) | [tools/sa_discussion_status.md](tools/sa_discussion_status.md) | Lists the discussions on the board (or one) with their state and participants, the limits in effect, and optionally the newest audit entries (what happened, never the text) and ... |
-| `sa_evaluate_expressions` | Read-Only | [tools/sa_evaluate_expressions.md](tools/sa_evaluate_expressions.md) | Evaluates a batch of named arithmetic expressions sequentially with optional named variables. |
+| `sa_evaluate_expressions` | Read-Only | [tools/sa_evaluate_expressions.md](tools/sa_evaluate_expressions.md) | Evaluates a batch of named DSL v12 expressions (1,080 built-in functions; `CalculatorVersion: 12`) sequentially with optional named scalar/array variables. |
 | `sa_evaluate_pair_risks` | Read-Only | [tools/sa_evaluate_pair_risks.md](tools/sa_evaluate_pair_risks.md) | Evaluates market-beta exposure, lot-rounding tracking error, short-borrow fee estimate, and Data Honesty unacquired/unassessed risk disclosures for a two-stock pair. |
 | `sa_export_chart_images` | Write (`--enable-chart-export`) | [tools/sa_export_chart_images.md](tools/sa_export_chart_images.md) | Exports batch PNG charts (UserSettings or AiRecognitionV1 style) with manifest to the chart exports directory. |
 | `sa_extract_signal_events` | Read-Only | [tools/sa_extract_signal_events.md](tools/sa_extract_signal_events.md) | Extracts bars where a user-defined condition evaluates to true (same syntax as sa_run_backtest conditions root). |
@@ -94,6 +94,7 @@ For AI agents determining whether a task belongs in MCP or requires the GUI, see
 | `sa_optimize_backtest` | Read-Only | [tools/sa_optimize_backtest.md](tools/sa_optimize_backtest.md) | Grid search over the numbers of one backtest: runs every combination of parameterRanges with the application's own backtest engine (the same one as sa_run_backtest) and returns ... |
 | `sa_project_price_path` | Read-Only | [tools/sa_project_price_path.md](tools/sa_project_price_path.md) | Generates multi-step mathematical price projection trajectories (ARIMA, FFT, SSA, HMM) with lower/upper bands (the projected value plus or minus confidenceMultiplier model stand... |
 | `sa_query_company_master` | Read-Only | [tools/sa_query_company_master.md](tools/sa_query_company_master.md) | Queries local company master CSV with AND filters. |
+| `sa_query_knowledge` | Read-Only | [tools/sa_query_knowledge.md](tools/sa_query_knowledge.md) | Queries local relations, structured tags, entities, or saved queries. |
 | `sa_render_chart_image` | Read-Only | [tools/sa_render_chart_image.md](tools/sa_render_chart_image.md) | Renders the stored bars of one symbol as a PNG chart for an AI that reads images: candles, an optional volume panel, overlay indicator lines on the price panel, up to 2 oscillat... |
 | `sa_run_backtest` | Read-Only | [tools/sa_run_backtest.md](tools/sa_run_backtest.md) | Runs one backtest on the stored bars of one symbol (daily D1, weekly W1 or monthly MN1) with the application's own backtest engine (the Backtest window's Legacy execution model)... |
 | `sa_run_onnx_prediction` | Execution (`--enable-execution`) | [tools/sa_run_onnx_prediction.md](tools/sa_run_onnx_prediction.md) | Runs a model trained with sa_start_training or a registered production model (modelId) over the stored daily bars of one symbol. |
@@ -132,12 +133,16 @@ The portfolio write tools need `Data/portfolio.protocol.json`, which the StockAn
 
 ## Role-Based Toolset Profiles (`--toolset`)
 
-To restrict exposed read-only tools directly without progressive discovery, pass comma-separated profiles from `all`, `core` (17), `technical` (6), `technical-extended` (10), `screener` (5), `backtest` (6), `portfolio` (7), `ml` (4), and `pair-trading` (4) via `--toolset`:
+- **Default direct listing:** 60 domain tools, all read-only; no meta tools are listed. **Read-only progressive listing:** 2 meta tools, while selected domain tools remain callable. Both list counts were observed in an existing executable-dispatch regression.
+- **Profile counts (registration-catalog evidence):** `core` 18, `technical` 6, `technical-extended` 10, `screener` 5, `backtest` 6, `portfolio` 7, `ml` 4 and `pair-trading` 4. Pass a comma-separated selection or `all` (default). These sets partition the 60 built-in domain tools, not opt-in or meta tools.
+- **Opt-in and callable counts:** see the [registration and listing matrix](../MCP_SERVER_COMMAND_REFERENCE.md#221---toolset-profiles--role-based-launch-templates). The complete reference index above is not one `tools/list` response.
+
+### Example Profiles
 
 - **Direct Toolset Preset (~10K `tools/list` tokens, no discovery proxy)**: `StockAnalyzer.McpServer --toolset core,technical --response-format text-only --compact-defaults` (with `AiIntegration:MaxResponseTokens = 24576`; one-click direct preset also available in **Settings > McpServer**)
-- **Minimal Data & Calculator**: `StockAnalyzer.McpServer --toolset core` (17 tools)
-- **Core Technical Diagnosis**: `StockAnalyzer.McpServer --toolset core,technical` (23 tools; add `technical-extended` for batch, converted series, drawings, patterns, cycles, seasonality, and projections)
-- **Screener & Backtest Research**: `StockAnalyzer.McpServer --toolset core,screener,backtest` (28 tools)
+- **Minimal Data & Calculator**: `StockAnalyzer.McpServer --toolset core` (18 tools)
+- **Core Technical Diagnosis**: `StockAnalyzer.McpServer --toolset core,technical` (24 tools; add `technical-extended` for batch, converted series, drawings, patterns, cycles, seasonality, and projections)
+- **Screener & Backtest Research**: `StockAnalyzer.McpServer --toolset core,screener,backtest` (29 tools)
 - **Portfolio & Catalysts + Text-Only + Compact Defaults**: `StockAnalyzer.McpServer --toolset core,portfolio --response-format text-only --compact-defaults`
 - **ML/RL Inspection + Sandboxed Execution**: `StockAnalyzer.McpServer --toolset core,ml --enable-execution`
 - **Standard Progressive Discovery (<1K `tools/list` tokens across all permitted tools)**: `StockAnalyzer.McpServer --progressive-discovery --response-format text-only --compact-defaults` (combines with `--toolset`, `--enable-execution`, `--enable-discussion`, `--enable-notes-write`, `--enable-portfolio-write`, and `--enable-chart-export`)
@@ -145,6 +150,10 @@ To restrict exposed read-only tools directly without progressive discovery, pass
 ## Headless Batch Chart Export (`--export-charts`)
 
 For large or automated PNG chart exports outside MCP protocol batch caps (`MaxChartExportSymbols`, `MaxChartExportImages`, and 115.2M total batch pixels), run `StockAnalyzer.McpServer --export-charts` directly from a shell. It renders charts with the same `UserSettings` (default) or `AiRecognitionV1` pipeline, writes PNGs and a `CliSingle` manifest under `Data/Exports/Charts`, supports `--overlays-file <path>` (BOM-tolerant UTF-8 JSON array, up to 4 MiB), and emits a single LF-terminated JSON summary to stdout (`0` = all succeeded/skipped, `1` = partial failure/abort, `2` = invalid configuration, `64` = invalid CLI usage). It is a standalone command-line mode, not an MCP server session.
+
+## Human-Run Search Maintenance
+
+- [Import one relation file or rebuild the metadata index](../MCP_SERVER_COMMAND_REFERENCE.md#24-human-run-search-maintenance). These CLI operations never start a stdio session or register MCP tools.
 
 ## Shared Data Read-Only Tools
 

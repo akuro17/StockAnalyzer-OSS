@@ -1,0 +1,63 @@
+# `sa_query_knowledge`
+
+- **Mode**: Read-Only
+
+## Contract & Constraints
+
+Unified read-only query tool for local search knowledge stores (`Data/Search/*.parquet`) and saved search queries (`Data/Templates/SearchQuery/*.json` plus built-in presets).
+
+- Modes: `relations` (bounded BFS), `tags` (theme/value_chain/sensitivity), `entities` (entity alias dictionary), or `saved_queries` (user templates and built-in presets).
+- Relation traversal: `direction: out` follows outgoing edges and reaches their destinations, `in` follows incoming edges and reaches their sources, `both` follows each traversal direction. `symbol` and `entityId` are mutually exclusive. `maxHops` is 1..3 and requires a nonempty `relationTypes` list at hops 2 or 3. Offset and hop validation occurs before narrowing to Int32.
+- Relation `minValue` and `maxValue` are inclusive decimal bounds, require `valueUnit`, and must satisfy `minValue <= maxValue` if both are set. `valueUnit` matches the stored unit exactly: `ratio`, `jpy`, `usd` or `count`; ratio bounds and `minConfidence` lie in [0,1]. Percent input is normalized only at ingestion; queries never reinterpret percent as ratio and never convert units.
+- `symbolsFromResultId` is `relations`-only and restricts registered traversal seeds, not output endpoints. A handle can supply the seed set alone; an explicit symbol/entity selector can only narrow it. An empty slice returns a successful zero without reading knowledge stores or searching other seeds (`storeStatus: "not_checked"`). `resultOffset` and `resultLimit` require an input handle.
+- `storeResult: true` stores all pre-page matching canonical registered symbols; for relations these are the actual counterpart symbols reached in the selected direction, never unregistered aliases or raw entity identifiers. Relation item IDs are opaque edge identifiers, not ticker symbols. Empty results can produce an empty handle. `saved_queries` cannot store a handle.
+- Effective-scope Base/Override synthesis fails closed when the required pair is corrupt or unsupported (`DATA_UNAVAILABLE`). No mode modifies files under `Data/`.
+- **Knowledge snapshot admission:** Ordinary `relations`, `tags` and `entities` calls share one admission across all six files: `relations.parquet`, `relations_override.parquet`, `structured_tags.parquet`, `structured_tags_override.parquet`, `entities.parquet` and `summary_provenance.parquet`. The provider checks existing file/decoded-size estimates and the combined reservation before materializing managed rows. Over-budget admission is `LIMIT_EXCEEDED`, not a truncated or empty result. A large file may affect a different mode because the snapshot is shared.
+- **Admission scope and exceptions:** `saved_queries` reads templates/presets, not the knowledge snapshot. A relation input handle with an empty slice or no remaining eligible seeds after the registered-symbol intersection returns before opening the knowledge snapshot. The optional alias diagnostic in [`sa_search_tickers`](sa_search_tickers.md) instead admits only the entity dictionary. Reservations cover concurrent snapshot materialization with the coordinator's recorded metadata usage. They do not measure total process memory or cover the lifetime of snapshots retained by callers.
+- `asOf` filters the effective date of relations/tags, not publication availability. For numeric calculator workflows, query first, then explicitly pass verified numeric scalars to [`sa_evaluate_expressions`](sa_evaluate_expressions.md). There is no direct MCP Effective-Date PIT calculator integration.
+
+## Arguments (`inputSchema`)
+
+| Argument | Type | Req | Constraints / Default | Description |
+|---|---|---|---|---|
+| `mode` | `string` | Yes | enum: `relations`, `tags`, `entities`, `saved_queries` | Query mode. |
+| `offset` | `integer` | No | 0..2,147,483,647, default 0 | Result-page skip; not the input handle offset. |
+| `limit` | `integer` | No | default: `20`, min: `1`, max: `100` | Page size (1..100). |
+| `asOf` | `string` | No | `YYYY-MM-DD` | Effective-date cutoff for `relations`/`tags`, not publication date. |
+| `layerScope` | `string` | No | enum: `effective`, `base`, `override`; default: `effective` | Layer synthesis scope. |
+| `storeResult` | `boolean` | No | default: `false` | Store matching symbols as `resultId`. |
+| `symbolsFromResultId` | `string` | No | `relations` only | Prior handle restricting registered traversal seeds. |
+| `resultOffset` | `integer` | No | default 0, min 0; requires `symbolsFromResultId` | Offset within the seed handle. |
+| `resultLimit` | `integer` | No | 1..`MaxFilterEvaluationSymbols`; requires `symbolsFromResultId` | Number of seed-handle symbols to read. |
+| `symbol` | `string` | No | Canonical symbol | Target ticker symbol. |
+| `entityId` | `string` | No | Entity ID | Target entity ID. |
+| `relationTypes` | `array` | No | minItems: `1` | Relation types filter (required when `maxHops >= 2`). |
+| `direction` | `string` | No | enum: `out`, `in`, `both`; default: `both` | Traversal direction. |
+| `maxHops` | `integer` | No | default: `1`, min: `1`, max: `3` | BFS hop limit (1..3). |
+| `minValue` | `number` | No | Decimal; requires `valueUnit` | Inclusive minimum relation value. |
+| `maxValue` | `number` | No | Decimal; requires `valueUnit` | Inclusive maximum relation value. |
+| `valueUnit` | `string` | No | `ratio`, `jpy`, `usd`, `count` | Exact relation value unit; `percent` is not accepted. |
+| `minConfidence` | `number` | No | `0..1` | Minimum confidence threshold. |
+| `axis` | `string` | No | enum: `theme`, `value_chain`, `sensitivity` | Structured tag axis. |
+| `tagIds` | `array` | No | minItems: `1` | Structured tag IDs. |
+| `sensitivitySign` | `number` | No | `-1`, `0`, or `1` | Sensitivity sign (requires `axis: "sensitivity"`). |
+| `query` | `string` | No | - | Text filter for `entities`/`saved_queries`. |
+| `isRegistered` | `boolean` | No | - | Filter registered entities. |
+| `id` | `string` | No | - | Single saved query or preset ID. |
+| `includePresets` | `boolean` | No | default: `true` | Include built-in relation presets. |
+
+## Example Call
+
+```json
+{
+  "mode": "saved_queries",
+  "includePresets": true
+}
+```
+
+## Common Errors
+
+- `INVALID_ARGUMENT`: Invalid mode/selector arguments, invalid Int32 offset, incompatible handle arguments, unsupported units (including percent), absent unit with value bounds, reversed bounds, out-of-range ratio or confidence, or `maxHops >= 2` without `relationTypes`. Schema validation can reject out-of-range inputs before dispatch.
+- `LIMIT_EXCEEDED`: Knowledge snapshot admission, handle slice, or BFS budget exceeded; a hop value above 3 that reaches the tool is also rejected as a limit.
+- `DATA_UNAVAILABLE`: Target Parquet store is corrupt or unsupported version.
+- `TEMPLATE_NOT_FOUND`: Requested saved query `id` does not exist.

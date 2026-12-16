@@ -6,6 +6,8 @@ using StockAnalyzer.Core.Calculator;
 using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Settings;
+using StockAnalyzer.Core.ReadOnly;
+using StockAnalyzer.Core.ReadOnly.Search;
 
 namespace StockAnalyzer.Core.Services;
 
@@ -13,20 +15,26 @@ namespace StockAnalyzer.Core.Services;
 /// Local DSL batch execution service backed by <see cref="ExpressionCalculator"/>,
 /// <see cref="IPerformanceProfileService"/>, <see cref="IDataService"/>, and <see cref="IResourceBudgetCoordinator"/>.
 /// </summary>
-public sealed class DslExecutionService : IDslExecutionService
+public sealed partial class DslExecutionService : IDslExecutionService, IDslEffectiveDateExecutionService
 {
     private readonly IPerformanceProfileService? _performanceProfileService;
     private readonly IDataService? _dataService;
     private readonly IResourceBudgetCoordinator? _resourceBudgetCoordinator;
+    private readonly IExternalSearchDatasetProvider? _externalDatasetProvider;
+    private readonly IReadOnlyMarketDataSource? _registeredTickerSource;
 
     public DslExecutionService(
         IPerformanceProfileService? performanceProfileService = null,
         IDataService? dataService = null,
-        IResourceBudgetCoordinator? resourceBudgetCoordinator = null)
+        IResourceBudgetCoordinator? resourceBudgetCoordinator = null,
+        IExternalSearchDatasetProvider? externalDatasetProvider = null,
+        IReadOnlyMarketDataSource? registeredTickerSource = null)
     {
         _performanceProfileService = performanceProfileService;
         _dataService = dataService;
         _resourceBudgetCoordinator = resourceBudgetCoordinator;
+        _externalDatasetProvider = externalDatasetProvider;
+        _registeredTickerSource = registeredTickerSource;
     }
 
     /// <inheritdoc />

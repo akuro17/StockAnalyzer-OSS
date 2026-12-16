@@ -30,6 +30,7 @@ internal static class McpToolsetCatalog
             [CoreProfile] = Set(
                 "sa_list_tickers",
                 "sa_search_tickers",
+                "sa_query_knowledge",
                 "sa_list_ticker_groups",
                 "sa_filter_tickers",
                 "sa_get_candles",

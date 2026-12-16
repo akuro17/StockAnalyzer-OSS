@@ -48,6 +48,35 @@ public static class TickerSearchTextNormalizer
     }
 
     /// <summary>
+    /// Copy-on-difference NFKC normalization: returns the original string reference
+    /// when already normalized (wasModified = false), avoiding duplicate allocations.
+    /// </summary>
+    public static string NormalizeTextCopyOnDifference(string? value, out bool wasModified)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            wasModified = false;
+            return value ?? string.Empty;
+        }
+
+        if (Ascii.IsValid(value))
+        {
+            wasModified = false;
+            return value;
+        }
+
+        string normalized = NormalizeText(value);
+        if (string.Equals(normalized, value, StringComparison.Ordinal))
+        {
+            wasModified = false;
+            return value;
+        }
+
+        wasModified = true;
+        return normalized;
+    }
+
+    /// <summary>
     /// Validates and parses a raw user query in strict order:
     /// 1) null -> InvalidArgument;
     /// 2) raw length > 512 -> LimitExceeded;

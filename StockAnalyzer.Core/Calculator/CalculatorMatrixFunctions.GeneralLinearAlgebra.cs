@@ -14,7 +14,7 @@ internal static partial class CalculatorMatrixFunctions
     private const double SignCanonicalizationThreshold = 1e-12;
 
     /// <summary>Largest square matrix dimension (<c>n * n &lt;= DslArrayArena.MaxArrayLength</c>) representable in a 1D DSL array (<c>floor(sqrt(512)) = 22</c>).</summary>
-    internal const int MaxSquareArrayMatrixDim = 22;
+    internal const int MaxSquareArrayMatrixDim = DslV12MathLimits.MaxSquareArrayMatrixDim;
 
     private static bool TryEvaluateGeneralLinearAlgebra(
         string name,

@@ -21,6 +21,7 @@ using StockAnalyzer.Core.Models.Screener;
 using StockAnalyzer.Core.Models.Templates;
 using StockAnalyzer.Core.Services.Screener;
 using StockAnalyzer.Core.Services.Search;
+using StockAnalyzer.Core.Services.Search.Knowledge;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Analysis;
@@ -108,6 +109,36 @@ public sealed class ReadOnlyGatewayTests : IDisposable
 
         Assert.Equal(new[] { "7203-T", "MSFT" }, tickers);
         Assert.False(File.Exists(_fixture.TickerListPath));
+        Assert.Equal(before, _fixture.Snapshot());
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("{corrupt")]
+    [InlineData("""["MSFT", null]""")]
+    [InlineData("""["MSFT", "A/B"]""")]
+    public async Task VerifiedMasterRegistrationRejectsMissingOrInvalidEvidenceWithoutChangingAvailability(string invalidMaster)
+    {
+        var storage = new DataStorageState(
+            new DataStorageStatus(false, DataStorageReadOnlyReason.DataRootNotWritable, string.Empty, "Read-only test"));
+        var source = new ParquetReadOnlyMarketDataSource(new ParquetMarketDataProvider(
+            _db, UnavailablePythonService.Instance, MarketDataOptions, dataStorageState: storage));
+
+        Assert.Equal(new[] { "MSFT", "7203-T" }, await source.GetVerifiedRegisteredTickersAsync());
+        if (invalidMaster is null) File.Delete(_fixture.TickerListPath);
+        else await File.WriteAllTextAsync(_fixture.TickerListPath, invalidMaster);
+        var before = _fixture.Snapshot();
+        await Assert.ThrowsAsync<DataUnavailableException>(() => source.GetVerifiedRegisteredTickersAsync());
+
+        if (invalidMaster is null)
+        {
+            Assert.Equal(new[] { "7203-T", "MSFT" }, await source.GetAvailableTickersAsync());
+        }
+        else if (invalidMaster.StartsWith("[", StringComparison.Ordinal))
+        {
+            Assert.Equal(new[] { "MSFT" }, await source.GetAvailableTickersAsync());
+        }
+
         Assert.Equal(before, _fixture.Snapshot());
     }
 
@@ -1069,6 +1100,11 @@ public sealed class ReadOnlyGatewayTests : IDisposable
         var dataTreeFactory = dataTreeDescriptor.ImplementationFactory;
         Assert.NotNull(dataTreeFactory);
 
+        ServiceDescriptor budgetDescriptor = Assert.Single(services, d => d.ServiceType == typeof(SearchMemoryBudgetCoordinator));
+        Assert.Equal(ServiceLifetime.Singleton, budgetDescriptor.Lifetime);
+        var budgetFactory = budgetDescriptor.ImplementationFactory;
+        Assert.NotNull(budgetFactory);
+
         // Complete data tree resolves read-only ParquetDiskIndexMetadataSnapshotProvider.
         using (var pool = new ReadOnlyDuckDbConnectionPool(poolSize: 2))
         {
@@ -1079,6 +1115,7 @@ public sealed class ReadOnlyGatewayTests : IDisposable
             completeSp.Register(completeTree);
             completeSp.Register<IReadOnlyParquetConnectionPool>(pool);
 
+            completeSp.Register(Assert.IsType<SearchMemoryBudgetCoordinator>(budgetFactory(completeSp)));
             object resolvedComplete = snapshotFactory(completeSp);
             try
             {

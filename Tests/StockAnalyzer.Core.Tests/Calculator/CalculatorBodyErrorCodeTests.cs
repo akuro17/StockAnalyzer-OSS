@@ -196,6 +196,9 @@ public sealed class CalculatorBodyErrorCodeTests
         "fsolve([zzz * x], [x], [1])",
         "ode_bdf2([zzz * y], t, [y], 0, 1, [1], 4)",
         "inv_func(zzz * x, x, 1, 0, 2)",
+        "calc_grad_nd(zzz * x, [x], [1])",
+        "calc_hessian_nd(zzz * x, [x], [1])",
+        "opt_nlls(zzz * a * x, x, [a], [1, 2], [1, 2], [1])",
     };
 
     public static IEnumerable<object[]> HigherOrderCalls => HigherOrderCallsWithUndefinedBody.Select(call => new object[] { call });

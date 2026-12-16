@@ -6,7 +6,8 @@ using System.Threading.Tasks;
 namespace StockAnalyzer.Core.Services.Search;
 
 /// <summary>
-/// No-op metadata search snapshot provider returning <see cref="MetadataSearchSnapshot.Empty"/>.
+/// No-op metadata search snapshot provider returning <see cref="MetadataSearchSnapshot.Empty"/>
+/// with <see cref="MetadataSnapshotIndexStatus.UnavailableEmpty"/> and <c>BuiltAtUtc == null</c>.
 /// </summary>
 public sealed class EmptyMetadataSearchSnapshotProvider : IMetadataSearchSnapshotProvider
 {

@@ -82,9 +82,27 @@ internal abstract record McpCommand
     /// <summary>Run headless non-MCP batch chart export and print summary JSON to stdout.</summary>
     public sealed record ExportCharts(ChartExportCliOptions Options) : McpCommand;
 
+    /// <summary>Run headless non-MCP knowledge store import and print summary JSON to stdout.</summary>
+    public sealed record ImportSearchKnowledge(ImportSearchKnowledgeCliOptions Options) : McpCommand;
+
+    /// <summary>Run headless non-MCP search index rebuild and print summary to stdout.</summary>
+    public sealed record RebuildSearchIndex(RebuildSearchIndexCliOptions Options) : McpCommand;
+
     /// <summary>The arguments are wrong; <paramref name="Message"/> is the one line for standard error.</summary>
     public sealed record Invalid(string Message) : McpCommand;
 }
+
+internal sealed record ImportSearchKnowledgeCliOptions(
+    string Kind,
+    string? InputPath,
+    string Layer,
+    bool SeedCompanyMaster,
+    int MinRows,
+    bool DryRun);
+
+internal sealed record RebuildSearchIndexCliOptions(
+    bool Force,
+    bool Json);
 
 internal sealed record McpCommandLineResult(
     McpCommand Command,
@@ -108,6 +126,8 @@ internal static class McpCommandLine
     public const string VersionToken = "--version";
     public const string InitPortfolioToken = "--init-portfolio";
     public const string ExportChartsToken = "--export-charts";
+    public const string ImportSearchKnowledgeToken = "--import-search-knowledge";
+    public const string RebuildSearchIndexToken = "--rebuild-search-index";
     public const string EnableExecutionToken = "--enable-execution";
     public const string EnableDiscussionToken = McpToolsetProfiles.EnableDiscussionToken;
     public const string EnableNotesWriteToken = "--enable-notes-write";
@@ -175,6 +195,26 @@ internal static class McpCommandLine
                 }
 
                 return ParseExportCharts(args);
+            }
+
+            if (string.Equals(token, ImportSearchKnowledgeToken, StringComparison.Ordinal))
+            {
+                if (processed > 0)
+                {
+                    return Invalid(token);
+                }
+
+                return ParseImportSearchKnowledge(args);
+            }
+
+            if (string.Equals(token, RebuildSearchIndexToken, StringComparison.Ordinal))
+            {
+                if (processed > 0)
+                {
+                    return Invalid(token);
+                }
+
+                return ParseRebuildSearchIndex(args);
             }
 
             if (HelpTokens.Contains(token, StringComparer.Ordinal))
@@ -1031,6 +1071,103 @@ internal static class McpCommandLine
             ExplicitIncludeVolume: includeVolume);
 
         return new McpCommandLineResult(new McpCommand.ExportCharts(options), EnableExecution: false);
+    }
+
+    private static McpCommandLineResult ParseImportSearchKnowledge(string[] args)
+    {
+        string? kind = null;
+        string? inputPath = null;
+        string? layer = null;
+        bool seedCompanyMaster = false;
+        int? minRows = null;
+        bool dryRun = false;
+
+        for (int index = 1; index < args.Length; index++)
+        {
+            string token = args[index];
+            switch (token)
+            {
+                case "--kind":
+                    if (kind is not null) return InvalidMessage(DuplicateArgumentMessage(token));
+                    if (!TryReadValue(args, ref index, token, out kind, out string? kErr)) return InvalidMessage(kErr!);
+                    if (kind is not ("relations" or "entities" or "structured_tags" or "summary_provenance" or "all"))
+                    {
+                        return InvalidMessage($"Invalid {token} value '{TruncateForEcho(kind!)}'. Run with {HelpToken}.");
+                    }
+                    break;
+                case "--input":
+                    if (inputPath is not null) return InvalidMessage(DuplicateArgumentMessage(token));
+                    if (!TryReadValue(args, ref index, token, out inputPath, out string? iErr)) return InvalidMessage(iErr!);
+                    break;
+                case "--layer":
+                    if (layer is not null) return InvalidMessage(DuplicateArgumentMessage(token));
+                    if (!TryReadValue(args, ref index, token, out layer, out string? lErr)) return InvalidMessage(lErr!);
+                    if (layer is not ("base" or "override"))
+                    {
+                        return InvalidMessage($"Invalid {token} value '{TruncateForEcho(layer!)}'. Allowed: base, override. Run with {HelpToken}.");
+                    }
+                    break;
+                case "--seed-company-master":
+                    seedCompanyMaster = true;
+                    break;
+                case "--min-rows":
+                    if (minRows is not null) return InvalidMessage(DuplicateArgumentMessage(token));
+                    if (!TryReadInt(args, ref index, token, minValue: 0, out int parsedMin, out string? mErr)) return InvalidMessage(mErr!);
+                    minRows = parsedMin;
+                    break;
+                case "--dry-run":
+                    dryRun = true;
+                    break;
+                default:
+                    return Invalid(token);
+            }
+        }
+
+        if (kind is null)
+        {
+            return InvalidMessage($"{ImportSearchKnowledgeToken} requires --kind. Run with {HelpToken}.");
+        }
+
+        if (inputPath is null && !seedCompanyMaster)
+        {
+            return InvalidMessage($"{ImportSearchKnowledgeToken} requires --input. Run with {HelpToken}.");
+        }
+
+        return new McpCommandLineResult(
+            new McpCommand.ImportSearchKnowledge(new ImportSearchKnowledgeCliOptions(
+                Kind: kind,
+                InputPath: inputPath,
+                Layer: layer ?? "base",
+                SeedCompanyMaster: seedCompanyMaster,
+                MinRows: minRows ?? 1,
+                DryRun: dryRun)),
+            EnableExecution: false);
+    }
+
+    private static McpCommandLineResult ParseRebuildSearchIndex(string[] args)
+    {
+        bool force = false;
+        bool json = false;
+
+        for (int index = 1; index < args.Length; index++)
+        {
+            string token = args[index];
+            switch (token)
+            {
+                case "--force":
+                    force = true;
+                    break;
+                case "--json":
+                    json = true;
+                    break;
+                default:
+                    return Invalid(token);
+            }
+        }
+
+        return new McpCommandLineResult(
+            new McpCommand.RebuildSearchIndex(new RebuildSearchIndexCliOptions(force, json)),
+            EnableExecution: false);
     }
 
     private static bool TryReadValue(string[] args, ref int index, string optionToken, out string? value, out string? error)

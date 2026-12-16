@@ -21,6 +21,7 @@ using StockAnalyzer.Core.Models.Watchlist;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Search;
+using StockAnalyzer.Core.Services.Search.Indexing;
 using StockAnalyzer.Core.Services.Analysis;
 using StockAnalyzer.Avalonia.ViewModels.TickerList;
 using StockAnalyzer.Avalonia.ViewModels.Watchlist;
@@ -60,6 +61,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
     private readonly IUserSeriesGuard? _userSeriesGuard;
     private readonly IUserSeriesRegistryReader? _userSeriesRegistry;
     private readonly IUserSeriesImportService? _userSeriesImport;
+    private readonly KnowledgeImportService? _knowledgeImportService;
 
     /// <summary>The imported user series (registry order: ordinal, case-insensitive), the rows of <see cref="UserSeriesNode"/>. Empty until the registry was read; they are never part of the master list.</summary>
     private IReadOnlyList<string> _userSeriesSymbols = Array.Empty<string>();
@@ -1287,8 +1289,10 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         IUserSeriesRegistryReader? userSeriesRegistry = null,
         IUserSeriesImportService? userSeriesImport = null,
         IMetadataSearchSnapshotProvider? snapshotProvider = null,
-        TickerSearchEngine? searchEngine = null)
+        TickerSearchEngine? searchEngine = null,
+        KnowledgeImportService? knowledgeImportService = null)
     {
+        _knowledgeImportService = knowledgeImportService;
         _snapshotProvider = snapshotProvider;
         _searchEngine = searchEngine ?? new TickerSearchEngine();
         _userSeriesGuard = userSeriesGuard;
@@ -2056,10 +2060,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             // 3. Bulk apply tag attribute if specified
             if (!string.IsNullOrWhiteSpace(importTags))
             {
-                var newTags = importTags.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
-                    .Select(t => t.Trim())
-                    .Where(t => !string.IsNullOrEmpty(t))
-                    .ToList();
+                var newTags = ParseUniqueTags(importTags);
 
                 if (newTags.Count > 0)
                 {
@@ -2069,11 +2070,9 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
                         try
                         {
                             var meta = await _marketDataProvider.GetMetadataAsync(ticker);
-                            var existingList = new List<string>();
-                            if (!string.IsNullOrEmpty(meta.Tag))
-                            {
-                                existingList.AddRange(meta.Tag.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Select(t => t.Trim()));
-                            }
+                            var existingList = !string.IsNullOrEmpty(meta.Tag)
+                                ? ParseUniqueTags(meta.Tag)
+                                : new List<string>();
 
                             bool modified = false;
                             foreach (var tag in newTags)
@@ -2521,6 +2520,62 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         await RunSyncSessionAsync(symbols, _syncCts.Token);
     }
 
+    private bool CanImportSearchRelations() => IsStorageWritable && _knowledgeImportService is not null;
+
+    [RelayCommand(CanExecute = nameof(CanImportSearchRelations))]
+    private async Task ImportSearchRelations(CancellationToken cancellationToken)
+    {
+        if (_knowledgeImportService is not { } importer || !IsStorageWritable || _isDisposed)
+        {
+            return;
+        }
+
+        var loc = LocalizationManager.Instance;
+        string title = loc["SearchRelationsImport_Title"];
+        string? input = await _dialogService.ShowOpenFileDialogAsync(title, ["csv", "jsonl"]);
+        if (string.IsNullOrWhiteSpace(input) || cancellationToken.IsCancellationRequested || _isDisposed)
+        {
+            return;
+        }
+
+        try
+        {
+            string root = SearchStoreWriteLease.GetSearchRoot(StockAnalyzer.Core.Common.PathDiscovery.ResolveDataRootWithoutCreating());
+            string target = Path.Combine(root, StockAnalyzer.Core.Services.Search.Knowledge.ParquetKnowledgeSnapshotProvider.RelationsFileName);
+            if (!await _dialogService.ShowConfirmationAsync(title, string.Format(loc["SearchRelationsImport_Confirm"], target))
+                || !IsStorageWritable || _isDisposed || cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+
+            KnowledgeImportResult result = await Task.Run(() => importer.ImportAsync(
+                new KnowledgeImportRequest(root, "relations", input, Layer: StockAnalyzer.Core.Models.Search.KnowledgeLayerScope.Base),
+                cancellationToken), cancellationToken);
+            if (_isDisposed) return;
+            if (result.IsSuccess)
+            {
+                StatusMessage = string.Format(loc["SearchRelationsImport_Success"], result.ImportedRowCounts["relations"]);
+            }
+            else
+            {
+                StatusMessage = result.IsBusy
+                    ? loc["SearchRelationsImport_Busy"]
+                    : string.Format(loc["SearchRelationsImport_Failed"], result.ErrorMessage);
+                await _dialogService.ShowAlertAsync(title, StatusMessage);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            if (!_isDisposed) StatusMessage = loc["SearchRelationsImport_Canceled"];
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            if (_isDisposed) return;
+            StatusMessage = string.Format(loc["SearchRelationsImport_Failed"], ex.Message);
+            await _dialogService.ShowAlertAsync(title, StatusMessage);
+        }
+    }
+
     /// <summary>
     /// Opens the user time-series import dialog (Tools menu and the context menus of the Tickers tree), which creates a new series. After a stored import the
     /// registry is read again, the series is selected and the chart and grid rows of that symbol are refreshed; a partial success (metadata or registry not
@@ -2592,19 +2647,14 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             // 3. Apply tag attribute if specified
             if (!string.IsNullOrWhiteSpace(result.ImportTags))
             {
-                var newTags = result.ImportTags.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
-                    .Select(t => t.Trim())
-                    .Where(t => !string.IsNullOrEmpty(t))
-                    .ToList();
+                var newTags = ParseUniqueTags(result.ImportTags);
 
                 if (newTags.Count > 0)
                 {
                     var meta = await _marketDataProvider.GetMetadataAsync(symbol);
-                    var existingList = new List<string>();
-                    if (!string.IsNullOrEmpty(meta.Tag))
-                    {
-                        existingList.AddRange(meta.Tag.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Select(t => t.Trim()));
-                    }
+                    var existingList = !string.IsNullOrEmpty(meta.Tag)
+                        ? ParseUniqueTags(meta.Tag)
+                        : new List<string>();
 
                     bool modified = false;
                     foreach (var tag in newTags)
@@ -5040,10 +5090,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
 
     private async Task ExecuteBulkAddTagsAsync(List<WatchlistItemViewModel> selectedItems, string tags)
     {
-        var inputTags = tags.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
-            .Select(t => t.Trim())
-            .Where(t => !string.IsNullOrEmpty(t))
-            .ToList();
+        var inputTags = ParseUniqueTags(tags);
 
         if (inputTags.Count == 0) return;
 
@@ -5055,11 +5102,9 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             foreach (var item in selectedItems)
             {
                 var meta = await _marketDataProvider.GetMetadataAsync(item.Symbol);
-                var existingList = new List<string>();
-                if (!string.IsNullOrEmpty(meta.Tag))
-                {
-                    existingList.AddRange(meta.Tag.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Select(t => t.Trim()));
-                }
+                var existingList = !string.IsNullOrEmpty(meta.Tag)
+                    ? ParseUniqueTags(meta.Tag)
+                    : new List<string>();
 
                 bool modified = false;
                 foreach (var tag in inputTags)
@@ -5073,7 +5118,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
 
                 if (modified)
                 {
-                    var newTagStr = string.Join(",", existingList);
+                    var newTagStr = string.Join(", ", existingList);
                     var updatedMeta = meta with { Tag = newTagStr };
                     await _marketDataProvider.SaveMetadataAsync(item.Symbol, updatedMeta);
                     _dispatcherService.Post(static state =>
@@ -5099,10 +5144,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
 
     private async Task ExecuteBulkDeleteTagsAsync(List<WatchlistItemViewModel> selectedItems, string tags)
     {
-        var inputTags = tags.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
-            .Select(t => t.Trim())
-            .Where(t => !string.IsNullOrEmpty(t))
-            .ToList();
+        var inputTags = ParseUniqueTags(tags);
 
         if (inputTags.Count == 0) return;
 
@@ -5116,9 +5158,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
                 var meta = await _marketDataProvider.GetMetadataAsync(item.Symbol);
                 if (string.IsNullOrEmpty(meta.Tag)) continue;
 
-                var existingList = meta.Tag.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
-                    .Select(t => t.Trim())
-                    .ToList();
+                var existingList = ParseUniqueTags(meta.Tag);
 
                 bool modified = false;
                 foreach (var tag in inputTags)
@@ -5133,7 +5173,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
 
                 if (modified)
                 {
-                    var newTagStr = existingList.Count > 0 ? string.Join(",", existingList) : null;
+                    var newTagStr = existingList.Count > 0 ? string.Join(", ", existingList) : null;
                     var updatedMeta = meta with { Tag = newTagStr };
                     await _marketDataProvider.SaveMetadataAsync(item.Symbol, updatedMeta);
                     _dispatcherService.Post(static state =>
@@ -5715,6 +5755,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
     {
         if (_isDisposed) return;
         _isDisposed = true;
+        ImportSearchRelationsCommand.Cancel();
         Volatile.Write(ref _quickFilterDisposed, 1);
         Interlocked.Increment(ref _quickFilterGeneration);
         CancelAndDisposeQuickFilterCts(Interlocked.Exchange(ref _quickFilterCts, null));

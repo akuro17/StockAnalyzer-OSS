@@ -12,8 +12,15 @@ using System.Threading;
 using System.Threading.Tasks;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Notes;
+using StockAnalyzer.Core.Models.Portfolio;
+using StockAnalyzer.Core.Models.Search;
+using StockAnalyzer.Core.Models.Templates;
 using StockAnalyzer.Core.ReadOnly;
+using StockAnalyzer.Core.ReadOnly.SharedData;
 using StockAnalyzer.Core.Services.Search;
+using StockAnalyzer.Core.Services.Search.Knowledge;
+using StockAnalyzer.Core.Services.Search.Query;
+using StockAnalyzer.Core.Services.UserSeries;
 using StockAnalyzer.McpServer.Catalog;
 using StockAnalyzer.McpServer.Limits;
 
@@ -26,6 +33,8 @@ namespace StockAnalyzer.McpServer.Tools;
 internal sealed class SearchTickersTool : IMcpTool
 {
     private const string QueryArgument = "query";
+    private const string SavedQueryIdArgument = "savedQueryId";
+    private const string QuerySyntaxArgument = "querySyntax";
     private const string SearchFieldsArgument = "searchFields";
     private const string MatchModeArgument = "matchMode";
     private const string SortByArgument = "sortBy";
@@ -34,6 +43,9 @@ internal sealed class SearchTickersTool : IMcpTool
     private const string IncludeSnippetsArgument = "includeSnippets";
     private const string IncludeMatchesArgument = "includeMatches";
     private const string GroupIdArgument = "groupId";
+    private const string CheckOutOfScopeArgument = "checkOutOfScope";
+    private const string IncludeUnregisteredCandidatesArgument = "includeUnregisteredCandidates";
+    private const string UnregisteredCandidateLimitArgument = "unregisteredCandidateLimit";
 
     private const int DefaultLimit = 20;
     private const int MaxLimitWithSnippets = 20;
@@ -44,7 +56,6 @@ internal sealed class SearchTickersTool : IMcpTool
     private const int SnippetShortNameMaxDualJsonBytes = 480;
     private const int SnippetLongNameMaxDualJsonBytes = 960;
     private const int SnippetTextMaxDualJsonBytes = 600;
-    private const string SyntheticUserSeriesPrefix = "USR-";
 
     private static readonly string ValidFieldsHintList = string.Join(", ", TickerSearchFieldNames.AllJsonNames);
 
@@ -55,6 +66,10 @@ internal sealed class SearchTickersTool : IMcpTool
     private readonly McpLimits _limits;
     private readonly McpResultHandleStore _resultHandles;
     private readonly TickerSearchEngine _searchEngine;
+    private readonly IReadOnlyTemplateSource? _templateSource;
+    private readonly IRelationPresetCatalog? _presetCatalog;
+    private readonly IEntityDictionarySnapshotProvider? _entityDictionary;
+    private readonly IEntityAliasResolver _entityAliasResolver;
 
     public SearchTickersTool(
         IReadOnlyStockAnalyzerGateway gateway,
@@ -63,7 +78,11 @@ internal sealed class SearchTickersTool : IMcpTool
         IReadOnlyNoteSource noteSource,
         McpLimits limits,
         McpResultHandleStore? resultHandles = null,
-        TickerSearchEngine? searchEngine = null)
+        TickerSearchEngine? searchEngine = null,
+        IReadOnlyTemplateSource? templateSource = null,
+        IRelationPresetCatalog? presetCatalog = null,
+        IKnowledgeSnapshotProvider? knowledgeProvider = null,
+        IEntityAliasResolver? entityAliasResolver = null)
     {
         _gateway = gateway ?? throw new ArgumentNullException(nameof(gateway));
         _snapshotProvider = snapshotProvider ?? throw new ArgumentNullException(nameof(snapshotProvider));
@@ -72,6 +91,10 @@ internal sealed class SearchTickersTool : IMcpTool
         _limits = limits ?? throw new ArgumentNullException(nameof(limits));
         _resultHandles = resultHandles ?? new McpResultHandleStore();
         _searchEngine = searchEngine ?? new TickerSearchEngine();
+        _templateSource = templateSource;
+        _presetCatalog = presetCatalog;
+        _entityDictionary = knowledgeProvider as IEntityDictionarySnapshotProvider;
+        _entityAliasResolver = entityAliasResolver ?? new EntityAliasResolver();
     }
 
     public string Name => "sa_search_tickers";
@@ -91,10 +114,12 @@ internal sealed class SearchTickersTool : IMcpTool
         "{\"query\":\"semiconductor AI\",\"searchFields\":[\"longBusinessSummary\",\"shortName\"],\"limit\":20,\"includeSnippets\":true}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .String(QueryArgument, "Query (1..10 tokens).", required: true)
+        .String(QueryArgument, "Query (1..10 tokens).")
+        .String(SavedQueryIdArgument, "Saved query or preset ID.")
+        .String(QuerySyntaxArgument, "plain or advanced.", allowedValues: new[] { "plain", "advanced" })
         .StringArray(SearchFieldsArgument, "Fields (default: 8 metadata).", minItems: 1)
         .String(MatchModeArgument, "All or Any.", allowedValues: new[] { "All", "Any" })
-        .String(SortByArgument, "matchCount or symbol.", allowedValues: new[] { "matchCount", "symbol" })
+        .String(SortByArgument, "matchCount, symbol, or relevance.", allowedValues: new[] { "matchCount", "symbol", "relevance" })
         .Integer(OffsetArgument, "Skip count.", defaultValue: 0, minimum: 0)
         .Integer(LimitArgument, "Page size (<=20 w/ snippets).", defaultValue: DefaultLimit, minimum: 1, maximum: MaxLimitWithoutSnippets)
         .Boolean(IncludeSnippetsArgument, "Include snippets.")
@@ -104,13 +129,105 @@ internal sealed class SearchTickersTool : IMcpTool
         .String(McpResultHandleStore.SymbolsFromResultIdArgument, "Prior resultId.")
         .Integer(McpResultHandleStore.ResultOffsetArgument, "Handle offset.", defaultValue: 0, minimum: 0)
         .Integer(McpResultHandleStore.ResultLimitArgument, $"Handle limit (1..{_limits.MaxFilterEvaluationSymbols}).", minimum: 1, maximum: _limits.MaxFilterEvaluationSymbols)
+        .Boolean(CheckOutOfScopeArgument, "Check all tickers on 0 hits.")
+        .Boolean(IncludeUnregisteredCandidatesArgument, "Include unregistered hits.")
+        .Integer(UnregisteredCandidateLimitArgument, "Unregistered diagnostic page limit.", defaultValue: UnregisteredCandidateOptions.DefaultLimit,
+            minimum: 1, maximum: UnregisteredCandidateOptions.MaxLimit)
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)
     {
-        // Step 1: Validate and parse query
+        // Step 1: Validate query / savedQueryId exclusivity and querySyntax
         string? rawQuery = ToolArgs.String(arguments, QueryArgument);
-        TickerSearchQueryParseResult parsedQuery = TickerSearchTextNormalizer.ParseQuery(rawQuery);
+        string? savedQueryId = ToolArgs.String(arguments, SavedQueryIdArgument)?.Trim();
+        if ((rawQuery is not null) == (savedQueryId is not null))
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                $"Specify exactly one of '{QueryArgument}' or '{SavedQueryIdArgument}'.",
+                rawQuery is null ? QueryArgument : SavedQueryIdArgument);
+        }
+
+        string? explicitSyntax = ToolArgs.String(arguments, QuerySyntaxArgument);
+        if (explicitSyntax is not null)
+        {
+            ValidateQuerySyntax(explicitSyntax, QuerySyntaxArgument);
+        }
+
+        string querySyntax = explicitSyntax ?? "plain";
+        if (savedQueryId is not null)
+        {
+            SearchQueryTemplate? saved = await ResolveSavedQueryAsync(savedQueryId, cancellationToken).ConfigureAwait(false);
+            if (saved is null)
+            {
+                throw new ToolException(ToolErrorCodes.TemplateNotFound, $"Saved query '{savedQueryId}' was not found.", SavedQueryIdArgument);
+            }
+
+            if (saved.SchemaVersion != SearchQueryTemplate.CurrentSchemaVersion)
+            {
+                throw new ToolException(ToolErrorCodes.InvalidArgument, "Unsupported saved search schema version.", SavedQueryIdArgument);
+            }
+
+            if (!string.IsNullOrEmpty(saved.RelationFilter) || !string.IsNullOrEmpty(saved.TagFilter))
+            {
+                throw new ToolException(
+                    ToolErrorCodes.InvalidArgument,
+                    "Saved search v1 does not execute relation or tag filters.",
+                    SavedQueryIdArgument);
+            }
+
+            rawQuery = saved.QueryText;
+            if (explicitSyntax is null && !string.IsNullOrWhiteSpace(saved.QuerySyntax))
+            {
+                querySyntax = saved.QuerySyntax;
+                ValidateQuerySyntax(querySyntax, SavedQueryIdArgument);
+            }
+        }
+
+        bool checkOutOfScope = ToolArgs.Boolean(arguments, CheckOutOfScopeArgument) ?? false;
+        bool includeUnregistered = ToolArgs.Boolean(arguments, IncludeUnregisteredCandidatesArgument) ?? false;
+        long? rawUnregLimit = ToolArgs.Integer(arguments, UnregisteredCandidateLimitArgument);
+        if (rawUnregLimit.HasValue && !includeUnregistered)
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                $"'{UnregisteredCandidateLimitArgument}' requires '{IncludeUnregisteredCandidatesArgument}' true.",
+                UnregisteredCandidateLimitArgument);
+        }
+
+        long candidateLimit = rawUnregLimit ?? UnregisteredCandidateOptions.DefaultLimit;
+        if (candidateLimit is < 1 or > UnregisteredCandidateOptions.MaxLimit)
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                $"'{UnregisteredCandidateLimitArgument}' must be between 1 and {UnregisteredCandidateOptions.MaxLimit}.",
+                UnregisteredCandidateLimitArgument);
+        }
+
+        int unregisteredLimit = (int)candidateLimit;
+
+        TickerSearchQueryParseResult parsedQuery;
+        AndQueryNode? advancedRoot = null;
+        if (querySyntax == "advanced")
+        {
+            ImmutableArray<TickerSearchField> previewFields = ReadSearchFields(arguments);
+            (TickerSearchMatchMode previewMode, _) = ReadMatchMode(arguments);
+            AstQueryParseResult astRes = AstQueryParser.Parse(rawQuery, previewFields, previewMode);
+            if (!astRes.IsSuccess)
+            {
+                throw new ToolException(
+                    astRes.Error == TickerSearchQueryValidationError.LimitExceeded ? ToolErrorCodes.LimitExceeded : ToolErrorCodes.InvalidArgument,
+                    astRes.ErrorMessage ?? "Invalid advanced query.",
+                    QueryArgument);
+            }
+
+            advancedRoot = astRes.Root;
+            parsedQuery = TickerSearchQueryParseResult.Success(astRes.PositiveTerms, astRes.NormalizedQuery);
+        }
+        else
+        {
+            parsedQuery = TickerSearchTextNormalizer.ParseQuery(rawQuery);
+        }
         if (!parsedQuery.IsSuccess)
         {
             if (parsedQuery.Error == TickerSearchQueryValidationError.LimitExceeded)
@@ -225,12 +342,14 @@ internal sealed class SearchTickersTool : IMcpTool
         try
         {
             snapshot = await _gateway.GetMetadataSearchSnapshotAsync(cancellationToken).ConfigureAwait(false);
-            metadataStatus = "ok";
+            metadataStatus = advancedRoot is not null && snapshot.Diagnostics.IndexStatus == MetadataSnapshotIndexStatus.UnavailableEmpty
+                ? "unavailable"
+                : "ok";
         }
         catch (DataUnavailableException)
         {
             metadataStatus = "unavailable";
-            if (needsMetadata && !needsNotes)
+            if (advancedRoot is null && needsMetadata && !needsNotes)
             {
                 throw MetadataUnavailable();
             }
@@ -261,7 +380,7 @@ internal sealed class SearchTickersTool : IMcpTool
                 catch (DataUnavailableException ex) when (ex.IsBusy)
                 {
                     notesStatus = "busy";
-                    if (!needsMetadata || metadataStatus == "unavailable")
+                    if (advancedRoot is null && (!needsMetadata || metadataStatus == "unavailable"))
                     {
                         throw new ToolException(
                             ToolErrorCodes.ServerBusy,
@@ -269,13 +388,16 @@ internal sealed class SearchTickersTool : IMcpTool
                             hint: "Retry in a moment.");
                     }
 
-                    partialResult = true;
-                    warnings.Add("Ticker notes database was temporarily busy; results reflect metadata fields only (matchMode 'All' may under-match).");
+                    if (advancedRoot is null)
+                    {
+                        partialResult = true;
+                        warnings.Add("Ticker notes database was temporarily busy; results reflect metadata fields only (matchMode 'All' may under-match).");
+                    }
                 }
                 catch (DataUnavailableException)
                 {
                     notesStatus = "unavailable";
-                    if (!needsMetadata || metadataStatus == "unavailable")
+                    if (advancedRoot is null && (!needsMetadata || metadataStatus == "unavailable"))
                     {
                         throw new ToolException(
                             ToolErrorCodes.DataUnavailable,
@@ -283,13 +405,16 @@ internal sealed class SearchTickersTool : IMcpTool
                             hint: "Retry in a moment.");
                     }
 
-                    partialResult = true;
-                    warnings.Add("Ticker notes database was unavailable; results reflect metadata fields only (matchMode 'All' may under-match).");
+                    if (advancedRoot is null)
+                    {
+                        partialResult = true;
+                        warnings.Add("Ticker notes database was unavailable; results reflect metadata fields only (matchMode 'All' may under-match).");
+                    }
                 }
             }
         }
 
-        if (needsMetadata && metadataStatus == "unavailable")
+        if (advancedRoot is null && needsMetadata && metadataStatus == "unavailable")
         {
             partialResult = true;
             warnings.Add("Stored metadata was unavailable; results reflect notes fields only (matchMode 'All' may under-match).");
@@ -313,12 +438,28 @@ internal sealed class SearchTickersTool : IMcpTool
                 : null;
 
         var streamingUnreadableSymbols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var compactCoverage = useCompactStreaming ? new CompactFieldCoverage() : null;
 
-        ImmutableArray<TickerSearchMatch> allMatches = useCompactStreaming
-            ? await SearchWithCompactStreamingAsync(universe.Symbols, snapshot, searchRequest, notesBySymbol, streamingUnreadableSymbols, cancellationToken).ConfigureAwait(false)
-            : _searchEngine.Search(universe.Symbols, snapshot.RecordsBySymbol, searchRequest, notes, cancellationToken);
+        AdvancedSearchOptions? advanced = advancedRoot is not null
+            ? new(advancedRoot, metadataStatus == "ok", notesStatus == "ok")
+            : null;
+        ImmutableArray<TickerSearchMatch> allMatches;
+        if (useCompactStreaming)
+        {
+            allMatches = await SearchWithCompactStreamingAsync(
+                universe.Symbols, snapshot, searchRequest, notesBySymbol, streamingUnreadableSymbols, advanced,
+                compactCoverage, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            allMatches = EvaluateBatch(universe.Symbols, snapshot.RecordsBySymbol, searchRequest, notes, advanced,
+                snapshot.UnreadableSymbols, null, cancellationToken, out AdvancedSearchIssue issue);
+            ThrowIfIncomplete(issue);
+        }
 
-        string? storedResultId = storeResult
+        // The legacy operation stores at the same point as before. Advanced waits for all
+        // required evidence, including an explicitly requested page of streamed snippets.
+        string? storedResultId = storeResult && advanced is null
             ? _resultHandles.Store(Name, allMatches.Select(m => m.Symbol).ToArray()).ResultId
             : null;
 
@@ -336,6 +477,7 @@ internal sealed class SearchTickersTool : IMcpTool
                 notesBySymbol,
                 useCompactStreaming,
                 streamingUnreadableSymbols,
+                advanced is not null,
                 cancellationToken).ConfigureAwait(false);
         }
 
@@ -344,7 +486,31 @@ internal sealed class SearchTickersTool : IMcpTool
             warnings.Add($"{streamingUnreadableSymbols.Count} metadata file(s) were unreadable during long-text streaming and skipped.");
         }
 
-        CoverageSummary coverage = ComputeCoverage(universe.Symbols, snapshot, streamingUnreadableSymbols);
+        if (storeResult && advanced is not null)
+        {
+            storedResultId = _resultHandles.Store(Name, allMatches.Select(m => m.Symbol).ToArray()).ResultId;
+        }
+
+        CoverageSummary coverage = ComputeCoverage(universe.Symbols, searchFields, snapshot, notes, streamingUnreadableSymbols, compactCoverage);
+        bool scopeRestricted = groupIdRaw is not null || resultIdRaw is not null;
+        bool usesMetadataFields = searchFields.Any(IsMetadataField);
+        bool requestedSourcesHealthy = !partialResult
+            && (!usesMetadataFields || (metadataStatus == "ok" && snapshot.Diagnostics.IndexStatus != MetadataSnapshotIndexStatus.UnavailableEmpty
+                && coverage.UnreadableMetadataCount == 0 && compactCoverage?.MissingProjection != true))
+            && (!needsNotes || notesStatus == "ok");
+        int? outOfScopeMatchCount = null;
+        if (checkOutOfScope && scopeRestricted && allMatches.Length == 0 && universe.Symbols.Count > 0
+            && requestedSourcesHealthy && coverage.NonEmptyRequestedFieldCount > 0)
+        {
+            outOfScopeMatchCount = await TryCountMatchesOutsideScopeAsync(universe, snapshot, searchRequest,
+                notes, notesBySymbol, advanced, useCompactStreaming, usesMetadataFields, warnings, cancellationToken).ConfigureAwait(false);
+        }
+
+        CandidateDiagnostics candidates = includeUnregistered
+            ? await GetUnregisteredCandidatesAsync(
+                advancedRoot is null ? ImmutableArray.Create(parsedQuery.NormalizedQuery) : parsedQuery.NormalizedTokens,
+                universe.RegisteredSymbols, unregisteredLimit, cancellationToken).ConfigureAwait(false)
+            : default;
         long elapsedMs = Math.Max(0L, (long)Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds);
         string[] searchFieldJsonNames = searchFields.Select(TickerSearchFieldNames.ToJsonName).ToArray();
         string indexStatusText = FormatIndexStatus(snapshot.Diagnostics.IndexStatus);
@@ -386,6 +552,71 @@ internal sealed class SearchTickersTool : IMcpTool
 
             writer.WriteString("indexStatus", indexStatusText);
             writer.WriteNumber("elapsedMs", elapsedMs);
+            writer.WriteNumber("buildElapsedMs", snapshot.Diagnostics.BuildElapsedMilliseconds);
+            if (snapshot.Diagnostics.BuiltAtUtc is { } builtAt)
+            {
+                writer.WriteString("builtAtUtc", builtAt.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture));
+            }
+            else
+            {
+                writer.WriteNull("builtAtUtc");
+            }
+
+            writer.WriteString("longTextMode", snapshot.Diagnostics.LongTextMode == MetadataLongTextMode.CompactEvicted ? "compact_evicted" : "full");
+            writer.WriteBoolean("scopeRestricted", scopeRestricted);
+            writer.WriteBoolean("outOfScopeChecked", outOfScopeMatchCount.HasValue);
+            if (outOfScopeMatchCount is { } measuredOutside)
+            {
+                writer.WriteNumber("outOfScopeMatchCount", measuredOutside);
+            }
+
+            writer.WriteBoolean("aliasDictionaryLoaded", candidates.DictionaryLoaded);
+            var zmOpts = new ZeroMatchDiagnosticOptions(
+                ScopeRestricted: scopeRestricted,
+                UniverseCount: universe.Symbols.Count,
+                NeedsMetadata: usesMetadataFields,
+                MetadataStatus: metadataStatus,
+                NeedsNotes: needsNotes,
+                NotesStatus: notesStatus,
+                IndexStatus: snapshot.Diagnostics.IndexStatus,
+                NonEmptyRequestedFieldCount: coverage.NonEmptyRequestedFieldCount,
+                CheckOutOfScope: outOfScopeMatchCount.HasValue,
+                FullRegisteredMatchCount: outOfScopeMatchCount ?? 0,
+                AliasDictionaryLoaded: candidates.DictionaryLoaded,
+                TotalUnregisteredCandidateCount: candidates.TotalCount ?? 0)
+            {
+                HasIncompleteRequestedEvidence = !requestedSourcesHealthy,
+            };
+            ZeroMatchReason? zmReason = ZeroMatchReasonEvaluator.Evaluate(allMatches.Length, in zmOpts);
+            WriteNullableField(writer, "zeroMatchReason", FormatZeroMatchReason(zmReason));
+            if (includeUnregistered)
+            {
+                writer.WriteString("aliasDictionaryStatus", candidates.Status);
+                if (candidates.TotalCount is { } total)
+                {
+                    writer.WriteNumber("totalUnregisteredCandidateCount", total);
+                }
+                else
+                {
+                    writer.WriteNull("totalUnregisteredCandidateCount");
+                }
+
+                writer.WriteStartArray("unregisteredCandidates");
+                foreach (EntityMentionMatch candidate in candidates.Page)
+                {
+                    writer.WriteStartObject();
+                    writer.WriteString("entityId", candidate.Entity.EntityId);
+                    writer.WriteString("canonicalName", candidate.Entity.CanonicalName);
+                    writer.WriteString("matchedAlias", candidate.MatchedAlias);
+                    writer.WriteEndObject();
+                }
+
+                writer.WriteEndArray();
+            }
+            else
+            {
+                writer.WriteNumber("totalUnregisteredCandidateCount", 0);
+            }
 
             writer.WriteStartObject("metadataCoverage");
             writer.WriteNumber("universeCount", coverage.UniverseCount);
@@ -487,10 +718,17 @@ internal sealed class SearchTickersTool : IMcpTool
         TickerSearchRequest searchRequest,
         IReadOnlyDictionary<string, IReadOnlyList<Note>>? notesBySymbol,
         HashSet<string> streamingUnreadableSymbols,
+        AdvancedSearchOptions? advanced,
+        CompactFieldCoverage? compactCoverage,
         CancellationToken cancellationToken)
     {
         var evaluatedSymbols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var collected = new List<TickerSearchMatch>();
+        var requestedScope = advanced is not null || compactCoverage?.ValidateScope == true
+            ? new HashSet<string>(universeSymbols, StringComparer.OrdinalIgnoreCase)
+            : null;
+        AdvancedSearchIssue issues = AdvancedSearchIssue.None;
+        bool streamFailed = false;
 
         try
         {
@@ -505,7 +743,9 @@ internal sealed class SearchTickersTool : IMcpTool
                     foreach (KeyValuePair<string, TickerLongTextProjection> entry in chunk)
                     {
                         string canonical = TickerSymbol.Canonicalize(entry.Key);
-                        if (!evaluatedSymbols.Add(canonical))
+                        if ((requestedScope is not null
+                                && (!requestedScope.Contains(canonical) || !snapshot.RecordsBySymbol.ContainsKey(canonical)))
+                            || !evaluatedSymbols.Add(canonical))
                         {
                             continue;
                         }
@@ -513,6 +753,7 @@ internal sealed class SearchTickersTool : IMcpTool
                         chunkSymbols.Add(canonical);
                         if (snapshot.RecordsBySymbol.TryGetValue(canonical, out TickerSearchRecord? baseRecord))
                         {
+                            compactCoverage?.Record(entry.Value);
                             chunkRecords[canonical] = baseRecord with
                             {
                                 LongBusinessSummary = entry.Value.LongBusinessSummary,
@@ -525,7 +766,9 @@ internal sealed class SearchTickersTool : IMcpTool
                     if (chunkSymbols.Count > 0)
                     {
                         IReadOnlyList<Note>? chunkNotes = CollectNotesForSymbols(chunkSymbols, notesBySymbol);
-                        ImmutableArray<TickerSearchMatch> chunkMatches = _searchEngine.Search(chunkSymbols, chunkRecords, searchRequest, chunkNotes, ct);
+                        ImmutableArray<TickerSearchMatch> chunkMatches = EvaluateBatch(chunkSymbols, chunkRecords, searchRequest,
+                            chunkNotes, advanced, snapshot.UnreadableSymbols, null, ct, out AdvancedSearchIssue issue);
+                        issues |= issue;
                         collected.AddRange(chunkMatches);
                     }
 
@@ -536,13 +779,38 @@ internal sealed class SearchTickersTool : IMcpTool
         }
         catch (DataUnavailableException)
         {
-            throw MetadataUnavailable();
+            if (advanced is null)
+            {
+                throw MetadataUnavailable();
+            }
+
+            streamFailed = true;
         }
 
         var remainingSymbols = new List<string>();
         foreach (string symbol in universeSymbols)
         {
-            if (!evaluatedSymbols.Contains(symbol) && !streamingUnreadableSymbols.Contains(symbol))
+            if (evaluatedSymbols.Contains(symbol))
+            {
+                continue;
+            }
+
+            if (compactCoverage is not null && (streamFailed || snapshot.RecordsBySymbol.ContainsKey(symbol)))
+            {
+                compactCoverage.MissingProjection = true;
+            }
+
+            if (advanced is not null)
+            {
+                // No projection for a known snapshot row is not proof its evicted fields are empty.
+                if (streamFailed || snapshot.RecordsBySymbol.ContainsKey(symbol))
+                {
+                    streamingUnreadableSymbols.Add(symbol);
+                }
+
+                remainingSymbols.Add(symbol);
+            }
+            else if (!streamingUnreadableSymbols.Contains(symbol))
             {
                 remainingSymbols.Add(symbol);
             }
@@ -551,13 +819,253 @@ internal sealed class SearchTickersTool : IMcpTool
         if (remainingSymbols.Count > 0)
         {
             IReadOnlyList<Note>? remainingNotes = CollectNotesForSymbols(remainingSymbols, notesBySymbol);
-            ImmutableArray<TickerSearchMatch> remainingMatches = _searchEngine.Search(remainingSymbols, snapshot.RecordsBySymbol, searchRequest, remainingNotes, cancellationToken);
+            ImmutableArray<TickerSearchMatch> remainingMatches = EvaluateBatch(remainingSymbols, snapshot.RecordsBySymbol,
+                searchRequest, remainingNotes, advanced, snapshot.UnreadableSymbols, streamingUnreadableSymbols,
+                cancellationToken, out AdvancedSearchIssue issue);
+            issues |= issue;
             collected.AddRange(remainingMatches);
         }
 
-        collected.Sort((left, right) => CompareMatches(left, right, searchRequest.SortBy));
+        ThrowIfIncomplete(issues);
+        if (advanced is not null && searchRequest.SortBy == TickerSearchSortBy.Relevance)
+        {
+            collected.Sort(TickerSearchEngine.CompareByRelevance);
+        }
+        else
+        {
+            collected.Sort((left, right) => CompareMatches(left, right, searchRequest.SortBy));
+        }
+
         return collected.ToImmutableArray();
     }
+
+    private async Task<CandidateDiagnostics> GetUnregisteredCandidatesAsync(
+        ImmutableArray<string> queryParts,
+        IReadOnlySet<string>? registeredSymbols,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        static CandidateDiagnostics Unavailable(string status, bool dictionaryLoaded = false) =>
+            new(status, dictionaryLoaded, null, Array.Empty<EntityMentionMatch>());
+
+        if (_entityDictionary is null)
+        {
+            return Unavailable("unavailable");
+        }
+
+        EntityDictionarySnapshot dictionary;
+        try
+        {
+            dictionary = await _entityDictionary.GetEntityDictionaryAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (KnowledgeSnapshotLimitException)
+        {
+            return Unavailable("limit_exceeded");
+        }
+        catch (DataUnavailableException)
+        {
+            return Unavailable("unavailable");
+        }
+
+        if (dictionary.Status != KnowledgeStoreStatus.Ok)
+        {
+            return Unavailable(dictionary.Status switch
+            {
+                KnowledgeStoreStatus.Missing => "missing",
+                KnowledgeStoreStatus.UnsupportedVersion => "unsupported_version",
+                _ => "corrupt",
+            });
+        }
+
+        IReadOnlyList<EntityMentionMatch> matches;
+        try
+        {
+            if (!_entityAliasResolver.TryFindBoundedMentions(queryParts, dictionary.Entities, _limits.MaxFilterEvaluationSymbols,
+                cancellationToken, out matches))
+            {
+                return Unavailable("limit_exceeded", dictionaryLoaded: true);
+            }
+        }
+        catch (ArgumentException)
+        {
+            // An unnormalizable dictionary value is not evidence of zero candidates.
+            return Unavailable("corrupt");
+        }
+
+        if (matches.Count == 0)
+        {
+            return new("ok", true, 0, Array.Empty<EntityMentionMatch>());
+        }
+
+        var registeredEntityIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (EntityDictionaryEntry entry in dictionary.Entities)
+        {
+            if (entry.IsRegistered)
+            {
+                registeredEntityIds.Add(entry.EntityId);
+            }
+        }
+
+        var selected = new HashSet<string>(StringComparer.Ordinal);
+        var page = new List<EntityMentionMatch>(Math.Min(limit, matches.Count));
+        foreach (EntityMentionMatch match in matches)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            EntityDictionaryEntry entity = match.Entity;
+            if (string.IsNullOrWhiteSpace(entity.EntityId) || entity.IsRegistered || registeredEntityIds.Contains(entity.EntityId))
+            {
+                continue;
+            }
+
+            if (!string.IsNullOrWhiteSpace(entity.CanonicalSymbol))
+            {
+                if (!TickerSymbol.TryCanonicalizeNonSynthetic(entity.CanonicalSymbol, out string canonical) || IsSyntheticUserSeries(canonical))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    registeredSymbols ??= await LoadRegisteredSearchUniverseAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (DataUnavailableException)
+                {
+                    return Unavailable("unavailable", dictionaryLoaded: true);
+                }
+
+                if (registeredSymbols.Contains(canonical))
+                {
+                    continue;
+                }
+            }
+
+            if (selected.Add(entity.EntityId) && page.Count < limit)
+            {
+                page.Add(match);
+            }
+        }
+
+        return new("ok", true, selected.Count, page);
+    }
+
+    private readonly record struct CandidateDiagnostics(
+        string? Status, bool DictionaryLoaded, int? TotalCount, IReadOnlyList<EntityMentionMatch> Page);
+
+    private async Task<int?> TryCountMatchesOutsideScopeAsync(
+        ResolvedUniverse universe,
+        MetadataSearchSnapshot snapshot,
+        TickerSearchRequest request,
+        IReadOnlyList<Note>? notes,
+        IReadOnlyDictionary<string, IReadOnlyList<Note>>? notesBySymbol,
+        AdvancedSearchOptions? advanced,
+        bool useCompactStreaming,
+        bool usesMetadataFields,
+        List<string> warnings,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            IReadOnlySet<string> registered = universe.RegisteredSymbols ?? await LoadRegisteredSearchUniverseAsync(cancellationToken).ConfigureAwait(false);
+            var inScope = new HashSet<string>(universe.Symbols, StringComparer.Ordinal);
+            var outside = new List<string>();
+            foreach (string symbol in registered)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (inScope.Contains(symbol))
+                {
+                    continue;
+                }
+
+                if (outside.Count == _limits.MaxFilterEvaluationSymbols)
+                {
+                    warnings.Add("Out-of-scope check was skipped because the remaining registered universe exceeds the search limit.");
+                    return null;
+                }
+
+                if (usesMetadataFields && snapshot.UnreadableSymbols.Contains(symbol))
+                {
+                    warnings.Add("Out-of-scope check could not prove a count because some requested metadata is unreadable.");
+                    return null;
+                }
+
+                outside.Add(symbol);
+            }
+
+            if (outside.Count == 0)
+            {
+                return 0;
+            }
+
+            outside.Sort(StringComparer.Ordinal);
+            if (useCompactStreaming)
+            {
+                var unreadable = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var evidence = new CompactFieldCoverage { ValidateScope = true };
+                ImmutableArray<TickerSearchMatch> matches = await SearchWithCompactStreamingAsync(
+                    outside, snapshot, request, notesBySymbol, unreadable, advanced, evidence, cancellationToken).ConfigureAwait(false);
+                if (unreadable.Count > 0 || evidence.MissingProjection)
+                {
+                    warnings.Add("Out-of-scope check could not prove a count because some streamed metadata is missing or unreadable.");
+                    return null;
+                }
+
+                return matches.Length;
+            }
+
+            ImmutableArray<TickerSearchMatch> results = EvaluateBatch(outside, snapshot.RecordsBySymbol, request,
+                notes, advanced, snapshot.UnreadableSymbols, null, cancellationToken, out AdvancedSearchIssue issue);
+            ThrowIfIncomplete(issue);
+            return results.Length;
+        }
+        catch (DataUnavailableException)
+        {
+            warnings.Add("Out-of-scope check was skipped because the registered universe was unavailable.");
+            return null;
+        }
+        catch (ToolException ex) when (ex.Code is ToolErrorCodes.DataUnavailable or ToolErrorCodes.LimitExceeded)
+        {
+            warnings.Add($"Out-of-scope check could not prove a count ({ex.Code}).");
+            return null;
+        }
+    }
+
+    private ImmutableArray<TickerSearchMatch> EvaluateBatch(
+        IReadOnlyList<string> symbols,
+        IReadOnlyDictionary<string, TickerSearchRecord> records,
+        TickerSearchRequest request,
+        IReadOnlyList<Note>? notes,
+        AdvancedSearchOptions? advanced,
+        IReadOnlySet<string> unreadableMetadata,
+        IReadOnlySet<string>? unreadableLongText,
+        CancellationToken cancellationToken,
+        out AdvancedSearchIssue issue)
+    {
+        if (advanced is { } options)
+        {
+            return _searchEngine.SearchAdvanced(symbols, records, request, options.Root, notes,
+                options.MetadataAvailable, options.NotesAvailable, unreadableMetadata, unreadableLongText, cancellationToken, out issue);
+        }
+
+        issue = AdvancedSearchIssue.None;
+        return _searchEngine.Search(symbols, records, request, notes, cancellationToken);
+    }
+
+    private static void ThrowIfIncomplete(AdvancedSearchIssue issue)
+    {
+        if ((issue & AdvancedSearchIssue.LimitExceeded) != 0)
+        {
+            throw new ToolException(ToolErrorCodes.LimitExceeded,
+                "Advanced search cannot prove complete results or ranking within the proximity occurrence limit.", QueryArgument);
+        }
+
+        if ((issue & AdvancedSearchIssue.DataUnavailable) != 0)
+        {
+            throw new ToolException(ToolErrorCodes.DataUnavailable,
+                "Required search evidence is missing or unreadable. No partial results were returned.", QueryArgument);
+        }
+    }
+
+    private readonly record struct AdvancedSearchOptions(AndQueryNode Root, bool MetadataAvailable, bool NotesAvailable);
 
     private async Task<Dictionary<string, ImmutableArray<TickerSearchSnippet>>> ExtractPageSnippetsAsync(
         IReadOnlyList<TickerSearchMatch> page,
@@ -566,6 +1074,7 @@ internal sealed class SearchTickersTool : IMcpTool
         IReadOnlyDictionary<string, IReadOnlyList<Note>>? notesBySymbol,
         bool useCompactStreaming,
         HashSet<string> streamingUnreadableSymbols,
+        bool advanced,
         CancellationToken cancellationToken)
     {
         Dictionary<string, TickerLongTextProjection>? streamedPageLongText = null;
@@ -604,6 +1113,17 @@ internal sealed class SearchTickersTool : IMcpTool
                 {
                     throw MetadataUnavailable();
                 }
+
+                if (advanced)
+                {
+                    foreach (string symbol in longTextSymbols)
+                    {
+                        if (!streamedPageLongText.ContainsKey(symbol) || streamingUnreadableSymbols.Contains(symbol))
+                        {
+                            ThrowIfIncomplete(AdvancedSearchIssue.DataUnavailable);
+                        }
+                    }
+                }
             }
         }
 
@@ -627,7 +1147,10 @@ internal sealed class SearchTickersTool : IMcpTool
             IReadOnlyList<Note>? symbolNotes = notesBySymbol is not null && notesBySymbol.TryGetValue(match.Symbol, out IReadOnlyList<Note>? bucket)
                 ? bucket
                 : null;
-            result[match.Symbol] = _searchEngine.ExtractSnippets(record, match.Symbol, snippetRequest, symbolNotes);
+            TickerSearchRequest requestForMatch = advanced
+                ? snippetRequest with { SearchFields = match.MatchedFields }
+                : snippetRequest;
+            result[match.Symbol] = _searchEngine.ExtractSnippets(record, match.Symbol, requestForMatch, symbolNotes);
         }
 
         return result;
@@ -688,22 +1211,7 @@ internal sealed class SearchTickersTool : IMcpTool
             return new ResolvedUniverse("group", resolved.Id.ToString("D").ToLowerInvariant(), filtered);
         }
 
-        IReadOnlyList<string> available = await _gateway.GetAvailableTickersAsync(cancellationToken).ConfigureAwait(false);
-        var registered = new HashSet<string>(StringComparer.Ordinal);
-        foreach (string raw in available)
-        {
-            if (!TickerSymbol.IsWellFormed(raw))
-            {
-                continue;
-            }
-
-            string canonical = TickerSymbol.Canonicalize(raw);
-            if (!IsSyntheticUserSeries(canonical))
-            {
-                registered.Add(canonical);
-            }
-        }
-
+        HashSet<string> registered = await LoadRegisteredSearchUniverseAsync(cancellationToken).ConfigureAwait(false);
         if (resultIdRaw is not null)
         {
             IReadOnlyList<string> slice = _resultHandles.ResolveSymbolsSlice(
@@ -743,12 +1251,33 @@ internal sealed class SearchTickersTool : IMcpTool
             }
 
             evaluated.Sort(StringComparer.Ordinal);
-            return new ResolvedUniverse("resultHandle", null, evaluated);
+            return new ResolvedUniverse("resultHandle", null, evaluated, registered);
         }
 
         var allSymbols = new List<string>(registered);
         allSymbols.Sort(StringComparer.Ordinal);
-        return new ResolvedUniverse("all", null, allSymbols);
+        return new ResolvedUniverse("all", null, allSymbols, registered);
+    }
+
+    private async Task<HashSet<string>> LoadRegisteredSearchUniverseAsync(CancellationToken cancellationToken)
+    {
+        IReadOnlyList<string> available = await _gateway.GetAvailableTickersAsync(cancellationToken).ConfigureAwait(false);
+        var registered = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string raw in available)
+        {
+            if (!TickerSymbol.IsWellFormed(raw))
+            {
+                continue;
+            }
+
+            string canonical = TickerSymbol.Canonicalize(raw);
+            if (!IsSyntheticUserSeries(canonical))
+            {
+                registered.Add(canonical);
+            }
+        }
+
+        return registered;
     }
 
     private static ImmutableArray<TickerSearchField> ReadSearchFields(JsonElement arguments)
@@ -813,13 +1342,46 @@ internal sealed class SearchTickersTool : IMcpTool
         {
             null or "matchCount" => (TickerSearchSortBy.MatchCount, "matchCount"),
             "symbol" => (TickerSearchSortBy.Symbol, "symbol"),
+            "relevance" => (TickerSearchSortBy.Relevance, "relevance"),
             _ => throw new ToolException(
                 ToolErrorCodes.InvalidArgument,
                 $"Unknown {SortByArgument} '{raw}'.",
                 SortByArgument,
-                "Use 'matchCount' or 'symbol'."),
+                "Use 'matchCount', 'symbol', or 'relevance'."),
         };
     }
+
+    private static void ValidateQuerySyntax(string querySyntax, string parameter)
+    {
+        if (querySyntax is not ("plain" or "advanced"))
+        {
+            throw new ToolException(ToolErrorCodes.InvalidArgument, $"Unknown {QuerySyntaxArgument} '{querySyntax}'.", parameter);
+        }
+    }
+
+    private async Task<SearchQueryTemplate?> ResolveSavedQueryAsync(string savedQueryId, CancellationToken cancellationToken)
+    {
+        if (_presetCatalog is not null && _presetCatalog.TryGetByPresetId(savedQueryId, out SearchQueryTemplate? preset))
+        {
+            return preset;
+        }
+
+        if (_templateSource is not null && Guid.TryParse(savedQueryId, out Guid guid))
+        {
+            return await _templateSource.GetSearchQueryTemplateAsync(guid, cancellationToken).ConfigureAwait(false);
+        }
+
+        return null;
+    }
+
+    private static string? FormatZeroMatchReason(ZeroMatchReason? reason) => reason switch
+    {
+        ZeroMatchReason.DataInsufficient => "data_insufficient",
+        ZeroMatchReason.OutOfScope => "out_of_scope",
+        ZeroMatchReason.Unregistered => "unregistered",
+        ZeroMatchReason.NotMentioned => "not_mentioned",
+        _ => null,
+    };
 
     private static int ReadLimit(JsonElement arguments, int maxLimit, bool includeSnippets)
     {
@@ -957,18 +1519,39 @@ internal sealed class SearchTickersTool : IMcpTool
 
     private static CoverageSummary ComputeCoverage(
         IReadOnlyList<string> universeSymbols,
+        ImmutableArray<TickerSearchField> searchFields,
         MetadataSearchSnapshot snapshot,
-        IReadOnlySet<string>? streamingUnreadableSymbols)
+        IReadOnlyList<Note>? notes,
+        IReadOnlySet<string>? streamingUnreadableSymbols,
+        CompactFieldCoverage? compactCoverage)
     {
         int withMetadata = 0;
         int withBusinessSummary = 0;
         int withTag = 0;
         int withReminder = 0;
         int unreadableMetadata = 0;
+        var nonEmptyFields = new HashSet<TickerSearchField>();
+        if (searchFields.Contains(TickerSearchField.Symbol) && universeSymbols.Count > 0)
+        {
+            nonEmptyFields.Add(TickerSearchField.Symbol);
+        }
+
+        if (compactCoverage is not null)
+        {
+            if (compactCoverage.BusinessSummaries > 0 && searchFields.Contains(TickerSearchField.LongBusinessSummary))
+            {
+                nonEmptyFields.Add(TickerSearchField.LongBusinessSummary);
+            }
+
+            if (compactCoverage.Reminders > 0 && searchFields.Contains(TickerSearchField.Reminder))
+            {
+                nonEmptyFields.Add(TickerSearchField.Reminder);
+            }
+        }
 
         foreach (string symbol in universeSymbols)
         {
-            if (streamingUnreadableSymbols is not null && streamingUnreadableSymbols.Contains(symbol))
+            if (streamingUnreadableSymbols?.Contains(symbol) == true || snapshot.UnreadableSymbols.Contains(symbol))
             {
                 unreadableMetadata++;
                 continue;
@@ -976,12 +1559,15 @@ internal sealed class SearchTickersTool : IMcpTool
 
             if (!snapshot.RecordsBySymbol.TryGetValue(symbol, out TickerSearchRecord? record))
             {
-                if (snapshot.UnreadableSymbols.Contains(symbol))
-                {
-                    unreadableMetadata++;
-                }
-
                 continue;
+            }
+
+            foreach (TickerSearchField field in searchFields)
+            {
+                if (!nonEmptyFields.Contains(field) && HasRequestedMetadataValue(field, record))
+                {
+                    nonEmptyFields.Add(field);
+                }
             }
 
             withMetadata++;
@@ -1001,13 +1587,98 @@ internal sealed class SearchTickersTool : IMcpTool
             }
         }
 
+        if (notes is { Count: > 0 } && (searchFields.Contains(TickerSearchField.Notes) || searchFields.Contains(TickerSearchField.Hashtags)))
+        {
+            var inScope = new HashSet<string>(universeSymbols, StringComparer.Ordinal);
+            foreach (Note note in notes)
+            {
+                if (note.IsDeleted || string.IsNullOrWhiteSpace(note.RelatedTicker)
+                    || !inScope.Contains(TickerSymbol.Canonicalize(note.RelatedTicker)))
+                {
+                    continue;
+                }
+
+                if (searchFields.Contains(TickerSearchField.Notes) && HasSearchValue(note.Body))
+                {
+                    nonEmptyFields.Add(TickerSearchField.Notes);
+                }
+
+                if (searchFields.Contains(TickerSearchField.Hashtags) && !note.Hashtags.IsDefaultOrEmpty && note.Hashtags.Any(HasSearchValue))
+                {
+                    nonEmptyFields.Add(TickerSearchField.Hashtags);
+                }
+            }
+        }
+
         return new CoverageSummary(
             universeSymbols.Count,
             withMetadata,
             withBusinessSummary,
             withTag,
-            withReminder,
-            unreadableMetadata);
+            compactCoverage?.Reminders ?? withReminder,
+            unreadableMetadata,
+            nonEmptyFields.Count);
+    }
+
+    private static bool IsMetadataField(TickerSearchField field) =>
+        field is not (TickerSearchField.Symbol or TickerSearchField.Notes or TickerSearchField.Hashtags);
+
+    private static bool HasSearchValue(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        try
+        {
+            return !string.IsNullOrWhiteSpace(TickerSearchTextNormalizer.NormalizeText(text));
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private static bool HasRequestedMetadataValue(TickerSearchField field, TickerSearchRecord record)
+    {
+        if (field == TickerSearchField.Tag)
+        {
+            foreach (ReadOnlySpan<char> tag in new TagTokenEnumerator(record.Tag.AsSpan()))
+            {
+                if (System.Text.Ascii.IsValid(tag) || HasSearchValue(tag.ToString()))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        return HasSearchValue(field switch
+        {
+            TickerSearchField.ShortName => record.ShortName,
+            TickerSearchField.LongName => record.LongName,
+            TickerSearchField.Sector => record.Sector,
+            TickerSearchField.Industry => record.Industry,
+            TickerSearchField.LongBusinessSummary => record.LongBusinessSummary,
+            TickerSearchField.Reminder => record.Reminder,
+            _ => null,
+        });
+    }
+
+    private sealed class CompactFieldCoverage
+    {
+        public int BusinessSummaries { get; private set; }
+        public int Reminders { get; private set; }
+        public bool MissingProjection { get; set; }
+        public bool ValidateScope { get; init; }
+
+        public void Record(TickerLongTextProjection projection)
+        {
+            if (HasSearchValue(projection.LongBusinessSummary)) BusinessSummaries++;
+            if (HasSearchValue(projection.Reminder)) Reminders++;
+        }
     }
 
     private static string FormatIndexStatus(MetadataSnapshotIndexStatus status) => status switch
@@ -1017,6 +1688,7 @@ internal sealed class SearchTickersTool : IMcpTool
         MetadataSnapshotIndexStatus.DiskIndexHit => "disk_index_hit",
         MetadataSnapshotIndexStatus.DiskIndexStaleFallback => "disk_index_stale_fallback",
         MetadataSnapshotIndexStatus.DiskIndexCorruptFallback => "disk_index_corrupt_fallback",
+        MetadataSnapshotIndexStatus.UnavailableEmpty => "unavailable_empty",
         _ => "memory_hit",
     };
 
@@ -1041,7 +1713,7 @@ internal sealed class SearchTickersTool : IMcpTool
     }
 
     private static bool IsSyntheticUserSeries(string canonicalSymbol) =>
-        canonicalSymbol.StartsWith(SyntheticUserSeriesPrefix, StringComparison.OrdinalIgnoreCase);
+        canonicalSymbol.StartsWith(UserSeriesSymbolPolicy.ReservedPrefix, StringComparison.OrdinalIgnoreCase);
 
     private static void WriteNullableField(Utf8JsonWriter writer, string name, string? value)
     {
@@ -1055,7 +1727,7 @@ internal sealed class SearchTickersTool : IMcpTool
         }
     }
 
-    private sealed record ResolvedUniverse(string Kind, string? GroupId, List<string> Symbols);
+    private sealed record ResolvedUniverse(string Kind, string? GroupId, List<string> Symbols, IReadOnlySet<string>? RegisteredSymbols = null);
 
     private sealed record CoverageSummary(
         int UniverseCount,
@@ -1063,7 +1735,8 @@ internal sealed class SearchTickersTool : IMcpTool
         int WithBusinessSummaryCount,
         int WithTagCount,
         int WithReminderCount,
-        int UnreadableMetadataCount);
+        int UnreadableMetadataCount,
+        int NonEmptyRequestedFieldCount);
 
     private static string TruncateForDualJsonBudget(string text, int maxUtf16Units, int maxDualJsonBytes)
     {

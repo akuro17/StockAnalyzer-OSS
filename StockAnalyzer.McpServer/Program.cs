@@ -71,6 +71,22 @@ if (commandLine.Command is McpCommand.ExportCharts exportCharts)
         exportCts.Token);
 }
 
+if (commandLine.Command is McpCommand.ImportSearchKnowledge importKnowledge)
+{
+    return await SearchMaintenanceCliRunner.RunWithConsoleCancellationAsync(
+        protocolOutput,
+        Console.Error,
+        (stdout, stderr, token) => SearchMaintenanceCliRunner.RunImportAsync(importKnowledge.Options, stdout, stderr, token));
+}
+
+if (commandLine.Command is McpCommand.RebuildSearchIndex rebuildIndex)
+{
+    return await SearchMaintenanceCliRunner.RunWithConsoleCancellationAsync(
+        protocolOutput,
+        Console.Error,
+        (stdout, stderr, token) => SearchMaintenanceCliRunner.RunRebuildAsync(rebuildIndex.Options, stdout, stderr, token));
+}
+
 // The help builds the tool registry like a session does, but stays silent (its stdout is the help text, its stderr empty).
 var log = new LogSink(Console.Error, quiet: commandLine.Command is McpCommand.Help);
 using var cancellation = new CancellationTokenSource();

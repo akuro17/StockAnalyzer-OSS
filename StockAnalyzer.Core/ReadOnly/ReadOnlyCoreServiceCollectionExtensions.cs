@@ -17,6 +17,10 @@ using StockAnalyzer.Core.Services.PairTrading;
 using StockAnalyzer.Core.Services.Screener;
 using StockAnalyzer.Core.Services.Search;
 using StockAnalyzer.Core.Models.Templates;
+using StockAnalyzer.Core.ReadOnly.Search;
+using StockAnalyzer.Core.ReadOnly.SharedData;
+using StockAnalyzer.Core.Services.Search.Knowledge;
+using StockAnalyzer.Core.Services.Search.Query;
 
 namespace StockAnalyzer.Core.ReadOnly;
 
@@ -76,6 +80,24 @@ public static class ReadOnlyCoreServiceCollectionExtensions
                 ReadOnlyHostStorageState))
             : new EmptyReadOnlyMarketDataSource());
 
+        // Host-linked 4-store search memory budget coordinator and read-only knowledge/search services.
+        services.TryAddSingleton(sp =>
+        {
+            long? hostBudget = sp.GetService<IPerformanceProfileService>()?.ResolveEffectiveResources().MaxWorkingMemoryBudgetBytes.Value;
+            return new SearchMemoryBudgetCoordinator(hostBudget);
+        });
+        services.TryAddSingleton<IRelationPresetCatalog, EmbeddedRelationPresetCatalog>();
+        services.TryAddSingleton<IEntityAliasResolver, EntityAliasResolver>();
+        services.TryAddSingleton<IKnowledgeSnapshotProvider>(sp =>
+        {
+            string dataRoot = PathDiscovery.ResolveDataRootWithoutCreating();
+            string searchDir = Path.Combine(dataRoot, PathDiscovery.SearchFolderName);
+            return new ParquetKnowledgeSnapshotProvider(searchDir, sp.GetRequiredService<SearchMemoryBudgetCoordinator>());
+        });
+        services.TryAddSingleton<IStructuredTagQueryService, StructuredTagQueryService>();
+        services.TryAddSingleton<IRelationGraphQueryService, RelationGraphQueryService>();
+        services.TryAddSingleton<IExternalSearchDatasetProvider, KnowledgeExternalDatasetProvider>();
+
         // Pure read-only metadata search snapshot provider (Layer-2 read-only disk index + Layer-1 fallback).
         // Never register IMetadataSearchSnapshotInvalidator or concrete providers here, and never write under Data/.
         services.AddSingleton<IMetadataSearchSnapshotProvider>(sp =>
@@ -88,12 +110,14 @@ public static class ReadOnlyCoreServiceCollectionExtensions
             IReadOnlyParquetConnectionPool pool = sp.GetRequiredService<IReadOnlyParquetConnectionPool>();
             IOptions<MarketDataSettings> marketSettings = sp.GetRequiredService<IOptions<MarketDataSettings>>();
             IPerformanceProfileService? perfProfile = sp.GetService<IPerformanceProfileService>();
+            SearchMemoryBudgetCoordinator budget = sp.GetRequiredService<SearchMemoryBudgetCoordinator>();
 
             var layer1 = new DuckDbMetadataSearchSnapshotProvider(
                 pool,
                 marketSettings,
                 perfProfile,
-                sp.GetService<ILogger<DuckDbMetadataSearchSnapshotProvider>>());
+                sp.GetService<ILogger<DuckDbMetadataSearchSnapshotProvider>>(),
+                budget);
 
             return new ParquetDiskIndexMetadataSnapshotProvider(
                 layer1,
@@ -104,7 +128,8 @@ public static class ReadOnlyCoreServiceCollectionExtensions
                 dataStorageState: ReadOnlyHostStorageState,
                 logger: sp.GetService<ILogger<ParquetDiskIndexMetadataSnapshotProvider>>(),
                 testEvictionThresholdBytes: null,
-                ownsInnerProvider: true);
+                ownsInnerProvider: true,
+                budgetCoordinator: budget);
         });
 
         services.AddSingleton<IReadOnlyFundamentalsSource>(sp => new ParquetFundamentalsSource(
@@ -170,7 +195,17 @@ public static class ReadOnlyCoreServiceCollectionExtensions
         // Templates are read from their folder as it is (never created); the folder is the application's own template folder.
         services.AddSingleton<IReadOnlyTemplateSource>(_ => new FileReadOnlyTemplateSource(
             PathDiscovery.ResolveTemplatesDirectoryWithoutCreating(TemplateType.Screener),
-            PathDiscovery.ResolveTemplatesDirectoryWithoutCreating(TemplateType.BacktestCondition)));
+            PathDiscovery.ResolveTemplatesDirectoryWithoutCreating(TemplateType.BacktestCondition),
+            PathDiscovery.ResolveTemplatesDirectoryWithoutCreating(TemplateType.SearchQuery)));
+
+        // SharedData read-only sources promoted to Core DI (single resolution path for CLI, entity dictionary, and MCP).
+        services.TryAddSingleton(_ => new SharedDataOptions
+        {
+            SharedDataRoot = configuration[SharedDataOptions.ConfigSectionKey]
+        });
+        services.TryAddSingleton<SharedDataPathResolver>();
+        services.TryAddSingleton<CompanyMasterSource>();
+        services.TryAddSingleton<EdinetManifestSource>();
 
         // Workspace settings (watchlists, portfolios, custom categories, filters) are read without creating.
         services.AddSingleton<IReadOnlyWorkspaceSource>(_ => new FileReadOnlyWorkspaceSource(

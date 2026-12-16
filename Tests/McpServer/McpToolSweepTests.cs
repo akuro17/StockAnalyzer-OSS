@@ -162,6 +162,7 @@ public sealed class McpToolSweepTests : IDisposable
     private static readonly (string Tool, string Arguments)[] Baselines =
     {
         ("sa_list_tickers", """{"limit":5,"includeMetadataSummary":true}"""),
+        ("sa_query_knowledge", """{"mode":"saved_queries","limit":1}"""),
         ("sa_search_tickers", """{"query":"MSFT","limit":5,"includeSnippets":true}"""),
         ("sa_list_ticker_groups", "{}"),
         ("sa_list_result_handles", "{}"),
@@ -589,6 +590,7 @@ public sealed class McpToolSweepTests : IDisposable
     [InlineData("sa_get_seasonality", """{"symbol":"MSFT","timeFrame":"D1","startMonth":4294967320}""")]
     [InlineData("sa_list_models", """{"limit":-1}""")]
     [InlineData("sa_list_models", """{"offset":-1}""")]
+    [InlineData("sa_query_knowledge", """{"mode":"saved_queries","offset":2147483648}""")]
     public async Task ANonsenseNumberIsRefusedAndNeverBecomesAnInternalError(string tool, string arguments)
     {
         var dispatcher = await StartAsync();

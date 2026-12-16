@@ -15,6 +15,7 @@ using Avalonia.Interactivity;
 using Avalonia.LogicalTree;
 using Avalonia.Media;
 using Avalonia.VisualTree;
+using Moq;
 using StockAnalyzer.Avalonia.Converters;
 using StockAnalyzer.Avalonia.Services;
 using StockAnalyzer.Avalonia.Tests.TestHelpers;
@@ -27,6 +28,8 @@ using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Models.Settings;
+using StockAnalyzer.Core.ReadOnly;
+using StockAnalyzer.Core.ReadOnly.Search;
 using StockAnalyzer.Core.Services;
 using Xunit;
 
@@ -35,6 +38,336 @@ namespace StockAnalyzer.Avalonia.Tests.ViewModels;
 [Collection("LocalizationSharedState")]
 public sealed class DslWorkbenchViewModelTests
 {
+    [Fact]
+    public async Task EffectiveDate_IsOptInAndExportsDatesAndCaveatOnlyWithBoundResults()
+    {
+        var provider = new WorkbenchExternalProvider();
+        using var vm = EffectiveDateWorkbench(provider);
+        Assert.True(vm.CanUseEffectiveDate);
+        Assert.False(vm.EffectiveDateEnabled);
+        vm.ExpressionRows[0].ExpressionText = "2+2";
+        await vm.RunBatchCommand.ExecuteAsync(null);
+        Assert.Equal(4m, vm.ExpressionRows[0].ScalarValue);
+        Assert.Equal(0, provider.Calls);
+        Assert.False(vm.HasEffectiveDateResults);
+
+        AddEffectiveDate(vm, "relation");
+        Assert.Single(vm.EffectiveDateBindings);
+        Assert.Equal(0, provider.Calls);
+        vm.ExpressionRows[0].ExpressionText = "relation * 2";
+        await vm.RunBatchCommand.ExecuteAsync(null);
+        Assert.Equal(0.5m, vm.ExpressionRows[0].ScalarValue);
+        Assert.True(vm.HasEffectiveDateResults);
+        Assert.Contains("ratio", vm.EffectiveDateResultSummary, StringComparison.Ordinal);
+        Assert.Contains("2026-04-01", vm.EffectiveDateResultSummary, StringComparison.Ordinal);
+        Assert.Contains("2026-03-31", vm.EffectiveDateResultSummary, StringComparison.Ordinal);
+        Assert.Equal(1, provider.Calls);
+
+        string dir = Path.Combine(Path.GetTempPath(), $"sa_pit_exp_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string csv = Path.Combine(dir, "result.csv");
+            string json = Path.Combine(dir, "result.json");
+            Assert.False(await vm.ExportResultsToFileAsync(csv));
+            Assert.False(File.Exists(csv));
+            Assert.True(await vm.ExportResultsToFileAsync(json), vm.ImportExportMessage);
+            using (JsonDocument result = JsonDocument.Parse(await File.ReadAllTextAsync(json)))
+            {
+                JsonElement provenance = result.RootElement.GetProperty("effectiveDatePit");
+                Assert.Equal("Effective-Date PIT", provenance.GetProperty("classification").GetString());
+                Assert.Contains("March 31 but published May 15", provenance.GetProperty("availabilityCaveat").GetString()!, StringComparison.Ordinal);
+                JsonElement binding = Assert.Single(provenance.GetProperty("bindings").EnumerateArray());
+                Assert.Equal("2026-04-01", binding.GetProperty("requestedEffectiveDate").GetString());
+                Assert.Equal("2026-03-31", binding.GetProperty("selectedEffectiveDate").GetString());
+                Assert.False(binding.TryGetProperty("publicationDate", out _));
+                JsonElement row = Assert.Single(result.RootElement.GetProperty("results").EnumerateArray());
+                Assert.Equal("relation * 2", row.GetProperty("expression").GetString());
+                Assert.Equal(0.5m, row.GetProperty("scalarValue").GetDecimal());
+            }
+
+            vm.EffectiveDateEnabled = false;
+            vm.ExpressionRows[0].ExpressionText = "3+3";
+            await vm.RunBatchCommand.ExecuteAsync(null);
+            Assert.Equal(6m, vm.ExpressionRows[0].ScalarValue);
+            Assert.False(vm.HasEffectiveDateResults);
+            Assert.Equal(1, provider.Calls);
+            Assert.True(await vm.ExportResultsToFileAsync(csv), vm.ImportExportMessage);
+            Assert.True(await vm.ExportResultsToFileAsync(json), vm.ImportExportMessage);
+            using JsonDocument legacy = JsonDocument.Parse(await File.ReadAllTextAsync(json));
+            Assert.False(legacy.RootElement.TryGetProperty("effectiveDatePit", out _));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task EffectiveDate_UsesCoreVariableAdmissionBeforeAnyExternalReads()
+    {
+        var provider = new WorkbenchExternalProvider();
+        using var vm = EffectiveDateWorkbench(provider);
+        AddEffectiveDate(vm, "external");
+        for (int i = 0; i < CalculatorLimits.DefaultMaxInputVariables; i++)
+        {
+            vm.ScalarVariables.Add(new DslScalarVariableItem { Name = $"v{i}", ValueText = "0" });
+        }
+
+        await vm.RunBatchCommand.ExecuteAsync(null);
+        Assert.True(vm.HasBudgetExceededWarning);
+        Assert.Contains("51", vm.StatusMessage, StringComparison.Ordinal);
+        Assert.Contains("50", vm.StatusMessage, StringComparison.Ordinal);
+        Assert.False(vm.HasEffectiveDateResults);
+
+        vm.ScalarVariables.Clear();
+        vm.ScalarVariables.Add(new DslScalarVariableItem { Name = "external", ValueText = "0" });
+        await vm.RunBatchCommand.ExecuteAsync(null);
+        Assert.False(vm.HasBudgetExceededWarning);
+        Assert.Contains("duplicate", vm.StatusMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, provider.Calls);
+    }
+
+    [Fact]
+    public async Task EffectiveDate_UsesStandalonePurposeAndExistingCancellation()
+    {
+        var blocked = new BlockingEffectiveDateService();
+        using var vm = new DslWorkbenchViewModel(new DslExecutionService(), effectiveDateExecutionService: blocked);
+        AddEffectiveDate(vm, "external");
+        Task run = vm.RunBatchCommand.ExecuteAsync(null);
+        var request = await blocked.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(DslEffectiveDatePurpose.StandaloneWorkbench, request.Purpose);
+        Assert.Single(request.Bindings);
+        vm.CancelBatchCommand.Execute(null);
+        await run.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(vm.IsRunning);
+        Assert.Contains("cancelled", vm.StatusMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.False(vm.HasEffectiveDateResults);
+    }
+
+    [Theory]
+    [InlineData("expression")]
+    [InlineData("scalar")]
+    [InlineData("array")]
+    [InlineData("date")]
+    [InlineData("dateForm")]
+    [InlineData("toggle")]
+    public async Task EffectiveDate_StaleResultCannotBeDisplayedOrExportedAfterInputChanges(string edit)
+    {
+        var provider = new WorkbenchExternalProvider();
+        using var vm = EffectiveDateWorkbench(provider);
+        AddEffectiveDate(vm, "external");
+        vm.ScalarVariables.Add(new DslScalarVariableItem { Name = "amount", ValueText = "2" });
+        vm.ExpressionRows[0].ExpressionText = "external+amount";
+        await vm.RunBatchCommand.ExecuteAsync(null);
+        Assert.Equal(2.25m, vm.ExpressionRows[0].ScalarValue);
+        Assert.True(vm.HasEffectiveDateResults);
+
+        switch (edit)
+        {
+            case "expression": vm.ExpressionRows[0].ExpressionText = "external+amount+1"; break;
+            case "scalar": vm.ScalarVariables[0].ValueText = "3"; break;
+            case "array": vm.ArrayVariables.Add(new DslArrayVariableItem("seq", new[] { 1m, 2m })); break;
+            case "date":
+                vm.EffectiveDateAsOfText = "2026-04-09";
+                var binding = vm.EffectiveDateBindings[0];
+                vm.EffectiveDateBindings[0] = binding with { Lookup = binding.Lookup with { AsOf = new(2026, 4, 9) } };
+                break;
+            case "dateForm": vm.EffectiveDateAsOfText = "2026-04-09"; break;
+            case "toggle": vm.EffectiveDateEnabled = false; break;
+            default: throw new InvalidOperationException(edit);
+        }
+
+        Assert.False(vm.HasEffectiveDateResults);
+        Assert.False(vm.ExpressionRows[0].HasEvaluated);
+        string path = Path.Combine(Path.GetTempPath(), $"sa_pit_stale_{Guid.NewGuid():N}.json");
+        try
+        {
+            Assert.False(await vm.ExportResultsToFileAsync(path));
+            Assert.False(File.Exists(path));
+            Assert.Contains("run", vm.ImportExportMessage, StringComparison.OrdinalIgnoreCase);
+            if (edit == "toggle") vm.ExpressionRows[0].ExpressionText = "3+3";
+            await vm.RunBatchCommand.ExecuteAsync(null);
+            Assert.True(await vm.ExportResultsToFileAsync(path), vm.ImportExportMessage);
+            using var exported = JsonDocument.Parse(await File.ReadAllTextAsync(path));
+            Assert.Equal(edit != "toggle", exported.RootElement.TryGetProperty("effectiveDatePit", out var pit));
+            JsonElement row = Assert.Single(exported.RootElement.GetProperty("results").EnumerateArray());
+            Assert.Equal(vm.ExpressionRows[0].ExpressionText, row.GetProperty("expression").GetString());
+            Assert.Equal(edit switch { "expression" or "scalar" => 3.25m, "toggle" => 6m, _ => 2.25m },
+                row.GetProperty("scalarValue").GetDecimal());
+            if (edit != "toggle")
+            {
+                string requestedDate = edit == "date" ? "2026-04-09" : "2026-04-01";
+                Assert.Equal(requestedDate, Assert.Single(pit.GetProperty("bindings").EnumerateArray())
+                    .GetProperty("requestedEffectiveDate").GetString());
+            }
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task EffectiveDate_StaleInflightResultIsRejectedEvenWhenTheInputWasRestored()
+    {
+        var provider = new WorkbenchExternalProvider();
+        using var vm = EffectiveDateWorkbench(provider);
+        AddEffectiveDate(vm, "external");
+        var item = new DslScalarVariableItem { Name = "amount", ValueText = "2" };
+        vm.ScalarVariables.Add(item);
+        vm.ExpressionRows[0].ExpressionText = "external+amount";
+        await vm.RunBatchCommand.ExecuteAsync(null);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        provider.Override = async (_, ct) =>
+        {
+            started.TrySetResult();
+            await release.Task.WaitAsync(ct);
+            return WorkbenchExternalProvider.VerifiedResult;
+        };
+
+        Task run = vm.RunBatchCommand.ExecuteAsync(null);
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            item.ValueText = "3";
+            item.ValueText = "2";
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        await run.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(vm.HasEffectiveDateResults);
+        Assert.False(vm.ExpressionRows[0].HasEvaluated);
+        Assert.Contains("again", vm.StatusMessage, StringComparison.OrdinalIgnoreCase);
+        provider.Override = null;
+        await vm.RunBatchCommand.ExecuteAsync(null);
+        Assert.Equal(2.25m, vm.ExpressionRows[0].ScalarValue);
+        Assert.True(vm.HasEffectiveDateResults);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EffectiveDate_StalePreviousSuccessIsNotExportableAfterFailureOrCancellation(bool cancel)
+    {
+        var provider = new WorkbenchExternalProvider();
+        using var vm = EffectiveDateWorkbench(provider);
+        AddEffectiveDate(vm, "external");
+        vm.ExpressionRows[0].ExpressionText = "external";
+        await vm.RunBatchCommand.ExecuteAsync(null);
+        Assert.True(vm.HasEffectiveDateResults);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        provider.Override = async (_, ct) =>
+        {
+            entered.TrySetResult();
+            if (cancel) await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            return new ExternalSearchDatasetLookupResult(ExternalDatasetLookupStatus.DataSourceUnreadable, ExternalDatasetValueKind.None);
+        };
+
+        Task run = vm.RunBatchCommand.ExecuteAsync(null);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (cancel) vm.CancelBatchCommand.Execute(null);
+        await run.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(vm.HasEffectiveDateResults);
+        Assert.False(vm.ExpressionRows[0].HasEvaluated);
+        string path = Path.Combine(Path.GetTempPath(), $"sa_pit_failed_{Guid.NewGuid():N}.json");
+        try
+        {
+            Assert.False(await vm.ExportResultsToFileAsync(path));
+            Assert.False(File.Exists(path));
+            provider.Override = null;
+            await vm.RunBatchCommand.ExecuteAsync(null);
+            Assert.True(await vm.ExportResultsToFileAsync(path), vm.ImportExportMessage);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task EffectiveDate_ExpressionFailureCannotExportPriorEvidence()
+    {
+        var provider = new WorkbenchExternalProvider();
+        using var vm = EffectiveDateWorkbench(provider);
+        AddEffectiveDate(vm, "external");
+        vm.ExpressionRows[0].ExpressionText = "external";
+        await vm.RunBatchCommand.ExecuteAsync(null);
+        Assert.True(vm.HasEffectiveDateResults);
+
+        vm.ExpressionRows[0].ExpressionText = "external/0";
+        await vm.RunBatchCommand.ExecuteAsync(null);
+        Assert.True(vm.ExpressionRows[0].HasEvaluated);
+        Assert.False(vm.ExpressionRows[0].IsOk);
+        Assert.False(vm.HasEffectiveDateResults);
+        string path = Path.Combine(Path.GetTempPath(), $"sa_pit_row_error_{Guid.NewGuid():N}.json");
+        try
+        {
+            Assert.False(await vm.ExportResultsToFileAsync(path));
+            Assert.False(File.Exists(path));
+            vm.ExpressionRows[0].ExpressionText = "external+1";
+            await vm.RunBatchCommand.ExecuteAsync(null);
+            Assert.Equal(1.25m, vm.ExpressionRows[0].ScalarValue);
+            Assert.True(await vm.ExportResultsToFileAsync(path), vm.ImportExportMessage);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    private static DslWorkbenchViewModel EffectiveDateWorkbench(WorkbenchExternalProvider provider)
+    {
+        var source = new Mock<IReadOnlyMarketDataSource>(MockBehavior.Strict);
+        source.Setup(api => api.GetVerifiedRegisteredTickersAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new[] { "7203-T" });
+        return new DslWorkbenchViewModel(new DslExecutionService(externalDatasetProvider: provider, registeredTickerSource: source.Object));
+    }
+
+    private static void AddEffectiveDate(DslWorkbenchViewModel vm, string name)
+    {
+        vm.EffectiveDateEnabled = true;
+        vm.EffectiveDateVariableName = name;
+        vm.EffectiveDateSymbol = "7203.T";
+        vm.EffectiveDateDataset = KnowledgeExternalDatasetProvider.SearchRelationsDataset;
+        vm.EffectiveDateField = "outbound_max:supplier:ratio";
+        vm.EffectiveDateAsOfText = "2026-04-01";
+        vm.AddEffectiveDateBindingCommand.Execute(null);
+    }
+
+    private sealed class BlockingEffectiveDateService : IDslEffectiveDateExecutionService
+    {
+        public TaskCompletionSource<DslEffectiveDateExecutionRequest> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task<DslEffectiveDateExecutionResult> EvaluateWithEffectiveDateAsync(
+            DslEffectiveDateExecutionRequest request, CancellationToken cancellationToken = default)
+        {
+            Started.TrySetResult(request);
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            throw new InvalidOperationException("Expected cancellation");
+        }
+    }
+
+    private sealed class WorkbenchExternalProvider : IExternalSearchDatasetProvider
+    {
+        public static ExternalSearchDatasetLookupResult VerifiedResult => new(
+            ExternalDatasetLookupStatus.Ok, ExternalDatasetValueKind.Decimal, 0.25m, "ratio",
+            EffectiveAsOf: new DateOnly(2026, 3, 31));
+
+        public int Calls { get; private set; }
+        public Func<ExternalSearchDatasetLookupRequest, CancellationToken, ValueTask<ExternalSearchDatasetLookupResult>>? Override { get; set; }
+
+        public ValueTask<ExternalSearchDatasetLookupResult> TryGetValueAsync(
+            in ExternalSearchDatasetLookupRequest request, CancellationToken cancellationToken = default)
+        {
+            Calls++;
+            return Override is { } read ? read(request, cancellationToken) : ValueTask.FromResult(VerifiedResult);
+        }
+    }
+
     private sealed class StubDataService : IDataService
     {
         private readonly Func<string, IReadOnlyList<CandleData>> _factory;

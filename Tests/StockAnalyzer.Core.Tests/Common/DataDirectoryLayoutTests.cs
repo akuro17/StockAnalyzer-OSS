@@ -51,6 +51,7 @@ public sealed class DataDirectoryLayoutTests : IDisposable
         Assert.Contains(PathDiscovery.FundamentalsFolderName, DataDirectoryLayout.RequiredRelativeDirectories);
         Assert.Contains(PathDiscovery.NotesFolderName, DataDirectoryLayout.RequiredRelativeDirectories);
         Assert.Contains(PathDiscovery.PortfoliosFolderName, DataDirectoryLayout.RequiredRelativeDirectories);
+        Assert.Contains(PathDiscovery.SearchFolderName, DataDirectoryLayout.RequiredRelativeDirectories);
         Assert.Contains(PredictionMonitoringSettings.DataFolderName, DataDirectoryLayout.RequiredRelativeDirectories);
         Assert.Contains(RlFiles.TrainingFolder + "/" + RlFiles.RlFolder, DataDirectoryLayout.RequiredRelativeDirectories);
         Assert.Contains(RlFiles.TrainingFolder + "/" + RlPortfolioContract.ArtifactFolder, DataDirectoryLayout.RequiredRelativeDirectories);

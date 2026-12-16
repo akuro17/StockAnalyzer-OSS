@@ -61,7 +61,7 @@ public sealed class CalculatorIndicatorBindingCatalogTests
         Assert.Equal(
             DslIndicatorBindingCatalog.Rows.Select(r => r.FunctionName),
             DslIndicatorBindingCatalog.FunctionInfos.Select(f => f.Name));
-        Assert.Equal(796 + DslIndicatorBindingCatalog.ExtendedFunctionInfos.Count, functions.Count);
+        Assert.Equal(796 + DslIndicatorBindingCatalog.ExtendedFunctionInfos.Count + 29, functions.Count);
     }
 
     [Fact]

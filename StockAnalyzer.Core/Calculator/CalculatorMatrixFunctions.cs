@@ -863,6 +863,7 @@ internal static partial class CalculatorMatrixFunctions
 
     internal static DslEvalOutcome NarrowArrayResult(scoped ReadOnlySpan<double> raw, int position, string name, ref DslArrayArena arena)
     {
+        int savedCursor = arena.Cursor;
         if (!arena.TryAllocate(raw.Length, out DslArrayHandle handle, out Span<decimal> dst))
         {
             return FailMath(MathErrorCode.BudgetExceeded, position, name);
@@ -873,6 +874,7 @@ internal static partial class CalculatorMatrixFunctions
             MathResult<decimal> narrowed = DslElementaryMath.NarrowDouble(raw[i]);
             if (!narrowed.IsOk)
             {
+                arena.RestoreCursor(savedCursor);
                 return FailMath(narrowed.Error, position, name);
             }
 

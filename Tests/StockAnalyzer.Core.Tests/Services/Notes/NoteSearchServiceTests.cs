@@ -9,6 +9,7 @@ using Xunit;
 
 namespace StockAnalyzer.Core.Tests.Services.Notes;
 
+#pragma warning disable CS0618
 public class NoteSearchServiceTests
 {
     private static string CreateIsolatedTempDirectory()
@@ -242,3 +243,4 @@ public class NoteSearchServiceTests
         }
     }
 }
+#pragma warning restore CS0618

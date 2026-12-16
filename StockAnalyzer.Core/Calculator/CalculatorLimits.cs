@@ -11,6 +11,10 @@ namespace StockAnalyzer.Core.Calculator;
 /// </summary>
 public sealed record CalculatorLimits
 {
+    // Shared input-variable policy for opt-in external binding and the MCP numeric input configuration.
+    // The standalone pure evaluator and legacy local requests do not acquire this admission cap.
+    public const int DefaultMaxInputVariables = 50;
+    public const int MaxAllowedInputVariables = 200;
     public const int MaxAllowedExpressionChars = 4096;
     public const int MaxAllowedTokens = 2048;
     public const int MaxAllowedNestingDepth = 64;

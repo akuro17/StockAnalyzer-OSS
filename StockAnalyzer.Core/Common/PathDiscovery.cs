@@ -30,6 +30,7 @@ public static class PathDiscovery
     internal const string IndicatorDefaultsFolderName = "IndicatorDefaults";
     public const string ExportsFolderName = "Exports";
     public const string ChartExportsFolderName = "Charts";
+    public const string SearchFolderName = "Search";
     internal const string SourceIndicatorsFolderName = "SourceIndicators";
     internal const string DynamicPeriodDriversFolderName = "DynamicPeriodDrivers";
     internal const string TemplatesFolderName = "Templates";

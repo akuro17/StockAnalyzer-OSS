@@ -20,6 +20,7 @@ using StockAnalyzer.Core.Models.Notes;
 using StockAnalyzer.Core.Models.Training;
 using StockAnalyzer.Core.Models.Watchlist;
 using StockAnalyzer.Core.Services;
+using StockAnalyzer.Core.Services.Search.Indexing;
 using Xunit;
 using static StockAnalyzer.TestSupport.TestDataStorageState;
 using static StockAnalyzer.Avalonia.Tests.TestHelpers.NoteTimelineTestFixture;
@@ -64,7 +65,8 @@ public sealed class ReadOnlyFeatureDisablingTests
     // ---- ticker sync and the master list ----------------------------------------------------------------------
 
     private static TickerListViewModel NewTickerList(
-        IDataStorageState? state, Mock<IDialogService>? dialog = null, Mock<IMarketDataProvider>? market = null, Mock<IWatchlistManager>? watchlistMock = null)
+        IDataStorageState? state, Mock<IDialogService>? dialog = null, Mock<IMarketDataProvider>? market = null,
+        Mock<IWatchlistManager>? watchlistMock = null, KnowledgeImportService? knowledgeImportService = null)
     {
         var watchlist = watchlistMock ?? new Mock<IWatchlistManager>();
         watchlist.Setup(w => w.GetAllProfiles()).Returns(new List<WatchlistProfile>());
@@ -79,7 +81,21 @@ public sealed class ReadOnlyFeatureDisablingTests
             new TickerImportService(NullLogger<TickerImportService>.Instance),
             new Mock<IChartSettingsManager>().Object,
             NullLogger<TickerListViewModel>.Instance,
-            dataStorageState: state);
+            dataStorageState: state,
+            knowledgeImportService: knowledgeImportService);
+    }
+
+    [Fact]
+    public void TickerList_SearchRelationImportRequiresWritableStorageAndAnInjectedService()
+    {
+        var importer = new KnowledgeImportService();
+        using var writable = NewTickerList(WritableState(), knowledgeImportService: importer);
+        using var readOnly = NewTickerList(ReadOnlyState(), knowledgeImportService: importer);
+        using var withoutService = NewTickerList(WritableState());
+
+        Assert.True(writable.ImportSearchRelationsCommand.CanExecute(null));
+        Assert.False(readOnly.ImportSearchRelationsCommand.CanExecute(null));
+        Assert.False(withoutService.ImportSearchRelationsCommand.CanExecute(null));
     }
 
     [Fact]

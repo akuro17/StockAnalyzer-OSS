@@ -1,0 +1,60 @@
+[
+  {
+    "id": "preset:supply_chain_upstream",
+    "name": "Supply Chain Upstream Partners",
+    "description": "Find companies mentioning upstream suppliers, materials, or semiconductor equipment.",
+    "templateType": "SearchQuery",
+    "schemaVersion": 1,
+    "isSystem": true,
+    "isFavorite": false,
+    "querySyntax": "advanced",
+    "queryText": "\u534a\u5c0e\u4f53 NEAR/20 \u88fd\u9020\u88c5\u7f6e",
+    "searchFields": [
+      "longBusinessSummary",
+      "shortName",
+      "longName",
+      "sector",
+      "industry",
+      "tag"
+    ],
+    "matchMode": "All",
+    "sortBy": "relevance"
+  },
+  {
+    "id": "preset:ai_datacenter_power",
+    "name": "AI Datacenter & Power Infrastructure",
+    "description": "Find companies tied to AI datacenter, power grid, or cooling infrastructure.",
+    "templateType": "SearchQuery",
+    "schemaVersion": 1,
+    "isSystem": true,
+    "isFavorite": false,
+    "querySyntax": "advanced",
+    "queryText": "\"\u30c7\u30fc\u30bf\u30bb\u30f3\u30bf\u30fc\" NEAR/30 \u96fb\u529b",
+    "searchFields": [
+      "longBusinessSummary",
+      "shortName",
+      "longName",
+      "tag"
+    ],
+    "matchMode": "All",
+    "sortBy": "relevance"
+  },
+  {
+    "id": "preset:fx_export_sensitivity",
+    "name": "FX Export Sensitivity",
+    "description": "Find companies mentioning overseas sales or foreign exchange exposure.",
+    "templateType": "SearchQuery",
+    "schemaVersion": 1,
+    "isSystem": true,
+    "isFavorite": false,
+    "querySyntax": "advanced",
+    "queryText": "\u70ba\u66ff NEAR/20 \u6d77\u5916",
+    "searchFields": [
+      "longBusinessSummary",
+      "tag",
+      "notes"
+    ],
+    "matchMode": "All",
+    "sortBy": "relevance"
+  }
+]

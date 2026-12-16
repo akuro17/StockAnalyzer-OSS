@@ -16,6 +16,7 @@ namespace StockAnalyzer.Core.Services.Notes;
 /// native arbitrary-substring match, so "部分一致" is implemented as prefix matching - a known,
 /// deliberate v1 simplification).
 /// </summary>
+[Obsolete("Unused legacy SQLite FTS5 search service. Kept isolated from DI to preserve Read-Only invariants; use TickerSearchEngine instead.")]
 public sealed class NoteSearchService
 {
     private readonly NoteDatabaseConnectionManager _connectionManager;

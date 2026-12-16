@@ -4,6 +4,7 @@ using System.Collections.ObjectModel;
 using System.Linq;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using StockAnalyzer.Core.Models.Portfolio;
 
 namespace StockAnalyzer.Avalonia.ViewModels.Dialogs;
 
@@ -22,21 +23,29 @@ public partial class BulkTagEditViewModel : ViewModelBase
     [RelayCommand]
     private void SelectTag(string? tag)
     {
-        if (string.IsNullOrEmpty(tag)) return;
+        if (string.IsNullOrWhiteSpace(tag)) return;
 
+        string normalizedTag = tag.Trim();
         if (string.IsNullOrWhiteSpace(BulkTagInput))
         {
-            BulkTagInput = tag;
+            BulkTagInput = normalizedTag;
         }
         else
         {
-            var existing = BulkTagInput.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
-                .Select(t => t.Trim())
-                .ToList();
-
-            if (!existing.Contains(tag, StringComparer.OrdinalIgnoreCase))
+            var existing = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (ReadOnlySpan<char> token in new TagTokenEnumerator(BulkTagInput.AsSpan()))
             {
-                existing.Add(tag);
+                string trimmed = token.ToString();
+                if (seen.Add(trimmed))
+                {
+                    existing.Add(trimmed);
+                }
+            }
+
+            if (seen.Add(normalizedTag))
+            {
+                existing.Add(normalizedTag);
                 BulkTagInput = string.Join(", ", existing);
             }
         }

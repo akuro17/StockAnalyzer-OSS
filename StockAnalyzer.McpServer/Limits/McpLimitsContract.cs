@@ -1,3 +1,4 @@
+using StockAnalyzer.Core.Calculator;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Analysis;
@@ -114,7 +115,7 @@ public static class McpLimitsContract
         Band(nameof(McpLimits.MaxReturnedClosedPositions), limits.MaxReturnedClosedPositions, 1, 1000);
         Band(nameof(McpLimits.MaxReturnedTransactions), limits.MaxReturnedTransactions, 1, 1000);
         Band(nameof(McpLimits.MaxCalculatorExpressions), limits.MaxCalculatorExpressions, 1, 100);
-        Band(nameof(McpLimits.MaxCalculatorVariables), limits.MaxCalculatorVariables, 1, 200);
+        Band(nameof(McpLimits.MaxCalculatorVariables), limits.MaxCalculatorVariables, 1, CalculatorLimits.MaxAllowedInputVariables);
         Band(nameof(McpLimits.MaxCatalystHorizonDays), limits.MaxCatalystHorizonDays, 1, 3650);
         Band(nameof(McpLimits.MaxPivotStrength), limits.MaxPivotStrength, 1, 500);
         Band(nameof(McpLimits.MaxComparisonTargets), limits.MaxComparisonTargets, 1, WatchlistConstants.MaxRelativePerformanceTargets);

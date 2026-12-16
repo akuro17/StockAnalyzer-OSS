@@ -46,6 +46,7 @@ public static class DataDirectoryLayout
             PathDiscovery.PortfoliosFolderName,
             PredictionMonitoringSettings.DataFolderName,
             GetScreeningFolderRelativePath(),
+            PathDiscovery.SearchFolderName,
             PathDiscovery.SourceIndicatorsFolderName,
             PathDiscovery.TemplatesFolderName,
         };

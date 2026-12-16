@@ -424,9 +424,16 @@ public class ParquetMarketDataProvider : IMarketDataProvider
     /// Reads the configured master ticker list without ever falling back to a directory crawl.
     /// Fails closed with <see cref="DataUnavailableException"/> when the file cannot be used.
     /// </summary>
-    public async Task<IReadOnlyList<string>> GetRegisteredTickersAsync()
+    public Task<IReadOnlyList<string>> GetRegisteredTickersAsync()
+        => ReadRegisteredTickersAsync(requireVerifiedEntries: false, CancellationToken.None);
+
+    internal Task<IReadOnlyList<string>> GetVerifiedRegisteredTickersAsync(CancellationToken cancellationToken)
+        => ReadRegisteredTickersAsync(requireVerifiedEntries: true, cancellationToken);
+
+    private async Task<IReadOnlyList<string>> ReadRegisteredTickersAsync(
+        bool requireVerifiedEntries, CancellationToken cancellationToken)
     {
-        using (await _dbManager.AcquireLockAsync("GetAvailableTickers"))
+        using (await _dbManager.AcquireLockAsync("GetAvailableTickers", cancellationToken).ConfigureAwait(false))
         {
             if (string.IsNullOrEmpty(_tickerListPath))
             {
@@ -440,8 +447,12 @@ public class ParquetMarketDataProvider : IMarketDataProvider
 
             try
             {
-                var json = await File.ReadAllTextAsync(_tickerListPath);
-                return ParseMasterTickerList(json, _tickerListPath);
+                var json = await File.ReadAllTextAsync(_tickerListPath, cancellationToken).ConfigureAwait(false);
+                return ParseMasterTickerList(json, _tickerListPath, requireVerifiedEntries, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
             }
             catch (DataUnavailableException)
             {
@@ -455,7 +466,8 @@ public class ParquetMarketDataProvider : IMarketDataProvider
         }
     }
 
-    private IReadOnlyList<string> ParseMasterTickerList(string json, string path)
+    private IReadOnlyList<string> ParseMasterTickerList(
+        string json, string path, bool requireVerifiedEntries = false, CancellationToken cancellationToken = default)
     {
         List<string>? rawList;
         try
@@ -476,11 +488,25 @@ public class ParquetMarketDataProvider : IMarketDataProvider
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var raw in rawList)
         {
-            if (string.IsNullOrWhiteSpace(raw)) continue;
+            cancellationToken.ThrowIfCancellationRequested();
             if (!TryNormalizePlainCanonicalSymbol(raw, out var normalized))
             {
-                _logger.LogWarning("Ignored unsafe ticker symbol '{Symbol}' in master ticker list.", raw.Trim());
+                if (requireVerifiedEntries)
+                {
+                    throw new DataUnavailableException("The master ticker list contains an invalid registered symbol.");
+                }
+
+                if (!string.IsNullOrWhiteSpace(raw))
+                {
+                    _logger.LogWarning("Ignored unsafe ticker symbol '{Symbol}' in master ticker list.", raw.Trim());
+                }
+
                 continue;
+            }
+
+            if (requireVerifiedEntries && !TickerSymbol.TryCanonicalizeNonSynthetic(normalized, out _))
+            {
+                throw new DataUnavailableException("The master ticker list contains an invalid registered symbol.");
             }
             if (seen.Add(normalized))
             {

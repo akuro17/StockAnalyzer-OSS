@@ -144,15 +144,37 @@ public static class NormalityAndTailMath
     }
 
     /// <summary>The formula of <see cref="ProbabilisticSharpeRatio(in WindowMoments)"/> for given figures: sharpe ratio, sample skewness, sample excess kurtosis and count.</summary>
-    public static double ProbabilisticSharpeRatio(double sharpeRatio, double skewness, double excessKurtosis, int count)
+    public static double ProbabilisticSharpeRatio(double sharpeRatio, double skewness, double excessKurtosis, int count) =>
+        ProbabilisticSharpeRatio(sharpeRatio, 0.0, skewness, excessKurtosis, count);
+
+    /// <summary>
+    /// Probabilistic Sharpe Ratio against an explicit per-bar <paramref name="benchmarkSharpe"/>:
+    /// <c>Phi((SR - SR*) sqrt(n - 1) / sqrt(1 - G1 SR + (G2 + 2) SR^2 / 4))</c>.
+    /// </summary>
+    public static double ProbabilisticSharpeRatio(double sharpeRatio, double benchmarkSharpe, double skewness, double excessKurtosis, int count)
     {
+        if (!double.IsFinite(sharpeRatio) || !double.IsFinite(benchmarkSharpe) || !double.IsFinite(skewness) || !double.IsFinite(excessKurtosis))
+        {
+            return double.NaN;
+        }
+
         double radicand = 1.0 - (skewness * sharpeRatio) + ((excessKurtosis + 2.0) / 4.0 * sharpeRatio * sharpeRatio);
         if (!double.IsFinite(radicand) || !(radicand > ReturnStatistics.VarianceEpsilon) || count < 2)
         {
             return double.NaN;
         }
 
-        double statistic = sharpeRatio * Math.Sqrt(count - 1.0) / Math.Sqrt(radicand);
+        double statistic = (sharpeRatio - benchmarkSharpe) * Math.Sqrt(count - 1.0) / Math.Sqrt(radicand);
+        if (double.IsPositiveInfinity(statistic))
+        {
+            return 1.0;
+        }
+
+        if (double.IsNegativeInfinity(statistic))
+        {
+            return 0.0;
+        }
+
         return double.IsFinite(statistic) ? SpecialFunctionsMath.NormalCdf(statistic) : double.NaN;
     }
 }

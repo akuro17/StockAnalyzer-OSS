@@ -47,7 +47,7 @@ public sealed record DslFunctionMetadata(
 /// Single source of truth metadata catalog covering every function in <see cref="ExpressionCalculator.Functions"/>.
 /// Return kinds delegate directly to <see cref="ExpressionCalculator.GetFunctionReturnKind"/> (<see cref="CalculatorArrayFunctions.ReturnsArray"/>).
 /// </summary>
-public static class DslFunctionMetadataCatalog
+public static partial class DslFunctionMetadataCatalog
 {
     private static readonly FrozenDictionary<string, DslFunctionMetadata> ByName = BuildCatalog();
 
@@ -68,7 +68,7 @@ public static class DslFunctionMetadataCatalog
 
     private static FrozenDictionary<string, DslFunctionMetadata> BuildCatalog()
     {
-        var map = new Dictionary<string, DslFunctionMetadata>(1051, StringComparer.Ordinal);
+        var map = new Dictionary<string, DslFunctionMetadata>(1080, StringComparer.Ordinal);
 
         void Add(string name, DslFunctionCategory cat, string summary, string example)
         {
@@ -1079,6 +1079,8 @@ public static class DslFunctionMetadataCatalog
         Add("if_eq", DslFunctionCategory.ActivationsAndConditionals, "Returns whenTrue if a == b (within optional eps) else whenFalse.", "if_eq(1.001, 1.0, 1, 0, 0.01)");
         Add("step", DslFunctionCategory.ActivationsAndConditionals, "Heaviside step: 1 if x >= 0 else 0.", "step(0)");
         Add("has_flag", DslFunctionCategory.ActivationsAndConditionals, "1 if bitIndex is set in integer flags, else 0.", "has_flag(5, 2)");
+
+        AddV12Entries(Add);
 
         return map.ToFrozenDictionary(StringComparer.Ordinal);
     }

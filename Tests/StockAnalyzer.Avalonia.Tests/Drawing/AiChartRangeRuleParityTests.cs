@@ -11,11 +11,10 @@ using Xunit;
 namespace StockAnalyzer.Avalonia.Tests.Drawing;
 
 /// <summary>
-/// Plan 15, remediation M-2: the value ranges of the AI image panels (Core <see cref="AiChartPriceRange"/>) follow the application's own rules. The price range is compared with
-/// <see cref="ChartDataSnapshot"/> (candles plus overlay values, padded by pixels of the panel) and the oscillator range with <see cref="PanelValueRangeCalculator"/>, on the same
-/// bars and the same series, so a change of one rule without the other fails here. The chart side is given the chart's OWN padding constant
-/// (<see cref="ChartDataCoordinator.StandardPricePaddingPx"/>, internal for this purpose) and the image side uses <see cref="AiChartImageStyle.PricePaddingPx"/>, so a change of either
-/// constant is seen by the price cases, and both are pinned to the literal 10 below (owner decision E-1 = P-B).
+/// Plan 15, remediation M-2: the value ranges of the frozen AI image panels (Core <see cref="AiChartPriceRange"/>) follow the application's geometry.
+/// Price ranges use separate exact expectations for <see cref="ChartDataSnapshot"/> and the frozen image, because decimal operation order can round
+/// the final digit differently without changing the padding rule. The chart and image padding constants are both pinned to 10 pixels (owner decision E-1 = P-B).
+/// The oscillator ranges are still compared directly against <see cref="PanelValueRangeCalculator"/> on the same series.
 /// </summary>
 public sealed class AiChartRangeRuleParityTests
 {
@@ -74,42 +73,54 @@ public sealed class AiChartRangeRuleParityTests
         return (snapshot.MinPrice, snapshot.MaxPrice);
     }
 
-    public static IEnumerable<object?[]> PriceCases()
+    private static IEnumerable<(
+        string Name, (decimal Low, decimal High)[] Ranges, decimal?[]? Overlay,
+        (decimal Min, decimal Max) Desktop, (decimal Min, decimal Max) FrozenImage)> PriceCases()
     {
-        decimal?[] none = null!;
-        yield return new object?[] { "candles only", new (decimal, decimal)[] { (95m, 105m), (97m, 112m), (90m, 108m), (99m, 120m) }, none };
-        yield return new object?[]
-        {
-            "an overlay above and below the candles widens both sides",
-            new (decimal, decimal)[] { (95m, 105m), (97m, 112m), (90m, 108m), (99m, 120m) },
-            new decimal?[] { 80m, 100m, 130m, 101m },
-        };
-        yield return new object?[]
-        {
-            "warm-up gaps of an overlay count for nothing",
-            new (decimal, decimal)[] { (95m, 105m), (97m, 112m), (90m, 108m), (99m, 120m) },
-            new decimal?[] { null, null, 100m, 101m },
-        };
-        yield return new object?[]
-        {
-            "an overlay inside the candles changes nothing",
-            new (decimal, decimal)[] { (95m, 105m), (97m, 112m), (90m, 108m), (99m, 120m) },
-            new decimal?[] { 100m, 100m, 100m, 100m },
-        };
-        yield return new object?[] { "flat candles", new (decimal, decimal)[] { (50m, 50m), (50m, 50m), (50m, 50m) }, none };
-        yield return new object?[] { "a single bar", new (decimal, decimal)[] { (0.0003m, 0.0009m) }, none };
+        (decimal Low, decimal High)[] candleRanges = [(95m, 105m), (97m, 112m), (90m, 108m), (99m, 120m)];
+        // Image ranges are frozen golden literals. Desktop literals pin its own 10-pixel geometry
+        // without demanding that a different decimal operation order produce the same final digit.
+        yield return ("candles only", candleRanges, null, (88.75m, 121.25m), (88.75m, 121.25m));
+        yield return ("an overlay above and below the candles widens both sides", candleRanges, [80m, 100m, 130m, 101m],
+            (77.916666666666666666666666667m, 132.08333333333333333333333333m),
+            (77.916666666666666666666666666m, 132.08333333333333333333333333m));
+        yield return ("warm-up gaps of an overlay count for nothing", candleRanges, [null, null, 100m, 101m],
+            (88.75m, 121.25m), (88.75m, 121.25m));
+        yield return ("an overlay inside the candles changes nothing", candleRanges, [100m, 100m, 100m, 100m],
+            (88.75m, 121.25m), (88.75m, 121.25m));
+        yield return ("flat candles", [(50m, 50m), (50m, 50m), (50m, 50m)], null,
+            (49.958333333333333333333333333m, 50.041666666666666666666666667m),
+            (49.958333333333333333333333334m, 50.041666666666666666666666666m));
+        yield return ("a single bar", [(0.0003m, 0.0009m)], null, (0.000275m, 0.000925m), (0.000275m, 0.000925m));
+    }
+
+    public static IEnumerable<object?[]> DesktopPriceCases()
+        => PriceCases().Select(c => new object?[] { c.Name, c.Ranges, c.Overlay, c.Desktop.Min, c.Desktop.Max });
+
+    public static IEnumerable<object?[]> FrozenImagePriceCases()
+        => PriceCases().Select(c => new object?[] { c.Name, c.Ranges, c.Overlay, c.FrozenImage.Min, c.FrozenImage.Max });
+
+    [Theory]
+    [MemberData(nameof(DesktopPriceCases))]
+    public void TheDesktopPricePanelKeepsItsTenPixelGeometry(
+        string name, (decimal Low, decimal High)[] ranges, decimal?[]? overlay, decimal expectedMin, decimal expectedMax)
+    {
+        (_, List<CoreCandleData> appBars) = Bars(ranges);
+        (decimal actualMin, decimal actualMax) = ApplicationPriceRange(appBars, overlay);
+        Assert.True(actualMin == expectedMin && actualMax == expectedMax,
+            $"{name}: desktop expected {expectedMin}..{expectedMax}, got {actualMin}..{actualMax}.");
     }
 
     [Theory]
-    [MemberData(nameof(PriceCases))]
-    public void ThePricePanelRangeEqualsTheRangeTheChartComputesForTheSameBarsAndOverlay(string name, (decimal Low, decimal High)[] ranges, decimal?[]? overlay)
+    [MemberData(nameof(FrozenImagePriceCases))]
+    public void TheFrozenAiRecognitionV1PricePanelMatchesItsGoldenRange(
+        string name, (decimal Low, decimal High)[] ranges, decimal?[]? overlay, decimal expectedMin, decimal expectedMax)
     {
-        (List<CandleData> coreBars, List<CoreCandleData> appBars) = Bars(ranges);
-
-        (decimal appMin, decimal appMax) = ApplicationPriceRange(appBars, overlay);
-        (decimal imageMin, decimal imageMax) = AiChartPriceRange.Compute(coreBars, overlay is null ? null : new IReadOnlyList<decimal?>[] { overlay }, PanelHeight);
-
-        Assert.True(appMin == imageMin && appMax == imageMax, $"{name}: chart {appMin}..{appMax}, image {imageMin}..{imageMax}. If the padding differs: {PaddingChangedMessage}");
+        (List<CandleData> coreBars, _) = Bars(ranges);
+        (decimal actualMin, decimal actualMax) = AiChartPriceRange.Compute(
+            coreBars, overlay is null ? null : new IReadOnlyList<decimal?>[] { overlay }, PanelHeight);
+        Assert.True(actualMin == expectedMin && actualMax == expectedMax,
+            $"{name}: frozen AiRecognitionV1 expected {expectedMin}..{expectedMax}, got {actualMin}..{actualMax}.");
     }
 
     private static (decimal Min, decimal Max) ApplicationOscillatorRange(decimal?[] values, decimal? fixedMin, decimal? fixedMax, bool zeroBaseline)

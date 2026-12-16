@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using StockAnalyzer.Core.Models.Search;
 
 namespace StockAnalyzer.Core.Services.Search;
 
@@ -154,7 +155,73 @@ public enum TickerSearchMatchMode
 public enum TickerSearchSortBy
 {
     MatchCount,
-    Symbol
+    Symbol,
+    Relevance
+}
+
+public readonly record struct ZeroMatchDiagnosticOptions(
+    bool ScopeRestricted,
+    int UniverseCount,
+    bool NeedsMetadata,
+    string MetadataStatus,
+    bool NeedsNotes,
+    string? NotesStatus,
+    MetadataSnapshotIndexStatus IndexStatus,
+    int NonEmptyRequestedFieldCount,
+    bool CheckOutOfScope,
+    int FullRegisteredMatchCount,
+    bool AliasDictionaryLoaded,
+    int TotalUnregisteredCandidateCount)
+{
+    public bool HasIncompleteRequestedEvidence { get; init; }
+}
+
+public readonly record struct UnregisteredCandidateOptions(
+    bool IncludeCandidates,
+    int Limit = UnregisteredCandidateOptions.DefaultLimit)
+{
+    public const int DefaultLimit = 10;
+    public const int MaxLimit = 20;
+}
+
+public static class ZeroMatchReasonEvaluator
+{
+    /// <summary>
+    /// 5-step mutually exclusive predicate for ZeroMatchReason (Phase 2 Section 3.4).
+    /// Returns null when totalMatchCount &gt; 0.
+    /// </summary>
+    public static ZeroMatchReason? Evaluate(int totalMatchCount, in ZeroMatchDiagnosticOptions options)
+    {
+        if (totalMatchCount > 0)
+        {
+            return null;
+        }
+
+        if (options.ScopeRestricted && options.UniverseCount == 0)
+        {
+            return ZeroMatchReason.OutOfScope;
+        }
+
+        bool notesBroken = options.NeedsNotes && options.NotesStatus is "missing" or "busy" or "unavailable";
+        if ((options.NeedsMetadata && (!string.Equals(options.MetadataStatus, "ok", StringComparison.Ordinal)
+                || options.IndexStatus == MetadataSnapshotIndexStatus.UnavailableEmpty))
+            || notesBroken || options.HasIncompleteRequestedEvidence || options.NonEmptyRequestedFieldCount == 0)
+        {
+            return ZeroMatchReason.DataInsufficient;
+        }
+
+        if (options.ScopeRestricted && options.CheckOutOfScope && options.FullRegisteredMatchCount > 0)
+        {
+            return ZeroMatchReason.OutOfScope;
+        }
+
+        if (options.AliasDictionaryLoaded && options.TotalUnregisteredCandidateCount > 0)
+        {
+            return ZeroMatchReason.Unregistered;
+        }
+
+        return ZeroMatchReason.NotMentioned;
+    }
 }
 
 public enum TickerSearchQueryValidationError
@@ -170,7 +237,8 @@ public enum MetadataSnapshotIndexStatus
     MemoryRebuilt,
     DiskIndexHit,
     DiskIndexStaleFallback,
-    DiskIndexCorruptFallback
+    DiskIndexCorruptFallback,
+    UnavailableEmpty
 }
 
 public enum MetadataLongTextMode
@@ -264,7 +332,7 @@ public sealed record TickerSearchQueryParseResult(
 public sealed record MetadataSnapshotDiagnostics
 {
     private readonly DateTime? _maxMetadataLastUpdatedUtc;
-    private readonly DateTime _builtAtUtc;
+    private readonly DateTime? _builtAtUtc;
 
     public string DirectoryFingerprintSha256 { get; init; }
 
@@ -288,12 +356,12 @@ public sealed record MetadataSnapshotDiagnostics
         }
     }
 
-    public DateTime BuiltAtUtc
+    public DateTime? BuiltAtUtc
     {
         get => _builtAtUtc;
         init
         {
-            if (value.Kind != DateTimeKind.Utc)
+            if (value is { Kind: not DateTimeKind.Utc })
             {
                 throw new ArgumentException(
                     "BuiltAtUtc must have DateTimeKind.Utc.",
@@ -315,7 +383,7 @@ public sealed record MetadataSnapshotDiagnostics
         int IndexedFileCount,
         int UnreadableMetadataCount,
         DateTime? MaxMetadataLastUpdatedUtc,
-        DateTime BuiltAtUtc,
+        DateTime? BuiltAtUtc,
         MetadataSnapshotIndexStatus IndexStatus,
         MetadataLongTextMode LongTextMode,
         long BuildElapsedMilliseconds)
@@ -419,8 +487,8 @@ public sealed class MetadataSearchSnapshot
             IndexedFileCount: 0,
             UnreadableMetadataCount: 0,
             MaxMetadataLastUpdatedUtc: null,
-            BuiltAtUtc: DateTime.SpecifyKind(DateTime.MinValue, DateTimeKind.Utc),
-            IndexStatus: MetadataSnapshotIndexStatus.MemoryHit,
+            BuiltAtUtc: null,
+            IndexStatus: MetadataSnapshotIndexStatus.UnavailableEmpty,
             LongTextMode: MetadataLongTextMode.Full,
             BuildElapsedMilliseconds: 0));
 
@@ -492,6 +560,14 @@ public sealed record TickerSearchSnippet(
     string FieldName,
     string Text);
 
+[Flags]
+public enum AdvancedSearchIssue
+{
+    None = 0,
+    DataUnavailable = 1,
+    LimitExceeded = 2,
+}
+
 public sealed record TickerSearchMatch(
     string Symbol,
     string? ShortName,
@@ -502,7 +578,14 @@ public sealed record TickerSearchMatch(
     int MatchCount,
     int StructuredMatchCount,
     IReadOnlyDictionary<TickerSearchField, int> FieldMatchCounts,
-    ImmutableArray<TickerSearchSnippet> Snippets);
+    ImmutableArray<TickerSearchSnippet> Snippets,
+    int MatchTier = 1,
+    int MinProximityGap = Query.AstQueryEvaluator.NoProximityGapSentinel)
+{
+    /// <summary>Normalized UTF-16 gap of an actual proximity witness, null when not applicable.</summary>
+    public int? MeasuredProximityGap =>
+        MinProximityGap == Query.AstQueryEvaluator.NoProximityGapSentinel ? null : MinProximityGap;
+}
 
 public sealed record TickerSearchRequest(
     ImmutableArray<string> NormalizedTokens,

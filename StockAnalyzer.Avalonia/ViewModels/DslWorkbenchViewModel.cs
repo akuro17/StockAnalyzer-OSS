@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -14,6 +16,7 @@ using StockAnalyzer.Core.Interfaces;
 using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Settings;
+using StockAnalyzer.Core.ReadOnly.Search;
 using StockAnalyzer.Core.Services;
 
 namespace StockAnalyzer.Avalonia.ViewModels;
@@ -288,6 +291,7 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
     private const long BytesPerMebibyte = 1024L * 1024L;
 
     private readonly IDslExecutionService _dslExecutionService;
+    private readonly IDslEffectiveDateExecutionService? _effectiveDateExecutionService;
     private readonly IPerformanceProfileService? _performanceProfileService;
     private readonly IDialogService? _dialogService;
     private readonly ILocalizationService? _localizationService;
@@ -296,6 +300,10 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
     private readonly IMarketDataProvider? _marketDataProvider;
     private readonly CancellationTokenSource _tickerLoadCts = new();
     private CancellationTokenSource? _activeRunCts;
+    private readonly HashSet<INotifyPropertyChanged> _observedEffectiveDateInputs = new(ReferenceEqualityComparer.Instance);
+    private long _effectiveDateInputRevision;
+    private bool _effectiveDateRequiresRerun;
+    private EffectiveDateExportSnapshot? _effectiveDateExport;
     private string? _initialSeededSymbol;
     private bool _isInitialSeededSymbolUnedited;
     private bool _isApplyingProgrammaticSymbol;
@@ -309,9 +317,11 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
         ILocalizationService? localizationService = null,
         IDispatcherService? dispatcherService = null,
         IDslWorkbenchFileService? fileService = null,
-        IMarketDataProvider? marketDataProvider = null)
+        IMarketDataProvider? marketDataProvider = null,
+        IDslEffectiveDateExecutionService? effectiveDateExecutionService = null)
     {
         _dslExecutionService = dslExecutionService ?? throw new ArgumentNullException(nameof(dslExecutionService));
+        _effectiveDateExecutionService = effectiveDateExecutionService ?? dslExecutionService as IDslEffectiveDateExecutionService;
         _performanceProfileService = performanceProfileService;
         _dialogService = dialogService;
         _localizationService = localizationService;
@@ -334,6 +344,9 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
         ArrayVariables.CollectionChanged += OnArrayVariablesCollectionChanged;
         SymbolBindings.CollectionChanged += OnSymbolBindingsCollectionChanged;
         ExpressionRows.CollectionChanged += OnExpressionRowsCollectionChanged;
+        EffectiveDateBindings.CollectionChanged += OnEffectiveDateBindingsChanged;
+        PropertyChanged += OnEffectiveDateFormChanged;
+        RefreshEffectiveDateInputObservers();
 
         AvailableFunctionCategories = BuildFunctionCategoryOptions();
         _selectedFunctionCategoryOption = AvailableFunctionCategories[0];
@@ -354,6 +367,45 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
     public ObservableCollection<DslArrayVariableItem> ArrayVariables { get; } = new();
     public ObservableCollection<DslSymbolBindingItem> SymbolBindings { get; } = new();
     public ObservableCollection<DslExpressionRowItem> ExpressionRows { get; } = new();
+    public ObservableCollection<DslEffectiveDateScalarBinding> EffectiveDateBindings { get; } = new();
+    public IReadOnlyList<string> EffectiveDateDatasets { get; } =
+        new[] { KnowledgeExternalDatasetProvider.SearchTagsDataset, KnowledgeExternalDatasetProvider.SearchRelationsDataset };
+
+    [ObservableProperty]
+    private bool _effectiveDateEnabled;
+
+    [ObservableProperty]
+    private string _effectiveDateVariableName = string.Empty;
+
+    [ObservableProperty]
+    private string _effectiveDateSymbol = string.Empty;
+
+    [ObservableProperty]
+    private string _effectiveDateDataset = KnowledgeExternalDatasetProvider.SearchTagsDataset;
+
+    [ObservableProperty]
+    private string _effectiveDateField = string.Empty;
+
+    [ObservableProperty]
+    private string _effectiveDateAsOfText = string.Empty;
+
+    [ObservableProperty]
+    private string _effectiveDateInputMessage = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasEffectiveDateResults))]
+    [NotifyPropertyChangedFor(nameof(EffectiveDateResultSummary))]
+    private IReadOnlyList<DslEffectiveDateBindingMetadata> _effectiveDateResultBindings = Array.Empty<DslEffectiveDateBindingMetadata>();
+
+    public bool CanUseEffectiveDate => _effectiveDateExecutionService is not null;
+    public bool HasEffectiveDateResults => EffectiveDateResultBindings.Count > 0;
+
+    public string EffectiveDateResultSummary => string.Join(Environment.NewLine, EffectiveDateResultBindings.Select(item =>
+        GetLocalizedFormat("DslWorkbench_Pit_ResultFormat", "{0}: {1} {2} · {3} · requested {4}, selected {5}",
+            item.VariableName, item.NumericValue, item.UnitOrCurrency, item.CanonicalSymbol,
+            item.RequestedEffectiveDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            item.SelectedEffectiveDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+                ?? GetLocalizedOrDefault("DslWorkbench_Pit_NoSelectedDate", "no source row"))));
     public ObservableCollection<CalculatorFunctionInfo> FilteredFunctions { get; } = new();
     public ObservableCollection<string> AvailableTickers { get; } = new();
 
@@ -693,17 +745,18 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
 
         if (_dispatcherService is not null && !_dispatcherService.CheckAccess())
         {
-            _dispatcherService.Post(static state => ((DslWorkbenchViewModel)state!).RefreshActiveLimitsIfNotDisposed(), this);
+            _dispatcherService.Post(static state => ((DslWorkbenchViewModel)state!).RefreshActiveProfileInputs(), this);
             return;
         }
 
-        RefreshActiveLimits();
+        RefreshActiveProfileInputs();
     }
 
-    private void RefreshActiveLimitsIfNotDisposed()
+    private void RefreshActiveProfileInputs()
     {
         if (!_disposed)
         {
+            MarkEffectiveDateInputChanged();
             RefreshActiveLimits();
         }
     }
@@ -786,11 +839,53 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
         _ => category.ToString(),
     };
 
+    [RelayCommand]
+    private void AddEffectiveDateBinding()
+    {
+        if (!EffectiveDateEnabled || !CanUseEffectiveDate || IsRunning)
+        {
+            return;
+        }
+
+        string name = EffectiveDateVariableName.Trim();
+        string symbol = EffectiveDateSymbol.Trim();
+        string field = EffectiveDateField.Trim();
+        if (name.Length == 0 || symbol.Length == 0 || field.Length == 0 ||
+            !DateOnly.TryParseExact(EffectiveDateAsOfText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out DateOnly date))
+        {
+            EffectiveDateInputMessage = GetLocalizedOrDefault(
+                "DslWorkbench_Pit_InvalidForm", "Enter a variable, ticker, field and effective date (YYYY-MM-DD).");
+            return;
+        }
+
+        EffectiveDateBindings.Add(new DslEffectiveDateScalarBinding(name, new(EffectiveDateDataset, field, symbol, date)));
+        EffectiveDateVariableName = string.Empty;
+        EffectiveDateInputMessage = string.Empty;
+    }
+
+    [RelayCommand]
+    private void RemoveEffectiveDateBinding(DslEffectiveDateScalarBinding? item)
+    {
+        if (!IsRunning && item is not null)
+        {
+            EffectiveDateBindings.Remove(item);
+        }
+    }
+
     private bool CanRunBatch() => !IsRunning;
 
     [RelayCommand(CanExecute = nameof(CanRunBatch))]
     private async Task RunBatchAsync()
     {
+        bool verifyInputRevision = EffectiveDateEnabled || _effectiveDateExport is not null || _effectiveDateRequiresRerun;
+        if (verifyInputRevision)
+        {
+            RequireEffectiveDateRerun();
+        }
+
+        long inputRevision = _effectiveDateInputRevision;
+        bool EffectiveDateInputsChanged() => (verifyInputRevision || _effectiveDateRequiresRerun)
+            && inputRevision != _effectiveDateInputRevision;
         if (ExpressionRows.Count == 0)
         {
             StatusMessage = GetLocalizedOrDefault("DslWorkbench_Status_NoExpressions", "Add at least one expression to evaluate.");
@@ -803,6 +898,18 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
             return;
         }
 
+        DslEffectiveDateScalarBinding[]? effectiveDateBindings = null;
+        if (EffectiveDateEnabled)
+        {
+            if (_effectiveDateExecutionService is null || EffectiveDateBindings.Count == 0)
+            {
+                StatusMessage = GetLocalizedOrDefault("DslWorkbench_Pit_NoBindings", "Add at least one Effective-Date PIT binding or turn the option off.");
+                return;
+            }
+
+            effectiveDateBindings = EffectiveDateBindings.ToArray();
+        }
+
         CancelActiveRunInternal();
         var cts = new CancellationTokenSource();
         _activeRunCts = cts;
@@ -812,24 +919,98 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
 
         try
         {
-            DslExecutionResult result = await _dslExecutionService.EvaluateBatchAsync(request!, cts.Token);
+            DslEffectiveDateExecutionResult? effectiveDate = null;
+            DslExecutionResult result;
+            if (effectiveDateBindings is not null)
+            {
+                effectiveDate = await _effectiveDateExecutionService!.EvaluateWithEffectiveDateAsync(
+                    new DslEffectiveDateExecutionRequest(request!, effectiveDateBindings, Purpose: DslEffectiveDatePurpose.StandaloneWorkbench),
+                    cts.Token);
+                result = effectiveDate.Evaluation;
+            }
+            else
+            {
+                result = await _dslExecutionService.EvaluateBatchAsync(request!, cts.Token);
+            }
+
+            cts.Token.ThrowIfCancellationRequested();
+            if (EffectiveDateInputsChanged())
+            {
+                ReportEffectiveDateInputChangedDuringRun();
+                return;
+            }
+
+            if (effectiveDate is not null && (result.Results.Count != request!.Expressions.Count
+                || effectiveDate.Bindings.Count != effectiveDateBindings!.Length))
+            {
+                StatusMessage = GetLocalizedOrDefault("DslWorkbench_Pit_IncompleteBatch",
+                    "The Effective-Date PIT batch returned incomplete results. Run it again before exporting.");
+                return;
+            }
+
             EffectiveLimits = result.EffectiveLimits;
             RefreshLimitsDisplayOnly(result.EffectiveLimits);
+
+            if (EffectiveDateInputsChanged())
+            {
+                ReportEffectiveDateInputChangedDuringRun();
+                return;
+            }
 
             int errorCount = 0;
             bool budgetExceeded = false;
             int applyCount = Math.Min(ExpressionRows.Count, result.Results.Count);
+            DslWorkbenchExportRow[]? effectiveDateRows = effectiveDate is null ? null : new DslWorkbenchExportRow[applyCount];
             for (int i = 0; i < applyCount; i++)
             {
-                ExpressionRows[i].ApplyResult(result.Results[i]);
-                if (!result.Results[i].IsOk)
+                DslExpressionRowItem row = ExpressionRows[i];
+                ExpressionCalculator.CalculatorBatchResult rowResult = result.Results[i];
+                if (effectiveDateRows is not null && rowResult.ArrayValues is { } values)
+                {
+                    // Core has already taken ownership of this batch's arena results. Share
+                    // its read-only wrapper with the UI and export instead of copying twice.
+                    rowResult = rowResult with { ArrayValues = Array.AsReadOnly(values as decimal[] ?? values.ToArray()) };
+                }
+
+                row.ApplyResult(rowResult);
+                if (EffectiveDateInputsChanged())
+                {
+                    ReportEffectiveDateInputChangedDuringRun();
+                    return;
+                }
+
+                if (effectiveDateRows is not null)
+                {
+                    var expression = request!.Expressions[i];
+                    effectiveDateRows[i] = CaptureExportRow(row, expression.Name, expression.Expression);
+                }
+
+                if (!rowResult.IsOk)
                 {
                     errorCount++;
-                    if (result.Results[i].Error?.Code == CalculatorErrorCode.BudgetExceeded)
+                    if (rowResult.Error?.Code == CalculatorErrorCode.BudgetExceeded)
                     {
                         budgetExceeded = true;
                     }
                 }
+            }
+
+            if (errorCount == 0)
+            {
+                _effectiveDateRequiresRerun = false;
+                if (effectiveDateRows is not null && effectiveDate is not null)
+                {
+                    var bindings = Array.AsReadOnly(effectiveDate.Bindings.ToArray());
+                    _effectiveDateExport = new EffectiveDateExportSnapshot(result.EffectiveLimits.ExpansionMode,
+                        Array.AsReadOnly(effectiveDateRows), bindings);
+                    EffectiveDateResultBindings = bindings;
+                }
+            }
+
+            if (EffectiveDateInputsChanged())
+            {
+                ReportEffectiveDateInputChangedDuringRun();
+                return;
             }
 
             HasBudgetExceededWarning = budgetExceeded;
@@ -842,6 +1023,12 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
         catch (OperationCanceledException)
         {
             StatusMessage = GetLocalizedOrDefault("DslWorkbench_Status_Cancelled", "Evaluation cancelled.");
+        }
+        catch (DslEffectiveDateBindingException ex)
+        {
+            HasBudgetExceededWarning = ex.Code == DslEffectiveDateBindingError.LimitExceeded;
+            string detail = GetLocalizedOrDefault($"DslWorkbench_Pit_Error_{ex.Code}", ex.Message);
+            StatusMessage = string.IsNullOrWhiteSpace(ex.VariableName) ? detail : $"{ex.VariableName}: {detail}";
         }
         catch (Exception ex)
         {
@@ -1138,7 +1325,7 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private async Task ExportResultsAsync()
     {
-        if (_dialogService is null)
+        if (_dialogService is null || !CanExportCurrentResult())
         {
             return;
         }
@@ -1148,7 +1335,7 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
             title,
             defaultExtension: "json",
             defaultFilename: "dsl_results.json",
-            filters: ["json", "csv"]);
+            filters: HasEffectiveDateResults ? ["json"] : ["json", "csv"]);
         if (!string.IsNullOrWhiteSpace(path))
         {
             await ExportResultsToFileAsync(path);
@@ -1234,6 +1421,10 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
     public async Task<bool> ExportResultsToFileAsync(string filePath, CancellationToken cancellationToken = default)
     {
         ImportExportMessage = string.Empty;
+        if (!CanExportCurrentResult())
+        {
+            return false;
+        }
 
         if (string.IsNullOrWhiteSpace(filePath))
         {
@@ -1241,28 +1432,34 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
             return false;
         }
 
-        DslWorkbenchExportRow[] snapshotRows = ExpressionRows
-            .Select(static row => new DslWorkbenchExportRow(
-                row.Name,
-                row.ExpressionText,
-                row.HasEvaluated,
-                row.IsOk,
-                row.IsArrayResult,
-                row.ScalarValue,
-                row.ArrayValues,
-                row.StatusText,
-                row.ResultText))
+        EffectiveDateExportSnapshot? effectiveDate = _effectiveDateExport;
+        if (effectiveDate is not null && !string.Equals(Path.GetExtension(filePath), ".json", StringComparison.OrdinalIgnoreCase))
+        {
+            ImportExportMessage = GetLocalizedOrDefault("DslWorkbench_Pit_ExportJsonOnly",
+                "Export Effective-Date PIT results as JSON to retain their effective dates and availability warning.");
+            return false;
+        }
+
+        IReadOnlyList<DslWorkbenchExportRow> snapshotRows = effectiveDate?.Rows ?? ExpressionRows
+            .Select(static row => CaptureExportRow(row, row.Name, row.ExpressionText))
             .ToArray();
-        DslExpansionMode expansionMode = EffectiveLimits.ExpansionMode;
 
         try
         {
-            await _fileService.ExportResultsAsync(filePath, snapshotRows, expansionMode, cancellationToken);
+            if (effectiveDate is not null)
+            {
+                await _fileService.ExportEffectiveDateResultsAsync(
+                    filePath, snapshotRows, effectiveDate.ExpansionMode, effectiveDate.Bindings, cancellationToken);
+            }
+            else
+            {
+                await _fileService.ExportResultsAsync(filePath, snapshotRows, EffectiveLimits.ExpansionMode, cancellationToken);
+            }
 
             ImportExportMessage = GetLocalizedFormat(
                 "DslWorkbench_Export_SuccessFormat",
                 "Exported {0} result item(s) to '{1}'.",
-                snapshotRows.Length,
+                snapshotRows.Count,
                 Path.GetFileName(filePath));
             return true;
         }
@@ -1277,6 +1474,26 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
             return false;
         }
     }
+
+    private bool CanExportCurrentResult()
+    {
+        if (!_effectiveDateRequiresRerun)
+        {
+            return true;
+        }
+
+        ImportExportMessage = EffectiveDateRerunMessage();
+        return false;
+    }
+
+    private static DslWorkbenchExportRow CaptureExportRow(DslExpressionRowItem row, string name, string expression) =>
+        new(name, expression, row.HasEvaluated, row.IsOk, row.IsArrayResult, row.ScalarValue,
+            row.ArrayValues, row.StatusText, row.ResultText);
+
+    private sealed record EffectiveDateExportSnapshot(
+        DslExpansionMode ExpansionMode,
+        IReadOnlyList<DslWorkbenchExportRow> Rows,
+        IReadOnlyList<DslEffectiveDateBindingMetadata> Bindings);
 
     private bool TryBuildRequest(out DslExecutionRequest? request, out string errorMessage)
     {
@@ -1568,26 +1785,177 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
         }
     }
 
-    private void OnScalarVariablesCollectionChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+    private void OnScalarVariablesCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
+        OnResultInputsCollectionChanged(e);
         OnPropertyChanged(nameof(HasScalarVariables));
         ClearVariablesCommand.NotifyCanExecuteChanged();
     }
 
-    private void OnArrayVariablesCollectionChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+    private void OnArrayVariablesCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
+        OnResultInputsCollectionChanged(e);
         OnPropertyChanged(nameof(HasArrayVariables));
         ClearVariablesCommand.NotifyCanExecuteChanged();
     }
 
-    private void OnSymbolBindingsCollectionChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+    private void OnSymbolBindingsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
+        OnResultInputsCollectionChanged(e);
         OnPropertyChanged(nameof(HasSymbolBindings));
         NotifyPendingBindingPropertiesChanged();
     }
 
-    private void OnExpressionRowsCollectionChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
-        => OnPropertyChanged(nameof(HasExpressionRows));
+    private void OnExpressionRowsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        OnResultInputsCollectionChanged(e);
+        OnPropertyChanged(nameof(HasExpressionRows));
+    }
+
+    private void OnEffectiveDateBindingsChanged(object? sender, NotifyCollectionChangedEventArgs e) =>
+        MarkEffectiveDateInputChanged();
+
+    private void OnEffectiveDateFormChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(EffectiveDateEnabled) or nameof(EffectiveDateVariableName)
+            or nameof(EffectiveDateSymbol) or nameof(EffectiveDateDataset) or nameof(EffectiveDateField)
+            or nameof(EffectiveDateAsOfText))
+        {
+            if (e.PropertyName == nameof(EffectiveDateEnabled) && EffectiveDateEnabled && IsRunning)
+            {
+                _effectiveDateRequiresRerun = true;
+            }
+
+            MarkEffectiveDateInputChanged();
+        }
+    }
+
+    private void OnResultInputsCollectionChanged(NotifyCollectionChangedEventArgs e)
+    {
+        if (e.Action == NotifyCollectionChangedAction.Reset)
+        {
+            RefreshEffectiveDateInputObservers();
+        }
+        else if (e.Action != NotifyCollectionChangedAction.Move)
+        {
+            if (e.OldItems is not null)
+            {
+                foreach (INotifyPropertyChanged item in e.OldItems)
+                {
+                    bool retained = item switch
+                    {
+                        DslScalarVariableItem scalar => ScalarVariables.Contains(scalar),
+                        DslArrayVariableItem array => ArrayVariables.Contains(array),
+                        DslSymbolBindingItem binding => SymbolBindings.Contains(binding),
+                        DslExpressionRowItem expression => ExpressionRows.Contains(expression),
+                        _ => false
+                    };
+                    if (!retained && _observedEffectiveDateInputs.Remove(item))
+                    {
+                        item.PropertyChanged -= OnEffectiveDateInputItemChanged;
+                    }
+                }
+            }
+
+            if (e.NewItems is not null)
+            {
+                foreach (INotifyPropertyChanged item in e.NewItems)
+                {
+                    ObserveEffectiveDateInput(item);
+                }
+            }
+        }
+
+        MarkEffectiveDateInputChanged();
+    }
+
+    private void RefreshEffectiveDateInputObservers()
+    {
+        ClearEffectiveDateInputObservers();
+        foreach (var item in ScalarVariables.Cast<INotifyPropertyChanged>().Concat(ArrayVariables)
+                     .Concat(SymbolBindings).Concat(ExpressionRows))
+        {
+            ObserveEffectiveDateInput(item);
+        }
+    }
+
+    private void ObserveEffectiveDateInput(INotifyPropertyChanged item)
+    {
+        if (_observedEffectiveDateInputs.Add(item))
+        {
+            item.PropertyChanged += OnEffectiveDateInputItemChanged;
+        }
+    }
+
+    private void ClearEffectiveDateInputObservers()
+    {
+        foreach (var item in _observedEffectiveDateInputs)
+        {
+            item.PropertyChanged -= OnEffectiveDateInputItemChanged;
+        }
+
+        _observedEffectiveDateInputs.Clear();
+    }
+
+    private void OnEffectiveDateInputItemChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        bool isInput = sender switch
+        {
+            DslExpressionRowItem => e.PropertyName is nameof(DslExpressionRowItem.Name)
+                or nameof(DslExpressionRowItem.ExpressionText),
+            DslScalarVariableItem => e.PropertyName is nameof(DslScalarVariableItem.Name)
+                or nameof(DslScalarVariableItem.ValueText),
+            DslArrayVariableItem => e.PropertyName == nameof(DslArrayVariableItem.Name),
+            DslSymbolBindingItem => e.PropertyName is nameof(DslSymbolBindingItem.VariableName)
+                or nameof(DslSymbolBindingItem.Symbol) or nameof(DslSymbolBindingItem.TimeFrame)
+                or nameof(DslSymbolBindingItem.BarCount) or nameof(DslSymbolBindingItem.Field)
+                or nameof(DslSymbolBindingItem.IncludePartialBar),
+            _ => false
+        };
+        if (isInput)
+        {
+            MarkEffectiveDateInputChanged();
+        }
+    }
+
+    private void MarkEffectiveDateInputChanged()
+    {
+        _effectiveDateInputRevision++;
+        if (_effectiveDateExport is not null)
+        {
+            RequireEffectiveDateRerun();
+            if (!IsRunning)
+            {
+                StatusMessage = EffectiveDateRerunMessage();
+            }
+        }
+    }
+
+    private void RequireEffectiveDateRerun()
+    {
+        _effectiveDateRequiresRerun = true;
+        _effectiveDateExport = null;
+        EffectiveDateResultBindings = Array.Empty<DslEffectiveDateBindingMetadata>();
+        foreach (var row in ExpressionRows.ToArray())
+        {
+            if (row.HasEvaluated)
+            {
+                row.ClearResult();
+            }
+        }
+
+        NotifySelectedResultStatesChanged();
+    }
+
+    private void ReportEffectiveDateInputChangedDuringRun()
+    {
+        RequireEffectiveDateRerun();
+        StatusMessage = GetLocalizedOrDefault("DslWorkbench_Pit_ExpressionsChanged",
+            "Inputs changed while the batch was running. Run it again to apply results safely.");
+    }
+
+    private string EffectiveDateRerunMessage() => GetLocalizedOrDefault("DslWorkbench_Pit_ExportStale",
+        "Effective-Date PIT results are no longer current. Run the batch again before exporting.");
 
     public void Dispose()
     {
@@ -1612,6 +1980,9 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
         ArrayVariables.CollectionChanged -= OnArrayVariablesCollectionChanged;
         SymbolBindings.CollectionChanged -= OnSymbolBindingsCollectionChanged;
         ExpressionRows.CollectionChanged -= OnExpressionRowsCollectionChanged;
+        EffectiveDateBindings.CollectionChanged -= OnEffectiveDateBindingsChanged;
+        PropertyChanged -= OnEffectiveDateFormChanged;
+        ClearEffectiveDateInputObservers();
 
         if (_performanceProfileService is not null)
         {

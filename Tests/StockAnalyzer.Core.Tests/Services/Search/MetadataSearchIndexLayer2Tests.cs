@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -11,6 +12,9 @@ using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Search;
+using StockAnalyzer.Core.Services.Search.Indexing;
+using StockAnalyzer.Core.Services.Search.Knowledge;
+using StockAnalyzer.TestSupport;
 using Xunit;
 
 namespace StockAnalyzer.Core.Tests.Services.Search;
@@ -23,7 +27,7 @@ public sealed class MetadataSearchIndexLayer2Tests : IDisposable
 
     public MetadataSearchIndexLayer2Tests()
     {
-        _tempRoot = Path.Combine(Path.GetTempPath(), "sa_layer2_search_tests_" + Guid.NewGuid().ToString("N"));
+        _tempRoot = TestDataIsolationBootstrap.NewTempDirectory("TestMetadataSearchIndexLayer2");
         _metadataDir = Path.Combine(_tempRoot, "Data", "Metadata");
         Directory.CreateDirectory(_metadataDir);
         _pool = new ReadOnlyDuckDbConnectionPool(poolSize: 4);
@@ -48,10 +52,11 @@ public sealed class MetadataSearchIndexLayer2Tests : IDisposable
     private ParquetDiskIndexMetadataSnapshotProvider CreateProvider(
         bool allowWrite,
         IDataStorageState? dataStorageState = null,
-        long? testEvictionThresholdBytes = null)
+        long? testEvictionThresholdBytes = null,
+        IReadOnlyParquetConnectionPool? layer1Pool = null)
     {
         var layer1 = new DuckDbMetadataSearchSnapshotProvider(
-            _pool,
+            layer1Pool ?? _pool,
             _metadataDir,
             performanceProfileService: null,
             logger: null,
@@ -172,6 +177,281 @@ public sealed class MetadataSearchIndexLayer2Tests : IDisposable
         Assert.Equal(MetadataSnapshotIndexStatus.MemoryRebuilt, snapshot.Diagnostics.IndexStatus);
         Assert.Single(snapshot.RecordsBySymbol);
         Assert.False(Directory.Exists(cacheDir));
+    }
+
+    [Fact]
+    public async Task MaintenanceWriter_RebuildsMetadataOnlyAndForceActuallyReplacesCurrentIndex()
+    {
+        string root = Path.GetDirectoryName(_metadataDir)!;
+        string search = SearchStoreWriteLease.GetSearchRoot(root);
+        Directory.CreateDirectory(search);
+        string untouched = Path.Combine(search, ParquetKnowledgeSnapshotProvider.EntitiesFileName);
+        await File.WriteAllTextAsync(untouched, "do not read or rewrite an unrelated store");
+        WriteMetadataParquet(Path.Combine(_metadataDir, "AAPL.meta.parquet"), shortName: "Apple", longBusinessSummary: "Stable source");
+        WriteMetadataParquet(Path.Combine(_metadataDir, "MSFT.meta.parquet"), shortName: "Microsoft", longBusinessSummary: "Second source");
+        var service = new SearchIndexRebuildService();
+        var first = await service.RebuildAsync(new(root));
+        Assert.True(first.IsSuccess, first.ErrorMessage);
+        Assert.True(first.Rebuilt);
+        Assert.Equal(2, first.MetadataRecordCount);
+        Assert.Equal(0, first.UpdatedMentionEntityCount);
+        string index = Path.Combine(_metadataDir, ParquetDiskIndexMetadataSnapshotProvider.CacheDirectoryName, ParquetDiskIndexMetadataSnapshotProvider.IndexFileName);
+        Assert.True(File.Exists(index));
+
+        DateTime old = new(2001, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(index, old);
+        byte[] oldIndex = await File.ReadAllBytesAsync(index);
+        var unchanged = await service.RebuildAsync(new(root));
+        Assert.True(unchanged.IsSuccess, unchanged.ErrorMessage);
+        Assert.False(unchanged.Rebuilt);
+        Assert.Equal(old, File.GetLastWriteTimeUtc(index));
+        Assert.Equal(oldIndex, await File.ReadAllBytesAsync(index));
+        Assert.Equal(first.MetadataFingerprint, unchanged.MetadataFingerprint);
+
+        var forced = await service.RebuildAsync(new(root, Force: true));
+        Assert.True(forced.IsSuccess, forced.ErrorMessage);
+        Assert.True(forced.Rebuilt);
+        Assert.True(File.GetLastWriteTimeUtc(index) > old);
+        Assert.Equal(first.MetadataFingerprint, forced.MetadataFingerprint);
+        Assert.Equal("do not read or rewrite an unrelated store", await File.ReadAllTextAsync(untouched));
+        using var readOnly = CreateProvider(allowWrite: false);
+        var snapshot = await readOnly.GetSnapshotAsync();
+        Assert.Equal(MetadataSnapshotIndexStatus.DiskIndexHit, snapshot.Diagnostics.IndexStatus);
+        Assert.Equal("Stable source", snapshot.RecordsBySymbol["AAPL"].LongBusinessSummary);
+        Assert.Equal("Second source", snapshot.RecordsBySymbol["MSFT"].LongBusinessSummary);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("extra")]
+    [InlineData("wrong_value")]
+    public async Task MaintenanceRejectsAnIndexWithAMatchingHeaderButDifferentRows(string mismatch)
+    {
+        string root = Path.GetDirectoryName(_metadataDir)!;
+        WriteMetadataParquet(Path.Combine(_metadataDir, "AAPL.meta.parquet"), shortName: "Apple", longBusinessSummary: "Source text");
+        WriteMetadataParquet(Path.Combine(_metadataDir, "MSFT.meta.parquet"), shortName: "Microsoft");
+        var service = new SearchIndexRebuildService();
+        var first = await service.RebuildAsync(new(root));
+        Assert.True(first.IsSuccess, first.ErrorMessage);
+
+        string index = Path.Combine(_metadataDir, ParquetDiskIndexMetadataSnapshotProvider.CacheDirectoryName, ParquetDiskIndexMetadataSnapshotProvider.IndexFileName);
+        string replacement = Path.Combine(_tempRoot, "nonmatching-index.parquet");
+        using (var connection = new DuckDBConnection("DataSource=:memory:"))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = $"CREATE TABLE damaged AS SELECT * FROM read_parquet('{ParquetMarketDataProvider.FormatDuckDbPath(index)}')";
+            command.ExecuteNonQuery();
+            command.CommandText = mismatch switch
+            {
+                "missing" => "DELETE FROM damaged WHERE canonical_symbol='MSFT'",
+                "extra" => "INSERT INTO damaged SELECT * REPLACE ('EXTRA' AS canonical_symbol) FROM damaged WHERE canonical_symbol='MSFT'",
+                "wrong_value" => "UPDATE damaged SET long_business_summary='Wrong text' WHERE canonical_symbol='AAPL'",
+                _ => throw new InvalidOperationException(mismatch),
+            };
+            command.ExecuteNonQuery();
+            command.CommandText = $"COPY damaged TO '{ParquetMarketDataProvider.FormatDuckDbPath(replacement)}' (FORMAT PARQUET)";
+            command.ExecuteNonQuery();
+        }
+
+        File.Replace(replacement, index, null);
+        var repaired = await service.RebuildAsync(new(root));
+        Assert.True(repaired.IsSuccess, repaired.ErrorMessage);
+        Assert.True(repaired.Rebuilt, "A matching header is not proof that the persisted rows match admitted metadata.");
+        Assert.Equal(first.MetadataFingerprint, repaired.MetadataFingerprint);
+        using var reader = CreateProvider(allowWrite: false);
+        var snapshot = await reader.GetSnapshotAsync();
+        Assert.Equal(MetadataSnapshotIndexStatus.DiskIndexHit, snapshot.Diagnostics.IndexStatus);
+        Assert.Equal(new[] { "AAPL", "MSFT" }, snapshot.RecordsBySymbol.Keys.OrderBy(s => s, StringComparer.Ordinal));
+        Assert.Equal("Source text", snapshot.RecordsBySymbol["AAPL"].LongBusinessSummary);
+    }
+
+    [Fact]
+    public async Task MaintenanceStrictReadbackPreservesFullTextFromAnAdmittedCompactSnapshot()
+    {
+        string root = Path.GetDirectoryName(_metadataDir)!;
+        WriteMetadataParquet(Path.Combine(_metadataDir, "AAPL.meta.parquet"),
+            longBusinessSummary: "Full summary", reminder: " ", notes: "Full cached note");
+        using var provider = CreateProvider(allowWrite: true, testEvictionThresholdBytes: 1L);
+        var budget = new SearchMemoryBudgetCoordinator();
+
+        var built = await provider.RebuildPersistentIndexAsync(SearchStoreWriteLease.GetSearchRoot(root), false, budget, CancellationToken.None);
+        Assert.True(built.Rebuilt);
+        Assert.Equal(MetadataLongTextMode.CompactEvicted, built.Diagnostics.LongTextMode);
+
+        byte[] original = await File.ReadAllBytesAsync(provider.IndexFilePath);
+        var unchanged = await provider.RebuildPersistentIndexAsync(SearchStoreWriteLease.GetSearchRoot(root), false, budget, CancellationToken.None);
+        Assert.False(unchanged.Rebuilt);
+        Assert.Equal(original, await File.ReadAllBytesAsync(provider.IndexFilePath));
+
+        using var ordinaryReader = CreateProvider(allowWrite: false);
+        var snapshot = await ordinaryReader.GetSnapshotAsync();
+        TickerSearchRecord row = snapshot.RecordsBySymbol["AAPL"];
+        Assert.Equal("Full summary", row.LongBusinessSummary);
+        Assert.Equal("Full cached note", row.NotesCache);
+        Assert.Null(row.Reminder); // The public reader still normalizes whitespace-only text.
+    }
+
+    [Fact]
+    public async Task MaintenanceDoesNotOverwriteAnIndexItCannotAdmitForComparison()
+    {
+        string root = Path.GetDirectoryName(_metadataDir)!;
+        WriteMetadataParquet(Path.Combine(_metadataDir, "AAPL.meta.parquet"), longBusinessSummary: new string('x', 192 * 1024));
+        var service = new SearchIndexRebuildService(new SearchMemoryBudgetCoordinator(3L * 1024 * 1024));
+        var built = await service.RebuildAsync(new(root, Force: true));
+        Assert.True(built.IsSuccess, built.ErrorMessage); // The source plus staged verification fits.
+        string index = Path.Combine(_metadataDir, ParquetDiskIndexMetadataSnapshotProvider.CacheDirectoryName, ParquetDiskIndexMetadataSnapshotProvider.IndexFileName);
+        byte[] original = await File.ReadAllBytesAsync(index);
+
+        var declined = await service.RebuildAsync(new(root));
+        Assert.False(declined.IsSuccess);
+        Assert.Contains("LIMIT_EXCEEDED", declined.ErrorMessage!);
+        Assert.Equal(original, await File.ReadAllBytesAsync(index));
+        Assert.Empty(Directory.EnumerateFiles(Path.GetDirectoryName(index)!, "*.tmp.parquet"));
+    }
+
+    [Fact]
+    public async Task MaintenanceDoesNotCallAnUnreadableExistingIndexVerifiedOrReplaceItWithoutForce()
+    {
+        string root = Path.GetDirectoryName(_metadataDir)!;
+        WriteMetadataParquet(Path.Combine(_metadataDir, "AAPL.meta.parquet"), shortName: "Apple");
+        var service = new SearchIndexRebuildService();
+        Assert.True((await service.RebuildAsync(new(root))).IsSuccess);
+        string index = Path.Combine(_metadataDir, ParquetDiskIndexMetadataSnapshotProvider.CacheDirectoryName, ParquetDiskIndexMetadataSnapshotProvider.IndexFileName);
+        await File.WriteAllTextAsync(index, "not a readable parquet index");
+        byte[] unverified = await File.ReadAllBytesAsync(index);
+
+        var declined = await service.RebuildAsync(new(root));
+        Assert.False(declined.IsSuccess);
+        Assert.False(declined.Rebuilt);
+        Assert.Equal(unverified, await File.ReadAllBytesAsync(index));
+        var forced = await service.RebuildAsync(new(root, Force: true));
+        Assert.True(forced.IsSuccess, forced.ErrorMessage);
+        Assert.True(forced.Rebuilt);
+        using var reader = CreateProvider(allowWrite: false);
+        Assert.Equal("Apple", (await reader.GetSnapshotAsync()).RecordsBySymbol["AAPL"].ShortName);
+    }
+
+    [Fact]
+    public async Task MaintenanceForceCannotBypassLeaseOrDecodedBudgetAndFailedRefreshPreservesIndex()
+    {
+        string root = Path.GetDirectoryName(_metadataDir)!;
+        string search = SearchStoreWriteLease.GetSearchRoot(root);
+        string firstSource = Path.Combine(_metadataDir, "AAPL.meta.parquet");
+        WriteMetadataParquet(firstSource, shortName: "Apple");
+        var service = new SearchIndexRebuildService();
+        var first = await service.RebuildAsync(new(root));
+        Assert.True(first.IsSuccess, first.ErrorMessage);
+        string index = Path.Combine(_metadataDir, ParquetDiskIndexMetadataSnapshotProvider.CacheDirectoryName, ParquetDiskIndexMetadataSnapshotProvider.IndexFileName);
+        byte[] before = await File.ReadAllBytesAsync(index);
+        string large = Path.Combine(_metadataDir, "BIG.meta.parquet");
+        WriteMetadataParquet(large, longBusinessSummary: new string('x', 512 * 1024));
+
+        using (var lease = SearchStoreWriteLease.TryAcquire(search, CancellationToken.None))
+        {
+            Assert.NotNull(lease);
+            var busy = await service.RebuildAsync(new(root, Force: true));
+            Assert.False(busy.IsSuccess);
+            Assert.Contains("SEARCH_STORE_BUSY", busy.ErrorMessage!);
+            using var gui = CreateProvider(allowWrite: true);
+            var guiFallback = await gui.GetSnapshotAsync();
+            Assert.Equal(2, guiFallback.RecordsBySymbol.Count);
+            Assert.Equal(before, await File.ReadAllBytesAsync(index)); // GUI must use the same lock.
+        }
+
+        long physical = new FileInfo(firstSource).Length + new FileInfo(large).Length;
+        var budget = new SearchMemoryBudgetCoordinator(physical * 10);
+        Assert.True(budget.Budget.EffectiveTotalBudgetBytes > physical);
+        var limited = await new SearchIndexRebuildService(budget).RebuildAsync(new(root, Force: true));
+        Assert.False(limited.IsSuccess);
+        Assert.Contains("LIMIT_EXCEEDED", limited.ErrorMessage!);
+        Assert.Equal(before, await File.ReadAllBytesAsync(index));
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.RebuildAsync(new(root, Force: true), cts.Token));
+        await File.WriteAllTextAsync(large, "invalid parquet");
+        var corrupt = await service.RebuildAsync(new(root, Force: true));
+        Assert.False(corrupt.IsSuccess);
+        Assert.Equal(before, await File.ReadAllBytesAsync(index));
+        Assert.Empty(Directory.EnumerateFiles(Path.GetDirectoryName(index)!, "*.tmp.parquet"));
+    }
+
+    [Fact]
+    public async Task GuiWrite_StaleInFlightSnapshotCannotOverwriteNewerMaintenanceIndex()
+    {
+        string root = Path.GetDirectoryName(_metadataDir)!;
+        WriteMetadataParquet(Path.Combine(_metadataDir, "AAPL.meta.parquet"), shortName: "Apple");
+        using var pause = new PauseAfterFirstReadPool(_pool);
+        using var gui = CreateProvider(allowWrite: true, layer1Pool: pause);
+        Task<MetadataSearchSnapshot> guiRead = Task.Run(() => gui.GetSnapshotAsync());
+        byte[] newerIndex;
+        string newerFingerprint;
+        try
+        {
+            // GUI has consumed the real F0 rows, but hasn't taken its writer lease.
+            // The CLI's actual Core service can now publish F1 before GUI resumes.
+            await pause.ReadCompleted.WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.False(guiRead.IsCompleted);
+            Assert.False(File.Exists(gui.IndexFilePath));
+            WriteMetadataParquet(Path.Combine(_metadataDir, "MSFT.meta.parquet"), shortName: "Microsoft");
+            var first = await new SearchIndexRebuildService().RebuildAsync(new(root, Force: true));
+            Assert.True(first.IsSuccess, first.ErrorMessage);
+            Assert.True(first.Rebuilt);
+            Assert.NotNull(first.MetadataFingerprint);
+            newerFingerprint = first.MetadataFingerprint!;
+            newerIndex = await File.ReadAllBytesAsync(gui.IndexFilePath);
+        }
+        finally
+        {
+            pause.Resume();
+        }
+
+        var guiResult = await guiRead.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal("Apple", Assert.Single(guiResult.RecordsBySymbol).Value.ShortName);
+        Assert.NotEqual(newerFingerprint, guiResult.Diagnostics.DirectoryFingerprintSha256);
+        Assert.Equal(newerIndex, await File.ReadAllBytesAsync(gui.IndexFilePath));
+        Assert.Empty(Directory.EnumerateFiles(Path.GetDirectoryName(gui.IndexFilePath)!, "*.tmp.parquet"));
+
+        using var mcp = CreateProvider(allowWrite: false);
+        var fresh = await mcp.GetSnapshotAsync();
+        Assert.Equal(MetadataSnapshotIndexStatus.DiskIndexHit, fresh.Diagnostics.IndexStatus);
+        Assert.Equal(newerFingerprint, fresh.Diagnostics.DirectoryFingerprintSha256);
+        Assert.Equal("Microsoft", fresh.RecordsBySymbol["MSFT"].ShortName);
+    }
+
+    // Exercise GetSnapshotAsync and the real Parquet providers; only coordinate the instant
+    // after the first read, with no sleeps and no additional production test hooks.
+    private sealed class PauseAfterFirstReadPool(IReadOnlyParquetConnectionPool inner) : IReadOnlyParquetConnectionPool
+    {
+        private readonly TaskCompletionSource _readCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _firstLeaseTaken;
+
+        internal Task ReadCompleted => _readCompleted.Task;
+        internal void Resume() => _resume.TrySetResult();
+        public int PoolSize => inner.PoolSize;
+
+        public async ValueTask<IReadOnlyDbConnectionLease> AcquireLeaseAsync(CancellationToken cancellationToken = default)
+        {
+            var lease = await inner.AcquireLeaseAsync(cancellationToken);
+            return Interlocked.Exchange(ref _firstLeaseTaken, 1) == 0 ? new FirstReadLease(lease, this) : lease;
+        }
+
+        public void Dispose() => Resume();
+
+        private sealed class FirstReadLease(IReadOnlyDbConnectionLease lease, PauseAfterFirstReadPool owner) : IReadOnlyDbConnectionLease
+        {
+            public System.Data.Common.DbConnection Connection => lease.Connection;
+            public void MarkFaulted() => lease.MarkFaulted();
+
+            public void Dispose()
+            {
+                lease.Dispose();
+                owner._readCompleted.TrySetResult();
+                owner._resume.Task.WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
+            }
+        }
     }
 
     [Fact]

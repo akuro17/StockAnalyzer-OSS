@@ -75,12 +75,21 @@ public sealed class ToolsListBaselineTests
         (Dictionary<string, string> entries, string responseHash) = await CurrentAsync(enableExecution);
 
         Assert.Equal(baseline.Keys.Where(name => name != ResponseKey).OrderBy(name => name, StringComparer.Ordinal), entries.Keys.OrderBy(name => name, StringComparer.Ordinal));
+        var differences = new List<string>();
         foreach ((string name, string hash) in entries)
         {
-            Assert.True(baseline[name] == hash, $"The tools/list entry of '{name}' changed.");
+            if (!string.Equals(baseline[name], hash, StringComparison.Ordinal))
+            {
+                differences.Add($"{name}: expected {baseline[name]}, actual {hash}");
+            }
         }
 
-        Assert.Equal(baseline[ResponseKey], responseHash);
+        if (!string.Equals(baseline[ResponseKey], responseHash, StringComparison.Ordinal))
+        {
+            differences.Add($"{ResponseKey}: expected {baseline[ResponseKey]}, actual {responseHash}");
+        }
+
+        Assert.True(differences.Count == 0, $"The tools/list baseline {header} differs:{Environment.NewLine}{string.Join(Environment.NewLine, differences)}");
     }
 
     [Fact]

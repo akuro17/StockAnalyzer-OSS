@@ -27,6 +27,7 @@
     <_StockAnalyzerDataDirectory Include="Portfolios" />
     <_StockAnalyzerDataDirectory Include="PredictionMonitoring" />
     <_StockAnalyzerDataDirectory Include="Screening" />
+    <_StockAnalyzerDataDirectory Include="Search" />
     <_StockAnalyzerDataDirectory Include="SourceIndicators" />
     <_StockAnalyzerDataDirectory Include="Templates" />
     <_StockAnalyzerDataDirectory Include="Templates/Indicator" />
@@ -41,6 +42,7 @@
     <_StockAnalyzerDataDirectory Include="Templates/DynamicPeriodDriver" />
     <_StockAnalyzerDataDirectory Include="Templates/Screener" />
     <_StockAnalyzerDataDirectory Include="Templates/BacktestCondition" />
+    <_StockAnalyzerDataDirectory Include="Templates/SearchQuery" />
     <_StockAnalyzerDataDirectory Include="TrainingArtifacts" />
     <_StockAnalyzerDataDirectory Include="TrainingArtifacts/RL" />
     <_StockAnalyzerDataDirectory Include="TrainingArtifacts/RLPortfolio" />

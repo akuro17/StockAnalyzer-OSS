@@ -3,11 +3,13 @@ using System;
 using System.IO;
 using System.Linq;
 using StockAnalyzer.Core.ReadOnly.SharedData;
+using StockAnalyzer.TestSupport;
 using Xunit;
 
 namespace StockAnalyzer.Core.Tests.ReadOnly;
 
 [Collection("ChildProcess")]
+[Trait(TestTraits.CategoryKey, TestTraits.Slow)]
 public sealed class SharedDataFoundationTests : IDisposable
 {
     private readonly string _tempRoot;

@@ -407,7 +407,26 @@ internal static partial class CalculatorArrayFunctions
         "vp_bins" or
         "cusum_filter" or
         "arr_interp_at" or
-        "vp_value_area" ||
+        "vp_value_area" or
+        "mat_cov_shrink_lw" or
+        "mat_sqrtm" or
+        "mat_logm" or
+        "mat_geig_sym_vals" or
+        "calc_grad_nd" or
+        "calc_hessian_nd" or
+        "calc_arr_cumtrapz" or
+        "calc_savgol" or
+        "stat_matrix_profile" or
+        "reg_lasso_fit" or
+        "opt_qp_ineq" or
+        "opt_nlls" or
+        "port_risk_parity" or
+        "port_max_sharpe" or
+        "graph_mst_edges" or
+        "graph_shortest_path" or
+        "graph_components" or
+        "dm_ext_gcd" or
+        "dm_crt" ||
         DslIndicatorBindingCatalog.IsIndicatorFunction(name);
 
     public static DslEvalOutcome EvaluateArrayLoweredVariadic(

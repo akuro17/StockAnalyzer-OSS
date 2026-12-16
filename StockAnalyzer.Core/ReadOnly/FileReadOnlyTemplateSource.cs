@@ -30,15 +30,23 @@ public sealed class FileReadOnlyTemplateSource : IReadOnlyTemplateSource
 
     private readonly ReadOnlyTemplateFolder<ScreenerIndicatorTemplate> _screeners;
     private readonly ReadOnlyTemplateFolder<BacktestConditionTemplate>? _backtestConditions;
+    private readonly ReadOnlyTemplateFolder<SearchQueryTemplate>? _searchQueries;
 
     /// <param name="screenerDirectory">The Screener template folder (see <see cref="PathDiscovery.ResolveTemplatesDirectoryWithoutCreating"/>).</param>
     /// <param name="backtestConditionDirectory">The backtest-condition template folder; null serves no backtest templates (an empty listing).</param>
-    public FileReadOnlyTemplateSource(string screenerDirectory, string? backtestConditionDirectory = null)
+    /// <param name="searchQueryDirectory">The search-query template folder; null serves no search-query templates (an empty listing).</param>
+    public FileReadOnlyTemplateSource(
+        string screenerDirectory,
+        string? backtestConditionDirectory = null,
+        string? searchQueryDirectory = null)
     {
         _screeners = new ReadOnlyTemplateFolder<ScreenerIndicatorTemplate>(screenerDirectory ?? throw new ArgumentNullException(nameof(screenerDirectory)), CreateJsonOptions());
         _backtestConditions = backtestConditionDirectory is null
             ? null
             : new ReadOnlyTemplateFolder<BacktestConditionTemplate>(backtestConditionDirectory, CreateJsonOptions());
+        _searchQueries = searchQueryDirectory is null
+            ? null
+            : new ReadOnlyTemplateFolder<SearchQueryTemplate>(searchQueryDirectory, CreateJsonOptions());
     }
 
     public async Task<ScreenerTemplateListing> ListScreenerTemplatesAsync(CancellationToken cancellationToken = default)
@@ -65,4 +73,20 @@ public sealed class FileReadOnlyTemplateSource : IReadOnlyTemplateSource
         => _backtestConditions is null
             ? Task.FromResult<BacktestConditionTemplate?>(null)
             : _backtestConditions.GetAsync(id, cancellationToken);
+
+    public async Task<SearchQueryTemplateListing> ListSearchQueryTemplatesAsync(CancellationToken cancellationToken = default)
+    {
+        if (_searchQueries is null)
+        {
+            return new SearchQueryTemplateListing(Array.Empty<SearchQueryTemplate>(), 0);
+        }
+
+        (IReadOnlyList<SearchQueryTemplate> templates, int unreadable) = await _searchQueries.ListAsync(cancellationToken).ConfigureAwait(false);
+        return new SearchQueryTemplateListing(templates, unreadable);
+    }
+
+    public Task<SearchQueryTemplate?> GetSearchQueryTemplateAsync(Guid id, CancellationToken cancellationToken = default)
+        => _searchQueries is null
+            ? Task.FromResult<SearchQueryTemplate?>(null)
+            : _searchQueries.GetAsync(id, cancellationToken);
 }

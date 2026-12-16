@@ -8,6 +8,7 @@
         xmlns:controls="using:StockAnalyzer.Avalonia.Views.Controls"
         xmlns:conv="using:StockAnalyzer.Avalonia.Converters"
         xmlns:calc="using:StockAnalyzer.Core.Calculator"
+        xmlns:core="using:StockAnalyzer.Core.Services"
         mc:Ignorable="d" d:DesignWidth="1160" d:DesignHeight="780"
         x:Class="StockAnalyzer.Avalonia.Views.DslWorkbenchWindow"
         x:DataType="vm:DslWorkbenchViewModel"
@@ -222,6 +223,58 @@
                                             </ItemsControl.ItemTemplate>
                                         </ItemsControl>
                                     </ScrollViewer>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Explicitly opted-in standalone knowledge bindings -->
+                            <Border IsVisible="{Binding CanUseEffectiveDate}"
+                                    BorderBrush="{DynamicResource Brush.Border.Primary}"
+                                    BorderThickness="1" CornerRadius="4" Padding="10">
+                                <StackPanel Spacing="6">
+                                    <CheckBox Content="{l:Localize DslWorkbench_Pit_Enable}"
+                                              IsChecked="{Binding EffectiveDateEnabled}"
+                                              IsEnabled="{Binding !IsRunning}"
+                                              AutomationProperties.AutomationId="DslWorkbench_EffectiveDateEnable"/>
+                                    <StackPanel IsVisible="{Binding EffectiveDateEnabled}" IsEnabled="{Binding !IsRunning}" Spacing="6">
+                                        <TextBlock Text="{l:Localize DslWorkbench_Pit_Warning}" TextWrapping="Wrap"
+                                                   Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                                        <Grid RowDefinitions="Auto,Auto" ColumnDefinitions="*,*" ColumnSpacing="6" RowSpacing="6">
+                                            <TextBox Grid.Row="0" Grid.Column="0" Text="{Binding EffectiveDateVariableName}"
+                                                     Watermark="{l:Localize DslWorkbench_Label_BindingVar}"/>
+                                            <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding EffectiveDateSymbol}"
+                                                     Watermark="{l:Localize DslWorkbench_Label_BindingSymbol}"/>
+                                            <ComboBox Grid.Row="1" Grid.Column="0" HorizontalAlignment="Stretch"
+                                                      ItemsSource="{Binding EffectiveDateDatasets}" SelectedItem="{Binding EffectiveDateDataset}"/>
+                                            <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding EffectiveDateAsOfText}"
+                                                     Watermark="{l:Localize DslWorkbench_Pit_Date}"/>
+                                        </Grid>
+                                        <TextBox Text="{Binding EffectiveDateField}" Watermark="{l:Localize DslWorkbench_Pit_Field}"/>
+                                        <Button Content="{l:Localize DslWorkbench_Btn_AddBinding}"
+                                                Command="{Binding AddEffectiveDateBindingCommand}"
+                                                Theme="{StaticResource SecondaryButtonStyle}"/>
+                                        <TextBlock Text="{Binding EffectiveDateInputMessage}" TextWrapping="Wrap"
+                                                   Foreground="{DynamicResource Brush.Semantic.Error}"/>
+                                        <ScrollViewer MaxHeight="95" VerticalScrollBarVisibility="Auto">
+                                            <ItemsControl ItemsSource="{Binding EffectiveDateBindings}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate x:DataType="core:DslEffectiveDateScalarBinding">
+                                                        <Grid ColumnDefinitions="*,Auto" Margin="0,2">
+                                                            <StackPanel Grid.Column="0">
+                                                                <TextBlock Text="{Binding VariableName}" FontWeight="SemiBold"/>
+                                                                <TextBlock Text="{Binding Lookup.CanonicalSymbol}" TextTrimming="CharacterEllipsis"/>
+                                                                <TextBlock Text="{Binding Lookup.DatasetName}" TextTrimming="CharacterEllipsis"/>
+                                                                <TextBlock Text="{Binding Lookup.FieldName}" TextTrimming="CharacterEllipsis"/>
+                                                                <TextBlock Text="{Binding Lookup.AsOf, StringFormat='{}{0:yyyy-MM-dd}'}"/>
+                                                            </StackPanel>
+                                                            <Button Grid.Column="1" Content="×"
+                                                                    Command="{Binding $parent[Window].((vm:DslWorkbenchViewModel)DataContext).RemoveEffectiveDateBindingCommand}"
+                                                                    CommandParameter="{Binding}" Height="26" Width="26" Padding="0"/>
+                                                        </Grid>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </ScrollViewer>
+                                    </StackPanel>
                                 </StackPanel>
                             </Border>
 
@@ -707,6 +760,16 @@
                                         HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
                             </Grid>
                             <StackPanel Grid.Row="1" Spacing="4" Margin="0,0,0,6">
+                                <Expander IsVisible="{Binding HasEffectiveDateResults}"
+                                          Header="{l:Localize DslWorkbench_Pit_ResultTitle}"
+                                          AutomationProperties.AutomationId="DslWorkbench_EffectiveDateEvidence">
+                                    <ScrollViewer MaxHeight="120" VerticalScrollBarVisibility="Auto">
+                                        <StackPanel Spacing="4">
+                                            <TextBlock Text="{l:Localize DslWorkbench_Pit_Warning}" TextWrapping="Wrap"/>
+                                            <TextBlock Text="{Binding EffectiveDateResultSummary}" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                    </ScrollViewer>
+                                </Expander>
                                 <Border IsVisible="{Binding HasSelectedArraySummary}"
                                         AutomationProperties.AutomationId="DslWorkbench_ArraySummaryBar"
                                         Background="{DynamicResource Brush.Background.Tertiary}"

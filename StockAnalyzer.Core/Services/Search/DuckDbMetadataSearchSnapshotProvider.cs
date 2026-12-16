@@ -18,6 +18,7 @@ using Microsoft.Extensions.Options;
 using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Portfolio;
+using StockAnalyzer.Core.Services.Search.Knowledge;
 
 namespace StockAnalyzer.Core.Services.Search;
 
@@ -68,6 +69,7 @@ public sealed class DuckDbMetadataSearchSnapshotProvider
     private readonly string _metadataDirectory;
     private readonly long? _testEvictionThresholdBytes;
     private readonly Func<CancellationToken, Task>? _onBuildStartedAsync;
+    private readonly SearchMemoryBudgetCoordinator? _budgetCoordinator;
 
     private readonly SemaphoreSlim _buildGate = new(1, 1);
     private readonly CancellationTokenSource _disposeCts = new();
@@ -86,7 +88,8 @@ public sealed class DuckDbMetadataSearchSnapshotProvider
         IReadOnlyParquetConnectionPool connectionPool,
         IOptions<MarketDataSettings> settings,
         IPerformanceProfileService? performanceProfileService = null,
-        ILogger<DuckDbMetadataSearchSnapshotProvider>? logger = null)
+        ILogger<DuckDbMetadataSearchSnapshotProvider>? logger = null,
+        SearchMemoryBudgetCoordinator? budgetCoordinator = null)
     {
         _connectionPool = connectionPool ?? throw new ArgumentNullException(nameof(connectionPool));
         if (settings is null)
@@ -96,6 +99,7 @@ public sealed class DuckDbMetadataSearchSnapshotProvider
 
         _performanceProfileService = performanceProfileService;
         _logger = logger ?? NullLogger<DuckDbMetadataSearchSnapshotProvider>.Instance;
+        _budgetCoordinator = budgetCoordinator;
         _metadataDirectory = PathDiscovery.ResolveDataPathWithoutCreating(
             settings.Value.MetadataPath,
             MarketDataSettings.DefaultMetadataDataPath);
@@ -107,7 +111,8 @@ public sealed class DuckDbMetadataSearchSnapshotProvider
         IPerformanceProfileService? performanceProfileService = null,
         ILogger<DuckDbMetadataSearchSnapshotProvider>? logger = null,
         long? testEvictionThresholdBytes = null,
-        Func<CancellationToken, Task>? onBuildStartedAsync = null)
+        Func<CancellationToken, Task>? onBuildStartedAsync = null,
+        SearchMemoryBudgetCoordinator? budgetCoordinator = null)
     {
         _connectionPool = connectionPool ?? throw new ArgumentNullException(nameof(connectionPool));
         _metadataDirectory = metadataDirectory ?? throw new ArgumentNullException(nameof(metadataDirectory));
@@ -115,6 +120,7 @@ public sealed class DuckDbMetadataSearchSnapshotProvider
         _logger = logger ?? NullLogger<DuckDbMetadataSearchSnapshotProvider>.Instance;
         _testEvictionThresholdBytes = testEvictionThresholdBytes;
         _onBuildStartedAsync = onBuildStartedAsync;
+        _budgetCoordinator = budgetCoordinator;
     }
 
     internal string MetadataDirectory => _metadataDirectory;
@@ -375,6 +381,99 @@ public sealed class DuckDbMetadataSearchSnapshotProvider
         {
             DisposeNativeResources();
         }
+    }
+
+    /// <summary>Preflight the same projection as Layer 1 without materializing managed metadata records.</summary>
+    internal async Task<long> EstimateMaintenanceBytesAsync(
+        List<DiscoveredMetadataFile> files, long budget, CancellationToken cancellationToken)
+    {
+        long estimate = 0;
+        foreach (DiscoveredMetadataFile file in files)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            AccumulateWithinBudget(ref estimate, file.Length, budget);
+        }
+
+        long projected = 0;
+        var textColumns = new List<string>(FullProjectionColumns.Length - 1);
+        foreach (string col in FullProjectionColumns)
+        {
+            if (col != "metadata_last_updated")
+            {
+                textColumns.Add(ParquetKnowledgeSnapshotProvider.TextBytesSql($"\"{col}\""));
+            }
+        }
+
+        for (int offset = 0; offset < files.Count; offset += ChunkSize)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            string list = BuildFileListSql(files.GetRange(offset, Math.Min(files.Count - offset, ChunkSize)));
+            using IReadOnlyDbConnectionLease lease = await _connectionPool.AcquireLeaseAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                HashSet<string> existing = await DiscoverExistingColumnsAsync(lease.Connection, list, cancellationToken).ConfigureAwait(false);
+                string select = BuildProjectionSql(list, FullProjectionColumns, existing);
+                long batch = await EstimateParquetProjectionBytesAsync(lease.Connection, $"[{list}]", select,
+                    textColumns, budget - projected, cancellationToken).ConfigureAwait(false);
+                AccumulateWithinBudget(ref projected, batch, budget);
+            }
+            catch
+            {
+                lease.MarkFaulted();
+                throw;
+            }
+        }
+
+        return Math.Max(estimate, projected);
+    }
+
+    internal static async Task<long> EstimateParquetProjectionBytesAsync(
+        DbConnection connection,
+        string parquetArgument,
+        string select,
+        IReadOnlyList<string> textByteExpressions,
+        long budget,
+        CancellationToken cancellationToken)
+    {
+        using DbCommand size = connection.CreateCommand();
+        size.CommandText = $"SELECT TRY_CAST(COALESCE(SUM(total_uncompressed_size), 0) AS BIGINT) FROM parquet_metadata({parquetArgument})";
+        if (await size.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not long storage || storage < 0 || storage > budget)
+        {
+            throw new KnowledgeSnapshotLimitException();
+        }
+
+        using DbCommand projection = connection.CreateCommand();
+        projection.CommandText = $"SELECT COUNT(*), TRY_CAST(COALESCE(SUM({string.Join(" + ", textByteExpressions)}), 0) AS BIGINT) FROM ({select})";
+        using DbDataReader reader = await projection.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false) || reader.IsDBNull(1))
+        {
+            throw new KnowledgeSnapshotLimitException();
+        }
+
+        long count = reader.GetInt64(0);
+        long text = reader.GetInt64(1);
+        // One working projection plus staging/readback. Text is costed as UTF-16
+        // conservatively against its decoded UTF-8 bytes, independent of compression.
+        const long copies = 2;
+        const long stringBytes = sizeof(char);
+        long working = budget / copies;
+        if (count < 0 || count > working / EstimatedRecordOverheadBytes || text < 0
+            || text > (working - count * EstimatedRecordOverheadBytes) / stringBytes)
+        {
+            throw new KnowledgeSnapshotLimitException();
+        }
+
+        return Math.Max(storage, copies * (count * EstimatedRecordOverheadBytes + text * stringBytes));
+    }
+
+    private static void AccumulateWithinBudget(ref long total, long next, long budget)
+    {
+        if (next < 0 || next > budget - total)
+        {
+            throw new KnowledgeSnapshotLimitException();
+        }
+
+        total += next;
     }
 
     internal static bool IsExcludedReparseOrLink(FileAttributes attributes, string? linkTarget) =>
@@ -658,7 +757,8 @@ public sealed class DuckDbMetadataSearchSnapshotProvider
             workingBudgetBytes,
             _testEvictionThresholdBytes,
             MetadataSnapshotIndexStatus.MemoryRebuilt,
-            elapsedMs);
+            elapsedMs,
+            _budgetCoordinator);
     }
 
     internal static MetadataSearchSnapshot FinalizeSnapshot(
@@ -668,7 +768,8 @@ public sealed class DuckDbMetadataSearchSnapshotProvider
         long workingBudgetBytes,
         long? testEvictionThresholdBytes,
         MetadataSnapshotIndexStatus indexStatus,
-        long elapsedMs)
+        long elapsedMs,
+        SearchMemoryBudgetCoordinator? budgetCoordinator = null)
     {
         // Build tag reverse index (excluding USR-* synthetic symbols) and compute memory footprint.
         BuildTagIndicesAndMemoryEstimates(
@@ -687,6 +788,18 @@ public sealed class DuckDbMetadataSearchSnapshotProvider
             longTextBytes,
             workingBudgetBytes,
             testEvictionThresholdBytes);
+
+        if (budgetCoordinator is not null)
+        {
+            long estimatedMetadataBytes = ((lightBytes + tagBytes + longTextBytes) * 3L) / 2L;
+            SearchBudgetDecision decision = budgetCoordinator.ReportUsage(SearchStoreKind.Metadata, estimatedMetadataBytes);
+            if (decision.EvictMetadataLongText)
+            {
+                evictLongText = true;
+                long compactBytes = ((lightBytes + tagBytes) * 3L) / 2L;
+                budgetCoordinator.ReportUsage(SearchStoreKind.Metadata, compactBytes);
+            }
+        }
 
         ImmutableDictionary<string, TickerSearchRecord>.Builder finalRecordsBuilder =
             ImmutableDictionary.CreateBuilder<string, TickerSearchRecord>(StringComparer.OrdinalIgnoreCase);

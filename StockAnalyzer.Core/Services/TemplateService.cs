@@ -348,6 +348,13 @@ public class TemplateService : ITemplateService, IDisposable
                 return Task.FromResult(TemplateValidationResult.WithWarning("Backtest condition template contains no trading conditions."));
             }
         }
+        else if (template is SearchQueryTemplate searchTemplate)
+        {
+            if (string.IsNullOrWhiteSpace(searchTemplate.QueryText))
+            {
+                return Task.FromResult(TemplateValidationResult.Failure("Search query template contains no query text."));
+            }
+        }
 
         return Task.FromResult(TemplateValidationResult.Success());
     }

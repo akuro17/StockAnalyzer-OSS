@@ -50,6 +50,7 @@ public sealed class McpStdoutPurityTests
         "sa_evaluate_pair_risks",
         "sa_list_edinet_filings",
         "sa_query_company_master",
+        "sa_query_knowledge",
         "sa_list_index_constituents",
         "sa_calculate_local_market_cap",
     };
@@ -115,6 +116,7 @@ public sealed class McpStdoutPurityTests
             (78, McpTestSupport.CallMessage(78, "sa_query_company_master", """{"symbol":"NOSUCH"}""")),
             (79, McpTestSupport.CallMessage(79, "sa_list_index_constituents", """{"indexCode":"NOSUCH"}""")),
             (80, McpTestSupport.CallMessage(80, "sa_calculate_local_market_cap", """{"symbols":["NOSUCH"]}""")),
+            (82, McpTestSupport.CallMessage(82, "sa_query_knowledge", """{"mode":"saved_queries","limit":1}""")),
             (81, McpTestSupport.CallMessage(81, "sa_search_tickers", """{"query":"NOSUCH"}""")),
             (24, McpTestSupport.CallMessage(24, "sa_calculate_chart_series", """{"symbol":"NOSUCH","timeFrame":"D1","chartType":"HeikinAshi"}""")),
             (25, McpTestSupport.CallMessage(25, "sa_check_portfolio_rl_preflight", """{"symbols":["NOSUCH1","NOSUCH2"]}""")),

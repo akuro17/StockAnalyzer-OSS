@@ -106,6 +106,9 @@ internal static class McpToolSearchAliases
             ["sa_search_tickers"] = Aliases(
                 "search", "fulltext", "business_summary", "summary", "company_description",
                 "tag", "reminder", "notes", "hashtags", "snippet", "keyword"),
+            ["sa_query_knowledge"] = Aliases(
+                "knowledge", "relations", "graph", "supply_chain", "structured_tags",
+                "entities", "aliases", "saved_queries", "presets"),
         };
 
         return map.ToFrozenDictionary(StringComparer.Ordinal);

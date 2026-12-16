@@ -176,6 +176,7 @@ Explore the technical guides, reference manuals, and mathematical specifications
 - [Configuration & Template Reference Manual](docs/ReferenceManual/README.md) — Definitive schemas and property tables for `appsettings.json`, workspace files, settings, and domain templates.
 
 ### MCP Server & AI Client Integration
+- [AI Agent Playbook](docs/AI_AGENT/index.md) — Choose the right MCP or desktop workflow, with links to the routing matrix and GUI automation reference.
 - [StockAnalyzer MCP server tools](docs/MCP/README.md) — Browse the full catalog of MCP tool specifications and token-saving presets for AI client integration.
 - [MCP Server Command & CLI Reference](docs/MCP_SERVER_COMMAND_REFERENCE.md) — Command-line flags, configuration limits, error codes, and multi-agent discussion protocol.
 

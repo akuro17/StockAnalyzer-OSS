@@ -64,10 +64,13 @@ internal static partial class CalculatorHigherOrderFunctions
         "fsolve" or
         "ode_bdf2" or
         "inv_func" or
-        "arr_zip_rolling_map";
+        "arr_zip_rolling_map" or
+        "calc_grad_nd" or
+        "calc_hessian_nd" or
+        "opt_nlls";
 
     /// <summary>True for the higher-order functions whose argument 2 is a literal array declaring the state variables (<c>yVars</c>).</summary>
-    public static bool DeclaresStateVariables(string name) => name is "ode_rk4" or "ode_rk45" or "ode_bdf2";
+    public static bool DeclaresStateVariables(string name) => name is "ode_rk4" or "ode_rk45" or "ode_bdf2" or "opt_nlls";
 
     /// <summary>
     /// Evaluates a higher-order call. Scalar-valued functions return a scalar; <c>ode_rk4</c>, <c>ode_rk45</c>,
@@ -132,6 +135,15 @@ internal static partial class CalculatorHigherOrderFunctions
 
             case "ode_bdf2":
                 return EvaluateOdeBdf2(call, in scope, limits, ref budget, in boundScope, ref arena);
+
+            case "calc_grad_nd":
+                return EvaluateCalcGradNd(call, in scope, limits, ref budget, in boundScope, ref arena);
+
+            case "calc_hessian_nd":
+                return EvaluateCalcHessianNd(call, in scope, limits, ref budget, in boundScope, ref arena);
+
+            case "opt_nlls":
+                return EvaluateOptNlls(call, in scope, limits, ref budget, in boundScope, ref arena);
 
             default:
                 return CalculatorArrayFunctions.ToEvalOutcome(

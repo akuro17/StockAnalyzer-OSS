@@ -858,6 +858,8 @@ public sealed class McpCommandLineTests : IDisposable
         McpCommand.Version => "version",
         McpCommand.InitPortfolio => "init-portfolio",
         McpCommand.ExportCharts => "export-charts",
+        McpCommand.ImportSearchKnowledge => "import-search-knowledge",
+        McpCommand.RebuildSearchIndex => "rebuild-search-index",
         McpCommand.Help help => "help:" + (help.ToolName ?? "<none>"),
         McpCommand.Invalid invalid => "invalid:" + invalid.Message,
         _ => throw new InvalidOperationException(),

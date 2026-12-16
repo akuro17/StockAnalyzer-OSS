@@ -18,6 +18,8 @@ using StockAnalyzer.Core.Services.Export;
 using StockAnalyzer.Core.Services.Notes;
 using StockAnalyzer.Core.Services.ReinforcementLearning;
 using StockAnalyzer.Core.Services.Search;
+using StockAnalyzer.Core.Services.Search.Knowledge;
+using StockAnalyzer.Core.Services.Search.Query;
 using StockAnalyzer.McpServer.Catalog;
 using StockAnalyzer.McpServer.Execution;
 using StockAnalyzer.McpServer.Limits;
@@ -463,11 +465,8 @@ internal static class McpServerComposition
             }
 
             MarketDataSettings marketData = services.GetRequiredService<IOptions<MarketDataSettings>>().Value;
-            var sharedDataOptions = new SharedDataOptions
-            {
-                SharedDataRoot = configuration[SharedDataOptions.ConfigSectionKey]
-            };
-            var sharedDataResolver = new SharedDataPathResolver(sharedDataOptions);
+            SharedDataOptions sharedDataOptions = services.GetRequiredService<SharedDataOptions>();
+            SharedDataPathResolver sharedDataResolver = services.GetRequiredService<SharedDataPathResolver>();
             var sanitizer = new ErrorMessageSanitizer(KnownRoots(marketData, sharedDataOptions.ResolveRoot(), chartExportsDirectory, chartExportWriteGateway?.ExportRootDirectory));
             // The replay tools read the same configured market-data folders as the other data tools (not only the fixed Data folders).
             RlLocalSourceFolders rlSourceFolders = RlLocalSourceFolders.FromSettings(marketData);
@@ -516,7 +515,27 @@ internal static class McpServerComposition
             var tools = new List<IMcpTool>
             {
                 new ListTickersTool(gateway, groupResolver, limits),
-                new SearchTickersTool(gateway, services.GetRequiredService<IMetadataSearchSnapshotProvider>(), groupResolver, services.GetRequiredService<IReadOnlyNoteSource>(), limits, resultHandles),
+                new SearchTickersTool(
+                    gateway,
+                    services.GetRequiredService<IMetadataSearchSnapshotProvider>(),
+                    groupResolver,
+                    services.GetRequiredService<IReadOnlyNoteSource>(),
+                    limits,
+                    resultHandles,
+                    searchEngine: null,
+                    templateSource: services.GetRequiredService<IReadOnlyTemplateSource>(),
+                    presetCatalog: services.GetRequiredService<IRelationPresetCatalog>(),
+                    knowledgeProvider: services.GetRequiredService<IKnowledgeSnapshotProvider>(),
+                    entityAliasResolver: services.GetRequiredService<IEntityAliasResolver>()),
+                new QueryKnowledgeTool(
+                    services.GetRequiredService<IReadOnlyMarketDataSource>(),
+                    services.GetRequiredService<IKnowledgeSnapshotProvider>(),
+                    services.GetRequiredService<IRelationGraphQueryService>(),
+                    services.GetRequiredService<IStructuredTagQueryService>(),
+                    services.GetRequiredService<IReadOnlyTemplateSource>(),
+                    services.GetRequiredService<IRelationPresetCatalog>(),
+                    resultHandles,
+                    limits),
                 new ListTickerGroupsTool(gateway, resolvedWorkspaceSource, limits),
                 new FilterTickersTool(gateway, groupResolver, screenerBinder, limits, resultHandles),
                 new GetCandlesTool(gateway, symbols, limits, compactDefaults),
@@ -587,8 +606,8 @@ internal static class McpServerComposition
                 new AnalyzePairSpreadTool(gateway, limits, compactDefaults),
                 new BacktestPairStrategyTool(gateway, limits, compactDefaults),
                 new EvaluatePairRisksTool(gateway, limits, compactDefaults),
-                new ListEdinetFilingsTool(new EdinetManifestSource(sharedDataResolver)),
-                new QueryCompanyMasterTool(new CompanyMasterSource(sharedDataResolver)),
+                new ListEdinetFilingsTool(services.GetRequiredService<EdinetManifestSource>()),
+                new QueryCompanyMasterTool(services.GetRequiredService<CompanyMasterSource>()),
                 new ListIndexConstituentsTool(new IndexConstituentsSource(sharedDataResolver)),
                 new CalculateLocalMarketCapTool(
                     services.GetRequiredService<ISplitDividendSource>(),

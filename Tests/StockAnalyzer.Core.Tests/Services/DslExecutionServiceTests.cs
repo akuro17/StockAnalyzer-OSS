@@ -4,10 +4,13 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Moq;
 using StockAnalyzer.Core.Calculator;
 using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Settings;
+using StockAnalyzer.Core.ReadOnly;
+using StockAnalyzer.Core.ReadOnly.Search;
 using StockAnalyzer.Core.Services;
 using Xunit;
 
@@ -215,6 +218,197 @@ public sealed class DslExecutionServiceTests
         finally
         {
             try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Theory]
+    [InlineData(49, 50, true)]
+    [InlineData(50, 50, true)]
+    [InlineData(51, 50, false)]
+    [InlineData(199, 200, true)]
+    [InlineData(200, 200, true)]
+    [InlineData(201, 200, false)]
+    public async Task EffectiveDate_CombinedLimitUsesDeclaredInputsNotElementsAndRunsBeforeIo(int total, int cap, bool allowed)
+    {
+        var provider = new RecordingExternalProvider(new(ExternalDatasetLookupStatus.Ok, ExternalDatasetValueKind.Decimal, 0.25m, "ratio",
+            EffectiveAsOf: new DateOnly(2026, 3, 31)));
+        var registry = RegisteredTickerSource();
+        var service = new DslExecutionService(externalDatasetProvider: provider, registeredTickerSource: registry.Object);
+        var variables = Enumerable.Range(0, total - 2).ToDictionary(i => $"v{i}", _ => 1m, StringComparer.Ordinal);
+        var legacy = new DslExecutionRequest(variables, new Dictionary<string, IReadOnlyList<decimal>>
+        {
+            ["arr"] = new decimal[60],
+        }, new[] { new ExpressionCalculator.CalculatorBatchItem("result", "e + v0") });
+        var request = new DslEffectiveDateExecutionRequest(legacy, new[] { ExternalBinding("e") }, cap);
+        if (allowed)
+        {
+            var result = await service.EvaluateWithEffectiveDateAsync(request);
+            Assert.Equal(1.25m, Assert.Single(result.Evaluation.Results).ScalarValue);
+            Assert.Single(result.Bindings);
+            Assert.Equal(1, provider.Calls);
+        }
+        else
+        {
+            var exception = await Assert.ThrowsAsync<DslEffectiveDateBindingException>(() => service.EvaluateWithEffectiveDateAsync(request));
+            Assert.Equal(DslEffectiveDateBindingError.LimitExceeded, exception.Code);
+            Assert.Equal(0, provider.Calls);
+            registry.VerifyNoOtherCalls();
+        }
+
+        DslExecutionResult unmodified = service.EvaluateBatch(legacy with
+        {
+            Expressions = new[] { new ExpressionCalculator.CalculatorBatchItem("result", "v0 + 2") },
+        });
+        Assert.Equal(3m, Assert.Single(unmodified.Results).ScalarValue);
+    }
+
+    [Theory]
+    [InlineData("existing", DslEffectiveDateBindingError.InvalidArgument)]
+    [InlineData("array", DslEffectiveDateBindingError.InvalidArgument)]
+    [InlineData("ohlcv", DslEffectiveDateBindingError.InvalidArgument)]
+    [InlineData("expression", DslEffectiveDateBindingError.InvalidArgument)]
+    [InlineData("duplicate", DslEffectiveDateBindingError.InvalidArgument)]
+    [InlineData("sum", DslEffectiveDateBindingError.InvalidArgument)]
+    [InlineData("has", DslEffectiveDateBindingError.NonDecimalValue)]
+    [InlineData("unknown", DslEffectiveDateBindingError.UnknownDatasetOrField)]
+    public async Task EffectiveDate_RejectsNameCollisionsAndNonNumericSelectorsBeforeAnyRead(string name, DslEffectiveDateBindingError error)
+    {
+        var provider = new RecordingExternalProvider(default);
+        var registry = RegisteredTickerSource();
+        var service = new DslExecutionService(externalDatasetProvider: provider, registeredTickerSource: registry.Object);
+        var calculator = new DslExecutionRequest(
+            new Dictionary<string, decimal> { ["existing"] = 1m },
+            new Dictionary<string, IReadOnlyList<decimal>> { ["array"] = new decimal[10] },
+            new[] { new ExpressionCalculator.CalculatorBatchItem("expression", "existing") },
+            new[] { new DslSymbolSeriesBinding("ohlcv", "7203-T") });
+        var binding = name switch
+        {
+            "has" => new DslEffectiveDateScalarBinding("e", new("search_tags", "has:theme:abc", "7203-T", new(2026, 4, 1))),
+            "unknown" => new DslEffectiveDateScalarBinding("e", new("search_relations", "outbound_max:supplier:percent", "7203-T", new(2026, 4, 1))),
+            _ => ExternalBinding(name),
+        };
+        var exception = await Assert.ThrowsAsync<DslEffectiveDateBindingException>(() =>
+            service.EvaluateWithEffectiveDateAsync(new(calculator, name == "duplicate" ? new[] { binding, binding } : new[] { binding })));
+        Assert.Equal(error, exception.Code);
+        Assert.Equal(0, provider.Calls);
+        registry.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData(DslEffectiveDatePurpose.HistoricalBacktest)]
+    [InlineData(DslEffectiveDatePurpose.StrategySimulation)]
+    [InlineData(DslEffectiveDatePurpose.HistoricalFeatureGeneration)]
+    public async Task EffectiveDate_RejectsHistoricalUseWithoutProviderRead(DslEffectiveDatePurpose purpose)
+    {
+        var provider = new RecordingExternalProvider(default);
+        var registry = RegisteredTickerSource();
+        var service = new DslExecutionService(externalDatasetProvider: provider, registeredTickerSource: registry.Object);
+        var exception = await Assert.ThrowsAsync<DslEffectiveDateBindingException>(() =>
+            service.EvaluateWithEffectiveDateAsync(new(EffectiveDateCalculator("e"), new[] { ExternalBinding("e") }, Purpose: purpose)));
+        Assert.Equal(DslEffectiveDateBindingError.HistoricalUseNotSupported, exception.Code);
+        Assert.Equal(0, provider.Calls);
+        registry.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task EffectiveDate_BindsZeroAndDeduplicatesLookupsWithoutClaimingPublicationDate()
+    {
+        var provider = new RecordingExternalProvider(new(ExternalDatasetLookupStatus.Ok, ExternalDatasetValueKind.Decimal, 0m, "count"));
+        var registry = RegisteredTickerSource();
+        var service = new DslExecutionService(externalDatasetProvider: provider, registeredTickerSource: registry.Object);
+        var first = new DslEffectiveDateScalarBinding("e", new("search_relations", "outbound_count:supplier", "7203.T", new(2026, 4, 1)));
+        var second = new DslEffectiveDateScalarBinding("f", first.Lookup with { CanonicalSymbol = "7203-T" });
+        var result = await service.EvaluateWithEffectiveDateAsync(new(EffectiveDateCalculator("e+f"), new[] { first, second }));
+        Assert.Equal(0m, Assert.Single(result.Evaluation.Results).ScalarValue);
+        Assert.Equal(1, provider.Calls);
+        Assert.Equal("Effective-Date PIT", result.Classification);
+        Assert.Contains("March 31 but published May 15", result.AvailabilityCaveat, StringComparison.Ordinal);
+        Assert.All(result.Bindings, item =>
+        {
+            Assert.Equal("7203-T", item.CanonicalSymbol);
+            Assert.Equal(new DateOnly(2026, 4, 1), item.RequestedEffectiveDate);
+            Assert.Null(item.SelectedEffectiveDate);
+            Assert.Equal("count", item.UnitOrCurrency);
+        });
+    }
+
+    [Theory]
+    [InlineData(ExternalDatasetLookupStatus.NoStore, ExternalDatasetValueKind.None, null, 0, DslEffectiveDateBindingError.NoStore)]
+    [InlineData(ExternalDatasetLookupStatus.NoDataAsOf, ExternalDatasetValueKind.None, null, 0, DslEffectiveDateBindingError.NoDataAsOf)]
+    [InlineData(ExternalDatasetLookupStatus.DataSourceUnreadable, ExternalDatasetValueKind.None, null, 0, DslEffectiveDateBindingError.DataSourceUnreadable)]
+    [InlineData(ExternalDatasetLookupStatus.Ok, ExternalDatasetValueKind.Bool, "ratio", 1, DslEffectiveDateBindingError.NonDecimalValue)]
+    [InlineData(ExternalDatasetLookupStatus.Ok, ExternalDatasetValueKind.String, "ratio", 1, DslEffectiveDateBindingError.NonDecimalValue)]
+    [InlineData(ExternalDatasetLookupStatus.Ok, ExternalDatasetValueKind.Date, "ratio", 1, DslEffectiveDateBindingError.NonDecimalValue)]
+    [InlineData(ExternalDatasetLookupStatus.Ok, ExternalDatasetValueKind.Decimal, "percent", 1, DslEffectiveDateBindingError.InvalidSourceEvidence)]
+    [InlineData(ExternalDatasetLookupStatus.Ok, ExternalDatasetValueKind.Decimal, "ratio", 2, DslEffectiveDateBindingError.InvalidSourceEvidence)]
+    public async Task EffectiveDate_DoesNotCoerceMissingWrongTypeUnitOrFutureEvidence(
+        ExternalDatasetLookupStatus status, ExternalDatasetValueKind kind, string? unit, int dateDay, DslEffectiveDateBindingError error)
+    {
+        DateOnly? selectedDate = dateDay == 0 ? null : new DateOnly(2026, 4, dateDay);
+        var provider = new RecordingExternalProvider(new(status, kind, 0.1m, unit, EffectiveAsOf: selectedDate));
+        var service = new DslExecutionService(externalDatasetProvider: provider, registeredTickerSource: RegisteredTickerSource().Object);
+        var exception = await Assert.ThrowsAsync<DslEffectiveDateBindingException>(() =>
+            service.EvaluateWithEffectiveDateAsync(new(EffectiveDateCalculator("e"), new[] { ExternalBinding("e") })));
+        Assert.Equal(error, exception.Code);
+        Assert.Equal("e", exception.VariableName);
+        Assert.Equal(1, provider.Calls);
+    }
+
+    [Fact]
+    public async Task EffectiveDate_RequiresAnActuallyRegisteredTickerAndHonorsCancellation()
+    {
+        var provider = new RecordingExternalProvider(default);
+        var registry = RegisteredTickerSource();
+        var service = new DslExecutionService(externalDatasetProvider: provider, registeredTickerSource: registry.Object);
+        var missing = new DslEffectiveDateScalarBinding("e", ExternalBinding("e").Lookup with { CanonicalSymbol = "MSFT" });
+        var request = new DslEffectiveDateExecutionRequest(EffectiveDateCalculator("e"), new[] { missing });
+        Assert.Equal(DslEffectiveDateBindingError.UnregisteredSymbol,
+            (await Assert.ThrowsAsync<DslEffectiveDateBindingException>(() => service.EvaluateWithEffectiveDateAsync(request))).Code);
+        using var canceled = new CancellationTokenSource();
+        canceled.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.EvaluateWithEffectiveDateAsync(request, canceled.Token));
+        Assert.Equal(0, provider.Calls);
+    }
+
+    private static DslExecutionRequest EffectiveDateCalculator(string expression) =>
+        new(new Dictionary<string, decimal>(), null, new[] { new ExpressionCalculator.CalculatorBatchItem("result", expression) });
+
+    private static DslEffectiveDateScalarBinding ExternalBinding(string name) =>
+        new(name, new("search_relations", "outbound_max:supplier:ratio", "7203.T", new(2026, 4, 1)));
+
+    [Fact]
+    public async Task EffectiveDate_FailsClosedOnUnavailableMasterEvenIfDailyAvailabilityCanReturnTheTicker()
+    {
+        var provider = new RecordingExternalProvider(default);
+        var source = new Mock<IReadOnlyMarketDataSource>(MockBehavior.Strict);
+        source.Setup(api => api.GetVerifiedRegisteredTickersAsync(It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new DataUnavailableException("The master is unavailable."));
+        source.Setup(api => api.GetAvailableTickersAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new[] { "7203-T" });
+
+        var service = new DslExecutionService(externalDatasetProvider: provider, registeredTickerSource: source.Object);
+        var request = new DslEffectiveDateExecutionRequest(EffectiveDateCalculator("e"), new[] { ExternalBinding("e") });
+        var error = await Assert.ThrowsAsync<DslEffectiveDateBindingException>(() => service.EvaluateWithEffectiveDateAsync(request));
+        Assert.Equal(DslEffectiveDateBindingError.DataSourceUnreadable, error.Code);
+        Assert.Equal(0, provider.Calls);
+        source.Verify(api => api.GetAvailableTickersAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    private static Mock<IReadOnlyMarketDataSource> RegisteredTickerSource()
+    {
+        var source = new Mock<IReadOnlyMarketDataSource>(MockBehavior.Strict);
+        source.Setup(api => api.GetVerifiedRegisteredTickersAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new[] { "7203-T" });
+        return source;
+    }
+
+    private sealed class RecordingExternalProvider(ExternalSearchDatasetLookupResult value) : IExternalSearchDatasetProvider
+    {
+        public int Calls { get; private set; }
+
+        public ValueTask<ExternalSearchDatasetLookupResult> TryGetValueAsync(
+            in ExternalSearchDatasetLookupRequest request, CancellationToken cancellationToken = default)
+        {
+            Calls++;
+            return ValueTask.FromResult(value);
         }
     }
 

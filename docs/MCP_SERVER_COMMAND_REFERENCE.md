@@ -21,7 +21,7 @@
 |                               |                                                |  |
 |                               v                                                v  |
 |                     [McpResourceRegistry]                             [McpToolRegistry]  |
-|                     - catalog/indicators                              - 59 Read-Only Tools |
+|                     - catalog/indicators                              - 60 Read-Only Tools |
 |                     - catalog/screener                                - 9 Execution Tools  |
 |                     - settings/current                                  (--enable-execution) |
 |                     - workspace/active                                - 9 Discussion Tools |
@@ -48,7 +48,7 @@
 - **Transport**: Standard Input/Output (`stdio`).
 - **Stream Purity**: `Console.Out` is redirected to `Console.Error` at startup. `Console.OpenStandardOutput()` is retained strictly for JSON-RPC 2.0 framing.
 - **Protocol Versions**: `2025-11-25`, `2025-06-18` (via `McpProtocolVersions.Negotiate`). The stateless `2026-07-28` protocol revision is intentionally not supported.
-- **Data Integrity**: Under default operation, all read operations are strictly non-mutating against the `Data/` directory. Writes under `Data/` occur only when opt-in flags are passed: `--enable-notes-write` (section 9, changing only the notes database) or `--enable-portfolio-write` (section 10, changing only `Data/Portfolios/*`, `Data/portfolio.lock`, and `Data/PortfolioBackups/*` after an application run, or the human-run `--init-portfolio` command, creates `Data/portfolio.protocol.json`). `--init-portfolio` itself writes only `Data/portfolio.protocol.json` and `Data/portfolio.lock`.
+- **Data Integrity**: The default stdio session does not write under `Data/`. Opt-in session writes are limited to their declared note, portfolio or chart-export paths (sections 9, 10, and 12). Standalone human commands such as `--init-portfolio` and [search maintenance](#24-human-run-search-maintenance) are separate from stdio and never add MCP tools.
 - **Externalized Tool Documentation**: By default, `tools/list` returns concise ASCII tool descriptions ending with `Docs: stockanalyzer://docs/tools/<toolName>`, pointing to the full per-tool specifications in `docs/MCP/` (indexed in the [MCP tool reference index](MCP/README.md), also served via `resources/read`). `StockAnalyzer.McpServer.csproj` copies `docs/MCP/**` to build and publish outputs (`docs/MCP/`).
 
 ---
@@ -74,18 +74,23 @@ CLI tokens are case-sensitive and parsed strictly from left to right.
 | `--enable-portfolio-write` | None | Enables the opt-in portfolio transaction tools (section 10): `sa_get_portfolio_transaction`, `sa_add_portfolio_transaction`, `sa_update_portfolio_transaction`, `sa_delete_portfolio_transaction`. | Writes only `Data/Portfolios/*`, `Data/portfolio.lock`, and `Data/PortfolioBackups/*` (requires `Data/portfolio.protocol.json`, created by the current StockAnalyzer application or by the human-run `--init-portfolio` command; the server session and the AI tools never create that marker). Combinable with the other options in any order; `--toolset` keeps these tools. Setting: `AiIntegration:PortfolioWrite:AllowModifyAppTransactions` (default `false`). |
 | `--enable-chart-export` | None | Enables the opt-in batch chart export tool (section 12): `sa_export_chart_images`. | Writes PNG chart images and a JSON manifest strictly under `Data/Exports/Charts` (or a validated relative `exportSubdir` inside it); never reads/writes `Data/Notes` or `Data/Portfolios`. Combinable with other MCP flags; `--toolset` keeps this tool (`technical` profile in `ProfileOf`). |
 | `--export-charts` | `[export-options]` | Runs headless non-MCP batch chart export, writes PNGs and a `CliSingle` `manifest.json` under `Data/Exports/Charts`, prints a single-line LF summary JSON to stdout, and exits without starting an MCP session. | Mutually exclusive with all MCP server flags (`--enable-*`, `--toolset`, `--response-format`, `--compact-defaults`, `--progressive-discovery`, `--init-portfolio`, `--version`, `--help`; exit `64`). Options include `--symbols <csv>` XOR `--group-id <guid>`, `--offset <n>`, `--limit <n>`, `--timeframes <csv>`, `--style <UserSettings\|AiRecognitionV1>`, `--background <White\|LightGray>`, `--theme-mode <Current\|Dark\|Light>`, `--include-header` / `--no-header`, `--include-volume` / `--no-volume`, `--include-histogram`, `--include-saved-drawings`, `--bar-count <n>`, `--lookback-bars <n>`, `--width <n>`, `--height <n>`, `--aspect-ratio <R>` (`10..1000`, requires `--width` XOR `--height`), `--end-date <yyyy-MM-dd>`, `--overlays-json <json>` XOR `--overlays-file <path>` (up to 4 MiB cap), `--oscillators-json <json>`, `--export-subdir <path>`, `--overwrite`, `--allow-unregistered`, `--max-parallelism <n>`. Exit codes: `0` = success/skipped only, `1` = partial failure or aborted, `2` = invalid configuration, `64` = invalid CLI usage. |
+| `--import-search-knowledge` | `--kind relations --input <file> [--layer base\|override] [--min-rows n] [--dry-run]` | Human-run, single-file relation import; see [section 2.4](#24-human-run-search-maintenance). | Never starts MCP; no partial relation import. |
+| `--rebuild-search-index` | `[--force] [--json]` | Human-run metadata index rebuild; see [section 2.4](#24-human-run-search-maintenance). | Never starts MCP; does not change alias mention counts. |
 | `--toolset` | `<list>` | Filters read-only tools in `tools/list` and workflow prompts in `prompts/list`/`prompts/get` to the comma-separated profiles (`all`, `core`, `technical`, `technical-extended`, `screener`, `backtest`, `portfolio`, `ml`, `pair-trading`). | Execution (`--enable-execution`), discussion (`--enable-discussion`), note (`--enable-notes-write`), and portfolio write (`--enable-portfolio-write`) tools remain governed by their own flags. Case-sensitive; an empty value, duplicate `--toolset`, or unknown profile raises exit code `64`. |
 | `--response-format` | `dual`\|`text-only` | Controls whether tool responses include both `content[0].text` and `structuredContent` (`dual`, default) or omit `structuredContent` (`text-only`). | Case-sensitive; a duplicate `--response-format` or unknown value raises exit code `64`. Under `--progressive-discovery`, `sa_invoke_tool`, `sa_invoke_action`, and `sa_search_tools` also accept per-call `responseFormat` overrides (`dual` \| `text-only`). |
 | `--compact-defaults` | None | Applies compact/tabular formatting and `decimalPlaces: 4` defaults on allowlisted analytical tools when callers omit formatting parameters (e.g. `compactRows: true`, `includeSeries: false` + `summary: true`, `compactReport: true`, `snippetOnly: true`, `includeBarCoordinates: false`). `sa_extract_signal_events` defaults `compactRows: true` only; `sa_evaluate_expressions` and echoed caller inputs are strictly excluded. | Reported by `sa_get_capabilities.compactDefaults`. With `--enable-discussion` it also makes `sa_discussion_read` compact with a minimal session header (section 8.5). Duplicate `--compact-defaults` raises exit code `64`. |
-| `--progressive-discovery` | None | Exposes only `sa_invoke_tool` (`readOnlyHint: true`) and `sa_search_tools` in `tools/list` for read-only configurations, plus `sa_invoke_action` (`readOnlyHint: false`) when `--enable-execution`, `--enable-discussion`, `--enable-notes-write`, or `--enable-portfolio-write` is active (fixed ordinal order), so AI clients search tool metadata (`sa_search_tools`) and execute active tools on demand (`sa_invoke_tool`, `sa_invoke_action`, or direct `tools/call`), reducing initial prompt context by >97%. | Respects `--enable-execution`, `--enable-discussion`, `--enable-notes-write`, `--enable-portfolio-write`, and `--toolset`. `sa_invoke_tool`, `sa_invoke_action`, and `sa_search_tools` accept optional per-call `responseFormat` (`dual` \| `text-only`, suppressing `structuredContent` on `CallResult` and `outputSchema` in `sa_search_tools` entries when `text-only`) and `maxResponseTokens` (`1024..MaxResponseTokens` monotonic downward clamp via `McpEnvelopeOptions`; `< 1024` is `INVALID_ARGUMENT`, `> MaxResponseTokens` is `LIMIT_EXCEEDED`). `ToolExecutor` unwraps proxies in one turn before acquiring execution locks, enforces read-only vs action proxy separation, prefixes non-null inner schema and runtime `ToolException` parameters with `arguments.`, and routes unknown-argument hints for hidden tools to `sa_search_tools`. `sa_search_tools` defaults `matchMode` to `Any` (ranking by matched tokens then score), emits `docUri`, and allows `limit` up to `10` with `toolNames`. `--help` notes the discoverable active tool count; duplicate `--progressive-discovery` raises exit code `64`. Full contracts: [sa_search_tools.md](MCP/tools/sa_search_tools.md), [sa_invoke_tool.md](MCP/tools/sa_invoke_tool.md), and [sa_invoke_action.md](MCP/tools/sa_invoke_action.md). |
+| `--progressive-discovery` | None | Lists only `sa_invoke_tool` and `sa_search_tools`, also `sa_invoke_action` when any active tool is not read-only. Active domain tools remain callable. | Honors `--toolset` and all five opt-in families. The meta tools accept per-call `responseFormat` (`dual` or `text-only`) and `maxResponseTokens` (1024..configured maximum). Proxies enforce read-only/action separation and preserve execution locks. See [discovery](MCP/tools/sa_search_tools.md), [read-only invocation](MCP/tools/sa_invoke_tool.md), and [action invocation](MCP/tools/sa_invoke_action.md) for exact schemas and rules. Duplicate flag: exit `64`. |
 
 #### 2.2.1 `--toolset` Profiles & Role-Based Launch Templates
 
-`McpToolsetCatalog` partitions the 59 read-only tools into 8 non-overlapping domain profiles (`all` selects all 59). Execution tools (`--enable-execution`), discussion tools (`--enable-discussion`), note tools (`--enable-notes-write`), and portfolio write tools (`--enable-portfolio-write`) remain governed by their own flags (`IUserDataWriteTool` implementations map to `portfolio` in `ProfileOf`). Note: the legacy 16-tool `technical` profile was split into `technical` (6 core tools) and `technical-extended` (10 specialized tools); existing setups specifying `--toolset technical` (or upgrading with the GUI `Technical` profile enabled) should also select `technical-extended` if those 10 tools are required.
+- **Count domain first:** `McpServerComposition` constructs 60 default read-only domain registrations. `McpToolsetCatalog` partitions those names into the eight non-overlapping profiles below; `all` includes all 60 and the default when `--toolset` is absent is `all`. The legacy 16-tool `technical` profile split into `technical` (6) and `technical-extended` (10).
+- **Then opt in:** execution +9, discussion +9, notes +8, portfolio writing +4 and chart export +1. Each family is independent of the selected default profiles. Some opt-in tools are read-only; an opt-in family total is not a count of write tools. Unrestricted with all five flags has 91 domain registrations.
+- **Then distinguish visibility:** the direct registry lists and can call its active domain tools. Progressive `tools/list` lists only 2 read-only meta tools, or 3 if any active tool is non-read-only; the registry can still call the active domain set and those meta tools. Prompts, resources and human CLI commands are not counted. For example, all default domains plus all five flags yield 3 listed and 94 callable including the 3 meta tools, not 94 domain tools.
+- **Evidence:** the existing `McpProgressiveDiscoveryTests.DefaultMode_OmitsMetaTools_AndProgressiveMode_ReducesToolsListToFixedMetaPair` regression verified the unfiltered default `tools/list` count of 60 and read-only progressive list of 2. Individual profile counts, family additions, combined counts and the general conditional action rule here are derived from `McpServerComposition`, `McpToolsetCatalog` and `McpToolRegistry`; no all-profile runtime parity claim.
 
 | Profile | Read-Only Tools | Typical Role |
 |---|---:|---|
-| `core` | 17 | Tickers, full-text ticker search (`sa_search_tickers`), groups, filter rules, result handles (`sa_list_result_handles`), candles, metadata, fundamentals (`sa_get_fundamentals`), coverage, capabilities, settings, active workspace, expression calculator, and Shared Data read-only tools (`sa_list_edinet_filings`, `sa_query_company_master`, `sa_list_index_constituents`, `sa_calculate_local_market_cap`) |
+| `core` | 18 | Tickers, full-text ticker search (`sa_search_tickers`), knowledge queries (`sa_query_knowledge`), groups, filter rules, result handles (`sa_list_result_handles`), candles, metadata, fundamentals (`sa_get_fundamentals`), coverage, capabilities, settings, active workspace, expression calculator, and Shared Data read-only tools (`sa_list_edinet_filings`, `sa_query_company_master`, `sa_list_index_constituents`, `sa_calculate_local_market_cap`) |
 | `technical` | 6 | Core technical diagnosis: `sa_calculate_indicators`, `sa_analyze_market_structure`, `sa_find_support_resistance`, `sa_detect_candle_patterns`, `sa_detect_divergences`, `sa_render_chart_image` |
 | `technical-extended` | 10 | Specialized & batch technical tools: `sa_calculate_indicators_batch`, `sa_calculate_chart_series`, `sa_calculate_reverse_watch`, `sa_calculate_volume_profile`, `sa_calculate_drawing_values`, `sa_get_chart_drawings`, `sa_detect_chart_patterns`, `sa_analyze_cycles`, `sa_project_price_path`, `sa_get_seasonality` |
 | `screener` | 5 | Screener scan, saved templates (`sa_list_templates`, `sa_get_template_detail`, `sa_build_template`), condition validator |
@@ -93,7 +98,7 @@ CLI tokens are case-sensitive and parsed strictly from left to right.
 | `portfolio` | 7 | Portfolio summary, portfolio VaR/CVaR risk, notes search, upcoming catalysts, relative performance, cross-asset stats, market breadth |
 | `ml` | 4 | Portfolio RL / RL playback preflight checks, registered model list, Shapley/PDP explanation |
 | `pair-trading` | 4 | Pair-trading cointegration screening, spread diagnostics, causal strategy backtesting, and risk evaluation: `sa_screen_cointegrated_pairs`, `sa_analyze_pair_spread`, `sa_backtest_pair_strategy`, `sa_evaluate_pair_risks` |
-| `all` | 59 | All read-only tools (default when `--toolset` is omitted) |
+| `all` | 60 | All default read-only domain tools (no opt-ins or meta counted) |
 
 **Standard Recommended Token-Saving Configuration (<1K initial `tools/list` tokens)**:
 
@@ -171,11 +176,24 @@ Combine `--progressive-discovery`, `--response-format text-only`, `--compact-def
 
 | Exit Code | Constant | Meaning | Trigger Conditions |
 |---|---|---|---|
-| `0` | `ExitOk` | Successful execution | Normal process termination, completed `--help`, `--version`, or `--init-portfolio` (marker created or already present). |
-| `1` | `ExitInitializationFailed` | Portfolio ledger not initialized | `--init-portfolio` could not create the marker (see the option row for the outcomes). |
-| `2` | `ExitInvalidConfiguration` | Configuration limit outside hard band | A configured property in `AiIntegration` or `SandboxedExecution` violates invariant bounds defined in `McpLimitsContract`. |
-| `64` | `ExitInvalidUsage` | Invalid CLI invocation | Unrecognized CLI argument, conflicting arguments, or invalid tool name requested in `--help <tool>`. |
+| `0` | `ExitOk` | Successful execution | Normal process termination, completed `--help`, `--version`, or `--init-portfolio` (marker created or already present), or successful standalone operation (search maintenance criteria in section 2.4). |
+| `1` | `ExitInitializationFailed` | Standalone command/runtime failure | Portfolio initialization refused, chart export partial failure/abort, or search maintenance cannot validate, read, lock or complete the requested operation. |
+| `2` | `ExitInvalidConfiguration` | Invalid configuration | A server setting violates its required bounds or the standalone command has invalid configuration (for search maintenance, invalid data-root configuration). |
+| `64` | `ExitInvalidUsage` | Invalid CLI invocation | Unrecognized arguments/kind, conflicting flags, missing required argument, or invalid tool in `--help <tool>`. A known but unsupported import kind fails with `1` after parsing, not `64`. |
 | `75` | `ExitDegradedRestart` | Degraded draining restart required | Detached non-cooperative timed-out/cancelled tool tasks triggered `ToolExecutor` `DegradedDraining` (`EX_TEMPFAIL`; host/supervisor may restart). |
+
+### 2.4 Human-Run Search Maintenance
+
+| Command | Accepted Scope | Result and Boundaries |
+|---|---|---|
+| `--import-search-knowledge --kind relations --input <file> [--layer base\|override] [--min-rows n] [--dry-run]` | One UTF-8 CSV or JSONL relation file. Defaults: `base` and minimum 1 row (nonnegative override). | Stages, validates and replaces only `Data/Search/relations.parquet` or `relations_override.parquet`. `--dry-run` validates fully without writing, prints JSON with `dryRun: true` and `importedRowCounts.relations`. In otherwise valid command syntax, recognized `entities`, `structured_tags`, `summary_provenance`, `all` and flag `--seed-company-master` do not execute imports; exit `1`, no writes. |
+| `--rebuild-search-index [--force] [--json]` | Rebuilds only `Data/Metadata/.cache/_search_index.parquet`. | Returns `rebuilt` or `unchanged` only after exact verification. `--force` skips comparison with the old index, not source admission, locking, staged readback or the source fingerprint recheck. `--json` emits `status`, `metadataIndexStatus`, `metadataRecordCount` (indexed metadata files), `metadataFingerprint` and compatibility `updatedMentionEntityCount: 0` (no mention aggregation). Without `--json` it prints a human summary. |
+
+- **Input validation:** All rows must pass before write. Required fields: `from_entity_id`, `to_entity_id`, `relation_type`, `value_unit`, `as_of`, `source`. CSV needs a header and rejects unclosed/stray quotes, characters after a closing quote (except comma or record terminator), unknown/repeated columns and wrong field counts; embedded commas/newlines are permitted in quoted fields. UTF-8 BOM is optional. Invalid rows, duplicates, and fewer than the requested minimum rows fail rather than being skipped. Percent decimals [0,100] are normalized to ratio [0,1] at ingestion only.
+- **Write boundary:** CLI and GUI relation writers and metadata index publication use the same OS-level exclusive `Data/Search/search_store.lock` for the physical data root. Contention returns `SEARCH_STORE_BUSY` (CLI exit `1`) and does not update the target; normal GUI metadata search can use its memory snapshot instead of publishing. Failed validation/admission does not replace the existing file. Read-only MCP tools never acquire this writer lock or write their stores.
+- **Index verification:** The same typed reader compares the header, complete row membership and all persisted values with the admitted source projection for both reuse and staged readback. A proven mismatch in a readable old index triggers rebuild. If comparison cannot be admitted or completed, the non-force command fails and retains the old index. A staged discrepancy never replaces it.
+- **Cancellation:** In the human-only maintenance commands, Ctrl+C requests cooperative cancellation. An operation cancelled before successful completion emits one diagnostic on stderr, no success JSON, and exit `1`.
+- **Exit contract:** `0` = completed import, fully validated dry run, completed rebuild, or verified current index; `1` = operational failure (including understood but unsupported modes, invalid contents, unavailable data, budget or lock) with no success JSON; `2` = invalid data-root configuration; `64` = invalid CLI syntax. Exit `75` applies to degraded stdio only. Search maintenance does not register tools, export charts or start MCP.
 
 ---
 
@@ -209,7 +227,7 @@ Tunable parameters configured in `appsettings.json` under section `AiIntegration
 | `MaxReturnedClosedPositions` | `int` | `200` | `1` | `1000` | Maximum closed positions `sa_get_portfolio_summary` lists (`includeClosedPositions`, `limit`); `totalCount` and `truncated` say when more exist. |
 | `MaxReturnedTransactions` | `int` | `200` | `1` | `1000` | Maximum transactions `sa_get_portfolio_summary` lists (`includeTransactions`, `limit`); `totalCount` and `truncated` say when more exist. |
 | `MaxCalculatorExpressions` | `int` | `20` | `1` | `100` | Maximum expressions one `sa_evaluate_expressions` call may carry (`expressions`). Exceeding it raises `LIMIT_EXCEEDED`. |
-| `MaxCalculatorVariables` | `int` | `50` | `1` | `200` | Maximum variables one `sa_evaluate_expressions` call may carry (`variables`). Exceeding it raises `LIMIT_EXCEEDED`. |
+| `MaxCalculatorVariables` | `int` | `50` | `1` | `200` | Combined scalar and array input variables for `sa_evaluate_expressions`. Exceeding it raises `LIMIT_EXCEEDED`. Effective-Date PIT bindings belong only to the local Core/Workbench API, not this tool. |
 | `MaxCatalystHorizonDays` | `int` | `365` | `1` | `3650` | Maximum days ahead of `fromDate` `sa_list_upcoming_catalysts` looks (`horizonDays`). Exceeding it raises `LIMIT_EXCEEDED`. |
 | `MaxPivotStrength` | `int` | `50` | `1` | `500` | Largest `pivotLeftStrength` and `pivotRightStrength` of `anchorMode` `AutoPivots` in `sa_calculate_drawing_values`. Exceeding it raises `LIMIT_EXCEEDED`. |
 | `MaxConcurrentReadOnlyCalls` | `int` | `2` | `1` | `16` | Light tool calls (not heavy, not execution: the read-only tools and the note write tools) that may run at the same time. A heavy or execution call waits until none runs and then runs alone; `1` makes every call strictly one at a time. SQLite lets one note write commit at a time, in no fixed order. |
@@ -385,9 +403,11 @@ Starting with protocol enhancement, `tools/list` conditionally advertises `outpu
 
 ---
 
-## 6. Read-Only Tools Reference (59 Tools; Shared Data in Section 11)
+## 6. Read-Only Tools Reference (60 Tools; Shared Data in Section 11)
 
 All read-only tools are marked read-only and non-destructive in `tools/list`. Ticker symbols can be single symbols (e.g. `7203-T`, `AAPL`) or custom formula symbols (+, -, /; * rejected; e.g. `7203-T / 7267-T`, `AAPL + MSFT`). For formula symbols, constituent symbols are resolved against available registered tickers (or stored daily bars if `allowUnregistered` is true). Formula symbols are supported across data, indicator, and backtest tools, and prohibited on ML/RL training tools that require physical Parquet files. Every `timeFrame` schema lists all time-frame names, but only `D1`, `W1` and `MN1` are accepted (`UNSUPPORTED_TIMEFRAME` otherwise). The date that ends a calculation is `endDate` for tools that return a series over a window and `asOfDate` for tools that evaluate one bar per symbol or predict (`sa_run_screener`, `sa_run_onnx_prediction`, `sa_get_rl_playback`); there is no alias, and the other spelling is `INVALID_ARGUMENT` (for `sa_calculate_indicators` with `asOfDate` and `sa_run_screener` with `endDate` the hint names the right argument). With a date a symbol is read as it was known on that date (the daily series is cut before `W1` and `MN1` bars are built); a date removes look-ahead only, not survivorship bias: the universe is today's ticker list. Heavy tools run under `HeavyToolTimeoutSeconds` (default 180 s), the others under `ToolTimeoutSeconds` (default 60 s).
+
+- **Search knowledge date boundary:** The daily series and look-ahead rules above do not describe [`sa_query_knowledge`](MCP/tools/sa_query_knowledge.md). Its `asOf` is an effective-date filter only, not a historical publication-availability guarantee.
 
 ### 6.1 `sa_list_tickers`
 - [MCP/tools/sa_list_tickers.md](MCP/tools/sa_list_tickers.md)
@@ -528,10 +548,12 @@ All read-only tools are marked read-only and non-destructive in `tools/list`. Ti
 - [MCP/tools/sa_get_chart_drawings.md](MCP/tools/sa_get_chart_drawings.md)
 
 ### 6.47 `sa_evaluate_expressions`
-- [MCP/tools/sa_evaluate_expressions.md](MCP/tools/sa_evaluate_expressions.md)
+- [MCP/tools/sa_evaluate_expressions.md](MCP/tools/sa_evaluate_expressions.md) -- Evaluates batched DSL expressions (`CalculatorVersion: 12`, `1,080` built-in functions: `816` native + `264` `ind_*` bridge, including 29 v12 functions across linear algebra, calculus, statistics/regression, optimization/portfolio, and discrete math/graph).
+
+- Use [`sa_query_knowledge`](MCP/tools/sa_query_knowledge.md) first and explicitly pass selected numeric scalars here when needed. The calculator does not fetch knowledge or expose the Core/Workbench Effective-Date PIT binding path.
 
 ### 6.48 `sa_list_result_handles`
-- Full specification: [MCP/tools/sa_list_result_handles.md](MCP/tools/sa_list_result_handles.md) — Lists active in-memory symbol result handles (max 32) created by `sa_run_screener` or `sa_filter_tickers` (`storeResult: true`). Return Fields include `maxHandles` (`32`), `activeCount`, and `handles[]`.
+- Full specification: [`sa_list_result_handles`](MCP/tools/sa_list_result_handles.md). Lists active in-memory symbol result handles (max 32) from screener, ticker filter, full-text search, or knowledge queries using `storeResult: true` without changing recency or expiration. Return fields include `maxHandles` (`32`), `activeCount`, and `handles[]`.
 
 ### 6.49 `sa_get_fundamentals`
 - [MCP/tools/sa_get_fundamentals.md](MCP/tools/sa_get_fundamentals.md)
@@ -553,6 +575,9 @@ All read-only tools are marked read-only and non-destructive in `tools/list`. Ti
 
 ### 6.55 `sa_search_tickers`
 - [MCP/tools/sa_search_tickers.md](MCP/tools/sa_search_tickers.md)
+
+### 6.56 `sa_query_knowledge`
+- [MCP/tools/sa_query_knowledge.md](MCP/tools/sa_query_knowledge.md)
 
 ---
 

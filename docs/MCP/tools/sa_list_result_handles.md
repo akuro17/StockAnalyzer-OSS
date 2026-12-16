@@ -4,7 +4,10 @@
 
 ## Contract & Constraints
 
-Lists active in-memory symbol result handles (max 32) created by `sa_run_screener` or `sa_filter_tickers` (`storeResult: true`), ordered most-recently-used (MRU) first without mutating LRU order or extending expiration. Returns `maxHandles`, `activeCount`, and `handles[{resultId, sourceTool, symbolCount, previewSymbols}]`. Universe-filter tools (`sa_run_screener`, `sa_filter_tickers`) accept an empty (0-symbol) handle at `resultOffset: 0` and return 0 matches cleanly, whereas detail/analysis tools (such as `sa_calculate_indicators_batch`) require at least 1 symbol (`INVALID_ARGUMENT` when empty). Never mutates `Data` or fetches remote data.
+- Lists active in-memory symbol result handles (max 32), from `storeResult: true` in `sa_run_screener`, `sa_filter_tickers`, [`sa_search_tickers`](sa_search_tickers.md) or [`sa_query_knowledge`](sa_query_knowledge.md). Outputs: `maxHandles`, `activeCount` and `handles[{resultId, sourceTool, symbolCount, previewSymbols}]`.
+- Lists most-recently-used first without touching LRU order or extending expiration. Never mutates `Data` or fetches remote data.
+- A zero-symbol handle at `resultOffset: 0` is valid for universe filters and for `sa_query_knowledge` in `relations` mode. In relations it means zero seeds, not all seeds or an output filter; no store lookup occurs and zero is returned. Detail/analysis tools such as `sa_calculate_indicators_batch` require at least one symbol.
+- Relation output handles contain only canonical registered reached counterpart symbols. Outside-range diagnostics and alias candidates from full-text search are never stored in handles.
 
 ## Arguments (`inputSchema`)
 

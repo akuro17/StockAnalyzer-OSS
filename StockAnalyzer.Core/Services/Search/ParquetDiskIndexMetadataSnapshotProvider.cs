@@ -4,6 +4,7 @@ using System.Collections.Immutable;
 using System.Data.Common;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
@@ -13,6 +14,8 @@ using Microsoft.Extensions.Options;
 using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Settings;
+using StockAnalyzer.Core.Services.Search.Knowledge;
+using StockAnalyzer.Core.Services.Search.Indexing;
 
 namespace StockAnalyzer.Core.Services.Search;
 
@@ -48,6 +51,7 @@ public sealed class ParquetDiskIndexMetadataSnapshotProvider
     private readonly bool _allowWrite;
     private readonly long? _testEvictionThresholdBytes;
     private readonly bool _ownsInnerProvider;
+    private readonly SearchMemoryBudgetCoordinator? _budgetCoordinator;
 
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly object _stateLock = new();
@@ -69,7 +73,8 @@ public sealed class ParquetDiskIndexMetadataSnapshotProvider
         IPerformanceProfileService? performanceProfileService = null,
         bool allowWrite = false,
         IDataStorageState? dataStorageState = null,
-        ILogger<ParquetDiskIndexMetadataSnapshotProvider>? logger = null)
+        ILogger<ParquetDiskIndexMetadataSnapshotProvider>? logger = null,
+        SearchMemoryBudgetCoordinator? budgetCoordinator = null)
         : this(
             innerProvider,
             connectionPool,
@@ -79,7 +84,8 @@ public sealed class ParquetDiskIndexMetadataSnapshotProvider
             dataStorageState,
             logger,
             testEvictionThresholdBytes: null,
-            ownsInnerProvider: false)
+            ownsInnerProvider: false,
+            budgetCoordinator: budgetCoordinator)
     {
     }
 
@@ -92,7 +98,8 @@ public sealed class ParquetDiskIndexMetadataSnapshotProvider
         IDataStorageState? dataStorageState = null,
         ILogger<ParquetDiskIndexMetadataSnapshotProvider>? logger = null,
         long? testEvictionThresholdBytes = null,
-        bool ownsInnerProvider = false)
+        bool ownsInnerProvider = false,
+        SearchMemoryBudgetCoordinator? budgetCoordinator = null)
     {
         _innerProvider = innerProvider ?? throw new ArgumentNullException(nameof(innerProvider));
         _connectionPool = connectionPool ?? throw new ArgumentNullException(nameof(connectionPool));
@@ -103,6 +110,7 @@ public sealed class ParquetDiskIndexMetadataSnapshotProvider
         _logger = logger ?? NullLogger<ParquetDiskIndexMetadataSnapshotProvider>.Instance;
         _testEvictionThresholdBytes = testEvictionThresholdBytes;
         _ownsInnerProvider = ownsInnerProvider;
+        _budgetCoordinator = budgetCoordinator;
         _cacheDirectory = Path.Combine(_metadataDirectory, CacheDirectoryName);
         _indexFilePath = Path.Combine(_cacheDirectory, IndexFileName);
     }
@@ -399,7 +407,8 @@ public sealed class ParquetDiskIndexMetadataSnapshotProvider
 
     private async Task<DiskIndexReadResult> TryReadDiskIndexWithRetryAsync(
         string expectedFingerprint,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ExpectedIndexRows? expected = null)
     {
         if (!TryValidateIndexPathForRead(out bool isCorruptOrLink))
         {
@@ -413,7 +422,7 @@ public sealed class ParquetDiskIndexMetadataSnapshotProvider
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                return await ReadDiskIndexAsync(expectedFingerprint, cancellationToken).ConfigureAwait(false);
+                return await ReadDiskIndexAsync(expectedFingerprint, cancellationToken, expected: expected).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -424,7 +433,7 @@ public sealed class ParquetDiskIndexMetadataSnapshotProvider
             {
                 await Task.Delay(TransientLockBackoffMs[attempt], cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (expected is null)
             {
                 _logger.LogWarning(ex, "Layer-2 search index could not be read; falling back to Layer-1.");
                 return new DiskIndexReadResult(DiskIndexReadStatus.Corrupt, null);
@@ -478,10 +487,12 @@ public sealed class ParquetDiskIndexMetadataSnapshotProvider
 
     private async Task<DiskIndexReadResult> ReadDiskIndexAsync(
         string expectedFingerprint,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? validatedPath = null,
+        ExpectedIndexRows? expected = null)
     {
         long startTimestamp = Stopwatch.GetTimestamp();
-        string duckPath = ParquetMarketDataProvider.FormatDuckDbPath(_indexFilePath);
+        string duckPath = ParquetMarketDataProvider.FormatDuckDbPath(validatedPath ?? _indexFilePath);
 
         using IReadOnlyDbConnectionLease lease = await _connectionPool.AcquireLeaseAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -508,6 +519,15 @@ public sealed class ParquetDiskIndexMetadataSnapshotProvider
                     CAST("notes_cache" AS VARCHAR) AS "notes_cache"
                 FROM read_parquet('{duckPath}')
                 """;
+
+            if (expected is not null)
+            {
+                using DbDataReader exactReader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                return new DiskIndexReadResult(
+                    await MatchesExpectedRowsAsync(exactReader, expected, cancellationToken).ConfigureAwait(false)
+                        ? DiskIndexReadStatus.Hit : DiskIndexReadStatus.Corrupt,
+                    null);
+            }
 
             bool hasHeader = false;
             int headerSchemaVersion = 0;
@@ -625,7 +645,8 @@ public sealed class ParquetDiskIndexMetadataSnapshotProvider
                 workingBudgetBytes,
                 _testEvictionThresholdBytes,
                 MetadataSnapshotIndexStatus.DiskIndexHit,
-                elapsedMs);
+                elapsedMs,
+                _budgetCoordinator);
 
             return new DiskIndexReadResult(DiskIndexReadStatus.Hit, snapshot);
         }
@@ -636,6 +657,123 @@ public sealed class ParquetDiskIndexMetadataSnapshotProvider
         }
     }
 
+    internal async Task<(bool Rebuilt, MetadataSnapshotDiagnostics Diagnostics)> RebuildPersistentIndexAsync(
+        string searchRoot,
+        bool force,
+        SearchMemoryBudgetCoordinator budget,
+        CancellationToken cancellationToken)
+    {
+        if (!CanWrite) throw new UnauthorizedAccessException("Metadata search index is read-only.");
+        using IDisposable? writeLease = SearchStoreWriteLease.TryAcquire(searchRoot, cancellationToken);
+        if (writeLease is null) throw new IOException(SearchStoreWriteLease.BusyMessage);
+
+        var (files, fingerprint) = DuckDbMetadataSearchSnapshotProvider.DiscoverMetadataFiles(_metadataDirectory);
+        long cap = budget.Budget.EffectiveTotalBudgetBytes;
+        long estimate = await _innerProvider.EstimateMaintenanceBytesAsync(files, cap, cancellationToken).ConfigureAwait(false);
+        bool verifyExisting = !force && TryValidateIndexPathForRead(out _);
+        long indexEstimate = verifyExisting
+            ? await EstimateExistingIndexAsync(cap, cancellationToken).ConfigureAwait(false)
+            : 0;
+        // Source evidence is retained during verification. Admit both projections together;
+        // inability to verify within budget must not be mistaken for a bad index.
+        if (indexEstimate > cap - estimate)
+        {
+            throw new KnowledgeSnapshotLimitException();
+        }
+
+        using IDisposable admission = budget.ReserveSnapshot(estimate + indexEstimate);
+        EnsureCurrentFingerprint(fingerprint);
+        _innerProvider.Invalidate();
+        MetadataSearchSnapshot snapshot = await _innerProvider.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        if (!string.Equals(snapshot.Diagnostics.DirectoryFingerprintSha256, fingerprint, StringComparison.Ordinal)
+            || snapshot.Diagnostics.IndexStatus == MetadataSnapshotIndexStatus.UnavailableEmpty || snapshot.UnreadableSymbols.Count > 0)
+        {
+            throw new IOException("Metadata sources changed, disappeared or could not be verified during the rebuild.");
+        }
+
+        ExpectedIndexRows expected = await BuildExpectedIndexRowsAsync(snapshot, cancellationToken).ConfigureAwait(false);
+        if (verifyExisting)
+        {
+            DiskIndexReadResult current = await TryReadDiskIndexWithRetryAsync(fingerprint, cancellationToken, expected)
+                .ConfigureAwait(false);
+            if (current.Status == DiskIndexReadStatus.Hit)
+            {
+                EnsureCurrentFingerprint(fingerprint);
+                return (false, snapshot.Diagnostics);
+            }
+        }
+
+        EnsureCurrentFingerprint(fingerprint);
+        await WriteDiskIndexAsync(snapshot, cancellationToken, expected).ConfigureAwait(false);
+        return (true, snapshot.Diagnostics);
+    }
+
+    private async Task<ExpectedIndexRows> BuildExpectedIndexRowsAsync(
+        MetadataSearchSnapshot snapshot, CancellationToken cancellationToken)
+    {
+        if (snapshot.Diagnostics.LongTextMode != MetadataLongTextMode.CompactEvicted || snapshot.RecordsBySymbol.Count == 0)
+        {
+            return new ExpectedIndexRows(snapshot, null);
+        }
+
+        // The maintenance admission includes full decoded text. Retain one copy only
+        // for the strict operation, and reuse it when staging instead of re-reading it.
+        var text = new Dictionary<string, TickerLongTextProjection>(snapshot.RecordsBySymbol.Count, StringComparer.OrdinalIgnoreCase);
+        await _innerProvider.StreamLongTextChunksAsync(
+            new List<string>(snapshot.RecordsBySymbol.Keys),
+            (chunk, ct) =>
+            {
+                foreach (var (symbol, value) in chunk)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (!snapshot.RecordsBySymbol.ContainsKey(symbol) || !text.TryAdd(symbol, value))
+                    {
+                        throw new IOException("The compact metadata projection was inconsistent with the admitted records.");
+                    }
+                }
+
+                return Task.CompletedTask;
+            },
+            cancellationToken).ConfigureAwait(false);
+        if (text.Count != snapshot.RecordsBySymbol.Count)
+        {
+            throw new IOException("Required compact metadata text was not completely readable.");
+        }
+
+        return new ExpectedIndexRows(snapshot, text);
+    }
+
+    private async Task<long> EstimateExistingIndexAsync(long budget, CancellationToken cancellationToken)
+    {
+        long length = new FileInfo(_indexFilePath).Length;
+        if (length > budget) throw new KnowledgeSnapshotLimitException();
+        string path = $"'{ParquetMarketDataProvider.FormatDuckDbPath(_indexFilePath)}'";
+        string[] columns = { "row_kind", "directory_fingerprint_sha256", "canonical_symbol", "short_name", "long_name",
+            "region", "sector", "industry", "currency", "tag", "long_business_summary", "reminder", "notes_cache" };
+        using IReadOnlyDbConnectionLease lease = await _connectionPool.AcquireLeaseAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            long projected = await DuckDbMetadataSearchSnapshotProvider.EstimateParquetProjectionBytesAsync(
+                lease.Connection, path, $"SELECT * FROM read_parquet({path})",
+                columns.Select(ParquetKnowledgeSnapshotProvider.TextBytesSql).ToArray(), budget, cancellationToken).ConfigureAwait(false);
+            return Math.Max(length, projected);
+        }
+        catch
+        {
+            lease.MarkFaulted();
+            throw;
+        }
+    }
+
+    private void EnsureCurrentFingerprint(string expected)
+    {
+        var (_, current) = DuckDbMetadataSearchSnapshotProvider.DiscoverMetadataFiles(_metadataDirectory);
+        if (!Directory.Exists(_metadataDirectory) || !string.Equals(current, expected, StringComparison.Ordinal))
+        {
+            throw new IOException("Metadata source generation changed during the rebuild.");
+        }
+    }
+
     private async Task TryWriteDiskIndexAsync(MetadataSearchSnapshot snapshot, CancellationToken cancellationToken)
     {
         if (!CanWrite)
@@ -643,6 +781,35 @@ public sealed class ParquetDiskIndexMetadataSnapshotProvider
             return;
         }
 
+        try
+        {
+            // The physical metadata directory's canonical Data parent owns the same Search lease as the maintenance path.
+            string dataRoot = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(_metadataDirectory)))
+                ?? throw new IOException("No Data directory owns this metadata index.");
+            using IDisposable? writeLease = SearchStoreWriteLease.TryAcquire(SearchStoreWriteLease.GetSearchRoot(dataRoot), cancellationToken);
+            if (writeLease is null)
+            {
+                _logger.LogWarning("Skipping Layer-2 index write: {Message}", SearchStoreWriteLease.BusyMessage);
+                return;
+            }
+
+            await WriteDiskIndexAsync(snapshot, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to persist Layer-2 metadata search index.");
+        }
+    }
+
+    private async Task WriteDiskIndexAsync(
+        MetadataSearchSnapshot snapshot, CancellationToken cancellationToken, ExpectedIndexRows? expected = null)
+    {
+        if (!CanWrite) throw new UnauthorizedAccessException("Metadata search index is read-only.");
+        SearchStoreWriteLease.GetContainedPath(_metadataDirectory, CacheDirectoryName);
         string tempPath = $"{_indexFilePath}.{Guid.NewGuid():N}.tmp.parquet";
         try
         {
@@ -654,8 +821,7 @@ public sealed class ParquetDiskIndexMetadataSnapshotProvider
             var cacheDirInfo = new DirectoryInfo(_cacheDirectory);
             if (DuckDbMetadataSearchSnapshotProvider.IsExcludedReparseOrLink(cacheDirInfo.Attributes, cacheDirInfo.LinkTarget))
             {
-                _logger.LogWarning("Skipping Layer-2 index write because cache directory is a reparse point.");
-                return;
+                throw new IOException("Layer-2 cache directory is a filesystem link.");
             }
 
             if (File.Exists(_indexFilePath))
@@ -663,8 +829,7 @@ public sealed class ParquetDiskIndexMetadataSnapshotProvider
                 var existingInfo = new FileInfo(_indexFilePath);
                 if (DuckDbMetadataSearchSnapshotProvider.IsExcludedReparseOrLink(existingInfo.Attributes, existingInfo.LinkTarget))
                 {
-                    _logger.LogWarning("Skipping Layer-2 index write because target index file is a reparse point.");
-                    return;
+                    throw new IOException("Layer-2 index target is a filesystem link.");
                 }
             }
 
@@ -704,7 +869,7 @@ public sealed class ParquetDiskIndexMetadataSnapshotProvider
 
                 const int writeBatchSize = DuckDbMetadataSearchSnapshotProvider.ChunkSize;
 
-                if (snapshot.Diagnostics.LongTextMode == MetadataLongTextMode.CompactEvicted
+                if (expected is null && snapshot.Diagnostics.LongTextMode == MetadataLongTextMode.CompactEvicted
                     && snapshot.RecordsBySymbol.Count > 0)
                 {
                     var writtenSymbols = new HashSet<string>(snapshot.RecordsBySymbol.Count, StringComparer.OrdinalIgnoreCase);
@@ -770,7 +935,8 @@ public sealed class ParquetDiskIndexMetadataSnapshotProvider
                     foreach (KeyValuePair<string, TickerSearchRecord> entry in snapshot.RecordsBySymbol)
                     {
                         TickerSearchRecord rec = entry.Value;
-                        recordBatch.Add(CreateRecordRow(rec, rec.LongBusinessSummary, rec.Reminder, rec.NotesCache));
+                        recordBatch.Add(expected?.GetRecord(rec)
+                            ?? CreateRecordRow(rec, rec.LongBusinessSummary, rec.Reminder, rec.NotesCache));
                         if (recordBatch.Count >= writeBatchSize)
                         {
                             AppendStageRows(connection, recordBatch);
@@ -807,23 +973,98 @@ public sealed class ParquetDiskIndexMetadataSnapshotProvider
 
             cancellationToken.ThrowIfCancellationRequested();
 
+            if (expected is not null)
+            {
+                DiskIndexReadResult staged = await ReadDiskIndexAsync(
+                    snapshot.Diagnostics.DirectoryFingerprintSha256, cancellationToken, tempPath, expected).ConfigureAwait(false);
+                if (staged.Status != DiskIndexReadStatus.Hit)
+                {
+                    throw new IOException("Layer-2 staged Parquet did not verify against the admitted metadata.");
+                }
+            }
+
             TransientFileLockRetry.Run(
-                () => AtomicJsonFile.Commit(tempPath, _indexFilePath, backupPath: null, File.Replace),
+                () =>
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    SearchStoreWriteLease.GetContainedPath(_cacheDirectory, IndexFileName);
+                    // Both publishers hold the shared writer lease; a delayed GUI snapshot
+                    // must not overwrite an index published for newer metadata.
+                    EnsureCurrentFingerprint(snapshot.Diagnostics.DirectoryFingerprintSha256);
+                    AtomicJsonFile.Commit(tempPath, _indexFilePath, backupPath: null, File.Replace);
+                },
                 new FileReplaceRetrySettings());
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Failed to persist Layer-2 metadata search index.");
         }
         finally
         {
             BestEffortFile.TryDelete(tempPath);
         }
     }
+
+    private static async Task<bool> MatchesExpectedRowsAsync(
+        DbDataReader reader, ExpectedIndexRows expected, CancellationToken cancellationToken)
+    {
+        MetadataSearchSnapshot snapshot = expected.Snapshot;
+        IndexStageRow header = CreateHeaderRow(snapshot);
+        bool hasHeader = false;
+        var records = new HashSet<string>(snapshot.RecordsBySymbol.Count, StringComparer.OrdinalIgnoreCase);
+        var unreadable = new HashSet<string>(snapshot.UnreadableSymbols.Count, StringComparer.OrdinalIgnoreCase);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            IndexStageRow row = ReadExactIndexRow(reader);
+            switch (row.RowKind)
+            {
+                case RowKindHeader:
+                    if (hasHeader || row != header) return false;
+                    hasHeader = true;
+                    break;
+                case RowKindRecord:
+                    if (row.CanonicalSymbol is not { } symbol || !records.Add(symbol)
+                        || !snapshot.RecordsBySymbol.TryGetValue(symbol, out TickerSearchRecord? record)
+                        || row != expected.GetRecord(record))
+                    {
+                        return false;
+                    }
+
+                    break;
+                case RowKindUnreadable:
+                    if (row.CanonicalSymbol is not { } flagged || !unreadable.Add(flagged)
+                        || !snapshot.UnreadableSymbols.Contains(flagged) || row != CreateUnreadableRow(flagged))
+                    {
+                        return false;
+                    }
+
+                    break;
+                default:
+                    return false;
+            }
+        }
+
+        return hasHeader && records.Count == snapshot.RecordsBySymbol.Count
+            && unreadable.Count == snapshot.UnreadableSymbols.Count;
+    }
+
+    // This is the persisted shape: compare nulls and raw text as written, not the
+    // read-only search snapshot after its whitespace normalization or eviction.
+    private static IndexStageRow ReadExactIndexRow(DbDataReader reader) => new(
+        DuckDbMetadataSearchSnapshotProvider.GetNullableString(reader, 0) ?? string.Empty,
+        reader.IsDBNull(1) ? null : reader.GetInt32(1),
+        DuckDbMetadataSearchSnapshotProvider.GetNullableString(reader, 2),
+        reader.IsDBNull(3) ? null : reader.GetInt32(3),
+        DuckDbMetadataSearchSnapshotProvider.GetNullableString(reader, 4),
+        DuckDbMetadataSearchSnapshotProvider.GetNullableString(reader, 5),
+        DuckDbMetadataSearchSnapshotProvider.GetNullableString(reader, 6),
+        DuckDbMetadataSearchSnapshotProvider.GetNullableString(reader, 7),
+        DuckDbMetadataSearchSnapshotProvider.GetNullableString(reader, 8),
+        DuckDbMetadataSearchSnapshotProvider.GetNullableString(reader, 9),
+        DuckDbMetadataSearchSnapshotProvider.GetNullableString(reader, 10),
+        DuckDbMetadataSearchSnapshotProvider.GetNullableString(reader, 11),
+        DuckDbMetadataSearchSnapshotProvider.GetNullableUtcDateTime(reader, 12),
+        reader.IsDBNull(13) ? null : reader.GetBoolean(13),
+        DuckDbMetadataSearchSnapshotProvider.GetNullableString(reader, 14),
+        DuckDbMetadataSearchSnapshotProvider.GetNullableString(reader, 15),
+        DuckDbMetadataSearchSnapshotProvider.GetNullableString(reader, 16));
 
     private static void AppendStageRows(DuckDBConnection connection, IReadOnlyList<IndexStageRow> rows)
     {
@@ -967,6 +1208,22 @@ public sealed class ParquetDiskIndexMetadataSnapshotProvider
     private readonly record struct DiskIndexReadResult(
         DiskIndexReadStatus Status,
         MetadataSearchSnapshot? Snapshot);
+
+    private sealed record ExpectedIndexRows(
+        MetadataSearchSnapshot Snapshot,
+        IReadOnlyDictionary<string, TickerLongTextProjection>? CompactText)
+    {
+        public IndexStageRow GetRecord(TickerSearchRecord record)
+        {
+            if (CompactText is null)
+            {
+                return CreateRecordRow(record, record.LongBusinessSummary, record.Reminder, record.NotesCache);
+            }
+
+            TickerLongTextProjection text = CompactText[record.CanonicalSymbol];
+            return CreateRecordRow(record, text.LongBusinessSummary, text.Reminder, text.NotesCache);
+        }
+    }
 
     private readonly record struct IndexStageRow(
         string RowKind,

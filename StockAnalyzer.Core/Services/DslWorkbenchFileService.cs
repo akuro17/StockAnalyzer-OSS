@@ -77,6 +77,14 @@ public interface IDslWorkbenchFileService
         IReadOnlyList<DslWorkbenchExportRow> rows,
         DslExpansionMode expansionMode,
         CancellationToken cancellationToken = default);
+
+    /// <summary>JSON-only export preserving the Effective-Date PIT evidence and availability warning.</summary>
+    Task ExportEffectiveDateResultsAsync(
+        string filePath,
+        IReadOnlyList<DslWorkbenchExportRow> rows,
+        DslExpansionMode expansionMode,
+        IReadOnlyList<DslEffectiveDateBindingMetadata> effectiveDateMetadata,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>Default implementation of <see cref="IDslWorkbenchFileService"/>.</summary>
@@ -146,11 +154,36 @@ public sealed class DslWorkbenchFileService : IDslWorkbenchFileService
     }
 
     /// <inheritdoc />
-    public async Task ExportResultsAsync(
+    public Task ExportResultsAsync(
         string filePath,
         IReadOnlyList<DslWorkbenchExportRow> rows,
         DslExpansionMode expansionMode,
+        CancellationToken cancellationToken = default) =>
+        ExportCoreAsync(filePath, rows, expansionMode, null, cancellationToken);
+
+    /// <inheritdoc />
+    public Task ExportEffectiveDateResultsAsync(
+        string filePath,
+        IReadOnlyList<DslWorkbenchExportRow> rows,
+        DslExpansionMode expansionMode,
+        IReadOnlyList<DslEffectiveDateBindingMetadata> effectiveDateMetadata,
         CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(effectiveDateMetadata);
+        if (!string.Equals(Path.GetExtension(filePath), ".json", StringComparison.OrdinalIgnoreCase) || effectiveDateMetadata.Count == 0)
+        {
+            throw new ArgumentException("Effective-Date PIT export requires a JSON file and binding metadata.");
+        }
+
+        return ExportCoreAsync(filePath, rows, expansionMode, effectiveDateMetadata, cancellationToken);
+    }
+
+    private static async Task ExportCoreAsync(
+        string filePath,
+        IReadOnlyList<DslWorkbenchExportRow> rows,
+        DslExpansionMode expansionMode,
+        IReadOnlyList<DslEffectiveDateBindingMetadata>? effectiveDateMetadata,
+        CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(filePath))
         {
@@ -212,6 +245,11 @@ public sealed class DslWorkbenchFileService : IDslWorkbenchFileService
                 await using var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true });
                 writer.WriteStartObject();
                 writer.WriteString("expansionMode", expansionMode.ToString());
+                if (effectiveDateMetadata is not null)
+                {
+                    WriteEffectiveDateMetadata(writer, effectiveDateMetadata, ct);
+                }
+
                 writer.WriteStartArray("results");
                 foreach (DslWorkbenchExportRow row in rows)
                 {
@@ -255,6 +293,42 @@ public sealed class DslWorkbenchFileService : IDslWorkbenchFileService
                 await writer.FlushAsync(ct).ConfigureAwait(false);
             },
             cancellationToken).ConfigureAwait(false);
+    }
+
+    private static void WriteEffectiveDateMetadata(
+        Utf8JsonWriter writer,
+        IReadOnlyList<DslEffectiveDateBindingMetadata> bindings,
+        CancellationToken cancellationToken)
+    {
+        writer.WriteStartObject("effectiveDatePit");
+        writer.WriteString("classification", DslEffectiveDateBindingMetadata.Classification);
+        writer.WriteString("availabilityCaveat", DslEffectiveDateBindingMetadata.AvailabilityCaveat);
+        writer.WriteStartArray("bindings");
+        foreach (DslEffectiveDateBindingMetadata item in bindings)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            writer.WriteStartObject();
+            writer.WriteString("variableName", item.VariableName);
+            writer.WriteString("dataset", item.DatasetName);
+            writer.WriteString("field", item.FieldName);
+            writer.WriteString("symbol", item.CanonicalSymbol);
+            writer.WriteNumber("value", item.NumericValue);
+            writer.WriteString("unitOrCurrency", item.UnitOrCurrency);
+            writer.WriteString("requestedEffectiveDate", item.RequestedEffectiveDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+            if (item.SelectedEffectiveDate is { } date)
+            {
+                writer.WriteString("selectedEffectiveDate", date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+            }
+            else
+            {
+                writer.WriteNull("selectedEffectiveDate");
+            }
+
+            writer.WriteEndObject();
+        }
+
+        writer.WriteEndArray();
+        writer.WriteEndObject();
     }
 
     private static async Task<Dictionary<string, decimal[]>> ImportCsvArraysInternalAsync(
