@@ -3227,6 +3227,136 @@ public class NoteTimelineViewModelTests
         }
     }
 
+    [Fact]
+    public void NoteTimelineItemViewModel_Dispose_IsIdempotentAndClearsThumbnails()
+    {
+        var note = MakeNote("dispose test", new DateTime(2026, 8, 1));
+        var item = new NoteTimelineItemViewModel(
+            note,
+            isExpanded: false,
+            NoOpAsyncCallback,
+            NoOpAsyncCallback,
+            NoOpItemCallback,
+            NoOpUrlCallback,
+            NoOpItemCallback,
+            NoOpItemCallback,
+            _ => { },
+            _ => { },
+            dispatcherService: new SynchronousDispatcherService());
+
+        item.Dispose();
+        item.Dispose();
+
+        Assert.Empty(item.Thumbnails);
+    }
+
+    [Fact]
+    public void NoteTimelineItemViewModel_DegradedSchema_DisablesWriteCommandsAndUsesReadOnlyBanner()
+    {
+        var schemaState = new StockAnalyzer.Core.Services.Notes.NoteSchemaState();
+        schemaState.MarkDegradedReadOnly("future schema v99");
+        var note = MakeNote("readonly card", new DateTime(2026, 8, 1));
+        var item = new NoteTimelineItemViewModel(
+            note,
+            isExpanded: false,
+            NoOpAsyncCallback,
+            NoOpAsyncCallback,
+            NoOpItemCallback,
+            NoOpUrlCallback,
+            NoOpItemCallback,
+            NoOpItemCallback,
+            _ => { },
+            _ => { },
+            dispatcherService: new SynchronousDispatcherService(),
+            schemaState: schemaState);
+
+        Assert.False(item.IsStorageWritable);
+        Assert.False(item.TogglePinnedCommand.CanExecute(null));
+        Assert.False(item.DeleteCommand.CanExecute(null));
+        Assert.False(item.EditCommand.CanExecute(null));
+        Assert.False(item.QuoteCommand.CanExecute(null));
+        Assert.False(item.ReplyCommand.CanExecute(null));
+        Assert.Equal(LocalizationManager.Instance["Note_ReadOnlyBanner"], item.StorageDisabledToolTip);
+    }
+
+    [Fact]
+    public async Task NoteTimelineViewModel_CrossTabSync_ReloadsOtherTabAndIgnoresSelf()
+    {
+        var tempDir = CreateIsolatedTempDirectory();
+        try
+        {
+            var messenger = new StrongReferenceMessenger();
+            var (tab1, repo, _) = await CreateTimelineAsync(tempDir, messenger: messenger);
+            var (tab2, _, _) = await CreateTimelineAsync(tempDir, messenger: messenger);
+            try
+            {
+                await tab1.RefreshAsync();
+                await tab2.RefreshAsync();
+
+                Assert.NotEqual(tab1.TabInstanceId, tab2.TabInstanceId);
+
+                var created = MakeNote("from tab1", new DateTime(2026, 8, 5));
+                await repo.CreateAsync(created);
+
+                messenger.Send(new NotesChangedInAppMessage(tab1.TabInstanceId, NoteInAppChangeKind.Created, created.Id));
+
+                var deadline = DateTime.UtcNow.AddSeconds(3);
+                while (DateTime.UtcNow < deadline && tab2.DisplayedNotes.All(n => n.Note.Id != created.Id))
+                {
+                    await Task.Delay(25);
+                }
+
+                Assert.Contains(tab2.DisplayedNotes, n => n.Note.Id == created.Id);
+                Assert.DoesNotContain(tab1.DisplayedNotes, n => n.Note.Id == created.Id);
+            }
+            finally
+            {
+                tab1.Dispose();
+                tab2.Dispose();
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task NoteTimelineViewModel_TriggerImmediateSearch_MatchesWithoutWaitingForDebounce()
+    {
+        var tempDir = CreateIsolatedTempDirectory();
+        try
+        {
+            var (timeline, repo, _) = await CreateTimelineAsync(tempDir);
+            try
+            {
+                await repo.CreateAsync(MakeNote("alpha signal", new DateTime(2026, 8, 5)));
+                await repo.CreateAsync(MakeNote("beta noise", new DateTime(2026, 8, 6)));
+                await timeline.RefreshAsync();
+
+                timeline.SearchText = "alpha";
+                await timeline.TriggerImmediateSearchAsync();
+
+                Assert.Single(timeline.DisplayedNotes);
+                Assert.Contains("alpha", timeline.DisplayedNotes[0].Note.Body, StringComparison.OrdinalIgnoreCase);
+            }
+            finally
+            {
+                timeline.Dispose();
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        }
+    }
+
     private sealed class StubNoteSnapshotProvider : IMetadataSearchSnapshotProvider
     {
         private readonly MetadataSearchSnapshot _snapshot;
@@ -3243,3 +3373,4 @@ public class NoteTimelineViewModelTests
             System.Threading.CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 }
+

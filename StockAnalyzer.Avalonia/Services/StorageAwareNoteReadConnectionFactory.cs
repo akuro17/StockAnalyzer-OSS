@@ -39,7 +39,7 @@ public sealed class StorageAwareNoteReadConnectionFactory : INoteReadConnectionF
             return await _readOnlyFactory.AcquireAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        SqliteConnection connection = await _connectionManager.CreateConnectionAsync(cancellationToken).ConfigureAwait(false);
+        SqliteConnection connection = await _connectionManager.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             await using var cmd = connection.CreateCommand();

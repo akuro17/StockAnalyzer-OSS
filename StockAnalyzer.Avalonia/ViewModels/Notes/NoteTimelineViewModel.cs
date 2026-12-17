@@ -39,7 +39,7 @@ public sealed record NoteThumbnailItem(global::Avalonia.Media.Imaging.Bitmap Bit
 /// constructor-supplied callbacks rather than this item reaching into repositories directly, keeping
 /// it a thin, easily-templated view wrapper.
 /// </summary>
-public sealed partial class NoteTimelineItemViewModel : ObservableObject
+public sealed partial class NoteTimelineItemViewModel : ObservableObject, IDisposable
 {
     public Note Note { get; }
 
@@ -153,6 +153,9 @@ public sealed partial class NoteTimelineItemViewModel : ObservableObject
     /// fallback for the overflow.</summary>
     private readonly Dictionary<Guid, NoteThumbnailItem> _thumbnailsByAttachmentId = new();
     private readonly IDispatcherService _dispatcherService;
+    private readonly CancellationTokenSource _thumbnailCts = new();
+    private int _isDisposed;
+    private readonly INoteSchemaState? _schemaState;
 
     internal IReadOnlyDictionary<Guid, NoteThumbnailItem> ThumbnailsByAttachmentId => _thumbnailsByAttachmentId;
 
@@ -198,10 +201,12 @@ public sealed partial class NoteTimelineItemViewModel : ObservableObject
         INoteSelectionTarget? selectionTarget = null,
         IndicatorColor? highlightColor = null,
         StockAnalyzer.Avalonia.Services.StorageFeatureGate? storageGate = null,
-        IDispatcherService? dispatcherService = null)
+        IDispatcherService? dispatcherService = null,
+        INoteSchemaState? schemaState = null)
     {
         _storageGate = storageGate ?? new StockAnalyzer.Avalonia.Services.StorageFeatureGate(null);
         _dispatcherService = dispatcherService ?? new StockAnalyzer.Avalonia.Services.DispatcherService();
+        _schemaState = schemaState;
         Note = note;
         HighlightColor = highlightColor ?? IndicatorColor.FromUInt(NotesSettingsConstants.DefaultHighlightColorArgb);
         _selectionTarget = selectionTarget;
@@ -276,19 +281,55 @@ public sealed partial class NoteTimelineItemViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanExpandRemainingThumbnails))]
     private async Task ExpandRemainingThumbnailsAsync()
     {
+        if (Volatile.Read(ref _isDisposed) != 0)
+        {
+            return;
+        }
+
         await LoadThumbnailsForAsync(Note.AttachmentIds.Skip(MaxRenderedThumbnails), isOverflow: true).ConfigureAwait(false);
+        if (Volatile.Read(ref _isDisposed) != 0)
+        {
+            return;
+        }
+
         if (_dispatcherService.CheckAccess())
         {
             AllThumbnailsExpanded = true;
         }
         else
         {
-            _dispatcherService.Post(static self => self.AllThumbnailsExpanded = true, this);
+            _dispatcherService.Post(static self =>
+            {
+                if (Volatile.Read(ref self._isDisposed) == 0)
+                {
+                    self.AllThumbnailsExpanded = true;
+                }
+            }, this);
         }
     }
 
     private async Task LoadThumbnailsForAsync(IEnumerable<Guid> attachmentIds, bool isOverflow)
     {
+        if (Volatile.Read(ref _isDisposed) != 0)
+        {
+            return;
+        }
+
+        CancellationToken ct;
+        try
+        {
+            ct = _thumbnailCts.Token;
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+
+        if (ct.IsCancellationRequested || Volatile.Read(ref _isDisposed) != 0)
+        {
+            return;
+        }
+
         var inlineAttachmentIds = ImageDisplayMode == NoteImageDisplayMode.Inline
             ? StockAnalyzer.Core.Services.Notes.NoteImageTokenExtractor.Tokenize(Note.Body)
                 .Where(t => t.AttachmentId is not null)
@@ -298,10 +339,16 @@ public sealed partial class NoteTimelineItemViewModel : ObservableObject
 
         foreach (var attachmentId in attachmentIds)
         {
+            if (ct.IsCancellationRequested || Volatile.Read(ref _isDisposed) != 0)
+            {
+                return;
+            }
+
+            global::Avalonia.Media.Imaging.Bitmap? bitmap = null;
             try
             {
                 var attachment = await _attachmentRepository!.GetByIdAsync(attachmentId).ConfigureAwait(false);
-                if (attachment is null)
+                if (attachment is null || ct.IsCancellationRequested || Volatile.Read(ref _isDisposed) != 0)
                 {
                     continue;
                 }
@@ -313,33 +360,65 @@ public sealed partial class NoteTimelineItemViewModel : ObservableObject
                 }
 
                 await using var stream = System.IO.File.OpenRead(filePath);
-                var bitmap = new global::Avalonia.Media.Imaging.Bitmap(stream);
-                var thumbnailItem = new NoteThumbnailItem(bitmap, filePath);
-                _thumbnailsByAttachmentId[attachmentId] = thumbnailItem;
+                bitmap = new global::Avalonia.Media.Imaging.Bitmap(stream);
 
-                // When Inline mode is active, images referenced in Body are shown inline and excluded
-                // from the initial bottom thumbnail row (preventing duplicate display with body text).
-                // When the user clicks "+N" (isOverflow == true), the remaining overflow images
-                // are displayed in the bottom thumbnail row as requested.
+                if (ct.IsCancellationRequested || Volatile.Read(ref _isDisposed) != 0)
+                {
+                    bitmap.Dispose();
+                    bitmap = null;
+                    return;
+                }
+
+                var thumbnailItem = new NoteThumbnailItem(bitmap, filePath);
                 var shouldExcludeFromBottomRow = !isOverflow &&
                     inlineAttachmentIds is not null &&
                     inlineAttachmentIds.Contains(attachmentId);
 
-                if (!shouldExcludeFromBottomRow)
+                if (_dispatcherService.CheckAccess())
                 {
-                    if (_dispatcherService.CheckAccess())
+                    if (Volatile.Read(ref _isDisposed) != 0)
+                    {
+                        bitmap.Dispose();
+                        bitmap = null;
+                        return;
+                    }
+
+                    _thumbnailsByAttachmentId[attachmentId] = thumbnailItem;
+                    if (!shouldExcludeFromBottomRow)
                     {
                         Thumbnails.Add(thumbnailItem);
                     }
-                    else
-                    {
-                        _dispatcherService.Post(static state => state.Self.Thumbnails.Add(state.Item), (Self: this, Item: thumbnailItem));
-                    }
+                    bitmap = null;
                 }
+                else
+                {
+                    var handedOff = bitmap;
+                    bitmap = null;
+                    _dispatcherService.Post(static state =>
+                    {
+                        if (Volatile.Read(ref state.Self._isDisposed) != 0)
+                        {
+                            state.Bitmap.Dispose();
+                            return;
+                        }
+
+                        state.Self._thumbnailsByAttachmentId[state.AttachmentId] = state.Item;
+                        if (!state.ExcludeFromBottomRow)
+                        {
+                            state.Self.Thumbnails.Add(state.Item);
+                        }
+                    }, (Self: this, AttachmentId: attachmentId, Item: thumbnailItem, Bitmap: handedOff, ExcludeFromBottomRow: shouldExcludeFromBottomRow));
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                bitmap?.Dispose();
+                return;
             }
             catch
             {
-                // Decode/IO failure for this one attachment: skip it and keep the 📎 N fallback
+                bitmap?.Dispose();
+                // Decode/IO failure for this one attachment: skip it and keep the attachment count fallback
                 // rather than letting a corrupted file break the whole card (spec section 5.2).
             }
         }
@@ -594,19 +673,32 @@ public sealed partial class NoteTimelineItemViewModel : ObservableObject
     [RelayCommand]
     private void ToggleExpanded() => IsExpanded = !IsExpanded;
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(IsStorageWritable))]
     private Task TogglePinnedAsync() => _onTogglePinnedRequested(this);
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(IsStorageWritable))]
     private Task DeleteAsync() => _onDeleteRequested(this);
 
-    // Read-only mode (the Data folder is not writable): a Note cannot be saved, so the commands that open the compose panel stay disabled
-    // instead of letting the user type text that can only be lost.
+    // Read-only mode (the Data folder is not writable or schema is degraded read-only): mutating commands stay disabled.
     private readonly StockAnalyzer.Avalonia.Services.StorageFeatureGate _storageGate;
 
-    public bool IsStorageWritable => _storageGate.IsAvailable;
+    public bool IsStorageWritable => _storageGate.IsAvailable && _schemaState?.IsDegradedReadOnly != true;
 
-    public string? StorageDisabledToolTip => _storageGate.DisabledToolTip;
+    public string? StorageDisabledToolTip =>
+        _schemaState?.IsDegradedReadOnly == true
+            ? LocalizationManager.Instance["Note_ReadOnlyBanner"]
+            : _storageGate.DisabledToolTip;
+
+    internal void NotifyWriteAccessChanged()
+    {
+        OnPropertyChanged(nameof(IsStorageWritable));
+        OnPropertyChanged(nameof(StorageDisabledToolTip));
+        TogglePinnedCommand.NotifyCanExecuteChanged();
+        DeleteCommand.NotifyCanExecuteChanged();
+        EditCommand.NotifyCanExecuteChanged();
+        QuoteCommand.NotifyCanExecuteChanged();
+        ReplyCommand.NotifyCanExecuteChanged();
+    }
 
     [RelayCommand(CanExecute = nameof(IsStorageWritable))]
     private void Edit() => _onEditRequested(this);
@@ -659,6 +751,56 @@ public sealed partial class NoteTimelineItemViewModel : ObservableObject
     /// <summary>Opens the inline compose panel pre-linked to reply to this Note (spec section 6: Reply Chain). No-op when the owning ViewModel did not supply a handler.</summary>
     [RelayCommand(CanExecute = nameof(CanExecuteReply))]
     private void Reply() => _onReplyRequested?.Invoke(this);
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _isDisposed, 1) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            _thumbnailCts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+
+        if (_dispatcherService.CheckAccess())
+        {
+            ClearAndDisposeBitmapsCore();
+        }
+        else
+        {
+            _dispatcherService.Post(static self => self.ClearAndDisposeBitmapsCore(), this);
+        }
+
+        _thumbnailCts.Dispose();
+    }
+
+    private void ClearAndDisposeBitmapsCore()
+    {
+        var uniqueBitmaps = new HashSet<global::Avalonia.Media.Imaging.Bitmap>(ReferenceEqualityComparer.Instance);
+        foreach (var item in Thumbnails)
+        {
+            uniqueBitmaps.Add(item.Bitmap);
+        }
+
+        foreach (var item in _thumbnailsByAttachmentId.Values)
+        {
+            uniqueBitmaps.Add(item.Bitmap);
+        }
+
+        // Clear UI-bound collections first so no live view references a disposed Bitmap.
+        Thumbnails.Clear();
+        _thumbnailsByAttachmentId.Clear();
+
+        foreach (var bitmap in uniqueBitmaps)
+        {
+            bitmap.Dispose();
+        }
+    }
 }
 
 /// <summary>
@@ -775,7 +917,7 @@ public sealed class NoteScopeSuggestion : ISuggestionRow
 /// </summary>
 public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSelectionTarget
 {
-    private bool _isDisposed;
+    private volatile bool _isDisposed;
     private readonly NoteRepository _noteRepository;
     private readonly NoteSchemaInitializer _schemaInitializer;
     private readonly TickerMetadataNotesCacheSynchronizer _cacheSynchronizer;
@@ -791,8 +933,19 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     private readonly IExternalFileOpener _fileOpener;
     private readonly ILogger<NoteTimelineViewModel> _logger;
     private readonly IMetadataSearchSnapshotProvider? _snapshotProvider;
+    private readonly INoteQueryService? _noteQueryService;
+    private readonly INoteSchemaState? _schemaState;
+    private readonly Guid _tabInstanceId = Guid.NewGuid();
+    internal Guid TabInstanceId => _tabInstanceId;
     private readonly Dictionary<Guid, bool> _expandedState = new();
     private bool _schemaInitialized;
+    private const int SearchDebounceMs = 200;
+    private CancellationTokenSource? _debounceCts;
+    private CancellationTokenSource? _refreshCts;
+    private readonly object _refreshStateLock = new();
+    private long _refreshGeneration;
+    private int _needsMetadataRefresh = 1;
+    private bool _debounceNextFilterRefresh;
 
     // Infinite-scroll pagination state (sa_implement, Notes メインタイムライン インフィニットスクロール
     // Task 4). _visibleNoteSource and its lookup tables are the full result of the most recent
@@ -813,6 +966,9 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     /// <see cref="DisplayedNotes"/>. Always a "safe" (non-thread-splitting) boundary - see
     /// <see cref="ComputeSafeRevealCount"/>.</summary>
     private int _loadedVisibleCount;
+    private NoteQueryCriteria? _lastQueryCriteria;
+    private NoteQueryCursor? _nextQueryCursor;
+    private bool _hasMoreFromQuery;
 
     // Resolved by RebuildFilterCriteria from the current selections (scope-menu node, registered
     // tag) into ticker sets for NoteFilterEngine. Null = dimension inactive (spec section 5.1: no
@@ -1020,9 +1176,13 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         ILogger<NoteTimelineViewModel>? logger = null,
         StockAnalyzer.Core.Common.IDataStorageState? dataStorageState = null,
         IMessenger? messenger = null,
-        IMetadataSearchSnapshotProvider? snapshotProvider = null)
+        IMetadataSearchSnapshotProvider? snapshotProvider = null,
+        INoteQueryService? noteQueryService = null,
+        INoteSchemaState? schemaState = null)
     {
         _snapshotProvider = snapshotProvider;
+        _noteQueryService = noteQueryService;
+        _schemaState = schemaState;
         _storageGate = new StockAnalyzer.Avalonia.Services.StorageFeatureGate(dataStorageState);
         _messenger = messenger ?? WeakReferenceMessenger.Default;
         _noteRepository = noteRepository;
@@ -1050,6 +1210,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         _notesSettingsManager.PropertyChanged += OnNotesSettingsManagerPropertyChanged;
         LocalizationManager.Instance.LocaleChanged += OnLocaleChangedForButtonToolTips;
         _messenger.Register<NoteTimelineViewModel, NotesChangedExternallyMessage>(this, static (recipient, _) => recipient.OnNotesChangedExternally());
+        _messenger.Register<NoteTimelineViewModel, NotesChangedInAppMessage>(this, static (recipient, message) => recipient.OnNotesChangedInApp(message));
 
         // Default selection = "All Tickers" (fix request #2): no ticker-scope constraint.
         _selectedScopeNode = _tickerStateStore.Groups.FirstOrDefault(n => n is AllTickersNode);
@@ -1412,6 +1573,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     private async Task OpenTrashAsync()
     {
         await _dialogService.ShowNoteTrashDialogAsync(NoteTrashInitialTab.Deleted);
+        Interlocked.Exchange(ref _needsMetadataRefresh, 1);
         await RefreshAsync();
     }
 
@@ -1432,17 +1594,115 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     private async Task OpenOrphanedFilesAsync()
     {
         await _dialogService.ShowNoteTrashDialogAsync(NoteTrashInitialTab.Orphaned);
+        Interlocked.Exchange(ref _needsMetadataRefresh, 1);
         await RefreshAsync();
     }
 
     partial void OnFilterCriteriaChanged(NoteFilterCriteria value)
     {
+        if (_debounceNextFilterRefresh)
+        {
+            _debounceNextFilterRefresh = false;
+            ScheduleDebouncedRefresh();
+            return;
+        }
+
+        CancelPendingDebounce();
         _ = RefreshAsync();
     }
 
-    partial void OnSearchTextChanged(string value) => RebuildFilterCriteria();
+    partial void OnSearchTextChanged(string value)
+    {
+        _debounceNextFilterRefresh = true;
+        try
+        {
+            RebuildFilterCriteria();
+        }
+        finally
+        {
+            _debounceNextFilterRefresh = false;
+        }
+    }
+
     partial void OnPeriodStartChanged(DateTimeOffset? value) => RebuildFilterCriteria();
     partial void OnPeriodEndChanged(DateTimeOffset? value) => RebuildFilterCriteria();
+
+    /// <summary>Cancels any pending search debounce and triggers an immediate refresh (e.g. on Enter key).</summary>
+    public Task TriggerImmediateSearchAsync(CancellationToken ct = default)
+    {
+        CancelPendingDebounce();
+        RebuildFilterCriteria();
+        return RefreshAsync(ct);
+    }
+
+    private void CancelPendingDebounce()
+    {
+        CancellationTokenSource? oldDebounce;
+        lock (_refreshStateLock)
+        {
+            oldDebounce = _debounceCts;
+            _debounceCts = null;
+        }
+
+        if (oldDebounce is not null)
+        {
+            try { oldDebounce.Cancel(); } catch (ObjectDisposedException) { }
+            oldDebounce.Dispose();
+        }
+    }
+
+    private void ScheduleDebouncedRefresh()
+    {
+        if (_isDisposed)
+        {
+            return;
+        }
+
+        CancellationTokenSource? oldDebounce;
+        var cts = new CancellationTokenSource();
+        lock (_refreshStateLock)
+        {
+            oldDebounce = _debounceCts;
+            _debounceCts = cts;
+        }
+
+        if (oldDebounce is not null)
+        {
+            try { oldDebounce.Cancel(); } catch (ObjectDisposedException) { }
+            oldDebounce.Dispose();
+        }
+
+        _ = RunDebouncedRefreshAsync(cts);
+    }
+
+    private async Task RunDebouncedRefreshAsync(CancellationTokenSource cts)
+    {
+        try
+        {
+            await Task.Delay(SearchDebounceMs, cts.Token).ConfigureAwait(false);
+            if (_isDisposed || cts.IsCancellationRequested)
+            {
+                return;
+            }
+
+            await RefreshAsync(cts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            lock (_refreshStateLock)
+            {
+                if (ReferenceEquals(_debounceCts, cts))
+                {
+                    _debounceCts = null;
+                }
+            }
+
+            cts.Dispose();
+        }
+    }
 
     /// <summary>Clears every filter-bar input, restoring the "All" (show everything) state (spec
     /// section 5.1). Note: this resets the underlying selection state (so filtering reverts to
@@ -1461,7 +1721,9 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         _noTickerOnlySelected = false;
         SelectedScopeNode = _tickerStateStore.Groups.FirstOrDefault(n => n is AllTickersNode);
         OnPropertyChanged(nameof(SearchBoxDisplayText));
+        CancelPendingDebounce();
         RebuildFilterCriteria();
+        _ = RefreshAsync();
     }
 
     private void RebuildFilterCriteria()
@@ -1479,137 +1741,265 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         };
     }
 
-    private Task _refreshChain = Task.CompletedTask;
-    private readonly object _refreshChainLock = new();
-
     /// <summary>
-    /// Ensures the notes.db schema exists (idempotent - cheap no-op after the first call, spec
-    /// section 4.2), reloads active Notes, applies <see cref="FilterCriteria"/>, sorts them, and
-    /// rebuilds <see cref="DisplayedNotes"/>, restoring each card's previously recorded
-    /// expand/collapse state from the in-memory dictionary. Also refreshes <see cref="AvailableHashtags"/>
-    /// from the same reloaded active-Notes set, so a hashtag typed into a just-saved Note becomes
-    /// selectable in the suggestion box without a separate load pass.
+    /// Reloads visible Notes (via <see cref="INoteQueryService"/> when available, or legacy
+    /// <see cref="NoteRepository"/> otherwise), updates badges/metadata when flagged, and swaps
+    /// <see cref="DisplayedNotes"/> on the UI thread with deterministic disposal of old cards.
+    /// Previous in-flight refreshes are cancelled and guarded by a monotonic generation counter.
     /// </summary>
-    /// <remarks>
-    /// Calls are serialized onto a single chain: the constructor kicks off an initial load
-    /// fire-and-forget, and callers (filter-bar changes, card actions, tests) may call this again
-    /// before that completes. Without serialization, two overlapping calls could interleave their
-    /// <see cref="DisplayedNotes"/> Clear/Add mutations. Chaining guarantees each call waits for
-    /// every earlier one to finish and always reflects the latest FilterCriteria by the time it
-    /// resolves.
-    /// </remarks>
     public Task RefreshAsync(CancellationToken ct = default)
     {
-        lock (_refreshChainLock)
+        if (_isDisposed)
         {
-            _refreshChain = _refreshChain.ContinueWith(_ => RefreshCoreAsync(ct), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default).Unwrap();
-            return _refreshChain;
+            return Task.CompletedTask;
+        }
+
+        CancellationTokenSource linkedCts;
+        CancellationTokenSource? previousCts;
+        long generation;
+        lock (_refreshStateLock)
+        {
+            previousCts = _refreshCts;
+            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            _refreshCts = linkedCts;
+            generation = ++_refreshGeneration;
+        }
+
+        if (previousCts is not null)
+        {
+            // Cancel only; each running task disposes its own CTS in finally to avoid racing Cancel().
+            try { previousCts.Cancel(); } catch (ObjectDisposedException) { }
+        }
+
+        return Task.Run(() => RefreshCoreWithCleanupAsync(generation, linkedCts), CancellationToken.None);
+    }
+
+    private async Task RefreshCoreWithCleanupAsync(long generation, CancellationTokenSource cts)
+    {
+        try
+        {
+            await RefreshCoreAsync(generation, cts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (NoteSchemaUnsupportedException ex)
+        {
+            _logger.LogWarning(ex, "Notes database schema is unsupported; switching to degraded read-only mode.");
+            _schemaState?.MarkDegradedReadOnly(ex.Message);
+            _dispatcherService.Post(static self => self.NotifyWriteAccessChanged(), this);
+        }
+        finally
+        {
+            lock (_refreshStateLock)
+            {
+                if (ReferenceEquals(_refreshCts, cts))
+                {
+                    _refreshCts = null;
+                }
+            }
+
+            cts.Dispose();
         }
     }
 
-    private async Task RefreshCoreAsync(CancellationToken ct)
+    private NoteQueryCriteria BuildQueryCriteria(int pageSize)
     {
-        // Read-only mode (the Data folder is not writable): the notes database is not opened at all (NoteDatabaseConnectionManager is built
-        // unavailable), so the timeline stays empty; the banner and the disabled "new note" button say why.
-        if (!_storageGate.IsAvailable) return;
+        var criteria = FilterCriteria;
+        var terms = string.IsNullOrWhiteSpace(criteria.SearchText)
+            ? ImmutableArray<string>.Empty
+            : criteria.SearchText
+                .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(static t => t.Normalize(System.Text.NormalizationForm.FormKC).ToLowerInvariant())
+                .Distinct(StringComparer.Ordinal)
+                .ToImmutableArray();
 
-        if (!_schemaInitialized)
+        var scope = criteria.NoTickerOnly
+            ? NoteTickerFilterScope.UntickeredOnly
+            : (criteria.SelectedTickers is { Count: > 0 }
+                ? NoteTickerFilterScope.SpecificTickers
+                : NoteTickerFilterScope.All);
+
+        return new NoteQueryCriteria
+        {
+            ScopeTickers = criteria.ScopeTickers,
+            RegisteredTagTickers = criteria.RegisteredTagTickers,
+            SelectedTickers = criteria.SelectedTickers,
+            TickerFilterScope = scope,
+            PeriodStartInclusive = criteria.PeriodStartInclusive,
+            PeriodEndInclusive = criteria.PeriodEndInclusive,
+            NormalizedHashtag = string.IsNullOrWhiteSpace(criteria.SelectedHashtag) ? null : criteria.SelectedHashtag.Trim().ToLowerInvariant(),
+            NormalizedSearchTerms = terms,
+            TextMatchMode = NoteTextMatchMode.All,
+            DeletionScope = NoteDeletionScope.ActiveOnly,
+            SortOrder = NoteQuerySortOrder.PinnedThenNewest,
+            CountMode = NoteCountMode.None,
+            ContextMode = NoteContextMode.TimelineRootsWithDescendants,
+            PageSize = Math.Max(1, pageSize),
+            ShortKeywordScanRowLimit = NoteQueryService.DefaultShortKeywordScanRowLimit
+        };
+    }
+
+    private async Task RefreshCoreAsync(long generation, CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested || _isDisposed)
+        {
+            return;
+        }
+
+        if (IsStorageWritable && !_schemaInitialized)
         {
             await _schemaInitializer.InitializeAsync(ct).ConfigureAwait(false);
             _schemaInitialized = true;
         }
 
-        var activeNotes = await _noteRepository.GetAllActiveAsync(ct).ConfigureAwait(false);
-
-        // sa_implement (Reply-Leaf Restriction & Deletion Tombstone): soft-deleted Notes that are
-        // still referenced as someone's ParentNoteId must stay resolvable in BuildThreadedDisplayOrder's
-        // tree (as deletion tombstones) rather than vanishing and orphan-promoting their children to
-        // root. Deliberately concatenated AFTER NoteFilterEngine.Filter, not before - a tombstone has
-        // no meaningful body/hashtags/ticker to search, so the active search/scope filter must never
-        // include or exclude it; it's structural chrome, not filterable content.
-        var deletedReferencedNotes = await _noteRepository.GetDeletedNotesReferencedAsParentAsync(ct).ConfigureAwait(false);
-        var threadedOrder = NoteThreadOrganizer.BuildThreadedDisplayOrder(
-            NoteFilterEngine.Filter(activeNotes, FilterCriteria).Concat(deletedReferencedNotes),
-            _notesSettingsManager.ThreadCollapseThreshold,
-            _notesSettingsManager.TailVisibleCount);
-        var visible = threadedOrder.Notes;
-
-        // Toolbar count badges (fix request: split "Trash" button into Trash/Orphaned icon+count
-        // pair). Deleted count is a fresh DB read each refresh (same recency guarantee as
-        // AvailableHashtags), but via CountDeletedAsync's COUNT(*) rather than GetAllDeletedAsync's
-        // full row fetch (sa_constraint_check Phase 2: this runs on every keystroke-driven refresh,
-        // so only the number - not the deleted Notes' full row data - should be paid for). Orphaned
-        // count only ever reflects the last app-startup scan (no re-scan triggered here), matching
-        // NoteTrashViewModel's own Orphaned-tab policy.
-        var deletedNotesCount = await _noteRepository.CountDeletedAsync(ct).ConfigureAwait(false);
+        var shouldRefreshMetadata = Volatile.Read(ref _needsMetadataRefresh) != 0;
         var orphanedFilesCount = _orphanedAttachmentHolder.LatestReport?.OrphanedFileNames.Count ?? 0;
 
-        // Sourced from activeNotes (the full active set, not the filtered `visible` subset) so the
-        // Hashtag dropdown always offers every tag currently in use, independent of the active
-        // filter - same "universe, not filtered view" contract AvailableRegisteredTags follows.
-        var availableHashtags = activeNotes
-            .SelectMany(note => note.Hashtags)
-            .Distinct(StringComparer.Ordinal)
-            .OrderBy(tag => tag, StringComparer.Ordinal)
-            .ToList();
+        List<Note> visible;
+        Dictionary<Guid, int> collapsedCounts;
+        HashSet<Guid> tombstoneIds;
+        HashSet<Guid> leafIds;
+        int? deletedNotesCount = null;
+        List<string>? availableHashtags = null;
+        List<UpcomingCatalystItemViewModel>? upcomingCatalysts = null;
+
+        NoteQueryCriteria? activeQueryCriteria = null;
+        NoteQueryCursor? nextQueryCursor = null;
+        var hasMoreFromQuery = false;
+
+        if (_noteQueryService is not null)
+        {
+            activeQueryCriteria = BuildQueryCriteria(Math.Max(1, _notesSettingsManager.TimelinePageSize));
+            var page = await _noteQueryService.QueryPageAsync(activeQueryCriteria, ct).ConfigureAwait(false);
+            nextQueryCursor = page.NextCursor;
+            hasMoreFromQuery = page.HasMore && page.NextCursor is not null;
+            var deletedReferencedNotes = await _noteQueryService.GetDeletedNotesReferencedAsParentAsync(ct).ConfigureAwait(false);
+
+            var combinedNotes = page.Items.Concat(page.Descendants).Concat(deletedReferencedNotes);
+            var threadedOrder = NoteThreadOrganizer.BuildThreadedDisplayOrder(
+                combinedNotes,
+                _notesSettingsManager.ThreadCollapseThreshold,
+                _notesSettingsManager.TailVisibleCount);
+            visible = threadedOrder.Notes;
+            collapsedCounts = threadedOrder.CollapsedReplyCountAfterNoteId;
+            tombstoneIds = threadedOrder.TombstoneNoteIds;
+            leafIds = threadedOrder.LeafNoteIds;
+
+            if (shouldRefreshMetadata)
+            {
+                deletedNotesCount = await _noteQueryService.CountDeletedAsync(ct).ConfigureAwait(false);
+                var tags = await _noteQueryService.GetAllUsedHashtagsAsync(ct).ConfigureAwait(false);
+                availableHashtags = tags.ToList();
+
+                var today = DateTime.Today;
+                var fromDate = DateOnly.FromDateTime(today.AddDays(_notesSettingsManager.UpcomingCatalystsPastDaysRetention));
+                var catalystNotes = await _noteQueryService.GetUpcomingCatalystsAsync(
+                    new CatalystQueryCriteria(null, fromDate, DateOnly.MaxValue, NoteDeletionScope.ActiveOnly),
+                    ct).ConfigureAwait(false);
+                upcomingCatalysts = catalystNotes
+                    .Take(_notesSettingsManager.UpcomingCatalystsLimit)
+                    .Select(note => new UpcomingCatalystItemViewModel(note, today, HandleOpenDetailForNote))
+                    .ToList();
+            }
+        }
+        else
+        {
+            if (!_storageGate.IsAvailable)
+            {
+                return;
+            }
+
+            var activeNotes = await _noteRepository.GetAllActiveAsync(ct).ConfigureAwait(false);
+            var deletedReferencedNotes = await _noteRepository.GetDeletedNotesReferencedAsParentAsync(ct).ConfigureAwait(false);
+            var threadedOrder = NoteThreadOrganizer.BuildThreadedDisplayOrder(
+                NoteFilterEngine.Filter(activeNotes, FilterCriteria).Concat(deletedReferencedNotes),
+                _notesSettingsManager.ThreadCollapseThreshold,
+                _notesSettingsManager.TailVisibleCount);
+            visible = threadedOrder.Notes;
+            collapsedCounts = threadedOrder.CollapsedReplyCountAfterNoteId;
+            tombstoneIds = threadedOrder.TombstoneNoteIds;
+            leafIds = threadedOrder.LeafNoteIds;
+
+            deletedNotesCount = await _noteRepository.CountDeletedAsync(ct).ConfigureAwait(false);
+            availableHashtags = activeNotes
+                .SelectMany(note => note.Hashtags)
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(tag => tag, StringComparer.Ordinal)
+                .ToList();
+
+            var today = DateTime.Today;
+            upcomingCatalysts = activeNotes
+                .Where(note => !note.IsDeleted && note.CatalystDate.HasValue && (note.CatalystDate.Value.Date - today).Days >= _notesSettingsManager.UpcomingCatalystsPastDaysRetention)
+                .OrderBy(note => note.CatalystDate!.Value.Date)
+                .ThenByDescending(note => note.CreatedAt)
+                .ThenBy(note => note.Id)
+                .Take(_notesSettingsManager.UpcomingCatalystsLimit)
+                .Select(note => new UpcomingCatalystItemViewModel(note, today, HandleOpenDetailForNote))
+                .ToList();
+        }
+
+        if (ct.IsCancellationRequested || _isDisposed || generation != Interlocked.Read(ref _refreshGeneration))
+        {
+            return;
+        }
 
         var quotedNotesById = await ResolveQuotedNotesAsync(visible, ct).ConfigureAwait(false);
 
-        var today = DateTime.Today;
-        var upcomingCatalysts = activeNotes
-            .Where(note => !note.IsDeleted && note.CatalystDate.HasValue && (note.CatalystDate.Value.Date - today).Days >= _notesSettingsManager.UpcomingCatalystsPastDaysRetention)
-            .OrderBy(note => note.CatalystDate!.Value.Date)
-            .ThenByDescending(note => note.CreatedAt)
-            .ThenBy(note => note.Id)
-            .Take(_notesSettingsManager.UpcomingCatalystsLimit)
-            .Select(note => new UpcomingCatalystItemViewModel(note, today, HandleOpenDetailForNote))
-            .ToList();
+        if (ct.IsCancellationRequested || _isDisposed || generation != Interlocked.Read(ref _refreshGeneration))
+        {
+            return;
+        }
 
-        // RefreshAsync's _refreshChain.ContinueWith(..., TaskScheduler.Default) deliberately keeps
-        // this whole method off the UI thread for the DB read/filter/sort work, but DisplayedNotes
-        // is bound to the timeline's ItemsControl - mutating it from a background thread (as the
-        // previous implementation did directly here) leaves Avalonia's collection-changed handling
-        // undefined: stale cards can survive a Clear(), which is what made a single new Note look
-        // like a duplicate post, and made deleting either stale card remove the one real underlying
-        // Note (fix request #1/#4, 3rd round). Route the actual rebuild through the dispatcher, same
-        // pattern as AvailableTickers' load. Static lambda + state tuple (sa_constraint_check Phase 2,
-        // SA_RENDERING_PERFORMANCE.md "Dispatcher Synchronization") instead of a capturing closure.
         await _dispatcherService.PostAsync(static state =>
         {
-            var (self, notes, hashtags, deletedCount, orphanedCount, quotedNotes, collapsedCounts, tombstoneIds, leafIds, upcoming) = state;
-            self.DeletedNotesCount = deletedCount;
+            var (self, gen, notes, hashtags, deletedCount, orphanedCount, quotedNotes, collapsed, tombstones, leaves, upcoming, metadataApplied, qCriteria, qCursor, qHasMore) = state;
+            if (self._isDisposed || gen != Interlocked.Read(ref self._refreshGeneration))
+            {
+                return Task.CompletedTask;
+            }
+
+            if (deletedCount.HasValue)
+            {
+                self.DeletedNotesCount = deletedCount.Value;
+            }
+
             self.OrphanedFilesCount = orphanedCount;
 
-            // Infinite-scroll pagination (sa_implement Task 4): cache the full visible-note source and
-            // its lookup tables so LoadMoreVisibleNotesAsync can reveal more of it later without a
-            // further DB round trip, then materialize only the first "page" (Settings > Notes'
-            // TimelinePageSize, extended to the next safe boundary so a page break never splits a
-            // reply chain - see ComputeSafeRevealCount) into DisplayedNotes.
             self._visibleNoteSource = notes;
-            self._visibleCollapsedReplyCountAfterNoteId = collapsedCounts;
-            self._visibleTombstoneNoteIds = tombstoneIds;
-            self._visibleLeafNoteIds = leafIds;
+            self._visibleCollapsedReplyCountAfterNoteId = collapsed;
+            self._visibleTombstoneNoteIds = tombstones;
+            self._visibleLeafNoteIds = leaves;
             self._visibleQuotedNotesById = quotedNotes;
 
+            self._lastQueryCriteria = qCriteria;
+            self._nextQueryCursor = qCursor;
+            self._hasMoreFromQuery = qHasMore;
             var revealCount = ComputeSafeRevealCount(notes, Math.Min(self._notesSettingsManager.TimelinePageSize, notes.Count));
             self._loadedVisibleCount = revealCount;
-            self.HasMoreVisibleNotes = revealCount < notes.Count;
+            self.HasMoreVisibleNotes = revealCount < notes.Count || qHasMore;
 
-            var items = self.BuildItemViewModels(notes, 0, revealCount, quotedNotes, collapsedCounts, tombstoneIds, leafIds);
-            self.DisplayedNotes.ReplaceRange(items);
-            self.UpcomingCatalysts.ReplaceRange(upcoming);
+            var items = self.BuildItemViewModels(notes, 0, revealCount, quotedNotes, collapsed, tombstones, leaves);
+            self.ReplaceAndDispose(self.DisplayedNotes, items);
 
-            // Skip-if-equal (same optimization as WatchlistManager.Initialize): avoids rebuilding
-            // AvailableSearchSuggestions - and thus flashing the suggestion dropdown - on every
-            // keystroke-driven RefreshAsync call when the active hashtag universe hasn't changed.
-            if (!self.AvailableHashtags.SequenceEqual(hashtags, StringComparer.Ordinal))
+            if (upcoming is not null)
+            {
+                self.UpcomingCatalysts.ReplaceRange(upcoming);
+            }
+
+            if (hashtags is not null && !self.AvailableHashtags.SequenceEqual(hashtags, StringComparer.Ordinal))
             {
                 self.AvailableHashtags.ReplaceRange(hashtags);
                 self.RebuildAvailableSearchSuggestions();
             }
 
+            if (metadataApplied)
+            {
+                Interlocked.Exchange(ref self._needsMetadataRefresh, 0);
+            }
+
             return Task.CompletedTask;
-        }, (Self: this, Notes: visible, Hashtags: availableHashtags, DeletedCount: deletedNotesCount, OrphanedCount: orphanedFilesCount, QuotedNotes: quotedNotesById, CollapsedCounts: threadedOrder.CollapsedReplyCountAfterNoteId, TombstoneIds: threadedOrder.TombstoneNoteIds, LeafIds: threadedOrder.LeafNoteIds, Upcoming: upcomingCatalysts)).ConfigureAwait(false);
+        }, (Self: this, Gen: generation, Notes: visible, Hashtags: availableHashtags, DeletedCount: deletedNotesCount, OrphanedCount: orphanedFilesCount, QuotedNotes: quotedNotesById, Collapsed: collapsedCounts, Tombstones: tombstoneIds, Leaves: leafIds, Upcoming: upcomingCatalysts, MetadataApplied: shouldRefreshMetadata, QCriteria: activeQueryCriteria, QCursor: nextQueryCursor, QHasMore: hasMoreFromQuery)).ConfigureAwait(false);
     }
 
     /// <summary>Reveals the next <see cref="INotesSettingsManager.TimelinePageSize"/> notes of the most
@@ -1620,30 +2010,98 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     /// <see cref="HasMoreVisibleNotes"/>) - callers (the timeline View's scroll-threshold trigger,
     /// sa_implement Task 5) are not expected to guard against redundant calls themselves. Must be
     /// called on the UI thread, same requirement as this ViewModel's other card-construction methods.</summary>
-    public Task LoadMoreVisibleNotesAsync()
+    public async Task LoadMoreVisibleNotesAsync()
     {
         if (IsLoadingMoreNotes || !HasMoreVisibleNotes)
         {
-            return Task.CompletedTask;
+            return;
         }
 
+        var startGeneration = Interlocked.Read(ref _refreshGeneration);
         IsLoadingMoreNotes = true;
         try
         {
+            if (_isDisposed || startGeneration != Interlocked.Read(ref _refreshGeneration))
+            {
+                return;
+            }
+
+            if (_loadedVisibleCount >= _visibleNoteSource.Count && _hasMoreFromQuery && _noteQueryService is not null && _lastQueryCriteria is not null && _nextQueryCursor is not null)
+            {
+                var nextCriteria = _lastQueryCriteria with
+                {
+                    Cursor = _nextQueryCursor,
+                    PageSize = Math.Max(1, _notesSettingsManager.TimelinePageSize)
+                };
+                var nextPage = await _noteQueryService.QueryPageAsync(nextCriteria).ConfigureAwait(false);
+                if (_isDisposed || startGeneration != Interlocked.Read(ref _refreshGeneration))
+                {
+                    return;
+                }
+
+                var deletedReferenced = await _noteQueryService.GetDeletedNotesReferencedAsParentAsync().ConfigureAwait(false);
+                if (_isDisposed || startGeneration != Interlocked.Read(ref _refreshGeneration))
+                {
+                    return;
+                }
+
+                var existingIds = _visibleNoteSource.Select(static n => n.Id).ToHashSet();
+                var nextOrdered = NoteThreadOrganizer.BuildThreadedDisplayOrder(
+                    nextPage.Items.Concat(nextPage.Descendants).Concat(deletedReferenced),
+                    _notesSettingsManager.ThreadCollapseThreshold,
+                    _notesSettingsManager.TailVisibleCount);
+                var appendedNotes = nextOrdered.Notes.Where(n => existingIds.Add(n.Id)).ToList();
+                var appendedQuotes = await ResolveQuotedNotesAsync(appendedNotes, CancellationToken.None).ConfigureAwait(false);
+
+                await _dispatcherService.PostAsync(static state =>
+                {
+                    var (self, gen, added, quotes, ordered, nextCursor, hasMore) = state;
+                    if (self._isDisposed || gen != Interlocked.Read(ref self._refreshGeneration))
+                    {
+                        return Task.CompletedTask;
+                    }
+
+                    self._nextQueryCursor = nextCursor;
+                    self._hasMoreFromQuery = hasMore && nextCursor is not null;
+
+                    if (added.Count > 0)
+                    {
+                        var startIdx = self._visibleNoteSource.Count;
+                        self._visibleNoteSource.AddRange(added);
+                        foreach (var kv in quotes) self._visibleQuotedNotesById[kv.Key] = kv.Value;
+                        foreach (var kv in ordered.CollapsedReplyCountAfterNoteId) self._visibleCollapsedReplyCountAfterNoteId[kv.Key] = kv.Value;
+                        foreach (var id in ordered.TombstoneNoteIds) self._visibleTombstoneNoteIds.Add(id);
+                        foreach (var id in ordered.LeafNoteIds) self._visibleLeafNoteIds.Add(id);
+
+                        var newItems = self.BuildItemViewModels(self._visibleNoteSource, startIdx, self._visibleNoteSource.Count, self._visibleQuotedNotesById, self._visibleCollapsedReplyCountAfterNoteId, self._visibleTombstoneNoteIds, self._visibleLeafNoteIds);
+                        self.DisplayedNotes.AddRange(newItems);
+                        self._loadedVisibleCount = self._visibleNoteSource.Count;
+                    }
+
+                    self.HasMoreVisibleNotes = self._loadedVisibleCount < self._visibleNoteSource.Count || self._hasMoreFromQuery;
+                    return Task.CompletedTask;
+                }, (Self: this, Gen: startGeneration, Added: appendedNotes, Quotes: appendedQuotes, Ordered: nextOrdered, NextCursor: nextPage.NextCursor, HasMore: nextPage.HasMore)).ConfigureAwait(false);
+                return;
+            }
+
             var targetCount = Math.Min(_loadedVisibleCount + _notesSettingsManager.TimelinePageSize, _visibleNoteSource.Count);
             var revealCount = ComputeSafeRevealCount(_visibleNoteSource, targetCount);
 
-            var newItems = BuildItemViewModels(_visibleNoteSource, _loadedVisibleCount, revealCount, _visibleQuotedNotesById, _visibleCollapsedReplyCountAfterNoteId, _visibleTombstoneNoteIds, _visibleLeafNoteIds);
-            DisplayedNotes.AddRange(newItems);
+            var newItemsLocal = BuildItemViewModels(_visibleNoteSource, _loadedVisibleCount, revealCount, _visibleQuotedNotesById, _visibleCollapsedReplyCountAfterNoteId, _visibleTombstoneNoteIds, _visibleLeafNoteIds);
+            DisplayedNotes.AddRange(newItemsLocal);
             _loadedVisibleCount = revealCount;
-            HasMoreVisibleNotes = _loadedVisibleCount < _visibleNoteSource.Count;
+            HasMoreVisibleNotes = _loadedVisibleCount < _visibleNoteSource.Count || _hasMoreFromQuery;
+        }
+        catch (NoteSchemaUnsupportedException ex)
+        {
+            _logger.LogWarning(ex, "Notes database schema is unsupported during pagination; switching to degraded read-only mode.");
+            _schemaState?.MarkDegradedReadOnly(ex.Message);
+            _dispatcherService.Post(static self => self.NotifyWriteAccessChanged(), this);
         }
         finally
         {
             IsLoadingMoreNotes = false;
         }
-
-        return Task.CompletedTask;
     }
 
     /// <summary>Builds timeline card ViewModels for <paramref name="notes"/>[<paramref name="startIndex"/>,
@@ -1719,7 +2177,9 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     private async Task<Dictionary<Guid, Note>> ResolveQuotedNotesAsync(IEnumerable<Note> notes, CancellationToken ct)
     {
         var quotedNoteIds = notes.Where(n => n.QuotedNoteId.HasValue).Select(n => n.QuotedNoteId!.Value).Distinct();
-        var quotedNotes = await _noteRepository.GetByIdsAsync(quotedNoteIds, ct).ConfigureAwait(false);
+        var quotedNotes = _noteQueryService is not null
+            ? await _noteQueryService.GetByIdsAsync(quotedNoteIds, ct).ConfigureAwait(false)
+            : await _noteRepository.GetByIdsAsync(quotedNoteIds, ct).ConfigureAwait(false);
         return quotedNotes.ToDictionary(n => n.Id);
     }
 
@@ -1782,7 +2242,8 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
             selectionTarget: this,
             highlightColor: _notesSettingsManager.HighlightColor,
             storageGate: _storageGate,
-            dispatcherService: _dispatcherService);
+            dispatcherService: _dispatcherService,
+            schemaState: _schemaState);
         item.PropertyChanged += OnItemPropertyChanged;
         return item;
     }
@@ -1802,9 +2263,26 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     // Read-only mode (the Data folder is not writable): see NoteTimelineItemViewModel; the same gate is handed to every card it builds.
     private readonly StockAnalyzer.Avalonia.Services.StorageFeatureGate _storageGate;
 
-    public bool IsStorageWritable => _storageGate.IsAvailable;
+    public bool IsStorageWritable => _storageGate.IsAvailable && _schemaState?.IsDegradedReadOnly != true;
 
-    public string? StorageDisabledToolTip => _storageGate.DisabledToolTip;
+    public string? StorageDisabledToolTip =>
+        _schemaState?.IsDegradedReadOnly == true
+            ? LocalizationManager.Instance["Note_ReadOnlyBanner"]
+            : _storageGate.DisabledToolTip;
+
+    private void NotifyWriteAccessChanged()
+    {
+        OnPropertyChanged(nameof(IsStorageWritable));
+        OnPropertyChanged(nameof(StorageDisabledToolTip));
+        BeginCreateCommand.NotifyCanExecuteChanged();
+        OpenTrashCommand.NotifyCanExecuteChanged();
+        OpenOrphanedFilesCommand.NotifyCanExecuteChanged();
+
+        foreach (var item in DisplayedNotes) item.NotifyWriteAccessChanged();
+        foreach (var item in DetailAncestorChain) item.NotifyWriteAccessChanged();
+        foreach (var item in DetailReplies) item.NotifyWriteAccessChanged();
+        SelectedDetailItem?.NotifyWriteAccessChanged();
+    }
 
     [RelayCommand]
     private void CancelEdit() => EditingNote = null;
@@ -1825,10 +2303,14 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
 
             if (SelectedDetailItem is not null && SelectedDetailItem.Note.Id == savedNote.Id)
             {
-                SelectedDetailItem = CreateItemViewModel(savedNote, GetExpandedState(savedNote.Id), SelectedDetailItem.QuotedNotePreview, isTombstone: savedNote.IsDeleted, canReply: SelectedDetailItem.CanReply);
+                var previousDetail = SelectedDetailItem;
+                SelectedDetailItem = CreateItemViewModel(savedNote, GetExpandedState(savedNote.Id), previousDetail.QuotedNotePreview, isTombstone: savedNote.IsDeleted, canReply: previousDetail.CanReply);
+                previousDetail.Dispose();
             }
 
+            Interlocked.Exchange(ref _needsMetadataRefresh, 1);
             await RefreshAsync();
+            _messenger.Send(new NotesChangedInAppMessage(_tabInstanceId, NoteInAppChangeKind.Updated, savedNote.Id));
 
             if (SelectedDetailItem is not null)
             {
@@ -1841,7 +2323,9 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     {
         // Only the pin: the card may be older than the stored Note, whose content must not be written back from it.
         await _noteRepository.SetPinnedAsync(item.Note.Id, !item.Note.IsPinned).ConfigureAwait(false);
+        Interlocked.Exchange(ref _needsMetadataRefresh, 1);
         await RefreshAsync().ConfigureAwait(false);
+        _messenger.Send(new NotesChangedInAppMessage(_tabInstanceId, NoteInAppChangeKind.PinnedChanged, item.Note.Id));
     }
 
     private async Task HandleDeleteRequestedAsync(NoteTimelineItemViewModel item)
@@ -1852,7 +2336,9 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
             await _cacheSynchronizer.RecalculateNotesCacheAsync(item.Note.RelatedTicker).ConfigureAwait(false);
         }
 
+        Interlocked.Exchange(ref _needsMetadataRefresh, 1);
         await RefreshAsync().ConfigureAwait(false);
+        _messenger.Send(new NotesChangedInAppMessage(_tabInstanceId, NoteInAppChangeKind.Deleted, item.Note.Id));
     }
 
     private void HandleEditRequested(NoteTimelineItemViewModel item)
@@ -1885,7 +2371,11 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         // page's own ancestor/reply chain) computed them from the same CollectPrunedSubtree-backed
         // logic moments earlier against the same underlying data, so they're already correct for this
         // Note - no need to block the synchronous SelectedDetailItem assignment on a fresh DB query.
+        var previousDetail = SelectedDetailItem;
         SelectedDetailItem = CreateItemViewModel(item.Note, GetExpandedState(item.Note.Id), item.QuotedNotePreview, isTombstone: item.IsTombstone, canReply: item.CanReply);
+        previousDetail?.Dispose();
+        ClearAndDispose(DetailAncestorChain);
+        ClearAndDispose(DetailReplies);
 
         // Clear synchronously so a previous Note's thread never flashes underneath the newly
         // selected one while LoadDetailThreadAsync's DB reads are still in flight (most visible when
@@ -1948,13 +2438,16 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
                 return Task.CompletedTask;
             }
 
-            self.SelectedDetailItem = self.CreateItemViewModel(freshNote, self.GetExpandedState(freshNote.Id), self.SelectedDetailItem.QuotedNotePreview, isTombstone: freshNote.IsDeleted, canReply: self.SelectedDetailItem.CanReply);
+            var previousDetail = self.SelectedDetailItem;
+            self.SelectedDetailItem = self.CreateItemViewModel(freshNote, self.GetExpandedState(freshNote.Id), previousDetail.QuotedNotePreview, isTombstone: freshNote.IsDeleted, canReply: previousDetail.CanReply);
+            previousDetail.Dispose();
 
-            // Every ancestor in the chain always has exactly one child - the next ancestor, or
-            // ultimately `note` itself - so none of them can ever be the leaf of their branch;
-            // canReply is unconditionally false rather than computed, unlike replies below.
-            self.DetailAncestorChain.ReplaceRange(ancestors.Select(a => self.CreateItemViewModel(a, self.GetExpandedState(a.Id), ResolveQuotedPreview(a, quotedNotesById), isTombstone: a.IsDeleted, canReply: false)));
-            self.DetailReplies.ReplaceRange(replies.Select(r => self.CreateItemViewModel(r, self.GetExpandedState(r.Id), ResolveQuotedPreview(r, quotedNotesById), isTombstone: pruned.TombstoneNoteIds.Contains(r.Id), canReply: pruned.LeafNoteIds.Contains(r.Id))));
+            self.ReplaceAndDispose(
+                self.DetailAncestorChain,
+                ancestors.Select(a => self.CreateItemViewModel(a, self.GetExpandedState(a.Id), ResolveQuotedPreview(a, quotedNotesById), isTombstone: a.IsDeleted, canReply: false)).ToList());
+            self.ReplaceAndDispose(
+                self.DetailReplies,
+                replies.Select(r => self.CreateItemViewModel(r, self.GetExpandedState(r.Id), ResolveQuotedPreview(r, quotedNotesById), isTombstone: pruned.TombstoneNoteIds.Contains(r.Id), canReply: pruned.LeafNoteIds.Contains(r.Id))).ToList());
             return Task.CompletedTask;
         }, (Self: this, Note: note, FreshNote: freshNote, Ancestors: ancestors, Replies: replies, QuotedNotesById: quotedNotesById, Pruned: pruned)).ConfigureAwait(false);
     }
@@ -1977,9 +2470,11 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     [RelayCommand]
     private void BackToList()
     {
+        var previousDetail = SelectedDetailItem;
         SelectedDetailItem = null;
-        DetailAncestorChain.Clear();
-        DetailReplies.Clear();
+        previousDetail?.Dispose();
+        ClearAndDispose(DetailAncestorChain);
+        ClearAndDispose(DetailReplies);
     }
 
     /// <summary>Navigates directly to the detail view of <paramref name="note"/> from an Upcoming Catalyst card click.</summary>
@@ -2039,10 +2534,44 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     private void OnNotesChangedExternally()
     {
         if (_isDisposed) return;
+        Interlocked.Exchange(ref _needsMetadataRefresh, 1);
         _ = RefreshAsync();
         if (SelectedDetailItem is not null)
         {
             DetailThreadLoadTask = LoadDetailThreadAsync(SelectedDetailItem.Note);
+        }
+    }
+
+    private void OnNotesChangedInApp(NotesChangedInAppMessage message)
+    {
+        if (_isDisposed || message.SourceTabToken == _tabInstanceId) return;
+        Interlocked.Exchange(ref _needsMetadataRefresh, 1);
+        _ = RefreshAsync();
+        if (SelectedDetailItem is not null)
+        {
+            DetailThreadLoadTask = LoadDetailThreadAsync(SelectedDetailItem.Note);
+        }
+    }
+
+    private void ReplaceAndDispose(BulkObservableCollection<NoteTimelineItemViewModel> target, IReadOnlyList<NoteTimelineItemViewModel> nextItems)
+    {
+        var oldItems = target.ToList();
+        target.ReplaceRange(nextItems);
+        foreach (var oldItem in oldItems)
+        {
+            oldItem.PropertyChanged -= OnItemPropertyChanged;
+            oldItem.Dispose();
+        }
+    }
+
+    private void ClearAndDispose(BulkObservableCollection<NoteTimelineItemViewModel> target)
+    {
+        var oldItems = target.ToList();
+        target.Clear();
+        foreach (var oldItem in oldItems)
+        {
+            oldItem.PropertyChanged -= OnItemPropertyChanged;
+            oldItem.Dispose();
         }
     }
 
@@ -2051,7 +2580,19 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         if (_isDisposed) return;
         _isDisposed = true;
 
+        CancelPendingDebounce();
+        CancellationTokenSource? activeRefreshCts;
+        lock (_refreshStateLock)
+        {
+            activeRefreshCts = _refreshCts;
+        }
+        if (activeRefreshCts is not null)
+        {
+            try { activeRefreshCts.Cancel(); } catch (ObjectDisposedException) { }
+        }
+
         _messenger.Unregister<NotesChangedExternallyMessage>(this);
+        _messenger.Unregister<NotesChangedInAppMessage>(this);
 
         if (_notesSettingsManager != null)
         {
@@ -2060,6 +2601,14 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
 
         LocalizationManager.Instance.LocaleChanged -= OnLocaleChangedForButtonToolTips;
 
+        var previousDetail = SelectedDetailItem;
+        SelectedDetailItem = null;
+        previousDetail?.Dispose();
+        ClearAndDispose(DisplayedNotes);
+        ClearAndDispose(DetailAncestorChain);
+        ClearAndDispose(DetailReplies);
+
         GC.SuppressFinalize(this);
     }
 }
+

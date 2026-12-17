@@ -315,14 +315,18 @@ public static class NoteTimelineTestFixture
         var resolvedMarketDataProvider = marketDataProvider ?? new FakeMarketDataProvider();
         var resolvedWatchlistManager = watchlistManager ?? new FakeWatchlistManager();
         var resolvedDispatcherService = dispatcherService ?? new StockAnalyzer.Avalonia.Tests.Services.SynchronousDispatcherService();
-        NoteEditorViewModel EditorFactory() => new(noteRepository, attachmentRepository, cacheSynchronizer, resolvedMarketDataProvider, resolvedDispatcherService, resolvedNotesSettingsManager, NullLogger<NoteEditorViewModel>.Instance, dataStorageState);
+        var schemaState = new StockAnalyzer.Core.Services.Notes.NoteSchemaState();
+        var readConnectionFactory = new StockAnalyzer.Avalonia.Services.StorageAwareNoteReadConnectionFactory(connectionManager, schemaState, dataStorageState);
+        var noteQueryService = new StockAnalyzer.Core.Services.Notes.NoteQueryService(readConnectionFactory, schemaState, NullLogger<StockAnalyzer.Core.Services.Notes.NoteQueryService>.Instance);
+        NoteEditorViewModel EditorFactory() => new(noteRepository, attachmentRepository, cacheSynchronizer, resolvedMarketDataProvider, resolvedDispatcherService, resolvedNotesSettingsManager, NullLogger<NoteEditorViewModel>.Instance, dataStorageState, schemaState: schemaState);
 
         var dialogService = new FakeDialogService();
         var resolvedTickerStateStore = tickerStateStore ?? FakeTickerStateStore.FromProfiles(resolvedWatchlistManager.GetAllProfiles());
         var timeline = new NoteTimelineViewModel(
             noteRepository, schemaInitializer, cacheSynchronizer, EditorFactory, dialogService,
             resolvedWatchlistManager, resolvedMarketDataProvider, attachmentRepository, resolvedDispatcherService, resolvedTickerStateStore,
-            new OrphanedAttachmentScanResultHolder(), resolvedNotesSettingsManager, dataStorageState: dataStorageState, messenger: messenger, snapshotProvider: snapshotProvider);
+            new OrphanedAttachmentScanResultHolder(), resolvedNotesSettingsManager, dataStorageState: dataStorageState, messenger: messenger, snapshotProvider: snapshotProvider, noteQueryService: noteQueryService, schemaState: schemaState);
         return (timeline, noteRepository, dialogService);
     }
 }
+

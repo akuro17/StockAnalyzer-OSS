@@ -72,13 +72,10 @@ public partial class NoteTimelineView : UserControl
     }
 
     /// <summary>
-    /// NoteTimelineViewModel is registered Singleton (ServiceCollectionExtensions.cs) and resolved
-    /// again by ITabRegistry every time the "NoteTimeline" tab is materialized - including
-    /// ITearOffService.TearOff, which removes this View's container from MainWindow's tab
-    /// collection and builds a brand-new NoteTimelineView for the DetachedWindow around the same
-    /// Singleton instance. Without unsubscribing here, the old (now-discarded) View stays
-    /// permanently referenced by the Singleton's PropertyChanged handler list and leaks every time
-    /// the tab is torn off - same pattern TagCellControl/HeatmapTileControl/ViewSwitcher already
+    /// NoteTimelineViewModel is registered Transient (ServiceCollectionExtensions.cs) per tab
+    /// instance. When ITearOffService.TearOff moves this tab into a DetachedWindow or discards
+    /// the View, unsubscribing from PropertyChanged prevents the old View from remaining
+    /// referenced by the ViewModel's event list and leaking - same pattern TagCellControl/HeatmapTileControl/ViewSwitcher already
     /// guard against for their own long-lived subscriptions.
     /// </summary>
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
@@ -246,9 +243,14 @@ public partial class NoteTimelineView : UserControl
                 }
                 else
                 {
-                    // Free-text search
+                    // Free-text search: run immediately on Enter instead of waiting for debounce.
                     vm.SearchText = text;
+                    _ = vm.TriggerImmediateSearchAsync();
                 }
+            }
+            else
+            {
+                _ = vm.TriggerImmediateSearchAsync();
             }
             box.IsDropDownOpen = false;
         }
@@ -358,3 +360,4 @@ public partial class NoteTimelineView : UserControl
         }
     }
 }
+
