@@ -4,6 +4,7 @@ using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Analysis;
 using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Models.Settings;
+using StockAnalyzer.Core.Models.PairTrading;
 using StockAnalyzer.Core.Models.Watchlist;
 
 namespace StockAnalyzer.McpServer.Limits;
@@ -163,7 +164,7 @@ public static class McpLimitsContract
             DynamicResourceBoundsCalculator.MinHostMemoryShareRatio,
             DynamicResourceBoundsCalculator.MaxHostMemoryShareRatio);
         Band(nameof(McpLimits.MaxPairScreenSymbols), limits.MaxPairScreenSymbols, 2, 200);
-        Band(nameof(McpLimits.MaxPairScreenPairs), limits.MaxPairScreenPairs, 1, 20000);
+        Band(nameof(McpLimits.MaxPairScreenPairs), limits.MaxPairScreenPairs, 1, FrozenByScreenOptions.MaximumFamilyCapacity);
         Band(nameof(McpLimits.MaxPairScreenReturnedCandidates), limits.MaxPairScreenReturnedCandidates, 1, 100);
         Band(nameof(McpLimits.MaxPairBacktestTrades), limits.MaxPairBacktestTrades, 0, 1000);
         Band(nameof(McpLimits.MaxPairSpreadSeriesBars), limits.MaxPairSpreadSeriesBars, 1, 5000);

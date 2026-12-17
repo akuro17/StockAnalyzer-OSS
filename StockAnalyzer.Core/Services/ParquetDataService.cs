@@ -8,6 +8,7 @@ using System;
 using System.Collections.Generic;
 using System.Data.Common;
 using System.IO;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -628,6 +629,106 @@ public class ParquetDataService : IDataService, IAttestedMonitoringDataSource, I
         }
 
         return rows.ToImmutable();
+    }
+
+    private const string PairDailyBasisSidecarSuffix = ".pair-basis.v1.json";
+    private const int PairDailyBasisSidecarSchemaVersion = 1;
+    // Only a closed v1 envelope is read here, never a history or list of events.
+    private const int MaxPairDailyBasisSidecarBytes = 4 * 1024;
+
+    /// <inheritdoc />
+    public async ValueTask<PairAttestedRawBarRead> ReadAttestedPairRawBarsAsync(
+        string symbol,
+        DateOnly? endDate,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (string.IsNullOrWhiteSpace(symbol) || !AttestedFileNames.IsPlain(symbol))
+        {
+            return new(PairAttestedReadStatus.Unavailable);
+        }
+
+        try
+        {
+            string basePath = Common.PathDiscovery.ResolveDataPathWithoutCreating(
+                _settings.DailyDataPath, MarketDataSettings.DefaultDailyDataPath, ParquetSearchPattern);
+            if (!Directory.Exists(basePath))
+            {
+                return new(PairAttestedReadStatus.MissingSidecar);
+            }
+
+            string? parquet = ResolveFilePath(basePath, symbol);
+            if (parquet is null)
+            {
+                return new(PairAttestedReadStatus.MissingSidecar);
+            }
+
+            if (!AttestedFileNames.IsPlain(Path.GetFileName(parquet)))
+            {
+                return new(PairAttestedReadStatus.InvalidSidecar);
+            }
+
+            string manifest = parquet + PairDailyBasisSidecarSuffix;
+            if (!File.Exists(manifest))
+            {
+                return new(PairAttestedReadStatus.MissingSidecar);
+            }
+
+            if (((File.GetAttributes(manifest) | File.GetAttributes(parquet)) & FileAttributes.ReparsePoint) != 0)
+            {
+                return new(PairAttestedReadStatus.InvalidSidecar);
+            }
+
+            await using var stream = new FileStream(manifest, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, useAsync: true);
+            long length = stream.Length;
+            if (length <= 0 || length > MaxPairDailyBasisSidecarBytes)
+            {
+                return new(PairAttestedReadStatus.InvalidSidecar);
+            }
+
+            byte[] bytes = new byte[(int)length];
+            await stream.ReadExactlyAsync(bytes, cancellationToken).ConfigureAwait(false);
+            using var document = JsonDocument.Parse(bytes);
+
+            JsonElement root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object
+                || !root.TryGetProperty("schema_version", out JsonElement schema)
+                || schema.ValueKind != JsonValueKind.Number
+                || !schema.TryGetInt32(out int version)
+                || version != PairDailyBasisSidecarSchemaVersion
+                || !root.TryGetProperty("canonical_symbol", out JsonElement declaredSymbol)
+                || declaredSymbol.ValueKind != JsonValueKind.String
+                || !declaredSymbol.ValueEquals(symbol)
+                || !root.TryGetProperty("timeframe", out JsonElement timeframe)
+                || timeframe.ValueKind != JsonValueKind.String
+                || !timeframe.ValueEquals("D1")
+                || !root.TryGetProperty("split_history", out JsonElement splitHistory)
+                || splitHistory.ValueKind != JsonValueKind.Object
+                || !splitHistory.TryGetProperty("status", out JsonElement status)
+                || status.ValueKind != JsonValueKind.String)
+            {
+                return new(PairAttestedReadStatus.InvalidSidecar);
+            }
+
+            // Daily v1 is an unverified update journal, not an evidence issuer. Do not hash
+            // market rows or open the legacy bar reader just to reject it; neither a valid
+            // generation hash nor text claiming "Verified" can accredit an upstream source.
+            return new(status.ValueEquals("Unverified")
+                ? PairAttestedReadStatus.UnverifiedSource
+                : PairAttestedReadStatus.UnsupportedEvidenceIssuer);
+        }
+        catch (FileNotFoundException)
+        {
+            return new(PairAttestedReadStatus.MissingSidecar);
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return new(PairAttestedReadStatus.MissingSidecar);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or JsonException)
+        {
+            return new(PairAttestedReadStatus.InvalidSidecar);
+        }
     }
 
     /// <summary>

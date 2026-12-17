@@ -21,7 +21,7 @@
 |                               |                                                |  |
 |                               v                                                v  |
 |                     [McpResourceRegistry]                             [McpToolRegistry]  |
-|                     - catalog/indicators                              - 60 Read-Only Tools |
+|                     - catalog/indicators                              - 61 Read-Only Tools |
 |                     - catalog/screener                                - 9 Execution Tools  |
 |                     - settings/current                                  (--enable-execution) |
 |                     - workspace/active                                - 9 Discussion Tools |
@@ -83,10 +83,10 @@ CLI tokens are case-sensitive and parsed strictly from left to right.
 
 #### 2.2.1 `--toolset` Profiles & Role-Based Launch Templates
 
-- **Count domain first:** `McpServerComposition` constructs 60 default read-only domain registrations. `McpToolsetCatalog` partitions those names into the eight non-overlapping profiles below; `all` includes all 60 and the default when `--toolset` is absent is `all`. The legacy 16-tool `technical` profile split into `technical` (6) and `technical-extended` (10).
-- **Then opt in:** execution +9, discussion +9, notes +8, portfolio writing +4 and chart export +1. Each family is independent of the selected default profiles. Some opt-in tools are read-only; an opt-in family total is not a count of write tools. Unrestricted with all five flags has 91 domain registrations.
-- **Then distinguish visibility:** the direct registry lists and can call its active domain tools. Progressive `tools/list` lists only 2 read-only meta tools, or 3 if any active tool is non-read-only; the registry can still call the active domain set and those meta tools. Prompts, resources and human CLI commands are not counted. For example, all default domains plus all five flags yield 3 listed and 94 callable including the 3 meta tools, not 94 domain tools.
-- **Evidence:** the existing `McpProgressiveDiscoveryTests.DefaultMode_OmitsMetaTools_AndProgressiveMode_ReducesToolsListToFixedMetaPair` regression verified the unfiltered default `tools/list` count of 60 and read-only progressive list of 2. Individual profile counts, family additions, combined counts and the general conditional action rule here are derived from `McpServerComposition`, `McpToolsetCatalog` and `McpToolRegistry`; no all-profile runtime parity claim.
+- **Count domain first:** `McpServerComposition` constructs 61 default read-only domain registrations. `McpToolsetCatalog` partitions those names into the eight non-overlapping profiles below; `all` includes all 61 and the default when `--toolset` is absent is `all`. The legacy 16-tool `technical` profile split into `technical` (6) and `technical-extended` (10).
+- **Then opt in:** execution +9, discussion +9, notes +8, portfolio writing +4 and chart export +1. Each family is independent of the selected default profiles. Some opt-in tools are read-only; an opt-in family total is not a count of write tools. Unrestricted with all five flags has 92 domain registrations.
+- **Then distinguish visibility:** the direct registry lists and can call its active domain tools. Progressive `tools/list` lists only 2 read-only meta tools, or 3 if any active tool is non-read-only; the registry can still call the active domain set and those meta tools. Prompts, resources and human CLI commands are not counted. For example, all default domains plus all five flags yield 3 listed and 95 callable including the 3 meta tools, not 95 domain tools.
+- **Evidence:** the existing `McpProgressiveDiscoveryTests.DefaultMode_OmitsMetaTools_AndProgressiveMode_ReducesToolsListToFixedMetaPair` regression verified the unfiltered default `tools/list` count of 61 and read-only progressive list of 2. The `pair-trading` profile registers five tools. Individual profile counts, family additions, combined counts and the general conditional action rule here are derived from `McpServerComposition`, `McpToolsetCatalog` and `McpToolRegistry`; no all-profile runtime parity claim.
 
 | Profile | Read-Only Tools | Typical Role |
 |---|---:|---|
@@ -97,8 +97,10 @@ CLI tokens are case-sensitive and parsed strictly from left to right.
 | `backtest` | 6 | Single-symbol backtest, grid optimizer, walk-forward analysis, portfolio backtest, periodic rebalance backtest, signal event extractor |
 | `portfolio` | 7 | Portfolio summary, portfolio VaR/CVaR risk, notes search, upcoming catalysts, relative performance, cross-asset stats, market breadth |
 | `ml` | 4 | Portfolio RL / RL playback preflight checks, registered model list, Shapley/PDP explanation |
-| `pair-trading` | 4 | Pair-trading cointegration screening, spread diagnostics, causal strategy backtesting, and risk evaluation: `sa_screen_cointegrated_pairs`, `sa_analyze_pair_spread`, `sa_backtest_pair_strategy`, `sa_evaluate_pair_risks` |
-| `all` | 60 | All default read-only domain tools (no opt-ins or meta counted) |
+| `pair-trading` | 5 | Pair cointegration screening, retained-result replay, spread diagnostics, causal strategy backtesting, and risk evaluation: `sa_screen_cointegrated_pairs`, `sa_get_pair_screening_results`, `sa_analyze_pair_spread`, `sa_backtest_pair_strategy`, `sa_evaluate_pair_risks` |
+| `all` | 61 | All default read-only domain tools (no opt-ins or meta counted) |
+
+- **Pair Trading scope:** The profile exposes the five tools above. The [ordinary pair strategy](MCP/tools/sa_backtest_pair_strategy.md) is not the [isolated Core terminal-evidence, multi-window or OOS-PSR path](ja/API_SPECIFICATION.md#pair-trading-phase-1-isolated-core-contracts). The Core resource policy is not configured through MCP.
 
 **Standard Recommended Token-Saving Configuration (<1K initial `tools/list` tokens)**:
 
@@ -241,7 +243,7 @@ Tunable parameters configured in `appsettings.json` under section `AiIntegration
 | `DefaultTickerPageSize` | `int` | `100` | `1` | `MaxTickersPerPage` | Default page size when `limit` is omitted in `sa_list_tickers` and `sa_filter_tickers`. |
 | `MaxTickersPerPage` | `int` | `1000` | `1` | `5000` | Maximum page size allowed in `sa_list_tickers` and `sa_filter_tickers`. |
 | `MaxGroupNodes` | `int` | `500` | `1` | `5000` | Maximum number of group nodes returned by `sa_list_ticker_groups`. |
-| `MaxFilterEvaluationSymbols` | `int` | `5000` | `1` | `10000` | Maximum number of symbols evaluated when filtering ticker lists; for `sa_filter_tickers` and `sa_search_tickers` (`resultLimit`) the most symbols of the universe (more raises `LIMIT_EXCEEDED`, never cut). |
+| `MaxFilterEvaluationSymbols` | `int` | `5000` | `1` | `10000` | Caps ticker-list filter evaluation and the universe or handle slice accepted by `sa_filter_tickers`. For `sa_search_tickers`, caps group rule evaluation, the input handle slice and the optional outside-scope diagnostic. Oversized group evaluation or handle slices return `LIMIT_EXCEEDED`. An oversized outside set leaves the diagnostic unchecked. Unrestricted ticker search does not apply this cap. |
 | `MaxInlineFilterRules` | `int` | `32` | `1` | `128` | Maximum number of rules in one `sa_filter_tickers` call (more raises `LIMIT_EXCEEDED`, never cut). |
 | `MaxEquityCurvePoints` | `int` | `5000` | `1` | `50000` | Maximum number of points of one `sa_run_backtest` equity curve (`includeEquityCurve`); more points of the chosen resolution raises `LIMIT_EXCEEDED`, never cut (for `Bar` it is checked before the run from the stored bars in the period). The limit in force is also capped at `MaxResponseBytes / 160` at run time. |
 | `MaxDrawdownEpisodes` | `int` | `5` | `1` | `50` | Maximum value of `includeDrawdownEpisodes` in `sa_run_backtest` (more raises `LIMIT_EXCEEDED`). |
@@ -282,7 +284,7 @@ Tunable parameters configured in `appsettings.json` under section `AiIntegration
 | `BacktestMinBarsForRatioMetrics` | `int` | `20` | `2` | `1000` | Minimum evaluated return samples (`m = evaluatedBarCount = equity points - 1`) before backtest tools omit `SAMPLE_TOO_SMALL` warnings (default references `BacktestReportGenerator.MinReturnSamplesForRatioMetrics`). |
 | `MaxPairScreenSymbols` | `int` | `50` | `2` | `200` | Maximum number of distinct symbols accepted by `sa_screen_cointegrated_pairs` (more raises `LIMIT_EXCEEDED`). |
 | `MaxPairScreenPairs` | `int` | `1225` | `1` | `20000` | Maximum number of unordered candidate pairs (`n * (n - 1) / 2`) evaluated in a single `sa_screen_cointegrated_pairs` call (more raises `LIMIT_EXCEEDED`). |
-| `MaxPairScreenReturnedCandidates` | `int` | `20` | `1` | `100` | Maximum number of ranked candidate pairs returned inline by `sa_screen_cointegrated_pairs` (`maxReturnedPairs`; more raises `LIMIT_EXCEEDED`). |
+| `MaxPairScreenReturnedCandidates` | `int` | `20` | `1` | `100` | Maximum number of ranked candidate pairs returned inline by `sa_screen_cointegrated_pairs` (`maxReturnedPairs`) or one `sa_get_pair_screening_results` page (`limit`); more raises `LIMIT_EXCEEDED`. |
 | `MaxPairBacktestTrades` | `int` | `200` | `0` | `1000` | Maximum number of closed pair trades returned inline by `sa_backtest_pair_strategy` (`maxReturnedTrades`; more raises `LIMIT_EXCEEDED`). |
 | `MaxPairSpreadSeriesBars` | `int` | `252` | `1` | `5000` | Maximum number of trailing spread-series bars returned by pair-trading tools. |
 | `DefaultPairSpreadSeriesBars` | `int` | `60` | `1` | `MaxPairSpreadSeriesBars` | Default number of trailing spread-series bars returned when the caller omits the count. |
@@ -403,7 +405,7 @@ Starting with protocol enhancement, `tools/list` conditionally advertises `outpu
 
 ---
 
-## 6. Read-Only Tools Reference (60 Tools; Shared Data in Section 11)
+## 6. Read-Only Tools Reference (61 Tools; Shared Data in Section 11)
 
 All read-only tools are marked read-only and non-destructive in `tools/list`. Ticker symbols can be single symbols (e.g. `7203-T`, `AAPL`) or custom formula symbols (+, -, /; * rejected; e.g. `7203-T / 7267-T`, `AAPL + MSFT`). For formula symbols, constituent symbols are resolved against available registered tickers (or stored daily bars if `allowUnregistered` is true). Formula symbols are supported across data, indicator, and backtest tools, and prohibited on ML/RL training tools that require physical Parquet files. Every `timeFrame` schema lists all time-frame names, but only `D1`, `W1` and `MN1` are accepted (`UNSUPPORTED_TIMEFRAME` otherwise). The date that ends a calculation is `endDate` for tools that return a series over a window and `asOfDate` for tools that evaluate one bar per symbol or predict (`sa_run_screener`, `sa_run_onnx_prediction`, `sa_get_rl_playback`); there is no alias, and the other spelling is `INVALID_ARGUMENT` (for `sa_calculate_indicators` with `asOfDate` and `sa_run_screener` with `endDate` the hint names the right argument). With a date a symbol is read as it was known on that date (the daily series is cut before `W1` and `MN1` bars are built); a date removes look-ahead only, not survivorship bias: the universe is today's ticker list. Heavy tools run under `HeavyToolTimeoutSeconds` (default 180 s), the others under `ToolTimeoutSeconds` (default 60 s).
 
@@ -578,6 +580,9 @@ All read-only tools are marked read-only and non-destructive in `tools/list`. Ti
 
 ### 6.56 `sa_query_knowledge`
 - [MCP/tools/sa_query_knowledge.md](MCP/tools/sa_query_knowledge.md)
+
+### 6.57 `sa_get_pair_screening_results`
+- [MCP/tools/sa_get_pair_screening_results.md](MCP/tools/sa_get_pair_screening_results.md) -- page only the ranked rows retained after the original pair-screen return cap. The original evaluated-family count does not make discarded ranks retrievable.
 
 ---
 

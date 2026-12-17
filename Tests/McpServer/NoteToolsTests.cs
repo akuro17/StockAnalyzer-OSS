@@ -504,4 +504,64 @@ public sealed class NoteToolsTests : IDisposable
         Assert.Equal("SERVER_BUSY", McpTestSupport.ErrorCodeOf(search));
         Assert.Equal("SERVER_BUSY", McpTestSupport.ErrorCodeOf(catalysts));
     }
+
+    private async Task<McpMessageDispatcher> StartDirectQueryServiceAsync(TimeProvider? time = null)
+    {
+        Dictionary<string, string?> values = new()
+        {
+            ["MarketDataSettings:DailyDataPath"] = _fixture.Settings.DailyDataPath,
+            ["MarketDataSettings:WeeklyDataPath"] = _fixture.Settings.WeeklyDataPath,
+            ["MarketDataSettings:MonthlyDataPath"] = _fixture.Settings.MonthlyDataPath,
+            ["MarketDataSettings:MetadataPath"] = _fixture.Settings.MetadataPath,
+            ["MarketDataSettings:TickerListPath"] = _fixture.Settings.TickerListPath,
+        };
+
+        McpServerRuntime runtime = McpServerComposition.Create(
+            new ConfigurationBuilder().AddInMemoryCollection(values).Build(),
+            new LogSink(new StringWriter()),
+            timeProvider: time,
+            notesDirectory: _notesRoot);
+        _runtimes.Add(runtime);
+        await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+        return runtime.Dispatcher;
+    }
+
+    [Fact]
+    public async Task T11_SearchNotes_ViaNoteQueryService_NormalizesHashtagsAndKeywordsAndUpdatedAfter()
+    {
+        var t1 = new DateTime(2024, 3, 1, 9, 0, 0, DateTimeKind.Local);
+        var t2 = new DateTime(2024, 3, 2, 10, 0, 0, DateTimeKind.Local);
+        Note parent = await AddAsync("Parent thesis \u6C7A\u7B97 #ev", 1, n => n with
+        {
+            RelatedTicker = "7203-T",
+            Hashtags = ImmutableArray.Create("ev"),
+            CreatedAt = t1,
+            UpdatedAt = t1,
+        });
+        await AddAsync("Follow-up \uFF25\uFF36\u6295\u8CC7 #\uFF25\uFF36", 2, n => n with
+        {
+            RelatedTicker = "7203.t",
+            Hashtags = ImmutableArray.Create("ev"),
+            ParentNoteId = parent.Id,
+            CreatedAt = t2,
+            UpdatedAt = t2,
+        });
+
+        McpMessageDispatcher dispatcher = await StartDirectQueryServiceAsync();
+
+        using JsonDocument byFullwidthTag = await CallAsync(dispatcher, "sa_search_notes", """{"hashtag":"#\uFF25\uFF36"}""");
+        Assert.Equal(2, McpTestSupport.Structured(byFullwidthTag).GetProperty("totalMatched").GetInt32());
+
+        using JsonDocument byNfkcWord = await CallAsync(dispatcher, "sa_search_notes", """{"query":"ev\u6295\u8CC7","includeParentContext":true}""");
+        JsonElement[] matched = McpTestSupport.Structured(byNfkcWord).GetProperty("notes").EnumerateArray().ToArray();
+        Assert.Single(matched);
+        Assert.Equal("7203.t", matched[0].GetProperty("relatedTicker").GetString());
+        Assert.Equal("Parent thesis \u6C7A\u7B97 #ev", matched[0].GetProperty("parentContext").GetProperty("bodyPreview").GetString());
+
+        using JsonDocument byShortWordAndUpdatedAfter = await CallAsync(
+            dispatcher,
+            "sa_search_notes",
+            """{"query":"ev","updatedAfter":"2024-03-01T09:00:00"}""");
+        Assert.Single(Bodies(byShortWordAndUpdatedAfter));
+    }
 }

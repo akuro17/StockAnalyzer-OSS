@@ -349,8 +349,11 @@ public sealed class McpLimits
     /// <summary>Maximum number of unordered candidate pairs evaluated in a single sa_screen_pairs call; more is LIMIT_EXCEEDED. Standard value: 1225.</summary>
     public int MaxPairScreenPairs { get; set; } = 1225;
 
-    /// <summary>Maximum number of ranked candidate pairs returned inline by sa_screen_pairs before truncation. Standard value: 20.</summary>
-    public int MaxPairScreenReturnedCandidates { get; set; } = 20;
+    /// <summary>Standard retained/paging candidate limit for pair screens.</summary>
+    public const int DefaultMaxPairScreenReturnedCandidates = 20;
+
+    /// <summary>Maximum ranked rows returned by one pair screen or retained-result page.</summary>
+    public int MaxPairScreenReturnedCandidates { get; set; } = DefaultMaxPairScreenReturnedCandidates;
 
     /// <summary>Maximum number of closed pair trades returned inline by sa_run_pair_backtest. Standard value: 200.</summary>
     public int MaxPairBacktestTrades { get; set; } = 200;

@@ -936,4 +936,193 @@ public class NoteRepositoryTests
             try { Directory.Delete(tempDir, true); } catch { /* best-effort cleanup */ }
         }
     }
+
+    [Fact]
+    public async Task PermanentlyDeleteAsync_UsesIncrementalVacuum_WithoutFullVacuum()
+    {
+        var tempDir = CreateIsolatedTempDirectory();
+        try
+        {
+            var (repository, connectionManager) = await CreateInitializedRepositoryAsync(tempDir);
+            var largeBody = new string('x', 8000);
+            var note = new Note(Guid.NewGuid(), largeBody, DateTime.Now, DateTime.Now);
+            await repository.CreateAsync(note);
+            await repository.SoftDeleteAsync(note.Id);
+
+            await repository.PermanentlyDeleteAsync(note.Id);
+
+            using var connection = await connectionManager.OpenConnectionAsync();
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = "PRAGMA auto_vacuum;";
+            var autoVacuumMode = Convert.ToInt64(await cmd.ExecuteScalarAsync());
+            Assert.Equal(2L, autoVacuumMode);
+            Assert.Null(await repository.GetByIdAsync(note.Id));
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { /* best-effort cleanup */ }
+        }
+    }
+
+    [Fact]
+    public async Task CreateAsync_AndUpdateAsync_EnforceBodyHardLimitUtf8Bytes()
+    {
+        var tempDir = CreateIsolatedTempDirectory();
+        try
+        {
+            var (repository, _) = await CreateInitializedRepositoryAsync(tempDir);
+            var maxBody = new string('a', NoteRepository.BodyHardLimitUtf8Bytes);
+            var overLimitBody = new string('a', NoteRepository.BodyHardLimitUtf8Bytes + 1);
+
+            var valid = new Note(Guid.NewGuid(), maxBody, DateTime.Now, DateTime.Now);
+            await repository.CreateAsync(valid);
+            Assert.NotNull(await repository.GetByIdAsync(valid.Id));
+
+            var tooLargeCreate = new Note(Guid.NewGuid(), overLimitBody, DateTime.Now, DateTime.Now);
+            await Assert.ThrowsAsync<ArgumentException>(() => repository.CreateAsync(tooLargeCreate));
+
+            await Assert.ThrowsAsync<ArgumentException>(() => repository.UpdateAsync(valid with { Body = overLimitBody }));
+            Assert.Equal(maxBody, (await repository.GetByIdAsync(valid.Id))!.Body);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { /* best-effort cleanup */ }
+        }
+    }
+
+    [Fact]
+    public async Task CreateAsync_UpdateAsync_AndPermanentlyDeleteAsync_KeepNoteHashtagsInSync()
+    {
+        var tempDir = CreateIsolatedTempDirectory();
+        try
+        {
+            var (repository, connectionManager) = await CreateInitializedRepositoryAsync(tempDir);
+            var note = new Note(Guid.NewGuid(), "Initial #Alpha #Beta", DateTime.Now, DateTime.Now);
+            await repository.CreateAsync(note);
+
+            async Task<System.Collections.Generic.List<string>> ReadTagsAsync(Guid id)
+            {
+                using var conn = await connectionManager.OpenConnectionAsync();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT NormalizedTag FROM NoteHashtags WHERE NoteId = $id ORDER BY NormalizedTag;";
+                cmd.Parameters.AddWithValue("$id", id.ToString());
+                using var reader = await cmd.ExecuteReaderAsync();
+                var tags = new System.Collections.Generic.List<string>();
+                while (await reader.ReadAsync())
+                {
+                    tags.Add(reader.GetString(0));
+                }
+                return tags;
+            }
+
+            Assert.Equal(new[] { "alpha", "beta" }, await ReadTagsAsync(note.Id));
+
+            await repository.UpdateAsync(note with { Body = "Updated #Gamma" });
+            Assert.Equal(new[] { "gamma" }, await ReadTagsAsync(note.Id));
+
+            await repository.PermanentlyDeleteAsync(note.Id);
+            Assert.Empty(await ReadTagsAsync(note.Id));
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { /* best-effort cleanup */ }
+        }
+    }
+
+    [Fact]
+    public async Task GetAncestorChainAsync_StopsAtCycleAndDepthLimit()
+    {
+        var tempDir = CreateIsolatedTempDirectory();
+        try
+        {
+            var (repository, connectionManager) = await CreateInitializedRepositoryAsync(tempDir);
+
+            // Cycle test: A -> B -> A
+            var idA = Guid.NewGuid();
+            var idB = Guid.NewGuid();
+            await repository.CreateAsync(new Note(idA, "A", DateTime.Now, DateTime.Now));
+            await repository.CreateAsync(new Note(idB, "B", DateTime.Now, DateTime.Now) { ParentNoteId = idA });
+            using (var conn = await connectionManager.OpenConnectionAsync())
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = "UPDATE Notes SET ParentNoteId = $b WHERE Id = $a;";
+                cmd.Parameters.AddWithValue("$b", idB.ToString());
+                cmd.Parameters.AddWithValue("$a", idA.ToString());
+                await cmd.ExecuteNonQueryAsync();
+            }
+
+            var cycleAncestors = await repository.GetAncestorChainAsync(idB);
+            Assert.Single(cycleAncestors);
+            Assert.Equal(idA, cycleAncestors[0].Id);
+
+            // Depth-64 guard test: 70-node linear chain
+            Guid? prevId = null;
+            for (int i = 0; i < 70; i++)
+            {
+                var node = new Note(Guid.NewGuid(), $"node-{i}", DateTime.Now, DateTime.Now) { ParentNoteId = prevId };
+                await repository.CreateAsync(node);
+                prevId = node.Id;
+            }
+
+            var deepAncestors = await repository.GetAncestorChainAsync(prevId!.Value);
+            Assert.Equal(64, deepAncestors.Count);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { /* best-effort cleanup */ }
+        }
+    }
+
+    [Fact]
+    public async Task CreateAsync_UpdateAsync_AndSetPinnedAsync_SyncV5DerivedColumns()
+    {
+        var tempDir = CreateIsolatedTempDirectory();
+        try
+        {
+            var (repository, connectionManager) = await CreateInitializedRepositoryAsync(tempDir);
+            var createdAt = new DateTime(2026, 8, 1, 9, 0, 0, DateTimeKind.Local);
+            var note = new Note(Guid.NewGuid(), "Hello #Test", createdAt, createdAt)
+            {
+                RelatedTicker = "7203.T",
+            };
+            await repository.CreateAsync(note);
+
+            async Task<(string NormalizedBody, string? CanonicalTicker, long CreatedTicks, long UpdatedTicks)> ReadDerivedAsync(Guid id)
+            {
+                using var conn = await connectionManager.OpenConnectionAsync();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT NormalizedBody, CanonicalTicker, CreatedAtUtcTicks, UpdatedAtUtcTicks FROM Notes WHERE Id = $id;";
+                cmd.Parameters.AddWithValue("$id", id.ToString());
+                using var reader = await cmd.ExecuteReaderAsync();
+                Assert.True(await reader.ReadAsync());
+                return (
+                    reader.GetString(0),
+                    reader.IsDBNull(1) ? null : reader.GetString(1),
+                    reader.GetInt64(2),
+                    reader.GetInt64(3));
+            }
+
+            var initial = await ReadDerivedAsync(note.Id);
+            Assert.Equal("hello #test", initial.NormalizedBody);
+            Assert.Equal("7203-T", initial.CanonicalTicker);
+            Assert.Equal(NoteRowCodec.ToUtcTicks(createdAt), initial.CreatedTicks);
+
+            await Task.Delay(15);
+            await repository.UpdateAsync(note with { Body = "Changed", RelatedTicker = "6758.T" });
+            var afterUpdate = await ReadDerivedAsync(note.Id);
+            Assert.Equal("changed", afterUpdate.NormalizedBody);
+            Assert.Equal("6758-T", afterUpdate.CanonicalTicker);
+            Assert.Equal(initial.CreatedTicks, afterUpdate.CreatedTicks);
+            Assert.True(afterUpdate.UpdatedTicks >= initial.UpdatedTicks);
+
+            await Task.Delay(15);
+            await repository.SetPinnedAsync(note.Id, true);
+            var afterPin = await ReadDerivedAsync(note.Id);
+            Assert.True(afterPin.UpdatedTicks >= afterUpdate.UpdatedTicks);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { /* best-effort cleanup */ }
+        }
+    }
 }

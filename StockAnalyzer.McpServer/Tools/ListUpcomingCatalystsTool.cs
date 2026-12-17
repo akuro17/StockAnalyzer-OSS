@@ -1,6 +1,6 @@
 using System.Text.Json;
 using StockAnalyzer.Core.Models.Notes;
-using StockAnalyzer.Core.ReadOnly;
+using StockAnalyzer.Core.Services.Notes;
 using StockAnalyzer.McpServer.Limits;
 
 namespace StockAnalyzer.McpServer.Tools;
@@ -17,13 +17,13 @@ internal sealed class ListUpcomingCatalystsTool : IMcpTool
     private const string OffsetArgument = "offset";
     private const string LimitArgument = "limit";
 
-    private readonly IReadOnlyNoteSource _source;
+    private readonly INoteQueryService _queryService;
     private readonly McpLimits _limits;
     private readonly TimeProvider _time;
 
-    public ListUpcomingCatalystsTool(IReadOnlyNoteSource source, McpLimits limits, TimeProvider? time = null)
+    public ListUpcomingCatalystsTool(INoteQueryService queryService, McpLimits limits, TimeProvider? time = null)
     {
-        _source = source;
+        _queryService = queryService ?? throw new ArgumentNullException(nameof(queryService));
         _limits = limits;
         _time = time ?? TimeProvider.System;
     }
@@ -59,11 +59,8 @@ internal sealed class ListUpcomingCatalystsTool : IMcpTool
         int limit = ToolArgs.PositiveWithin(arguments, LimitArgument, _limits.MaxReturnedNotes, _limits.MaxReturnedNotes);
         DateOnly to = from.AddDays(horizon);
 
-        IReadOnlyList<Note> notes = await NoteToolSupport.ReadAsync(() => _source.GetCatalystNotesAsync(cancellationToken)).ConfigureAwait(false);
-        List<Note> matched = notes
-            .Where(note => note.CatalystDate is { } catalyst && DateOnly.FromDateTime(catalyst) >= from && DateOnly.FromDateTime(catalyst) <= to)
-            .Where(note => NoteToolSupport.MatchesTicker(note, ticker))
-            .ToList();
+        IReadOnlyList<Note> matched = await NoteToolSupport.ReadAsync(
+            () => _queryService.GetUpcomingCatalystsAsync(new CatalystQueryCriteria(ticker, from, to), cancellationToken)).ConfigureAwait(false);
         List<Note> returned = matched.Skip(offset).Take(limit).ToList();
 
         return ToolJson.Build(writer =>

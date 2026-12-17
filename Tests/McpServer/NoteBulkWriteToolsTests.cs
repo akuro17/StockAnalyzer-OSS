@@ -376,4 +376,30 @@ public sealed class NoteBulkWriteToolsTests : IDisposable
         Assert.True(pdRes.GetProperty("committed").GetBoolean());
         Assert.Equal("created", pdRes.GetProperty("results")[0].GetProperty("status").GetString());
     }
+
+    [Fact]
+    public async Task T12_BulkUpsert_BodyUtf8ByteLimit_Allows65536AndRejects65537()
+    {
+        string overBody = new('A', NoteRepository.BodyHardLimitUtf8Bytes + 1);
+        McpServerRuntime noDbRuntime = await StartAsync();
+        await FailAsync(
+            noDbRuntime,
+            "INVALID_ARGUMENT",
+            "sa_upsert_notes_bulk",
+            new { items = new[] { new { noteId = Guid.NewGuid(), body = overBody } } },
+            "items[0].body");
+        Assert.False(File.Exists(Path.Combine(NotesDirectory, NoteDatabaseConnectionManager.DatabaseFileName)));
+
+        await CreateDatabaseAsync();
+        McpServerRuntime runtime = await StartAsync();
+        string maxBody = new('A', NoteRepository.BodyHardLimitUtf8Bytes);
+        Guid maxId = Guid.NewGuid();
+        JsonElement ok = await SucceedAsync(
+            runtime,
+            "sa_upsert_notes_bulk",
+            new { items = new[] { new { noteId = maxId, body = maxBody } } });
+        Assert.True(ok.GetProperty("committed").GetBoolean());
+        Assert.Equal("created", ok.GetProperty("results")[0].GetProperty("status").GetString());
+        Assert.Equal(maxBody, (await Repository.GetByIdAsync(maxId))!.Body);
+    }
 }

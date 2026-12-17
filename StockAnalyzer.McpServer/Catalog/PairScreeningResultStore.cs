@@ -59,13 +59,34 @@ internal sealed class PairScreeningResultStore
     /// Stores <paramref name="response"/> under a new deterministic unique handle id, purging expired handles first
     /// and evicting the least-recently-used handle if capacity (<see cref="MaxHandles"/>) is reached.
     /// </summary>
-    public string Store(PairScreenResponse response)
+    public string Store(PairScreenResponse response) =>
+        FormatAndStore(response, static handle => (handle, true), CancellationToken.None);
+
+    /// <summary>
+    /// Formats the accepted envelope with a prospective ID, then commits it atomically under the
+    /// same lock. A refusal or cancellation before commit consumes no ID and cannot evict a result.
+    /// </summary>
+    internal string FormatAndStore(PairScreenResponse response,
+        Func<string, (string Response, bool Accepted)> formatResponse, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(response);
+        cancellationToken.ThrowIfCancellationRequested();
 
         lock (_sync)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            long sequence = checked(_nextSequence + 1);
+            string handleId = string.Create(CultureInfo.InvariantCulture, $"{HandlePrefix}{sequence:D6}");
+            (string formatted, bool accepted) = formatResponse(handleId);
+            if (!accepted)
+            {
+                return formatted;
+            }
+
             DateTimeOffset now = _timeProvider.GetUtcNow();
+            var entry = new Entry(handleId, response, now + _ttl);
+            // After this check the synchronous registry mutation wins; there is no rollback of a successful publication.
+            cancellationToken.ThrowIfCancellationRequested();
             PurgeExpiredLocked(now);
 
             while (_byId.Count >= MaxHandles && _lru.Last is { } oldest)
@@ -74,12 +95,10 @@ internal sealed class PairScreeningResultStore
                 _byId.Remove(oldest.Value.HandleId);
             }
 
-            _nextSequence++;
-            string handleId = string.Create(CultureInfo.InvariantCulture, $"{HandlePrefix}{_nextSequence:D6}");
-            var entry = new Entry(handleId, response, now + _ttl);
             LinkedListNode<Entry> node = _lru.AddFirst(entry);
             _byId.Add(handleId, node);
-            return handleId;
+            _nextSequence = sequence;
+            return formatted;
         }
     }
 

@@ -31,13 +31,13 @@ internal sealed class SearchNotesTool : IMcpTool
     /// <summary>The most words one query may hold; more is LIMIT_EXCEEDED (the words are never cut).</summary>
     internal const int MaxQueryWords = 10;
 
-    private readonly IReadOnlyNoteSource _source;
+    private readonly INoteQueryService _queryService;
     private readonly McpLimits _limits;
     private readonly bool _compactDefaults;
 
-    public SearchNotesTool(IReadOnlyNoteSource source, McpLimits limits, bool compactDefaults = false)
+    public SearchNotesTool(INoteQueryService queryService, McpLimits limits, bool compactDefaults = false)
     {
-        _source = source;
+        _queryService = queryService ?? throw new ArgumentNullException(nameof(queryService));
         _limits = limits;
         _compactDefaults = compactDefaults;
     }
@@ -83,7 +83,7 @@ internal sealed class SearchNotesTool : IMcpTool
 
         bool matchAll = !string.Equals(ToolArgs.String(arguments, MatchModeArgument), MatchAny, StringComparison.Ordinal);
         string? ticker = ToolArgs.String(arguments, TickerArgument) is { } tickerText ? SymbolResolver.Canonical(tickerText, TickerArgument, allowSynthetic: false) : null;
-        string? hashtag = ToolArgs.String(arguments, HashtagArgument)?.Trim().TrimStart('#');
+        string? hashtag = ToolArgs.String(arguments, HashtagArgument)?.Trim().TrimStart('#', '\uFF03');
         if (hashtag is { Length: 0 })
         {
             throw new ToolException(ToolErrorCodes.InvalidArgument, $"'{HashtagArgument}' is empty.", HashtagArgument);
@@ -102,30 +102,36 @@ internal sealed class SearchNotesTool : IMcpTool
         bool includeContext = ToolArgs.Boolean(arguments, IncludeParentContextArgument) ?? false;
         bool snippetOnly = ToolArgs.Boolean(arguments, SnippetOnlyArgument) ?? _compactDefaults;
 
-        var criteria = new NoteFilterCriteria
+        var criteria = new NoteQueryCriteria
         {
+            CanonicalTicker = ticker,
+            NormalizedHashtag = hashtag,
             PeriodStartInclusive = from?.ToDateTime(TimeOnly.MinValue),
             PeriodEndInclusive = to?.ToDateTime(TimeOnly.MaxValue),
+            UpdatedAfterExclusive = updatedAfter,
+            NormalizedSearchTerms = ImmutableArray.CreateRange(words),
+            TextMatchMode = matchAll ? NoteTextMatchMode.All : NoteTextMatchMode.Any,
+            DeletionScope = NoteDeletionScope.ActiveOnly,
+            SortOrder = NoteQuerySortOrder.NewestFirst,
+            CountMode = NoteCountMode.ExactTotal,
+            ContextMode = NoteContextMode.FlatOnly,
+            PageSize = limit,
+            Offset = offset,
+            ShortKeywordScanRowLimit = NoteQueryService.DefaultShortKeywordScanRowLimit,
         };
 
-        IReadOnlyList<Note> all = await NoteToolSupport.ReadAsync(() => _source.GetActiveNotesAsync(cancellationToken)).ConfigureAwait(false);
-        List<Note> matched = all
-            .Where(note => NoteFilterEngine.Matches(note, criteria))
-            .Where(note => NoteToolSupport.MatchesTicker(note, ticker))
-            .Where(note => hashtag is null || note.Hashtags.Contains(hashtag, StringComparer.OrdinalIgnoreCase))
-            .Where(note => MatchesWords(note, words, matchAll))
-            .Where(note => updatedAfter is null || note.UpdatedAt.Ticks > updatedAfter.Value.Ticks)
-            .ToList();
-        List<Note> returned = matched.Skip(offset).Take(limit).ToList();
+        NotePageResult page = await NoteToolSupport.ReadAsync(() => _queryService.QueryPageAsync(criteria, cancellationToken)).ConfigureAwait(false);
+        IReadOnlyList<Note> returned = page.Items;
         IReadOnlyDictionary<Guid, Note>? context = includeContext
-            ? await NoteToolSupport.ContextAsync(_source, returned, cancellationToken).ConfigureAwait(false)
+            ? await LoadContextAsync(returned, cancellationToken).ConfigureAwait(false)
             : null;
+        int totalMatched = page.TotalMatchedCount ?? returned.Count;
 
         return ToolJson.Build(writer =>
         {
             writer.WriteStartObject();
             writer.WriteString(MatchModeArgument, matchAll ? MatchAll : MatchAny);
-            writer.WriteNumber("totalMatched", matched.Count);
+            writer.WriteNumber("totalMatched", totalMatched);
             writer.WriteNumber("returnedCount", returned.Count);
             if (offset > 0)
             {
@@ -133,7 +139,12 @@ internal sealed class SearchNotesTool : IMcpTool
             }
 
             writer.WriteNumber(LimitArgument, limit);
-            writer.WriteBoolean("truncated", matched.Count > offset + returned.Count);
+            writer.WriteBoolean("truncated", page.HasMore || totalMatched > offset + returned.Count);
+            if (page.IsSearchTruncated)
+            {
+                writer.WriteBoolean("isSearchTruncated", true);
+            }
+
             writer.WriteStartArray("notes");
             foreach (Note note in returned)
             {
@@ -145,15 +156,20 @@ internal sealed class SearchNotesTool : IMcpTool
         });
     }
 
-    /// <summary>Every word (or any word) is in the note text: the filter of the application, one word at a time.</summary>
-    private static bool MatchesWords(Note note, string[] words, bool matchAll)
+    private async Task<IReadOnlyDictionary<Guid, Note>> LoadContextAsync(IEnumerable<Note> notes, CancellationToken cancellationToken)
     {
-        if (words.Length == 0)
+        Guid[] ids = notes
+            .SelectMany(n => new[] { n.ParentNoteId, n.QuotedNoteId })
+            .Where(id => id.HasValue)
+            .Select(id => id!.Value)
+            .Distinct()
+            .ToArray();
+        if (ids.Length == 0)
         {
-            return true;
+            return new Dictionary<Guid, Note>();
         }
 
-        bool Has(string word) => NoteFilterEngine.Matches(note, new NoteFilterCriteria { SearchText = word });
-        return matchAll ? words.All(Has) : words.Any(Has);
+        IReadOnlyList<Note> loaded = await NoteToolSupport.ReadAsync(() => _queryService.GetByIdsAsync(ids, cancellationToken)).ConfigureAwait(false);
+        return loaded.ToDictionary(n => n.Id);
     }
 }

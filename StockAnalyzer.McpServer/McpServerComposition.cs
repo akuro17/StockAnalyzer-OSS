@@ -273,6 +273,7 @@ internal static class McpServerComposition
     /// <param name="enableChartExport">Offer the opt-in chart export tool (<c>--enable-chart-export</c>); without it the tool is neither registered nor built.</param>
     /// <param name="chartExportWriteGateway">Only for tests: the chart export write gateway used instead of the real filesystem gateway.</param>
     /// <param name="chartExportsDirectory">Only for tests and hosts that keep chart exports elsewhere: the root directory for chart image exports.</param>
+    /// <param name="noteQueryService">Only for tests: the note query service used instead of the default one.</param>
     public static McpServerRuntime Create(
         IConfiguration configuration,
         LogSink log,
@@ -305,7 +306,8 @@ internal static class McpServerComposition
         IReadOnlyChartAppearanceSource? chartAppearanceSource = null,
         bool enableChartExport = false,
         IChartExportWriteGateway? chartExportWriteGateway = null,
-        string? chartExportsDirectory = null)
+        string? chartExportsDirectory = null,
+        INoteQueryService? noteQueryService = null)
     {
         McpLimits limits = configuration.GetSection(McpLimits.SectionName).Get<McpLimits>() ?? new McpLimits();
         McpLimitsContract.Validate(limits);
@@ -441,6 +443,15 @@ internal static class McpServerComposition
             collection.Replace(ServiceDescriptor.Singleton<IReadOnlyNoteSource>(noteSource));
         }
 
+        if (noteQueryService is not null)
+        {
+            collection.Replace(ServiceDescriptor.Singleton<INoteQueryService>(noteQueryService));
+        }
+        else if (noteSource is not null)
+        {
+            collection.Replace(ServiceDescriptor.Singleton<INoteQueryService>(_ => new ReadOnlyNoteSourceQueryAdapter(noteSource)));
+        }
+
         if (rlRegistry is not null)
         {
             collection.Replace(ServiceDescriptor.Singleton<IRlModelGenerationRegistry>(rlRegistry));
@@ -553,8 +564,8 @@ internal static class McpServerComposition
                 new CalculateIndicatorsBatchTool(calculateIndicators, symbols, groupResolver, sanitizer, limits, resultHandles, compactDefaults),
                 new GetPortfolioSummaryTool(services.GetRequiredService<IReadOnlyPortfolioSource>(), gateway, limits, marketRateSettings),
                 new AnalyzePortfolioRiskTool(services.GetRequiredService<IReadOnlyPortfolioSource>(), gateway, symbols, limits, compactDefaults),
-                new SearchNotesTool(services.GetRequiredService<IReadOnlyNoteSource>(), limits, compactDefaults),
-                new ListUpcomingCatalystsTool(services.GetRequiredService<IReadOnlyNoteSource>(), limits, timeProvider),
+                new SearchNotesTool(services.GetRequiredService<INoteQueryService>(), limits, compactDefaults),
+                new ListUpcomingCatalystsTool(services.GetRequiredService<INoteQueryService>(), limits, timeProvider),
                 activeWorkspaceTool,
                 new RunScreenerTool(
                     gateway, groupResolver, screenerBinder, ScreenerValueExtractor.Default, templateAdvisor, settings, limits, resultHandles,

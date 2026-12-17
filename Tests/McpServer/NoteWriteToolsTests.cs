@@ -333,7 +333,7 @@ public sealed class NoteWriteToolsTests : IDisposable
         McpServerRuntime runtime = await StartAsync();
         var before = SnapshotWithoutNotesDatabase();
 
-        foreach (string text in new[] { "../x", "..\\..\\x", "C:\\Windows\\win.ini", "\\\\server\\share\\x", "/etc/passwd", new string('A', 200_000) })
+        foreach (string text in new[] { "../x", "..\\..\\x", "C:\\Windows\\win.ini", "\\\\server\\share\\x", "/etc/passwd", new string('A', 65_000) })
         {
             var id = Guid.NewGuid();
             string revision = Text(await SucceedAsync(runtime, "sa_create_note", new { noteId = id, body = text }), "revision");
@@ -343,6 +343,39 @@ public sealed class NoteWriteToolsTests : IDisposable
         }
 
         Assert.Equal(before, SnapshotWithoutNotesDatabase());
+    }
+
+    [Fact]
+    public async Task T12_BodyUtf8ByteLimit_Allows65536AndRejects65537()
+    {
+        await CreateDatabaseAsync();
+        McpServerRuntime runtime = await StartAsync();
+        string maxBody = new('A', NoteRepository.BodyHardLimitUtf8Bytes);
+        string overBody = new('A', NoteRepository.BodyHardLimitUtf8Bytes + 1);
+        string multiByteMaxBody = new string('\u3042', 21_845) + "A"; // 21845 * 3 + 1 = 65536 UTF-8 bytes
+        string multiByteOverBody = new string('\u3042', 21_845) + "AA"; // 21845 * 3 + 2 = 65537 UTF-8 bytes
+
+        var id = Guid.NewGuid();
+        JsonElement created = await SucceedAsync(runtime, "sa_create_note", new { noteId = id, body = maxBody });
+        string rev = Text(created, "revision");
+        JsonElement updatedAscii = await SucceedAsync(runtime, "sa_update_note", new { noteId = id, expectedRevision = rev, body = maxBody });
+        rev = Text(updatedAscii, "revision");
+
+        var multiByteId = Guid.NewGuid();
+        JsonElement createdMultiByte = await SucceedAsync(runtime, "sa_create_note", new { noteId = multiByteId, body = multiByteMaxBody });
+        string multiByteRev = Text(createdMultiByte, "revision");
+        await SucceedAsync(runtime, "sa_update_note", new { noteId = multiByteId, expectedRevision = multiByteRev, body = multiByteMaxBody });
+
+        JsonElement createTooBig = await FailAsync(runtime, "INVALID_ARGUMENT", "sa_create_note", new { noteId = Guid.NewGuid(), body = overBody });
+        Assert.Equal("body", Text(createTooBig, "param"));
+
+        JsonElement createMultiByteTooBig = await FailAsync(runtime, "INVALID_ARGUMENT", "sa_create_note", new { noteId = Guid.NewGuid(), body = multiByteOverBody });
+        Assert.Equal("body", Text(createMultiByteTooBig, "param"));
+
+        JsonElement updateTooBig = await FailAsync(runtime, "INVALID_ARGUMENT", "sa_update_note", new { noteId = id, expectedRevision = rev, body = overBody });
+        Assert.Equal("body", Text(updateTooBig, "param"));
+
+        Assert.Equal(2L, await ScalarAsync("SELECT COUNT(*) FROM Notes;"));
     }
 
     [Fact]
@@ -472,7 +505,7 @@ public sealed class NoteWriteToolsTests : IDisposable
 
     [Theory]
     [InlineData(3)]
-    [InlineData(5)]
+    [InlineData(6)]
     public async Task AnotherSchemaVersion_IsNotWritten_ButStillRead(int version)
     {
         await CreateDatabaseAsync();

@@ -25,6 +25,16 @@ public interface IPairRawBarSource
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Reads strict pricing input from a single attested revision. Implementations without an approved
+    /// complete source must refuse. Do not combine the two legacy read methods to fabricate a proof.
+    /// </summary>
+    ValueTask<PairAttestedRawBarRead> ReadAttestedPairRawBarsAsync(
+        string symbol,
+        DateOnly? endDate,
+        CancellationToken cancellationToken = default) =>
+        ValueTask.FromResult(new PairAttestedRawBarRead(PairAttestedReadStatus.Unavailable));
+
+    /// <summary>
     /// Computes the cumulative product of strictly positive stock split factors occurring
     /// strictly after <paramref name="afterDateExclusive"/> without returning future OHLC,
     /// dividend, or date series to callers.

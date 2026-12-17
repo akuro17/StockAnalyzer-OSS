@@ -1,4 +1,8 @@
+using System;
 using System.Globalization;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Data.Sqlite;
 using StockAnalyzer.Core.Services.Notes;
 
@@ -6,7 +10,8 @@ namespace StockAnalyzer.Core.ReadOnly;
 
 /// <summary>
 /// Shared unpooled read-only connection, SQL canonical ticker expression, and exception mapping for
-/// <see cref="SqliteNoteStatusSource"/>, <see cref="SqliteNoteJournalSource"/>, and <see cref="SqliteNoteTrashSource"/>.
+/// <see cref="SqliteNoteStatusSource"/>, <see cref="SqliteNoteJournalSource"/>, <see cref="SqliteNoteTrashSource"/>,
+/// and <see cref="SqliteReadOnlyNoteSource"/>.
 /// </summary>
 internal static class SqliteNoteReadOnlyHelper
 {
@@ -15,13 +20,22 @@ internal static class SqliteNoteReadOnlyHelper
     private const int SqliteLocked = 6;
 
     // Shares the same lock-wait ceiling as NoteExternalWriteService (5 s by default).
-    private static int LockWaitSeconds => NoteDatabaseConnectionManager.ConnectionBusyTimeoutMs / 1000;
+    internal const int ReadOnlyBusyTimeoutMs = NoteDatabaseConnectionManager.ConnectionBusyTimeoutMs;
+
+    internal static int LockWaitSeconds => Math.Max(1, ReadOnlyBusyTimeoutMs / 1000);
 
     internal static bool IsBusyError(SqliteException error) => error.SqliteErrorCode is SqliteBusy or SqliteLocked;
 
     /// <summary>SQLite expression mirroring <see cref="Models.TickerSymbol.Canonicalize"/> (<c>Trim().ToUpperInvariant().Replace('.', '-')</c>).</summary>
     public static string CanonicalTickerEqualsSql(string columnName, string parameterName)
         => $"({columnName} IS NOT NULL AND replace(upper(trim({columnName})), '.', '-') = {parameterName})";
+
+    internal static async Task ApplyBusyTimeoutAsync(SqliteConnection connection, CancellationToken cancellationToken)
+    {
+        await using var pragmaCommand = connection.CreateCommand();
+        pragmaCommand.CommandText = $"PRAGMA busy_timeout = {ReadOnlyBusyTimeoutMs.ToString(CultureInfo.InvariantCulture)};";
+        await pragmaCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
 
     public static async Task<T> RunAsync<T>(
         string databasePath,
@@ -40,6 +54,7 @@ internal static class SqliteNoteReadOnlyHelper
 
             await using var connection = new SqliteConnection(connectionString);
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+            await ApplyBusyTimeoutAsync(connection, cancellationToken).ConfigureAwait(false);
             long version = await NoteSchemaInitializer.GetUserVersionAsync(connection, null, cancellationToken).ConfigureAwait(false);
             return await operation(connection, version).ConfigureAwait(false);
         }

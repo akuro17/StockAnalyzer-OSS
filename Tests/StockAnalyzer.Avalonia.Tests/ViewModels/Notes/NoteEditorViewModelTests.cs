@@ -546,4 +546,43 @@ public class NoteEditorViewModelTests
             try { Directory.Delete(tempDir, true); } catch { /* best-effort cleanup */ }
         }
     }
+
+    [Fact]
+    public async Task BodyLengthBoundaries_SoftWarningAt49152Bytes_Allows65536Bytes_Blocks65537Bytes()
+    {
+        var tempDir = CreateIsolatedTempDirectory();
+        try
+        {
+            var (editor, _) = await CreateEditorAsync(tempDir);
+
+            // 16,384 Japanese hiragana chars (\u3042) = 49,152 UTF-8 bytes (soft warning threshold)
+            editor.Body = new string('\u3042', 16_384);
+            Assert.NotNull(editor.BodyLengthWarningMessage);
+            Assert.Null(editor.BodyLengthErrorMessage);
+            Assert.True(editor.SaveCommand.CanExecute(null));
+
+            // Exactly 65,536 UTF-8 bytes (hard limit allowed)
+            editor.Body = new string('a', 65_536);
+            Assert.NotNull(editor.BodyLengthWarningMessage);
+            Assert.Null(editor.BodyLengthErrorMessage);
+            Assert.True(editor.SaveCommand.CanExecute(null));
+            await editor.SaveCommand.ExecuteAsync(null);
+            Assert.NotNull(editor.SavedNote);
+
+            // 65,537 UTF-8 bytes (hard limit exceeded -> SaveCommand disabled)
+            var savedBefore = editor.SavedNote;
+            editor.Body = new string('a', 65_537);
+            Assert.Null(editor.BodyLengthWarningMessage);
+            Assert.NotNull(editor.BodyLengthErrorMessage);
+            Assert.False(editor.SaveCommand.CanExecute(null));
+            await editor.SaveCommand.ExecuteAsync(null);
+            Assert.Same(savedBefore, editor.SavedNote);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { /* best-effort cleanup */ }
+        }
+    }
 }
+
+

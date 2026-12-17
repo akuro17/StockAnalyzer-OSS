@@ -4,7 +4,9 @@
 
 ## Contract & Constraints
 
-Runs a strictly causal two-leg pair-trading backtest on `symbolY` (dependent leg) and `symbolX` (independent/hedge leg) with rolling formation and out-of-sample trading windows, next-open execution (`T+1` open fills with optional `includeDelayedCloseRobustnessTest`), lot-rounded position sizing, separate gross and net PnL/Sharpe/Sortino accounting in `decimal`, short-borrow fee and dividend cash-flow accounting, and a 3x3 cost sensitivity grid (`oneWayCostBps` in `{5, 15, 35}` x `annualBorrowRatePercent` in `{1, 3, 10}`). Inline closed trade records are capped at `maxReturnedTrades` (`0..MaxPairBacktestTrades`, default 200) and report `returnedTradeCount` and `tradesTruncated`. All `decimal` accounting figures are serialized directly as JSON numbers without passing through `double`. Always includes `warnings` (capped at `MaxReturnedWarnings`) and the standard `disclaimer` field. `decimalPlaces` (0 to 10, optional; defaults to 4 under `--compact-defaults`) rounds output numbers only; counts and dates are never rounded. Heavy read-only tool (`HeavyToolTimeoutSeconds`).
+Runs the ordinary causal two-leg strategy on `symbolY` (dependent leg) and `symbolX` (independent/hedge leg) with one initial formation segment and one following evaluation segment, next-open execution (`T+1` open fills with optional `includeDelayedCloseRobustnessTest`), lot-rounded position sizing, separate gross and net PnL/Sharpe/Sortino accounting in `decimal`, short-borrow fee and dividend cash-flow accounting, and a 3x3 cost sensitivity grid (`oneWayCostBps` in `{5, 15, 35}` x `annualBorrowRatePercent` in `{1, 3, 10}`). Inline closed trade records are capped at `maxReturnedTrades` (`0..MaxPairBacktestTrades`, omitted value uses the active cap; standard 200) and report `returnedTradeCount` and `tradesTruncated`. All `decimal` accounting figures are serialized directly as JSON numbers without passing through `double`. Always includes `warnings` (capped at `MaxReturnedWarnings`) and the standard `disclaimer` field. `decimalPlaces` (0 to 10, optional; defaults to 4 under `--compact-defaults`) rounds output numbers only; counts and dates are never rounded. Heavy read-only tool (`HeavyToolTimeoutSeconds`).
+
+The [isolated strict terminal, rolling multi-window and OOS PSR paths](../../ja/API_SPECIFICATION.md#pair-trading-phase-1-isolated-core-contracts) are not options of this tool. `strictPriceBasis` controls only price reconstruction; it does not switch terminal handling or the public tool's input limits.
 
 ## Arguments (`inputSchema`)
 
@@ -32,8 +34,8 @@ Runs a strictly causal two-leg pair-trading backtest on `symbolY` (dependent leg
 | `lotSizeXOverride` | `integer` | No | min: `1`, max: `100000` | Optional lot-size override for `symbolX` (`1..100000`). |
 | `includeDelayedCloseRobustnessTest` | `boolean` | No | default: `false` | When `true`, compute delayed-close execution robustness net return. Default `false`. |
 | `marketProfileId` | `string` | No | - | Optional market profile override (e.g. `JPX_TSE`, `US_EQUITIES`). |
-| `strictPriceBasis` | `boolean` | No | default: `false` | When `true`, fail if signal and accounting price bases cannot be verified without fallback. Default `false`. |
-| `maxReturnedTrades` | `integer` | No | default: `200`, min: `0`, max: `200` (`MaxPairBacktestTrades`) | Maximum closed trade records returned inline (`0..MaxPairBacktestTrades`). Default 200. |
+| `strictPriceBasis` | `boolean` | No | default: `false` | Require verified signal and accounting price bases without fallback. If unavailable, metrics such as `netTotalPnl` are `Unassessed` with reason `STRICT_PRICE_BASIS_UNAVAILABLE`; no trades are simulated. |
+| `maxReturnedTrades` | `integer` | No | min: `0`, max and default: `MaxPairBacktestTrades` (standard `200`) | Maximum closed trade records returned inline. |
 | `decimalPlaces` | `integer` | No | min: `0`, max: `10` | Round output numbers (`0..10`, output only). Default: unrounded (4 under `--compact-defaults`). |
 
 ## Example Call
@@ -50,7 +52,7 @@ Runs a strictly causal two-leg pair-trading backtest on `symbolY` (dependent leg
 
 ## Common Errors
 
-- `DATA_UNAVAILABLE`: Market data store could not be read or strict price-basis verification failed.
+- `DATA_UNAVAILABLE`: A domain failure not otherwise mapped prevented a response. Missing strict price-basis evidence alone is reported in the normal structured result as described above.
 - `INVALID_ARGUMENT`: Missing `symbolY`/`symbolX`, identical pair symbols, `startDate > endDate`, invalid `capitalBaseMode`, negative or excessive (`> 1000000`) cost/borrow parameters, invalid Z-score ordering, numeric overflow, or wrong JSON type.
 - `LIMIT_EXCEEDED`: `maxReturnedTrades > MaxPairBacktestTrades`, `formationLookbackDays > 1500`, `tradingPeriodDays > 2520`, `zScoreWindow > 252`, `cooldownTradingDays > 60`, `maxHoldingTradingDays > 2520`, or lot-size overrides `> 100000`.
 - `SYMBOL_NOT_FOUND`: One or both requested symbols have no stored market data.

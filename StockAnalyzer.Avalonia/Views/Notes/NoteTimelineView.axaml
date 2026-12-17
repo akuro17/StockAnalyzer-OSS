@@ -123,6 +123,7 @@
                         <Button Grid.Column="0" Margin="0,0,2,0" TabIndex="4" Theme="{DynamicResource PrimaryButtonStyle}"
                                 Content="{l:Localize Btn_Save}"
                                 Command="{Binding $parent[UserControl].((vm:NoteTimelineViewModel)DataContext).SaveEditCommand}"
+                                ToolTip.Tip="{Binding StorageDisabledToolTip}" ToolTip.ShowOnDisabled="True"
                                 HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="4,2"/>
                         <Button Grid.Column="1" Margin="2,0,2,0" TabIndex="5" Theme="{DynamicResource PrimaryButtonStyle}"
                                 Content="{l:Localize Btn_Cancel}"
@@ -177,6 +178,12 @@
                                     <TextBlock Text="{Binding SaveConflictMessage}" TextWrapping="Wrap"
                                                IsVisible="{Binding SaveConflictMessage, Converter={x:Static ObjectConverters.IsNotNull}}"
                                                Foreground="{DynamicResource Brush.Semantic.Error}" FontSize="{DynamicResource HelperFontSize}"/>
+                                    <TextBlock Text="{Binding BodyLengthErrorMessage}" TextWrapping="Wrap"
+                                               IsVisible="{Binding BodyLengthErrorMessage, Converter={x:Static ObjectConverters.IsNotNull}}"
+                                               Foreground="{DynamicResource Brush.Semantic.Error}" FontSize="{DynamicResource HelperFontSize}"/>
+                                    <TextBlock Text="{Binding BodyLengthWarningMessage}" TextWrapping="Wrap"
+                                               IsVisible="{Binding BodyLengthWarningMessage, Converter={x:Static ObjectConverters.IsNotNull}}"
+                                               Foreground="{DynamicResource Brush.Semantic.Warning}" FontSize="{DynamicResource HelperFontSize}"/>
 
                                     <ItemsControl ItemsSource="{Binding PendingAttachments}"
                                                   IsVisible="{Binding PendingAttachments.Count, Converter={x:Static conv:NumericalConverters.IsGreaterThanZero}}">
@@ -338,3 +345,4 @@
     </Grid>
     </Grid>
 </UserControl>
+

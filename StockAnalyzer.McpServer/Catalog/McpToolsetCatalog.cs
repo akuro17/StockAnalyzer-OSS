@@ -4,7 +4,7 @@ using StockAnalyzer.McpServer.Tools;
 namespace StockAnalyzer.McpServer.Catalog;
 
 /// <summary>
-/// Closed partition of the 59 read-only MCP tools into opt-in CLI <c>--toolset</c> profiles.
+/// Closed partition of the read-only MCP tools into opt-in CLI <c>--toolset</c> profiles.
 /// Execution tools (<c>--enable-execution</c>), discussion tools (<c>--enable-discussion</c>), note write tools (<c>--enable-notes-write</c>),
 /// portfolio write tools (<c>--enable-portfolio-write</c>) and chart export tools (<c>--enable-chart-export</c>) remain governed by their own flags.
 /// </summary>
@@ -92,6 +92,7 @@ internal static class McpToolsetCatalog
                 "sa_get_model_explanation"),
             [PairTradingProfile] = Set(
                 "sa_screen_cointegrated_pairs",
+                GetPairScreeningResultsTool.ToolName,
                 "sa_analyze_pair_spread",
                 "sa_backtest_pair_strategy",
                 "sa_evaluate_pair_risks"),

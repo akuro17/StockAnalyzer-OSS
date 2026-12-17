@@ -5,6 +5,8 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Threading;
 using StockAnalyzer.Core.MathUtils.PairTrading;
+using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.PairTrading;
 
 namespace StockAnalyzer.Core.Services.PairTrading;
@@ -27,6 +29,38 @@ public readonly record struct PairBacktestBarTrace(
 public sealed record PairBacktestTraceResult(
     PairBacktestResponse Response,
     ImmutableArray<PairBacktestBarTrace> BarTraces);
+
+// Internal diagnostic only: the terminal session itself is not evaluated as an
+// execution or as a valuation. Dates and marks describe the evaluated prefix.
+internal sealed record PairTerminalRunResult(
+    DateOnly DeclaredTerminalDate,
+    DateOnly? EvaluatedThrough,
+    ImmutableArray<PairTradeRecord> ClosedTrades,
+    HonestValue<decimal?> PrefixRealizedGrossPnl,
+    HonestValue<decimal?> PrefixRealizedNetPnl,
+    PairUnresolvedTerminalInventory? UnresolvedInventory,
+    PairProvenTerminalFill? TerminalFill = null)
+{
+    internal ImmutableArray<PairWalkForwardMark> WalkForwardMarks { get; init; } = ImmutableArray<PairWalkForwardMark>.Empty;
+}
+
+internal sealed class PairWalkForwardPrimaryPass
+{
+    internal bool Started { get; set; }
+}
+
+internal sealed record PairUnresolvedTerminalInventory(
+    PairPositionSide Side,
+    int SharesY,
+    int SharesX,
+    DateOnly? LastValuationDateY,
+    DateOnly? LastValuationDateX,
+    bool HasPendingExit,
+    decimal EntryTransactionCost,
+    decimal AccruedBorrowCost,
+    decimal AccruedNetDividends,
+    HonestValue<decimal?> GrossMarkedPnl,
+    HonestValue<decimal?> NetMarkedPnl);
 
 /// <summary>
 /// Strictly causal walk-forward pair-trading backtest engine.
@@ -58,6 +92,8 @@ public static class PairBacktestEngine
 
     private const double ZeroTolerance = 1e-12;
     private const double MaxFiniteCostRateBound = 1e12;
+    private const decimal BasisPointsPerUnit = 10_000m;
+    private const decimal PercentPerUnit = 100m;
     private const decimal DefaultBorrowDayCountDenominator = 252m;
 
     /// <summary>
@@ -106,6 +142,102 @@ public static class PairBacktestEngine
         ReadOnlySpan<DualPriceBar> benchmarkBars,
         CancellationToken cancellationToken = default)
     {
+        return RunShared(request, alignedData, benchmarkBars, null, null, out _, cancellationToken)!;
+    }
+
+    /// <summary>
+    /// Evaluates the prefix before a supplied terminal date when qualified terminal
+    /// fill evidence is not available. It never turns a priced bar into a proved
+    /// fill and never infers or rewrites the terminal boundary from observed bars.
+    /// </summary>
+    internal static PairTerminalRunResult RunWithoutProvenTerminalFill(
+        PairBacktestRequest request,
+        AlignedPairData alignedData,
+        DateOnly declaredTerminalDate,
+        CancellationToken cancellationToken = default) =>
+        RunTerminalMode(request, alignedData, declaredTerminalDate, null, cancellationToken);
+
+    internal static PairTerminalRunResult RunWithRegisteredTerminalEvidence(
+        PairBacktestRequest request,
+        PairTerminalExecutionScope scope,
+        CancellationToken cancellationToken = default) =>
+        RunRegisteredTerminalMode(request, scope, cancellationToken, null);
+
+    internal static PairTerminalRunResult RunWalkForwardFold(PairBacktestRequest request,
+        PairTerminalExecutionScope scope, PairWalkForwardPrimaryPass primaryPass, CancellationToken cancellationToken) =>
+        RunRegisteredTerminalMode(request, scope, cancellationToken, primaryPass);
+
+    private static PairTerminalRunResult RunRegisteredTerminalMode(PairBacktestRequest request,
+        PairTerminalExecutionScope scope, CancellationToken cancellationToken, PairWalkForwardPrimaryPass? primaryPass)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(scope);
+        cancellationToken.ThrowIfCancellationRequested();
+        DateOnly terminal = scope.Plan.TerminalDate;
+        AlignedPairData data = scope.Snapshot.Data;
+        if (!string.Equals(request.SymbolY, data.SymbolY, StringComparison.Ordinal)
+            || !string.Equals(request.SymbolX, data.SymbolX, StringComparison.Ordinal)
+            || scope.Plan.Sessions.Length > request.TradingPeriodDays
+            || (request.StartDate is { } start && scope.Plan.Sessions[0] < start))
+        {
+            const string mismatchedScope = "TERMINAL_SCOPE_MISMATCH";
+            var unavailable = HonestValue<decimal?>.Unassessed(mismatchedScope);
+            return new(terminal, null, ImmutableArray<PairTradeRecord>.Empty, unavailable, unavailable, null);
+        }
+
+        return RunTerminalMode(request, data, terminal, scope, cancellationToken, primaryPass);
+    }
+
+    private static PairTerminalRunResult RunTerminalMode(
+        PairBacktestRequest request,
+        AlignedPairData alignedData,
+        DateOnly declaredTerminalDate,
+        PairTerminalExecutionScope? terminalScope,
+        CancellationToken cancellationToken,
+        PairWalkForwardPrimaryPass? primaryPass = null)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if ((request.StartDate is { } start && declaredTerminalDate < start)
+            || (request.EndDate is { } end && declaredTerminalDate > end))
+        {
+            throw new ArgumentOutOfRangeException(nameof(declaredTerminalDate), "The terminal date must be within the requested window.");
+        }
+
+        PairBacktestTraceResult? unavailable = RunShared(
+            request, alignedData, ReadOnlySpan<DualPriceBar>.Empty, declaredTerminalDate, terminalScope, out var prefix,
+            cancellationToken, walkForwardPass: primaryPass);
+        return prefix ?? new(
+            declaredTerminalDate, null, ImmutableArray<PairTradeRecord>.Empty,
+            unavailable!.Response.GrossTotalPnl, unavailable.Response.NetTotalPnl, null);
+    }
+
+    internal static PairBacktestTraceResult RunWithCausalDiagnostics(
+        PairBacktestRequest request,
+        AlignedPairData alignedData,
+        PairBacktestBenchmarkInput? benchmark,
+        PairCausalDiagnosticsSession diagnostics,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(diagnostics);
+        ReadOnlySpan<DualPriceBar> bars = benchmark is not null && !benchmark.Bars.IsDefault
+            ? benchmark.Bars.AsSpan()
+            : ReadOnlySpan<DualPriceBar>.Empty;
+        return RunShared(request, alignedData, bars, null, null, out _, cancellationToken, diagnostics, benchmark)!;
+    }
+
+    private static PairBacktestTraceResult? RunShared(
+        PairBacktestRequest request,
+        AlignedPairData alignedData,
+        ReadOnlySpan<DualPriceBar> benchmarkBars,
+        DateOnly? terminalExclusive,
+        PairTerminalExecutionScope? terminalScope,
+        out PairTerminalRunResult? terminalResult,
+        CancellationToken cancellationToken,
+        PairCausalDiagnosticsSession? diagnostics = null,
+        PairBacktestBenchmarkInput? diagnosticBenchmark = null,
+        PairWalkForwardPrimaryPass? walkForwardPass = null)
+    {
+        terminalResult = null;
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(alignedData);
         cancellationToken.ThrowIfCancellationRequested();
@@ -135,7 +267,11 @@ public static class PairBacktestEngine
 
         List<DualPriceBar> barsY = new(alignedData.BacktestBarsY.Length);
         List<DualPriceBar> barsX = new(alignedData.BacktestBarsX.Length);
-        FilterBarsByDateRange(alignedData, request.StartDate, request.EndDate, barsY, barsX);
+        FilterBarsByDateRange(alignedData, request.StartDate, request.EndDate, terminalExclusive, barsY, barsX, out int terminalIndex);
+        if (diagnostics is not null)
+        {
+            ValidateObservedRouteDates(barsY, barsX);
+        }
 
         List<string> warnings = new()
         {
@@ -153,7 +289,9 @@ public static class PairBacktestEngine
         }
 
         int totalBars = barsY.Count;
-        if (totalBars < request.FormationLookbackDays + 1)
+        // A one-session walk-forward fold has formation plus the terminal evidence slot,
+        // but no preterminal OOS dates on which to create exposure or an order.
+        if (totalBars < request.FormationLookbackDays + (walkForwardPass is null ? 1 : 0))
         {
             warnings.Add(InsufficientObservationsReason);
             DateOnly fallbackDate = totalBars > 0 ? barsY[0].TradingDate : DateOnly.MinValue;
@@ -175,7 +313,9 @@ public static class PairBacktestEngine
 
         int formationEndIndex = request.FormationLookbackDays - 1;
         int tradingStartIndex = formationEndIndex + 1;
-        int tradingEndIndex = Math.Min(totalBars - 1, formationEndIndex + request.TradingPeriodDays);
+        int tradingEndIndex = walkForwardPass is not null
+            ? totalBars - 1
+            : Math.Min(totalBars - 1, formationEndIndex + request.TradingPeriodDays);
 
         HedgeModelOptions? hedgeModel = request.HedgeModel;
         HedgeEstimationMethod hedgeMethod = hedgeModel?.Method ?? HedgeEstimationMethod.StaticFormationOls;
@@ -253,27 +393,60 @@ public static class PairBacktestEngine
         {
             bool hasBenchmark = !string.IsNullOrWhiteSpace(request.SpreadModel?.BenchmarkSymbol)
                                 && !benchmarkBars.IsEmpty;
-            if (hasBenchmark
-                && PairRiskEvaluator.TryEstimateMarketBetas(
-                    barsY,
-                    barsX,
-                    formationEndIndex + 1,
-                    benchmarkBars,
-                    request.FormationLookbackDays,
-                    out double estBetaY,
-                    out double estBetaX,
-                    out _)
-                && LotSizingKernel.TryResolveMarketBetaNotionalRatio(estBetaY, estBetaX, out _, out _))
+            DateOnly formationCutoff = barsY[formationEndIndex].TradingDate;
+            string? benchmarkSymbol = diagnosticBenchmark?.CanonicalSymbol;
+            string? benchmarkFailure = diagnosticBenchmark?.UnavailableReason;
+            ReadOnlySpan<DualPriceBar> formationBenchmark = benchmarkBars;
+            if (diagnostics is not null)
             {
-                marketBetaY = estBetaY;
-                marketBetaX = estBetaX;
+                if (!TickerSymbol.TryCanonicalizeNonSynthetic(request.SpreadModel?.BenchmarkSymbol, out string expected)
+                    || !string.Equals(expected, benchmarkSymbol, StringComparison.Ordinal))
+                {
+                    benchmarkFailure ??= PairCausalDiagnosticsSession.BenchmarkIdentityMismatch;
+                    hasBenchmark = false;
+                }
+                else if (benchmarkFailure is not null)
+                {
+                    hasBenchmark = false;
+                }
+                else if (!TryTakeBenchmarkFormation(benchmarkBars, formationCutoff, out int observedPrefixLength))
+                {
+                    benchmarkFailure = PairRiskEvaluator.BenchmarkDataUnacquiredReason;
+                    hasBenchmark = false;
+                }
+                else
+                {
+                    formationBenchmark = benchmarkBars[..observedPrefixLength];
+                }
             }
-            else
+
+            if (hasBenchmark && PairRiskEvaluator.TryEstimateMarketBetas(
+                    barsY, barsX, formationEndIndex + 1, formationBenchmark,
+                    request.FormationLookbackDays, out double estBetaY, out double estBetaX,
+                    out benchmarkFailure))
             {
-                // Block new entries only; never block exits of existing positions.
+                if (LotSizingKernel.TryResolveMarketBetaNotionalRatio(estBetaY, estBetaX, out _, out _,
+                    useSharedNarrowing: diagnostics is not null))
+                {
+                    marketBetaY = estBetaY;
+                    marketBetaX = estBetaX;
+                    benchmarkFailure = null;
+                }
+                else
+                {
+                    benchmarkFailure = PairTradingReasonCodes.MarketBetaNeutralInfeasible;
+                }
+            }
+
+            if (!marketBetaY.HasValue || !marketBetaX.HasValue)
+            {
+                // Benchmark uncertainty is never a new exit or regime transition.
                 entryGateAllowed = false;
                 AddUniqueWarning(warnings, PairTradingReasonCodes.MarketBetaNeutralInfeasible);
+                benchmarkFailure ??= PairRiskEvaluator.BenchmarkDataUnacquiredReason;
             }
+
+            diagnostics?.RecordBenchmark(benchmarkSymbol, formationCutoff, marketBetaY, marketBetaX, benchmarkFailure);
         }
 
         SimulationConfig simConfig = new(
@@ -288,7 +461,31 @@ public static class PairBacktestEngine
             BorrowDayCountBasis: borrowDayCountBasis,
             DividendWithholdingFactor: dividendWithholdingFactor,
             HedgeModel: hedgeModel,
-            KalmanInitResult: kalmanInitResult);
+            KalmanInitResult: kalmanInitResult,
+            UseSharedFinancialNarrowing: diagnostics is not null || walkForwardPass is not null);
+
+        if (walkForwardPass is not null && !entryGateAllowed)
+        {
+            var unavailable = HonestValue<decimal?>.Unassessed(FormationRegressionFailedReason);
+            terminalResult = new(terminalExclusive!.Value, null, ImmutableArray<PairTradeRecord>.Empty,
+                unavailable, unavailable, null);
+            return null;
+        }
+
+        bool terminalDelayedClose = terminalScope?.FillKind == PairTerminalFillKind.DelayedClose;
+        TerminalAdmission? terminalAdmission = null;
+        if (terminalScope is { } scope && terminalIndex >= 0 && tradingEndIndex == barsY.Count - 1
+            && (!terminalDelayedClose || request.IncludeDelayedCloseRobustnessTest))
+        {
+            DualPriceBar terminalY = alignedData.BacktestBarsY[terminalIndex];
+            DualPriceBar terminalX = alignedData.BacktestBarsX[terminalIndex];
+            terminalAdmission = new(scope, terminalY, terminalX);
+        }
+
+        if (walkForwardPass is not null)
+        {
+            walkForwardPass.Started = true;
+        }
 
         SimulationOutput primarySim = RunCoreSimulation(
             request,
@@ -303,10 +500,22 @@ public static class PairBacktestEngine
             oneWayCostBps,
             annualBorrowRatePercent,
             simConfig,
-            useCloseExecution: false,
-            captureTrace: true,
-            captureWarnings: true,
-            cancellationToken);
+            useCloseExecution: terminalDelayedClose && request.IncludeDelayedCloseRobustnessTest,
+            captureTrace: terminalExclusive is null,
+            captureWarnings: terminalExclusive is null,
+            unresolvedTerminalDate: terminalExclusive,
+            terminalAdmission: terminalAdmission,
+            cancellationToken,
+            diagnostics,
+            captureWalkForward: walkForwardPass is not null);
+
+        if (terminalExclusive.HasValue)
+        {
+            // The diagnostic is the primary evaluated prefix only, not a replacement
+            // for the public full response or its robustness and cost-grid simulations.
+            terminalResult = primarySim.TerminalResult ?? throw new InvalidOperationException("Missing terminal prefix result.");
+            return null;
+        }
 
         for (int i = 0; i < primarySim.Warnings.Length; i++)
         {
@@ -337,6 +546,8 @@ public static class PairBacktestEngine
                 useCloseExecution: true,
                 captureTrace: false,
                 captureWarnings: false,
+                unresolvedTerminalDate: null,
+                terminalAdmission: null,
                 cancellationToken);
             delayedCloseReturn = delayedSim.Metrics.NetReturnRatio;
         }
@@ -368,6 +579,8 @@ public static class PairBacktestEngine
                     useCloseExecution: false,
                     captureTrace: false,
                     captureWarnings: false,
+                    unresolvedTerminalDate: null,
+                    terminalAdmission: null,
                     cancellationToken);
 
                 gridBuilder.Add(new PairCostSensitivityCell(
@@ -445,7 +658,11 @@ public static class PairBacktestEngine
         bool useCloseExecution,
         bool captureTrace,
         bool captureWarnings,
-        CancellationToken cancellationToken)
+        DateOnly? unresolvedTerminalDate,
+        TerminalAdmission? terminalAdmission,
+        CancellationToken cancellationToken,
+        PairCausalDiagnosticsSession? diagnostics = null,
+        bool captureWalkForward = false)
     {
         int totalNeeded = tradingEndIndex + 1;
         int tradingDays = tradingEndIndex - tradingStartIndex + 1;
@@ -561,8 +778,12 @@ public static class PairBacktestEngine
             }
         }
 
-        decimal oneWayCostRate = (decimal)oneWayCostBps / 10_000m;
-        decimal annualBorrowRate = (decimal)annualBorrowRatePercent / 100m;
+        decimal oneWayCostRate = simConfig.UseSharedFinancialNarrowing
+            ? NormalizeResearchCostRate(oneWayCostBps, BasisPointsPerUnit, nameof(oneWayCostBps))
+            : (decimal)oneWayCostBps / BasisPointsPerUnit;
+        decimal annualBorrowRate = simConfig.UseSharedFinancialNarrowing
+            ? NormalizeResearchCostRate(annualBorrowRatePercent, PercentPerUnit, nameof(annualBorrowRatePercent))
+            : (decimal)annualBorrowRatePercent / PercentPerUnit;
         bool useCalendarBorrowBasis = simConfig.BorrowDayCountBasis == BorrowDayCountBasis.CalendarDays365;
         decimal borrowDayCountDenominator = useCalendarBorrowBasis
             ? PairTradingDefaults.CalendarDaysPerYear
@@ -574,6 +795,8 @@ public static class PairBacktestEngine
         ImmutableArray<PairBacktestBarTrace>.Builder? traceBuilder = captureTrace
             ? ImmutableArray.CreateBuilder<PairBacktestBarTrace>(tradingDays)
             : null;
+
+        var ledger = captureWalkForward ? ImmutableArray.CreateBuilder<PairWalkForwardMark>(tradingDays + 1) : null;
 
         PairRuntimeOrthogonalState state = PairRuntimeOrthogonalState.Initial;
         PendingOrder pendingOrder = PendingOrder.None;
@@ -589,10 +812,18 @@ public static class PairBacktestEngine
         decimal openTradeRebalanceTransactionCosts = 0m;
         int openTradeRebalanceCount = 0;
         decimal totalTradedNotional = 0m;
-        decimal lastValidRawCloseY = FindLatestValidClose(barsY, tradingStartIndex - 1);
-        decimal lastValidRawCloseX = FindLatestValidClose(barsX, tradingStartIndex - 1);
+        decimal lastValidRawCloseY = FindLatestValidClose(barsY, tradingStartIndex - 1, out DateOnly? lastValuationDateY);
+        decimal lastValidRawCloseX = FindLatestValidClose(barsX, tradingStartIndex - 1, out DateOnly? lastValuationDateX);
+        DateOnly? lastBasisChangeY = null;
+        DateOnly? lastBasisChangeX = null;
+        DateOnly? lastHeldSplitFault = null;
         bool forcedCloseApplied = false;
         List<string>? simWarnings = null;
+        bool canInitiateExposure = PairCausalDiagnosticsSession.CanInitiateExposure(simConfig.NeutralizationMode,
+            simConfig.UseSharedFinancialNarrowing, simConfig.MarketBetaY.HasValue && simConfig.MarketBetaX.HasValue);
+        // Rolling models do not have an approved fixed estimate for a like-for-like beta-drift comparison.
+        double? monitorFormationBeta = (!isDynamicHedge && simConfig.SpreadFormula.RequiresFormationRegression)
+            || (isKalmanHedge && simConfig.KalmanInitResult is { IsSuccess: true }) ? hedgeRatio : null;
 
         for (int t = tradingStartIndex; t <= tradingEndIndex; t++)
         {
@@ -606,8 +837,10 @@ public static class PairBacktestEngine
 
             // (-1). Causal ex-split / reverse-split held-position adjustment BEFORE dividends and open execution.
             bool splitDataFault = false;
-            bool invalidSplitY = barY.IsObserved && barY.SplitFactor <= 0m;
-            bool invalidSplitX = barX.IsObserved && barX.SplitFactor <= 0m;
+            bool invalidSplitY = barY.IsObserved && (barY.SplitFactor <= 0m
+                || (captureWalkForward && barY.SplitFactor != 1m && barY.RawOpen is not > 0m));
+            bool invalidSplitX = barX.IsObserved && (barX.SplitFactor <= 0m
+                || (captureWalkForward && barX.SplitFactor != 1m && barX.RawOpen is not > 0m));
             if (invalidSplitY || invalidSplitX)
             {
                 splitDataFault = true;
@@ -621,6 +854,11 @@ public static class PairBacktestEngine
 
                 if (state.PositionSide != PairPositionSide.Flat)
                 {
+                    if (captureWalkForward)
+                    {
+                        lastHeldSplitFault = barY.TradingDate;
+                    }
+
                     state = state with
                     {
                         PendingExitPriority = PairPendingExitPriority.DataFaultEmergencyExit,
@@ -629,7 +867,8 @@ public static class PairBacktestEngine
                         PendingOrderKind.Exit,
                         0,
                         0,
-                        PairStateMachine.GetExitReasonCode(PairPendingExitPriority.DataFaultEmergencyExit));
+                        PairStateMachine.GetExitReasonCode(PairPendingExitPriority.DataFaultEmergencyExit),
+                            CloseReservationWitness: pendingOrder.CloseReservationWitness);
                 }
             }
             else
@@ -680,7 +919,8 @@ public static class PairBacktestEngine
                                 PendingOrderKind.Exit,
                                 0,
                                 0,
-                                PairStateMachine.GetExitReasonCode(PairPendingExitPriority.DataFaultEmergencyExit));
+                                PairStateMachine.GetExitReasonCode(PairPendingExitPriority.DataFaultEmergencyExit),
+                                    CloseReservationWitness: pendingOrder.CloseReservationWitness);
                         }
                         else
                         {
@@ -699,21 +939,42 @@ public static class PairBacktestEngine
                                     PendingOrderKind.Exit,
                                     0,
                                     0,
-                                    ReverseSplitZeroSharesReason);
+                                    ReverseSplitZeroSharesReason,
+                                    CloseReservationWitness: pendingOrder.CloseReservationWitness);
                             }
                         }
                     }
                 }
             }
 
+            if (unresolvedTerminalDate.HasValue)
+            {
+                if (barY.IsObserved && barY.SplitFactor != 1m)
+                {
+                    lastBasisChangeY = barY.TradingDate;
+                }
+
+                if (barX.IsObserved && barX.SplitFactor != 1m)
+                {
+                    lastBasisChangeX = barX.TradingDate;
+                }
+
+                if (splitDataFault && state.PositionSide != PairPositionSide.Flat)
+                {
+                    lastHeldSplitFault = barY.TradingDate;
+                }
+            }
+
             if (barY.IsObserved && barY.RawClose > 0m)
             {
                 lastValidRawCloseY = barY.RawClose;
+                lastValuationDateY = barY.TradingDate;
             }
 
             if (barX.IsObserved && barX.RawClose > 0m)
             {
                 lastValidRawCloseX = barX.RawClose;
+                lastValuationDateX = barX.TradingDate;
             }
 
             // 0. Accrue ex-dividend-date raw dividends BEFORE morning open execution,
@@ -737,7 +998,7 @@ public static class PairBacktestEngine
             }
 
             // 1. Execute scheduled order from bar t - 1 at bar t execution price (strictly causal).
-            if (pendingOrder.Kind != PendingOrderKind.None)
+            if (pendingOrder.Kind != PendingOrderKind.None && (!captureWalkForward || !lastHeldSplitFault.HasValue))
             {
                 if (pendingOrder.Kind == PendingOrderKind.Exit && state.PositionSide != PairPositionSide.Flat)
                 {
@@ -769,20 +1030,9 @@ public static class PairBacktestEngine
                         realizedNetPnl += trade.NetPnl;
                         totalTradedNotional += exitNotional;
 
-                        decimal extraGross = checked(openTradeFractionalGrossPnl + openTradeRebalanceGrossPnl);
-                        decimal extraCosts = checked(openTradeFractionalEntryCost + openTradeRebalanceTransactionCosts);
-                        if (extraGross != 0m || extraCosts != 0m || openTradeRebalanceCount > 0)
-                        {
-                            trade = trade with
-                            {
-                                GrossPnl = checked(trade.GrossPnl + extraGross),
-                                TransactionCosts = checked(trade.TransactionCosts + extraCosts),
-                                NetPnl = checked(trade.NetPnl + extraGross - extraCosts),
-                                RebalanceCount = openTradeRebalanceCount,
-                            };
-                        }
-
-                        trades.Add(trade);
+                        trades.Add(IncludePriorOpenTradeActivity(trade, openTradeFractionalGrossPnl,
+                            openTradeFractionalEntryCost, openTradeRebalanceGrossPnl, openTradeRebalanceTransactionCosts,
+                            openTradeRebalanceCount));
 
                         int appliedCooldown = string.Equals(
                             pendingOrder.ExitReason,
@@ -935,6 +1185,7 @@ public static class PairBacktestEngine
             bool hasDataFault;
             double currentBeta = hedgeRatio;
             bool hasValidCurrentBeta = true;
+            double? observedKalmanSpread = null;
 
             if (!isDynamicHedge)
             {
@@ -974,6 +1225,7 @@ public static class PairBacktestEngine
 
                 if (isKalmanHedge)
                 {
+                    observedKalmanSpread = estimate.DirectSpread;
                     zScore = estimate.DirectZScore
                         ?? HonestValue<double?>.Unassessed(estimate.FailureReason ?? PairTradingReasonCodes.KalmanStateDiverged);
 
@@ -1021,12 +1273,22 @@ public static class PairBacktestEngine
                 }
             }
 
-            LotSizingResult? lotResult = null;
-            if (hasValidCurrentBeta)
+            bool observesDiagnostics = diagnostics?.Observes == true;
+            double observedSpread = observesDiagnostics || ledger is not null
+                ? (isKalmanHedge ? observedKalmanSpread ?? double.NaN : spreadSeries[t])
+                : double.NaN;
+            if (observesDiagnostics)
             {
-                if (simConfig.UsePhase2SpreadOptions)
+                diagnostics!.Observe(barY, barX, hasDataFault, hasValidCurrentBeta ? currentBeta : null,
+                    monitorFormationBeta, double.IsFinite(observedSpread) ? observedSpread : null);
+            }
+
+            LotSizingResult? lotResult = null;
+            if (hasValidCurrentBeta && canInitiateExposure)
+            {
+                if (simConfig.UsePhase2SpreadOptions || simConfig.UseSharedFinancialNarrowing)
                 {
-                    lotResult = LotSizingKernel.Compute(
+                    lotResult = LotSizingKernel.ComputeWithSizingPolicy(
                         barY.RawClose,
                         barX.RawClose,
                         currentBeta,
@@ -1037,7 +1299,8 @@ public static class PairBacktestEngine
                         marketBetaY: simConfig.MarketBetaY,
                         marketBetaX: simConfig.MarketBetaX,
                         lotSizeY: lotSizeY,
-                        lotSizeX: lotSizeX);
+                        lotSizeX: lotSizeX,
+                        useSharedNarrowing: simConfig.UseSharedFinancialNarrowing);
 
                     if (sizingWarning is not null)
                     {
@@ -1108,12 +1371,21 @@ public static class PairBacktestEngine
                                     && string.Equals(pendingOrder.ExitReason, ReverseSplitZeroSharesReason, StringComparison.Ordinal)
                     ? ReverseSplitZeroSharesReason
                     : MapPriorityToExitReason(transition.EffectiveExitPriority);
-                pendingOrder = new PendingOrder(PendingOrderKind.Exit, 0, 0, exitReason);
+                DateOnly? closeReservationWitness = pendingOrder.CloseReservationWitness;
+                if (unresolvedTerminalDate.HasValue && pendingOrder.Kind != PendingOrderKind.Exit
+                    && barY.IsObserved && barX.IsObserved && barY.RawClose > 0m && barX.RawClose > 0m)
+                {
+                    // Both observed closes support a new decision at this paired close.
+                    // An existing risk exit keeps its original witness (including none).
+                    closeReservationWitness = barY.TradingDate;
+                }
+
+                pendingOrder = new PendingOrder(PendingOrderKind.Exit, 0, 0, exitReason, CloseReservationWitness: closeReservationWitness);
             }
 
-            if (rebalanceDeadband.HasValue)
+            if (rebalanceDeadband.HasValue && canInitiateExposure)
             {
-                RebalanceEvaluationResult rebalanceEval = PairRebalanceEvaluator.Evaluate(
+                RebalanceEvaluationResult rebalanceEval = PairRebalanceEvaluator.EvaluateWithSizingPolicy(
                     transition: transition,
                     currentState: state,
                     hasPendingOrder: pendingOrder.Kind != PendingOrderKind.None,
@@ -1130,7 +1402,8 @@ public static class PairBacktestEngine
                     marketBetaX: simConfig.MarketBetaX,
                     lotSizeY: lotSizeY,
                     lotSizeX: lotSizeX,
-                    usePhase2SpreadOptions: simConfig.UsePhase2SpreadOptions);
+                    usePhase2SpreadOptions: simConfig.UsePhase2SpreadOptions,
+                    useSharedNarrowing: simConfig.UseSharedFinancialNarrowing);
 
                 if (rebalanceEval.WarningCode is not null)
                 {
@@ -1166,7 +1439,7 @@ public static class PairBacktestEngine
                                 - state.CumulativeBorrowCost;
 
             // 5. Force-close any remaining open position at final trading bar close.
-            if (t == tradingEndIndex && state.PositionSide != PairPositionSide.Flat)
+            if (unresolvedTerminalDate is null && t == tradingEndIndex && state.PositionSide != PairPositionSide.Flat)
             {
                 PairTradeRecord forcedTrade = PairAccountingPrimitives.ClosePosition(
                     trades.Count + 1,
@@ -1186,20 +1459,9 @@ public static class PairBacktestEngine
                 totalTradedNotional += exitNotional;
                 forcedCloseApplied = true;
 
-                decimal extraGross = checked(openTradeFractionalGrossPnl + openTradeRebalanceGrossPnl);
-                decimal extraCosts = checked(openTradeFractionalEntryCost + openTradeRebalanceTransactionCosts);
-                if (extraGross != 0m || extraCosts != 0m || openTradeRebalanceCount > 0)
-                {
-                    forcedTrade = forcedTrade with
-                    {
-                        GrossPnl = checked(forcedTrade.GrossPnl + extraGross),
-                        TransactionCosts = checked(forcedTrade.TransactionCosts + extraCosts),
-                        NetPnl = checked(forcedTrade.NetPnl + extraGross - extraCosts),
-                        RebalanceCount = openTradeRebalanceCount,
-                    };
-                }
-
-                trades.Add(forcedTrade);
+                trades.Add(IncludePriorOpenTradeActivity(forcedTrade, openTradeFractionalGrossPnl,
+                    openTradeFractionalEntryCost, openTradeRebalanceGrossPnl, openTradeRebalanceTransactionCosts,
+                    openTradeRebalanceCount));
 
                 grossEquity = realizedGrossPnl;
                 netEquity = realizedNetPnl;
@@ -1218,6 +1480,13 @@ public static class PairBacktestEngine
             grossEquities[dayIdx] = grossEquity;
             netEquities[dayIdx] = netEquity;
 
+            if (ledger is not null)
+            {
+                bool known = barY.IsObserved && barX.IsObserved && barY.RawClose > 0m && barX.RawClose > 0m
+                    && double.IsFinite(observedSpread) && !hasDataFault && !lastHeldSplitFault.HasValue;
+                ledger.Add(new(barY.TradingDate, known ? netEquity : null));
+            }
+
             if (traceBuilder is not null)
             {
                 traceBuilder.Add(new PairBacktestBarTrace(
@@ -1228,6 +1497,67 @@ public static class PairBacktestEngine
                     GrossEquity: grossEquity,
                     NetEquity: netEquity));
             }
+        }
+
+        if (unresolvedTerminalDate is { } terminalDate)
+        {
+            PairUnresolvedTerminalInventory? unresolved = null;
+            PairProvenTerminalFill? terminalFill = null;
+            if (state.PositionSide != PairPositionSide.Flat && (state.SharesY > 0 || state.SharesX > 0))
+            {
+                bool heldBasisKnown = !lastHeldSplitFault.HasValue
+                    || (state.EntryDate is { } entryDate && entryDate > lastHeldSplitFault.Value);
+                if (heldBasisKnown && pendingOrder.Kind == PendingOrderKind.Exit
+                    && pendingOrder.CloseReservationWitness is { } scheduled && terminalAdmission is { } admitted
+                    && admitted.Scope.Plan.HasEarlierSession(scheduled)
+                    && TryApplyProvenTerminalExit(admitted, scheduled, pendingOrder.ExitReason, trades.Count + 1,
+                        state, entryPriceY, entryPriceX, entryTransactionCost, oneWayCostRate,
+                        simConfig.DividendWithholdingFactor, openTradeFractionalGrossPnl, openTradeFractionalEntryCost,
+                        openTradeRebalanceGrossPnl, openTradeRebalanceTransactionCosts, openTradeRebalanceCount,
+                        out PairTradeRecord? terminalTrade, out terminalFill))
+                {
+                    trades.Add(terminalTrade!);
+                }
+                else
+                {
+                    // No trade: continue to report only independently valid prefix marks.
+                    bool basisAvailable = heldBasisKnown
+                        && (state.SharesY == 0 || !lastBasisChangeY.HasValue || lastValuationDateY >= lastBasisChangeY)
+                        && (state.SharesX == 0 || !lastBasisChangeX.HasValue || lastValuationDateX >= lastBasisChangeX);
+                    unresolved = BuildUnresolvedTerminalInventory(state, entryPriceY, entryPriceX,
+                        entryTransactionCost, lastValidRawCloseY, lastValidRawCloseX,
+                        lastValuationDateY, lastValuationDateX, pendingOrder.Kind == PendingOrderKind.Exit, basisAvailable);
+                }
+            }
+
+            if (ledger is not null)
+            {
+                decimal? terminalNet = null;
+                if (terminalFill is not null)
+                {
+                    terminalNet = checked(realizedNetPnl + terminalFill.NetRealizedIncrement);
+                }
+                else if (state.PositionSide == PairPositionSide.Flat && !lastHeldSplitFault.HasValue
+                    && terminalAdmission is { } flat && flat.Scope.Registry.TryGetPrices(
+                        flat.Scope.Snapshot, flat.Scope.Plan, flat.Scope.FillKind, flat.LegY, flat.LegX, out _, out _))
+                {
+                    // An observed terminal date with proven flat cash adds no PnL. Nothing is
+                    // marked or executed on the terminal when the evidence or exact cash is missing.
+                    terminalNet = realizedNetPnl;
+                }
+
+                ledger.Add(new(terminalDate, terminalNet));
+            }
+
+            PairTerminalRunResult terminalResult = new(
+                terminalDate, tradingDays == 0 ? null : barsY[tradingEndIndex].TradingDate, trades.ToImmutableArray(),
+                HonestValue<decimal?>.Calculated(realizedGrossPnl),
+                HonestValue<decimal?>.Calculated(realizedNetPnl), unresolved, terminalFill)
+            {
+                WalkForwardMarks = ledger is null ? ImmutableArray<PairWalkForwardMark>.Empty : ledger.MoveToImmutable(),
+            };
+            return new SimulationOutput(null, ImmutableArray<PairTradeRecord>.Empty, ImmutableArray<PairBacktestBarTrace>.Empty,
+                false, ImmutableArray<string>.Empty, terminalResult);
         }
 
         decimal capitalBase = ComputeCapitalBase(request.AllocatedGrossCapital, request.CapitalBaseMode);
@@ -1254,7 +1584,7 @@ public static class PairBacktestEngine
         }
 
         return new SimulationOutput(
-            Metrics: metrics,
+            LegacyMetrics: metrics,
             Trades: trades.ToImmutableArray(),
             Traces: traceBuilder is not null
                 ? traceBuilder.MoveToImmutable()
@@ -1263,6 +1593,123 @@ public static class PairBacktestEngine
             Warnings: simWarnings is not null
                 ? simWarnings.ToImmutableArray()
                 : ImmutableArray<string>.Empty);
+    }
+
+    private static bool TryApplyProvenTerminalExit(
+        TerminalAdmission admitted,
+        DateOnly scheduled,
+        string exitReason,
+        int tradeNumber,
+        PairRuntimeOrthogonalState state,
+        decimal entryPriceY, decimal entryPriceX, decimal entryCost, decimal oneWayCostRate,
+        decimal dividendWithholdingFactor,
+        decimal fractionalGross, decimal fractionalEntryCost,
+        decimal rebalanceGross, decimal rebalanceCosts, int rebalanceCount,
+        out PairTradeRecord? trade, out PairProvenTerminalFill? fill)
+    {
+        trade = null;
+        fill = null;
+        PairTerminalExecutionScope scope = admitted.Scope;
+        if (state.SharesY <= 0 || state.SharesX <= 0
+            || !scope.Registry.TryGetPrices(scope.Snapshot, scope.Plan, scope.FillKind,
+                admitted.LegY, admitted.LegX, out decimal execY, out decimal execX))
+        {
+            return false;
+        }
+
+        decimal splitCashGross = 0m;
+        decimal splitCashNet = 0m;
+        bool hasSplitY = admitted.LegY.SplitFactor != 1m;
+        bool hasSplitX = admitted.LegX.SplitFactor != 1m;
+        if (hasSplitY || hasSplitX)
+        {
+            // Only evidenced next-open prices may be used for fractional settlement.
+            // Declining the delayed-close case with fractional settlement is safer
+            // than silently substituting a close or an earlier price for that open.
+            bool isOpenFill = scope.FillKind == PairTerminalFillKind.NextOpen;
+            if (!TryApplyHeldPositionSplitAdjustment(ref state, ref entryPriceY, ref entryPriceX,
+                    ref entryCost, ref splitCashGross, ref splitCashNet, ref fractionalGross,
+                    ref fractionalEntryCost,
+                    admitted.LegY with { RawOpen = isOpenFill ? execY : null },
+                    admitted.LegX with { RawOpen = isOpenFill ? execX : null },
+                    hasSplitY, hasSplitX, 0m, 0m, out _, out bool zeroShareLeg)
+                || zeroShareLeg)
+            {
+                return false;
+            }
+        }
+
+        try
+        {
+            decimal dividends = PairAccountingPrimitives.ComputeDailyDividends(
+                state.PositionSide, state.SharesY, state.SharesX,
+                admitted.LegY.RawDividend, admitted.LegX.RawDividend, dividendWithholdingFactor);
+            state = state with { CumulativeNetDividends = checked(state.CumulativeNetDividends + dividends) };
+            PairTradeRecord executed = PairAccountingPrimitives.ClosePosition(tradeNumber, state,
+                entryPriceY, entryPriceX, entryCost, execY, execX, scope.Plan.TerminalDate,
+                oneWayCostRate, exitReason, out _);
+
+            decimal cashGross = checked(splitCashGross + executed.GrossPnl);
+            decimal cashNet = checked(splitCashNet + executed.NetPnl);
+            trade = IncludePriorOpenTradeActivity(executed, fractionalGross, fractionalEntryCost,
+                rebalanceGross, rebalanceCosts, rebalanceCount);
+            fill = new(scheduled, scope.Plan.TerminalDate, scope.FillKind, scope.Plan.RevisionId, cashGross, cashNet);
+            return true;
+        }
+        catch (OverflowException)
+        {
+            trade = null;
+            return false;
+        }
+    }
+
+    private static PairTradeRecord IncludePriorOpenTradeActivity(
+        PairTradeRecord trade, decimal fractionalGross, decimal fractionalEntryCost,
+        decimal rebalanceGross, decimal rebalanceCosts, int rebalanceCount)
+    {
+        decimal extraGross = checked(fractionalGross + rebalanceGross);
+        decimal extraCosts = checked(fractionalEntryCost + rebalanceCosts);
+        return extraGross == 0m && extraCosts == 0m && rebalanceCount == 0
+            ? trade
+            : trade with
+            {
+                GrossPnl = checked(trade.GrossPnl + extraGross),
+                TransactionCosts = checked(trade.TransactionCosts + extraCosts),
+                NetPnl = checked(trade.NetPnl + extraGross - extraCosts),
+                RebalanceCount = rebalanceCount,
+            };
+    }
+
+    private static PairUnresolvedTerminalInventory BuildUnresolvedTerminalInventory(
+        PairRuntimeOrthogonalState state,
+        decimal entryPriceY, decimal entryPriceX, decimal entryCost,
+        decimal markY, decimal markX, DateOnly? markDateY, DateOnly? markDateX,
+        bool hasPendingExit, bool basisAvailable)
+    {
+        const string unavailableMark = "TERMINAL_PREFIX_MARK_UNAVAILABLE";
+        HonestValue<decimal?> grossMark = HonestValue<decimal?>.Unassessed(unavailableMark);
+        HonestValue<decimal?> netMark = grossMark;
+        if (basisAvailable
+            && (state.SharesY == 0 || (markY > 0m && markDateY.HasValue))
+            && (state.SharesX == 0 || (markX > 0m && markDateX.HasValue)))
+        {
+            try
+            {
+                decimal pricePnl = PairAccountingPrimitives.ComputeUnrealizedPricePnl(
+                    state.PositionSide, state.SharesY, state.SharesX, entryPriceY, entryPriceX, markY, markX);
+                decimal gross = checked(pricePnl + state.CumulativeNetDividends);
+                decimal net = checked(gross - entryCost - state.CumulativeBorrowCost);
+                grossMark = HonestValue<decimal?>.Calculated(gross);
+                netMark = HonestValue<decimal?>.Calculated(net);
+            }
+            catch (OverflowException)
+            {
+                // Nonrepresentable marks do not discard prior cash or turn into a fill.
+            }
+        }
+
+        return new(state.PositionSide, state.SharesY, state.SharesX, markDateY, markDateX, hasPendingExit,
+            entryCost, state.CumulativeBorrowCost, state.CumulativeNetDividends, grossMark, netMark);
     }
 
     private static BacktestMetrics ReannualizeMetrics(
@@ -1477,16 +1924,18 @@ public static class PairBacktestEngine
         return double.IsFinite(hedgeRatio) && double.IsFinite(intercept) && Math.Abs(hedgeRatio) > ZeroTolerance;
     }
 
-    private static decimal FindLatestValidClose(List<DualPriceBar> bars, int upToIndex)
+    private static decimal FindLatestValidClose(List<DualPriceBar> bars, int upToIndex, out DateOnly? valuationDate)
     {
         for (int i = upToIndex; i >= 0; i--)
         {
             if (bars[i].IsObserved && bars[i].RawClose > 0m)
             {
+                valuationDate = bars[i].TradingDate;
                 return bars[i].RawClose;
             }
         }
 
+        valuationDate = null;
         return 0m;
     }
 
@@ -1814,23 +2263,111 @@ public static class PairBacktestEngine
             : PairStateMachine.GetExitReasonCode(priority);
     }
 
+    private static decimal NormalizeResearchCostRate(double value, decimal unitsPerRatio, string parameterName)
+    {
+        decimal? normalized = IndicatorCalculationHelper.ToDecimalOrNull(value) / unitsPerRatio;
+        if (normalized is not { } rate || (value != 0.0 && rate <= 0m))
+        {
+            throw new ArgumentOutOfRangeException(parameterName, value,
+                "The configured financial rate is not representable as a decimal ratio.");
+        }
+
+        return rate;
+    }
+
+    internal static void ValidateResearchCostRates(double oneWayCostBps, double annualBorrowRatePercent)
+    {
+        ValidateCostRateOverflowBound(oneWayCostBps, annualBorrowRatePercent);
+        _ = NormalizeResearchCostRate(oneWayCostBps, BasisPointsPerUnit, nameof(oneWayCostBps));
+        _ = NormalizeResearchCostRate(annualBorrowRatePercent, PercentPerUnit, nameof(annualBorrowRatePercent));
+    }
+
+    internal static DateOnly? GetDiagnosticsFormationCutoff(PairBacktestRequest request, AlignedPairData alignedData)
+    {
+        int accepted = 0;
+        foreach (DualPriceBar legY in alignedData.BacktestBarsY)
+        {
+            if (IsInsideRequestedDates(legY.TradingDate, request.StartDate, request.EndDate)
+                && ++accepted == request.FormationLookbackDays)
+            {
+                return legY.TradingDate;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool IsInsideRequestedDates(DateOnly date, DateOnly? start, DateOnly? end) =>
+        (!start.HasValue || date >= start.Value) && (!end.HasValue || date <= end.Value);
+
+    private static void ValidateObservedRouteDates(List<DualPriceBar> barsY, List<DualPriceBar> barsX)
+    {
+        for (int i = 0; i < barsY.Count; i++)
+        {
+            DateOnly date = barsY[i].TradingDate;
+            if (barsX[i].TradingDate != date || (i > 0 && date <= barsY[i - 1].TradingDate))
+            {
+                throw new ArgumentException("Causal diagnostics require unique matching leg dates.");
+            }
+        }
+    }
+
+    private static bool TryTakeBenchmarkFormation(ReadOnlySpan<DualPriceBar> benchmark, DateOnly cutoff, out int length)
+    {
+        length = 0;
+        while (length < benchmark.Length && benchmark[length].TradingDate <= cutoff)
+        {
+            if (length > 0 && benchmark[length].TradingDate <= benchmark[length - 1].TradingDate)
+            {
+                return false;
+            }
+
+            length++;
+        }
+
+        return length > 0;
+    }
+
     private static void FilterBarsByDateRange(
         AlignedPairData alignedData,
         DateOnly? startDate,
         DateOnly? endDate,
+        DateOnly? terminalExclusive,
         List<DualPriceBar> barsY,
-        List<DualPriceBar> barsX)
+        List<DualPriceBar> barsX,
+        out int terminalIndex)
     {
+        terminalIndex = -1;
         int n = alignedData.BacktestBarsY.Length;
         for (int i = 0; i < n; i++)
         {
             DateOnly date = alignedData.BacktestBarsY[i].TradingDate;
-            if (startDate.HasValue && date < startDate.Value)
+            if (terminalExclusive is { } terminal)
             {
-                continue;
+                // Keep the declared session outside the prefix. It can be handed
+                // to a separate evidence gate; later values are never examined.
+                if (date >= terminal)
+                {
+                    if (date == terminal && alignedData.BacktestBarsX[i].TradingDate == terminal
+                        && (i == n - 1 || (alignedData.BacktestBarsY[i + 1].TradingDate > terminal
+                                           && alignedData.BacktestBarsX[i + 1].TradingDate > terminal)))
+                    {
+                        // Only the adjacent date keys are inspected, never subsequent
+                        // prices. A duplicate or nonascending boundary is not evidence.
+                        terminalIndex = i;
+                    }
+
+                    break;
+                }
+
+                if (alignedData.BacktestBarsX[i].TradingDate != date
+                    || (i > 0 && date <= alignedData.BacktestBarsY[i - 1].TradingDate))
+                {
+                    throw new ArgumentException("The evaluated prefix requires aligned, ascending dates.", nameof(alignedData));
+                }
             }
 
-            if (endDate.HasValue && date > endDate.Value)
+            if (!IsInsideRequestedDates(date, startDate, endDate))
             {
                 continue;
             }
@@ -1859,7 +2396,18 @@ public static class PairBacktestEngine
         }
     }
 
-    private static void ValidateRequest(PairBacktestRequest request, AlignedPairData alignedData)
+    internal static void ValidateWalkForwardParameters(PairBacktestRequest request)
+    {
+        ValidateRequest(request, null);
+        _ = LotSizingKernel.ResolveLotSize(request.LotSizeYOverride, request.MarketProfileId);
+        _ = LotSizingKernel.ResolveLotSize(request.LotSizeXOverride, request.MarketProfileId);
+        double costs = request.OneWayCostBps ?? PairTradingDefaults.DefaultOneWayCostBps;
+        double borrow = request.AnnualBorrowRatePercent ?? PairTradingDefaults.DefaultAnnualBorrowRatePercent;
+        PairTradingDefaults.ValidateCostParameters(costs, borrow);
+        ValidateResearchCostRates(costs, borrow);
+    }
+
+    private static void ValidateRequest(PairBacktestRequest request, AlignedPairData? alignedData)
     {
         PairTradingDefaults.ValidateZThresholds(request.EntryZ, request.ExitZ, request.StopZ, request.BiasZ);
         PairTradingDefaults.ValidateZScoreWindow(request.ZScoreWindow);
@@ -1910,7 +2458,7 @@ public static class PairBacktestEngine
             throw new ArgumentException("StartDate cannot be later than EndDate.", nameof(request));
         }
 
-        if (alignedData.BacktestBarsY.Length != alignedData.BacktestBarsX.Length)
+        if (alignedData is not null && alignedData.BacktestBarsY.Length != alignedData.BacktestBarsX.Length)
         {
             throw new ArgumentException(
                 "AlignedPairData backtest bar arrays must have equal length.",
@@ -2039,7 +2587,8 @@ public static class PairBacktestEngine
         int SharesY,
         int SharesX,
         string ExitReason,
-        double TargetHedgeRatio = 0.0)
+        double TargetHedgeRatio = 0.0,
+        DateOnly? CloseReservationWitness = null)
     {
         public static PendingOrder None => new(PendingOrderKind.None, 0, 0, string.Empty, 0.0);
     }
@@ -2056,12 +2605,23 @@ public static class PairBacktestEngine
         BorrowDayCountBasis BorrowDayCountBasis,
         decimal DividendWithholdingFactor,
         HedgeModelOptions? HedgeModel,
-        Kalman2StateInitResult? KalmanInitResult);
+        Kalman2StateInitResult? KalmanInitResult,
+        bool UseSharedFinancialNarrowing);
+
+    private readonly record struct TerminalAdmission(
+        PairTerminalExecutionScope Scope,
+        DualPriceBar LegY,
+        DualPriceBar LegX);
 
     private sealed record SimulationOutput(
-        BacktestMetrics Metrics,
+        BacktestMetrics? LegacyMetrics,
         ImmutableArray<PairTradeRecord> Trades,
         ImmutableArray<PairBacktestBarTrace> Traces,
         bool ForcedCloseApplied,
-        ImmutableArray<string> Warnings);
+        ImmutableArray<string> Warnings,
+        PairTerminalRunResult? TerminalResult = null)
+    {
+        public BacktestMetrics Metrics => LegacyMetrics
+            ?? throw new InvalidOperationException("A terminal prefix has no full legacy metrics.");
+    }
 }

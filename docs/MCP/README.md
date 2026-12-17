@@ -11,6 +11,8 @@ When connected via stdio, an AI assistant can call read-only StockAnalyzer tools
 - **Review chart structure & patterns**: inspect confirmed candlestick, chart, and market-structure patterns (`sa_detect_candle_patterns`, `sa_detect_chart_patterns`, `sa_analyze_market_structure`).
 - **Check portfolio risk & backtests**: summarize holdings, VaR/CVaR, or run causal backtests (`sa_get_portfolio_summary`, `sa_analyze_portfolio_risk`, `sa_run_backtest`).
 
+- **Research a stock pair:** [screen candidates](tools/sa_screen_cointegrated_pairs.md), [page the retained ranks](tools/sa_get_pair_screening_results.md), or [run the ordinary pair backtest](tools/sa_backtest_pair_strategy.md). The [isolated Core paths](../ja/API_SPECIFICATION.md#pair-trading-phase-1-isolated-core-contracts) are not MCP options.
+
 For server startup flags, client setup, and permission modes, see the [MCP Server Command Reference](../MCP_SERVER_COMMAND_REFERENCE.md).
 
 For AI agents determining whether a task belongs in MCP or requires the GUI, see the [AI Agent Playbook](https://akuro17.github.io/docs/AI_AGENT/) and [MCP vs. GUI Routing Matrix](https://akuro17.github.io/docs/AI_AGENT/routing-matrix/).
@@ -69,6 +71,7 @@ For AI agents determining whether a task belongs in MCP or requires the GUI, see
 | `sa_get_model_explanation` | Read-Only | [tools/sa_get_model_explanation.md](tools/sa_get_model_explanation.md) | Loads offline explanation (Shapley values, partial dependence) and temperature calibration for a registered model generation. |
 | `sa_get_note` | Read-Only (`--enable-notes-write`) | [tools/sa_get_note.md](tools/sa_get_note.md) | Returns one Ticker Note with the revision an update or delete requires. |
 | `sa_get_notes_status` | Read-Only (`--enable-notes-write`) | [tools/sa_get_notes_status.md](tools/sa_get_notes_status.md) | Returns read-only Ticker Notes database health, schema readiness, counts, pending external changes, and AllowModifyAppNotes state. |
+| `sa_get_pair_screening_results` | Read-Only | [tools/sa_get_pair_screening_results.md](tools/sa_get_pair_screening_results.md) | Pages only the ranked candidate rows retained by an earlier pair screen; never retrieves ranks discarded by the original cap. |
 | `sa_get_portfolio_summary` | Read-Only | [tools/sa_get_portfolio_summary.md](tools/sa_get_portfolio_summary.md) | Returns the user's saved portfolio valued by the application's own valuation: total value, unrealized and realized profit, cash and its ratio, every open position with its lates... |
 | `sa_get_portfolio_transaction` | Read-Only (`--enable-portfolio-write`) | [tools/sa_get_portfolio_transaction.md](tools/sa_get_portfolio_transaction.md) | Returns one portfolio transaction with the revision an update or delete requires. |
 | `sa_get_rl_playback` | Execution (`--enable-execution`) | [tools/sa_get_rl_playback.md](tools/sa_get_rl_playback.md) | Replays a registered reinforcement learning model over the stored daily bars of a symbol to evaluate action values (Q-values for Hold, Buy, Sell with discount factor 0.99), the ... |
@@ -102,7 +105,7 @@ For AI agents determining whether a task belongs in MCP or requires the GUI, see
 | `sa_run_rebalance_backtest` | Read-Only | [tools/sa_run_rebalance_backtest.md](tools/sa_run_rebalance_backtest.md) | Runs a periodic rebalance backtest over point-in-time screener conditions and rankBy keys across D1 bars (whole-share quantities). |
 | `sa_run_screener` | Read-Only | [tools/sa_run_screener.md](tools/sa_run_screener.md) | Finds the symbols whose latest bar meets a condition, with the application's own Screener (the same evaluation as the Screener tab for the daily time frame). |
 | `sa_run_walk_forward_analysis` | Read-Only | [tools/sa_run_walk_forward_analysis.md](tools/sa_run_walk_forward_analysis.md) | Walk-forward analysis of a backtest: for every window it runs the grid of sa_optimize_backtest (conditions with {"$param": name} placeholders, parameterRanges, objective, object... |
-| `sa_screen_cointegrated_pairs` | Read-Only | [tools/sa_screen_cointegrated_pairs.md](tools/sa_screen_cointegrated_pairs.md) | Screens unordered stock pairs across a symbol universe using I(1) prechecks, bidirectional Engle-Granger cointegration, KPSS stationarity, OU half-life, and Benjamini-Hochberg FDR control. |
+| `sa_screen_cointegrated_pairs` | Read-Only | [tools/sa_screen_cointegrated_pairs.md](tools/sa_screen_cointegrated_pairs.md) | Screens unordered pairs with bidirectional Engle-Granger, KPSS, OU half-life and exploratory BH. Optional frozen-family BY adds I(1) prechecks and numerical labels, not a nominal FDR guarantee. |
 | `sa_search_notes` | Read-Only | [tools/sa_search_notes.md](tools/sa_search_notes.md) | Searches the user's Ticker Notes (investment journal entries): each note's text, related ticker, hashtags, catalyst date, creation time and thread links, newest first. |
 | `sa_search_tickers` | Read-Only | [tools/sa_search_tickers.md](tools/sa_search_tickers.md) | Full-text search across business summary, names, sector, industry, tag, reminder, and optional notes/hashtags with bounded context snippets. |
 | `sa_search_tools` | Meta-Tool (`--progressive-discovery`) | [tools/sa_search_tools.md](tools/sa_search_tools.md) | Searches active StockAnalyzer tools by keyword, profile, or exact names; use includeSchema: true (or toolNames) before calling sa_invoke_tool (or sa_invoke_action when non-read-only tools are active). |
@@ -133,8 +136,8 @@ The portfolio write tools need `Data/portfolio.protocol.json`, which the StockAn
 
 ## Role-Based Toolset Profiles (`--toolset`)
 
-- **Default direct listing:** 60 domain tools, all read-only; no meta tools are listed. **Read-only progressive listing:** 2 meta tools, while selected domain tools remain callable. Both list counts were observed in an existing executable-dispatch regression.
-- **Profile counts (registration-catalog evidence):** `core` 18, `technical` 6, `technical-extended` 10, `screener` 5, `backtest` 6, `portfolio` 7, `ml` 4 and `pair-trading` 4. Pass a comma-separated selection or `all` (default). These sets partition the 60 built-in domain tools, not opt-in or meta tools.
+- **Default direct listing:** 61 domain tools, all read-only; no meta tools are listed. **Read-only progressive listing:** 2 meta tools, while selected domain tools remain callable. Both list counts were observed in an existing executable-dispatch regression.
+- **Profile counts (registration-catalog evidence):** `core` 18, `technical` 6, `technical-extended` 10, `screener` 5, `backtest` 6, `portfolio` 7, `ml` 4 and `pair-trading` 5. Pass a comma-separated selection or `all` (default). These sets partition the 61 built-in domain tools, not opt-in or meta tools.
 - **Opt-in and callable counts:** see the [registration and listing matrix](../MCP_SERVER_COMMAND_REFERENCE.md#221---toolset-profiles--role-based-launch-templates). The complete reference index above is not one `tools/list` response.
 
 ### Example Profiles

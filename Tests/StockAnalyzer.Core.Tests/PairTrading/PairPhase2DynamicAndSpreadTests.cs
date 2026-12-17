@@ -536,6 +536,109 @@ public sealed class PairPhase2DynamicAndSpreadTests
     }
 
     [Fact]
+    public void CausalDiagnosticsNeverTurnsMonitorBreachesIntoTradingActions()
+    {
+        AlignedPairData data = MakeSimpleCointegratedAligned(145);
+        var baselineRequest = new PairBacktestRequest("AAA", "BBB", null, null,
+            FormationLookbackDays: 60, TradingPeriodDays: 75, ZScoreWindow: 20)
+        {
+            HedgeModel = new HedgeModelOptions { Method = HedgeEstimationMethod.KalmanFilter2State },
+        };
+        var request = baselineRequest with
+        {
+            RegimeMonitor = new RegimeMonitorOptions
+            {
+                EnableBetaDriftMonitor = true,
+                BetaDriftThreshold = 0.051,
+                EnableRollingEgMonitor = true,
+                RollingEgWindow = 30,
+                RollingEgPValueThreshold = 1e-12,
+                EnableRollingOuMonitor = true,
+                RollingOuWindow = 20,
+                DebounceDays = 1,
+            },
+        };
+
+        var control = new PairCausalDiagnosticsSession(baselineRequest);
+        PairBacktestTraceResult plain = PairBacktestEngine.RunWithCausalDiagnostics(baselineRequest, data, null, control);
+        var monitored = new PairCausalDiagnosticsSession(request);
+        PairBacktestTraceResult watched = PairBacktestEngine.RunWithCausalDiagnostics(request, data, null, monitored);
+        PairBacktestCausalDiagnosticsResult report = monitored.Complete(watched.Response);
+        PairBacktestCausalDiagnosticsResult baseline = control.Complete(plain.Response);
+        Assert.Empty(baseline.Observations);
+        Assert.Equal(75, report.Observations.Length);
+        Assert.Equal(PairRegimeObservationStatus.WarmingUp, report.Observations[0].RollingEngleGranger.Status);
+        Assert.Equal(PairRegimeObservationStatus.WarmingUp, report.Observations[0].RollingOu.Status);
+        Assert.Contains(report.Observations, x => x.BetaDrift.HasTriggered || x.RollingEngleGranger.HasTriggered
+            || x.RollingOu.HasTriggered);
+        Assert.Equal(plain.BarTraces.AsSpan().ToArray(), watched.BarTraces.AsSpan().ToArray());
+        Assert.Equal(plain.Response.Trades.AsSpan().ToArray(), watched.Response.Trades.AsSpan().ToArray());
+        Assert.Equal(plain.Response.NetTotalPnl, watched.Response.NetTotalPnl);
+
+        const int shockIndex = 120;
+        DualPriceBar laterY = data.BacktestBarsY[shockIndex] with { ForwardAdjustedClose = 999_999.0 };
+        AlignedPairData shocked = data with { BacktestBarsY = data.BacktestBarsY.SetItem(shockIndex, laterY) };
+        var shaken = new PairCausalDiagnosticsSession(request);
+        PairBacktestTraceResult withShock = PairBacktestEngine.RunWithCausalDiagnostics(request, shocked, null, shaken);
+        PairBacktestCausalDiagnosticsResult shockReport = shaken.Complete(withShock.Response);
+        for (int i = 0; i < shockIndex - request.FormationLookbackDays; i++)
+        {
+            Assert.Equal(report.Observations[i], shockReport.Observations[i]);
+            Assert.Equal(watched.BarTraces[i], withShock.BarTraces[i]);
+        }
+    }
+
+    [Fact]
+    public void DiagnosticSizingUsesExactDecimalNotionalsForQualifiedMarketRatio()
+    {
+        LotSizingResult result = LotSizingKernel.ComputeWithSizingPolicy(100m, 200m, 1.5, 3000m,
+            SpreadFormulaType.LogPriceResidual, NeutralizationMode.MarketBetaNeutral, out _,
+            marketBetaY: 2.0, marketBetaX: 1.0, lotSizeY: 1, lotSizeX: 1, useSharedNarrowing: true);
+        Assert.True(result.PassedRoundingCheck);
+        Assert.Equal(10, result.SharesY);
+        Assert.Equal(10, result.SharesX);
+        Assert.Equal(1000m, result.NotionalY.Value);
+        Assert.Equal(2000m, result.NotionalX.Value);
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(0.0)]
+    [InlineData(1e-12)]
+    [InlineData(1.00001e12)]
+    public void DiagnosticSizingRejectsInvalidOrOutOfDomainHedgeRatio(double beta)
+    {
+        LotSizingResult result = LotSizingKernel.ComputeWithSizingPolicy(100m, 100m, beta, 3000m,
+            SpreadFormulaType.LogPriceResidual, NeutralizationMode.CointegrationRatioNeutral, out _,
+            marketBetaY: null, marketBetaX: null, lotSizeY: 1, lotSizeX: 1, useSharedNarrowing: true);
+        Assert.False(result.PassedRoundingCheck);
+        Assert.Equal(HonestValueStatus.Unassessed, result.NotionalY.Status);
+        Assert.Equal(LotSizingKernel.InvalidHedgeRatioReason, result.NotionalY.Reason);
+    }
+
+    [Fact]
+    public void MissingMarketBenchmarkBlocksNewExposureButDoesNotBlockHeldExits()
+    {
+        bool allowNew = PairCausalDiagnosticsSession.CanInitiateExposure(
+            NeutralizationMode.MarketBetaNeutral, diagnosticPath: true, benchmarkUsable: false);
+        Assert.False(allowNew);
+        Assert.True(PairCausalDiagnosticsSession.CanInitiateExposure(
+            NeutralizationMode.DollarNeutral, diagnosticPath: true, benchmarkUsable: false));
+        Assert.True(PairCausalDiagnosticsSession.CanInitiateExposure(
+            NeutralizationMode.MarketBetaNeutral, diagnosticPath: true, benchmarkUsable: true));
+
+        var state = PairStateMachine.ApplyEntryFill(PairPositionSide.LongYShortX, BaseDate, 1.0, 10, 10);
+        var close = new PairFsmEvaluationInput(BaseDate.AddDays(2), true, true, false, false, true, allowNew,
+            HonestValue<double?>.Calculated(0.0), 2.0, 0.5, 3.5, 1.0, 40, 5, state);
+        PairFsmTransition ordinary = PairStateMachine.Evaluate(close);
+        Assert.Equal(PairFsmAction.ExecutePendingExit, ordinary.Action);
+        PairFsmTransition fault = PairStateMachine.Evaluate(close with { HasDataFault = true });
+        Assert.Equal(PairFsmAction.ExecutePendingExit, fault.Action);
+        Assert.Equal(PairPendingExitPriority.DataFaultEmergencyExit, fault.EffectiveExitPriority);
+    }
+
+    [Fact]
     public void PairBacktestEngine_NullHedgeModel_IsBitIdenticalToStaticFormationOls()
     {
         AlignedPairData aligned = MakeSimpleCointegratedAligned(120);

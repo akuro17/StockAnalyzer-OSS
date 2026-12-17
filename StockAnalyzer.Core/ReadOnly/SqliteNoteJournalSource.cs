@@ -1,4 +1,9 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Services.Notes;
 
@@ -40,7 +45,7 @@ public sealed class SqliteNoteJournalSource : INoteJournalSource
 
         return await SqliteNoteReadOnlyHelper.RunAsync(_databasePath, async (connection, version) =>
         {
-            if (version < NoteSchemaInitializer.CurrentSchemaVersion)
+            if (version < NoteSchemaInitializer.JournalSchemaVersion)
             {
                 throw new DataUnavailableException(
                     "The notes database schema is older than version 4 and has no change journal.",

@@ -29,6 +29,7 @@ public class ViewLocator : IDataTemplate
         [typeof(ThemeSettingsViewModel)] = typeof(ThemeSettingsView),
         [typeof(PerformanceSettingsViewModel)] = typeof(PerformanceSettingsView),
         [typeof(TrainingResourceSettingsViewModel)] = typeof(TrainingResourceSettingsView),
+        [typeof(PairResearchSettingsViewModel)] = typeof(PairResearchSettingsView),
         [typeof(FontsSettingsViewModel)] = typeof(FontsSettingsView),
         [typeof(SeasonalitySettingsViewModel)] = typeof(SeasonalitySettingsView),
         [typeof(ScatterAnalysisSettingsViewModel)] = typeof(ScatterAnalysisSettingsView),

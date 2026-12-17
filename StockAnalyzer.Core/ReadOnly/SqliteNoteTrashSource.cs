@@ -1,3 +1,8 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Data.Sqlite;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Services.Notes;
@@ -41,7 +46,7 @@ public sealed class SqliteNoteTrashSource : INoteTrashSource
 
         return await SqliteNoteReadOnlyHelper.RunAsync(_databasePath, async (connection, version) =>
         {
-            if (version < NoteSchemaInitializer.CurrentSchemaVersion)
+            if (version < NoteSchemaInitializer.JournalSchemaVersion)
             {
                 throw new DataUnavailableException(
                     "The notes database schema is older than version 4.",

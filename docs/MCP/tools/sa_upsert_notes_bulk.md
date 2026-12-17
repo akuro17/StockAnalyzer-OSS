@@ -17,7 +17,7 @@ Creates or updates up to `MaxBulkNoteItems` (default `100`, band `1..500`) Ticke
 
 | Argument | Type | Req | Constraints / Default | Description |
 |---|---|---|---|---|
-| `items` | `array<object>` | Yes | min `1`, max `MaxBulkNoteItems` (`100`) | Array of `{noteId (req), body (req), relatedTicker?, catalystDate?, chartAnchorDate?, chartTimeFrame?, clearFields?, expectedRevision?}`. Duplicate `noteId` values are rejected before locking. |
+| `items` | `array<object>` | Yes | min `1`, max `MaxBulkNoteItems` (`100`); each `body` at most `65,536` UTF-8 bytes (64 KiB) | Array of `{noteId (req), body (req), relatedTicker?, catalystDate?, chartAnchorDate?, chartTimeFrame?, clearFields?, expectedRevision?}`. Duplicate `noteId` values are rejected before locking. |
 | `mode` | `string` | No | `"atomic"` \| `"bestEffort"`, default `"atomic"` | Transaction commit policy. |
 | `dryRun` | `boolean` | No | default `false` | Evaluate per-item decisions without modifying `notes.db`. |
 | `allowOverwriteWithoutRevision` | `boolean` | No | default `false` | Permit updating changed notes when `expectedRevision` is omitted (`null`/absent). Explicit mismatched `expectedRevision` still conflicts. |
@@ -41,8 +41,8 @@ Creates or updates up to `MaxBulkNoteItems` (default `100`, band `1..500`) Ticke
 
 ## Common Errors
 
-- `INVALID_ARGUMENT`: malformed `noteId`, duplicate `noteId` at `items[j].noteId`, whitespace-only/unpaired-surrogate `body`, empty `expectedRevision: ""`, invalid date/clearField/`chartTimeFrame`, set-and-clear conflict (`items[i].<field>`), or unknown `mode`.
+- `INVALID_ARGUMENT`: malformed `noteId`, duplicate `noteId` at `items[j].noteId`, whitespace-only/unpaired-surrogate/`> 65,536`-UTF-8-byte `body` (`items[i].body`), empty `expectedRevision: ""`, invalid date/clearField/`chartTimeFrame`, set-and-clear conflict (`items[i].<field>`), or unknown `mode`.
 - `LIMIT_EXCEEDED`: `items` length exceeds `MaxBulkNoteItems` (default `100`).
 - `SERVER_BUSY`: another writer holds an exclusive lock on `notes.db` beyond the timeout.
-- `DATA_UNAVAILABLE`: `notes.db` is missing, not at schema version 4, or cannot be read/written.
+- `DATA_UNAVAILABLE`: `notes.db` is missing, not at schema version 5, or cannot be read/written.
 - **Per-item failures** (returned in `results[]` rather than top-level tool error): `SYMBOL_NOT_FOUND` (`relatedTicker` unknown), `INVALID_ARGUMENT` (`ImageTokenViolation`), `conflict` (`RetiredNoteId`, `InTrash`, `RevisionMismatch`, `RevisionRequired`), `forbidden` (app note with `AllowModifyAppNotes: false`).

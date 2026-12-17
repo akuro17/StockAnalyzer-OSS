@@ -97,7 +97,7 @@ public sealed class NoteExternalWriteServiceTests : IDisposable
 
         await InitializeAsync();
 
-        Assert.Equal(new[] { "4" }, await QueryAsync("PRAGMA user_version;"));
+        Assert.Equal(new[] { "5" }, await QueryAsync("PRAGMA user_version;"));
         Assert.Equal(before, await QueryAsync("SELECT * FROM Notes;"));
         Assert.Empty(await QueryAsync("SELECT * FROM NoteExternalChanges;"));
         Assert.Equal("kept #tag", (await _repository.GetByIdAsync(note.Id))!.Body);
@@ -225,7 +225,7 @@ public sealed class NoteExternalWriteServiceTests : IDisposable
 
     [Theory]
     [InlineData(3)]
-    [InlineData(5)]
+    [InlineData(6)]
     public async Task AnotherSchemaVersion_IsNeitherWrittenNorMigrated(int version)
     {
         await InitializeAsync();
@@ -496,5 +496,20 @@ public sealed class NoteExternalWriteServiceTests : IDisposable
         Assert.True(File.Exists(attachments.GetFilePath(referenced)));
         Assert.Null(await attachments.GetByIdAsync(orphan.Id));
         Assert.False(File.Exists(attachments.GetFilePath(orphan)));
+    }
+
+    [Fact]
+    public async Task CreateAsync_AndUpdateAsync_WhenBodyExceeds65536Utf8Bytes_ReturnInvalidArgumentWithoutWriting()
+    {
+        await InitializeAsync();
+        var writer = Writer();
+        var maxBody = new string('a', NoteRepository.BodyHardLimitUtf8Bytes);
+        var overLimitBody = new string('a', NoteRepository.BodyHardLimitUtf8Bytes + 1);
+
+        var created = await writer.CreateAsync(Create(maxBody), "agent");
+        Assert.Equal(NoteWriteStatus.Created, created.Status);
+
+        await AssertNothingWrittenAsync(NoteWriteStatus.InvalidArgument, () => writer.CreateAsync(Create(overLimitBody), "agent"));
+        await AssertNothingWrittenAsync(NoteWriteStatus.InvalidArgument, () => writer.UpdateAsync(Update(created.Note!, body: overLimitBody), "agent"));
     }
 }

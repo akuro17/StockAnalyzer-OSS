@@ -1,6 +1,7 @@
 #nullable enable
 
 using System;
+using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.PairTrading;
 
 namespace StockAnalyzer.Core.Services.PairTrading;
@@ -111,6 +112,25 @@ public static class LotSizingKernel
         int lotSizeY = 1,
         int lotSizeX = 1,
         double maxLotErrorRatio = PairTradingDefaults.DefaultMaxLotErrorRatio,
+        int maxStepDownSteps = PairTradingDefaults.DefaultMaxLotStepDownSteps) =>
+        ComputeWithSizingPolicy(priceY, priceX, hedgeRatio, allocatedGrossCapital, spreadFormula,
+            neutralizationMode, out sizingWarning, marketBetaY, marketBetaX, lotSizeY, lotSizeX,
+            useSharedNarrowing: false, maxLotErrorRatio, maxStepDownSteps);
+
+    internal static LotSizingResult ComputeWithSizingPolicy(
+        decimal priceY,
+        decimal priceX,
+        double hedgeRatio,
+        decimal allocatedGrossCapital,
+        SpreadFormulaType spreadFormula,
+        NeutralizationMode neutralizationMode,
+        out string? sizingWarning,
+        double? marketBetaY,
+        double? marketBetaX,
+        int lotSizeY,
+        int lotSizeX,
+        bool useSharedNarrowing,
+        double maxLotErrorRatio = PairTradingDefaults.DefaultMaxLotErrorRatio,
         int maxStepDownSteps = PairTradingDefaults.DefaultMaxLotStepDownSteps)
     {
         sizingWarning = null;
@@ -138,7 +158,8 @@ public static class LotSizingKernel
                     marketBetaY,
                     marketBetaX,
                     out double betaRatio,
-                    out decimal betaRatioDecimal))
+                    out decimal betaRatioDecimal,
+                    useSharedNarrowing))
             {
                 return CreateUnassessed(
                     lotSizeY,
@@ -177,18 +198,22 @@ public static class LotSizingKernel
         switch (spreadFormula)
         {
             case SpreadFormulaType.LogPriceResidual:
-                return Compute(
-                    priceY,
-                    priceX,
-                    hedgeRatio,
-                    allocatedGrossCapital,
-                    lotSizeY,
-                    lotSizeX,
-                    maxLotErrorRatio,
-                    maxStepDownSteps);
+                if (!useSharedNarrowing)
+                {
+                    return Compute(priceY, priceX, hedgeRatio, allocatedGrossCapital, lotSizeY, lotSizeX,
+                        maxLotErrorRatio, maxStepDownSteps);
+                }
+
+                if (!TryConvertRatio(hedgeRatio, out double logBeta, out decimal logBetaDecimal, useSharedNarrowing: true))
+                {
+                    return CreateUnassessed(lotSizeY, lotSizeX, allocatedGrossCapital, InvalidHedgeRatioReason);
+                }
+
+                return ComputeNotionalRatioSizing(priceY, priceX, logBeta, logBetaDecimal, allocatedGrossCapital,
+                    lotSizeY, lotSizeX, maxLotErrorRatio, maxStepDownSteps);
 
             case SpreadFormulaType.PriceLevelResidual:
-                if (!TryConvertRatio(hedgeRatio, out double absBeta, out decimal absBetaDecimal))
+                if (!TryConvertRatio(hedgeRatio, out double absBeta, out decimal absBetaDecimal, useSharedNarrowing))
                 {
                     return CreateUnassessed(lotSizeY, lotSizeX, allocatedGrossCapital, InvalidHedgeRatioReason);
                 }
@@ -238,7 +263,8 @@ public static class LotSizingKernel
         double? marketBetaY,
         double? marketBetaX,
         out double targetNotionalRatio,
-        out decimal targetNotionalRatioDecimal)
+        out decimal targetNotionalRatioDecimal,
+        bool useSharedNarrowing = false)
     {
         targetNotionalRatio = 0.0;
         targetNotionalRatioDecimal = 0m;
@@ -267,7 +293,7 @@ public static class LotSizingKernel
         }
 
         double ratio = Math.Abs(bY) / Math.Abs(bX);
-        return TryConvertRatio(ratio, out targetNotionalRatio, out targetNotionalRatioDecimal);
+        return TryConvertRatio(ratio, out targetNotionalRatio, out targetNotionalRatioDecimal, useSharedNarrowing);
     }
 
     private static void ValidateCommonParameters(
@@ -304,7 +330,8 @@ public static class LotSizingKernel
         }
     }
 
-    private static bool TryConvertRatio(double rawRatio, out double absRatio, out decimal absRatioDecimal)
+    private static bool TryConvertRatio(double rawRatio, out double absRatio, out decimal absRatioDecimal,
+        bool useSharedNarrowing = false)
     {
         absRatio = 0.0;
         absRatioDecimal = 0m;
@@ -318,6 +345,18 @@ public static class LotSizingKernel
         if (abs <= MinAbsHedgeRatio || abs > MaxAbsHedgeRatio)
         {
             return false;
+        }
+
+        if (useSharedNarrowing)
+        {
+            if (IndicatorCalculationHelper.ToDecimalOrNull(abs) is not decimal narrowed || narrowed <= 0m)
+            {
+                return false;
+            }
+
+            absRatio = abs;
+            absRatioDecimal = narrowed;
+            return true;
         }
 
         decimal dec;

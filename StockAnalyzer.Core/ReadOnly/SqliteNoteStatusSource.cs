@@ -1,3 +1,7 @@
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Data.Sqlite;
 using StockAnalyzer.Core.Services.Notes;
 
@@ -42,7 +46,7 @@ public sealed class SqliteNoteStatusSource : INoteStatusSource
 
             long pendingCount = 0;
             long latestSeq = 0;
-            if (version >= NoteSchemaInitializer.CurrentSchemaVersion)
+            if (version >= NoteSchemaInitializer.JournalSchemaVersion)
             {
                 pendingCount = await SqliteNoteReadOnlyHelper.ExecuteLongScalarAsync(
                     connection,

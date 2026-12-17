@@ -1,0 +1,81 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:StockAnalyzer.Avalonia.ViewModels.Dialogs"
+             xmlns:l="using:StockAnalyzer.Avalonia.Markup"
+             x:Class="StockAnalyzer.Avalonia.Views.Dialogs.PairResearchSettingsView"
+             x:DataType="vm:PairResearchSettingsViewModel">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Spacing="16" Margin="16">
+            <TextBlock Text="{l:Localize Settings_PairResearch_NoMarketRoute}"
+                       TextWrapping="Wrap" FontWeight="SemiBold"
+                       AutomationProperties.AutomationId="PairResearch_UnavailableRoute"/>
+            <TextBlock Text="{Binding SettingsMessage}" IsVisible="{Binding HasSettingsMessage}"
+                       Foreground="{DynamicResource Brush.Semantic.Error}"
+                       TextWrapping="Wrap" AutomationProperties.AutomationId="PairResearch_Error"/>
+            <StackPanel IsEnabled="{Binding IsEditable}" Spacing="12">
+                <TextBlock Text="{l:Localize Settings_PairResearch_SettingsIntro}"
+                           TextWrapping="Wrap" Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                <Grid ColumnDefinitions="*,160" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="8" ColumnSpacing="12">
+                    <TextBlock Grid.Row="0" Text="{l:Localize Settings_PairResearch_OosBudget}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                    <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding OosBudget, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                             Watermark="{Binding DefaultOosText}" AutomationProperties.AutomationId="PairResearch_OosBudget"
+                             AutomationProperties.Name="{l:Localize Settings_PairResearch_OosBudget}"/>
+                    <TextBlock Grid.Row="1" Text="{l:Localize Settings_PairResearch_SimulationBudget}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                    <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding SimulationBudget, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                             Watermark="{Binding DefaultSimulationText}" AutomationProperties.AutomationId="PairResearch_SimulationBudget"
+                             AutomationProperties.Name="{l:Localize Settings_PairResearch_SimulationBudget}"/>
+                    <TextBlock Grid.Row="2" Text="{l:Localize Settings_PairResearch_PairDateBudget}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                    <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding PairDateBudget, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                             Watermark="{Binding DefaultPairDateText}" AutomationProperties.AutomationId="PairResearch_PairDateBudget"
+                             AutomationProperties.Name="{l:Localize Settings_PairResearch_PairDateBudget}"/>
+                    <TextBlock Grid.Row="3" Text="{l:Localize Settings_PairResearch_DefaultWindows}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                    <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding DefaultWindows, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                             Watermark="{Binding DefaultWindowsText}" AutomationProperties.AutomationId="PairResearch_DefaultWindows"
+                             AutomationProperties.Name="{l:Localize Settings_PairResearch_DefaultWindows}"/>
+                    <TextBlock Grid.Row="4" Text="{l:Localize Settings_PairResearch_PsrFloor}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                    <TextBox Grid.Row="4" Grid.Column="1" Text="{Binding PsrFloor, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                             Watermark="{Binding DefaultPsrText}" AutomationProperties.AutomationId="PairResearch_PsrFloor"
+                             AutomationProperties.Name="{l:Localize Settings_PairResearch_PsrFloor}"/>
+                </Grid>
+                <TextBlock Text="{Binding PsrHelp}" TextWrapping="Wrap"
+                           Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                <Border Background="{DynamicResource Brush.Background.Secondary}" Padding="12" CornerRadius="8">
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="{l:Localize Settings_PairResearch_PreviewTitle}" FontWeight="SemiBold"/>
+                        <TextBlock Text="{l:Localize Settings_PairResearch_PreviewScope}" TextWrapping="Wrap"/>
+                        <Grid ColumnDefinitions="*,160" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="8" ColumnSpacing="12">
+                            <TextBlock Grid.Row="0" Text="{l:Localize Settings_PairResearch_Start}" VerticalAlignment="Center"/>
+                            <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding PreviewStart, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                     Watermark="yyyy-MM-dd" AutomationProperties.AutomationId="PairResearch_PreviewStart"
+                                     AutomationProperties.Name="{l:Localize Settings_PairResearch_Start}"/>
+                            <TextBlock Grid.Row="1" Text="{l:Localize Settings_PairResearch_End}" VerticalAlignment="Center"/>
+                            <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding PreviewEnd, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                     Watermark="yyyy-MM-dd" AutomationProperties.AutomationId="PairResearch_PreviewEnd"
+                                     AutomationProperties.Name="{l:Localize Settings_PairResearch_End}"/>
+                            <TextBlock Grid.Row="2" Text="{l:Localize Settings_PairResearch_EvaluationDays}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                            <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding PreviewEvaluationDays, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                     AutomationProperties.AutomationId="PairResearch_PreviewEvaluationDays"
+                                     AutomationProperties.Name="{l:Localize Settings_PairResearch_EvaluationDays}"/>
+                            <TextBlock Grid.Row="3" Text="{l:Localize Settings_PairResearch_PreviewWindows}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                            <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding PreviewWindows, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                     Watermark="{l:Localize Settings_PairResearch_UseWindowDefault}"
+                                     AutomationProperties.AutomationId="PairResearch_PreviewWindows"
+                                     AutomationProperties.Name="{l:Localize Settings_PairResearch_PreviewWindows}"/>
+                        </Grid>
+                        <Button Content="{l:Localize Settings_PairResearch_PreviewAction}" Command="{Binding PreviewCommand}"
+                                AutomationProperties.AutomationId="PairResearch_Preview"/>
+                        <TextBlock Text="{Binding PreviewMessage}" IsVisible="{Binding HasPreviewMessage}" TextWrapping="Wrap"
+                                   AutomationProperties.AutomationId="PairResearch_PreviewResult"/>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+            <TextBlock Text="{l:Localize Settings_PairResearch_McpIntro}" TextWrapping="Wrap" FontWeight="SemiBold"/>
+            <TextBlock Text="{l:Localize Settings_PairResearch_StrictExplanation}" TextWrapping="Wrap"/>
+            <SelectableTextBlock Text="{Binding StrictOptionExample}" TextWrapping="Wrap"
+                                 AutomationProperties.AutomationId="PairResearch_McpStrictExample"/>
+            <TextBlock Text="{l:Localize Settings_PairResearch_ByExplanation}" TextWrapping="Wrap"/>
+            <SelectableTextBlock Text="{Binding FrozenByOptionExample}" TextWrapping="Wrap"
+                                 AutomationProperties.AutomationId="PairResearch_McpByExample"/>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

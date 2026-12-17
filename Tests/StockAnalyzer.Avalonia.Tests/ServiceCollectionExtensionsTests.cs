@@ -533,4 +533,26 @@ public class ViewModelServiceGraphResolutionTests
         Assert.Same(snapshotInvalidator, typeof(StockAnalyzer.Core.Services.ParquetMarketDataProvider).GetField("_metadataSearchSnapshotInvalidator", nonPublicInstance)!.GetValue(marketDataProvider));
         Assert.Same(snapshotProvider, typeof(StockAnalyzer.Core.ReadOnly.ReadOnlyStockAnalyzerGateway).GetField("_metadataSearchSnapshotProvider", nonPublicInstance)!.GetValue(gateway));
     }
+
+    [Fact]
+    public async System.Threading.Tasks.Task AddCommonServices_RegistersNoteQueryServices_AsSingletons()
+    {
+        var services = new ServiceCollection();
+        services.AddCommonServices(new ConfigurationBuilder().Build());
+        await using var provider = services.BuildServiceProvider();
+
+        var schemaState1 = provider.GetRequiredService<StockAnalyzer.Core.Services.Notes.INoteSchemaState>();
+        var schemaState2 = provider.GetRequiredService<StockAnalyzer.Core.Services.Notes.INoteSchemaState>();
+        Assert.Same(schemaState1, schemaState2);
+
+        var factory1 = provider.GetRequiredService<StockAnalyzer.Core.Services.Notes.INoteReadConnectionFactory>();
+        var factory2 = provider.GetRequiredService<StockAnalyzer.Core.Services.Notes.INoteReadConnectionFactory>();
+        Assert.IsType<StockAnalyzer.Avalonia.Services.StorageAwareNoteReadConnectionFactory>(factory1);
+        Assert.Same(factory1, factory2);
+
+        var queryService1 = provider.GetRequiredService<StockAnalyzer.Core.Services.Notes.INoteQueryService>();
+        var queryService2 = provider.GetRequiredService<StockAnalyzer.Core.Services.Notes.INoteQueryService>();
+        Assert.IsType<StockAnalyzer.Core.Services.Notes.NoteQueryService>(queryService1);
+        Assert.Same(queryService1, queryService2);
+    }
 }

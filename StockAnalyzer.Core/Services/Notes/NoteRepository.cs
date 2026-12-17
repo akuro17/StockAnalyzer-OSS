@@ -6,6 +6,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -24,6 +25,9 @@ namespace StockAnalyzer.Core.Services.Notes;
 /// </summary>
 public sealed class NoteRepository
 {
+    public const int BodyHardLimitUtf8Bytes = 65_536;
+    private const int IncrementalVacuumPages = 128;
+
     private readonly NoteDatabaseConnectionManager _connectionManager;
     private readonly ILogger<NoteRepository>? _logger;
 
@@ -33,10 +37,33 @@ public sealed class NoteRepository
         _logger = logger ?? NullLogger<NoteRepository>.Instance;
     }
 
+    internal static void ValidateBodySize(string? body)
+    {
+        if (body is not null && Encoding.UTF8.GetByteCount(body) > BodyHardLimitUtf8Bytes)
+        {
+            throw new ArgumentException($"Note body exceeds the maximum allowed {BodyHardLimitUtf8Bytes} UTF-8 bytes.", nameof(body));
+        }
+    }
+
     public async Task CreateAsync(Note note, CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(note);
+        ValidateBodySize(note.Body);
+
         using var connection = await _connectionManager.OpenConnectionAsync(ct).ConfigureAwait(false);
-        await InsertNoteAsync(connection, null, note, ct).ConfigureAwait(false);
+        using var transaction = connection.BeginTransaction(deferred: false);
+        try
+        {
+            await InsertNoteAsync(connection, transaction, note, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            transaction.Commit();
+        }
+        catch
+        {
+            transaction.Rollback();
+            throw;
+        }
+
         _logger?.LogDebug("Created Note {NoteId} for ticker {RelatedTicker}.", note.Id, note.RelatedTicker ?? "(none)");
     }
 
@@ -59,14 +86,25 @@ public sealed class NoteRepository
     /// <summary>The one INSERT of a Note row (shared with the external write service, which runs it inside its own transaction).</summary>
     internal static async Task InsertNoteAsync(SqliteConnection connection, SqliteTransaction? transaction, Note note, CancellationToken ct)
     {
+        ValidateBodySize(note.Body);
+
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
-            INSERT INTO Notes (Id, Body, CreatedAt, UpdatedAt, ChartAnchorDate, ChartTimeframe, RelatedTicker, HashtagsJson, AttachmentIdsJson, LinkUrlsJson, IsPinned, IsDeleted, QuotedNoteId, ParentNoteId, CatalystDate)
-            VALUES ($id, $body, $createdAt, $updatedAt, $chartAnchorDate, $chartTimeframe, $relatedTicker, $hashtagsJson, $attachmentIdsJson, $linkUrlsJson, $isPinned, $isDeleted, $quotedNoteId, $parentNoteId, $catalystDate);
+            INSERT INTO Notes (
+                Id, Body, CreatedAt, UpdatedAt, ChartAnchorDate, ChartTimeframe, RelatedTicker,
+                HashtagsJson, AttachmentIdsJson, LinkUrlsJson, IsPinned, IsDeleted, QuotedNoteId, ParentNoteId, CatalystDate,
+                NormalizedBody, CanonicalTicker, CreatedAtUtcTicks, UpdatedAtUtcTicks
+            )
+            VALUES (
+                $id, $body, $createdAt, $updatedAt, $chartAnchorDate, $chartTimeframe, $relatedTicker,
+                $hashtagsJson, $attachmentIdsJson, $linkUrlsJson, $isPinned, $isDeleted, $quotedNoteId, $parentNoteId, $catalystDate,
+                $normalizedBody, $canonicalTicker, $createdAtUtcTicks, $updatedAtUtcTicks
+            );
             """;
         BindNoteParameters(command, note);
         await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        await SyncNoteHashtagsAsync(connection, transaction, note.Id, note.Body, ct).ConfigureAwait(false);
     }
 
     /// <summary>The row with <paramref name="id"/> as stored, trashed or not, read on the caller's connection and transaction.</summary>
@@ -101,6 +139,10 @@ public sealed class NoteRepository
     /// <returns>The row as now stored, or null when the row is missing or was changed (nothing is written).</returns>
     public async Task<Note?> UpdateIfUnchangedAsync(Note note, Note baseline, CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(note);
+        ArgumentNullException.ThrowIfNull(baseline);
+        ValidateBodySize(note.Body);
+
         using var connection = await _connectionManager.OpenConnectionAsync(ct).ConfigureAwait(false);
         using var transaction = connection.BeginTransaction(deferred: false);
 
@@ -122,11 +164,14 @@ public sealed class NoteRepository
     /// <summary>The UPDATE of <see cref="UpdateAsync"/> without the pin column (shared with the external write service).</summary>
     internal static async Task UpdateNoteKeepingPinAsync(SqliteConnection connection, SqliteTransaction transaction, Note note, DateTime updatedAt, CancellationToken ct)
     {
+        ValidateBodySize(note.Body);
+
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = UpdateStatement(includePin: false);
         BindUpdateParameters(command, note, updatedAt);
         await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        await SyncNoteHashtagsAsync(connection, transaction, note.Id, note.Body, ct).ConfigureAwait(false);
     }
 
     /// <summary>Changes only the pin state (and <see cref="Note.UpdatedAt"/>), so a stale copy of the Note cannot overwrite its content.</summary>
@@ -134,9 +179,11 @@ public sealed class NoteRepository
     {
         using var connection = await _connectionManager.OpenConnectionAsync(ct).ConfigureAwait(false);
         using var command = connection.CreateCommand();
-        command.CommandText = "UPDATE Notes SET IsPinned = $isPinned, UpdatedAt = $updatedAt WHERE Id = $id;";
+        var updatedAt = DateTime.Now;
+        command.CommandText = "UPDATE Notes SET IsPinned = $isPinned, UpdatedAt = $updatedAt, UpdatedAtUtcTicks = $updatedAtUtcTicks WHERE Id = $id;";
         command.Parameters.AddWithValue("$isPinned", isPinned ? 1 : 0);
-        command.Parameters.AddWithValue("$updatedAt", SerializeDateTime(DateTime.Now));
+        command.Parameters.AddWithValue("$updatedAt", SerializeDateTime(updatedAt));
+        command.Parameters.AddWithValue("$updatedAtUtcTicks", NoteRowCodec.ToUtcTicks(updatedAt));
         command.Parameters.AddWithValue("$id", id.ToString());
 
         var rowsAffected = await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
@@ -296,23 +343,34 @@ public sealed class NoteRepository
     /// </summary>
     public async Task<IReadOnlyList<Note>> GetAncestorChainAsync(Guid noteId, CancellationToken ct = default)
     {
+        using var connection = await _connectionManager.OpenConnectionAsync(ct).ConfigureAwait(false);
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            WITH RECURSIVE Ancestors(Id, ParentNoteId, Depth, Path) AS (
+                SELECT p.Id, p.ParentNoteId, 1, ',' || n.Id || ',' || p.Id || ','
+                FROM Notes n
+                INNER JOIN Notes p ON p.Id = n.ParentNoteId
+                WHERE n.Id = $noteId AND p.Id <> n.Id
+                UNION ALL
+                SELECT p.Id, p.ParentNoteId, a.Depth + 1, a.Path || p.Id || ','
+                FROM Ancestors a
+                INNER JOIN Notes p ON p.Id = a.ParentNoteId
+                WHERE a.Depth < 64 AND INSTR(a.Path, ',' || p.Id || ',') = 0
+            )
+            SELECT n.*
+            FROM Ancestors a
+            INNER JOIN Notes n ON n.Id = a.Id
+            ORDER BY a.Depth DESC;
+            """;
+        command.Parameters.AddWithValue("$noteId", noteId.ToString());
+
+        using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
         var ancestors = new List<Note>();
-        var visited = new HashSet<Guid> { noteId };
-
-        var current = await GetByIdAsync(noteId, ct).ConfigureAwait(false);
-        while (current?.ParentNoteId is { } parentId && visited.Add(parentId))
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
         {
-            var parent = await GetByIdAsync(parentId, ct).ConfigureAwait(false);
-            if (parent is null)
-            {
-                break;
-            }
-
-            ancestors.Add(parent);
-            current = parent;
+            ancestors.Add(MapNote(reader));
         }
 
-        ancestors.Reverse();
         return ancestors;
     }
 
@@ -339,16 +397,33 @@ public sealed class NoteRepository
     /// </summary>
     public async Task UpdateAsync(Note note, CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(note);
+        ValidateBodySize(note.Body);
+
         using var connection = await _connectionManager.OpenConnectionAsync(ct).ConfigureAwait(false);
-        using var command = connection.CreateCommand();
-        command.CommandText = UpdateStatement(includePin: true);
-
-        BindUpdateParameters(command, note, DateTime.Now);
-
-        var rowsAffected = await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-        if (rowsAffected == 0)
+        using var transaction = connection.BeginTransaction(deferred: false);
+        try
         {
-            throw new InvalidOperationException($"Note {note.Id} was not found and could not be updated.");
+            using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = UpdateStatement(includePin: true);
+
+            BindUpdateParameters(command, note, DateTime.Now);
+
+            var rowsAffected = await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            if (rowsAffected == 0)
+            {
+                throw new InvalidOperationException($"Note {note.Id} was not found and could not be updated.");
+            }
+
+            await SyncNoteHashtagsAsync(connection, transaction, note.Id, note.Body, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            transaction.Commit();
+        }
+        catch
+        {
+            transaction.Rollback();
+            throw;
         }
 
         _logger?.LogDebug("Updated Note {NoteId}.", note.Id);
@@ -385,7 +460,7 @@ public sealed class NoteRepository
 
     /// <summary>
     /// Physically removes a single Note row and its linked attachment rows/files, then runs
-    /// VACUUM to reclaim disk space (spec section 4.6). Works regardless of the Note's current
+    /// PRAGMA incremental_vacuum to reclaim disk space (spec section 4.6). Works regardless of the Note's current
     /// <see cref="Note.IsDeleted"/> state; callers (the future trash UI) are expected to only
     /// offer this for already-trashed Notes.
     /// </summary>
@@ -419,7 +494,7 @@ public sealed class NoteRepository
 
     /// <summary>
     /// Physically removes every logically-deleted (<c>IsDeleted = 1</c>) Note, along with their
-    /// linked attachment rows/files, then runs VACUUM once for the whole batch (spec section 4.6).
+    /// linked attachment rows/files, then runs PRAGMA incremental_vacuum once for the whole batch (spec section 4.6).
     /// No-op when the trash is already empty.
     /// </summary>
     public async Task EmptyTrashAsync(CancellationToken ct = default)
@@ -473,6 +548,14 @@ public sealed class NoteRepository
             var storedFileNames = await GetStoredFileNamesAsync(connection, transaction, attachmentIds, ct).ConfigureAwait(false);
             DeleteAttachmentFilesFromDisk(storedFileNames);
             await DeleteAttachmentRowsAsync(connection, transaction, attachmentIds, ct).ConfigureAwait(false);
+        }
+
+        using (var deleteHashtagsCommand = connection.CreateCommand())
+        {
+            deleteHashtagsCommand.Transaction = transaction;
+            deleteHashtagsCommand.CommandText = "DELETE FROM NoteHashtags WHERE NoteId = $id;";
+            deleteHashtagsCommand.Parameters.AddWithValue("$id", noteId.ToString());
+            await deleteHashtagsCommand.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
 
         using var deleteNoteCommand = connection.CreateCommand();
@@ -590,8 +673,44 @@ public sealed class NoteRepository
     private static async Task ExecuteVacuumAsync(SqliteConnection connection, CancellationToken ct)
     {
         using var command = connection.CreateCommand();
-        command.CommandText = "VACUUM;";
+        command.CommandText = $"PRAGMA incremental_vacuum({IncrementalVacuumPages});";
         await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    private static async Task SyncNoteHashtagsAsync(
+        SqliteConnection connection,
+        SqliteTransaction? transaction,
+        Guid noteId,
+        string? body,
+        CancellationToken ct)
+    {
+        var noteIdString = noteId.ToString();
+        using (var deleteCommand = connection.CreateCommand())
+        {
+            deleteCommand.Transaction = transaction;
+            deleteCommand.CommandText = "DELETE FROM NoteHashtags WHERE NoteId = $noteId;";
+            deleteCommand.Parameters.AddWithValue("$noteId", noteIdString);
+            await deleteCommand.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+
+        var tags = NoteRowCodec.ExtractDistinctNormalizedTags(body);
+        if (tags.IsDefaultOrEmpty)
+        {
+            return;
+        }
+
+        using var insertCommand = connection.CreateCommand();
+        insertCommand.Transaction = transaction;
+        insertCommand.CommandText = "INSERT OR IGNORE INTO NoteHashtags (NoteId, NormalizedTag) VALUES ($noteId, $normalizedTag);";
+        var noteIdParam = insertCommand.Parameters.Add("$noteId", SqliteType.Text);
+        var tagParam = insertCommand.Parameters.Add("$normalizedTag", SqliteType.Text);
+        noteIdParam.Value = noteIdString;
+
+        for (var i = 0; i < tags.Length; i++)
+        {
+            tagParam.Value = tags[i];
+            await insertCommand.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
     }
 
     /// <summary>The one UPDATE of a Note row. <see cref="Note.CreatedAt"/> and the reply and quote links are never written.</summary>
@@ -607,7 +726,10 @@ public sealed class NoteRepository
             LinkUrlsJson = $linkUrlsJson,
             {(includePin ? "IsPinned = $isPinned," : string.Empty)}
             IsDeleted = $isDeleted,
-            CatalystDate = $catalystDate
+            CatalystDate = $catalystDate,
+            NormalizedBody = $normalizedBody,
+            CanonicalTicker = $canonicalTicker,
+            UpdatedAtUtcTicks = $updatedAtUtcTicks
         WHERE Id = $id;
         """;
 
@@ -625,6 +747,9 @@ public sealed class NoteRepository
         command.Parameters.AddWithValue("$isPinned", note.IsPinned ? 1 : 0);
         command.Parameters.AddWithValue("$isDeleted", note.IsDeleted ? 1 : 0);
         command.Parameters.AddWithValue("$catalystDate", (object?)(note.CatalystDate is { } catalyst ? SerializeDateTime(catalyst.Date) : null) ?? DBNull.Value);
+        command.Parameters.AddWithValue("$normalizedBody", NoteRowCodec.NormalizeBody(note.Body));
+        command.Parameters.AddWithValue("$canonicalTicker", (object?)NoteRowCodec.CanonicalizeTicker(note.RelatedTicker) ?? DBNull.Value);
+        command.Parameters.AddWithValue("$updatedAtUtcTicks", NoteRowCodec.ToUtcTicks(updatedAt));
     }
 
     private static void BindNoteParameters(SqliteCommand command, Note note)
@@ -644,6 +769,10 @@ public sealed class NoteRepository
         command.Parameters.AddWithValue("$quotedNoteId", (object?)note.QuotedNoteId?.ToString() ?? DBNull.Value);
         command.Parameters.AddWithValue("$parentNoteId", (object?)note.ParentNoteId?.ToString() ?? DBNull.Value);
         command.Parameters.AddWithValue("$catalystDate", (object?)(note.CatalystDate is { } catalyst ? SerializeDateTime(catalyst.Date) : null) ?? DBNull.Value);
+        command.Parameters.AddWithValue("$normalizedBody", NoteRowCodec.NormalizeBody(note.Body));
+        command.Parameters.AddWithValue("$canonicalTicker", (object?)NoteRowCodec.CanonicalizeTicker(note.RelatedTicker) ?? DBNull.Value);
+        command.Parameters.AddWithValue("$createdAtUtcTicks", NoteRowCodec.ToUtcTicks(note.CreatedAt));
+        command.Parameters.AddWithValue("$updatedAtUtcTicks", NoteRowCodec.ToUtcTicks(note.UpdatedAt));
     }
 
     /// <summary>The one mapping of a <c>SELECT * FROM Notes</c> row to a <see cref="Note"/> (shared with the read-only MCP source).</summary>

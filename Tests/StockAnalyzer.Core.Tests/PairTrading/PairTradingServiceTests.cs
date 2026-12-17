@@ -94,6 +94,221 @@ public sealed class PairTradingServiceTests
     }
 
     [Fact]
+    public async Task FrozenByKeepsUnknownMembersDoesNotChangeLegacyAndCapsOnlyDiagnosticRows()
+    {
+        ReferenceFixture fixture = LoadReferenceFixture();
+        var source = new InMemoryPairRawBarSource(new Dictionary<string, ImmutableArray<PairRawBar>>
+        {
+            ["AAA"] = BuildRawBarsFromPrices(fixture.TradingDates, fixture.PriceA),
+            ["BBB"] = BuildRawBarsFromPrices(fixture.TradingDates, fixture.PriceB),
+        });
+        var metadata = new InMemoryReadOnlyMarketDataSource(new Dictionary<string, TickerMetadata>
+        {
+            ["AAA"] = new("AAA", "AAA", "JP", "Industrials", "Machinery", "JPY"),
+            ["BBB"] = new("BBB", "BBB", "JP", "Industrials", "Machinery", "JPY"),
+            ["CCC"] = new("CCC", "CCC", "JP", "Industrials", "Machinery", "JPY"),
+            ["ZZZ"] = new("ZZZ", "ZZZ", "US", "Industrials", "Machinery", "USD"),
+        });
+        var service = new PairTradingService(source, metadata);
+        var request = new PairScreenRequest(["CCC", " aaa ", "BBB", "ZZZ", "AAA"], null,
+            FormationLookbackDays: 252, MaxReturnedPairs: 1);
+        PairScreenResponse legacy = await service.ScreenPairsAsync(request);
+        PairScreenResponse extended = await service.ScreenPairsAsync(request with { FrozenByDiagnostics = new(6, 3) });
+        var by = Assert.IsType<FrozenByScreenReport>(extended.FrozenBy);
+
+        Assert.Null(legacy.FrozenBy);
+        Assert.Equal(legacy.EvaluatedPairCount, extended.EvaluatedPairCount);
+        Assert.Equal(legacy.SignificantPairCount, extended.SignificantPairCount);
+        Assert.Equal(legacy.Candidates.ToArray(), extended.Candidates.ToArray());
+        Assert.Equal(legacy.Warnings.ToArray(), extended.Warnings.ToArray());
+        Assert.Equal(3, by.FamilySize);
+        Assert.Equal(1, by.AttemptedCount);
+        Assert.Equal(1, by.ValidCount);
+        Assert.Equal(2, by.UnassessedCount);
+        Assert.Equal(3, by.PreFamilyExclusions[PairTradingService.CurrencyMismatchReason]);
+        Assert.Equal(legacy.SignificantPairCount, by.ExploratoryBhPassCount);
+        Assert.Equal("NOT_ESTABLISHED_PIT_OR_MARGINAL_VALIDITY", by.GuaranteeStatus);
+        Assert.Equal(1, by.Rows[0].Rank);
+        Assert.NotNull(by.Rows[0].RawPValue);
+        Assert.Equal(Math.Min(1.0, 5.5 * by.Rows[0].RawPValue!.Value), by.Rows[0].AdjustedQValue!.Value, 14);
+        Assert.All(by.Rows.Skip(1), row =>
+        {
+            Assert.NotNull(row.UnassessedReason);
+            Assert.False(row.Attempted);
+            Assert.Null(row.RawPValue);
+            Assert.Null(row.AdjustedQValue);
+            Assert.Null(row.Rank);
+            Assert.Null(row.MeetsNumericalByThreshold);
+        });
+
+        PairScreenResponse capped = await service.ScreenPairsAsync(request with
+        {
+            Symbols = ["ZZZ", "BBB", "CCC", "AAA", " bbb "],
+            FrozenByDiagnostics = new(6, 1),
+        });
+        Assert.Equal(by.FamilySha256, capped.FrozenBy!.FamilySha256);
+        Assert.Equal(by.FamilySize, capped.FrozenBy.FamilySize);
+        Assert.Equal(by.ValidCount, capped.FrozenBy.ValidCount);
+        Assert.True(capped.FrozenBy.AreRowsCapped);
+        Assert.Equal(by.Rows[0], Assert.Single(capped.FrozenBy.Rows));
+    }
+
+    [Fact]
+    public async Task FrozenByDirectCoreRequiresCanonicalSymbolsWithoutChangingLegacyAliasHandling()
+    {
+        var source = new InMemoryPairRawBarSource(new Dictionary<string, ImmutableArray<PairRawBar>>());
+        var service = new PairTradingService(source);
+        var request = new PairScreenRequest(["7203.T", "7203-T", "7267-T"], null, RequireSameSector: false);
+
+        var failure = await Assert.ThrowsAsync<ArgumentException>(() => service.ScreenPairsAsync(request with
+        {
+            FrozenByDiagnostics = new(3, 3),
+        }));
+        Assert.Contains("canonical", failure.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, source.ReadCallCount);
+
+        PairScreenResponse legacy = await service.ScreenPairsAsync(request);
+        Assert.Equal(3, legacy.PreFilterPairCount);
+        Assert.Equal(3, source.ReadCallCount);
+        Assert.Null(legacy.FrozenBy);
+    }
+
+    [Theory]
+    [InlineData(1e-30, 0.0)]
+    [InlineData(1e-27, 0.0)]
+    [InlineData(0.0, 1e-30)]
+    [InlineData(0.0, 1e-27)]
+    [InlineData(double.PositiveInfinity, 0.0)]
+    [InlineData(0.0, double.NaN)]
+    [InlineData(1e13, 0.0)]
+    [InlineData(0.0, -1.0)]
+    public async Task CausalBacktestRejectsUnusableCostsBeforeAnyPriceRead(double costBps, double borrowPercent)
+    {
+        var source = new InMemoryPairRawBarSource(new Dictionary<string, ImmutableArray<PairRawBar>>());
+        var service = new PairTradingService(source);
+        var request = new PairBacktestRequest("AAA", "BBB", null, null, FormationLookbackDays: 60, TradingPeriodDays: 40,
+            OneWayCostBps: costBps, AnnualBorrowRatePercent: borrowPercent);
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => service.RunPairBacktestWithCausalDiagnosticsAsync(request));
+        Assert.Equal(0, source.ReadCallCount);
+    }
+
+    [Fact]
+    public async Task LegacyBacktestRetainsItsExistingTreatmentOfRatesThatRoundToZero()
+    {
+        ReferenceFixture fixture = LoadReferenceFixture();
+        var source = new InMemoryPairRawBarSource(new Dictionary<string, ImmutableArray<PairRawBar>>
+        {
+            ["AAA"] = BuildRawBarsFromPrices(fixture.TradingDates, fixture.PriceA),
+            ["BBB"] = BuildRawBarsFromPrices(fixture.TradingDates, fixture.PriceB),
+        });
+        var service = new PairTradingService(source);
+        var request = new PairBacktestRequest("AAA", "BBB", null, null, FormationLookbackDays: 60, TradingPeriodDays: 40,
+            OneWayCostBps: 0.0, AnnualBorrowRatePercent: 0.0);
+
+        PairBacktestResponse zero = await service.RunPairBacktestAsync(request);
+        PairBacktestResponse tiny = await service.RunPairBacktestAsync(request with
+        {
+            OneWayCostBps = 1e-27,
+            AnnualBorrowRatePercent = 1e-27,
+        });
+        Assert.Equal(4, source.ReadCallCount);
+        Assert.Equal(zero.NetTotalPnl, tiny.NetTotalPnl);
+        Assert.Equal(zero.Trades.ToArray(), tiny.Trades.ToArray());
+    }
+
+    [Theory]
+    [InlineData("valid")]
+    [InlineData("missing")]
+    [InlineData("flat")]
+    [InlineData("no-overlap")]
+    [InlineData("future-invalid")]
+    public async Task CausalBacktestReadsOnlyExplicitBenchmarkAndGatesOnUsableFormationReturns(string scenario)
+    {
+        ReferenceFixture fixture = LoadReferenceFixture();
+        ImmutableArray<PairRawBar> barsA = BuildRawBarsFromPrices(fixture.TradingDates, fixture.PriceA);
+        ImmutableArray<PairRawBar> barsB = BuildRawBarsFromPrices(fixture.TradingDates, fixture.PriceB);
+        var inputs = new Dictionary<string, ImmutableArray<PairRawBar>> { ["AAA"] = barsA, ["BBB"] = barsB };
+        if (scenario != "missing")
+        {
+            inputs["BENCH"] = scenario switch
+            {
+                "flat" => barsA.Select(x => x with { RawOpen = 100m, RawClose = 100m, RawHigh = 100m, RawLow = 100m }).ToImmutableArray(),
+                "no-overlap" => barsA.Select(x => x with { TradingDate = x.TradingDate.AddYears(-4) }).ToImmutableArray(),
+                "future-invalid" => barsA.SetItem(60, barsA[60] with { RawClose = 0m }),
+                _ => barsA,
+            };
+        }
+
+        var source = new InMemoryPairRawBarSource(inputs, ignoreDateBounds: scenario == "future-invalid");
+        var service = new PairTradingService(source);
+        var request = new PairBacktestRequest("AAA", "BBB", null, barsA[^1].TradingDate,
+            FormationLookbackDays: 60, TradingPeriodDays: 40)
+        {
+            SpreadModel = new SpreadModelOptions
+            {
+                Neutralization = NeutralizationMode.MarketBetaNeutral,
+                BenchmarkSymbol = " bench ",
+            },
+        };
+
+        _ = await service.RunPairBacktestAsync(request);
+        Assert.Equal(2, source.ReadCallCount);
+
+        PairBacktestCausalDiagnosticsResult result = await service.RunPairBacktestWithCausalDiagnosticsAsync(request);
+        Assert.Equal(5, source.ReadCallCount);
+        Assert.Equal("BENCH", result.Benchmark.Symbol);
+        Assert.Equal(barsA[59].TradingDate, result.Benchmark.FormationCutoff);
+        Assert.True(result.Benchmark.RequiredForNewExposure);
+        bool shouldEstablish = scenario is "valid" or "future-invalid";
+        Assert.Equal(shouldEstablish, result.Benchmark.AllowsNewExposure);
+        Assert.Empty(result.Observations);
+        if (scenario == "future-invalid")
+        {
+            // The provider ignores its cutoff. The service must still reject the
+            // future corrupt price before reconstruction and keep formation beta.
+            Assert.Equal(barsA[59].TradingDate, source.RecordedEndDates[^1]);
+        }
+
+        if (shouldEstablish)
+        {
+            Assert.Equal(1.0, result.Benchmark.BetaY.Value!.Value, 12);
+            Assert.True(result.Benchmark.BetaX.Value > 0.0);
+            Assert.Null(result.Benchmark.Reason);
+        }
+        else
+        {
+            Assert.False(result.Benchmark.BetaY.HasValue);
+            Assert.False(result.Benchmark.BetaX.HasValue);
+            Assert.NotNull(result.Benchmark.Reason);
+            Assert.Equal(0, result.Backtest.TotalTrades);
+        }
+    }
+
+    [Fact]
+    public async Task FrozenByAdmissionIsBoundedBeforeReadAndUnverifiedDataIsNotPValueOne()
+    {
+        var source = new InMemoryPairRawBarSource(new Dictionary<string, ImmutableArray<PairRawBar>>());
+        var service = new PairTradingService(source);
+        var request = new PairScreenRequest(["AAA", "BBB", "CCC"], null, RequireSameSector: false, StrictPriceBasis: true);
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => service.ScreenPairsAsync(request with
+        {
+            FrozenByDiagnostics = new(2, 1),
+        }));
+        Assert.Equal(0, source.ReadCallCount);
+
+        PairScreenResponse response = await service.ScreenPairsAsync(request with { FrozenByDiagnostics = new(3, 3) });
+        var by = Assert.IsType<FrozenByScreenReport>(response.FrozenBy);
+        Assert.Equal(3, by.FamilySize);
+        Assert.Equal(0, by.AttemptedCount);
+        Assert.Equal(0, by.ValidCount);
+        Assert.Equal(3, by.UnassessedCount);
+        Assert.Equal("NO_VALID_P_VALUES", by.NumericalStatus);
+        Assert.Equal(3, by.UnassessedReasonCounts[PairTradingService.StrictPriceBasisUnavailableReason]);
+        Assert.All(by.Rows, row => Assert.Null(row.RawPValue));
+    }
+
+    [Fact]
     public async Task ScreenPairsAsync_EnforcesStrictAsOfDateCausalCut()
     {
         ReferenceFixture fixture = LoadReferenceFixture();

@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using StockAnalyzer.McpServer.Tools;
 
 namespace StockAnalyzer.McpServer.Catalog;
 
@@ -78,6 +79,8 @@ internal static class McpToolSearchAliases
             ["sa_screen_cointegrated_pairs"] = Aliases(
                 "pair_trading", "pairs", "stat_arb", "cointegration", "engle_granger",
                 "fdr", "bh_fdr", "screener", "spread", "mean_reversion"),
+            [GetPairScreeningResultsTool.ToolName] = Aliases(
+                "pair_screening_results", "retained_pairs", "pair_result_handle", "pair_replay", "pair_pagination"),
             ["sa_analyze_pair_spread"] = Aliases(
                 "pair_trading", "pairs", "spread", "zscore", "cointegration",
                 "engle_granger", "kpss", "johansen", "tls", "half_life", "cusum",

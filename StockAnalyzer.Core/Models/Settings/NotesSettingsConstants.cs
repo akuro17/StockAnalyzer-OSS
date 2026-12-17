@@ -30,7 +30,7 @@ public static class NotesSettingsConstants
     public const double DefaultDashLength = 8.0;
 
     // --- Timeline Loading ---
-    public const int DefaultTimelinePageSize = 10;
+    public const int DefaultTimelinePageSize = 50;
 
     // --- Upcoming Catalysts ---
     public const int DefaultUpcomingCatalystsLimit = 7;

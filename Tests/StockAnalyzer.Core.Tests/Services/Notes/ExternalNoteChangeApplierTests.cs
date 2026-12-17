@@ -378,4 +378,79 @@ public class ExternalNoteChangeApplierTests
 
         Assert.Equal(new[] { true }, await AppliedFlagsAsync(fixture));
     }
+
+    [Fact]
+    public async Task MarkAppliedAsync_ClearsRowBeforeJson_WhenRowIsApplied()
+    {
+        using var fixture = await NotesCacheFixture.CreateAsync();
+        var ticker = NotesCacheFixture.UniqueTicker();
+        var note = await CreateAsync(fixture, "initial", ticker);
+        var applier = Applier(fixture);
+        await applier.ApplyPendingAsync();
+        Assert.True(await fixture.WaitForStoredNotesAsync(ticker, "initial"));
+        await applier.ApplyPendingAsync();
+
+        var updated = await Writer(fixture).UpdateAsync(
+            new NoteUpdateRequest(note.Id, NoteRevision.Of(note), "updated", null, null, null, null, NoClear),
+            "test-client");
+        Assert.Equal(NoteWriteStatus.Updated, updated.Status);
+
+        await applier.ApplyPendingAsync();
+        Assert.True(await fixture.WaitForStoredNotesAsync(ticker, "updated"));
+        await applier.ApplyPendingAsync();
+
+        using var connection = await fixture.Connections.OpenConnectionAsync();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM NoteExternalChanges WHERE IsApplied = 1 AND RowBeforeJson IS NOT NULL;";
+        Assert.Equal(0L, Convert.ToInt64(await command.ExecuteScalarAsync()));
+    }
+
+    [Fact]
+    public async Task PurgeExpiredAppliedRowsAsync_DeletesOnlyNonCreateRowsOlderThan30Days_AcrossDstBoundary()
+    {
+        using var fixture = await NotesCacheFixture.CreateAsync();
+        var applier = Applier(fixture);
+
+        var cutoffUtc = new DateTime(2026, 4, 1, 12, 0, 0, DateTimeKind.Utc);
+        var expiredUtc = new DateTime(2026, 3, 8, 1, 30, 0, DateTimeKind.Utc); // US DST spring-forward day
+        var freshUtc = new DateTime(2026, 4, 2, 12, 0, 0, DateTimeKind.Utc);
+
+        using (var connection = await fixture.Connections.OpenConnectionAsync())
+        using (var cmd = connection.CreateCommand())
+        {
+            cmd.CommandText = """
+                INSERT INTO NoteExternalChanges (NoteId, Operation, ChangedAt, IsApplied) VALUES
+                    ($idCreate, 'create', $expired, 1),
+                    ($idUpdateOld, 'update', $expired, 1),
+                    ($idDeleteOld, 'delete', $expired, 1),
+                    ($idUpdateFresh, 'update', $fresh, 1),
+                    ($idUpdatePending, 'update', $expired, 0);
+                """;
+            cmd.Parameters.AddWithValue("$idCreate", Guid.NewGuid().ToString());
+            cmd.Parameters.AddWithValue("$idUpdateOld", Guid.NewGuid().ToString());
+            cmd.Parameters.AddWithValue("$idDeleteOld", Guid.NewGuid().ToString());
+            cmd.Parameters.AddWithValue("$idUpdateFresh", Guid.NewGuid().ToString());
+            cmd.Parameters.AddWithValue("$idUpdatePending", Guid.NewGuid().ToString());
+            cmd.Parameters.AddWithValue("$expired", NoteRepository.SerializeDateTime(expiredUtc));
+            cmd.Parameters.AddWithValue("$fresh", NoteRepository.SerializeDateTime(freshUtc));
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        var deleted = await applier.PurgeExpiredAppliedRowsAsync(cutoffUtc);
+        Assert.Equal(2, deleted);
+
+        using (var connection = await fixture.Connections.OpenConnectionAsync())
+        using (var cmd = connection.CreateCommand())
+        {
+            cmd.CommandText = "SELECT Operation, IsApplied FROM NoteExternalChanges ORDER BY Seq;";
+            using var reader = await cmd.ExecuteReaderAsync();
+            var remaining = new List<string>();
+            while (await reader.ReadAsync())
+            {
+                remaining.Add($"{reader.GetString(0)}:{reader.GetInt64(1)}");
+            }
+
+            Assert.Equal(new[] { "create:1", "update:1", "update:0" }, remaining);
+        }
+    }
 }

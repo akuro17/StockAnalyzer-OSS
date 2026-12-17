@@ -83,6 +83,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 SettingsConstants.Keys.Python => _serviceProvider.GetRequiredService<PythonSettingsViewModel>(),
                 SettingsConstants.Keys.AIPredictions => _serviceProvider.GetRequiredService<AIPredictionsSettingsViewModel>(),
                 SettingsConstants.Keys.Backtest => _serviceProvider.GetRequiredService<BacktestSettingsViewModel>(),
+                SettingsConstants.Keys.PairResearch => _serviceProvider.GetRequiredService<PairResearchSettingsViewModel>(),
                 SettingsConstants.Keys.McpServer => _serviceProvider.GetRequiredService<McpServerSettingsViewModel>(),
                 SettingsConstants.Keys.BacktestMcpServer => _serviceProvider.GetRequiredService<McpServerSettingsViewModel>(),
                 SettingsConstants.Keys.Performance => _serviceProvider.GetRequiredService<PerformanceSettingsViewModel>(),

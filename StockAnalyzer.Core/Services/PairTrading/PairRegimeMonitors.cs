@@ -18,7 +18,10 @@ internal readonly record struct RegimeMonitorEvaluation(
     bool RollingOuTriggered,
     int BetaDriftConsecutiveCount,
     int RollingEgConsecutiveCount,
-    int RollingOuConsecutiveCount);
+    int RollingOuConsecutiveCount,
+    PairRegimeObservationStatus BetaDriftStatus,
+    PairRegimeObservationStatus RollingEgStatus,
+    PairRegimeObservationStatus RollingOuStatus);
 
 /// <summary>
 /// Per-run independent stateful regime-break monitor set for opt-in backtest monitors:
@@ -148,20 +151,15 @@ internal sealed class PairRegimeMonitorSet
     {
         int debounce = _options.DebounceDays;
 
-        if (_options.EnableBetaDriftMonitor)
-        {
-            UpdateBetaDriftMonitor(currentBeta, formationBeta, debounce);
-        }
-
-        if (_options.EnableRollingEgMonitor)
-        {
-            UpdateRollingEgMonitor(seriesYValue, seriesXValue, debounce);
-        }
-
-        if (_options.EnableRollingOuMonitor)
-        {
-            UpdateRollingOuMonitor(spreadValue, debounce);
-        }
+        PairRegimeObservationStatus betaStatus = _options.EnableBetaDriftMonitor
+            ? UpdateBetaDriftMonitor(currentBeta, formationBeta, debounce)
+            : PairRegimeObservationStatus.Disabled;
+        PairRegimeObservationStatus egStatus = _options.EnableRollingEgMonitor
+            ? UpdateRollingEgMonitor(seriesYValue, seriesXValue, debounce)
+            : PairRegimeObservationStatus.Disabled;
+        PairRegimeObservationStatus ouStatus = _options.EnableRollingOuMonitor
+            ? UpdateRollingOuMonitor(spreadValue, debounce)
+            : PairRegimeObservationStatus.Disabled;
 
         return new RegimeMonitorEvaluation(
             IsRegimeBroken: IsRegimeBroken,
@@ -170,7 +168,8 @@ internal sealed class PairRegimeMonitorSet
             RollingOuTriggered: _rollingOuTriggered,
             BetaDriftConsecutiveCount: _betaDriftConsecutiveCount,
             RollingEgConsecutiveCount: _rollingEgConsecutiveCount,
-            RollingOuConsecutiveCount: _rollingOuConsecutiveCount);
+            RollingOuConsecutiveCount: _rollingOuConsecutiveCount,
+            BetaDriftStatus: betaStatus, RollingEgStatus: egStatus, RollingOuStatus: ouStatus);
     }
 
     /// <summary>
@@ -221,30 +220,30 @@ internal sealed class PairRegimeMonitorSet
         _rollingOuTriggered = false;
     }
 
-    private void UpdateBetaDriftMonitor(double? currentBeta, double? formationBeta, int debounce)
+    private PairRegimeObservationStatus UpdateBetaDriftMonitor(double? currentBeta, double? formationBeta, int debounce)
     {
         if (!currentBeta.HasValue || !formationBeta.HasValue)
         {
-            return;
+            return PairRegimeObservationStatus.InputUnavailable;
         }
 
         double betaNow = currentBeta.Value;
         double betaBase = formationBeta.Value;
         if (!double.IsFinite(betaNow) || !double.IsFinite(betaBase))
         {
-            return;
+            return PairRegimeObservationStatus.InputUnavailable;
         }
 
         double denom = Math.Abs(betaBase);
         if (denom <= FormationBetaZeroTolerance)
         {
-            return;
+            return PairRegimeObservationStatus.StatisticUnavailable;
         }
 
         double relativeDrift = Math.Abs(betaNow - betaBase) / denom;
         if (!double.IsFinite(relativeDrift))
         {
-            return;
+            return PairRegimeObservationStatus.StatisticUnavailable;
         }
 
         if (relativeDrift > _options.BetaDriftThreshold)
@@ -259,20 +258,22 @@ internal sealed class PairRegimeMonitorSet
         {
             _betaDriftConsecutiveCount = 0;
         }
+
+        return PairRegimeObservationStatus.Evaluated;
     }
 
-    private void UpdateRollingEgMonitor(double? seriesYValue, double? seriesXValue, int debounce)
+    private PairRegimeObservationStatus UpdateRollingEgMonitor(double? seriesYValue, double? seriesXValue, int debounce)
     {
         if (!seriesYValue.HasValue || !seriesXValue.HasValue)
         {
-            return;
+            return PairRegimeObservationStatus.InputUnavailable;
         }
 
         double yVal = seriesYValue.Value;
         double xVal = seriesXValue.Value;
         if (!double.IsFinite(yVal) || !double.IsFinite(xVal))
         {
-            return;
+            return PairRegimeObservationStatus.InputUnavailable;
         }
 
         double[] ringY = _egRingY!;
@@ -289,7 +290,7 @@ internal sealed class PairRegimeMonitorSet
 
         if (_egCount < window)
         {
-            return;
+            return PairRegimeObservationStatus.WarmingUp;
         }
 
         double[]? yBuffer = null;
@@ -315,7 +316,7 @@ internal sealed class PairRegimeMonitorSet
                 || !egResult.BonferroniPValue.Value.HasValue
                 || !double.IsFinite(egResult.BonferroniPValue.Value.Value))
             {
-                return;
+                return PairRegimeObservationStatus.StatisticUnavailable;
             }
 
             if (egResult.BonferroniPValue.Value.Value > _options.RollingEgPValueThreshold)
@@ -343,13 +344,15 @@ internal sealed class PairRegimeMonitorSet
                 ArrayPool<double>.Shared.Return(xBuffer);
             }
         }
+
+        return PairRegimeObservationStatus.Evaluated;
     }
 
-    private void UpdateRollingOuMonitor(double? spreadValue, int debounce)
+    private PairRegimeObservationStatus UpdateRollingOuMonitor(double? spreadValue, int debounce)
     {
         if (!spreadValue.HasValue || !double.IsFinite(spreadValue.Value))
         {
-            return;
+            return PairRegimeObservationStatus.InputUnavailable;
         }
 
         double[] ring = _ouRingSpread!;
@@ -364,7 +367,7 @@ internal sealed class PairRegimeMonitorSet
 
         if (_ouCount < window)
         {
-            return;
+            return PairRegimeObservationStatus.WarmingUp;
         }
 
         double[]? spreadBuffer = null;
@@ -379,7 +382,7 @@ internal sealed class PairRegimeMonitorSet
                 || !ouResult.Phi.Value.HasValue
                 || !double.IsFinite(ouResult.Phi.Value.Value))
             {
-                return;
+                return PairRegimeObservationStatus.StatisticUnavailable;
             }
 
             if (ouResult.Phi.Value.Value >= 1.0)
@@ -402,6 +405,8 @@ internal sealed class PairRegimeMonitorSet
                 ArrayPool<double>.Shared.Return(spreadBuffer);
             }
         }
+
+        return PairRegimeObservationStatus.Evaluated;
     }
 
     private static void CopyRingChronological(

@@ -24,7 +24,7 @@ namespace StockAnalyzer.Core.Services.Notes;
 public enum NoteWriteStatus
 {
     Created, AlreadyExists, Updated, Unchanged, Deleted, AlreadyDeleted,
-    NotFound, InTrash, Conflict, Forbidden, ImageTokenViolation, SchemaNotReady, Busy, Unavailable
+    NotFound, InTrash, Conflict, Forbidden, ImageTokenViolation, InvalidArgument, SchemaNotReady, Busy, Unavailable
 }
 
 /// <param name="Note">The stored Note for the successful statuses (<see cref="NoteWriteStatus.Created"/> to <see cref="NoteWriteStatus.AlreadyDeleted"/>), otherwise null.</param>
@@ -97,7 +97,14 @@ public sealed class NoteExternalWriteService : INoteExternalWriteService, INoteB
     }
 
     public Task<NoteWriteResult> CreateAsync(NoteCreateRequest request, string? clientName, CancellationToken ct = default)
-        => WriteAsync(async (connection, transaction) =>
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (Encoding.UTF8.GetByteCount(request.Body) > NoteRepository.BodyHardLimitUtf8Bytes)
+        {
+            return Task.FromResult(Failed(NoteWriteStatus.InvalidArgument));
+        }
+
+        return WriteAsync(async (connection, transaction) =>
         {
             var id = request.NoteId ?? Guid.NewGuid();
             var existing = await NoteRepository.ReadByIdAsync(connection, transaction, id, ct).ConfigureAwait(false);
@@ -127,9 +134,17 @@ public sealed class NoteExternalWriteService : INoteExternalWriteService, INoteB
             await AddJournalRowAsync(connection, transaction, id, CreateOperation, clientName, null, note.RelatedTicker, null, ct).ConfigureAwait(false);
             return await StoredAsync(connection, transaction, NoteWriteStatus.Created, id, ct).ConfigureAwait(false);
         }, ct);
+    }
 
     public Task<NoteWriteResult> UpdateAsync(NoteUpdateRequest request, string? clientName, CancellationToken ct = default)
-        => WriteAsync(async (connection, transaction) =>
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.Body is not null && Encoding.UTF8.GetByteCount(request.Body) > NoteRepository.BodyHardLimitUtf8Bytes)
+        {
+            return Task.FromResult(Failed(NoteWriteStatus.InvalidArgument));
+        }
+
+        return WriteAsync(async (connection, transaction) =>
         {
             var old = await NoteRepository.ReadByIdAsync(connection, transaction, request.NoteId, ct).ConfigureAwait(false);
             if (old is null) return Failed(NoteWriteStatus.NotFound);
@@ -154,6 +169,7 @@ public sealed class NoteExternalWriteService : INoteExternalWriteService, INoteB
             await AddJournalRowAsync(connection, transaction, old.Id, UpdateOperation, clientName, old.RelatedTicker, updated.RelatedTicker, old, ct).ConfigureAwait(false);
             return await StoredAsync(connection, transaction, NoteWriteStatus.Updated, old.Id, ct).ConfigureAwait(false);
         }, ct);
+    }
 
     public Task<NoteWriteResult> SoftDeleteAsync(Guid id, string expectedRevision, string? clientName, CancellationToken ct = default)
         => WriteAsync(async (connection, transaction) =>
@@ -341,6 +357,17 @@ public sealed class NoteExternalWriteService : INoteExternalWriteService, INoteB
                     item.NoteId,
                     NoteBulkItemStatus.Failed,
                     ErrorCode: item.PreValidationErrorCode));
+                continue;
+            }
+
+            if (Encoding.UTF8.GetByteCount(item.Body) > NoteRepository.BodyHardLimitUtf8Bytes)
+            {
+                itemResults.Add(new NoteBulkItemResult(
+                    index,
+                    item.NoteId,
+                    NoteBulkItemStatus.Failed,
+                    Reason: $"Note body exceeds the maximum allowed {NoteRepository.BodyHardLimitUtf8Bytes} UTF-8 bytes.",
+                    ErrorCode: NoteBulkWire.ErrorCodes.InvalidArgument));
                 continue;
             }
 

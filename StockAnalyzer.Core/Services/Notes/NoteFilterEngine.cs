@@ -27,12 +27,12 @@ public sealed record NoteFilterCriteria
     /// <summary>Tickers whose registered TickerMetadata.Tag matches any of the selected tag values (OR already resolved). Null = dimension inactive.</summary>
     public ImmutableHashSet<string>? RegisteredTagTickers { get; init; }
 
-    /// <summary>Tickers accumulated via the "銘柄" search box's multi-select chip UI (OR-matched,
+    /// <summary>Tickers accumulated via the ticker search box's multi-select chip UI (OR-matched,
     /// same contract as <see cref="ScopeTickers"/>/<see cref="RegisteredTagTickers"/>). Null = no
     /// Ticker chip selected.</summary>
     public ImmutableHashSet<string>? SelectedTickers { get; init; }
 
-    /// <summary>True when the user explicitly picked "銘柄なし" in the "銘柄" dropdown.</summary>
+    /// <summary>True when the user explicitly picked "No Ticker" in the ticker dropdown.</summary>
     public bool NoTickerOnly { get; init; }
 
     /// <summary>Inclusive lower bound evaluated against Note.CreatedAt (never UpdatedAt/ChartAnchorDate, spec 5.1).</summary>
@@ -59,6 +59,82 @@ public static class NoteFilterEngine
 {
     /// <summary>Evaluates whether a single Note satisfies every active dimension of <paramref name="criteria"/>.</summary>
     public static bool Matches(Note note, NoteFilterCriteria criteria)
+    {
+        if (!MatchesStructuralDimensions(note, criteria))
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrEmpty(criteria.SearchText) &&
+            note.Body.IndexOf(criteria.SearchText, StringComparison.OrdinalIgnoreCase) < 0)
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Zero-allocation overload evaluating structural dimensions of <paramref name="criteria"/>
+    /// together with raw (non-NFKC-normalized) pre-split <paramref name="searchTerms"/> under <paramref name="matchMode"/>.
+    /// <see cref="NoteFilterCriteria.SearchText"/> is ignored when using this overload; callers evaluating
+    /// NFKC-normalized query terms (e.g. v4 fallback) must normalize <see cref="Note.Body"/> via <c>NoteRowCodec.NormalizeBody</c>.
+    /// </summary>
+    public static bool Matches(
+        Note note,
+        NoteFilterCriteria criteria,
+        ReadOnlySpan<string> searchTerms,
+        NoteTextMatchMode matchMode)
+    {
+        if (!MatchesStructuralDimensions(note, criteria))
+        {
+            return false;
+        }
+
+        if (searchTerms.IsEmpty)
+        {
+            return true;
+        }
+
+        if (matchMode == NoteTextMatchMode.All)
+        {
+            for (int i = 0; i < searchTerms.Length; i++)
+            {
+                string term = searchTerms[i];
+                if (!string.IsNullOrEmpty(term) &&
+                    note.Body.IndexOf(term, StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        bool hasNonEmptyTerm = false;
+        for (int i = 0; i < searchTerms.Length; i++)
+        {
+            string term = searchTerms[i];
+            if (string.IsNullOrEmpty(term))
+            {
+                continue;
+            }
+
+            hasNonEmptyTerm = true;
+            if (note.Body.IndexOf(term, StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return true;
+            }
+        }
+
+        return !hasNonEmptyTerm;
+    }
+
+    /// <summary>Applies <see cref="Matches(Note, NoteFilterCriteria)"/> across a collection of Notes.</summary>
+    public static IEnumerable<Note> Filter(IEnumerable<Note> notes, NoteFilterCriteria criteria) =>
+        notes.Where(note => Matches(note, criteria));
+
+    private static bool MatchesStructuralDimensions(Note note, NoteFilterCriteria criteria)
     {
         if (!MatchesTickerScope(note, criteria.ScopeTickers))
         {
@@ -90,12 +166,6 @@ public static class NoteFilterEngine
             return false;
         }
 
-        if (!string.IsNullOrEmpty(criteria.SearchText) &&
-            note.Body.IndexOf(criteria.SearchText, StringComparison.OrdinalIgnoreCase) < 0)
-        {
-            return false;
-        }
-
         if (criteria.SelectedHashtag is not null &&
             !note.Hashtags.Contains(criteria.SelectedHashtag, StringComparer.Ordinal))
         {
@@ -104,10 +174,6 @@ public static class NoteFilterEngine
 
         return true;
     }
-
-    /// <summary>Applies <see cref="Matches"/> across a collection of Notes.</summary>
-    public static IEnumerable<Note> Filter(IEnumerable<Note> notes, NoteFilterCriteria criteria) =>
-        notes.Where(note => Matches(note, criteria));
 
     /// <summary>
     /// A ticker-scoped dimension (Watchlist/Portfolio/RegisteredTag) is inactive when its set is

@@ -18,6 +18,12 @@ internal readonly record struct BhFdrInput(PairCanonicalKey Pair, double RawPVal
 /// </summary>
 internal static class BhFdrKernel
 {
+    internal static int CompareInputs(BhFdrInput left, BhFdrInput right)
+    {
+        int comparison = left.RawPValue.CompareTo(right.RawPValue);
+        return comparison != 0 ? comparison : StringComparer.Ordinal.Compare(left.Pair.PairId, right.Pair.PairId);
+    }
+
     /// <summary>
     /// Applies Benjamini-Hochberg step-up q-value adjustment to <paramref name="inputs"/>
     /// at target false discovery rate <paramref name="alpha"/>.
@@ -68,17 +74,7 @@ internal static class BhFdrKernel
                 sorted[i] = item;
             }
 
-            sorted.Sort(
-                static (left, right) =>
-                {
-                    int cmp = left.RawPValue.CompareTo(right.RawPValue);
-                    if (cmp != 0)
-                    {
-                        return cmp;
-                    }
-
-                    return StringComparer.Ordinal.Compare(left.Pair.PairId, right.Pair.PairId);
-                });
+            sorted.Sort(CompareInputs);
 
             var results = new BhFdrResultItem[count];
             double runningMin = 1.0;

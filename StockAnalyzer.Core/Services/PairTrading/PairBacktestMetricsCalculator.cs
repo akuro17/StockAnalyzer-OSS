@@ -31,6 +31,13 @@ internal static class PairBacktestMetricsCalculator
     private const double TradingDaysPerYear = 252.0;
     private const double ZeroTolerance = 1e-12;
 
+    // Every caller seeds this peak with its validated positive initial capital.
+    internal static decimal AdvanceSignedDrawdown(decimal totalEquity, ref decimal peakEquity)
+    {
+        peakEquity = Math.Max(peakEquity, totalEquity);
+        return totalEquity / peakEquity - 1m;
+    }
+
     /// <summary>
     /// Computes aggregate PnL, drawdown, Sharpe, Sortino, win rate, profit factor, and turnover
     /// using caller-provided workspace return spans without heap allocations.
@@ -93,18 +100,10 @@ internal static class PairBacktestMetricsCalculator
             prevNet = netEquities[i];
 
             decimal totalEquity = capitalBase + netEquities[i];
-            if (totalEquity > peakEquity)
+            double dd = (double)AdvanceSignedDrawdown(totalEquity, ref peakEquity);
+            if (dd < maxDrawdown)
             {
-                peakEquity = totalEquity;
-            }
-
-            if (peakEquity > 0m)
-            {
-                double dd = (double)(totalEquity / peakEquity - 1m);
-                if (dd < maxDrawdown)
-                {
-                    maxDrawdown = dd;
-                }
+                maxDrawdown = dd;
             }
         }
 

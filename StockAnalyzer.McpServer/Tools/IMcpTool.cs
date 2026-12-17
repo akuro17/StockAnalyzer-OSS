@@ -72,6 +72,20 @@ internal interface IMcpTool
 }
 
 /// <summary>
+/// A tool whose return value may include volatile state that can only be published after its call wins.
+/// Preparing must not publish; completion is synchronous, and a refused envelope must not commit.
+/// </summary>
+internal interface IMcpStagedResultTool : IMcpTool
+{
+    Task<StagedToolResult> PrepareResultAsync(JsonElement arguments, CancellationToken cancellationToken);
+}
+
+internal delegate string CompleteStagedToolResult(
+    Func<string, (string Response, bool Accepted)> formatResponse, CancellationToken cancellationToken);
+
+internal sealed record StagedToolResult(string StructuredJson, CompleteStagedToolResult? Complete = null);
+
+/// <summary>
 /// User-data write tools enabled by dedicated write flags (<c>--enable-notes-write</c>, <c>--enable-portfolio-write</c>, <c>--enable-chart-export</c>).
 /// They are governed by their opt-in flag alone: <c>--toolset</c> keeps them and an analysis cannot attach them to a discussion.
 /// </summary>

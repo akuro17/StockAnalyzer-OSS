@@ -693,11 +693,7 @@ internal static partial class PairTradingMcpMapper
         int? decimalPlaces)
     {
         writer.WriteStartObject();
-        writer.WriteString("asOfDate", ToolJson.FormatDate(response.AsOfDate));
-        writer.WriteNumber("evaluatedSymbolCount", response.EvaluatedSymbolCount);
-        writer.WriteNumber("preFilterPairCount", response.PreFilterPairCount);
-        writer.WriteNumber("evaluatedPairCount", response.EvaluatedPairCount);
-        writer.WriteNumber("significantPairCount", response.SignificantPairCount);
+        WritePairScreenSummary(writer, response);
         writer.WriteBoolean("isTruncated", response.IsTruncated);
         if (!string.IsNullOrWhiteSpace(response.ResultHandleId))
         {
@@ -719,12 +715,60 @@ internal static partial class PairTradingMcpMapper
 
         writer.WriteEndArray();
 
-        writer.WriteStartObject("excludedReasonCounts");
-        if (response.ExcludedReasonCounts is { Count: > 0 } excluded)
+        WritePairReasonCounts(writer, "excludedReasonCounts", response.ExcludedReasonCounts);
+        if (response.FrozenBy is { } diagnostics)
         {
-            var entries = new KeyValuePair<string, int>[excluded.Count];
+            WriteFrozenBy(writer, diagnostics);
+        }
+
+        WriteWarnings(writer, response.Warnings, maxWarnings);
+        WriteDisclaimer(writer);
+        writer.WriteEndObject();
+    }
+
+    private static void WritePairScreenSummary(Utf8JsonWriter writer, PairScreenResponse response)
+    {
+        writer.WriteString("asOfDate", ToolJson.FormatDate(response.AsOfDate));
+        writer.WriteNumber("evaluatedSymbolCount", response.EvaluatedSymbolCount);
+        writer.WriteNumber("preFilterPairCount", response.PreFilterPairCount);
+        writer.WriteNumber("evaluatedPairCount", response.EvaluatedPairCount);
+        writer.WriteNumber("significantPairCount", response.SignificantPairCount);
+    }
+
+    internal static void WritePairScreenPage(Utf8JsonWriter writer, PairScreenResponse response, string handle,
+        int offset, int limit, int retained, int returned, int maxWarnings)
+    {
+        writer.WriteStartObject();
+        writer.WriteString("handleId", handle);
+        WritePairScreenSummary(writer, response);
+        writer.WriteNumber("retainedCount", retained);
+        writer.WriteNumber("returnedCount", returned);
+        writer.WriteBoolean("originalIsTruncated", response.IsTruncated);
+        writer.WriteNumber("offset", offset);
+        writer.WriteNumber("limit", limit);
+        int end = offset + returned;
+        writer.WriteBoolean("hasMoreRetained", end < retained);
+        writer.WriteStartArray("candidates");
+        for (int i = offset; i < end; i++)
+        {
+            WritePairScreenCandidate(writer, response.Candidates[i], decimalPlaces: null);
+        }
+
+        writer.WriteEndArray();
+        WriteWarnings(writer, response.Warnings, maxWarnings);
+        WriteDisclaimer(writer);
+        writer.WriteEndObject();
+    }
+
+    private static void WritePairReasonCounts(Utf8JsonWriter writer, string name,
+        ImmutableDictionary<string, int> counts)
+    {
+        writer.WriteStartObject(name);
+        if (counts is { Count: > 0 })
+        {
+            var entries = new KeyValuePair<string, int>[counts.Count];
             int idx = 0;
-            foreach (KeyValuePair<string, int> kv in excluded)
+            foreach (KeyValuePair<string, int> kv in counts)
             {
                 entries[idx++] = kv;
             }
@@ -737,9 +781,56 @@ internal static partial class PairTradingMcpMapper
         }
 
         writer.WriteEndObject();
+    }
 
-        WriteWarnings(writer, response.Warnings, maxWarnings);
-        WriteDisclaimer(writer);
+    private static void WriteFrozenBy(Utf8JsonWriter writer, FrozenByScreenReport report)
+    {
+        writer.WriteStartObject("frozenBy");
+        writer.WriteString("familyPolicy", report.FamilyPolicy);
+        writer.WriteString("familySha256", report.FamilySha256);
+        writer.WriteNumber("familySize", report.FamilySize);
+        writer.WriteNumber("attemptedCount", report.AttemptedCount);
+        writer.WriteNumber("validCount", report.ValidCount);
+        writer.WriteNumber("unassessedCount", report.UnassessedCount);
+        writer.WriteNumber("numericalThresholdPassCount", report.NumericalThresholdPassCount);
+        writer.WriteNumber("exploratoryBhPassCount", report.ExploratoryBhPassCount);
+        WriteFiniteDouble(writer, "alpha", report.Alpha, decimalPlaces: null);
+        WriteFiniteDouble(writer, "harmonicFactor", report.HarmonicFactor, decimalPlaces: null);
+        writer.WriteString("numericalStatus", report.NumericalStatus);
+        writer.WriteString("guaranteeStatus", report.GuaranteeStatus);
+        writer.WriteNumber("returnedRows", report.Rows.Length);
+        writer.WriteBoolean("areRowsCapped", report.AreRowsCapped);
+        WritePairReasonCounts(writer, "preFamilyExclusions", report.PreFamilyExclusions);
+        WritePairReasonCounts(writer, "unassessedReasonCounts", report.UnassessedReasonCounts);
+        writer.WriteStartArray("rows");
+        foreach (FrozenByScreenRow row in report.Rows)
+        {
+            writer.WriteStartObject();
+            writer.WriteString("pairId", row.Pair.PairId);
+            writer.WriteString("symbolA", row.Pair.SymbolA);
+            writer.WriteString("symbolB", row.Pair.SymbolB);
+            writer.WriteBoolean("attempted", row.Attempted);
+            writer.WriteString("unassessedReason", row.UnassessedReason);
+            if (row.Rank is { } rank) writer.WriteNumber("rank", rank);
+            else writer.WriteNull("rank");
+            if (row.RawPValue is { } raw) WriteFiniteDouble(writer, "rawPValue", raw, decimalPlaces: null);
+            else writer.WriteNull("rawPValue");
+            if (row.AdjustedQValue is { } q) WriteFiniteDouble(writer, "adjustedQValue", q, decimalPlaces: null);
+            else writer.WriteNull("adjustedQValue");
+            if (row.MeetsNumericalByThreshold is { } passes) writer.WriteBoolean("meetsNumericalByThreshold", passes);
+            else writer.WriteNull("meetsNumericalByThreshold");
+            writer.WriteString("selectedTestDirection", row.SelectedTestDirection?.ToString());
+            writer.WriteString("diagnosticResidualDirection", row.DiagnosticResidualDirection?.ToString());
+            if (row.EgKpssEvidenceConflict is { } conflict) writer.WriteBoolean("egKpssEvidenceConflict", conflict);
+            else writer.WriteNull("egKpssEvidenceConflict");
+            if (row.EgLagYOnX is { } yLag) writer.WriteNumber("egLagYOnX", yLag);
+            if (row.EgLagXOnY is { } xLag) writer.WriteNumber("egLagXOnY", xLag);
+            if (row.PrecheckA is { } preA) WriteUnitRootPrecheck(writer, "precheckA", preA, decimalPlaces: null);
+            if (row.PrecheckB is { } preB) WriteUnitRootPrecheck(writer, "precheckB", preB, decimalPlaces: null);
+            writer.WriteEndObject();
+        }
+
+        writer.WriteEndArray();
         writer.WriteEndObject();
     }
 

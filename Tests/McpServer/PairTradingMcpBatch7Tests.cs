@@ -24,6 +24,8 @@ public sealed class PairTradingMcpBatch7Tests
 
         public Func<PairRiskEvaluationRequest, CancellationToken, Task<PairRiskEvaluationResponse>>? RiskHandler { get; set; }
 
+        public Func<PairScreenRequest, CancellationToken, Task<PairScreenResponse>>? ScreenHandler { get; set; }
+
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
             if (targetMethod is null)
@@ -55,6 +57,12 @@ public sealed class PairTradingMcpBatch7Tests
                 }
 
                 return RiskHandler(riskRequest, riskCt);
+            }
+
+            if (targetMethod.Name == nameof(IReadOnlyStockAnalyzerGateway.RunPairScreeningAsync)
+                && args is { Length: 2 } && args[0] is PairScreenRequest screen && args[1] is CancellationToken screenCt)
+            {
+                return (ScreenHandler ?? throw new NotSupportedException("ScreenHandler was not configured."))(screen, screenCt);
             }
 
             throw new NotSupportedException($"Unexpected gateway invocation: {targetMethod.Name}");
@@ -104,6 +112,72 @@ public sealed class PairTradingMcpBatch7Tests
             ResultHandleId: null,
             ExcludedReasonCounts: ImmutableDictionary<string, int>.Empty,
             Warnings: ImmutableArray<string>.Empty);
+    }
+
+    [Fact]
+    public async Task ScreenFrozenByIsOptInUnroundedAndNotStoredInTheLegacyHandle()
+    {
+        (IReadOnlyStockAnalyzerGateway gateway, FakePairGatewayProxy proxy) = CreateFakeGateway();
+        PairScreenRequest? captured = null;
+        var store = new PairScreeningResultStore();
+        var tool = new ScreenCointegratedPairsTool(gateway, new McpLimits(), store);
+        proxy.ScreenHandler = (request, _) =>
+        {
+            captured = request;
+            PairScreenResponse response = CreateSampleScreenResponse(new DateOnly(2026, 3, 27), 2);
+            if (request.FrozenByDiagnostics is not null)
+            {
+                var pairA = PairCanonicalKey.Create("7203-T", "7267-T");
+                var pairB = PairCanonicalKey.Create("7203-T", "7201-T");
+                response = response with
+                {
+                    FrozenBy = new("CANONICAL_PAIRS_CURRENT_METADATA_PREFILTER", new string('a', 64),
+                        3, 2, 1, 2, 1, 1, 0.05, 11.0 / 6.0, "NUMERICAL_DIAGNOSTIC_ONLY",
+                        "NOT_ESTABLISHED_PIT_OR_MARGINAL_VALIDITY", ImmutableDictionary<string, int>.Empty,
+                        ImmutableDictionary<string, int>.Empty.Add("BY_UNASSESSED", 2),
+                        [new(pairA, true, null, 1, 0.001, 0.0055, true, EngleGrangerDirection.XOnY,
+                            EngleGrangerDirection.YOnX, false, null, null, 2, 1),
+                         new(pairB, false, "BY_UNASSESSED", null, null, null, null, null, null, null,
+                             null, null, null, null)], true),
+                };
+            }
+
+            return Task.FromResult(response);
+        };
+
+        string omitted = await tool.InvokeAsync(ParseJson("""{"symbols":["7203-T","7267-T"]}"""), CancellationToken.None);
+        Assert.Null(captured!.FrozenByDiagnostics);
+        string disabled = await tool.InvokeAsync(ParseJson("""{"symbols":["7203-T","7267-T"],"includeFrozenByDiagnostics":false}"""), CancellationToken.None);
+        Assert.Equal(omitted, disabled);
+        Assert.False(ParseJson(omitted).TryGetProperty("frozenBy", out _));
+
+        JsonElement parsed = ParseJson(await tool.InvokeAsync(ParseJson(
+            """{"symbols":["7203.T","7203-T","7267-T"],"includeFrozenByDiagnostics":true,"maxReturnedPairs":2,"decimalPlaces":0,"storeResult":true}"""),
+            CancellationToken.None));
+        Assert.Equal(new FrozenByScreenOptions(1225, 2), captured!.FrozenByDiagnostics);
+        Assert.Collection(captured.Symbols, first => Assert.Equal("7203-T", first), second => Assert.Equal("7267-T", second));
+        JsonElement by = parsed.GetProperty("frozenBy");
+        Assert.Equal(3, by.GetProperty("familySize").GetInt32());
+        Assert.Equal(1, by.GetProperty("validCount").GetInt32());
+        Assert.Equal("NOT_ESTABLISHED_PIT_OR_MARGINAL_VALIDITY", by.GetProperty("guaranteeStatus").GetString());
+        Assert.Equal(0.001, by.GetProperty("rows")[0].GetProperty("rawPValue").GetDouble());
+        Assert.Equal(0.0055, by.GetProperty("rows")[0].GetProperty("adjustedQValue").GetDouble());
+        Assert.Equal(JsonValueKind.Null, by.GetProperty("rows")[1].GetProperty("rawPValue").ValueKind);
+        Assert.Equal(JsonValueKind.Null, by.GetProperty("rows")[1].GetProperty("rank").ValueKind);
+        Assert.Equal(JsonValueKind.Null, by.GetProperty("rows")[1].GetProperty("meetsNumericalByThreshold").ValueKind);
+        Assert.True(store.TryGet(parsed.GetProperty("resultHandleId").GetString(), out var cached));
+        Assert.Null(cached!.FrozenBy);
+        Assert.Equal(1, parsed.GetProperty("significantPairCount").GetInt32());
+    }
+
+    [Fact]
+    public async Task ScreenFrozenByRejectsWrongOptInTypeBeforeServiceCall()
+    {
+        (IReadOnlyStockAnalyzerGateway gateway, FakePairGatewayProxy _) = CreateFakeGateway();
+        var tool = new ScreenCointegratedPairsTool(gateway, new McpLimits(), new PairScreeningResultStore());
+        ToolException result = await Assert.ThrowsAsync<ToolException>(() => tool.InvokeAsync(ParseJson(
+            """{"symbols":["7203-T","7267-T"],"includeFrozenByDiagnostics":"true"}"""), CancellationToken.None));
+        Assert.Equal(ToolErrorCodes.InvalidArgument, result.Code);
     }
 
     private static PairSpreadAnalysisResponse CreateSampleSpreadResponse(ImmutableArray<string>? warnings = null)

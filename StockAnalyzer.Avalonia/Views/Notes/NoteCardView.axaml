@@ -332,8 +332,8 @@
                         <Button.Flyout>
                             <MenuFlyout>
                                 <MenuItem Header="{l:Localize Note_EditButton}" Command="{Binding EditCommand}" ToolTip.Tip="{Binding StorageDisabledToolTip}" ToolTip.ShowOnDisabled="True"/>
-                                <MenuItem Header="{Binding PinButtonLabel}" Command="{Binding TogglePinnedCommand}"/>
-                                <MenuItem Header="{l:Localize Note_DeleteButton}" Command="{Binding DeleteCommand}"/>
+                                <MenuItem Header="{Binding PinButtonLabel}" Command="{Binding TogglePinnedCommand}" ToolTip.Tip="{Binding StorageDisabledToolTip}" ToolTip.ShowOnDisabled="True"/>
+                                <MenuItem Header="{l:Localize Note_DeleteButton}" Command="{Binding DeleteCommand}" ToolTip.Tip="{Binding StorageDisabledToolTip}" ToolTip.ShowOnDisabled="True"/>
                             </MenuFlyout>
                         </Button.Flyout>
                     </Button>
@@ -368,3 +368,4 @@
         </Panel>
     </Grid>
 </UserControl>
+

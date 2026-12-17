@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using StockAnalyzer.Core.Models;
 
 namespace StockAnalyzer.Core.MathUtils;
@@ -34,6 +35,8 @@ public readonly struct WindowMoments
     /// resolves about 2e-16 of a value, so 1e-12 keeps four orders of magnitude of margin and no real series varies by less). Owner decision D-3 = A of the peer-review follow-up.
     /// </summary>
     public const double SeriesRelativeFlatEpsilon = 1e-12;
+
+    private const int CancellationBatchSize = 256;
 
     private readonly FlatWindowRule _rule;
 
@@ -94,40 +97,63 @@ public readonly struct WindowMoments
     /// <summary>
     /// Computes the moments of <paramref name="window"/>. False (and a default value) for an empty window or when any element is NaN or infinite, or when a power sum overflows.
     /// </summary>
-    public static bool TryCompute(ReadOnlySpan<double> window, FlatWindowRule rule, out WindowMoments moments)
+    public static bool TryCompute(ReadOnlySpan<double> window, FlatWindowRule rule, out WindowMoments moments) =>
+        TryComputeCancellable(window, rule, out moments, default);
+
+    internal static bool TryComputeCancellable(ReadOnlySpan<double> window, FlatWindowRule rule,
+        out WindowMoments moments, CancellationToken cancellationToken)
     {
         moments = default;
+        cancellationToken.ThrowIfCancellationRequested();
         int n = window.Length;
         if (n == 0)
         {
             return false;
         }
 
+        // A legacy call takes a single batch; cancellable callers poll without changing the sum order.
+        int batchSize = cancellationToken.CanBeCanceled ? CancellationBatchSize : n;
         double sum = 0.0;
-        for (int i = 0; i < n; i++)
+        for (int start = 0; start < n;)
         {
-            double value = window[i];
-            if (!double.IsFinite(value))
+            cancellationToken.ThrowIfCancellationRequested();
+            int end = start + Math.Min(batchSize, n - start);
+            for (int i = start; i < end; i++)
             {
-                return false;
+                double value = window[i];
+                if (!double.IsFinite(value))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return false;
+                }
+
+                sum += value;
             }
 
-            sum += value;
+            start = end;
         }
 
         double mean = sum / n;
         double m2 = 0.0;
         double m3 = 0.0;
         double m4 = 0.0;
-        for (int i = 0; i < n; i++)
+        for (int start = 0; start < n;)
         {
-            double deviation = window[i] - mean;
-            double square = deviation * deviation;
-            m2 += square;
-            m3 += square * deviation;
-            m4 += square * square;
+            cancellationToken.ThrowIfCancellationRequested();
+            int end = start + Math.Min(batchSize, n - start);
+            for (int i = start; i < end; i++)
+            {
+                double deviation = window[i] - mean;
+                double square = deviation * deviation;
+                m2 += square;
+                m3 += square * deviation;
+                m4 += square * square;
+            }
+
+            start = end;
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         if (!double.IsFinite(mean) || !double.IsFinite(m2) || !double.IsFinite(m3) || !double.IsFinite(m4))
         {
             return false;

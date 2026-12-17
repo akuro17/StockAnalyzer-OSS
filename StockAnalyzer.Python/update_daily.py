@@ -13,6 +13,11 @@ from symbol_validator import (
     resolve_parquet_path,
     validate_and_canonicalize_ticker,
 )
+from pair_daily_basis_evidence import (
+    create_daily_parquet_stage,
+    prepare_unverified_evidence,
+    publish_unverified_evidence,
+)
 from update_metadata import normalize_metadata_last_updated
 from user_series_guard import split_user_series, warn_protected
 import argparse
@@ -319,7 +324,8 @@ def validate_resync_file(path, stored_dates):
     return problems
 
 
-def _update_ticker_impl(provider, symbol, delay=None, start_period=5, full_history=False, force_period=False):
+def _update_ticker_impl(provider, symbol, delay=None, start_period=5, full_history=False, force_period=False,
+                        pair_basis_evidence=False):
     canonical = validate_and_canonicalize_ticker(symbol, auto_suffix_japanese_code=True)
     if canonical is None:
         logging.error(f"Skipping invalid ticker symbol: {symbol!r}")
@@ -390,8 +396,9 @@ def _update_ticker_impl(provider, symbol, delay=None, start_period=5, full_histo
 
     df_combined = df_combined.filter(pl.col("date").is_not_null() & pl.col("close").is_not_null())
 
+    tmp_path = None
     try:
-        tmp_path = f"{file_path}.tmp"
+        tmp_path = create_daily_parquet_stage(file_path) if pair_basis_evidence else f"{file_path}.tmp"
         df_combined.write_parquet(tmp_path, compression="zstd")
         if resync_stored_dates is not None:
             problems = validate_resync_file(tmp_path, resync_stored_dates)
@@ -399,6 +406,18 @@ def _update_ticker_impl(provider, symbol, delay=None, start_period=5, full_histo
                 logging.warning(f"{symbol}: Split resync skipped: written file failed validation ({'; '.join(problems)}); stored file left unchanged")
                 os.remove(tmp_path)
                 return False, 0
+        evidence = None
+        if pair_basis_evidence:
+            try:
+                uses_yahoo = isinstance(provider, StockDataProvider)
+                client_version = getattr(provider.yf, "__version__", None) if uses_yahoo else None
+                dates = df_combined["date"]
+                evidence = prepare_unverified_evidence(
+                    tmp_path, symbol, dates.min(), dates.max(), len(df_combined),
+                    uses_yahoo_adapter=uses_yahoo, client_version=client_version,
+                )
+            except (OSError, ValueError):
+                logging.warning("%s: Pair basis evidence unavailable (capture failed).", symbol)
         try:
             os.replace(tmp_path, file_path)
         except PermissionError as e:
@@ -408,6 +427,11 @@ def _update_ticker_impl(provider, symbol, delay=None, start_period=5, full_histo
             logging.warning(f"{symbol}: Split resync skipped: stored file is in use ({e}); stored file left unchanged")
             os.remove(tmp_path)
             return False, 0
+        if evidence is not None:
+            try:
+                publish_unverified_evidence(file_path, evidence)
+            except (OSError, ValueError):
+                logging.warning("%s: Pair basis evidence unavailable (publication failed).", symbol)
         logging.info(f"{symbol}: {action} successfully (Atomic). Total rows: {len(df_combined)}")
         remove_legacy_alias_file(existing_daily_path, file_path, logging)
 
@@ -444,7 +468,7 @@ def _update_ticker_impl(provider, symbol, delay=None, start_period=5, full_histo
         return True, invalid_bars_count
     except Exception as e:
         logging.error(f"{symbol}: Failed to write parquet: {e}")
-        if os.path.exists(tmp_path):
+        if tmp_path is not None and os.path.exists(tmp_path):
             os.remove(tmp_path)
         raise
 
@@ -467,6 +491,8 @@ def main():
     parser.add_argument("--start-period", type=int, default=5, help="Lookback period in years if no existing data and full history is false.")
     parser.add_argument("--full-history", action="store_true", help="Download max period if no existing data.")
     parser.add_argument("--force-period", action="store_true", help="Force download anew within lookback period range without incremental sync.")
+    parser.add_argument("--pair-basis-evidence", action="store_true",
+                        help="Record unverified Pair Trading basis provenance beside updated daily Parquet.")
     args = parser.parse_args()
 
     ensure_directories()
@@ -507,6 +533,7 @@ def main():
                 start_period=args.start_period,
                 full_history=args.full_history,
                 force_period=args.force_period,
+                pair_basis_evidence=args.pair_basis_evidence,
             )
             if updated:
                 tickers_updated += 1

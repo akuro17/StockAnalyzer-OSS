@@ -26,6 +26,7 @@ public static class SettingsConstants
         public const string Python = "Python";
         public const string AIPredictions = "AIPredictions";
         public const string Backtest = "Backtest";
+        public const string PairResearch = "PairResearch";
         public const string McpServer = "McpServer";
         public const string BacktestMcpServer = "Backtest.McpServer";
         public const string Performance = "Performance";
@@ -63,6 +64,7 @@ public static class SettingsConstants
         new(Keys.Python, "Settings_Python", "SettingsPythonIcon"),
         new(Keys.AIPredictions, "Settings_AIPredictions", "SettingsAdvIcon"),
         new(Keys.Backtest, "Settings_Backtest", "SettingsBacktestIcon"),
+        new(Keys.PairResearch, "Settings_PairResearch", "SettingsBacktestIcon"),
         new(Keys.McpServer, "Settings_McpServer", "SettingsBacktestIcon"),
         new(Keys.TrainingWizard, "Settings_TrainingWizard", "SettingsAdvIcon"),
         new(Keys.Tickers, "Settings_Tickers", "SettingsTickersIcon"),

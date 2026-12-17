@@ -525,10 +525,19 @@ internal sealed class ToolExecutor : IDisposable
         CancellationToken callToken = callCancellation.Token;
         CancellationToken timeoutToken = default;
         CancellationToken executionToken = default;
+        var stagedResponseFinished = registered.Tool is IMcpStagedResultTool
+            ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+        long executionStarted = 0;
+        TimeSpan executionBudget = TimeSpan.FromSeconds(timeoutSeconds);
         Task<ToolOutput> work;
         try
         {
-            timeout = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds), _timeProvider);
+            if (stagedResponseFinished is not null)
+            {
+                executionStarted = _timeProvider.GetTimestamp();
+            }
+
+            timeout = new CancellationTokenSource(executionBudget, _timeProvider);
             execution = CancellationTokenSource.CreateLinkedTokenSource(callToken, timeout.Token);
 
             // Read once, before the work starts: the continuation below disposes `execution`, `timeout`, and `callCancellation`
@@ -539,9 +548,15 @@ internal sealed class ToolExecutor : IDisposable
 
             work = Task.Run(() => InvokeToolAsync(registered.Tool, arguments, executionToken));
             _ = work.ContinueWith(
-                finished =>
+                async finished =>
                 {
                     _ = finished.Exception; // observed: an abandoned call must not raise an unobserved-task event
+                    if (stagedResponseFinished is not null)
+                    {
+                        // Keep the turn, cancellation registration and timer alive until the accepted result is finalized.
+                        await stagedResponseFinished.Task.ConfigureAwait(false);
+                    }
+
                     try
                     {
                         execution.Dispose();
@@ -579,7 +594,7 @@ internal sealed class ToolExecutor : IDisposable
                 },
                 CancellationToken.None,
                 TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default);
+                TaskScheduler.Default).Unwrap();
             cleanupTransferred = true;
         }
         finally
@@ -614,7 +629,35 @@ internal sealed class ToolExecutor : IDisposable
         try
         {
             ToolOutput output = await work.WaitAsync(executionToken).ConfigureAwait(false);
-            return SuccessResult(registered.Tool, output, outcome, effectiveFormat, effectiveMaxTokens);
+            if (output.Complete is null)
+            {
+                return SuccessResult(registered.Tool, output, outcome, effectiveFormat, effectiveMaxTokens);
+            }
+
+            // A timed-out worker can finish preparation, but only this successful waiter may publish.
+            var stagedOutcome = new CallOutcome();
+            string response = output.Complete(structuredJson =>
+            {
+                executionToken.ThrowIfCancellationRequested();
+                if (_timeProvider.GetElapsedTime(executionStarted) >= executionBudget)
+                {
+                    return (Fail(stagedOutcome, ExecutionTimeout(registered.Tool, timeoutSeconds),
+                        effectiveFormat, effectiveMaxTokens), false);
+                }
+
+                string formatted = SuccessResult(registered.Tool, new ToolOutput(structuredJson, null), stagedOutcome,
+                    effectiveFormat, effectiveMaxTokens);
+                executionToken.ThrowIfCancellationRequested();
+                if (_timeProvider.GetElapsedTime(executionStarted) >= executionBudget)
+                {
+                    return (Fail(stagedOutcome, ExecutionTimeout(registered.Tool, timeoutSeconds),
+                        effectiveFormat, effectiveMaxTokens), false);
+                }
+
+                return (formatted, stagedOutcome.Value == ToolCallOutcomes.Ok);
+            }, executionToken);
+            outcome.Value = stagedOutcome.Value;
+            return response;
         }
         catch (OperationCanceledException)
         {
@@ -660,10 +703,7 @@ internal sealed class ToolExecutor : IDisposable
                 return null;
             }
 
-            return Fail(outcome, new ToolException(
-                ToolErrorCodes.ExecutionTimeout,
-                $"The tool did not finish within {timeoutSeconds} seconds.",
-                hint: registered.Tool.TimeoutHint ?? "Request less data or a narrower window."), effectiveFormat, effectiveMaxTokens);
+            return Fail(outcome, ExecutionTimeout(registered.Tool, timeoutSeconds), effectiveFormat, effectiveMaxTokens);
         }
         catch (ToolException error)
         {
@@ -694,7 +734,16 @@ internal sealed class ToolExecutor : IDisposable
             _log.Error($"Tool '{registered.Tool.Name}' failed: {error}");
             return Fail(outcome, new ToolException(ToolErrorCodes.InternalError, ToolErrorCodes.UnexpectedErrorMessage), effectiveFormat, effectiveMaxTokens);
         }
+        finally
+        {
+            stagedResponseFinished?.TrySetResult();
+        }
     }
+
+    private static ToolException ExecutionTimeout(IMcpTool tool, int timeoutSeconds) => new(
+        ToolErrorCodes.ExecutionTimeout,
+        $"The tool did not finish within {timeoutSeconds} seconds.",
+        hint: tool.TimeoutHint ?? "Request less data or a narrower window.");
 
     /// <summary>Records the error code as the outcome of the call and builds the error result.</summary>
     private string Fail(CallOutcome outcome, ToolException error, McpResponseFormat? responseFormatOverride = null, int? maxResponseTokensOverride = null)
@@ -867,7 +916,7 @@ internal sealed class ToolExecutor : IDisposable
     }
 
     /// <summary>What a tool returned: the structured JSON and, for an <see cref="IMcpImageTool"/>, the PNG bytes of its image block.</summary>
-    private sealed record ToolOutput(string StructuredJson, byte[]? Png);
+    private sealed record ToolOutput(string StructuredJson, byte[]? Png, CompleteStagedToolResult? Complete = null);
 
     private static async Task<ToolOutput> InvokeToolAsync(IMcpTool tool, JsonElement arguments, CancellationToken cancellationToken)
     {
@@ -875,6 +924,12 @@ internal sealed class ToolExecutor : IDisposable
         {
             ToolImageResult image = await imageTool.InvokeImageAsync(arguments, cancellationToken).ConfigureAwait(false);
             return new ToolOutput(image.StructuredJson, image.Png);
+        }
+
+        if (tool is IMcpStagedResultTool stagedTool)
+        {
+            StagedToolResult staged = await stagedTool.PrepareResultAsync(arguments, cancellationToken).ConfigureAwait(false);
+            return new ToolOutput(staged.StructuredJson, null, staged.Complete);
         }
 
         return new ToolOutput(await tool.InvokeAsync(arguments, cancellationToken).ConfigureAwait(false), null);

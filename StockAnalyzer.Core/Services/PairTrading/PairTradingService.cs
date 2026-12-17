@@ -3,10 +3,12 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using StockAnalyzer.Core.MathUtils.PairTrading;
+using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.PairTrading;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.ReadOnly;
@@ -79,6 +81,29 @@ public sealed class PairTradingService : IPairTradingService
 
         // Validate all symbols (including single-symbol inputs) before any I/O or early exit.
         List<string> symbols = NormalizeDistinctSymbols(request.Symbols);
+        FrozenByScreenOptions? byOptions = request.FrozenByDiagnostics;
+        if (byOptions is not null)
+        {
+            // The strict family cannot count two spellings of one hypothesis.
+            // The MCP entry canonicalizes and deduplicates before reaching Core.
+            // Do not silently change the legacy universe for direct Core callers.
+            foreach (string symbol in symbols)
+            {
+                if (!TickerSymbol.TryCanonicalizeNonSynthetic(symbol, out string canonical)
+                    || !string.Equals(symbol, canonical, StringComparison.Ordinal))
+                {
+                    throw new ArgumentException("Frozen BY diagnostics require canonical non-synthetic ticker symbols.", nameof(request));
+                }
+            }
+
+            if (byOptions.MaxFamilySize is < 1 or > FrozenByScreenOptions.MaximumFamilyCapacity
+                || byOptions.MaxReturnedRows < 1 || byOptions.MaxReturnedRows > FrozenByScreenOptions.MaximumFamilyCapacity
+                || (long)symbols.Count * (symbols.Count - 1) / 2 > byOptions.MaxFamilySize)
+            {
+                throw new ArgumentOutOfRangeException(nameof(request), "Invalid or exceeded frozen BY diagnostic budgets.");
+            }
+        }
+
         var excludedCounts = new Dictionary<string, int>(StringComparer.Ordinal);
         var warnings = new List<string>();
         AddUniqueWarning(warnings, SurvivorshipBiasWarning);
@@ -102,10 +127,15 @@ public sealed class PairTradingService : IPairTradingService
                 IsTruncated: false,
                 ResultHandleId: null,
                 ExcludedReasonCounts: excludedCounts.ToImmutableDictionary(StringComparer.Ordinal),
-                Warnings: warnings.ToImmutableArray());
+                Warnings: warnings.ToImmutableArray())
+            {
+                FrozenBy = byOptions is null ? null : new FrozenByScreenCollector(
+                    ImmutableArray<PairCanonicalKey>.Empty, ImmutableDictionary<string, int>.Empty)
+                    .Build(request.BhFdrAlpha, byOptions.MaxReturnedRows, 0, cancellationToken),
+            };
         }
 
-        var rawBarsBySymbol = new Dictionary<string, ImmutableArray<PairRawBar>>(symbols.Count, StringComparer.Ordinal);
+        var rawBarsBySymbol = new Dictionary<string, PairBasisRead>(symbols.Count, StringComparer.Ordinal);
         var metadataBySymbol = new Dictionary<string, TickerMetadata?>(symbols.Count, StringComparer.Ordinal);
         var hasCaBySymbol = new Dictionary<string, bool>(symbols.Count, StringComparer.Ordinal);
         DateOnly? latestObservedDate = null;
@@ -114,17 +144,14 @@ public sealed class PairTradingService : IPairTradingService
         {
             cancellationToken.ThrowIfCancellationRequested();
             string symbol = symbols[i];
-            ImmutableArray<PairRawBar> rawBars = await ReadRawBarsNormalizedAsync(
-                symbol,
-                startDate: null,
-                endDate: request.AsOfDate,
-                cancellationToken).ConfigureAwait(false);
+            PairBasisRead rawBars = await ReadBarsForBasisAsync(
+                symbol, request.AsOfDate, request.StrictPriceBasis, cancellationToken).ConfigureAwait(false);
 
             rawBarsBySymbol[symbol] = rawBars;
-            hasCaBySymbol[symbol] = HasCorporateActionMetadata(rawBars.AsSpan());
-            if (!rawBars.IsEmpty)
+            hasCaBySymbol[symbol] = HasCorporateActionMetadata(rawBars.Bars.AsSpan());
+            if (!rawBars.Bars.IsEmpty)
             {
-                DateOnly lastDate = rawBars[^1].TradingDate;
+                DateOnly lastDate = rawBars.Bars[^1].TradingDate;
                 if (!latestObservedDate.HasValue || lastDate > latestObservedDate.Value)
                 {
                     latestObservedDate = lastDate;
@@ -139,6 +166,8 @@ public sealed class PairTradingService : IPairTradingService
             }
         }
 
+        FrozenByScreenCollector? frozenBy = byOptions is null ? null
+            : FreezeByFamily(symbols, metadataBySymbol, request.RequireSameSector, cancellationToken);
         int preFilterPairCount = symbols.Count * (symbols.Count - 1) / 2;
         var evaluatedEntries = new List<ScreenedPairIntermediate>();
         var fdrInputs = new List<BhFdrInput>();
@@ -156,41 +185,34 @@ public sealed class PairTradingService : IPairTradingService
                 TickerMetadata? metaA = metadataBySymbol[symA];
                 TickerMetadata? metaB = metadataBySymbol[symB];
 
-                if (HasCurrencyMismatch(metaA, metaB))
+                string? metadataExclusion = GetScreenMetadataExclusion(metaA, metaB, request.RequireSameSector);
+                if (metadataExclusion is not null)
                 {
-                    IncrementReason(excludedCounts, CurrencyMismatchReason);
+                    IncrementReason(excludedCounts, metadataExclusion);
                     continue;
                 }
 
-                if (request.RequireSameSector)
-                {
-                    string? sectorExclusion = EvaluateSectorFilter(metaA, metaB);
-                    if (sectorExclusion is not null)
-                    {
-                        IncrementReason(excludedCounts, sectorExclusion);
-                        continue;
-                    }
-                }
-
-                ImmutableArray<PairRawBar> rawA = rawBarsBySymbol[symA];
-                ImmutableArray<PairRawBar> rawB = rawBarsBySymbol[symB];
+                PairBasisRead rawA = rawBarsBySymbol[symA];
+                PairBasisRead rawB = rawBarsBySymbol[symB];
 
                 if (!TryAlignPairSeriesSafe(
                         symA,
-                        rawA.AsSpan(),
+                        rawA,
                         symB,
-                        rawB.AsSpan(),
+                        rawB,
                         request.StrictPriceBasis,
                         out AlignedPairData? aligned,
                         out string? alignFailureReason))
                 {
                     IncrementReason(excludedCounts, alignFailureReason!);
+                    frozenBy?.RecordUnavailable(pair, alignFailureReason!);
                     continue;
                 }
 
                 if (aligned!.InnerJoinCount < PairTradingDefaults.MinEngleGrangerSampleSize)
                 {
                     IncrementReason(excludedCounts, InsufficientHistoryReason);
+                    frozenBy?.RecordUnavailable(pair, InsufficientHistoryReason);
                     continue;
                 }
 
@@ -200,10 +222,14 @@ public sealed class PairTradingService : IPairTradingService
                         aligned,
                         request.FormationLookbackDays,
                         bothHaveCa,
+                        frozenBy,
+                        cancellationToken,
                         out ScreenedPairIntermediate evaluatedEntry,
-                        out string? exclusionReason))
+                        out string? exclusionReason,
+                        out bool statisticsAttempted))
                 {
                     IncrementReason(excludedCounts, exclusionReason!);
+                    frozenBy?.RecordUnavailable(pair, exclusionReason!, statisticsAttempted);
                     continue;
                 }
 
@@ -217,11 +243,14 @@ public sealed class PairTradingService : IPairTradingService
             }
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         BhFdrResultItem[] fdrResults = BhFdrKernel.Apply(CollectionsMarshal.AsSpan(fdrInputs), request.BhFdrAlpha);
+        cancellationToken.ThrowIfCancellationRequested();
         var fdrByPairId = new Dictionary<string, BhFdrResultItem>(fdrResults.Length, StringComparer.Ordinal);
         int significantPairCount = 0;
         for (int i = 0; i < fdrResults.Length; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             BhFdrResultItem item = fdrResults[i];
             fdrByPairId[item.Pair.PairId] = item;
             if (item.IsSignificant)
@@ -233,6 +262,7 @@ public sealed class PairTradingService : IPairTradingService
         var candidates = new List<PairScreenCandidate>(evaluatedEntries.Count);
         for (int i = 0; i < evaluatedEntries.Count; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             ScreenedPairIntermediate entry = evaluatedEntries[i];
             BhFdrResultItem fdrItem = fdrByPairId[entry.Pair.PairId];
             candidates.Add(new PairScreenCandidate(
@@ -247,7 +277,9 @@ public sealed class PairTradingService : IPairTradingService
                 PriceBasisStatus: entry.PriceBasisStatus));
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         candidates.Sort(CompareCandidatesDeterministically);
+        cancellationToken.ThrowIfCancellationRequested();
 
         bool isTruncated = false;
         if (request.MaxReturnedPairs is { } maxCap && candidates.Count > maxCap)
@@ -264,7 +296,7 @@ public sealed class PairTradingService : IPairTradingService
         }
 
         DateOnly resolvedAsOfDate = ResolveAsOfDate(request.AsOfDate, latestObservedDate);
-        return new PairScreenResponse(
+        var response = new PairScreenResponse(
             AsOfDate: resolvedAsOfDate,
             EvaluatedSymbolCount: symbols.Count,
             PreFilterPairCount: preFilterPairCount,
@@ -274,7 +306,13 @@ public sealed class PairTradingService : IPairTradingService
             IsTruncated: isTruncated,
             ResultHandleId: null,
             ExcludedReasonCounts: excludedCounts.ToImmutableDictionary(StringComparer.Ordinal),
-            Warnings: warnings.ToImmutableArray());
+            Warnings: warnings.ToImmutableArray())
+        {
+            FrozenBy = byOptions is null ? null
+                : frozenBy!.Build(request.BhFdrAlpha, byOptions.MaxReturnedRows, significantPairCount, cancellationToken),
+        };
+        cancellationToken.ThrowIfCancellationRequested();
+        return response;
     }
 
     /// <inheritdoc />
@@ -304,16 +342,10 @@ public sealed class PairTradingService : IPairTradingService
         int lotSizeY = LotSizingKernel.ResolveLotSize(request.LotSizeYOverride, request.MarketProfileId);
         int lotSizeX = LotSizingKernel.ResolveLotSize(request.LotSizeXOverride, request.MarketProfileId);
 
-        ImmutableArray<PairRawBar> rawY = await ReadRawBarsNormalizedAsync(
-            symbolY,
-            startDate: null,
-            endDate: request.AsOfDate,
-            cancellationToken).ConfigureAwait(false);
-        ImmutableArray<PairRawBar> rawX = await ReadRawBarsNormalizedAsync(
-            symbolX,
-            startDate: null,
-            endDate: request.AsOfDate,
-            cancellationToken).ConfigureAwait(false);
+        PairBasisRead rawY = await ReadBarsForBasisAsync(
+            symbolY, request.AsOfDate, request.StrictPriceBasis, cancellationToken).ConfigureAwait(false);
+        PairBasisRead rawX = await ReadBarsForBasisAsync(
+            symbolX, request.AsOfDate, request.StrictPriceBasis, cancellationToken).ConfigureAwait(false);
 
         (TickerMetadata? metaY, bool readFailedY) = await TryLoadMetadataAsync(symbolY, cancellationToken).ConfigureAwait(false);
         (TickerMetadata? metaX, bool readFailedX) = await TryLoadMetadataAsync(symbolX, cancellationToken).ConfigureAwait(false);
@@ -329,7 +361,7 @@ public sealed class PairTradingService : IPairTradingService
 
         HonestValue<string?> currency = ResolveCurrencyStatus(metaY, metaX, warnings);
 
-        bool bothHaveCa = HasCorporateActionMetadata(rawY.AsSpan()) && HasCorporateActionMetadata(rawX.AsSpan());
+        bool bothHaveCa = HasCorporateActionMetadata(rawY.Bars.AsSpan()) && HasCorporateActionMetadata(rawX.Bars.AsSpan());
         HonestValue<string?> signalPriceBasis = HonestValue<string?>.Calculated(
             bothHaveCa ? "FORWARD_ADJUSTED_TOTAL_RETURN" : "SPLIT_ADJUSTED_NO_CA_METADATA");
         HonestValue<string?> accountingPriceBasis = HonestValue<string?>.Calculated(
@@ -340,19 +372,25 @@ public sealed class PairTradingService : IPairTradingService
             AddUniqueWarning(warnings, CorporateActionPartialWarning);
         }
 
-        DateOnly? latestRawDate = ResolveLatestRawDate(rawY.AsSpan(), rawX.AsSpan());
+        DateOnly? latestRawDate = ResolveLatestRawDate(rawY.Bars.AsSpan(), rawX.Bars.AsSpan());
         DateOnly fallbackAsOfDate = ResolveAsOfDate(request.AsOfDate, latestRawDate);
 
         if (!TryAlignPairSeriesSafe(
                 symbolY,
-                rawY.AsSpan(),
+                rawY,
                 symbolX,
-                rawX.AsSpan(),
+                rawX,
                 request.StrictPriceBasis,
                 out AlignedPairData? aligned,
                 out string? alignFailureReason))
         {
             AddUniqueWarning(warnings, alignFailureReason!);
+            if (request.StrictPriceBasis)
+            {
+                signalPriceBasis = HonestValue<string?>.Unassessed(alignFailureReason!);
+                accountingPriceBasis = HonestValue<string?>.Unassessed(alignFailureReason!);
+            }
+
             return BuildUnassessedSpreadResponse(
                 pair,
                 symbolY,
@@ -403,29 +441,44 @@ public sealed class PairTradingService : IPairTradingService
     }
 
     /// <inheritdoc />
-    public async Task<PairBacktestResponse> RunPairBacktestAsync(
+    public Task<PairBacktestResponse> RunPairBacktestAsync(
+        PairBacktestRequest request,
+        CancellationToken cancellationToken = default) => RunPairBacktestCoreAsync(request, null, cancellationToken);
+
+    /// <summary>
+    /// Explicit Core route for causal observations. Existing backtest and MCP callers
+    /// retain their strategy, result shape, and benchmark behavior.
+    /// </summary>
+    public async Task<PairBacktestCausalDiagnosticsResult> RunPairBacktestWithCausalDiagnosticsAsync(
         PairBacktestRequest request,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
         cancellationToken.ThrowIfCancellationRequested();
+        var diagnostics = new PairCausalDiagnosticsSession(request);
+        PairBacktestResponse response = await RunPairBacktestCoreAsync(request, diagnostics, cancellationToken)
+            .ConfigureAwait(false);
+        return diagnostics.Complete(response);
+    }
 
-        PairCanonicalKey pair = ValidateBacktestRequestBeforeIo(request);
+    private async Task<PairBacktestResponse> RunPairBacktestCoreAsync(
+        PairBacktestRequest request,
+        PairCausalDiagnosticsSession? diagnostics,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        PairCanonicalKey pair = ValidateBacktestRequestBeforeIo(request, validateResearchCostRates: diagnostics is not null);
         string symbolY = NormalizeSymbol(request.SymbolY);
         string symbolX = NormalizeSymbol(request.SymbolX);
 
         // Strict causal cut at request.EndDate; request.StartDate marks the start of the full backtest
         // period (including the initial formation window), matching PairBacktestEngine.FilterBarsByDateRange.
-        ImmutableArray<PairRawBar> rawY = await ReadRawBarsNormalizedAsync(
-            symbolY,
-            startDate: null,
-            endDate: request.EndDate,
-            cancellationToken).ConfigureAwait(false);
-        ImmutableArray<PairRawBar> rawX = await ReadRawBarsNormalizedAsync(
-            symbolX,
-            startDate: null,
-            endDate: request.EndDate,
-            cancellationToken).ConfigureAwait(false);
+        PairBasisRead rawY = await ReadBarsForBasisAsync(
+            symbolY, request.EndDate, request.StrictPriceBasis, cancellationToken).ConfigureAwait(false);
+        PairBasisRead rawX = await ReadBarsForBasisAsync(
+            symbolX, request.EndDate, request.StrictPriceBasis, cancellationToken).ConfigureAwait(false);
 
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -435,7 +488,7 @@ public sealed class PairTradingService : IPairTradingService
             StatisticalConvergenceWarning,
         };
 
-        bool bothHaveCa = HasCorporateActionMetadata(rawY.AsSpan()) && HasCorporateActionMetadata(rawX.AsSpan());
+        bool bothHaveCa = HasCorporateActionMetadata(rawY.Bars.AsSpan()) && HasCorporateActionMetadata(rawX.Bars.AsSpan());
         if (!bothHaveCa)
         {
             AddUniqueWarning(mandatoryWarnings, DividendAdjustmentLookaheadWarning);
@@ -444,15 +497,15 @@ public sealed class PairTradingService : IPairTradingService
 
         if (!TryAlignPairSeriesSafe(
                 symbolY,
-                rawY.AsSpan(),
+                rawY,
                 symbolX,
-                rawX.AsSpan(),
+                rawX,
                 request.StrictPriceBasis,
                 out AlignedPairData? aligned,
                 out string? alignFailureReason))
         {
             AddUniqueWarning(mandatoryWarnings, alignFailureReason!);
-            DateOnly fallbackDate = ResolveAsOfDate(request.EndDate, ResolveLatestRawDate(rawY.AsSpan(), rawX.AsSpan()));
+            DateOnly fallbackDate = ResolveAsOfDate(request.EndDate, ResolveLatestRawDate(rawY.Bars.AsSpan(), rawX.Bars.AsSpan()));
             return BuildUnassessedBacktestResponse(
                 pair,
                 symbolY,
@@ -463,11 +516,57 @@ public sealed class PairTradingService : IPairTradingService
                 mandatoryWarnings.ToImmutableArray());
         }
 
-        PairBacktestResponse response = PairBacktestEngine.Run(request, aligned!, cancellationToken);
+        PairBacktestResponse response;
+        if (diagnostics is null)
+        {
+            response = PairBacktestEngine.Run(request, aligned!, cancellationToken);
+        }
+        else
+        {
+            DateOnly? formationCutoff = diagnostics.MarketBetaOnly
+                ? PairBacktestEngine.GetDiagnosticsFormationCutoff(request, aligned!)
+                : null;
+            PairBacktestBenchmarkInput? benchmark = formationCutoff is { } cutoff
+                ? await ReadDiagnosticBenchmarkAsync(request, cutoff, cancellationToken).ConfigureAwait(false)
+                : null;
+            response = PairBacktestEngine.RunWithCausalDiagnostics(request, aligned!, benchmark,
+                diagnostics, cancellationToken).Response;
+        }
+
         return response with
         {
             Warnings = MergeWarningsUnique(response.Warnings, mandatoryWarnings),
         };
+    }
+
+    private async Task<PairBacktestBenchmarkInput> ReadDiagnosticBenchmarkAsync(
+        PairBacktestRequest request,
+        DateOnly formationCutoff,
+        CancellationToken cancellationToken)
+    {
+        if (!TickerSymbol.TryCanonicalizeNonSynthetic(request.SpreadModel?.BenchmarkSymbol, out string canonical))
+        {
+            return new(null, ImmutableArray<DualPriceBar>.Empty, PairCausalDiagnosticsSession.BenchmarkIdentityMismatch);
+        }
+
+        try
+        {
+            // Truncate before reconstruction: even a malformed future row must
+            // not invalidate the historical formation sample.
+            PairBasisRead raw = await ReadBarsForBasisAsync(canonical, formationCutoff,
+                request.StrictPriceBasis, cancellationToken).ConfigureAwait(false);
+            if (!TryReconstructDualPricesSafe(raw, request.StrictPriceBasis,
+                out ImmutableArray<DualPriceBar> reconstructed, out string? reason))
+            {
+                return new(canonical, ImmutableArray<DualPriceBar>.Empty, reason ?? BenchmarkDataUnacquiredWarning);
+            }
+
+            return new(canonical, reconstructed, reconstructed.IsEmpty ? BenchmarkDataUnacquiredWarning : null);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new(canonical, ImmutableArray<DualPriceBar>.Empty, BenchmarkDataUnacquiredWarning);
+        }
     }
 
     /// <inheritdoc />
@@ -482,23 +581,17 @@ public sealed class PairTradingService : IPairTradingService
         string symbolY = NormalizeSymbol(request.SymbolY);
         string symbolX = NormalizeSymbol(request.SymbolX);
 
-        ImmutableArray<PairRawBar> rawY = await ReadRawBarsNormalizedAsync(
-            symbolY,
-            startDate: null,
-            endDate: request.AsOfDate,
-            cancellationToken).ConfigureAwait(false);
-        ImmutableArray<PairRawBar> rawX = await ReadRawBarsNormalizedAsync(
-            symbolX,
-            startDate: null,
-            endDate: request.AsOfDate,
-            cancellationToken).ConfigureAwait(false);
+        PairBasisRead rawY = await ReadBarsForBasisAsync(
+            symbolY, request.AsOfDate, request.StrictPriceBasis, cancellationToken).ConfigureAwait(false);
+        PairBasisRead rawX = await ReadBarsForBasisAsync(
+            symbolX, request.AsOfDate, request.StrictPriceBasis, cancellationToken).ConfigureAwait(false);
 
         var extraWarnings = new List<string>
         {
             StatisticalConvergenceWarning,
         };
 
-        bool bothHaveCa = HasCorporateActionMetadata(rawY.AsSpan()) && HasCorporateActionMetadata(rawX.AsSpan());
+        bool bothHaveCa = HasCorporateActionMetadata(rawY.Bars.AsSpan()) && HasCorporateActionMetadata(rawX.Bars.AsSpan());
         if (!bothHaveCa)
         {
             AddUniqueWarning(extraWarnings, DividendAdjustmentLookaheadWarning);
@@ -509,14 +602,11 @@ public sealed class PairTradingService : IPairTradingService
         if (!string.IsNullOrEmpty(request.BenchmarkSymbol))
         {
             string benchmarkSymbol = NormalizeSymbol(request.BenchmarkSymbol);
-            ImmutableArray<PairRawBar> rawBench = await ReadRawBarsNormalizedAsync(
-                benchmarkSymbol,
-                startDate: null,
-                endDate: request.AsOfDate,
-                cancellationToken).ConfigureAwait(false);
+            PairBasisRead rawBench = await ReadBarsForBasisAsync(
+                benchmarkSymbol, request.AsOfDate, request.StrictPriceBasis, cancellationToken).ConfigureAwait(false);
 
             if (!TryReconstructDualPricesSafe(
-                    rawBench.AsSpan(),
+                    rawBench,
                     request.StrictPriceBasis,
                     out ImmutableArray<DualPriceBar> reconstructedBench,
                     out string? benchFailureReason))
@@ -537,9 +627,9 @@ public sealed class PairTradingService : IPairTradingService
         double estimatedHedgeRatio;
         if (!TryAlignPairSeriesSafe(
                 symbolY,
-                rawY.AsSpan(),
+                rawY,
                 symbolX,
-                rawX.AsSpan(),
+                rawX,
                 request.StrictPriceBasis,
                 out AlignedPairData? alignedCandidate,
                 out string? alignFailureReason))
@@ -572,9 +662,13 @@ public sealed class PairTradingService : IPairTradingService
         AlignedPairData aligned,
         int formationLookbackDays,
         bool bothHaveCa,
+        FrozenByScreenCollector? frozenBy,
+        CancellationToken cancellationToken,
         out ScreenedPairIntermediate evaluatedEntry,
-        out string? exclusionReason)
+        out string? exclusionReason,
+        out bool statisticsAttempted)
     {
+        statisticsAttempted = false;
         int takeCount = Math.Min(aligned.InnerJoinCount, formationLookbackDays);
         int startIndex = aligned.InnerJoinCount - takeCount;
         ReadOnlySpan<DualPriceBar> statA = aligned.StatisticalBarsY.AsSpan(startIndex, takeCount);
@@ -600,6 +694,7 @@ public sealed class PairTradingService : IPairTradingService
             return false;
         }
 
+        statisticsAttempted = true;
         EngleGrangerResult eg = EngleGrangerKernel.RunBidirectional(logA, logB);
         if (!eg.BonferroniPValue.HasValue || !eg.BonferroniPValue.Value.HasValue)
         {
@@ -630,6 +725,7 @@ public sealed class PairTradingService : IPairTradingService
             latestZScore = HonestValue<double?>.Unassessed("OLS_RESIDUALS_UNAVAILABLE");
         }
 
+        frozenBy?.Evaluate(pair, logA, logB, formationLookbackDays, eg, kpss, cancellationToken);
         CointegrationGateClassification gate = KpssKernel.ClassifyGate(eg, kpss);
         HonestValue<string?> priceBasisStatus = HonestValue<string?>.Calculated(
             bothHaveCa ? "DUAL_FORWARD_ADJUSTED_AND_RAW" : "SPLIT_ADJUSTED_NO_CA_METADATA");
@@ -804,6 +900,27 @@ public sealed class PairTradingService : IPairTradingService
             Warnings: warnings.ToImmutableArray());
     }
 
+    private readonly record struct PairBasisRead(ImmutableArray<PairRawBar> Bars, decimal? AttestedMultiplier);
+
+    private async ValueTask<PairBasisRead> ReadBarsForBasisAsync(
+        string symbol, DateOnly? endDate, bool strictPriceBasis, CancellationToken cancellationToken)
+    {
+        if (!strictPriceBasis)
+        {
+            return new(await ReadRawBarsNormalizedAsync(symbol, null, endDate, cancellationToken).ConfigureAwait(false), null);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        PairAttestedRawBarRead result = await _rawBarSource
+            .ReadAttestedPairRawBarsAsync(symbol, endDate, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        return result.Status == PairAttestedReadStatus.Verified
+            && result.Snapshot is { } snapshot
+            && snapshot.TryGetSuffixMultiplier(symbol, endDate, cancellationToken, out decimal multiplier)
+            ? new(snapshot.Rows, multiplier)
+            : new(ImmutableArray<PairRawBar>.Empty, null);
+    }
+
     private async Task<ImmutableArray<PairRawBar>> ReadRawBarsNormalizedAsync(
         string symbol,
         DateOnly? startDate,
@@ -899,7 +1016,7 @@ public sealed class PairTradingService : IPairTradingService
         return DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime);
     }
 
-    private static PairCanonicalKey ValidateBacktestRequestBeforeIo(PairBacktestRequest request)
+    private static PairCanonicalKey ValidateBacktestRequestBeforeIo(PairBacktestRequest request, bool validateResearchCostRates)
     {
         PairCanonicalKey pair = PairCanonicalKey.Create(request.SymbolY, request.SymbolX);
         PairTradingDefaults.ValidateZThresholds(request.EntryZ, request.ExitZ, request.StopZ, request.BiasZ);
@@ -954,6 +1071,10 @@ public sealed class PairTradingService : IPairTradingService
         double oneWayCostBps = request.OneWayCostBps ?? PairTradingDefaults.DefaultOneWayCostBps;
         double annualBorrowRatePercent = request.AnnualBorrowRatePercent ?? PairTradingDefaults.DefaultAnnualBorrowRatePercent;
         PairTradingDefaults.ValidateCostParameters(oneWayCostBps, annualBorrowRatePercent);
+        if (validateResearchCostRates)
+        {
+            PairBacktestEngine.ValidateResearchCostRates(oneWayCostBps, annualBorrowRatePercent);
+        }
 
         _ = LotSizingKernel.ResolveLotSize(request.LotSizeYOverride, request.MarketProfileId);
         _ = LotSizingKernel.ResolveLotSize(request.LotSizeXOverride, request.MarketProfileId);
@@ -1044,6 +1165,37 @@ public sealed class PairTradingService : IPairTradingService
         sorted.Sort(StringComparer.Ordinal);
         return sorted;
     }
+
+    private static FrozenByScreenCollector FreezeByFamily(
+        List<string> symbols,
+        Dictionary<string, TickerMetadata?> metadata,
+        bool requireSameSector,
+        CancellationToken cancellationToken)
+    {
+        var family = ImmutableArray.CreateBuilder<PairCanonicalKey>();
+        var excluded = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (int i = 0; i < symbols.Count; i++)
+        {
+            for (int j = i + 1; j < symbols.Count; j++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                string? reason = GetScreenMetadataExclusion(metadata[symbols[i]], metadata[symbols[j]], requireSameSector);
+                if (reason is not null)
+                {
+                    IncrementReason(excluded, reason);
+                }
+                else
+                {
+                    family.Add(PairCanonicalKey.Create(symbols[i], symbols[j]));
+                }
+            }
+        }
+
+        return new(family.ToImmutable(), excluded.ToImmutableDictionary(StringComparer.Ordinal));
+    }
+
+    private static string? GetScreenMetadataExclusion(TickerMetadata? metaA, TickerMetadata? metaB, bool requireSameSector) =>
+        HasCurrencyMismatch(metaA, metaB) ? CurrencyMismatchReason : requireSameSector ? EvaluateSectorFilter(metaA, metaB) : null;
 
     private static bool HasCurrencyMismatch(TickerMetadata? metaA, TickerMetadata? metaB)
     {
@@ -1152,16 +1304,26 @@ public sealed class PairTradingService : IPairTradingService
 
     private static bool TryAlignPairSeriesSafe(
         string symbolY,
-        ReadOnlySpan<PairRawBar> rawY,
+        PairBasisRead rawY,
         string symbolX,
-        ReadOnlySpan<PairRawBar> rawX,
+        PairBasisRead rawX,
         bool strictPriceBasis,
         out AlignedPairData? aligned,
         out string? failureReason)
     {
+        if (strictPriceBasis && (!rawY.AttestedMultiplier.HasValue || !rawX.AttestedMultiplier.HasValue))
+        {
+            aligned = null;
+            failureReason = StrictPriceBasisUnavailableReason;
+            return false;
+        }
+
         try
         {
-            aligned = PairPriceReconstructor.AlignPairSeries(symbolY, rawY, symbolX, rawX, strictPriceBasis);
+            aligned = PairPriceReconstructor.AlignPairSeries(
+                symbolY, rawY.Bars.AsSpan(), symbolX, rawX.Bars.AsSpan(), strictPriceBasis,
+                strictPriceBasis ? rawY.AttestedMultiplier!.Value : 1m,
+                strictPriceBasis ? rawX.AttestedMultiplier!.Value : 1m);
             failureReason = null;
             return true;
         }
@@ -1180,14 +1342,22 @@ public sealed class PairTradingService : IPairTradingService
     }
 
     private static bool TryReconstructDualPricesSafe(
-        ReadOnlySpan<PairRawBar> rawBars,
+        PairBasisRead rawBars,
         bool strictPriceBasis,
         out ImmutableArray<DualPriceBar> dualBars,
         out string? failureReason)
     {
+        if (strictPriceBasis && !rawBars.AttestedMultiplier.HasValue)
+        {
+            dualBars = ImmutableArray<DualPriceBar>.Empty;
+            failureReason = StrictPriceBasisUnavailableReason;
+            return false;
+        }
+
         try
         {
-            dualBars = PairPriceReconstructor.ReconstructDualPrices(rawBars, strictPriceBasis);
+            dualBars = PairPriceReconstructor.ReconstructDualPrices(
+                rawBars.Bars.AsSpan(), strictPriceBasis, strictPriceBasis ? rawBars.AttestedMultiplier!.Value : 1m);
             failureReason = null;
             return true;
         }

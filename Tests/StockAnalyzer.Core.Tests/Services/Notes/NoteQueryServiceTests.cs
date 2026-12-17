@@ -1,0 +1,673 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Logging.Abstractions;
+using StockAnalyzer.Core.Models.Notes;
+using StockAnalyzer.Core.ReadOnly;
+using StockAnalyzer.Core.Services.Notes;
+using Xunit;
+
+namespace StockAnalyzer.Core.Tests.Services.Notes;
+
+public sealed class NoteQueryServiceTests : IDisposable
+{
+    private readonly string _tempDir;
+    private readonly string _dbPath;
+
+    public NoteQueryServiceTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"NoteQueryServiceTests_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(_tempDir);
+        _dbPath = Path.Combine(_tempDir, NoteDatabaseConnectionManager.DatabaseFileName);
+    }
+
+    public void Dispose()
+    {
+        SqliteConnection.ClearAllPools();
+        if (Directory.Exists(_tempDir))
+        {
+            try
+            {
+                Directory.Delete(_tempDir, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+
+    [Fact]
+    public async Task QueryPageAsync_WhenDatabaseIsMissing_ReturnsEmptyResult()
+    {
+        var factory = new ReadOnlyNoteConnectionFactory(_dbPath);
+        var service = new NoteQueryService(factory);
+
+        NotePageResult result = await service.QueryPageAsync(new NoteQueryCriteria
+        {
+            CountMode = NoteCountMode.ExactTotal,
+        });
+
+        Assert.Empty(result.Items);
+        Assert.Empty(result.Descendants);
+        Assert.Null(result.NextCursor);
+        Assert.False(result.HasMore);
+        Assert.Equal(0, result.TotalMatchedCount);
+        Assert.False(result.IsSearchTruncated);
+
+        Assert.Null(await service.GetByIdAsync(Guid.NewGuid()));
+        Assert.Empty(await service.GetByIdsAsync(new[] { Guid.NewGuid() }));
+        Assert.Equal(0, await service.CountDeletedAsync());
+        Assert.Empty(await service.GetAncestorChainAsync(Guid.NewGuid()));
+        Assert.Empty(await service.GetDeletedNotesReferencedAsParentAsync());
+        Assert.Empty(await service.GetAllUsedHashtagsAsync());
+        Assert.Empty(await service.GetUpcomingCatalystsAsync(new CatalystQueryCriteria(null, new DateOnly(2026, 1, 1), new DateOnly(2026, 12, 31))));
+        Assert.Null(await service.GetLatestBodyForTickerAsync("NVDA"));
+        Assert.Empty(await service.GetLatestBodiesByTickerAsync(new[] { "NVDA" }));
+    }
+
+    // T-08: NormalizedBody / Rune boundaries / FTS5 operator escaping / CandidateWindow truncation
+    [Fact]
+    public async Task QueryPageAsync_RuneBoundaries_AndSpecialFtsCharacters_MatchAccurately()
+    {
+        await InitializeV5DatabaseAsync();
+        var baseTime = new DateTime(2026, 5, 1, 10, 0, 0, DateTimeKind.Local);
+
+        Note nTurkish = CreateNote("Turkish \u0130 market check", baseTime);
+        Note nEmoji = CreateNote("Momentum \U0001F4C8\U0001F4C9 rally", baseTime.AddMinutes(1));
+        Note nCircled = CreateNote("\u3231\u30C6\u30B9\u30C8\u4F01\u696D\u30EC\u30DD\u30FC\u30C8", baseTime.AddMinutes(2));
+        Note nHalfKana = CreateNote("\uFF76\uFF9E\uFF77 \u30C6\u30B9\u30C8\u30E1\u30E2", baseTime.AddMinutes(3));
+        Note nSpecial = CreateNote("Check \"quote\" * wildcard - OR AND NOT {expr}", baseTime.AddMinutes(4));
+
+        await InsertV5NotesAsync(nTurkish, nEmoji, nCircled, nHalfKana, nSpecial);
+
+        var service = CreateReadOnlyQueryService();
+
+        // U+0130 normalizes to 'i\u0307' (2 Runes) -> routed to short-term INSTR
+        NotePageResult turkishRes = await service.QueryPageAsync(new NoteQueryCriteria
+        {
+            NormalizedSearchTerms = ImmutableArray.Create("\u0130"),
+            ContextMode = NoteContextMode.FlatOnly,
+        });
+        Assert.Single(turkishRes.Items);
+        Assert.Equal(nTurkish.Id, turkishRes.Items[0].Id);
+
+        // U+1F4C8 U+1F4C9 (2 Runes) -> routed to short-term INSTR
+        NotePageResult emojiRes = await service.QueryPageAsync(new NoteQueryCriteria
+        {
+            NormalizedSearchTerms = ImmutableArray.Create("\U0001F4C8\U0001F4C9"),
+            ContextMode = NoteContextMode.FlatOnly,
+        });
+        Assert.Single(emojiRes.Items);
+        Assert.Equal(nEmoji.Id, emojiRes.Items[0].Id);
+
+        // U+3231 normalizes via NFKC to 3 fullwidth/NFKC chars (3 Runes) -> routed to FTS5 trigram
+        NotePageResult circledRes = await service.QueryPageAsync(new NoteQueryCriteria
+        {
+            NormalizedSearchTerms = ImmutableArray.Create("\u3231"),
+            ContextMode = NoteContextMode.FlatOnly,
+        });
+        Assert.Single(circledRes.Items);
+        Assert.Equal(nCircled.Id, circledRes.Items[0].Id);
+
+        // Halfwidth katakana (U+FF76 U+FF9E U+FF77) normalizes via NFKC to 2 hiragana chars (2 Runes) -> routed to short-term INSTR
+        NotePageResult halfKanaRes = await service.QueryPageAsync(new NoteQueryCriteria
+        {
+            NormalizedSearchTerms = ImmutableArray.Create("\uFF76\uFF9E\uFF77"),
+            ContextMode = NoteContextMode.FlatOnly,
+        });
+        Assert.Single(halfKanaRes.Items);
+        Assert.Equal(nHalfKana.Id, halfKanaRes.Items[0].Id);
+
+        // FTS5 special operators and quotes are escaped safely without syntax error
+        NotePageResult specialRes = await service.QueryPageAsync(new NoteQueryCriteria
+        {
+            NormalizedSearchTerms = ImmutableArray.Create("\"quote\"", "*"),
+            TextMatchMode = NoteTextMatchMode.All,
+            ContextMode = NoteContextMode.FlatOnly,
+        });
+        Assert.Single(specialRes.Items);
+        Assert.Equal(nSpecial.Id, specialRes.Items[0].Id);
+    }
+
+    // T-08: CandidateWindow limit reached sets IsSearchTruncated = true
+    [Fact]
+    public async Task QueryPageAsync_WhenCandidateWindowExceedsLimit_SetsIsSearchTruncated()
+    {
+        await InitializeV5DatabaseAsync();
+        var baseTime = new DateTime(2026, 5, 1, 9, 0, 0, DateTimeKind.Local);
+        var notes = new List<Note>();
+        for (int i = 0; i < 6; i++)
+        {
+            notes.Add(CreateNote($"Entry {i} with xy marker", baseTime.AddMinutes(i)));
+        }
+
+        await InsertV5NotesAsync(notes.ToArray());
+
+        var service = CreateReadOnlyQueryService();
+        NotePageResult result = await service.QueryPageAsync(new NoteQueryCriteria
+        {
+            NormalizedSearchTerms = ImmutableArray.Create("xy"),
+            ContextMode = NoteContextMode.FlatOnly,
+            ShortKeywordScanRowLimit = 4,
+            PageSize = 10,
+        });
+
+        Assert.True(result.IsSearchTruncated);
+        Assert.Equal(4, result.Items.Count);
+    }
+
+    // T-06: FTS5 corruption falls back to INSTR; Write mode rebuilds; ReadOnly mode writes zero bytes
+    [Fact]
+    public async Task QueryPageAsync_WhenFtsIsCorrupted_FallsBackAndHealsOnlyWhenWritable()
+    {
+        await InitializeV5DatabaseAsync();
+        var baseTime = new DateTime(2026, 6, 1, 12, 0, 0, DateTimeKind.Local);
+        Note target = CreateNote("Semiconductor guidance beat", baseTime);
+        Note other = CreateNote("Unrelated note", baseTime.AddMinutes(1));
+        await InsertV5NotesAsync(target, other);
+
+        // Corrupt FTS5 shadow table block data to trigger SQLITE_CORRUPT_VTAB / SQLITE_CORRUPT
+        await ExecuteNonQueryOnNewConnectionAsync("DELETE FROM NotesFts_data WHERE id != 10;");
+
+        DateTime mtimeBeforeReadOnly = File.GetLastWriteTimeUtc(_dbPath);
+        string walPath = _dbPath + "-wal";
+        bool walExistedBefore = File.Exists(walPath);
+
+        // 1. ReadOnly mode: must return matched note via INSTR fallback without modifying DB
+        var readOnlyService = CreateReadOnlyQueryService();
+        NotePageResult readOnlyResult = await readOnlyService.QueryPageAsync(new NoteQueryCriteria
+        {
+            NormalizedSearchTerms = ImmutableArray.Create("Semiconductor"),
+            ContextMode = NoteContextMode.FlatOnly,
+        });
+
+        Assert.Single(readOnlyResult.Items);
+        Assert.Equal(target.Id, readOnlyResult.Items[0].Id);
+        Assert.Equal(mtimeBeforeReadOnly, File.GetLastWriteTimeUtc(_dbPath));
+        Assert.Equal(walExistedBefore, File.Exists(walPath));
+
+        // 2. Writable mode (non-degraded): must return result via INSTR fallback AND rebuild NotesFts
+        var schemaState = new NoteSchemaState();
+        var writableFactory = new TestWritableConnectionFactory(_dbPath);
+        var writableService = new NoteQueryService(writableFactory, schemaState, NullLogger<NoteQueryService>.Instance);
+
+        NotePageResult writableResult = await writableService.QueryPageAsync(new NoteQueryCriteria
+        {
+            NormalizedSearchTerms = ImmutableArray.Create("Semiconductor"),
+            ContextMode = NoteContextMode.FlatOnly,
+        });
+
+        Assert.Single(writableResult.Items);
+        Assert.Equal(target.Id, writableResult.Items[0].Id);
+
+        // Verify FTS5 index is now healthy by querying via raw MATCH
+        long ftsCount = await ExecuteScalarLongOnNewConnectionAsync(
+            "SELECT COUNT(*) FROM NotesFts WHERE NotesFts MATCH '\"semiconductor\"';");
+        Assert.Equal(1, ftsCount);
+    }
+
+    // T-10: Keyset paging across different UTC offsets, empty root skip, ancestor chain order, depth 64 cycle guard
+    [Fact]
+    public async Task QueryPageAsync_KeysetPaging_AndThreadCteGuards_WorkCorrectly()
+    {
+        await InitializeV5DatabaseAsync();
+
+        // Create notes whose CreatedAt string would sort differently lexically vs UTC ticks (DST/offset crossing)
+        // 10:30+02:00 == 08:30Z (newer), 09:45-04:00 == 13:45Z (even newer), 11:00+09:00 == 02:00Z (oldest)
+        Guid oldestId = Guid.NewGuid();
+        Guid middleId = Guid.NewGuid();
+        Guid newestId = Guid.NewGuid();
+        Guid pinnedId = Guid.NewGuid();
+        Guid child1Id = Guid.NewGuid();
+        Guid child2Id = Guid.NewGuid();
+
+        await InsertRawV5RowAsync(oldestId, "oldest root", "2026-03-08T11:00:00.0000000+09:00", isPinned: false, isDeleted: false, parentId: null);
+        await InsertRawV5RowAsync(middleId, "middle root", "2026-03-08T10:30:00.0000000+02:00", isPinned: false, isDeleted: false, parentId: null);
+        await InsertRawV5RowAsync(newestId, "newest root", "2026-03-08T09:45:00.0000000-04:00", isPinned: false, isDeleted: false, parentId: null);
+        await InsertRawV5RowAsync(pinnedId, "pinned root", "2026-03-08T01:00:00.0000000+00:00", isPinned: true, isDeleted: false, parentId: null);
+        await InsertRawV5RowAsync(child1Id, "reply level 1", "2026-03-08T10:00:00.0000000-04:00", isPinned: false, isDeleted: false, parentId: newestId);
+        await InsertRawV5RowAsync(child2Id, "reply level 2", "2026-03-08T10:05:00.0000000-04:00", isPinned: false, isDeleted: false, parentId: child1Id);
+
+        var service = CreateReadOnlyQueryService();
+
+        // Page 1 (PageSize = 2): pinnedId, newestId
+        NotePageResult page1 = await service.QueryPageAsync(new NoteQueryCriteria
+        {
+            PageSize = 2,
+            ContextMode = NoteContextMode.TimelineRootsWithDescendants,
+            SortOrder = NoteQuerySortOrder.PinnedThenNewest,
+        });
+
+        Assert.True(page1.HasMore);
+        Assert.NotNull(page1.NextCursor);
+        Assert.Equal(new[] { pinnedId, newestId }, page1.Items.Select(n => n.Id).ToArray());
+        Assert.Equal(2, page1.Descendants.Count);
+        Assert.Contains(page1.Descendants, d => d.Id == child1Id);
+        Assert.Contains(page1.Descendants, d => d.Id == child2Id);
+
+        // Page 2 (Cursor): middleId, oldestId
+        NotePageResult page2 = await service.QueryPageAsync(new NoteQueryCriteria
+        {
+            PageSize = 2,
+            Cursor = page1.NextCursor,
+            ContextMode = NoteContextMode.TimelineRootsWithDescendants,
+            SortOrder = NoteQuerySortOrder.PinnedThenNewest,
+        });
+
+        Assert.False(page2.HasMore);
+        Assert.Null(page2.NextCursor);
+        Assert.Equal(new[] { middleId, oldestId }, page2.Items.Select(n => n.Id).ToArray());
+        Assert.Empty(page2.Descendants);
+
+        // Empty root set guard: must not throw or return descendants
+        NotePageResult emptyPage = await service.QueryPageAsync(new NoteQueryCriteria
+        {
+            CanonicalTicker = "ZZZZ",
+            ContextMode = NoteContextMode.TimelineRootsWithDescendants,
+        });
+        Assert.Empty(emptyPage.Items);
+        Assert.Empty(emptyPage.Descendants);
+
+        // GetAncestorChainAsync: oldest-first (newestId -> child1Id), excluding child2Id itself
+        IReadOnlyList<Note> chain = await service.GetAncestorChainAsync(child2Id);
+        Assert.Equal(new[] { newestId, child1Id }, chain.Select(n => n.Id).ToArray());
+    }
+
+    // T-10: Cycle and depth-64 guard in Ancestors and Descendants CTEs
+    [Fact]
+    public async Task ThreadCtes_GuardAgainstCyclesAndDepth64()
+    {
+        await InitializeV5DatabaseAsync();
+
+        // Create a 66-node linear chain + a 2-node cycle
+        var chainIds = new List<Guid>(66);
+        var baseTime = new DateTime(2026, 7, 1, 9, 0, 0, DateTimeKind.Local);
+        for (int i = 0; i < 66; i++)
+        {
+            Guid id = Guid.NewGuid();
+            Guid? parentId = i == 0 ? null : chainIds[i - 1];
+            chainIds.Add(id);
+            await InsertV5NotesAsync(CreateNote($"Chain {i}", baseTime.AddMinutes(i), parentNoteId: parentId, id: id));
+        }
+
+        Guid cycA = Guid.NewGuid();
+        Guid cycB = Guid.NewGuid();
+        await InsertV5NotesAsync(
+            CreateNote("Cycle A", baseTime.AddHours(2), parentNoteId: cycB, id: cycA),
+            CreateNote("Cycle B", baseTime.AddHours(2).AddMinutes(1), parentNoteId: cycA, id: cycB));
+
+        var service = CreateReadOnlyQueryService();
+
+        // Depth-64 bound for AncestorChain
+        IReadOnlyList<Note> deepAncestors = await service.GetAncestorChainAsync(chainIds[^1]);
+        Assert.Equal(NoteQueryService.MaxRecursiveThreadDepth, deepAncestors.Count);
+
+        // Cycle termination without infinite loop
+        IReadOnlyList<Note> cycleAncestors = await service.GetAncestorChainAsync(cycA);
+        Assert.Single(cycleAncestors);
+        Assert.Equal(cycB, cycleAncestors[0].Id);
+
+        // Descendants bound on deep chain root
+        NotePageResult rootPage = await service.QueryPageAsync(new NoteQueryCriteria
+        {
+            PageSize = 10,
+            ContextMode = NoteContextMode.TimelineRootsWithDescendants,
+        });
+        Assert.Single(rootPage.Items);
+        Assert.Equal(NoteQueryService.MaxRecursiveThreadDepth, rootPage.Descendants.Count);
+    }
+
+    [Fact]
+    public async Task AnyHybridSearch_And_OffsetExactTotal_And_Hashtags_Catalysts_Projections_Work()
+    {
+        await InitializeV5DatabaseAsync();
+        var baseTime = new DateTime(2026, 8, 1, 9, 0, 0, DateTimeKind.Local);
+
+        Note n1 = CreateNote("NVDA #AI #EV strong earnings", baseTime, relatedTicker: "nvda", catalystDate: new DateTime(2026, 8, 15));
+        Note n2 = CreateNote("NVDA #\uFF45\uFF56 second note", baseTime.AddMinutes(5), relatedTicker: "NVDA", catalystDate: new DateTime(2026, 8, 20));
+        Note n3 = CreateNote("MSFT xy short keyword", baseTime.AddMinutes(10), relatedTicker: "MSFT");
+        Note nDeleted = CreateNote("Deleted #hidden_tag note", baseTime.AddMinutes(15), relatedTicker: "AAPL", isDeleted: true);
+
+        await InsertV5NotesAsync(n1, n2, n3, nDeleted);
+        var service = CreateReadOnlyQueryService();
+
+        // Any mode hybrid: |F| >= 1 ("earnings") AND |S| >= 1 ("xy")
+        NotePageResult anyHybrid = await service.QueryPageAsync(new NoteQueryCriteria
+        {
+            NormalizedSearchTerms = ImmutableArray.Create("earnings", "xy"),
+            TextMatchMode = NoteTextMatchMode.Any,
+            ContextMode = NoteContextMode.FlatOnly,
+            SortOrder = NoteQuerySortOrder.NewestFirst,
+            CountMode = NoteCountMode.ExactTotal,
+            PageSize = 1,
+            Offset = 1,
+        });
+        Assert.Equal(2, anyHybrid.TotalMatchedCount);
+        Assert.Single(anyHybrid.Items);
+        Assert.Equal(n1.Id, anyHybrid.Items[0].Id);
+        Assert.False(anyHybrid.HasMore);
+
+        // Hashtags: excludes deleted note, deduplicates #EV and fullwidth #ev -> "ai", "ev"
+        IReadOnlyList<string> tags = await service.GetAllUsedHashtagsAsync();
+        Assert.Equal(new[] { "ai", "ev" }, tags.ToArray());
+
+        // Catalysts
+        IReadOnlyList<Note> catalysts = await service.GetUpcomingCatalystsAsync(
+            new CatalystQueryCriteria("NVDA", new DateOnly(2026, 8, 1), new DateOnly(2026, 8, 18)));
+        Assert.Single(catalysts);
+        Assert.Equal(n1.Id, catalysts[0].Id);
+
+        // Lightweight projections
+        NoteLatestBodyProjection? latestNvda = await service.GetLatestBodyForTickerAsync("nvda");
+        Assert.NotNull(latestNvda);
+        Assert.Equal("NVDA", latestNvda!.CanonicalTicker);
+        Assert.Equal(n2.Body, latestNvda.Body);
+
+        IReadOnlyDictionary<string, NoteLatestBodyProjection> batchLatest =
+            await service.GetLatestBodiesByTickerAsync(new[] { "nvda", "msft", "aapl" });
+        Assert.Equal(2, batchLatest.Count);
+        Assert.Equal(n2.Body, batchLatest["NVDA"].Body);
+        Assert.Equal(n3.Body, batchLatest["MSFT"].Body);
+    }
+
+    // T-07: ReadOnly v4 fallback leaves v4 DB completely untouched
+    [Fact]
+    public async Task ReadOnlyV4Fallback_QueriesWithoutModifyingV4Database()
+    {
+        await CreateV4DatabaseWithSampleNotesAsync();
+        DateTime mtimeBefore = File.GetLastWriteTimeUtc(_dbPath);
+        string walPath = _dbPath + "-wal";
+        Assert.False(File.Exists(walPath));
+
+        var service = CreateReadOnlyQueryService();
+        NotePageResult page = await service.QueryPageAsync(new NoteQueryCriteria
+        {
+            NormalizedSearchTerms = ImmutableArray.Create("earnings"),
+            NormalizedHashtag = "EV",
+            ContextMode = NoteContextMode.FlatOnly,
+            CountMode = NoteCountMode.ExactTotal,
+        });
+
+        Assert.Single(page.Items);
+        Assert.Equal(1, page.TotalMatchedCount);
+        Assert.Equal(new[] { "ev" }, (await service.GetAllUsedHashtagsAsync()).ToArray());
+        Assert.NotNull(await service.GetLatestBodyForTickerAsync("NVDA"));
+        Assert.Single(await service.GetUpcomingCatalystsAsync(
+            new CatalystQueryCriteria("NVDA", new DateOnly(2026, 9, 1), new DateOnly(2026, 9, 30))));
+
+        Assert.Equal(mtimeBefore, File.GetLastWriteTimeUtc(_dbPath));
+        Assert.False(File.Exists(walPath));
+    }
+
+
+    [Fact]
+    public async Task QueryPageAsync_WhenDegradedReadOnly_DoesNotRebuildCorruptedFts()
+    {
+        await InitializeV5DatabaseAsync();
+        var baseTime = new DateTime(2026, 6, 2, 12, 0, 0, DateTimeKind.Local);
+        Note target = CreateNote("Degraded semiconductor note", baseTime);
+        await InsertV5NotesAsync(target);
+
+        await ExecuteNonQueryOnNewConnectionAsync("DELETE FROM NotesFts_data WHERE id != 10;");
+
+        var schemaState = new NoteSchemaState();
+        schemaState.MarkDegradedReadOnly("Simulated future schema degradation");
+        var service = new NoteQueryService(new TestWritableConnectionFactory(_dbPath), schemaState, NullLogger<NoteQueryService>.Instance);
+
+        NotePageResult result = await service.QueryPageAsync(new NoteQueryCriteria
+        {
+            NormalizedSearchTerms = ImmutableArray.Create("semiconductor"),
+            ContextMode = NoteContextMode.FlatOnly,
+        });
+
+        Assert.Single(result.Items);
+        Assert.Equal(target.Id, result.Items[0].Id);
+
+        // Verify FTS5 remains un-rebuilt because IsDegradedReadOnly == true
+        await Assert.ThrowsAnyAsync<SqliteException>(() =>
+            ExecuteScalarLongOnNewConnectionAsync("SELECT COUNT(*) FROM NotesFts WHERE NotesFts MATCH '\"semiconductor\"';"));
+    }
+
+    [Fact]
+    public async Task GetDeletedNotesReferencedAsParentAsync_AndSelfCycleGuard_WorkCorrectly()
+    {
+        await InitializeV5DatabaseAsync();
+        var baseTime = new DateTime(2026, 6, 3, 9, 0, 0, DateTimeKind.Local);
+
+        Note deletedParentWithReply = CreateNote("Deleted parent", baseTime, isDeleted: true);
+        Note activeReply = CreateNote("Active reply", baseTime.AddMinutes(1), parentNoteId: deletedParentWithReply.Id);
+        Note deletedStandalone = CreateNote("Deleted standalone", baseTime.AddMinutes(2), isDeleted: true);
+        Guid selfCycleId = Guid.NewGuid();
+        Note selfCycle = CreateNote("Self cycle", baseTime.AddMinutes(3), parentNoteId: selfCycleId, id: selfCycleId);
+
+        await InsertV5NotesAsync(deletedParentWithReply, activeReply, deletedStandalone, selfCycle);
+
+        var service = CreateReadOnlyQueryService();
+
+        IReadOnlyList<Note> tombstones = await service.GetDeletedNotesReferencedAsParentAsync();
+        Assert.Single(tombstones);
+        Assert.Equal(deletedParentWithReply.Id, tombstones[0].Id);
+
+        IReadOnlyList<Note> selfAncestors = await service.GetAncestorChainAsync(selfCycleId);
+        Assert.Empty(selfAncestors);
+    }
+
+    private NoteQueryService CreateReadOnlyQueryService() =>
+        new(new ReadOnlyNoteConnectionFactory(_dbPath), new NoteSchemaState(), NullLogger<NoteQueryService>.Instance);
+
+    private async Task InitializeV5DatabaseAsync()
+    {
+        var connectionManager = new NoteDatabaseConnectionManager(notesDirectoryOverride: _tempDir);
+        var initializer = new NoteSchemaInitializer(connectionManager, NullLogger<NoteSchemaInitializer>.Instance, new NoteSchemaState());
+        await initializer.InitializeAsync();
+    }
+
+    private async Task InsertV5NotesAsync(params Note[] notes)
+    {
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = _dbPath, Pooling = false }.ToString());
+        await connection.OpenAsync();
+        await using SqliteTransaction tx = connection.BeginTransaction();
+
+        foreach (Note note in notes)
+        {
+            await using (SqliteCommand cmd = connection.CreateCommand())
+            {
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    INSERT INTO Notes (
+                        Id, Body, CreatedAt, UpdatedAt, ChartAnchorDate, ChartTimeframe,
+                        RelatedTicker, HashtagsJson, AttachmentIdsJson, LinkUrlsJson,
+                        IsPinned, IsDeleted, QuotedNoteId, ParentNoteId, CatalystDate,
+                        NormalizedBody, CanonicalTicker, CreatedAtUtcTicks, UpdatedAtUtcTicks)
+                    VALUES (
+                        $id, $body, $createdAt, $updatedAt, $chartAnchorDate, $chartTimeframe,
+                        $relatedTicker, $hashtagsJson, $attachmentIdsJson, $linkUrlsJson,
+                        $isPinned, $isDeleted, $quotedNoteId, $parentNoteId, $catalystDate,
+                        $normalizedBody, $canonicalTicker, $createdAtUtcTicks, $updatedAtUtcTicks);
+                    """;
+                cmd.Parameters.AddWithValue("$id", note.Id.ToString("D"));
+                cmd.Parameters.AddWithValue("$body", note.Body);
+                cmd.Parameters.AddWithValue("$createdAt", note.CreatedAt.ToString("o", CultureInfo.InvariantCulture));
+                cmd.Parameters.AddWithValue("$updatedAt", note.UpdatedAt.ToString("o", CultureInfo.InvariantCulture));
+                cmd.Parameters.AddWithValue("$chartAnchorDate", DBNull.Value);
+                cmd.Parameters.AddWithValue("$chartTimeframe", DBNull.Value);
+                cmd.Parameters.AddWithValue("$relatedTicker", (object?)note.RelatedTicker ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$hashtagsJson", JsonSerializer.Serialize(note.Hashtags));
+                cmd.Parameters.AddWithValue("$attachmentIdsJson", JsonSerializer.Serialize(note.AttachmentIds.Select(a => a.ToString("D"))));
+                cmd.Parameters.AddWithValue("$linkUrlsJson", JsonSerializer.Serialize(note.LinkUrls));
+                cmd.Parameters.AddWithValue("$isPinned", note.IsPinned ? 1 : 0);
+                cmd.Parameters.AddWithValue("$isDeleted", note.IsDeleted ? 1 : 0);
+                cmd.Parameters.AddWithValue("$quotedNoteId", (object?)note.QuotedNoteId?.ToString("D") ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$parentNoteId", (object?)note.ParentNoteId?.ToString("D") ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$catalystDate", (object?)(note.CatalystDate?.ToString("o", CultureInfo.InvariantCulture)) ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$normalizedBody", NoteRowCodec.NormalizeBody(note.Body));
+                cmd.Parameters.AddWithValue("$canonicalTicker", (object?)NoteRowCodec.CanonicalizeTicker(note.RelatedTicker) ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$createdAtUtcTicks", NoteRowCodec.ToUtcTicks(note.CreatedAt));
+                cmd.Parameters.AddWithValue("$updatedAtUtcTicks", NoteRowCodec.ToUtcTicks(note.UpdatedAt));
+                await cmd.ExecuteNonQueryAsync();
+            }
+
+            ImmutableArray<string> noteTags = NoteRowCodec.ExtractDistinctNormalizedTags(note.Body);
+            if (!noteTags.IsDefaultOrEmpty)
+            {
+                await using SqliteCommand tagCmd = connection.CreateCommand();
+                tagCmd.Transaction = tx;
+                tagCmd.CommandText = "INSERT OR IGNORE INTO NoteHashtags (NoteId, NormalizedTag) VALUES ($noteId, $tag);";
+                SqliteParameter noteIdParam = tagCmd.Parameters.Add("$noteId", SqliteType.Text);
+                SqliteParameter tagParam = tagCmd.Parameters.Add("$tag", SqliteType.Text);
+                noteIdParam.Value = note.Id.ToString("D");
+
+                foreach (string tag in noteTags)
+                {
+                    tagParam.Value = tag;
+                    await tagCmd.ExecuteNonQueryAsync();
+                }
+            }
+        }
+
+        tx.Commit();
+    }
+
+    private async Task InsertRawV5RowAsync(Guid id, string body, string createdAtIso, bool isPinned, bool isDeleted, Guid? parentId)
+    {
+        DateTime dt = NoteRowCodec.DeserializeDateTime(createdAtIso);
+        long utcTicks = NoteRowCodec.ToUtcTicks(dt);
+
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = _dbPath, Pooling = false }.ToString());
+        await connection.OpenAsync();
+        await using SqliteCommand cmd = connection.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO Notes (
+                Id, Body, CreatedAt, UpdatedAt, ChartAnchorDate, ChartTimeframe,
+                RelatedTicker, HashtagsJson, AttachmentIdsJson, LinkUrlsJson,
+                IsPinned, IsDeleted, QuotedNoteId, ParentNoteId, CatalystDate,
+                NormalizedBody, CanonicalTicker, CreatedAtUtcTicks, UpdatedAtUtcTicks)
+            VALUES (
+                $id, $body, $createdAt, $updatedAt, NULL, NULL,
+                NULL, '[]', '[]', '[]',
+                $isPinned, $isDeleted, NULL, $parentNoteId, NULL,
+                $normalizedBody, NULL, $ticks, $ticks);
+            """;
+        cmd.Parameters.AddWithValue("$id", id.ToString("D"));
+        cmd.Parameters.AddWithValue("$body", body);
+        cmd.Parameters.AddWithValue("$createdAt", createdAtIso);
+        cmd.Parameters.AddWithValue("$updatedAt", createdAtIso);
+        cmd.Parameters.AddWithValue("$isPinned", isPinned ? 1 : 0);
+        cmd.Parameters.AddWithValue("$isDeleted", isDeleted ? 1 : 0);
+        cmd.Parameters.AddWithValue("$parentNoteId", (object?)parentId?.ToString("D") ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$normalizedBody", NoteRowCodec.NormalizeBody(body));
+        cmd.Parameters.AddWithValue("$ticks", utcTicks);
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+    private async Task CreateV4DatabaseWithSampleNotesAsync()
+    {
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = _dbPath, Pooling = false }.ToString());
+        await connection.OpenAsync();
+        await using SqliteCommand cmd = connection.CreateCommand();
+        cmd.CommandText = """
+            CREATE TABLE Notes (
+                Id TEXT PRIMARY KEY,
+                Body TEXT NOT NULL,
+                CreatedAt TEXT NOT NULL,
+                UpdatedAt TEXT NOT NULL,
+                ChartAnchorDate TEXT NULL,
+                ChartTimeframe INTEGER NULL,
+                RelatedTicker TEXT NULL,
+                HashtagsJson TEXT NOT NULL DEFAULT '[]',
+                AttachmentIdsJson TEXT NOT NULL DEFAULT '[]',
+                LinkUrlsJson TEXT NOT NULL DEFAULT '[]',
+                IsPinned INTEGER NOT NULL DEFAULT 0,
+                IsDeleted INTEGER NOT NULL DEFAULT 0,
+                QuotedNoteId TEXT NULL,
+                ParentNoteId TEXT NULL,
+                CatalystDate TEXT NULL
+            );
+            PRAGMA user_version = 4;
+            """;
+        await cmd.ExecuteNonQueryAsync();
+
+        await using SqliteCommand insert = connection.CreateCommand();
+        insert.CommandText = """
+            INSERT INTO Notes (Id, Body, CreatedAt, UpdatedAt, RelatedTicker, HashtagsJson, IsPinned, IsDeleted, CatalystDate)
+            VALUES ($id, $body, $createdAt, $updatedAt, 'nvda', '["ev"]', 0, 0, $catalyst);
+            """;
+        insert.Parameters.AddWithValue("$id", Guid.NewGuid().ToString("D"));
+        insert.Parameters.AddWithValue("$body", "NVDA earnings #\uFF45\uFF56");
+        insert.Parameters.AddWithValue("$createdAt", "2026-09-01T10:00:00.0000000+09:00");
+        insert.Parameters.AddWithValue("$updatedAt", "2026-09-01T10:00:00.0000000+09:00");
+        insert.Parameters.AddWithValue("$catalyst", "2026-09-15T00:00:00.0000000+09:00");
+        await insert.ExecuteNonQueryAsync();
+    }
+
+    private async Task ExecuteNonQueryOnNewConnectionAsync(string sql)
+    {
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = _dbPath, Pooling = false }.ToString());
+        await connection.OpenAsync();
+        await using SqliteCommand cmd = connection.CreateCommand();
+        cmd.CommandText = sql;
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+    private async Task<long> ExecuteScalarLongOnNewConnectionAsync(string sql)
+    {
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = _dbPath, Pooling = false }.ToString());
+        await connection.OpenAsync();
+        await using SqliteCommand cmd = connection.CreateCommand();
+        cmd.CommandText = sql;
+        object? result = await cmd.ExecuteScalarAsync();
+        return Convert.ToInt64(result, CultureInfo.InvariantCulture);
+    }
+
+    private static Note CreateNote(
+        string body,
+        DateTime createdAt,
+        string? relatedTicker = null,
+        DateTime? catalystDate = null,
+        bool isDeleted = false,
+        Guid? parentNoteId = null,
+        Guid? id = null)
+    {
+        return new Note(id ?? Guid.NewGuid(), body, createdAt, createdAt)
+        {
+            RelatedTicker = relatedTicker,
+            Hashtags = NoteRowCodec.ExtractDistinctNormalizedTags(body),
+            CatalystDate = catalystDate,
+            IsDeleted = isDeleted,
+            ParentNoteId = parentNoteId,
+        };
+    }
+
+    private sealed class TestWritableConnectionFactory : INoteReadConnectionFactory
+    {
+        private readonly string _databasePath;
+
+        public TestWritableConnectionFactory(string databasePath)
+        {
+            _databasePath = databasePath;
+        }
+
+        public async ValueTask<NoteReadConnectionLease> AcquireAsync(CancellationToken cancellationToken = default)
+        {
+            var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = _databasePath,
+                Mode = SqliteOpenMode.ReadWrite,
+                Pooling = false,
+            }.ToString());
+            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+            long version = await NoteSchemaInitializer.GetUserVersionAsync(connection, null, cancellationToken).ConfigureAwait(false);
+            return new NoteReadConnectionLease(connection, version, isWritable: true, isDatabaseMissing: false);
+        }
+    }
+}

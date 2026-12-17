@@ -18,7 +18,7 @@ Output (counts only, never the text): `{"status": "created" | "alreadyExists", "
 
 | Argument | Type | Req | Constraints / Default | Description |
 |---|---|---|---|---|
-| `body` | `string` | Yes | not empty or white space; no U+0000, no unpaired surrogate, no `[[note-image:...]]` token | Note text, stored as given. |
+| `body` | `string` | Yes | not empty or white space; at most 65,536 UTF-8 bytes (64 KiB); no U+0000, no unpaired surrogate, no `[[note-image:...]]` token | Note text, stored as given. |
 | `noteId` | `string` | No | UUID, not all zeros; default a new id | Id for the new note. |
 | `relatedTicker` | `string` | No | a symbol of the ticker list, no formula symbol; stored in canonical form | Related symbol. |
 | `catalystDate` | `string` | No | `yyyy-MM-dd` | Expected event date. |
@@ -40,7 +40,7 @@ An omitted argument or a JSON null means "not set"; an empty string is INVALID_A
 
 ## Common Errors
 
-- `INVALID_ARGUMENT`: bad or empty argument, or an image token in `body`.
+- `INVALID_ARGUMENT`: bad or empty argument, `body` exceeding 65,536 UTF-8 bytes, or an image token in `body`.
 - `SYMBOL_NOT_FOUND`: `relatedTicker` is not in the ticker list.
 - `CONFLICT`: `noteId` was already used: another note has it, or its note was moved to the trash or deleted for good.
 - `EXECUTION_TIMEOUT`: the note may or may not have been saved. Repeat the call with the same `noteId`; without one, check with `sa_search_notes` first.

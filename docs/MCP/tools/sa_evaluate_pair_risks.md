@@ -13,13 +13,13 @@ Evaluates pair-trading risk dimensions for two distinct non-synthetic stocks (`s
 | `symbolY` | `string` | Yes | - | Dependent leg ticker symbol (e.g. `7203-T` or `MSFT`). |
 | `symbolX` | `string` | Yes | distinct from `symbolY` | Independent/hedge leg ticker symbol; must differ from `symbolY`. |
 | `benchmarkSymbol` | `string` | No | - | Optional benchmark ticker symbol for market-beta neutrality estimation (e.g. `1306-T` or `SPY`). |
-| `asOfDate` | `string` | No | `yyyy-MM-dd` | Optional point-in-time cutoff date (`yyyy-MM-dd`). Default: latest available common date. |
+| `asOfDate` | `string` | No | `yyyy-MM-dd` | Optional inclusive market-bar cutoff (`yyyy-MM-dd`); not proof of publication-time availability. Default: latest available common date. |
 | `lookbackDays` | `integer` | No | default: `252`, min: `30`, max: `1500` | Lookback window in trading days (`30..1500`). Default 252. |
 | `allocatedGrossCapital` | `number` | No | default: `2000000`, `> 0` | Gross capital allocated across both legs (`> 0`, accounting currency). Default 2000000. |
 | `marketProfileId` | `string` | No | - | Optional market profile override (e.g. `JPX_TSE`, `US_EQUITIES`). |
 | `lotSizeYOverride` | `integer` | No | min: `1`, max: `100000` | Optional lot-size override for `symbolY` (`1..100000`). |
 | `lotSizeXOverride` | `integer` | No | min: `1`, max: `100000` | Optional lot-size override for `symbolX` (`1..100000`). |
-| `strictPriceBasis` | `boolean` | No | default: `false` | When `true`, fail if signal and accounting price bases cannot be verified without fallback. Default `false`. |
+| `strictPriceBasis` | `boolean` | No | default: `false` | Require verified signal and accounting price bases without fallback. If unavailable, price-dependent risk cannot be assessed from that data and `STRICT_PRICE_BASIS_UNAVAILABLE` is added before the normal warning cap. |
 | `decimalPlaces` | `integer` | No | min: `0`, max: `10` | Round output numbers (`0..10`, output only). Default: unrounded (4 under `--compact-defaults`). |
 
 ## Example Call
@@ -35,7 +35,7 @@ Evaluates pair-trading risk dimensions for two distinct non-synthetic stocks (`s
 
 ## Common Errors
 
-- `DATA_UNAVAILABLE`: Market data store could not be read or strict price-basis verification failed.
+- `DATA_UNAVAILABLE`: A domain failure not otherwise mapped prevented a response. Missing strict price-basis evidence alone is reported in the normal structured result as described above.
 - `INVALID_ARGUMENT`: Missing `symbolY`/`symbolX`, identical pair symbols, wrong JSON type, control characters, invalid `asOfDate`, or non-positive `allocatedGrossCapital`.
 - `LIMIT_EXCEEDED`: `lookbackDays > 1500` or `lotSizeYOverride`/`lotSizeXOverride > 100000`.
 - `SYMBOL_NOT_FOUND`: One or more requested symbols have no stored market data.

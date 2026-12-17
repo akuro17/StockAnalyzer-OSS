@@ -182,4 +182,27 @@ public sealed class NoteRevisionTests : IDisposable
         _output.WriteLine($"Probe K={pairCount}: equalUpdatedAtCount={equalUpdatedAtCount}, equalRevisionCount={equalRevisionCount}");
         Assert.Equal(0, equalRevisionCount);
     }
+
+    [Fact]
+    public async Task Of_ProducesIdenticalTokenForV4AndV5Rows()
+    {
+        var connections = new NoteDatabaseConnectionManager(NullLogger<NoteDatabaseConnectionManager>.Instance, _directory, pooling: false);
+        await new NoteSchemaInitializer(connections).InitializeAsync();
+        var repository = new NoteRepository(connections);
+
+        var timestamp = new DateTime(2026, 12, 7, 10, 0, 0, DateTimeKind.Local);
+        var note = new Note(Guid.NewGuid(), "Revision parity #v5", timestamp, timestamp)
+        {
+            RelatedTicker = "7203.T",
+            CatalystDate = new DateTime(2026, 12, 20),
+            ChartAnchorDate = timestamp,
+            ChartTimeframe = TimeFrame.D1,
+            IsPinned = true,
+        };
+
+        await repository.CreateAsync(note);
+        var reloaded = (await repository.GetByIdAsync(note.Id))!;
+
+        Assert.Equal(NoteRevision.Of(note), NoteRevision.Of(reloaded));
+    }
 }

@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using StockAnalyzer.Core.Models.Notes;
+using StockAnalyzer.Core.Services.Search;
 
 namespace StockAnalyzer.Core.Services.Notes;
 
@@ -22,19 +23,24 @@ namespace StockAnalyzer.Core.Services.Notes;
 /// </remarks>
 public sealed class TickerMetadataNotesCacheSynchronizer
 {
+    public const int MetadataNotesCacheMaxUtf16Length = 10_000;
+
     private readonly NoteRepository _noteRepository;
     private readonly UserStrategyMetadataRepository _userStrategyMetadataRepository;
     private readonly ILogger<TickerMetadataNotesCacheSynchronizer>? _logger;
+    private readonly INoteQueryService? _noteQueryService;
     private int _activeNoteReads;
 
     public TickerMetadataNotesCacheSynchronizer(
         NoteRepository noteRepository,
         UserStrategyMetadataRepository userStrategyMetadataRepository,
-        ILogger<TickerMetadataNotesCacheSynchronizer>? logger = null)
+        ILogger<TickerMetadataNotesCacheSynchronizer>? logger = null,
+        INoteQueryService? noteQueryService = null)
     {
         _noteRepository = noteRepository;
         _userStrategyMetadataRepository = userStrategyMetadataRepository;
         _logger = logger ?? NullLogger<TickerMetadataNotesCacheSynchronizer>.Instance;
+        _noteQueryService = noteQueryService;
     }
 
     /// <summary>
@@ -72,15 +78,24 @@ public sealed class TickerMetadataNotesCacheSynchronizer
     /// </summary>
     /// <param name="key">A canonical ticker (<see cref="Models.TickerSymbol.Canonicalize"/>): every spelling shares one cache file.</param>
     /// <exception cref="InvalidOperationException">No <see cref="UserStrategyMetadataRepository.MarketDataProvider"/> is set.</exception>
-    public Task<bool> IsNotesCacheCurrentForKeyAsync(string key, CancellationToken ct = default)
-        => IsNotesCacheCurrentForKeyAsync(key, () => ReadLatestByTickerKeyAsync(ct), ct);
-
-    /// <summary><see cref="IsNotesCacheCurrentForKeyAsync(string, CancellationToken)"/> against Notes the caller may already hold.</summary>
-    internal async Task<bool> IsNotesCacheCurrentForKeyAsync(string key, Func<Task<IReadOnlyDictionary<string, Note>>> latestByKey, CancellationToken ct)
+    public async Task<bool> IsNotesCacheCurrentForKeyAsync(string key, CancellationToken ct = default)
     {
         var provider = UserStrategyMetadataRepository.MarketDataProvider
             ?? throw new InvalidOperationException("The market data provider is not set; the stored Notes cache cannot be read.");
-        var desired = DesiredCacheText(await latestByKey().ConfigureAwait(false), key);
+        var desired = await GetDesiredCacheTextForKeyAsync(key, ct).ConfigureAwait(false);
+
+        ct.ThrowIfCancellationRequested();
+        var load = await provider.TryLoadStoredMetadataAsync(key).ConfigureAwait(false);
+        return !load.ReadFailed && string.Equals(load.Meta.Notes, desired, StringComparison.Ordinal);
+    }
+
+    /// <summary><see cref="IsNotesCacheCurrentForKeyAsync(string, CancellationToken)"/> against precomputed desired texts the caller may already hold.</summary>
+    internal async Task<bool> IsNotesCacheCurrentForKeyAsync(string key, Func<Task<IReadOnlyDictionary<string, string?>>> desiredByKey, CancellationToken ct)
+    {
+        var provider = UserStrategyMetadataRepository.MarketDataProvider
+            ?? throw new InvalidOperationException("The market data provider is not set; the stored Notes cache cannot be read.");
+        var map = await desiredByKey().ConfigureAwait(false);
+        var desired = map.TryGetValue(key, out var text) ? text : null;
 
         ct.ThrowIfCancellationRequested();
         var load = await provider.TryLoadStoredMetadataAsync(key).ConfigureAwait(false);
@@ -106,7 +121,54 @@ public sealed class TickerMetadataNotesCacheSynchronizer
     }
 
     private async Task<string?> GetDesiredCacheTextForKeyAsync(string key, CancellationToken ct)
-        => DesiredCacheText(await ReadLatestByTickerKeyAsync(ct).ConfigureAwait(false), key);
+    {
+        if (_noteQueryService is not null)
+        {
+            Interlocked.Increment(ref _activeNoteReads);
+            var latest = await _noteQueryService.GetLatestBodyForTickerAsync(key, ct).ConfigureAwait(false);
+            return latest is null ? null : BuildCacheText(latest.Body);
+        }
+
+        return DesiredCacheText(await ReadLatestByTickerKeyAsync(ct).ConfigureAwait(false), key);
+    }
+
+    /// <summary>Batched desired cache texts for a specific set of canonical tickers.</summary>
+    internal async Task<IReadOnlyDictionary<string, string?>> ReadLatestDesiredCacheTextByKeysAsync(
+        IReadOnlyCollection<string> canonicalKeys,
+        CancellationToken ct = default)
+    {
+        if (canonicalKeys.Count == 0)
+        {
+            return new Dictionary<string, string?>(StringComparer.Ordinal);
+        }
+
+        if (_noteQueryService is not null)
+        {
+            Interlocked.Increment(ref _activeNoteReads);
+            var projections = await _noteQueryService.GetLatestBodiesByTickerAsync(canonicalKeys, ct).ConfigureAwait(false);
+            var result = new Dictionary<string, string?>(projections.Count, StringComparer.Ordinal);
+            foreach (var pair in projections)
+            {
+                result[pair.Key] = BuildCacheText(pair.Value.Body);
+            }
+
+            return result;
+        }
+
+        var latestByKey = await ReadLatestByTickerKeyAsync(ct).ConfigureAwait(false);
+        var fallback = new Dictionary<string, string?>(canonicalKeys.Count, StringComparer.Ordinal);
+        foreach (var key in canonicalKeys)
+        {
+            if (string.IsNullOrWhiteSpace(key))
+            {
+                continue;
+            }
+
+            fallback[key] = DesiredCacheText(latestByKey, key);
+        }
+
+        return fallback;
+    }
 
     /// <summary>How many times this instance read the active Notes; the tests use it to pin the number of reads.</summary>
     internal int ActiveNoteReads => Volatile.Read(ref _activeNoteReads);
@@ -145,11 +207,16 @@ public sealed class TickerMetadataNotesCacheSynchronizer
         return latestByKey;
     }
 
-    /// <summary>Hashtag-free trimmed body, or null when nothing remains (same as "no Note").</summary>
+    /// <summary>Hashtag-free trimmed body capped at <see cref="MetadataNotesCacheMaxUtf16Length"/>, or null when nothing remains.</summary>
     private static string? BuildCacheText(string body)
     {
         var text = HashtagExtractor.RemoveHashtags(body).Trim();
-        return text.Length == 0 ? null : text;
+        if (text.Length == 0)
+        {
+            return null;
+        }
+
+        return TickerSearchTextNormalizer.TruncateByGraphemeUtf16(text, MetadataNotesCacheMaxUtf16Length);
     }
 
     /// <summary>

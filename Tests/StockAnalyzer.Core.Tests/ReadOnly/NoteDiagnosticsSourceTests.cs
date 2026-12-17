@@ -56,7 +56,7 @@ public sealed class NoteDiagnosticsSourceTests : IDisposable
 
         Assert.False(status.DatabaseExists);
         Assert.Equal(0, status.SchemaVersion);
-        Assert.Equal(4, status.RequiredSchemaVersion);
+        Assert.Equal(5, status.RequiredSchemaVersion);
         Assert.False(status.SchemaReady);
         Assert.Equal(0, status.ActiveNoteCount);
         Assert.Equal(0, status.TrashedNoteCount);
@@ -91,7 +91,7 @@ public sealed class NoteDiagnosticsSourceTests : IDisposable
 
         Assert.True(status.DatabaseExists);
         Assert.Equal(3, status.SchemaVersion);
-        Assert.Equal(4, status.RequiredSchemaVersion);
+        Assert.Equal(5, status.RequiredSchemaVersion);
         Assert.False(status.SchemaReady);
         Assert.Equal(1, status.ActiveNoteCount);
         Assert.Equal(1, status.TrashedNoteCount);
@@ -104,7 +104,7 @@ public sealed class NoteDiagnosticsSourceTests : IDisposable
     }
 
     [Fact]
-    public async Task Version4And5_AndJournalFilteringHasMore_BehavePerContract()
+    public async Task Version4And5And6_AndJournalFilteringHasMore_BehavePerContract()
     {
         await InitializeAsync();
         var writer = new NoteExternalWriteService(NotesDatabaseLocation.FromDirectory(_root), new NoteWriteSettings());
@@ -116,15 +116,17 @@ public sealed class NoteDiagnosticsSourceTests : IDisposable
 
         var statusSource = new SqliteNoteStatusSource(DatabasePath);
         var journalSource = new SqliteNoteJournalSource(DatabasePath);
+        var trashSource = new SqliteNoteTrashSource(DatabasePath);
 
-        NoteDatabaseStatus v4Status = await statusSource.GetStatusAsync();
-        Assert.True(v4Status.DatabaseExists);
-        Assert.Equal(4, v4Status.SchemaVersion);
-        Assert.True(v4Status.SchemaReady);
-        Assert.Equal(2, v4Status.ActiveNoteCount);
-        Assert.Equal(0, v4Status.TrashedNoteCount);
-        Assert.Equal(2, v4Status.PendingExternalChangeCount);
-        Assert.Equal(3, v4Status.LatestJournalSeq);
+        NoteDatabaseStatus v5Status = await statusSource.GetStatusAsync();
+        Assert.True(v5Status.DatabaseExists);
+        Assert.Equal(5, v5Status.SchemaVersion);
+        Assert.Equal(5, v5Status.RequiredSchemaVersion);
+        Assert.True(v5Status.SchemaReady);
+        Assert.Equal(2, v5Status.ActiveNoteCount);
+        Assert.Equal(0, v5Status.TrashedNoteCount);
+        Assert.Equal(2, v5Status.PendingExternalChangeCount);
+        Assert.Equal(3, v5Status.LatestJournalSeq);
 
         NoteJournalPage exactPage = await journalSource.ListChangesAsync(0, 3);
         Assert.Equal(3, exactPage.LatestSeq);
@@ -162,13 +164,28 @@ public sealed class NoteDiagnosticsSourceTests : IDisposable
         NoteJournalPage byHyphen = await journalSource.ListChangesAsync(0, 10, ticker: "7203-T");
         Assert.Equal(new[] { 1L, 3L, 4L }, byHyphen.Changes.Select(c => c.Seq).ToArray());
 
-        await ExecuteSqlAsync("PRAGMA user_version = 5;");
-        NoteDatabaseStatus v5Status = await statusSource.GetStatusAsync();
-        Assert.True(v5Status.DatabaseExists);
-        Assert.Equal(5, v5Status.SchemaVersion);
-        Assert.False(v5Status.SchemaReady);
-        Assert.Equal(3, v5Status.ActiveNoteCount);
-        Assert.Equal(4, v5Status.LatestJournalSeq);
+        // Version 4 remains readable by Status/Journal/Trash sources (JournalSchemaVersion = 4).
+        await ExecuteSqlAsync("PRAGMA user_version = 4;");
+        NoteDatabaseStatus v4Status = await statusSource.GetStatusAsync();
+        Assert.True(v4Status.DatabaseExists);
+        Assert.Equal(4, v4Status.SchemaVersion);
+        Assert.Equal(5, v4Status.RequiredSchemaVersion);
+        Assert.False(v4Status.SchemaReady);
+        Assert.Equal(3, v4Status.ActiveNoteCount);
+        Assert.Equal(3, v4Status.PendingExternalChangeCount);
+        Assert.Equal(4, v4Status.LatestJournalSeq);
+        NoteJournalPage v4Journal = await journalSource.ListChangesAsync(0, 10);
+        Assert.Equal(4, v4Journal.Changes.Count);
+        NoteTrashPage v4Trash = await trashSource.ListTrashedAsync(0, 10);
+        Assert.Equal(0, v4Trash.TotalMatched);
+
+        await ExecuteSqlAsync("PRAGMA user_version = 6;");
+        NoteDatabaseStatus v6Status = await statusSource.GetStatusAsync();
+        Assert.True(v6Status.DatabaseExists);
+        Assert.Equal(6, v6Status.SchemaVersion);
+        Assert.False(v6Status.SchemaReady);
+        Assert.Equal(3, v6Status.ActiveNoteCount);
+        Assert.Equal(4, v6Status.LatestJournalSeq);
     }
 
     [Fact]

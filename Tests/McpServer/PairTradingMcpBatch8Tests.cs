@@ -631,7 +631,7 @@ public sealed class PairTradingMcpBatch8Tests : IDisposable
     // ---- Registration, Catalog, Aliases, SearchToolsTool Integration --------------------------------------------------
 
     [Fact]
-    public void McpToolsetProfilesAndCatalog_RegisterPairTradingProfileWithFourTools()
+    public void McpToolsetProfilesAndCatalog_RegisterPairTradingProfileWithFiveTools()
     {
         Assert.Equal("pair-trading", McpToolsetProfiles.PairTrading);
         Assert.Contains(McpToolsetProfiles.PairTrading, McpToolsetProfiles.AllowedProfiles);
@@ -640,19 +640,21 @@ public sealed class PairTradingMcpBatch8Tests : IDisposable
         Assert.Equal(new[] { "pair-trading" }, parsed);
 
         IReadOnlySet<string> members = McpToolsetCatalog.Profiles[McpToolsetCatalog.PairTradingProfile];
-        Assert.Equal(4, members.Count);
+        Assert.Equal(5, members.Count);
         Assert.Contains("sa_screen_cointegrated_pairs", members);
+        Assert.Contains(GetPairScreeningResultsTool.ToolName, members);
         Assert.Contains("sa_analyze_pair_spread", members);
         Assert.Contains("sa_backtest_pair_strategy", members);
         Assert.Contains("sa_evaluate_pair_risks", members);
     }
 
     [Fact]
-    public void McpToolSearchAliases_ContainsValidLowercaseAsciiAliasesForAllFourPairTools()
+    public void McpToolSearchAliases_ContainsValidLowercaseAsciiAliasesForAllFivePairTools()
     {
         string[] expectedTools =
         {
             "sa_screen_cointegrated_pairs",
+            GetPairScreeningResultsTool.ToolName,
             "sa_analyze_pair_spread",
             "sa_backtest_pair_strategy",
             "sa_evaluate_pair_risks",
@@ -672,13 +674,13 @@ public sealed class PairTradingMcpBatch8Tests : IDisposable
     }
 
     [Fact]
-    public void McpServerComposition_RegistersAllFourPairToolsAndFiltersByPairTradingToolset()
+    public void McpServerComposition_RegistersAllFivePairToolsAndFiltersByPairTradingToolset()
     {
         using McpServerRuntime full = McpServerComposition.Create(
             McpTestSupport.EmptyDataConfiguration(_emptyRoot),
             new LogSink(new StringWriter(), quiet: true));
 
-        Assert.Equal(60, full.Tools.Tools.Count);
+        Assert.Equal(61, full.Tools.Tools.Count);
 
         using McpServerRuntime filtered = McpServerComposition.Create(
             McpTestSupport.EmptyDataConfiguration(_emptyRoot),
@@ -692,13 +694,14 @@ public sealed class PairTradingMcpBatch8Tests : IDisposable
                 "sa_analyze_pair_spread",
                 "sa_backtest_pair_strategy",
                 "sa_evaluate_pair_risks",
+                GetPairScreeningResultsTool.ToolName,
                 "sa_screen_cointegrated_pairs",
             },
             filteredNames);
     }
 
     [Fact]
-    public async Task SearchToolsTool_FindsAllFourPairToolsByProfileAndByDomainAlias()
+    public async Task SearchToolsTool_FindsAllFivePairToolsByProfileAndByDomainAlias()
     {
         using McpServerRuntime runtime = McpServerComposition.Create(
             McpTestSupport.EmptyDataConfiguration(_emptyRoot),
@@ -711,7 +714,7 @@ public sealed class PairTradingMcpBatch8Tests : IDisposable
         using JsonDocument profileDoc = JsonDocument.Parse((await runtime.Dispatcher.DispatchAsync(profileReq, CancellationToken.None))!);
         string profileText = profileDoc.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString()!;
         JsonElement profileRoot = ParseJson(profileText);
-        Assert.Equal(4, profileRoot.GetProperty("matchedCount").GetInt32());
+        Assert.Equal(5, profileRoot.GetProperty("matchedCount").GetInt32());
 
         string aliasReq = """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"sa_search_tools","arguments":{"query":"johansen","limit":10}}}""";
         using JsonDocument aliasDoc = JsonDocument.Parse((await runtime.Dispatcher.DispatchAsync(aliasReq, CancellationToken.None))!);

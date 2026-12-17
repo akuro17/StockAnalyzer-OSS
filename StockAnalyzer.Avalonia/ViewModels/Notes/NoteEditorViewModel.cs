@@ -3,6 +3,7 @@ using System.Collections.Immutable;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading.Tasks;
 using Avalonia.Media.Imaging;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -28,6 +29,9 @@ public sealed record PendingImageAttachment(byte[] Bytes, string OriginalFileNam
 /// </summary>
 public partial class NoteEditorViewModel : ViewModelBase
 {
+    public const int BodySoftWarningUtf8Bytes = 49_152;
+    public const int BodyMaxUtf8Bytes = 65_536;
+
     private readonly NoteRepository _noteRepository;
     private readonly AttachmentRepository _attachmentRepository;
     private readonly TickerMetadataNotesCacheSynchronizer _cacheSynchronizer;
@@ -38,9 +42,20 @@ public partial class NoteEditorViewModel : ViewModelBase
 
     // Read-only mode (the Data folder is not writable): the timeline does not open the editor then; this keeps Save from running if it is opened anyway.
     private readonly StockAnalyzer.Avalonia.Services.StorageFeatureGate _storageGate;
+    private readonly INoteSchemaState? _schemaState;
 
     /// <summary>The reason Save is disabled in read-only mode; null while saving is possible.</summary>
-    public string? StorageDisabledToolTip => _storageGate.DisabledToolTip;
+    public string? StorageDisabledToolTip => _schemaState?.IsDegradedReadOnly == true
+        ? Services.LocalizationManager.Instance["Note_ReadOnlyBanner"]
+        : _storageGate.DisabledToolTip;
+
+    /// <summary>Soft warning displayed when the UTF-8 body byte count reaches <see cref="BodySoftWarningUtf8Bytes"/> (saving remains allowed).</summary>
+    [ObservableProperty]
+    private string? _bodyLengthWarningMessage;
+
+    /// <summary>Error displayed when the UTF-8 body byte count exceeds <see cref="BodyMaxUtf8Bytes"/> (saving is disabled).</summary>
+    [ObservableProperty]
+    private string? _bodyLengthErrorMessage;
 
     private Guid? _editingNoteId;
     private DateTime _originalCreatedAt;
@@ -102,9 +117,11 @@ public partial class NoteEditorViewModel : ViewModelBase
         IDispatcherService dispatcherService,
         INotesSettingsManager notesSettingsManager,
         ILogger<NoteEditorViewModel>? logger = null,
-        StockAnalyzer.Core.Common.IDataStorageState? dataStorageState = null)
+        StockAnalyzer.Core.Common.IDataStorageState? dataStorageState = null,
+        INoteSchemaState? schemaState = null)
     {
         _storageGate = new StockAnalyzer.Avalonia.Services.StorageFeatureGate(dataStorageState);
+        _schemaState = schemaState;
         _noteRepository = noteRepository;
         _attachmentRepository = attachmentRepository;
         _cacheSynchronizer = cacheSynchronizer;
@@ -155,7 +172,7 @@ public partial class NoteEditorViewModel : ViewModelBase
         IsPinned = note.IsPinned;
         CatalystDate = note.CatalystDate;
 
-        PendingAttachments.Clear();
+        ClearPendingAttachments();
         AttachmentErrors.Clear();
     }
 
@@ -182,7 +199,7 @@ public partial class NoteEditorViewModel : ViewModelBase
         IsPinned = false;
         CatalystDate = null;
 
-        PendingAttachments.Clear();
+        ClearPendingAttachments();
         AttachmentErrors.Clear();
     }
 
@@ -224,13 +241,53 @@ public partial class NoteEditorViewModel : ViewModelBase
     [RelayCommand]
     private void RemovePendingAttachment(PendingImageAttachment? attachment)
     {
-        if (attachment is not null)
+        if (attachment is not null && PendingAttachments.Remove(attachment))
         {
-            PendingAttachments.Remove(attachment);
+            attachment.Preview?.Dispose();
         }
     }
 
-    private bool CanSave() => !string.IsNullOrWhiteSpace(Body) && _storageGate.IsAvailable;
+    private void ClearPendingAttachments()
+    {
+        var toDispose = PendingAttachments.ToList();
+        PendingAttachments.Clear();
+        foreach (var item in toDispose)
+        {
+            item.Preview?.Dispose();
+        }
+    }
+
+    partial void OnBodyChanged(string value)
+    {
+        int byteCount = Encoding.UTF8.GetByteCount(value ?? string.Empty);
+        if (byteCount > BodyMaxUtf8Bytes)
+        {
+            BodyLengthWarningMessage = null;
+            BodyLengthErrorMessage = string.Format(
+                Services.LocalizationManager.Instance["Note_BodyLengthError"],
+                byteCount,
+                BodyMaxUtf8Bytes);
+        }
+        else if (byteCount >= BodySoftWarningUtf8Bytes)
+        {
+            BodyLengthErrorMessage = null;
+            BodyLengthWarningMessage = string.Format(
+                Services.LocalizationManager.Instance["Note_BodyLengthWarning"],
+                byteCount,
+                BodyMaxUtf8Bytes);
+        }
+        else
+        {
+            BodyLengthWarningMessage = null;
+            BodyLengthErrorMessage = null;
+        }
+    }
+
+    private bool CanSave() =>
+        !string.IsNullOrWhiteSpace(Body) &&
+        _storageGate.IsAvailable &&
+        _schemaState?.IsDegradedReadOnly != true &&
+        Encoding.UTF8.GetByteCount(Body) <= BodyMaxUtf8Bytes;
 
     /// <summary>
     /// Extracts hashtags and URLs directly from Body (both are auto-derived, spec sections 3.1 and
@@ -331,7 +388,7 @@ public partial class NoteEditorViewModel : ViewModelBase
         _existingAttachmentIds = noteToSave.AttachmentIds;
         _quotedNoteId = noteToSave.QuotedNoteId;
         _parentNoteId = noteToSave.ParentNoteId;
-        PendingAttachments.Clear();
+        ClearPendingAttachments();
 
         _logger?.LogDebug("Saved Note {NoteId} (ticker: {Ticker}).", noteToSave.Id, noteToSave.RelatedTicker ?? "(none)");
     }
@@ -392,3 +449,4 @@ public partial class NoteEditorViewModel : ViewModelBase
         }
     }
 }
+

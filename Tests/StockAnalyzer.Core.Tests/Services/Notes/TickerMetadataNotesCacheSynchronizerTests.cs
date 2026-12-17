@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
 using StockAnalyzer.Core.Models.Notes;
@@ -389,6 +390,65 @@ public class TickerMetadataNotesCacheSynchronizerTests
         finally
         {
             try { Directory.Delete(tempDir, true); } catch { /* best-effort cleanup */ }
+        }
+    }
+
+    [Fact]
+    public async Task RecalculateNotesCacheAsync_WithNoteQueryService_UsesLightweightProjectionAndTruncatesAt10000Utf16()
+    {
+        var tempDir = CreateIsolatedTempDirectory();
+        try
+        {
+            var connectionManager = new NoteDatabaseConnectionManager(NullLogger<NoteDatabaseConnectionManager>.Instance, tempDir);
+            await new NoteSchemaInitializer(connectionManager, NullLogger<NoteSchemaInitializer>.Instance).InitializeAsync();
+            var noteRepository = new NoteRepository(connectionManager, NullLogger<NoteRepository>.Instance);
+            var queryService = new NoteQueryService(
+                new TestNoteReadConnectionFactory(connectionManager),
+                schemaState: null,
+                NullLogger<NoteQueryService>.Instance);
+            var synchronizer = new TickerMetadataNotesCacheSynchronizer(
+                noteRepository,
+                UserStrategyMetadataRepository.Instance,
+                NullLogger<TickerMetadataNotesCacheSynchronizer>.Instance,
+                queryService);
+
+            var ticker = UniqueTicker();
+            var prefix = new string('a', 9999);
+            var surrogatePair = "\U0001F600"; // 2 UTF-16 code units at boundary 9999..10001
+            var note = new Note(Guid.NewGuid(), prefix + surrogatePair + "tail #tag", DateTime.Now, DateTime.Now)
+            {
+                RelatedTicker = ticker,
+            };
+            await noteRepository.CreateAsync(note);
+
+            await synchronizer.RecalculateNotesCacheAsync(ticker);
+
+            var cached = UserStrategyMetadataRepository.Instance.GetStrategy(ticker)!.Notes;
+            Assert.NotNull(cached);
+            Assert.Equal(9999, cached!.Length);
+            Assert.Equal(prefix, cached);
+            Assert.Equal(1, synchronizer.ActiveNoteReads);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { /* best-effort cleanup */ }
+        }
+    }
+
+    private sealed class TestNoteReadConnectionFactory : INoteReadConnectionFactory
+    {
+        private readonly NoteDatabaseConnectionManager _connectionManager;
+
+        public TestNoteReadConnectionFactory(NoteDatabaseConnectionManager connectionManager)
+        {
+            _connectionManager = connectionManager;
+        }
+
+        public async ValueTask<NoteReadConnectionLease> AcquireAsync(CancellationToken cancellationToken = default)
+        {
+            var connection = await _connectionManager.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            long version = await NoteSchemaInitializer.GetUserVersionAsync(connection, null, cancellationToken).ConfigureAwait(false);
+            return new NoteReadConnectionLease(connection, version, isWritable: true, isDatabaseMissing: false);
         }
     }
 }

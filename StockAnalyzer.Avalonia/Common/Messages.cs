@@ -356,6 +356,26 @@ public sealed class NotesChangedExternallyMessage
 }
 
 /// <summary>
+/// Identifies what kind of in-app Note mutation triggered a cross-tab synchronization message.
+/// </summary>
+public enum NoteInAppChangeKind
+{
+    Created = 0,
+    Updated = 1,
+    Deleted = 2,
+    PinnedChanged = 3,
+    Restored = 4,
+    PermanentlyDeleted = 5,
+    TrashEmptied = 6,
+    ExternalSynced = 7,
+}
+
+/// <summary>
+/// Published when a NoteTimelineViewModel tab completes a write so peer tabs refresh without echoing back to the sender.
+/// </summary>
+public sealed record NotesChangedInAppMessage(Guid SourceTabToken, NoteInAppChangeKind ChangeKind, Guid? NoteId = null);
+
+/// <summary>
 /// Published on the UI thread by <see cref="Services.ExternalPortfolioChangeMonitor"/> when another process wrote portfolio transactions, so open portfolio views reload.
 /// </summary>
 public sealed class PortfolioChangedExternallyMessage
@@ -381,4 +401,5 @@ public sealed record TickerRowClickedMessage(
     Guid? SelectedNodeId,
     IReadOnlyList<Guid> ContainingGroupIds
 );
+
 

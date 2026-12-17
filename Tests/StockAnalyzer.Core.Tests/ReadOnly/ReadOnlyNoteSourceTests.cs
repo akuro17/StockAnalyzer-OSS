@@ -153,4 +153,89 @@ public sealed class ReadOnlyNoteSourceTests : IDisposable
 
         await Assert.ThrowsAsync<DataUnavailableException>(() => source.GetActiveNotesAsync());
     }
+
+    [Fact]
+    public async Task T07_NoteQueryService_ReadsV4DatabaseWithoutModifyingOrCreatingWal()
+    {
+        var csb = new SqliteConnectionStringBuilder
+        {
+            DataSource = DatabasePath,
+            Pooling = false,
+        };
+        await using (var setup = new SqliteConnection(csb.ToString()))
+        {
+            await setup.OpenAsync();
+            await using SqliteCommand cmd = setup.CreateCommand();
+            cmd.CommandText = """
+                PRAGMA journal_mode = DELETE;
+                PRAGMA user_version = 4;
+                CREATE TABLE Notes (
+                    Id TEXT PRIMARY KEY,
+                    Body TEXT NOT NULL,
+                    RelatedTicker TEXT NULL,
+                    ChartAnchorDate TEXT NULL,
+                    ChartTimeframe TEXT NULL,
+                    IsPinned INTEGER NOT NULL DEFAULT 0,
+                    CatalystDate TEXT NULL,
+                    HashtagsJson TEXT NOT NULL DEFAULT '[]',
+                    LinkUrlsJson TEXT NOT NULL DEFAULT '[]',
+                    AttachmentIdsJson TEXT NOT NULL DEFAULT '[]',
+                    ParentNoteId TEXT NULL,
+                    QuotedNoteId TEXT NULL,
+                    CreatedAt TEXT NOT NULL,
+                    UpdatedAt TEXT NOT NULL,
+                    IsDeleted INTEGER NOT NULL DEFAULT 0,
+                    DeletedAt TEXT NULL
+                );
+                INSERT INTO Notes (
+                    Id, Body, RelatedTicker, IsPinned, CatalystDate, HashtagsJson,
+                    LinkUrlsJson, AttachmentIdsJson, CreatedAt, UpdatedAt, IsDeleted
+                ) VALUES (
+                    '11111111-1111-1111-1111-111111111111',
+                    $body,
+                    '7203.T',
+                    1,
+                    '2026-12-20',
+                    '["ev"]',
+                    '[]',
+                    '[]',
+                    '2026-12-01T09:00:00.0000000+09:00',
+                    '2026-12-01T09:00:00.0000000+09:00',
+                    0
+                );
+                """;
+            cmd.Parameters.AddWithValue("$body", "\u6C7A\u7B97\u30E1\u30E2 #ev \uFF25\uFF36\u6295\u8CC7");
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        SqliteConnection.ClearAllPools();
+        Dictionary<string, long> beforeFiles = Files();
+        byte[] beforeBytes = ReadShared(DatabasePath);
+
+        var factory = new ReadOnlyNoteConnectionFactory(DatabasePath);
+        var queryService = new NoteQueryService(factory, new NoteSchemaState());
+
+        NotePageResult searchResult = await queryService.QueryPageAsync(new NoteQueryCriteria
+        {
+            NormalizedSearchTerms = ImmutableArray.Create("ev\u6295\u8CC7"),
+            NormalizedHashtag = "\uFF25\uFF36",
+            CanonicalTicker = "7203-T",
+            CountMode = NoteCountMode.ExactTotal,
+            ContextMode = NoteContextMode.FlatOnly,
+        });
+
+        Assert.Single(searchResult.Items);
+        Assert.Equal(1, searchResult.TotalMatchedCount);
+        Assert.False(searchResult.IsSearchTruncated);
+
+        IReadOnlyList<string> hashtags = await queryService.GetAllUsedHashtagsAsync();
+        Assert.Equal(new[] { "ev" }, hashtags);
+
+        IReadOnlyList<Note> catalysts = await queryService.GetUpcomingCatalystsAsync(
+            new CatalystQueryCriteria("7203-T", new DateOnly(2026, 12, 1), new DateOnly(2026, 12, 31)));
+        Assert.Single(catalysts);
+
+        Assert.Equal(beforeFiles, Files());
+        Assert.Equal(beforeBytes, ReadShared(DatabasePath));
+    }
 }

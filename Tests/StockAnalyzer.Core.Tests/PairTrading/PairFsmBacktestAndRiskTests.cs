@@ -407,6 +407,473 @@ public sealed class PairFsmBacktestAndRiskTests
     }
 
     [Fact]
+    public void TerminalProofExecutesOnlyTheEarlierCloseOrder()
+    {
+        AlignedPairData data = BuildSyntheticBacktestData(totalBars: 36);
+        DateOnly friday = new(2025, 2, 7);
+        DateOnly monday = new(2025, 2, 10);
+        data = data with
+        {
+            BacktestBarsY = data.BacktestBarsY.SetItem(34, data.BacktestBarsY[34] with { TradingDate = friday })
+                .SetItem(35, data.BacktestBarsY[35] with { TradingDate = monday }),
+            BacktestBarsX = data.BacktestBarsX.SetItem(34, data.BacktestBarsX[34] with { TradingDate = friday })
+                .SetItem(35, data.BacktestBarsX[35] with { TradingDate = monday }),
+        };
+        var request = CreateCapitalModeRequest(PairCapitalBaseMode.GrossNotional, rfAnnualPercent: 0.0);
+        PairTerminalExecutionScope scope = BuildTerminalFixtureScope(data, 35, PairTerminalFillKind.NextOpen);
+        PairTerminalRunResult result = PairBacktestEngine.RunWithRegisteredTerminalEvidence(request, scope);
+
+        PairTradeRecord trade = Assert.Single(result.ClosedTrades);
+        var fill = Assert.IsType<PairProvenTerminalFill>(result.TerminalFill);
+        Assert.Equal(friday, fill.ScheduledAtClose);
+        Assert.Equal(friday, result.EvaluatedThrough);
+        Assert.Equal(monday, fill.ExecutedOn);
+        Assert.Equal(monday, trade.ExitDate);
+        Assert.Equal("fixture-calendar-v1", fill.PlanRevision);
+        Assert.Equal(PairTerminalFillKind.NextOpen, fill.FillKind);
+        Assert.Equal(110m, trade.ExitPriceY);
+        Assert.Equal(105m, trade.ExitPriceX);
+        Assert.Equal(0m, result.PrefixRealizedNetPnl.Value);
+        Assert.Equal(650m, fill.GrossRealizedIncrement);
+        Assert.Equal(650m - 62.25m - 2m * (300m / 252m), fill.NetRealizedIncrement);
+        Assert.Equal(fill.NetRealizedIncrement, trade.NetPnl);
+        Assert.Null(result.UnresolvedInventory);
+    }
+
+    [Fact]
+    public void RegisteredDelayedCloseUsesCloseRatherThanOpenWhenExplicitlyEnabled()
+    {
+        AlignedPairData data = BuildSyntheticBacktestData(totalBars: 36);
+        var request = CreateCapitalModeRequest(PairCapitalBaseMode.GrossNotional, rfAnnualPercent: 0.0) with
+        {
+            IncludeDelayedCloseRobustnessTest = true,
+        };
+        PairTerminalExecutionScope scope = BuildTerminalFixtureScope(data, 35, PairTerminalFillKind.DelayedClose);
+        var result = PairBacktestEngine.RunWithRegisteredTerminalEvidence(request, scope);
+        PairTradeRecord trade = Assert.Single(result.ClosedTrades);
+        Assert.Equal(PairTerminalFillKind.DelayedClose, result.TerminalFill!.FillKind);
+        Assert.Equal(106m, trade.ExitPriceY);
+        Assert.Equal(104m, trade.ExitPriceX);
+    }
+
+    [Fact]
+    public void RegisteredEarlierPendingOrderKeepsOriginalCloseAcrossGapAndPriorityChange()
+    {
+        AlignedPairData data = BuildSyntheticBacktestData(totalBars: 37, nullOpenXAtIndex: 35);
+        data = data with
+        {
+            BacktestBarsX = data.BacktestBarsX.SetItem(35, data.BacktestBarsX[35] with { RawClose = 0m }),
+        };
+        var request = CreateCapitalModeRequest(PairCapitalBaseMode.GrossNotional, rfAnnualPercent: 0.0);
+        PairTerminalExecutionScope scope = BuildTerminalFixtureScope(data, 36, PairTerminalFillKind.NextOpen);
+        PairTerminalRunResult result = PairBacktestEngine.RunWithRegisteredTerminalEvidence(request, scope);
+        var fill = Assert.IsType<PairProvenTerminalFill>(result.TerminalFill);
+        Assert.Equal(data.BacktestBarsY[34].TradingDate, fill.ScheduledAtClose);
+        Assert.Equal(data.BacktestBarsY[36].TradingDate, fill.ExecutedOn);
+        Assert.Single(result.ClosedTrades);
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    public void RegisteredTerminalDoesNotTreatMissingClosesOrAnInheritedEmergencyAsAReservation(
+        bool invalidObservedCloses, bool laterObservedClose, bool onlyYObserved)
+    {
+        const int faultIndex = 34;
+        int terminalIndex = laterObservedClose ? 36 : 35;
+        AlignedPairData data = BuildSyntheticBacktestData(
+            totalBars: terminalIndex + 1,
+            nullOpenYAtIndex: laterObservedClose ? 35 : null,
+            nullOpenXAtIndex: laterObservedClose ? 35 : null);
+        data = data with
+        {
+            BacktestBarsY = data.BacktestBarsY.SetItem(faultIndex, data.BacktestBarsY[faultIndex] with
+            {
+                RawClose = invalidObservedCloses ? 0m : 108m,
+                IsObserved = invalidObservedCloses || onlyYObserved,
+                RawDividend = 0m,
+            }),
+            BacktestBarsX = data.BacktestBarsX.SetItem(faultIndex, data.BacktestBarsX[faultIndex] with
+            {
+                RawClose = invalidObservedCloses ? 0m : 100m,
+                IsObserved = invalidObservedCloses,
+                RawDividend = 0m,
+            }),
+        };
+        var request = CreateCapitalModeRequest(PairCapitalBaseMode.GrossNotional, rfAnnualPercent: 0.0);
+        PairTerminalRunResult result = PairBacktestEngine.RunWithRegisteredTerminalEvidence(request,
+            BuildTerminalFixtureScope(data, terminalIndex, PairTerminalFillKind.NextOpen));
+
+        Assert.Empty(result.ClosedTrades);
+        Assert.Null(result.TerminalFill);
+        Assert.Equal(0m, result.PrefixRealizedGrossPnl.Value);
+        Assert.Equal(0m, result.PrefixRealizedNetPnl.Value);
+        Assert.Equal(data.BacktestBarsY[terminalIndex - 1].TradingDate, result.EvaluatedThrough);
+        var inventory = Assert.IsType<PairUnresolvedTerminalInventory>(result.UnresolvedInventory);
+        Assert.Equal(PairPositionSide.LongYShortX, inventory.Side);
+        Assert.True(inventory.HasPendingExit);
+
+        PairTradeRecord ordinaryExit = Assert.Single(PairBacktestEngine.Run(request, data).Trades);
+        Assert.Equal(data.BacktestBarsY[terminalIndex].TradingDate, ordinaryExit.ExitDate);
+        Assert.Equal(PairStateMachine.DataFaultEmergencyExitReason, ordinaryExit.ExitReason);
+    }
+
+    [Fact]
+    public void RegisteredOpenCanApplyAnAttestedTerminalSplitAndDividendBeforeCashSettlement()
+    {
+        AlignedPairData data = BuildSyntheticBacktestData(totalBars: 36);
+        data = data with
+        {
+            BacktestBarsY = data.BacktestBarsY.SetItem(35, data.BacktestBarsY[35] with
+            {
+                SplitFactor = 2m, RawOpen = 55m, RawClose = 53m, RawDividend = 1m,
+            }),
+        };
+        var request = CreateCapitalModeRequest(PairCapitalBaseMode.GrossNotional, rfAnnualPercent: 0.0);
+        PairTerminalExecutionScope scope = BuildTerminalFixtureScope(data, 35, PairTerminalFillKind.NextOpen);
+        PairTerminalRunResult result = PairBacktestEngine.RunWithRegisteredTerminalEvidence(request, scope);
+        PairTradeRecord trade = Assert.Single(result.ClosedTrades);
+        Assert.Equal(200, trade.SharesY);
+        Assert.Equal(55m, trade.ExitPriceY);
+        Assert.Equal(350m, trade.NetDividends);
+        Assert.Equal(850m, result.TerminalFill!.GrossRealizedIncrement);
+    }
+
+    [Theory]
+    [InlineData("unregistered")]
+    [InlineData("unobserved-proof")]
+    [InlineData("wrong-symbol")]
+    [InlineData("wrong-generation")]
+    [InlineData("wrong-date")]
+    [InlineData("mixed-kind")]
+    [InlineData("wrong-calendar")]
+    [InlineData("wrong-snapshot")]
+    [InlineData("different-price")]
+    [InlineData("wrong-actions")]
+    [InlineData("duplicate-registration")]
+    [InlineData("missing-terminal-row")]
+    [InlineData("missing-open")]
+    [InlineData("unobserved-row")]
+    [InlineData("zero-open")]
+    [InlineData("same-day-order-only")]
+    [InlineData("scheduled-close-not-in-plan")]
+    [InlineData("delayed-mode-disabled")]
+    [InlineData("delayed-fractional-without-observed-open")]
+    public void TerminalExecutionRefusesAnyUnprovenNecessaryCondition(string failure)
+    {
+        int terminalIndex = failure == "same-day-order-only" ? 34 : 35;
+        AlignedPairData data = BuildSyntheticBacktestData(totalBars: 38);
+        DualPriceBar legY = data.BacktestBarsY[terminalIndex];
+        DualPriceBar legX = data.BacktestBarsX[terminalIndex];
+        DateOnly final = legY.TradingDate;
+        PairTerminalFillKind kind = failure.StartsWith("delayed-", StringComparison.Ordinal)
+            ? PairTerminalFillKind.DelayedClose : PairTerminalFillKind.NextOpen;
+        if (failure is "missing-open" or "zero-open" or "unobserved-row" or "delayed-fractional-without-observed-open")
+        {
+            legY = legY with
+            {
+                RawOpen = failure == "zero-open" ? 0m : failure == "unobserved-row" ? 110m : null,
+                IsObserved = failure != "unobserved-row",
+                SplitFactor = failure == "delayed-fractional-without-observed-open" ? 0.333m : 1m,
+            };
+            data = data with { BacktestBarsY = data.BacktestBarsY.SetItem(terminalIndex, legY) };
+        }
+
+        if (failure == "missing-terminal-row")
+        {
+            data = data with
+            {
+                BacktestBarsY = data.BacktestBarsY.RemoveAt(terminalIndex),
+                BacktestBarsX = data.BacktestBarsX.RemoveAt(terminalIndex),
+            };
+        }
+
+        var request = CreateCapitalModeRequest(PairCapitalBaseMode.GrossNotional, rfAnnualPercent: 0.0) with
+        {
+            IncludeDelayedCloseRobustnessTest = failure == "delayed-fractional-without-observed-open",
+        };
+        var snapshot = new PairTerminalAlignment(data, new(new string('a', 64), 17), new(new string('b', 64), 17));
+        var sessions = ImmutableArray.CreateBuilder<DateOnly>();
+        for (int i = 30; i < terminalIndex; i++)
+        {
+            if (failure != "scheduled-close-not-in-plan" || i != 34)
+            {
+                sessions.Add(data.BacktestBarsY[i].TradingDate);
+            }
+        }
+
+        sessions.Add(final);
+        var plan = new PairTerminalSessionPlan("fixture-v1", sessions.ToImmutable(), final);
+        PairTerminalObservation y = ObserveTerminalFixture(snapshot.Data.SymbolY, snapshot.GenerationY, legY, kind);
+        PairTerminalObservation x = ObserveTerminalFixture(snapshot.Data.SymbolX, snapshot.GenerationX, legX, kind);
+        var registration = new PairTerminalRegistration(snapshot, plan, y, x);
+        registration = failure switch
+        {
+            "unobserved-proof" => registration with { LegX = x with { ActuallyObserved = false } },
+            "wrong-symbol" => registration with { LegX = x with { Symbol = y.Symbol } },
+            "wrong-generation" => registration with { LegX = x with { Generation = new(new string('c', 64), 17) } },
+            "wrong-date" => registration with { LegX = x with { Date = data.BacktestBarsX[34].TradingDate } },
+            "mixed-kind" => registration with { LegX = x with { Kind = PairTerminalFillKind.DelayedClose } },
+            "wrong-calendar" => registration with { Plan = new("fixture-wrong", plan.Sessions, final) },
+            "wrong-snapshot" => registration with { Snapshot = snapshot with { } },
+            "different-price" => registration with { LegX = x with { Price = 99m } },
+            "wrong-actions" => registration with { LegX = x with { Dividend = 1m } },
+            _ => registration,
+        };
+        ImmutableArray<PairTerminalRegistration> registered = failure switch
+        {
+            "unregistered" => [],
+            "duplicate-registration" => [registration, registration],
+            _ => [registration],
+        };
+        var result = PairBacktestEngine.RunWithRegisteredTerminalEvidence(request,
+            new(snapshot, plan, new(registered), kind));
+        Assert.Null(result.TerminalFill);
+        Assert.Empty(result.ClosedTrades);
+        Assert.NotNull(result.UnresolvedInventory);
+        Assert.Equal(final, result.DeclaredTerminalDate);
+        Assert.True(result.EvaluatedThrough < final);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void TerminalProofRequiresAnUnambiguousTerminalRowForBothLegs(bool duplicateY, bool duplicateX)
+    {
+        const int terminalIndex = 35;
+        AlignedPairData data = BuildSyntheticBacktestData(totalBars: 37, appendFutureShockAfterIndex: terminalIndex);
+        DateOnly terminal = data.BacktestBarsY[terminalIndex].TradingDate;
+        data = data with
+        {
+            BacktestBarsY = duplicateY ? data.BacktestBarsY.SetItem(36, data.BacktestBarsY[36] with { TradingDate = terminal })
+                : data.BacktestBarsY,
+            BacktestBarsX = duplicateX ? data.BacktestBarsX.SetItem(36, data.BacktestBarsX[36] with { TradingDate = terminal })
+                : data.BacktestBarsX,
+        };
+        var request = CreateCapitalModeRequest(PairCapitalBaseMode.GrossNotional, rfAnnualPercent: 0.0);
+        PairTerminalRunResult result = PairBacktestEngine.RunWithRegisteredTerminalEvidence(request,
+            BuildTerminalFixtureScope(data, terminalIndex, PairTerminalFillKind.NextOpen));
+
+        if (duplicateY || duplicateX)
+        {
+            Assert.Empty(result.ClosedTrades);
+            Assert.Null(result.TerminalFill);
+            Assert.NotNull(result.UnresolvedInventory);
+            Assert.Equal(data.BacktestBarsY[34].TradingDate, result.EvaluatedThrough);
+        }
+        else
+        {
+            Assert.Equal(110m, Assert.Single(result.ClosedTrades).ExitPriceY);
+            Assert.Equal(terminal, result.TerminalFill!.ExecutedOn);
+            Assert.Null(result.UnresolvedInventory);
+        }
+    }
+
+    [Fact]
+    public void DeclaredTerminalCalendarRejectsDuplicatesAndMismatchedLastSession()
+    {
+        DateOnly first = new(2025, 2, 7);
+        DateOnly last = new(2025, 2, 10);
+        Assert.Throws<ArgumentException>(() => new PairTerminalSessionPlan("fixture", [first, first, last], last));
+        Assert.Throws<ArgumentException>(() => new PairTerminalSessionPlan("fixture", [last, first], first));
+        Assert.Throws<ArgumentException>(() => new PairTerminalSessionPlan("fixture", [first], last));
+    }
+
+    private static PairTerminalExecutionScope BuildTerminalFixtureScope(
+        AlignedPairData data, int terminalIndex, PairTerminalFillKind kind)
+    {
+        var snapshot = new PairTerminalAlignment(data, new(new string('a', 64), 17), new(new string('b', 64), 17));
+        var sessions = ImmutableArray.CreateBuilder<DateOnly>(terminalIndex - 29);
+        for (int i = 30; i <= terminalIndex; i++)
+        {
+            sessions.Add(data.BacktestBarsY[i].TradingDate);
+        }
+
+        var plan = new PairTerminalSessionPlan("fixture-calendar-v1", sessions.MoveToImmutable(),
+            data.BacktestBarsY[terminalIndex].TradingDate);
+        var registered = new PairTerminalRegistration(snapshot, plan,
+            ObserveTerminalFixture(data.SymbolY, snapshot.GenerationY, data.BacktestBarsY[terminalIndex], kind),
+            ObserveTerminalFixture(data.SymbolX, snapshot.GenerationX, data.BacktestBarsX[terminalIndex], kind));
+        return new(snapshot, plan, new([registered]), kind);
+    }
+
+    private static PairTerminalObservation ObserveTerminalFixture(string symbol, PairBarFileGeneration generation,
+        DualPriceBar bar, PairTerminalFillKind kind) =>
+        new(symbol, generation, bar.TradingDate, kind, true,
+            kind == PairTerminalFillKind.NextOpen ? bar.RawOpen : bar.RawClose, bar.SplitFactor, bar.RawDividend);
+
+    [Fact]
+    public void UnprovenTerminalWithNoPriorExitMustNotForceACompletedTrade()
+    {
+        AlignedPairData data = BuildSyntheticBacktestData(totalBars: 50);
+        DateOnly terminal = data.BacktestBarsY[34].TradingDate;
+        var request = CreateCapitalModeRequest(PairCapitalBaseMode.GrossNotional, rfAnnualPercent: 0.0) with
+        {
+            EndDate = terminal,
+        };
+
+        PairBacktestResponse legacy = PairBacktestEngine.Run(request, data);
+        Assert.Equal(PairBacktestEngine.EndOfBacktestForcedCloseReason, Assert.Single(legacy.Trades).ExitReason);
+
+        PairTerminalRunResult result = PairBacktestEngine.RunWithoutProvenTerminalFill(request, data, terminal);
+        Assert.Equal(terminal, result.DeclaredTerminalDate);
+        Assert.Equal(data.BacktestBarsY[33].TradingDate, result.EvaluatedThrough);
+        Assert.Empty(result.ClosedTrades);
+        Assert.Equal(0m, result.PrefixRealizedGrossPnl.Value);
+        Assert.Equal(0m, result.PrefixRealizedNetPnl.Value);
+
+        var inventory = Assert.IsType<PairUnresolvedTerminalInventory>(result.UnresolvedInventory);
+        Assert.Equal(PairPositionSide.LongYShortX, inventory.Side);
+        Assert.Equal(100, inventory.SharesY);
+        Assert.Equal(100, inventory.SharesX);
+        Assert.False(inventory.HasPendingExit);
+        Assert.Equal(result.EvaluatedThrough, inventory.LastValuationDateY);
+        Assert.Equal(result.EvaluatedThrough, inventory.LastValuationDateX);
+        Assert.Equal(0m, inventory.AccruedNetDividends); // Declared day 34 was not observed for execution.
+        Assert.Equal(30m, inventory.EntryTransactionCost);
+        decimal borrow = 300m / 252m;
+        Assert.Equal(borrow, inventory.AccruedBorrowCost);
+        Assert.Equal(200m, inventory.GrossMarkedPnl.Value);
+        Assert.Equal(200m - 30m - borrow, inventory.NetMarkedPnl.Value);
+    }
+
+    [Theory]
+    [InlineData("leg-unobserved")]
+    [InlineData("zero")]
+    [InlineData("missing")]
+    [InlineData("positive-but-unproved")]
+    [InlineData("terminal-absent")]
+    public void PendingExitAtUnprovenTerminalLeavesOnlyPrefixCashAndInventory(string terminalEvidence)
+    {
+        const int cutoffIndex = 35;
+        AlignedPairData baseline = BuildSyntheticBacktestData(totalBars: cutoffIndex + 1);
+        DateOnly terminal = baseline.BacktestBarsY[cutoffIndex].TradingDate;
+        AlignedPairData data = terminalEvidence == "terminal-absent"
+            ? BuildSyntheticBacktestData(totalBars: cutoffIndex)
+            : BuildSyntheticBacktestData(totalBars: 50, appendFutureShockAfterIndex: cutoffIndex);
+        if (terminalEvidence != "terminal-absent")
+        {
+            DualPriceBar unknownY = data.BacktestBarsY[cutoffIndex] with
+            {
+                RawOpen = terminalEvidence == "missing" ? null : terminalEvidence == "zero" ? 0m : 110m,
+                IsObserved = terminalEvidence != "leg-unobserved",
+                RawDividend = 1_000_000m,
+                SplitFactor = 7m,
+            };
+            data = data with { BacktestBarsY = data.BacktestBarsY.SetItem(cutoffIndex, unknownY) };
+        }
+
+        var request = CreateCapitalModeRequest(PairCapitalBaseMode.GrossNotional, rfAnnualPercent: 0.0);
+        PairTerminalRunResult result = PairBacktestEngine.RunWithoutProvenTerminalFill(request, data, terminal);
+        Assert.Empty(result.ClosedTrades);
+        Assert.Equal(0m, result.PrefixRealizedGrossPnl.Value);
+        Assert.Equal(0m, result.PrefixRealizedNetPnl.Value);
+        Assert.Equal(terminal, result.DeclaredTerminalDate);
+        Assert.Equal(baseline.BacktestBarsY[34].TradingDate, result.EvaluatedThrough);
+
+        var inventory = Assert.IsType<PairUnresolvedTerminalInventory>(result.UnresolvedInventory);
+        Assert.True(inventory.HasPendingExit);
+        Assert.Equal(result.EvaluatedThrough, inventory.LastValuationDateY);
+        Assert.Equal(result.EvaluatedThrough, inventory.LastValuationDateX);
+        Assert.Equal(100, inventory.SharesY);
+        Assert.Equal(100, inventory.SharesX);
+        Assert.Equal(150m, inventory.AccruedNetDividends);
+        Assert.Equal(30m, inventory.EntryTransactionCost);
+        decimal borrow = 2m * (300m / 252m);
+        Assert.Equal(borrow, inventory.AccruedBorrowCost);
+        Assert.Equal(950m, inventory.GrossMarkedPnl.Value);
+        Assert.Equal(950m - 30m - borrow, inventory.NetMarkedPnl.Value);
+    }
+
+    [Theory]
+    [InlineData("known-split-without-close", false)]
+    [InlineData("unknown-split-with-valid-close", false)]
+    [InlineData("known-split-with-valid-close", true)]
+    public void UnprovenTerminalMarksOnlyInTheCurrentHeldShareBasis(string basis, bool expectedMark)
+    {
+        const int basisIndex = 34;
+        AlignedPairData data = BuildSyntheticBacktestData(totalBars: 50);
+        DateOnly terminal = data.BacktestBarsY[basisIndex + 1].TradingDate;
+        DualPriceBar basisBar = data.BacktestBarsY[basisIndex] with
+        {
+            SplitFactor = basis == "unknown-split-with-valid-close" ? 0m : 2m,
+            RawOpen = basis == "unknown-split-with-valid-close" ? null : 52m,
+            RawClose = basis == "known-split-without-close" ? 0m : 54m,
+        };
+        data = data with { BacktestBarsY = data.BacktestBarsY.SetItem(basisIndex, basisBar) };
+        var request = CreateCapitalModeRequest(PairCapitalBaseMode.GrossNotional, rfAnnualPercent: 0.0);
+
+        PairTerminalRunResult result = PairBacktestEngine.RunWithoutProvenTerminalFill(request, data, terminal);
+        Assert.Empty(result.ClosedTrades);
+        Assert.Equal(0m, result.PrefixRealizedNetPnl.Value);
+        var position = Assert.IsType<PairUnresolvedTerminalInventory>(result.UnresolvedInventory);
+        Assert.Equal(basis == "unknown-split-with-valid-close" ? 100 : 200, position.SharesY);
+        Assert.Equal(100, position.SharesX);
+        Assert.Equal(expectedMark ? HonestValueStatus.Calculated : HonestValueStatus.Unassessed, position.GrossMarkedPnl.Status);
+        Assert.Equal(expectedMark ? HonestValueStatus.Calculated : HonestValueStatus.Unassessed, position.NetMarkedPnl.Status);
+        if (expectedMark)
+        {
+            Assert.Equal(1150m, position.GrossMarkedPnl.Value);
+            Assert.Equal(basisBar.TradingDate, position.LastValuationDateY);
+        }
+        else
+        {
+            Assert.Null(position.GrossMarkedPnl.Value);
+            Assert.Null(position.NetMarkedPnl.Value);
+        }
+    }
+
+    [Fact]
+    public void UnprovenTerminalKeepsPreviouslyExecutedExitAndDoesNotMarkItAgain()
+    {
+        AlignedPairData data = BuildSyntheticBacktestData(totalBars: 50);
+        DateOnly terminal = data.BacktestBarsY[36].TradingDate;
+        var request = CreateCapitalModeRequest(PairCapitalBaseMode.GrossNotional, rfAnnualPercent: 0.0);
+
+        PairTerminalRunResult result = PairBacktestEngine.RunWithoutProvenTerminalFill(request, data, terminal);
+        PairTradeRecord legacyTrade = Assert.Single(PairBacktestEngine.Run(request, data).Trades);
+        PairTradeRecord earlierTrade = Assert.Single(result.ClosedTrades);
+        Assert.Equal(data.BacktestBarsY[35].TradingDate, earlierTrade.ExitDate);
+        Assert.Equal(legacyTrade, earlierTrade);
+        Assert.Equal(legacyTrade.GrossPnl, result.PrefixRealizedGrossPnl.Value);
+        Assert.Equal(legacyTrade.NetPnl, result.PrefixRealizedNetPnl.Value);
+        Assert.Null(result.UnresolvedInventory);
+    }
+
+    [Fact]
+    public void UnprovenTerminalCannotBackfillAnAbsentEvaluatedPrefix()
+    {
+        AlignedPairData data = BuildSyntheticBacktestData(totalBars: 50);
+        var request = CreateCapitalModeRequest(PairCapitalBaseMode.GrossNotional, rfAnnualPercent: 0.0);
+        DateOnly terminal = data.BacktestBarsY[20].TradingDate;
+        PairTerminalRunResult result = PairBacktestEngine.RunWithoutProvenTerminalFill(request, data, terminal);
+        Assert.Equal(terminal, result.DeclaredTerminalDate);
+        Assert.Null(result.EvaluatedThrough);
+        Assert.Empty(result.ClosedTrades);
+        Assert.Null(result.UnresolvedInventory);
+        Assert.Equal(HonestValueStatus.Unassessed, result.PrefixRealizedGrossPnl.Status);
+        Assert.Equal(HonestValueStatus.Unassessed, result.PrefixRealizedNetPnl.Status);
+    }
+
+    [Fact]
+    public void UnprovenTerminalRejectsALegWithAFutureDateInsteadOfEvaluatingIt()
+    {
+        AlignedPairData data = BuildSyntheticBacktestData(totalBars: 50);
+        var request = CreateCapitalModeRequest(PairCapitalBaseMode.GrossNotional, rfAnnualPercent: 0.0);
+        DateOnly terminal = data.BacktestBarsY[35].TradingDate;
+        data = data with
+        {
+            BacktestBarsX = data.BacktestBarsX.SetItem(34, data.BacktestBarsX[34] with { TradingDate = terminal }),
+        };
+        Assert.Throws<ArgumentException>(() => PairBacktestEngine.RunWithoutProvenTerminalFill(request, data, terminal));
+    }
+
+    [Fact]
     public void PairBacktestEngine_CancelsPendingEntryAndDefersPendingExitWhenLegOpenIsNull()
     {
         // Case A: Bar 33 (entry execution bar) has RawOpen == null on Y -> pending entry is canceled (0 trades).
@@ -665,7 +1132,7 @@ public sealed class PairFsmBacktestAndRiskTests
             IncludeDelayedCloseRobustnessTest: false);
     }
 
-    private static AlignedPairData BuildSyntheticBacktestData(
+    internal static AlignedPairData BuildSyntheticBacktestData(
         int totalBars,
         int? appendFutureShockAfterIndex = null,
         int? nullOpenYAtIndex = null,

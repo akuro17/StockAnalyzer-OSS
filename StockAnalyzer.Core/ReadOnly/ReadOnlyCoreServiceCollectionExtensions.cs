@@ -237,6 +237,13 @@ public static class ReadOnlyCoreServiceCollectionExtensions
             sp.GetRequiredService<Services.Notes.NotesDatabaseLocation>().DatabasePath));
         services.AddSingleton<INoteTrashSource>(sp => new SqliteNoteTrashSource(
             sp.GetRequiredService<Services.Notes.NotesDatabaseLocation>().DatabasePath));
+        services.TryAddSingleton<Services.Notes.INoteSchemaState, Services.Notes.NoteSchemaState>();
+        services.TryAddSingleton<Services.Notes.INoteReadConnectionFactory>(sp => new ReadOnlyNoteConnectionFactory(
+            sp.GetRequiredService<Services.Notes.NotesDatabaseLocation>().DatabasePath));
+        services.TryAddSingleton<Services.Notes.INoteQueryService>(sp => new Services.Notes.NoteQueryService(
+            sp.GetRequiredService<Services.Notes.INoteReadConnectionFactory>(),
+            sp.GetRequiredService<Services.Notes.INoteSchemaState>(),
+            sp.GetService<Microsoft.Extensions.Logging.ILogger<Services.Notes.NoteQueryService>>()));
         // The backtest path of the Backtest window: preparation (reads stored bars), engine, report generator, evaluation. All pure in-memory
         // code (the engine and the report use memory streams only); exporters, run history and the configuration managers are not registered.
         services.AddSingleton<ITimeFrameManager>(sp => TimeFrameManager.CreateConfigured(

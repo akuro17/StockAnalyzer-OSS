@@ -10,9 +10,9 @@ namespace StockAnalyzer.McpServer.Tools;
 
 /// <summary>
 /// MCP tool <c>sa_screen_cointegrated_pairs</c>: screens unordered pairs across a symbol universe using
-/// I(1) prechecks, bidirectional Engle-Granger cointegration, KPSS stationarity, OU half-life, and BH-FDR control.
+/// bidirectional Engle-Granger, KPSS and OU half-life. BH is exploratory; optional frozen-family BY adds I(1) diagnostics.
 /// </summary>
-internal sealed class ScreenCointegratedPairsTool : IMcpTool
+internal sealed class ScreenCointegratedPairsTool : IMcpStagedResultTool
 {
     public const int MinScreenSymbols = 2;
 
@@ -50,9 +50,10 @@ internal sealed class ScreenCointegratedPairsTool : IMcpTool
             .Number(
                 "bhFdrAlpha",
                 FormattableString.Invariant(
-                    $"Benjamini-Hochberg FDR significance level strictly in (0, 1). Default {PairTradingDefaults.DefaultBhFdrAlpha}."))
+                    $"Nominal alpha for exploratory BH and optional frozen-family BY numerical labels, strictly in (0, 1). Default {PairTradingDefaults.DefaultBhFdrAlpha}."))
             .Boolean("requireSameSector", "When true, restrict candidate pairs to matching sector metadata. Default true.")
             .Boolean("strictPriceBasis", "When true, fail if signal and accounting price bases cannot be verified without fallback. Default false.")
+            .Boolean("includeFrozenByDiagnostics", "When true, return a separate fixed-family Benjamini-Yekutieli numerical diagnostic without an FDR guarantee. Default false.")
             .String("marketProfileId", "Optional market profile override (e.g. JPX_TSE, US_EQUITIES).")
             .Integer(
                 "maxReturnedPairs",
@@ -75,7 +76,8 @@ internal sealed class ScreenCointegratedPairsTool : IMcpTool
     public bool IsHeavy => true;
 
     public string Description =>
-        "Screen unordered stock pairs across a symbol list using I(1) prechecks, bidirectional Engle-Granger cointegration, KPSS stationarity, OU half-life, and Benjamini-Hochberg FDR control. "
+        "Screen unordered stock pairs with bidirectional Engle-Granger, KPSS and OU half-life. BH is exploratory. "
+        + "Optional frozen-family BY adds I(1) prechecks and numerical labels; neither establishes nominal FDR control. "
         + ToolJson.DocLink(Name);
 
     public IReadOnlyDictionary<string, string>? MisnamedArgumentHints => DateArgumentHints.ForAsOfDate;
@@ -90,6 +92,15 @@ internal sealed class ScreenCointegratedPairsTool : IMcpTool
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)
     {
+        StagedToolResult staged = await PrepareResultAsync(arguments, cancellationToken).ConfigureAwait(false);
+        return staged.Complete is { } complete
+            ? complete(static json => (json, true), cancellationToken)
+            : staged.StructuredJson;
+    }
+
+    public async Task<StagedToolResult> PrepareResultAsync(JsonElement arguments, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         ImmutableArray<string> symbols = PairTradingMcpMapper.ParseRequiredSymbolsArray(
             arguments,
             "symbols",
@@ -128,6 +139,7 @@ internal sealed class ScreenCointegratedPairsTool : IMcpTool
             1,
             _limits.MaxPairScreenReturnedCandidates);
         bool storeResult = PairTradingMcpMapper.ParseOptionalBoolean(arguments, "storeResult", defaultValue: false);
+        bool includeFrozenBy = PairTradingMcpMapper.ParseOptionalBoolean(arguments, "includeFrozenByDiagnostics", defaultValue: false);
         int? defaultDecimalPlaces = _compactDefaults ? SeriesOutputOptions.DefaultCompactDecimalPlaces : null;
         int? decimalPlaces = PairTradingMcpMapper.ParseDecimalPlaces(arguments, defaultDecimalPlaces);
 
@@ -139,7 +151,10 @@ internal sealed class ScreenCointegratedPairsTool : IMcpTool
             RequireSameSector: requireSameSector,
             StrictPriceBasis: strictPriceBasis,
             MarketProfileId: marketProfileId,
-            MaxReturnedPairs: maxReturnedPairs);
+            MaxReturnedPairs: maxReturnedPairs)
+        {
+            FrozenByDiagnostics = includeFrozenBy ? new(_limits.MaxPairScreenPairs, maxReturnedPairs) : null,
+        };
 
         PairScreenResponse response;
         try
@@ -151,17 +166,20 @@ internal sealed class ScreenCointegratedPairsTool : IMcpTool
             throw PairTradingMcpMapper.MapDomainException(ex);
         }
 
-        if (storeResult)
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!storeResult)
         {
-            string handleId = _resultStore.Store(response);
-            response = response with { ResultHandleId = handleId };
+            return new(FormatResponse(response, decimalPlaces));
         }
 
-        return ToolJson.Build(writer =>
-            PairTradingMcpMapper.WritePairScreenResponse(
-                writer,
-                response,
-                _limits.MaxReturnedWarnings,
-                decimalPlaces));
+        // Inline diagnostics are not retained. The executor alone accepts or refuses publication.
+        PairScreenResponse retained = response.FrozenBy is null ? response : response with { FrozenBy = null };
+        return new(string.Empty, (format, commitToken) => _resultStore.FormatAndStore(
+            retained, handle => format(FormatResponse(response with { ResultHandleId = handle }, decimalPlaces)),
+            commitToken));
     }
+
+    private string FormatResponse(PairScreenResponse response, int? decimalPlaces) =>
+        ToolJson.Build(writer => PairTradingMcpMapper.WritePairScreenResponse(
+            writer, response, _limits.MaxReturnedWarnings, decimalPlaces));
 }

@@ -66,6 +66,14 @@ internal static class NoteWriteToolSupport
             throw NotText();
         }
 
+        if (System.Text.Encoding.UTF8.GetByteCount(body) > NoteRepository.BodyHardLimitUtf8Bytes)
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                $"Argument '{path}' exceeds the maximum allowed {NoteRepository.BodyHardLimitUtf8Bytes} UTF-8 bytes.",
+                path);
+        }
+
         return body;
 
         ToolException NotText() => new(ToolErrorCodes.InvalidArgument, $"Argument '{path}' contains U+0000 or an unpaired surrogate.", path);
@@ -205,6 +213,7 @@ internal static class NoteWriteToolSupport
             $"Only notes created through MCP can be changed. The owner can set {NoteWriteSettings.SectionName}:{nameof(NoteWriteSettings.AllowModifyAppNotes)}."),
         NoteWriteStatus.ImageTokenViolation => new ToolException(ToolErrorCodes.InvalidArgument, "The new text changes which images the note shows.", BodyArgument,
             "Keep every [[note-image:...]] token and add none."),
+        NoteWriteStatus.InvalidArgument => new ToolException(ToolErrorCodes.InvalidArgument, "The note request contains an invalid argument."),
         NoteWriteStatus.SchemaNotReady => new ToolException(ToolErrorCodes.DataUnavailable, "The notes database is not ready for writing.", null,
             "Start the current StockAnalyzer application once, then retry."),
         NoteWriteStatus.Busy => new ToolException(ToolErrorCodes.ServerBusy, "The notes database is in use by another writer.", null, "Retry in a moment."),

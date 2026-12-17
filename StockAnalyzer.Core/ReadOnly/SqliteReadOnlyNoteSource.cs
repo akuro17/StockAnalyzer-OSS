@@ -1,3 +1,9 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Data.Sqlite;
 using StockAnalyzer.Core.Models.Notes;
 using StockAnalyzer.Core.Services.Notes;
@@ -63,9 +69,16 @@ public sealed class SqliteReadOnlyNoteSource : IReadOnlyNoteSource
 
         try
         {
-            var connectionString = new SqliteConnectionStringBuilder { DataSource = _databasePath, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString();
+            var connectionString = new SqliteConnectionStringBuilder
+            {
+                DataSource = _databasePath,
+                Mode = SqliteOpenMode.ReadOnly,
+                Pooling = false,
+                DefaultTimeout = SqliteNoteReadOnlyHelper.LockWaitSeconds,
+            }.ToString();
             await using var connection = new SqliteConnection(connectionString);
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+            await SqliteNoteReadOnlyHelper.ApplyBusyTimeoutAsync(connection, cancellationToken).ConfigureAwait(false);
             await using SqliteCommand command = connection.CreateCommand();
             command.CommandText = sql;
             bind?.Invoke(command);

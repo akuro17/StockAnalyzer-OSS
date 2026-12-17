@@ -367,6 +367,9 @@ public sealed record PairScreenRequest(
         EgResidualDirectionPolicy.ForceYOnX;
 
     public bool IncludeHolmBonferroni { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public FrozenByScreenOptions? FrozenByDiagnostics { get; init; }
 }
 
 /// <summary>
@@ -402,6 +405,9 @@ public sealed record PairScreenResponse(
     ImmutableArray<string> Warnings)
 {
     public bool IsStoredResultCapped { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public FrozenByScreenReport? FrozenBy { get; init; }
 }
 
 /// <summary>

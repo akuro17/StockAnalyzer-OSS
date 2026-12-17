@@ -1,5 +1,8 @@
+using System.Collections.Immutable;
 using System.IO;
+using System.Reflection;
 using System.Text.Json;
+using StockAnalyzer.Core.Models.PairTrading;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.McpServer;
 using StockAnalyzer.McpServer.Catalog;
@@ -1000,6 +1003,97 @@ public sealed class ToolInfrastructureTests
         using var response = (await McpTestSupport.CallAsync(dispatcher, "sa_spontaneous_oce", id: 301))!;
         Assert.True(McpTestSupport.IsError(response));
         Assert.Equal(ToolErrorCodes.InternalError, McpTestSupport.ErrorCodeOf(response));
+    }
+
+    [Theory]
+    [InlineData("cancel")]
+    [InlineData("timeout")]
+    [InlineData("response-limit")]
+    public async Task PairScreenPublishesOnlyAnAcceptedResponseWithoutEvictingForRejectedCalls(string failure)
+    {
+        var timeProvider = new ManualTimeProvider();
+        var sink = new LogSink(new StringWriter());
+        var limits = new McpLimits { HeavyToolTimeoutSeconds = 60 };
+        int maxResponseBytes = limits.MaxResponseBytes;
+        var response = new PairScreenResponse(new DateOnly(2025, 12, 30), 2, 1, 0, 0, [], false, null,
+            ImmutableDictionary<string, int>.Empty, []);
+        var store = new PairScreeningResultStore(timeProvider);
+        string[] original = new string[PairScreeningResultStore.MaxHandles];
+        for (int i = 0; i < original.Length; i++)
+        {
+            original[i] = store.Store(response);
+        }
+
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var permitCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var proxy = DispatchProxy.Create<IReadOnlyStockAnalyzerGateway, PairTradingMcpBatch7Tests.FakePairGatewayProxy>();
+        var gateway = (PairTradingMcpBatch7Tests.FakePairGatewayProxy)(object)proxy;
+        gateway.ScreenHandler = async (_, _) =>
+        {
+            entered.TrySetResult();
+            if (failure == "response-limit")
+            {
+                return response with { Warnings = [new string('x', 2048)] };
+            }
+
+            // An upstream task may not cooperate. Returning after the terminal outcome must not publish.
+            await permitCompletion.Task;
+            return response;
+        };
+
+        using var executor = new ToolExecutor(limits, new ErrorMessageSanitizer(Array.Empty<string?>()), sink,
+            timeProvider: timeProvider);
+        var tool = new ScreenCointegratedPairsTool(proxy, limits, store);
+        var dispatcher = new McpMessageDispatcher(sink, new McpToolRegistry(new[] { tool }), executor);
+        await dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+        const string input = """{"symbols":["AAA","BBB"],"storeResult":true,"includeFrozenByDiagnostics":true}""";
+        if (failure == "response-limit")
+        {
+            limits.MaxResponseBytes = 512;
+        }
+
+        try
+        {
+            Task<JsonDocument?> call = McpTestSupport.CallAsync(dispatcher, tool.Name, input, id: 741);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            if (failure == "cancel")
+            {
+                await dispatcher.DispatchAsync("""{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":741}}""",
+                    CancellationToken.None);
+                Assert.Null(await call.WaitAsync(TimeSpan.FromSeconds(10)));
+            }
+            else
+            {
+                if (failure == "timeout")
+                {
+                    timeProvider.Advance(TimeSpan.FromSeconds(limits.HeavyToolTimeoutSeconds));
+                }
+
+                using JsonDocument? error = await call.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.NotNull(error);
+                Assert.Equal(failure == "timeout" ? ToolErrorCodes.ExecutionTimeout : ToolErrorCodes.LimitExceeded,
+                    McpTestSupport.ErrorCodeOf(error));
+            }
+        }
+        finally
+        {
+            permitCompletion.TrySetResult();
+        }
+
+        await McpTestSupport.WaitUntilAsync(() => executor.AbandonedCallCount == 0);
+        Assert.Equal(original.Length, store.Count);
+        Assert.All(original, id => Assert.True(store.TryGet(id, out _), $"Existing handle {id} was removed."));
+        string nextId = FormattableString.Invariant($"{PairScreeningResultStore.HandlePrefix}{original.Length + 1:D6}");
+        Assert.False(store.TryGet(nextId, out _));
+
+        limits.MaxResponseBytes = maxResponseBytes;
+        gateway.ScreenHandler = (_, _) => Task.FromResult(response);
+        using JsonDocument? accepted = await McpTestSupport.CallAsync(dispatcher, tool.Name, input, id: 742);
+        Assert.NotNull(accepted);
+        Assert.False(McpTestSupport.IsError(accepted));
+        Assert.Equal(nextId, McpTestSupport.Structured(accepted).GetProperty("resultHandleId").GetString());
+        Assert.True(store.TryGet(nextId, out _));
+        Assert.False(store.TryGet(original[0], out _));
     }
 
     [Fact]

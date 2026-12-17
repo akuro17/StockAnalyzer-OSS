@@ -66,7 +66,30 @@ public static class PairRebalanceEvaluator
         double? marketBetaX,
         int lotSizeY,
         int lotSizeX,
-        bool usePhase2SpreadOptions)
+        bool usePhase2SpreadOptions) =>
+        EvaluateWithSizingPolicy(transition, currentState, hasPendingOrder, hasDataFault, rebalanceDeadband,
+            hasValidEstimatedBeta, estimatedBeta, evalCloseY, evalCloseX, allocatedGrossCapital, spreadFormulaType,
+            neutralizationMode, marketBetaY, marketBetaX, lotSizeY, lotSizeX, usePhase2SpreadOptions, useSharedNarrowing: false);
+
+    internal static RebalanceEvaluationResult EvaluateWithSizingPolicy(
+        PairFsmTransition transition,
+        PairRuntimeOrthogonalState currentState,
+        bool hasPendingOrder,
+        bool hasDataFault,
+        double? rebalanceDeadband,
+        bool hasValidEstimatedBeta,
+        double estimatedBeta,
+        decimal evalCloseY,
+        decimal evalCloseX,
+        decimal allocatedGrossCapital,
+        SpreadFormulaType spreadFormulaType,
+        NeutralizationMode neutralizationMode,
+        double? marketBetaY,
+        double? marketBetaX,
+        int lotSizeY,
+        int lotSizeX,
+        bool usePhase2SpreadOptions,
+        bool useSharedNarrowing)
     {
         if (!rebalanceDeadband.HasValue)
         {
@@ -120,8 +143,8 @@ public static class PairRebalanceEvaluator
         }
 
         string? sizingWarning = null;
-        LotSizingResult targetSizing = usePhase2SpreadOptions
-            ? LotSizingKernel.Compute(
+        LotSizingResult targetSizing = usePhase2SpreadOptions || useSharedNarrowing
+            ? LotSizingKernel.ComputeWithSizingPolicy(
                 evalCloseY,
                 evalCloseX,
                 estimatedBeta,
@@ -129,10 +152,11 @@ public static class PairRebalanceEvaluator
                 spreadFormulaType,
                 neutralizationMode,
                 out sizingWarning,
-                marketBetaY: marketBetaY,
-                marketBetaX: marketBetaX,
-                lotSizeY: lotSizeY,
-                lotSizeX: lotSizeX)
+                marketBetaY,
+                marketBetaX,
+                lotSizeY,
+                lotSizeX,
+                useSharedNarrowing)
             : LotSizingKernel.Compute(
                 evalCloseY,
                 evalCloseX,

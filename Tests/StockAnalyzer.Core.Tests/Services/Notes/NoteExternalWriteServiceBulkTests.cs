@@ -383,17 +383,17 @@ public sealed class NoteExternalWriteServiceBulkTests : IDisposable
         Assert.Equal(NoteWriteStatus.SchemaNotReady, absent.ServiceStatus);
         Assert.False(File.Exists(NotesDatabaseLocation.FromDirectory(_directory).DatabasePath));
 
-        // Wrong schema versions (v3 and v5) -> SchemaNotReady, never migrates
+        // Wrong schema versions (v3 and unsupported future version) -> SchemaNotReady, never migrates
         await InitializeAsync();
         await SetUserVersionAsync(3);
         var v3 = await writer.UpsertAsync(sample, "c");
         Assert.Equal(NoteWriteStatus.SchemaNotReady, v3.ServiceStatus);
 
-        await SetUserVersionAsync(5);
-        var v5 = await writer.UpsertAsync(sample, "c");
-        Assert.Equal(NoteWriteStatus.SchemaNotReady, v5.ServiceStatus);
+        await SetUserVersionAsync(NoteSchemaInitializer.CurrentSchemaVersion + 1);
+        var future = await writer.UpsertAsync(sample, "c");
+        Assert.Equal(NoteWriteStatus.SchemaNotReady, future.ServiceStatus);
 
-        // Restore v4 and hold an exclusive write lock (only tested on live write lock or read lock contention)
+        // Restore current version and hold an exclusive write lock (only tested on live write lock or read lock contention)
         await SetUserVersionAsync(NoteSchemaInitializer.CurrentSchemaVersion);
         if (!dryRun)
         {
@@ -408,6 +408,30 @@ public sealed class NoteExternalWriteServiceBulkTests : IDisposable
             Assert.Equal(NoteWriteStatus.Busy, busy.ServiceStatus);
             lockTx.Rollback();
         }
+    }
+
+    [Fact]
+    public async Task UpsertAsync_WhenItemBodyExceeds65536Utf8Bytes_FailsWithInvalidArgument()
+    {
+        await InitializeAsync();
+        var writer = Writer();
+        var validId = Guid.NewGuid();
+        var oversizedId = Guid.NewGuid();
+        var maxBody = new string('a', NoteRepository.BodyHardLimitUtf8Bytes);
+        var overLimitBody = new string('a', NoteRepository.BodyHardLimitUtf8Bytes + 1);
+
+        var result = await writer.UpsertAsync(new NoteBulkRequest(new[]
+        {
+            new NoteBulkItem(validId, maxBody, null, null, null, null, ImmutableHashSet<string>.Empty, null),
+            new NoteBulkItem(oversizedId, overLimitBody, null, null, null, null, ImmutableHashSet<string>.Empty, null),
+        }, Mode: NoteBulkMode.BestEffort), "c");
+
+        Assert.Equal(NoteWriteStatus.Updated, result.ServiceStatus);
+        Assert.True(result.Committed);
+        Assert.Equal(NoteBulkItemStatus.Created, result.Results[0].Status);
+        Assert.Equal(NoteBulkItemStatus.Failed, result.Results[1].Status);
+        Assert.Equal(NoteBulkWire.ErrorCodes.InvalidArgument, result.Results[1].ErrorCode);
+        Assert.Null(await _repository.GetByIdAsync(oversizedId));
     }
 }
 

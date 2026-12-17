@@ -114,7 +114,7 @@ public sealed class NoteDiagnosticsToolsTests : IDisposable
     }
 
     [Fact]
-    public async Task GetNotesStatus_CoversMissingV3V4V5AndDamagedWithoutEmittingPaths()
+    public async Task GetNotesStatus_CoversMissingV3V5V6AndDamagedWithoutEmittingPaths()
     {
         McpServerRuntime runtimeDefault = await StartAsync();
         McpServerRuntime runtimeAllowed = await StartAsync(settings: (NoteWriteSettings.SectionName + ":AllowModifyAppNotes", "true"));
@@ -124,7 +124,7 @@ public sealed class NoteDiagnosticsToolsTests : IDisposable
         Assert.False(File.Exists(DatabasePath));
         Assert.False(missing.GetProperty("databaseExists").GetBoolean());
         Assert.Equal(0, missing.GetProperty("schemaVersion").GetInt64());
-        Assert.Equal(4, missing.GetProperty("requiredSchemaVersion").GetInt64());
+        Assert.Equal(5, missing.GetProperty("requiredSchemaVersion").GetInt64());
         Assert.False(missing.GetProperty("schemaReady").GetBoolean());
         Assert.True(missing.GetProperty("writeFlagEnabled").GetBoolean());
         Assert.False(missing.GetProperty("allowModifyAppNotes").GetBoolean());
@@ -135,7 +135,7 @@ public sealed class NoteDiagnosticsToolsTests : IDisposable
         Assert.Equal("Start the current StockAnalyzer application once to create notes.db.", missing.GetProperty("remediation").GetString());
         Assert.DoesNotContain(_fixture.Root, missing.ToString(), StringComparison.OrdinalIgnoreCase);
 
-        // 2. Version 4 (ready) with active, trashed, and pending rows
+        // 2. Version 5 (ready) with active, trashed, and pending rows
         await CreateDatabaseAsync();
         var repo = new NoteRepository(Connections(NotesDirectory));
         await repo.CreateAsync(new Note(Guid.NewGuid(), "app note", DateTime.Now, DateTime.Now));
@@ -143,29 +143,29 @@ public sealed class NoteDiagnosticsToolsTests : IDisposable
         await SucceedAsync(runtimeDefault, "sa_create_note", new { body = "to trash" });
         await repo.SoftDeleteAsync(Guid.Parse(created.GetProperty("noteId").GetString()!));
 
-        JsonElement v4 = await SucceedAsync(runtimeAllowed, "sa_get_notes_status", new { });
-        Assert.True(v4.GetProperty("databaseExists").GetBoolean());
-        Assert.Equal(4, v4.GetProperty("schemaVersion").GetInt64());
-        Assert.Equal(4, v4.GetProperty("requiredSchemaVersion").GetInt64());
-        Assert.True(v4.GetProperty("schemaReady").GetBoolean());
-        Assert.True(v4.GetProperty("writeFlagEnabled").GetBoolean());
-        Assert.True(v4.GetProperty("allowModifyAppNotes").GetBoolean());
-        Assert.Equal(2, v4.GetProperty("activeNoteCount").GetInt64());
-        Assert.Equal(1, v4.GetProperty("trashedNoteCount").GetInt64());
-        Assert.Equal(2, v4.GetProperty("pendingExternalChangeCount").GetInt64());
-        Assert.Equal(2, v4.GetProperty("latestJournalSeq").GetInt64());
-        Assert.Equal(JsonValueKind.Null, v4.GetProperty("remediation").ValueKind);
-        Assert.DoesNotContain(_fixture.Root, v4.ToString(), StringComparison.OrdinalIgnoreCase);
-
-        // 3. Version 5 (newer)
-        await ExecuteSqlAsync("PRAGMA user_version = 5;");
-        JsonElement v5 = await SucceedAsync(runtimeDefault, "sa_get_notes_status", new { });
+        JsonElement v5 = await SucceedAsync(runtimeAllowed, "sa_get_notes_status", new { });
         Assert.True(v5.GetProperty("databaseExists").GetBoolean());
         Assert.Equal(5, v5.GetProperty("schemaVersion").GetInt64());
-        Assert.False(v5.GetProperty("schemaReady").GetBoolean());
+        Assert.Equal(5, v5.GetProperty("requiredSchemaVersion").GetInt64());
+        Assert.True(v5.GetProperty("schemaReady").GetBoolean());
+        Assert.True(v5.GetProperty("writeFlagEnabled").GetBoolean());
+        Assert.True(v5.GetProperty("allowModifyAppNotes").GetBoolean());
         Assert.Equal(2, v5.GetProperty("activeNoteCount").GetInt64());
+        Assert.Equal(1, v5.GetProperty("trashedNoteCount").GetInt64());
+        Assert.Equal(2, v5.GetProperty("pendingExternalChangeCount").GetInt64());
         Assert.Equal(2, v5.GetProperty("latestJournalSeq").GetInt64());
-        Assert.Equal("Update StockAnalyzer.McpServer to match the newer notes.db.", v5.GetProperty("remediation").GetString());
+        Assert.Equal(JsonValueKind.Null, v5.GetProperty("remediation").ValueKind);
+        Assert.DoesNotContain(_fixture.Root, v5.ToString(), StringComparison.OrdinalIgnoreCase);
+
+        // 3. Version 6 (newer)
+        await ExecuteSqlAsync("PRAGMA user_version = 6;");
+        JsonElement v6 = await SucceedAsync(runtimeDefault, "sa_get_notes_status", new { });
+        Assert.True(v6.GetProperty("databaseExists").GetBoolean());
+        Assert.Equal(6, v6.GetProperty("schemaVersion").GetInt64());
+        Assert.False(v6.GetProperty("schemaReady").GetBoolean());
+        Assert.Equal(2, v6.GetProperty("activeNoteCount").GetInt64());
+        Assert.Equal(2, v6.GetProperty("latestJournalSeq").GetInt64());
+        Assert.Equal("Update StockAnalyzer.McpServer to match the newer notes.db.", v6.GetProperty("remediation").GetString());
 
         // 4. Version 3 (older, no journal table)
         await ExecuteSqlAsync("DROP TABLE NoteExternalChanges; PRAGMA user_version = 3;");

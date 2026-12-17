@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.Sqlite;
@@ -28,6 +29,9 @@ public sealed class ExternalNoteChangeApplier
 
     /// <summary>With a single pass no change could ever complete: pass 1 writes, pass 2 verifies.</summary>
     public const int MinApplyAttempts = 2;
+
+    /// <summary>Retention window in days for applied non-create journal rows.</summary>
+    public const int ExternalChangesRetentionDays = 30;
 
     private readonly NoteDatabaseConnectionManager _connectionManager;
     private readonly TickerMetadataNotesCacheSynchronizer _synchronizer;
@@ -66,6 +70,7 @@ public sealed class ExternalNoteChangeApplier
             var pending = await ReadPendingAsync(ct).ConfigureAwait(false);
             if (pending.Count == 0)
             {
+                await PurgeExpiredAppliedRowsAsync(ct).ConfigureAwait(false);
                 return 0;
             }
 
@@ -77,18 +82,23 @@ public sealed class ExternalNoteChangeApplier
 
             var evaluated = pending.Where(change => Attempts(change.Seq) < _maxApplyAttempts).ToList();
             var done = new HashSet<string>(StringComparer.Ordinal);
+            var keysToCheck = evaluated
+                .SelectMany(change => change.Keys)
+                .Distinct(StringComparer.Ordinal)
+                .Where(UserStrategyMetadataRepository.CanStoreNotes)
+                .ToArray();
 
-            // The checks of this pass share one read of the Notes, made only when a ticker needs a check. A write reads them again:
-            // an edit in the application leaves no journal row, so a write from this copy could put back an older text.
-            // If bulk writes of many tickers prove slow, query the latest Note of one ticker in SQLite; do not write from the copy.
-            IReadOnlyDictionary<string, Note>? copy = null;
-            async Task<IReadOnlyDictionary<string, Note>> NotesForChecksAsync()
-                => copy ??= await _synchronizer.ReadLatestByTickerKeyAsync(ct).ConfigureAwait(false); // a failed read is tried again
+            // The checks of this pass share one batched read of the affected tickers, made only when a ticker needs a check.
+            // A write reads the ticker again: an edit in the application leaves no journal row, so a write from this copy
+            // could put back an older text.
+            IReadOnlyDictionary<string, string?>? copy = null;
+            async Task<IReadOnlyDictionary<string, string?>> DesiredForChecksAsync()
+                => copy ??= await _synchronizer.ReadLatestDesiredCacheTextByKeysAsync(keysToCheck, ct).ConfigureAwait(false);
 
             foreach (var key in evaluated.SelectMany(change => change.Keys).Distinct(StringComparer.Ordinal))
             {
                 bool mayStillVerify = evaluated.Any(change => change.Keys.Contains(key) && Attempts(change.Seq) + 1 < _maxApplyAttempts);
-                if (await ProcessKeyAsync(key, mayStillVerify, NotesForChecksAsync, ct).ConfigureAwait(false))
+                if (await ProcessKeyAsync(key, mayStillVerify, DesiredForChecksAsync, ct).ConfigureAwait(false))
                 {
                     done.Add(key);
                 }
@@ -113,6 +123,7 @@ public sealed class ExternalNoteChangeApplier
                 }
             }
 
+            await PurgeExpiredAppliedRowsAsync(ct).ConfigureAwait(false);
             return highest;
         }
         finally
@@ -124,7 +135,7 @@ public sealed class ExternalNoteChangeApplier
     private int Attempts(long seq) => _attempts.GetValueOrDefault(seq);
 
     /// <summary>True when nothing is left to do for the ticker. A write made here is verified by a later pass.</summary>
-    private async Task<bool> ProcessKeyAsync(string key, bool mayStillVerify, Func<Task<IReadOnlyDictionary<string, Note>>> notesForChecks, CancellationToken ct)
+    private async Task<bool> ProcessKeyAsync(string key, bool mayStillVerify, Func<Task<IReadOnlyDictionary<string, string?>>> desiredForChecks, CancellationToken ct)
     {
         if (!UserStrategyMetadataRepository.CanStoreNotes(key))
         {
@@ -138,7 +149,7 @@ public sealed class ExternalNoteChangeApplier
 
         try
         {
-            if (await _synchronizer.IsNotesCacheCurrentForKeyAsync(key, notesForChecks, ct).ConfigureAwait(false))
+            if (await _synchronizer.IsNotesCacheCurrentForKeyAsync(key, desiredForChecks, ct).ConfigureAwait(false))
             {
                 return true;
             }
@@ -190,7 +201,7 @@ public sealed class ExternalNoteChangeApplier
         {
             using var command = connection.CreateCommand();
             command.Transaction = transaction;
-            command.CommandText = "UPDATE NoteExternalChanges SET IsApplied = 1 WHERE Seq = $seq;";
+            command.CommandText = "UPDATE NoteExternalChanges SET IsApplied = 1, RowBeforeJson = NULL WHERE Seq = $seq;";
             command.Parameters.AddWithValue("$seq", change.Seq);
             await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
@@ -205,5 +216,56 @@ public sealed class ExternalNoteChangeApplier
         }
 
         transaction.Commit();
+    }
+
+    internal async Task<int> PurgeExpiredAppliedRowsAsync(CancellationToken ct = default)
+        => await PurgeExpiredAppliedRowsAsync(DateTime.UtcNow.AddDays(-ExternalChangesRetentionDays), ct).ConfigureAwait(false);
+
+    internal async Task<int> PurgeExpiredAppliedRowsAsync(DateTime cutoffUtc, CancellationToken ct = default)
+    {
+        using var connection = await _connectionManager.OpenConnectionAsync(ct).ConfigureAwait(false);
+        var expiredSeqs = new List<long>();
+
+        using (var selectCommand = connection.CreateCommand())
+        {
+            selectCommand.CommandText = "SELECT Seq, ChangedAt FROM NoteExternalChanges WHERE IsApplied = 1 AND Operation <> $create;";
+            selectCommand.Parameters.AddWithValue("$create", NoteExternalWriteService.CreateOperation);
+
+            using var reader = await selectCommand.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                var seq = reader.GetInt64(0);
+                var changedAt = reader.IsDBNull(1) ? string.Empty : reader.GetString(1);
+                if (!DateTime.TryParse(
+                        changedAt,
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        System.Globalization.DateTimeStyles.RoundtripKind,
+                        out var parsedChangedAt))
+                {
+                    _logger.LogWarning("Skipped malformed ChangedAt timestamp on NoteExternalChanges Seq={Seq} during retention purge.", seq);
+                    continue;
+                }
+
+                if (parsedChangedAt.ToUniversalTime() < cutoffUtc)
+                {
+                    expiredSeqs.Add(seq);
+                }
+            }
+        }
+
+        if (expiredSeqs.Count == 0)
+        {
+            return 0;
+        }
+
+        using var transaction = connection.BeginTransaction(deferred: false);
+        using var deleteCommand = connection.CreateCommand();
+        deleteCommand.Transaction = transaction;
+        deleteCommand.CommandText = "DELETE FROM NoteExternalChanges WHERE Seq IN (SELECT value FROM json_each($seqsJson));";
+        deleteCommand.Parameters.AddWithValue("$seqsJson", JsonSerializer.Serialize(expiredSeqs));
+        var deleted = await deleteCommand.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        transaction.Commit();
+        return deleted;
     }
 }

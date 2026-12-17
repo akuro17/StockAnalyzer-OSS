@@ -42,6 +42,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IPredictionSettingsManager, PredictionSettingsManager>();
         services.AddSingleton<Core.Services.ITrainingResourceSettings>(
             _ => new Core.Services.TrainingResourceSettings());
+        services.AddSingleton(_ => new Core.Services.PairTrading.PairWalkForwardSettingsStore());
         services.AddSingleton<Core.Services.IPerformanceProfileService>(sp =>
             new Core.Services.PerformanceProfileService(
                 sp.GetService<Microsoft.Extensions.Options.IOptions<Core.Models.Settings.RenderingSettings>>(),
@@ -427,7 +428,18 @@ public static class ServiceCollectionExtensions
 
         // Ticker Notes (SQLite)
         services.AddSingleton<Core.Services.Notes.NoteDatabaseConnectionManager>();
+        services.TryAddSingleton<Core.Services.Notes.INoteSchemaState, Core.Services.Notes.NoteSchemaState>();
         services.AddSingleton<Core.Services.Notes.NoteSchemaInitializer>();
+        services.AddSingleton<Core.Services.Notes.INoteReadConnectionFactory>(sp =>
+            new Services.StorageAwareNoteReadConnectionFactory(
+                sp.GetRequiredService<Core.Services.Notes.NoteDatabaseConnectionManager>(),
+                sp.GetRequiredService<Core.Services.Notes.INoteSchemaState>(),
+                sp.GetService<Core.Common.IDataStorageState>()));
+        services.AddSingleton<Core.Services.Notes.INoteQueryService>(sp =>
+            new Core.Services.Notes.NoteQueryService(
+                sp.GetRequiredService<Core.Services.Notes.INoteReadConnectionFactory>(),
+                sp.GetRequiredService<Core.Services.Notes.INoteSchemaState>(),
+                sp.GetService<ILogger<Core.Services.Notes.NoteQueryService>>()));
         services.AddSingleton<Core.Services.Notes.NoteRepository>();
         services.AddSingleton<Core.Services.Notes.AttachmentRepository>();
         services.AddSingleton<Core.Services.UserStrategyMetadataRepository>(_ => Core.Services.UserStrategyMetadataRepository.Instance);
@@ -570,6 +582,7 @@ public static class ServiceCollectionExtensions
         services.AddTransient<StockAnalyzer.Avalonia.ViewModels.Dialogs.TrainingWizardViewModel>();
         services.AddTransient<StockAnalyzer.Avalonia.ViewModels.Dialogs.PerformanceSettingsViewModel>();
         services.AddTransient<StockAnalyzer.Avalonia.ViewModels.Dialogs.TrainingResourceSettingsViewModel>();
+        services.AddTransient<StockAnalyzer.Avalonia.ViewModels.Dialogs.PairResearchSettingsViewModel>();
         services.AddTransient<StockAnalyzer.Avalonia.ViewModels.Dialogs.CandlestickSettingsViewModel>();
         services.AddTransient<StockAnalyzer.Avalonia.ViewModels.Dialogs.OhlcBarSettingsViewModel>();
         services.AddTransient<StockAnalyzer.Avalonia.ViewModels.Dialogs.RenkoSettingsViewModel>();
@@ -685,3 +698,4 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IPanelTabFactory, PanelTabFactory>();
     }
 }
+

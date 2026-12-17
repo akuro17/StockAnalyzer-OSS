@@ -7914,6 +7914,77 @@ definition:
     value: '`Tests/StockAnalyzer.Core.Tests/ReadOnly/RunBacktestBatchTests.cs`, `Tests/StockAnalyzer.Core.Tests/Backtest/Optimization/{WalkForwardWindowPlannerTests,WalkForwardEfficiencyTests,OptimizationRankingTests,WalkForwardWindowSelectorTests}.cs`; MCP use: SA_AI_INTEGRATION 0010 (`sa_optimize_backtest`, `sa_run_walk_forward_analysis`) and docs/MCP_SERVER_COMMAND_REFERENCE.md 6.17 and 6.18.'
 ```
 
+<a id="pair-trading-phase-1-isolated-core-contracts"></a>
+
+### Pair Trading Phase 1: Isolated Core Contracts
+
+```yaml
+id: api_specification_pair_trading_phase_1_isolated_core
+kind: api
+scope: 23. Backtest Report Calculator (P2) / Pair Trading Phase 1
+definition:
+  availability:
+    public_mcp: 'The five registered pair-trading tools are listed in docs/MCP_SERVER_COMMAND_REFERENCE.md. The optional frozen-family BY report and retained-row replay are public; use the associated per-tool pages for their wire contracts.'
+    core_only: 'The registered terminal-evidence path, causal monitor route, rolling fixed-pair walk-forward and OOS report below are not callable through the GUI or MCP. The ordinary pair strategy and the generic MCP walk-forward are different routes; their defaults and request ceilings are unchanged.'
+  price_evidence:
+    ingestion: 'update_daily.py optionally writes the .pair-basis.v1.json update journal with --pair-basis-evidence. The journal records ticker, provider, observed date range and row count, SHA-256 and byte length of the Parquet generation, Unverified split history, and Unknown Open/Close provenance.'
+    same_generation: 'The Parquet and sidecar are published separately. A trusted reader must match the opened and evidenced generations. A generation match does not establish that the upstream feed captured every corporate action or supplied an actual price. Rounded/defaulted or missing fields do not prove the absence of an action.'
+    strict_acceptance: 'A trusted adapter must bind a canonical symbol, approved source and basis, inclusive cutoff, same immutable generation and complete certified session and action coverage through its share-basis date. Expected dates are unique and ordered; factors must be positive, with 1 only for an explicitly attested no-event date. In-scope rows and factors must match one for one. Missing, mismatched or unusable evidence and overflowing or underflowing reconstruction fail closed.'
+    current_daily: 'ParquetDataService rejects the current Daily journal as a strict issuer even if its text claims Verified. No production issuer has been added. An unavailable strict reconstruction reports STRICT_PRICE_BASIS_UNAVAILABLE rather than falling back to the ordinary data reader or assuming factors of 1. The ordinary non-strict path is unchanged.'
+    source:
+    - StockAnalyzer.Python/pair_daily_basis_evidence.py
+    - StockAnalyzer.Core/Services/ParquetDataService.cs
+    - StockAnalyzer.Core/Services/PairTrading/PairAttestedRawBarRead.cs
+    - StockAnalyzer.Core/Services/PairTrading/PairTradingService.cs
+  terminal:
+    entry_point: PairBacktestEngine.RunWithRegisteredTerminalEvidence
+    session_boundary: 'Use a frozen, unique, ascending declared pair session axis; this is not an official exchange calendar. The final date never moves to an earlier available bar. The strict close path requires an actual exit booked from the close of an earlier declared session and a uniquely registered same-run observation for each leg on the final date.'
+    reservation_proof: 'The registered simulation records a reservation witness for a newly scheduled exit at an earlier close only when both paired closes are observed and strictly positive. A date key, an imputed close, one observed leg alone or a later carry-forward of a risk exit does not prove this event. Escalation preserves the original witness or its absence. This is the available evidence in this route, not a market-wide rule. Ordinary emergency exits are unchanged.'
+    observed_fill: 'Both legs must match their canonical symbols, snapshot and generations, date, declared fill kind, positive measured raw prices and supporting action values. The primary route uses the next Open. The separately enabled delayed-close robustness route is not an Open fallback. A required fractional settlement price must also be proved.'
+    accounting: 'Only a qualifying fill enters realized P/L, the closed-trade count and execution fees through the existing accounting path. Otherwise keep the known prefix and any supported unrealized mark or disclose it as unassessed. Never use a missing or substituted price or synthesize a terminal order.'
+    source:
+    - StockAnalyzer.Core/Services/PairTrading/PairTerminalExecutionEvidence.cs
+    - StockAnalyzer.Core/Services/PairTrading/PairBacktestEngine.cs
+  causal_diagnostics:
+    entry_point: PairTradingService.RunPairBacktestWithCausalDiagnosticsAsync
+    monitor: 'Optional same-run beta drift, rolling cointegration and OU observations consume the causal primary simulation only; disabled, unavailable, warm-up and evaluated states remain distinct. Outputs do not generate orders, change the FSM or halt a run.'
+    benchmark: 'The separate MarketBetaNeutral feasibility gate uses same-date formation data only. Missing or unassessable benchmark evidence blocks new exposure and benchmark-dependent rebalances only; it does not block existing exits or change non-market-neutral paths.'
+    research_cost_validation: 'The diagnostic entry validates transaction basis points and annual borrowing percent before reading either symbol or a benchmark. The simulation uses the same Core decimal ratio normalization. Zero is allowed; reject non-finite, negative, previously out-of-range or nonzero rates that become zero after conversion or unit normalization with ArgumentOutOfRangeException. Existing defaults and ordinary backtest contracts are unchanged.'
+    source: StockAnalyzer.Core/Services/PairTrading/PairCausalDiagnosticsSession.cs
+  walk_forward:
+    entry_point: PairWalkForwardService.RunAsync
+    declared_inputs: 'A bounded immutable fixture reader is the only wired adapter for this path. Require one fixed directed canonical pair, explicit inclusive dates, positive fixed gross capital and non-overlapping rolling OOS windows. Formation requires at least 30 common sessions; evaluation is positive; step defaults to the evaluation length and cannot be shorter. Reject expanding windows and carry-over. Each fold starts afresh.'
+    initial_resource_policy:
+      oos_session_budget: 2520
+      simulation_pass_budget: 40
+      pair_date_visit_budget: 25200
+      omitted_max_windows: 20
+      owner: PairWalkForwardCapacityPolicy.Default
+    admission: 'These are initial budgets, not mathematical ceilings or MCP settings. GUI Pair Research can store preferences and preview the same Core budget check, but is not connected to production market-data execution. An internal caller can supply a positive typed budget policy and an explicit positive MaxWindows. The three checked Int64 work estimates run before the reader, based on requested windows, OOS length, currently one primary path per window, and the inclusive calendar-day interval. Invalid budgets or excess estimates reject without reads; no output is silently thinned. Only the current fold gets a materialized row copy; exact planned slots are checked before dispatch.'
+    research_cost_validation: 'Apply the same Core research cost normalization as causal_diagnostics. A rejected cost parameter returns INVALID_ARGUMENT with reason INVALID_ENGINE_PARAMETERS without invoking the reader or simulating a fold.'
+    safety: 'Date and array addressability, distinct and ordered sessions, checked financial arithmetic and cancellation remain enforced. Admit neither missing evidence nor shifted fills; a wholly missing session cuts that fold at its known prefix. Current work estimates do not bound physical file/decompression bytes, whole-process memory or wall time. A future physical reader must enforce row and byte bounds before materialization. Sensitivity, delayed-close walk-forward, carry-over and additional research simulations are not run.'
+    ledger: 'If any required fold, date or terminal evidence is incomplete, the aggregate is unavailable; known prefix results are separate. No cash or inventory is carried between folds. Equity adds verified monetary changes to fixed starting capital. The return denominator is that fixed positive capital. Signed drawdown uses the running equity peak seeded with initial capital and is not clipped at minus 100 percent. Exhaustion includes zero equity; deficit means negative equity. Neither condition automatically halts a simulation.'
+    interrupted: 'One token is used for reading, fold work, ledger reduction and OOS calculations. A cancelled request does not publish a partial success.'
+    source:
+    - StockAnalyzer.Core/Services/PairTrading/PairWalkForwardAdmission.cs
+    - StockAnalyzer.Core/Services/PairTrading/PairWalkForwardService.cs
+    - StockAnalyzer.Core/Services/PairTrading/PairWalkForwardLedger.cs
+    - StockAnalyzer.Core/Services/PairTrading/PairBacktestMetricsCalculator.cs
+  oos_statistics:
+    entry_point: PairWalkForwardService.RunWithOosStatisticsAsync
+    sample: 'Use the same admitted run and the complete unique scheduled D1 OOS dates. Deliberate interwindow exclusions and incomplete tail are disclosed separately; do not pad missing observations, shorten the sample, or treat unresolved terminal evidence as realized.'
+    reported: 'Mean, sample standard deviation, Sharpe, adjusted skewness and adjusted excess kurtosis where defined; one daily benchmark PSR with Sharpe reference zero and zero risk-free rate. No annualization is applied. The default reference PSR display floor is 30 verified sessions; the preference can be changed with a mathematical floor of 4. Neither the display rule nor the numerical floor guarantees reliability. Flat, non-finite or mathematically undefined inputs do not yield a PSR.'
+    scope: 'Reference diagnostic, not probability of profit or a guarantee under dependent returns. No placebo or DSR. Future review requires a ledger of all tried configurations and the owner-specified prerequisite of at least 99 effective placebo trials. Neither is implemented; that count alone is not a guarantee.'
+    source:
+    - path: StockAnalyzer.Core/Services/PairTrading/PairWalkForwardOosStatistics.cs
+    - path: StockAnalyzer.Core/MathUtils/WindowMoments.cs
+    - path: StockAnalyzer.Core/MathUtils/NormalityAndTailMath.cs
+      symbol: ProbabilisticSharpeRatio(in WindowMoments)
+verification:
+- 'Use the isolated Python evidence regression and Core strict-price, terminal, causal, walk-forward and OOS regressions. The PT08 reference measurements used synthetic D1 observations only and do not calibrate a production budget.'
+- 'The published MCP tools are checked separately; isolated Core and fixture evidence are not proof of an official session calendar, real Daily completeness, or production performance.'
+```
+
 ---
 
 ## 24. Chart Profile Analysis Engines
@@ -9569,15 +9640,16 @@ definition:
   snapshot_provider:
     interface: 'IMetadataSearchSnapshotProvider (+ IMetadataSearchSnapshotInvalidator)'
     signatures:
-    - 'ValueTask<MetadataSearchSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default)'
+    - 'Task<MetadataSearchSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default)'
     - 'Task StreamLongTextChunksAsync(IReadOnlyCollection<string> canonicalSymbols, Func<IReadOnlyDictionary<string, TickerLongTextProjection>, CancellationToken, Task> onChunkAsync, CancellationToken cancellationToken = default)'
-    - 'Task StreamLongTextChunksAsync(IReadOnlyCollection<string> canonicalSymbols, Func<IReadOnlyDictionary<string, TickerLongTextProjection>, CancellationToken, Task> onChunkAsync, Action<IReadOnlyCollection<string>>? onUnreadableSymbols, CancellationToken cancellationToken = default) (default interface overload forwarding to 3-arg or unreadable callback)'
+    - 'Task StreamLongTextChunksAsync(IReadOnlyCollection<string> canonicalSymbols, Func<IReadOnlyDictionary<string, TickerLongTextProjection>, CancellationToken, Task> onChunkAsync, Action<IReadOnlyCollection<string>>? onUnreadableSymbols, CancellationToken cancellationToken = default)'
+    stream_delegation: 'The default four-parameter interface method forwards to the three-parameter method. Concrete overrides can report unreadable symbols through onUnreadableSymbols.'
     layer1: 'DuckDbMetadataSearchSnapshotProvider (ChunkSize = 256, MinWorkingMemoryBudgetBytes = 64 MiB, FinalizeSnapshot SSoT, ShouldEvictLongText)'
     layer2: 'ParquetDiskIndexMetadataSnapshotProvider (Data/Metadata/.cache/_search_index.parquet; GUI registers allowWrite: true + IDataStorageState, MCP registers allowWrite: false + ReadOnlyHostStorageState without IMetadataSearchSnapshotInvalidator)'
-    index_statuses: '[MemoryHit, MemoryRebuilt, DiskIndexHit, DiskIndexStaleFallback, DiskIndexCorruptFallback]'
+    index_statuses: '[MemoryHit, MemoryRebuilt, DiskIndexHit, DiskIndexStaleFallback, DiskIndexCorruptFallback, UnavailableEmpty]'
     gateway_method: 'IReadOnlyStockAnalyzerGateway.GetMetadataSearchSnapshotAsync(CancellationToken)'
   search_engine:
-    normalizer: 'TickerSearchTextNormalizer (NFKC, U+FEFF strip, ParseQuery 1..10 tokens, PrepareHashtagTokens, grapheme-safe truncation)'
+    normalizer: 'TickerSearchTextNormalizer removes U+FEFF and U+200B before NFKC. ParseQuery accepts 1..10 unique tokens. The class also provides PrepareHashtagTokens and grapheme-safe UTF-16 truncation.'
     engine: 'TickerSearchEngine retains legacy plain-token matching and independent snippet extraction. Advanced queries use AstQueryParser and AstQueryEvaluator, with true/false/unknown evidence and verified proximity; query, ranking, and diagnostic contracts: docs/MCP/tools/sa_search_tickers.md.'
     knowledge_admission: 'ParquetKnowledgeSnapshotProvider checks estimates and reserves through SearchMemoryBudgetCoordinator before materializing the shared six-file snapshot used by ordinary relations, tags and entities calls. The reservation covers concurrent materialization, not total process memory or returned snapshot lifetime. Mode exceptions, entity-only search diagnostics, LIMIT_EXCEEDED, units and handle semantics: docs/MCP/tools/sa_query_knowledge.md.'
     knowledge_winner_evidence: 'For an effective-date projection, a relevant tie between non-equivalent top-ranked relation or tag records returns unavailable evidence, not zero or a partial result handle. The shared selection is owned by KnowledgeLayerMerger; MCP query protocol: docs/MCP/tools/sa_query_knowledge.md.'
@@ -9587,7 +9659,7 @@ definition:
   screener_text_and_pit:
     screener_text_fields: '[Sector, Industry, Region, Name, Short Name, Business Summary, Notes, Reminder, Tag] (ScreenerTextFields; Tag matching via TagTokenEnumerator / TagMatcher)'
     scatter_eligibility: 'ScatterMetricEligibility.ColumnsWithoutAValue excludes 11 non-numeric non-text columns (LongBusinessSummary/Notes/Reminder moved to ScreenerTextFields)'
-    pit_guard: 'WatchlistColumnRegistry rejects Business Summary, Notes, Reminder, and Short Name when combined with Screener asOfDate'
+    pit_guard: 'ScreenerConditionBinder delegates asOfDate validation to ScreenerAsOfColumnGuard. The guard uses catalog column metadata and rejects snapshot columns in conditions and ranking with INVALID_ARGUMENT, including Business Summary, Notes, Reminder and Short Name. Historical universe selection is described in docs/MCP/tools/sa_run_screener.md#historical-universe.'
 verification:
 - 'Tests/StockAnalyzer.Core.Tests/Services/Search/MetadataSearchSnapshotProviderTests.cs'
 - 'Tests/StockAnalyzer.Core.Tests/Services/Search/MetadataSearchIndexLayer2Tests.cs'

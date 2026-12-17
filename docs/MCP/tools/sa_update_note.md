@@ -20,7 +20,7 @@ Output: `{"status": "updated" | "unchanged", "noteId": string, "revision": strin
 |---|---|---|---|---|
 | `noteId` | `string` | Yes | UUID | Id of the note. |
 | `expectedRevision` | `string` | Yes | not empty; compared exactly | The revision you read. |
-| `body` | `string` | No | as in sa_create_note, image tokens kept | New text. |
+| `body` | `string` | No | as in sa_create_note (at most 65,536 UTF-8 bytes), image tokens kept | New text. |
 | `relatedTicker` | `string` | No | a symbol of the ticker list | Related symbol. |
 | `catalystDate` | `string` | No | `yyyy-MM-dd` | Expected event date. |
 | `chartAnchorDate` | `string` | No | `yyyy-MM-dd` | Chart date the note is about. |
@@ -41,7 +41,7 @@ At least one field or `clearFields` entry is required; a field cannot be set and
 
 ## Common Errors
 
-- `INVALID_ARGUMENT`: bad argument, nothing to change, or image tokens added or removed (parameter `body`).
+- `INVALID_ARGUMENT`: bad argument, `body` exceeding 65,536 UTF-8 bytes, nothing to change, or image tokens added or removed (parameter `body`).
 - `SYMBOL_NOT_FOUND`: `relatedTicker` is not in the ticker list.
 - `NOTE_NOT_FOUND`: no note has this id.
 - `CONFLICT`: the revision is not the stored one, or the note is in the trash.
