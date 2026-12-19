@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace StockAnalyzer.Core.Common;
@@ -61,8 +62,18 @@ public static class AtomicJsonFile
         return SaveAsyncCore(filePath, stream => JsonSerializer.SerializeAsync(stream, data, jsonTypeInfo), preserveBackup);
     }
 
-    private static async Task SaveAsyncCore(string filePath, Func<FileStream, Task> serializeAsync, bool preserveBackup)
+    /// <summary>
+    /// Opt-in cancellation-aware save using the same writer, options and backup semantics.
+    /// Cancellation is observed before staging, during serialization and immediately before publication.
+    /// A successful native commit is final: cancellation is not checked after publication.
+    /// All extra arguments are required so existing overload binding remains unchanged.
+    /// </summary>
+    public static Task SaveAsync<T>(string filePath, T data, JsonSerializerOptions? options, bool preserveBackup, CancellationToken cancellationToken)
+        => SaveAsyncCore(filePath, stream => JsonSerializer.SerializeAsync(stream, data, options, cancellationToken), preserveBackup, cancellationToken);
+
+    private static async Task SaveAsyncCore(string filePath, Func<FileStream, Task> serializeAsync, bool preserveBackup, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         string tempPath = $"{filePath}.{Guid.NewGuid():N}{TemporarySuffix}";
         try
         {
@@ -77,6 +88,7 @@ public static class AtomicJsonFile
                 await serializeAsync(stream);
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             Commit(tempPath, filePath, preserveBackup ? null : filePath + BackupSuffix, File.Replace);
         }
         finally

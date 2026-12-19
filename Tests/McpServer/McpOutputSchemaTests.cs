@@ -1,4 +1,7 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using System.IO;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Portfolio;
@@ -10,6 +13,7 @@ using StockAnalyzer.McpServer.Execution;
 using StockAnalyzer.McpServer.Limits;
 using StockAnalyzer.McpServer.Protocol;
 using StockAnalyzer.McpServer.Tools;
+using StockAnalyzer.TestSupport;
 using Xunit;
 
 namespace StockAnalyzer.Tests.McpServer;
@@ -44,9 +48,9 @@ public sealed class McpOutputSchemaTests
     }
 
     [Fact]
-    public async Task ProofA_ToolsList_OnlyThreeToolsDeclareOutputSchema_OthersAreUnchanged()
+    public async Task ProofA_ToolsList_OnlySuppliedToolsDeclaringOutputSchemaIncludeIt()
     {
-        // Proof obligation (a): Only the 3 rollout tools declare outputSchema.
+        // This fixture supplies three tools declaring outputSchema and one without it.
         // All other tools omit outputSchema completely, preserving byte-exact shape (name, description, inputSchema, annotations).
         var gateway = new OutputSchemaFakeGateway();
         var limits = new McpLimits();
@@ -94,6 +98,96 @@ public sealed class McpOutputSchemaTests
 
         Assert.Equal(new[] { "sa_get_candles", "sa_get_capabilities", "sa_list_tickers" }, toolsWithOutputSchema.OrderBy(n => n).ToArray());
         Assert.Contains("sa_dummy_tool", toolsWithoutOutputSchema);
+    }
+
+    [Fact]
+    public async Task DirectDiscovery_OmitsOnlyOutputAnnotations_AndFullSchemasRemainAvailable()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "sa_discovery_schema_" + Guid.NewGuid().ToString("N"));
+        using var direct = McpServerComposition.Create(McpTestSupport.EmptyDataConfiguration(root), new LogSink(TextWriter.Null));
+        await direct.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+        using JsonDocument listing = JsonDocument.Parse((await direct.Dispatcher.DispatchAsync(
+            """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""", CancellationToken.None))!);
+        var fullSchemas = direct.Tools.Tools.Where(t => t.OutputSchema.HasValue)
+            .ToDictionary(t => t.Tool.Name, t => t.OutputSchema!.Value, StringComparer.Ordinal);
+        Assert.Equal(4, fullSchemas.Count);
+
+        foreach (JsonElement entry in listing.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray())
+        {
+            string name = entry.GetProperty("name").GetString()!;
+            Assert.True(direct.Tools.TryGet(name, out var registered));
+            Assert.Equal(registered.Schema.GetRawText(), entry.GetProperty("inputSchema").GetRawText());
+            if (!fullSchemas.TryGetValue(name, out JsonElement full))
+            {
+                Assert.False(entry.TryGetProperty("outputSchema", out _));
+                continue;
+            }
+
+            JsonNode expected = JsonNode.Parse(full.GetRawText())!;
+            JsonNode compact = expected.DeepClone();
+            RemoveSchemaDescriptions(compact);
+            Assert.True(JsonNode.DeepEquals(compact, JsonNode.Parse(entry.GetProperty("outputSchema").GetRawText())), name);
+
+            string doc = File.ReadAllText(Path.Combine(TestRepositoryRoot.Find(), "docs", "MCP", "tools", name + ".md"));
+            Match block = Regex.Match(doc, @"## Output Schema \(`outputSchema`\)\r?\n\r?\n```json\r?\n(?<schema>[\s\S]*?)\r?\n```");
+            Assert.True(block.Success, $"Missing full output schema documentation for {name}");
+            Assert.True(JsonNode.DeepEquals(expected, JsonNode.Parse(block.Groups["schema"].Value)), name);
+        }
+
+        using var progressive = McpServerComposition.Create(McpTestSupport.EmptyDataConfiguration(root), new LogSink(TextWriter.Null),
+            progressiveDiscovery: true);
+        await progressive.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+        string arguments = JsonSerializer.Serialize(new { toolNames = fullSchemas.Keys.ToArray(), includeSchema = true });
+        using JsonDocument inspection = (await McpTestSupport.CallAsync(progressive.Dispatcher, "sa_search_tools", arguments))!;
+        JsonElement[] entries = McpTestSupport.Structured(inspection).GetProperty("tools").EnumerateArray().ToArray();
+        Assert.Equal(fullSchemas.Count, entries.Length);
+        foreach (var entry in entries)
+        {
+            string name = entry.GetProperty("name").GetString()!;
+            Assert.Equal(fullSchemas[name].GetRawText(), entry.GetProperty("outputSchema").GetRawText());
+        }
+    }
+
+    private static void RemoveSchemaDescriptions(JsonNode node)
+    {
+        if (node is not JsonObject schema)
+            return;
+        schema.Remove("description");
+        if (schema["properties"] is JsonObject properties)
+        {
+            foreach (var (_, property) in properties)
+                if (property is not null)
+                    RemoveSchemaDescriptions(property);
+        }
+        if (schema["items"] is JsonObject items)
+            RemoveSchemaDescriptions(items);
+    }
+
+    [Fact]
+    public async Task DirectDiscovery_PreservesNamedDescriptionPropertiesAndLiteralObjects()
+    {
+        const string full = """
+            {"type":"object","description":"Root annotation","properties":{
+              "description":{"type":"string","description":"Named field annotation","default":"keep"},
+              "rows":{"type":"array","description":"Rows annotation","items":{"type":"object","description":"Item annotation","properties":{"description":{"type":"string","description":"Nested field annotation"}},"required":["description"],"additionalProperties":false}},
+              "payload":{"type":"object","description":"Payload annotation","default":{"description":"literal default","items":{"description":"nested literal"}},"enum":[{"description":"literal enum"}],"examples":[{"description":"literal example"}]},
+              "never":false,"empty":{"type":"array","items":false}},"required":["description","rows"],"additionalProperties":false}
+            """;
+        const string expected = """
+            {"type":"object","properties":{
+              "description":{"type":"string","default":"keep"},
+              "rows":{"type":"array","items":{"type":"object","properties":{"description":{"type":"string"}},"required":["description"],"additionalProperties":false}},
+              "payload":{"type":"object","default":{"description":"literal default","items":{"description":"nested literal"}},"enum":[{"description":"literal enum"}],"examples":[{"description":"literal example"}]},
+              "never":false,"empty":{"type":"array","items":false}},"required":["description","rows"],"additionalProperties":false}
+            """;
+
+        var tool = new FakeTool("sa_schema_fixture", (_, _) => Task.FromResult("{}"), outputSchemaJson: full);
+        var dispatcher = McpTestSupport.CreateDispatcher(new IMcpTool[] { tool });
+        await dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+        using JsonDocument listing = JsonDocument.Parse((await dispatcher.DispatchAsync(
+            """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""", CancellationToken.None))!);
+        JsonElement entry = Assert.Single(listing.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray());
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(expected), JsonNode.Parse(entry.GetProperty("outputSchema").GetRawText())));
     }
 
     [Fact]
@@ -232,7 +326,7 @@ public sealed class McpOutputSchemaTests
     /// Recursive JSON Schema validator ensuring data conforms to declared schema (types, required, additionalProperties, items).
     /// Built without external dependencies.
     /// </summary>
-    private static void AssertConformsToSchema(JsonElement schema, JsonElement data, string path)
+    internal static void AssertConformsToSchema(JsonElement schema, JsonElement data, string path)
     {
         if (schema.TryGetProperty("type", out JsonElement typeElem))
         {
@@ -246,6 +340,14 @@ public sealed class McpOutputSchemaTests
                 bool matchesAny = allowedTypes.Any(t => IsTypeMatch(t, data));
                 Assert.True(matchesAny, $"At {path}: expected one of [{string.Join(", ", allowedTypes)}], but got {data.ValueKind}.");
             }
+        }
+
+        if (data.ValueKind == JsonValueKind.Number)
+        {
+            if (schema.TryGetProperty("minimum", out JsonElement minimum))
+                Assert.True(data.GetDecimal() >= minimum.GetDecimal(), $"At {path}: number is below minimum.");
+            if (schema.TryGetProperty("maximum", out JsonElement maximum))
+                Assert.True(data.GetDecimal() <= maximum.GetDecimal(), $"At {path}: number exceeds maximum.");
         }
 
         if (data.ValueKind == JsonValueKind.Object)

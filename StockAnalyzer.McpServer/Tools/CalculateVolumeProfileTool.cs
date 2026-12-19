@@ -80,15 +80,15 @@ internal sealed class CalculateVolumeProfileTool : IMcpTool
         "{\"symbol\":\"7203-T\",\"timeFrame\":\"D1\",\"basis\":\"Volume\",\"binCount\":24,\"valueAreaPercent\":0.7}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .String(SymbolArgument, "Ticker symbol; '.' and '-' are interchangeable (7203.T and 7203-T are the same).", required: true)
+        .String(SymbolArgument, SymbolResolver.TickerDescription, required: true)
         .String(TimeFrameArgument, $"Time frame of the bars ({ToolArgs.SupportedTimeFrameNames}).", required: true, allowedValues: Enum.GetNames<TimeFrame>())
-        .String(EndDateArgument, $"Last date to include ({ToolJson.DateFormat}). If specified, bars up to this date are evaluated.")
-        .Integer(LookbackArgument, $"Stored bars loaded up to endDate, newest last. Default and maximum {_limits.MaxCandlesPerRequest}.", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
+        .String(EndDateArgument, ToolJson.InclusiveEndDateDescription)
+        .Integer(LookbackArgument, $"Stored bars through endDate, newest last. Default/max {_limits.MaxCandlesPerRequest}.", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
         .String(BasisArgument, $"Calculation basis: '{VolumeBasis}' (distributes traded volume across touched bins) or '{TimeAtPriceBasis}' (distributes bar residence time). Default {VolumeBasis}.", allowedValues: SupportedBases)
-        .Integer(RangeBarsArgument, $"Number of trailing bars from the loaded window to calculate profile over. Default uses all loaded bars (at most {_limits.MaxCandlesPerRequest}).", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
+        .Integer(RangeBarsArgument, $"Trailing loaded bars for profile. Default all loaded bars (max {_limits.MaxCandlesPerRequest}).", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
         .Integer(BinCountArgument, $"Number of vertical price bins (2..{_limits.MaxVolumeProfileBins}). Default {ChartConstants.DefaultVolumeProfileRowSize}.", defaultValue: ChartConstants.DefaultVolumeProfileRowSize, minimum: 2, maximum: _limits.MaxVolumeProfileBins)
         .Number(ValueAreaPercentArgument, $"Target fraction of total profile volume inside the value area (0.0 < valueAreaPercent <= 1.0). Default {ChartConstants.DefaultValueAreaPercent}.")
-        .Boolean(SymbolResolver.AllowUnregisteredArgument, "Accept a symbol that is not in the ticker list but has stored bars. Default false.")
+        .Boolean(SymbolResolver.AllowUnregisteredArgument, SymbolResolver.AllowUnregisteredStoredBarsDescription)
         .Integer(SeriesOutputOptions.DecimalPlacesArgument, SeriesOutputOptions.DecimalPlacesDescription("priceMin, priceMax, the bin bounds, poc and the value area bounds (volumes are never rounded)", _compactDefaults), defaultValue: _compactDefaults ? SeriesOutputOptions.DefaultCompactDecimalPlaces : null, minimum: 0, maximum: SeriesOutputOptions.MaxDecimalPlaces)
         .Boolean(IncludeBinsArgument, "false leaves out the bins array only (poc, valueArea and the volume totals stay). Default true.")
         .Boolean(CompactRowsArgument, _compactDefaults

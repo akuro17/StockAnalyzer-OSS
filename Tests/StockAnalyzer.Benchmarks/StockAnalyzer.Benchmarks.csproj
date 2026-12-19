@@ -13,6 +13,8 @@
 
   <ItemGroup>
     <Compile Include="..\TestTraits.cs" Link="TestTraits.cs" />
+    <Compile Include="..\SlowTestTraitPolicy.cs" Link="SlowTestTraitPolicy.cs" />
+    <Compile Include="..\SlowTestTraitCoverageTests.cs" Link="SlowTestTraitCoverageTests.cs" />
   </ItemGroup>
 
   <ItemGroup>

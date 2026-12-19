@@ -276,10 +276,10 @@ internal sealed class McpMessageDispatcher
                 if (_executor.ResponseFormat == McpResponseFormat.Dual && registered.OutputSchema is { } outputSchema)
                 {
                     writer.WritePropertyName("outputSchema");
-                    outputSchema.WriteTo(writer);
+                    WriteDiscoveryOutputSchema(writer, outputSchema);
                 }
                 writer.WriteStartObject("annotations");
-                // A tool that starts work (execution) or changes in-memory state is not read-only, and a repeated call is not the same call.
+                // The wire hints mirror the tool's read-only classification, including documented process-local result-cache operations.
                 bool readOnly = registered.Tool.IsReadOnly;
                 writer.WriteBoolean("readOnlyHint", readOnly);
                 writer.WriteBoolean("destructiveHint", registered.Tool.IsDestructive);
@@ -292,6 +292,45 @@ internal sealed class McpMessageDispatcher
             writer.WriteEndArray();
             writer.WriteEndObject();
         };
+    }
+
+    // The full output schema, including descriptions, remains in the registry and tool docs.
+    // Traverse schema nodes only so literal objects and named properties keep their meaning.
+    private static void WriteDiscoveryOutputSchema(Utf8JsonWriter writer, JsonElement schema)
+    {
+        if (schema.ValueKind != JsonValueKind.Object)
+        {
+            schema.WriteTo(writer);
+            return;
+        }
+
+        writer.WriteStartObject();
+        foreach (JsonProperty member in schema.EnumerateObject())
+        {
+            if (member.NameEquals("description") && member.Value.ValueKind == JsonValueKind.String)
+                continue;
+
+            writer.WritePropertyName(member.Name);
+            if (member.NameEquals("properties") && member.Value.ValueKind == JsonValueKind.Object)
+            {
+                writer.WriteStartObject();
+                foreach (JsonProperty property in member.Value.EnumerateObject())
+                {
+                    writer.WritePropertyName(property.Name);
+                    WriteDiscoveryOutputSchema(writer, property.Value);
+                }
+                writer.WriteEndObject();
+            }
+            else if (member.NameEquals("items") && member.Value.ValueKind == JsonValueKind.Object)
+            {
+                WriteDiscoveryOutputSchema(writer, member.Value);
+            }
+            else
+            {
+                member.Value.WriteTo(writer);
+            }
+        }
+        writer.WriteEndObject();
     }
 
     private static void RejectCursor(JsonElement parameters)

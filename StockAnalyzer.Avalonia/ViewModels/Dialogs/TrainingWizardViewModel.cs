@@ -1372,7 +1372,7 @@ public partial class TrainingWizardViewModel : ViewModelBase, INotifyDataErrorIn
             if (config.RequiresFinalizedSource)
                 CurrentStage = "Failed";
             _logger.LogError(ex, "TrainingWizardViewModel: StartTrainingAsync failed.");
-            StatusMessage = string.Format(
+            StatusMessage = ex is GuiSupervisedPythonException pythonFailure ? pythonFailure.LocalizedMessage : string.Format(
                 LocalizationManager.Instance["TrainingWizard_Status_StartError"] ?? "Could not start training: {0}",
                 ex.Message);
             if (storageMode == OnnxArtifactStorageMode.Temp && tempJobDir is not null)

@@ -18,6 +18,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.Messaging;
+using StockAnalyzer.Core.Services.Notes;
 
 namespace StockAnalyzer.Avalonia;
 
@@ -334,7 +335,10 @@ public partial class App : Application, IDisposable, IThemeVariantDispatcher
                     try
                     {
                         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
-                        await Services.GetRequiredService<StockAnalyzer.Core.Services.Notes.NoteSchemaInitializer>().InitializeAsync().ConfigureAwait(false);
+                        await InitializeNotesSchemaForStartupAsync(
+                            Services.GetRequiredService<NoteSchemaInitializer>(),
+                            Services.GetRequiredService<INoteSchemaState>(),
+                            Services.GetRequiredService<IMessenger>()).ConfigureAwait(false);
                         var result = await Services.GetRequiredService<StockAnalyzer.Core.Services.Notes.NotesCacheFormatMigration>()
                             .RunIfNeededAsync().ConfigureAwait(false);
                         stopwatch.Stop();
@@ -442,6 +446,19 @@ public partial class App : Application, IDisposable, IThemeVariantDispatcher
             return;
         }
         await mainViewModel.TryLoadDefaultWorkspaceAsync();
+    }
+
+    internal static async Task InitializeNotesSchemaForStartupAsync(
+        NoteSchemaInitializer initializer, INoteSchemaState schemaState, IMessenger messenger)
+    {
+        try
+        {
+            await initializer.InitializeAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            ViewModels.Notes.NoteTimelineViewModel.PublishSchemaDegradation(schemaState, messenger);
+        }
     }
 
     private void FailStartup(Exception ex, string message)

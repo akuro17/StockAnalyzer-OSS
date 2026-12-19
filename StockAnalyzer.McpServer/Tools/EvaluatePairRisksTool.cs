@@ -26,7 +26,7 @@ internal sealed class EvaluatePairRisksTool : IMcpTool
 
         InputSchemaJson = ToolSchema.Object()
             .String("symbolY", "Dependent leg ticker symbol (e.g. 7203.T or AAPL).", required: true)
-            .String("symbolX", "Independent/hedge leg ticker symbol; must differ from symbolY.", required: true)
+            .String("symbolX", "Hedge leg ticker, distinct from symbolY.", required: true)
             .String("benchmarkSymbol", "Optional benchmark ticker symbol for market-beta neutrality estimation (e.g. 1306.T or SPY).")
             .String("asOfDate", $"Optional point-in-time cutoff date ({ToolJson.DateFormat}). Default: latest available common date.")
             .Integer(
@@ -39,8 +39,8 @@ internal sealed class EvaluatePairRisksTool : IMcpTool
             .Number(
                 "allocatedGrossCapital",
                 FormattableString.Invariant(
-                    $"Gross capital allocated across both legs (> 0, accounting currency). Default {PairTradingDefaults.DefaultAllocatedGrossCapital}."))
-            .String("marketProfileId", "Optional market profile override (e.g. JPX_TSE, US_EQUITIES).")
+                    $"Gross capital for both legs (>0, accounting currency). Default {PairTradingDefaults.DefaultAllocatedGrossCapital}."))
+            .String("marketProfileId", PairTradingMcpMapper.MarketProfileDescription)
             .Integer(
                 "lotSizeYOverride",
                 FormattableString.Invariant(
@@ -53,7 +53,7 @@ internal sealed class EvaluatePairRisksTool : IMcpTool
                     $"Optional lot-size override for symbolX ({PairTradingMcpMapper.MinLotSizeOverride}..{PairTradingMcpMapper.MaxLotSizeOverride})."),
                 minimum: PairTradingMcpMapper.MinLotSizeOverride,
                 maximum: PairTradingMcpMapper.MaxLotSizeOverride)
-            .Boolean("strictPriceBasis", "When true, fail if signal and accounting price bases cannot be verified without fallback. Default false.")
+            .Boolean("strictPriceBasis", PairTradingMcpMapper.StrictPriceBasisDescription)
             .Integer(
                 SeriesOutputOptions.DecimalPlacesArgument,
                 SeriesOutputOptions.DecimalPlacesDescription("output numbers", _compactDefaults),

@@ -470,7 +470,7 @@ public enum IndicatorType
     [Description("Mann-Whitney U Test")] MannWhitneyUTest,
     [Description("KL Divergence")] KlDivergence,
 
-    // Smart Money Concepts (SMC) suite (spec v3.2; append-only; preserves all existing ordinals).
+    // Smart Money Concepts (SMC) suite (append-only; preserves all existing ordinals). Canonical specification: ../../docs/Github/ChartPatterns/02_Market_Structure/SMC_SPEC_VERSION.md.
     [Description("SMC Market Structure Shift (MSS)")] SmcMarketStructureShift,
     [Description("SMC Liquidity Sweep")] SmcLiquiditySweep,
     [Description("SMC Order Block")] SmcOrderBlock,

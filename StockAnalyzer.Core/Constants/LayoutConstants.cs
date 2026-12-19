@@ -12,7 +12,6 @@ public static class LayoutConstants
     // Margins
     public const float ChartMarginTop = 30f;
     public const float ChartMarginBottom = 30f;
-    public const float ChartMarginHorizontal = 50f;
 
     // Default Sizes
     public const float ThinStrokeWidth = 0.5f;

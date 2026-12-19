@@ -54,8 +54,8 @@ internal sealed class GetPortfolioSummaryTool : IMcpTool
     public string InputSchemaJson => ToolSchema.Object()
         .String(BaseCurrencyArgument, "ISO 4217 code of the currency every total is shown in. Default JPY.")
         .Boolean(IncludeClosedPositionsArgument, "true adds closedPositions: the closed trades, newest exit first. Default false.")
-        .Boolean(IncludeTransactionsArgument, "true adds transactions: the saved transaction history, newest first (notes, target price and stop loss are never returned). Default false.")
-        .Integer(LimitArgument, $"Most items per requested list (needs includeClosedPositions or includeTransactions). Default and maximum {_limits.MaxReturnedClosedPositions} closed positions and {_limits.MaxReturnedTransactions} transactions.", minimum: 1, maximum: Math.Max(_limits.MaxReturnedClosedPositions, _limits.MaxReturnedTransactions))
+        .Boolean(IncludeTransactionsArgument, "Add saved transactions, newest first; excludes notes,target price,stop loss. Default false.")
+        .Integer(LimitArgument, $"Items per list (requires includeClosedPositions or includeTransactions). Default/max {_limits.MaxReturnedClosedPositions} closed positions and {_limits.MaxReturnedTransactions} transactions.", minimum: 1, maximum: Math.Max(_limits.MaxReturnedClosedPositions, _limits.MaxReturnedTransactions))
         .Boolean(IncludeTransactionIdsArgument, "With includeClosedPositions: add entry and exit transaction ids.")
         .String(ExchangeRateSourceArgument, "transactions (default) or market (stored FX closes).", allowedValues: new[] { "transactions", "market" })
         .Build();

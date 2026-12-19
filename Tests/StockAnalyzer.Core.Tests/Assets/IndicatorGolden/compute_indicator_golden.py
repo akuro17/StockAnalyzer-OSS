@@ -10,7 +10,9 @@ Output
   a convention report (markdown, path from --report) with the recorded differences between the documented StockAnalyzer conventions
   (the PRIMARY ones, which the C# result must match) and the reference convention RC-1 (recorded only, never a pass/fail input).
 
-Run:  python compute_indicator_golden.py [--report PATH]      (deterministic: the random draws are seeded; the report is written only with --report)
+Run:  python compute_indicator_golden.py [--output PATH] [--report PATH]
+      python compute_indicator_golden.py --check PATH        (full exact JSON-value comparison; never writes)
+The random draws are seeded; the report is written only with --report in generation mode.
 Windows: use `python` (python3 is the Store stub).
 
 PRIMARY conventions (documented in docs/indicators_formulas.md unless marked "textbook"):
@@ -36,11 +38,14 @@ index 2P-1 by the mean of DX[P..2P-1]; OBV with OBV[0] = volume[0] (a constant o
 """
 import argparse
 import bisect
+import hashlib
 import json
 import math
 import os
+import platform
 import random
 import statistics
+import sys
 import tempfile
 from decimal import Decimal, ROUND_HALF_UP, getcontext
 from pathlib import Path
@@ -9642,12 +9647,10 @@ def atomic_write_text(target: Path, content: str):
         raise
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--report", default=None, help="write the convention report (markdown) to this path; no report is written without it")
-    args = parser.parse_args()
+def build_document():
+    """Construct the complete serializable snapshot without accessing any files."""
     datasets, cases, records = build()
-    document = {
+    return {
         "generator": "compute_indicator_golden.py",
         "seed": SEED,
         "tailWindow": TAIL_WINDOW,
@@ -9657,11 +9660,168 @@ def main():
         "cases": cases,
         "conventionRecord": records,
     }
-    atomic_write_text(GOLDEN_PATH, json.dumps(document, indent=1) + "\n")
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key: {key[:96]!r}")
+        result[key] = value
+    return result
+
+
+def _reject_json_constant(token):
+    raise ValueError(f"non-finite JSON token: {token}")
+
+
+def parse_reference(raw):
+    return json.loads(
+        raw.decode("utf-8"),
+        object_pairs_hook=_unique_object,
+        parse_int=Decimal,
+        parse_float=Decimal,
+        parse_constant=_reject_json_constant,
+    )
+
+
+_MISSING = object()
+
+
+def _json_kind(value):
+    if value is _MISSING:
+        return "missing"
+    if value is None:
+        return "null"
+    if type(value) in (int, float, Decimal):
+        return "number"
+    return {bool: "boolean", str: "string", list: "array", dict: "object"}[type(value)]
+
+
+def _number_value(value):
+    # repr(float) is the same shortest round-trip decimal spelling used by the JSON writer.
+    exact = Decimal(repr(value)) if type(value) is float else value
+    if isinstance(exact, Decimal) and not exact.is_finite():
+        raise ValueError("non-finite generated JSON number")
+    return exact
+
+
+def _describe(value):
+    kind = _json_kind(value)
+    if kind in ("null", "missing"):
+        return {"kind": kind}
+    if kind in ("array", "object"):
+        return {"kind": kind, "length": len(value)}
+    if kind == "boolean":
+        return {"kind": kind, "value": value}
+    text_value = value if kind == "string" else str(value)
+    return {"kind": kind, "value": text_value[:96], "truncated": len(text_value) > 96}
+
+
+def first_difference(expected, actual, path="$"):
+    """Return the first ordinal mismatch, comparing values, not JSON formatting."""
+    kind = _json_kind(expected)
+    other_kind = _json_kind(actual)
+    if kind == other_kind:
+        if kind == "object":
+            for key in sorted(expected.keys() | actual.keys()):
+                result = first_difference(
+                    expected.get(key, _MISSING), actual.get(key, _MISSING),
+                    f"{path}[{json.dumps(key, ensure_ascii=True)}]",
+                )
+                if result is not None:
+                    return result
+            return None
+        if kind == "array":
+            for i in range(max(len(expected), len(actual))):
+                result = first_difference(
+                    expected[i] if i < len(expected) else _MISSING,
+                    actual[i] if i < len(actual) else _MISSING,
+                    f"{path}[{i}]",
+                )
+                if result is not None:
+                    return result
+            return None
+        if kind == "number":
+            if _number_value(expected) == _number_value(actual):
+                return None
+        elif expected == actual:
+            return None
+    return {
+        "path": path[:1024],
+        "pathTruncated": len(path) > 1024,
+        "expected": _describe(expected),
+        "actual": _describe(actual),
+    }
+
+
+def _diagnostic(outcome, reference_sha256=None, difference=None, error=None, document=None):
+    try:
+        generator_sha256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    except OSError:
+        generator_sha256 = None
+    result = {
+        "outcome": outcome,
+        "pythonExecutable": sys.executable,
+        "pythonVersion": sys.version,
+        "platform": platform.platform(),
+        "referenceSha256": reference_sha256,
+        "generatorSha256": generator_sha256,
+        "difference": difference,
+    }
+    if error is not None:
+        result["error"] = error[:512]
+    if document is not None:
+        result["cases"] = len(document["cases"])
+        result["datasets"] = len(document["datasets"])
+        result["conventionRecords"] = len(document["conventionRecord"])
+    return result
+
+
+def check_reference(reference_path):
+    """Read the supplied reference once, then compute and compare the full document without writes."""
+    reference_sha256 = None
+    try:
+        raw = reference_path.read_bytes()
+        reference_sha256 = hashlib.sha256(raw).hexdigest()
+        expected = parse_reference(raw)
+        document = build_document()
+        difference = first_difference(expected, document)
+    except (OSError, ValueError, ArithmeticError, RecursionError) as error:
+        return 2, _diagnostic("CHECK_ERROR", reference_sha256, error=f"{type(error).__name__}: {error}")
+    if difference is not None:
+        return 1, _diagnostic("MISMATCH", reference_sha256, difference=difference, document=document)
+    return 0, _diagnostic("MATCH", reference_sha256, document=document)
+
+
+class GoldenArgumentParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        self.exit(2, json.dumps(_diagnostic("CHECK_ERROR", error=message), ensure_ascii=True) + "\n")
+
+
+def main(argv=None):
+    parser = GoldenArgumentParser()
+    destinations = parser.add_mutually_exclusive_group()
+    destinations.add_argument("--output", type=Path, help="write the generated golden to this path instead of its default location")
+    destinations.add_argument("--check", type=Path, help="compare every generated JSON value with this reference without writing files")
+    parser.add_argument("--report", default=None, help="write the convention report (markdown) to this path; no report is written without it")
+    args = parser.parse_args(argv)
+    if args.check is not None and args.report is not None:
+        parser.error("--check cannot be combined with --report")
+    if args.check is not None:
+        status, diagnostic = check_reference(args.check)
+        print(json.dumps(diagnostic, ensure_ascii=True))
+        return status
+
+    output = GOLDEN_PATH if args.output is None else args.output
+    document = build_document()
+    atomic_write_text(output, json.dumps(document, indent=1) + "\n")
     if args.report:
-        write_report(args.report, records)
-    print("cases:", len(cases), "records:", len(records), "->", GOLDEN_PATH)
+        write_report(args.report, document["conventionRecord"])
+    print("cases:", len(document["cases"]), "records:", len(document["conventionRecord"]), "->", output)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

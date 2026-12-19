@@ -274,7 +274,8 @@ Controls the Markdown note editor and timeline view styles for Dark and Light th
 - **Default Save Directory**: Defaults to the user's OS Pictures folder (`MyPictures`, falling back to `UserProfile` or working directory) so exported images never collide with `Data/Notes/Attachments/`.
 
 ### Image Sizes & Formats
-- **Presets (`CurrentWindow`, `1280 × 720 (HD)`, `1920 × 1080 (Full HD)`, `3840 × 2160 (4K UHD)`)**: Fit within target bounds while preserving chart aspect ratio (including the `52px` info header banner when enabled, so Full HD with header ON outputs e.g. `1791 × 1080` as shown in `Output Size`).
+- **Current Window Size**: Uses the current chart dimensions, adding the `52px` info header when enabled; it is not a fixed-size bounding preset.
+- **Fixed-size presets (`Fit within 1280 × 720 (HD)`, `Fit within 1920 × 1080 (Full HD)`, `Fit within 3840 × 2160 (4K UHD)`)**: Preserve aspect ratio inside the named maximum bounds, including the `52px` info header when enabled. The actual dimensions appear in `Output Size`; for a `441 × 319` chart, Full HD is `1493 × 1080` without the header or `1284 × 1080` with it. These are not promises of an exact `1920 × 1080` image.
 - **Custom Size (`Free`, `WindowAspectRatio`, `CustomRatio100`)**:
   - `Free`: independent `Width` and `Height` (`100` to `8192` px) with automatic layout reflow.
   - `WindowAspectRatio`: locks `Width` and `Height` to the active chart window's aspect ratio (`LockAspectRatio` legacy boolean is migrated automatically to `WindowAspectRatio` when `exportImageCustomSizingMode` is absent).

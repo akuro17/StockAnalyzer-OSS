@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.IO;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.Sqlite;
@@ -23,6 +24,17 @@ public sealed class NoteSchemaInitializer
     private const int SqliteBusy = 5;
     private const int SqliteLocked = 6;
     private const long AutoVacuumIncremental = 2;
+    private const string ActiveNewestIndexName = "IX_Notes_Active_Newest_Keyset";
+    private const string TickerNewestIndexName = "IX_Notes_CanonicalTicker_Newest";
+    private const string CreateActiveNewestIndexSql =
+        "CREATE INDEX " + ActiveNewestIndexName + " ON Notes(CreatedAtUtcTicks DESC, Id DESC) WHERE IsDeleted = 0;";
+    private const string CreateTickerNewestIndexSql =
+        "CREATE INDEX " + TickerNewestIndexName + " ON Notes(CanonicalTicker, CreatedAtUtcTicks DESC, Id DESC) WHERE IsDeleted = 0 AND CanonicalTicker IS NOT NULL;";
+
+    // Match exactly the proven predicates (allowing whitespace, case and identifier quoting).
+    private static readonly Regex ChronologicalIndexPredicate = new(
+        """\A\s*WHERE\s+(?:IsDeleted|"IsDeleted"|\[IsDeleted\]|`IsDeleted`)\s*=\s*0(?:\s+(?<ticker>AND\s+(?:CanonicalTicker|"CanonicalTicker"|\[CanonicalTicker\]|`CanonicalTicker`)\s+IS\s+NOT\s+NULL))?\s*;?\s*\z""",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 
     private static readonly SemaphoreSlim _initLock = new(1, 1);
 
@@ -31,6 +43,7 @@ public sealed class NoteSchemaInitializer
     private readonly INoteSchemaState? _schemaState;
 
     internal Func<SqliteConnection, CancellationToken, Task>? PostCommitVacuumOverride { get; set; }
+    internal Func<CancellationToken, Task>? BeforeChronologicalIndexCommitAsync { get; set; }
 
     public NoteSchemaInitializer(
         NoteDatabaseConnectionManager connectionManager,
@@ -66,6 +79,7 @@ public sealed class NoteSchemaInitializer
             {
                 _logger?.LogDebug("notes.db schema already at version {Version}; checking incremental auto_vacuum.", currentVersion);
                 await TryConfigureIncrementalAutoVacuumAsync(connection, ct).ConfigureAwait(false);
+                await TryEnsureChronologicalIndexesAsync(connection, ct).ConfigureAwait(false);
                 return;
             }
 
@@ -194,12 +208,101 @@ public sealed class NoteSchemaInitializer
             {
                 await TryConfigureIncrementalAutoVacuumAsync(connection, ct).ConfigureAwait(false);
             }
+
+            await TryEnsureChronologicalIndexesAsync(connection, ct).ConfigureAwait(false);
         }
         finally
         {
             _initLock.Release();
         }
     }
+
+    private bool CanEnsureChronologicalIndexes => _connectionManager.IsAvailable && _schemaState?.IsDegradedReadOnly != true;
+
+    private async Task TryEnsureChronologicalIndexesAsync(SqliteConnection connection, CancellationToken ct)
+    {
+        if (!CanEnsureChronologicalIndexes) return;
+        ct.ThrowIfCancellationRequested();
+
+        // This timeout applies only to the optional transaction, not initialization or ordinary migrations.
+        int previousTimeout = connection.DefaultTimeout;
+        int notesTimeout = NoteDatabaseConnectionManager.ConnectionBusyTimeoutMs / 1000;
+        connection.DefaultTimeout = previousTimeout > 0 ? Math.Min(previousTimeout, notesTimeout) : notesTimeout;
+        try
+        {
+            // Outside migration recovery: failure here can only roll back this optional transaction.
+            using var transaction = connection.BeginTransaction(deferred: false);
+            if (!CanEnsureChronologicalIndexes || await GetUserVersionAsync(connection, transaction, ct).ConfigureAwait(false) != CurrentSchemaVersion)
+                return;
+
+            bool activeExists = await HasCompatibleChronologicalIndexAsync(connection, transaction, ActiveNewestIndexName, tickerScoped: false, ct).ConfigureAwait(false);
+            bool tickerExists = await HasCompatibleChronologicalIndexAsync(connection, transaction, TickerNewestIndexName, tickerScoped: true, ct).ConfigureAwait(false);
+            if (activeExists && tickerExists) return;
+
+            if (!CanEnsureChronologicalIndexes) return;
+            if (!activeExists) await ExecuteAsync(connection, transaction, CreateActiveNewestIndexSql, ct).ConfigureAwait(false);
+            if (!tickerExists) await ExecuteAsync(connection, transaction, CreateTickerNewestIndexSql, ct).ConfigureAwait(false);
+            if (BeforeChronologicalIndexCommitAsync is { } beforeCommit)
+                await beforeCommit(ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            if (CanEnsureChronologicalIndexes) transaction.Commit();
+        }
+        catch (Exception ex) when (ex is SqliteException or InvalidOperationException)
+        {
+            ct.ThrowIfCancellationRequested();
+            _logger?.LogWarning(ex, "Optional Notes chronological indexes were not added; existing schema preserved. {Reason}", ex.Message);
+        }
+        finally
+        {
+            connection.DefaultTimeout = previousTimeout;
+        }
+    }
+
+    private static async Task<bool> HasCompatibleChronologicalIndexAsync(
+        SqliteConnection connection, SqliteTransaction transaction, string name, bool tickerScoped, CancellationToken ct)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            SELECT s.tbl_name, s.sql, i."unique", i.origin, i.partial
+            FROM sqlite_schema s
+            LEFT JOIN pragma_index_list('Notes') i ON i.name = s.name
+            WHERE s.name = $name COLLATE NOCASE AND s.type IN ('index', 'table', 'view');
+            """;
+        command.Parameters.AddWithValue("$name", name);
+        using (var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false))
+        {
+            if (!await reader.ReadAsync(ct).ConfigureAwait(false)) return false;
+            if (!string.Equals(reader.GetString(0), "Notes", StringComparison.OrdinalIgnoreCase) || reader.IsDBNull(1) ||
+                reader.IsDBNull(2) || reader.GetInt64(2) != 0 || reader.GetString(3) != "c" || reader.GetInt64(4) != 1)
+                throw IncompatibleChronologicalIndex(name);
+
+            string sql = reader.GetString(1);
+            int keyListEnd = sql.IndexOf(')');
+            if (keyListEnd < 0) throw IncompatibleChronologicalIndex(name);
+            var match = ChronologicalIndexPredicate.Match(sql[(keyListEnd + 1)..]);
+            if (!match.Success || match.Groups["ticker"].Success != tickerScoped)
+                throw IncompatibleChronologicalIndex(name);
+        }
+
+        command.CommandText = "SELECT name, \"desc\", coll FROM pragma_index_xinfo($name) WHERE \"key\" = 1 ORDER BY seqno;";
+        using var columns = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        if ((tickerScoped && !await ReadExpectedKeyAsync("CanonicalTicker", descending: false).ConfigureAwait(false)) ||
+            !await ReadExpectedKeyAsync("CreatedAtUtcTicks", descending: true).ConfigureAwait(false) ||
+            !await ReadExpectedKeyAsync("Id", descending: true).ConfigureAwait(false) ||
+            await columns.ReadAsync(ct).ConfigureAwait(false))
+            throw IncompatibleChronologicalIndex(name);
+
+        return true;
+
+        async Task<bool> ReadExpectedKeyAsync(string column, bool descending) =>
+            await columns.ReadAsync(ct).ConfigureAwait(false) && !columns.IsDBNull(0) &&
+            string.Equals(columns.GetString(0), column, StringComparison.OrdinalIgnoreCase) &&
+            columns.GetBoolean(1) == descending && string.Equals(columns.GetString(2), "BINARY", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static InvalidOperationException IncompatibleChronologicalIndex(string name) =>
+        new($"Existing Notes schema object '{name}' conflicts with its optional index definition.");
 
     private static async Task<string> CreatePreMigrationBackupAsync(
         SqliteConnection connection,

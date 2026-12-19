@@ -53,13 +53,13 @@ public sealed class McpToolsetAndResponseFormatTests : IDisposable
         return runtime;
     }
 
-    private const int DefaultReadOnlyToolCount = 60;
-    private const int CoreProfileToolCount = 18;
+    private const int DefaultReadOnlyToolCount = 62;
+    private const int CoreProfileToolCount = 19;
 
     // ---- Partition completeness invariant -----------------------------------------------------------------------------
 
     [Fact]
-    public void ToolsetCatalog_EightProfilesFormExactPartitionOfAll60ReadOnlyTools()
+    public void ToolsetCatalog_EightProfilesFormExactPartitionOfReadOnlyTools()
     {
         McpServerRuntime full = CreateRuntime();
         string[] allReadOnlyNames = full.Tools.Tools.Select(t => t.Tool.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray();
@@ -70,7 +70,7 @@ public sealed class McpToolsetAndResponseFormatTests : IDisposable
         Assert.Equal(6, McpToolsetCatalog.Profiles["backtest"].Count);
         Assert.Equal(6, McpToolsetCatalog.Profiles["technical"].Count);
         Assert.Equal(10, McpToolsetCatalog.Profiles["technical-extended"].Count);
-        Assert.Equal(4, McpToolsetCatalog.Profiles["pair-trading"].Count);
+        Assert.Equal(5, McpToolsetCatalog.Profiles["pair-trading"].Count);
 
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach ((string profile, IReadOnlySet<string> members) in McpToolsetCatalog.Profiles)
@@ -220,7 +220,8 @@ public sealed class McpToolsetAndResponseFormatTests : IDisposable
         Assert.Equal(CoreProfileToolCount + 9 + 9, coreWithExecAndDisc.Tools.Tools.Count);
 
         McpServerRuntime pairTradingOnly = CreateRuntime(toolsets: new[] { "pair-trading" });
-        Assert.Equal(4, pairTradingOnly.Tools.Tools.Count);
+        Assert.Equal(McpToolsetCatalog.Profiles["pair-trading"].OrderBy(n => n, StringComparer.Ordinal),
+            pairTradingOnly.Tools.Tools.Select(t => t.Tool.Name));
 
         McpServerRuntime allExplicit = CreateRuntime(toolsets: new[] { "all" });
         Assert.Equal(DefaultReadOnlyToolCount, allExplicit.Tools.Tools.Count);

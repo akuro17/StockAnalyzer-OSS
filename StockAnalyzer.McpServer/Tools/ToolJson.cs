@@ -10,6 +10,7 @@ internal static class ToolJson
 {
     /// <summary>The date format of every date a tool accepts or returns.</summary>
     public const string DateFormat = "yyyy-MM-dd";
+    public const string InclusiveEndDateDescription = $"Inclusive evaluation cutoff ({DateFormat}).";
 
     /// <summary>The date-time format of stored times: as stored, no offset and no Z (stored bar times are not UTC-qualified).</summary>
     public const string DateTimeFormat = "yyyy-MM-ddTHH:mm:ss";

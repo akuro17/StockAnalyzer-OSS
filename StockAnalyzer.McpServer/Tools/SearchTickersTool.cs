@@ -30,7 +30,7 @@ namespace StockAnalyzer.McpServer.Tools;
 /// sa_search_tickers: full-text search across stored ticker metadata (business summary, names,
 /// sector, industry, tag, reminder) and optional Ticker Notes / hashtags with bounded context snippets.
 /// </summary>
-internal sealed class SearchTickersTool : IMcpTool
+internal sealed class SearchTickersTool : IMcpTool, IPreparedResultHandleTool
 {
     private const string QueryArgument = "query";
     private const string SavedQueryIdArgument = "savedQueryId";
@@ -136,6 +136,9 @@ internal sealed class SearchTickersTool : IMcpTool
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)
+        => (await PrepareResultAsync(arguments, cancellationToken).ConfigureAwait(false)).CompleteDirectCall(cancellationToken);
+
+    public async Task<PreparedResultHandleOutput> PrepareResultAsync(JsonElement arguments, CancellationToken cancellationToken)
     {
         // Step 1: Validate query / savedQueryId exclusivity and querySyntax
         string? rawQuery = ToolArgs.String(arguments, QueryArgument);
@@ -316,7 +319,7 @@ internal sealed class SearchTickersTool : IMcpTool
         long startTimestamp = Stopwatch.GetTimestamp();
         var warnings = new List<string>();
 
-        ResolvedUniverse universe = await ResolveUniverseAsync(groupIdRaw, resultIdRaw, sliceOffset, sliceLimit, warnings, cancellationToken).ConfigureAwait(false);
+        ResolvedUniverse universe = await ResolveUniverseAsync(groupIdRaw, resultIdRaw, sliceOffset, sliceLimit, warnings, storeResult, cancellationToken).ConfigureAwait(false);
 
         bool needsNotes = false;
         bool needsMetadata = false;
@@ -457,11 +460,6 @@ internal sealed class SearchTickersTool : IMcpTool
             ThrowIfIncomplete(issue);
         }
 
-        // The legacy operation stores at the same point as before. Advanced waits for all
-        // required evidence, including an explicitly requested page of streamed snippets.
-        string? storedResultId = storeResult && advanced is null
-            ? _resultHandles.Store(Name, allMatches.Select(m => m.Symbol).ToArray()).ResultId
-            : null;
 
         List<TickerSearchMatch> page = includeMatches
             ? allMatches.Skip(offset).Take(limit).ToList()
@@ -486,10 +484,6 @@ internal sealed class SearchTickersTool : IMcpTool
             warnings.Add($"{streamingUnreadableSymbols.Count} metadata file(s) were unreadable during long-text streaming and skipped.");
         }
 
-        if (storeResult && advanced is not null)
-        {
-            storedResultId = _resultHandles.Store(Name, allMatches.Select(m => m.Symbol).ToArray()).ResultId;
-        }
 
         CoverageSummary coverage = ComputeCoverage(universe.Symbols, searchFields, snapshot, notes, streamingUnreadableSymbols, compactCoverage);
         bool scopeRestricted = groupIdRaw is not null || resultIdRaw is not null;
@@ -511,11 +505,16 @@ internal sealed class SearchTickersTool : IMcpTool
                 advancedRoot is null ? ImmutableArray.Create(parsedQuery.NormalizedQuery) : parsedQuery.NormalizedTokens,
                 universe.RegisteredSymbols, unregisteredLimit, cancellationToken).ConfigureAwait(false)
             : default;
+        McpResultHandleStore.PreparedPublication? pending = storeResult
+            ? _resultHandles.Prepare(Name, allMatches.Select(m => m.Symbol).ToArray(),
+                captureRows: false, sortValues: null, resultIdRaw)
+            : null;
+        string? storedResultId = pending?.Entry.ResultId;
         long elapsedMs = Math.Max(0L, (long)Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds);
         string[] searchFieldJsonNames = searchFields.Select(TickerSearchFieldNames.ToJsonName).ToArray();
         string indexStatusText = FormatIndexStatus(snapshot.Diagnostics.IndexStatus);
 
-        return BuildUtf8Json(writer =>
+        string json = BuildUtf8Json(writer =>
         {
             writer.WriteStartObject();
             writer.WriteString("query", parsedQuery.NormalizedQuery);
@@ -710,6 +709,7 @@ internal sealed class SearchTickersTool : IMcpTool
             ToolJson.WriteStringArray(writer, "warnings", warnings);
             writer.WriteEndObject();
         });
+        return new PreparedResultHandleOutput(json, pending);
     }
 
     private async Task<ImmutableArray<TickerSearchMatch>> SearchWithCompactStreamingAsync(
@@ -1162,6 +1162,7 @@ internal sealed class SearchTickersTool : IMcpTool
         int sliceOffset,
         int? sliceLimit,
         List<string> warnings,
+        bool storeResult,
         CancellationToken cancellationToken)
     {
         if (groupIdRaw is not null)
@@ -1214,12 +1215,9 @@ internal sealed class SearchTickersTool : IMcpTool
         HashSet<string> registered = await LoadRegisteredSearchUniverseAsync(cancellationToken).ConfigureAwait(false);
         if (resultIdRaw is not null)
         {
-            IReadOnlyList<string> slice = _resultHandles.ResolveSymbolsSlice(
-                resultIdRaw,
-                minCount: 0,
-                maxCount: _limits.MaxFilterEvaluationSymbols,
-                sliceOffset,
-                sliceLimit);
+            IReadOnlyList<string> slice = storeResult
+                ? _resultHandles.ResolveSymbolsSliceForSave(resultIdRaw, 0, _limits.MaxFilterEvaluationSymbols, sliceOffset, sliceLimit, limitKey: null)
+                : _resultHandles.ResolveSymbolsSlice(resultIdRaw, 0, _limits.MaxFilterEvaluationSymbols, sliceOffset, sliceLimit);
 
             var seen = new HashSet<string>(StringComparer.Ordinal);
             var evaluated = new List<string>(slice.Count);

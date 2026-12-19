@@ -1,6 +1,6 @@
 # StockAnalyzer MCP Tool Documentation (`docs/MCP`)
 
-Detailed per-tool reference specifications extracted from `StockAnalyzer.McpServer` to minimize `tools/list` prompt token usage.
+Detailed per-tool reference specifications extracted from `StockAnalyzer.McpServer` to minimize `tools/list` prompt token usage. Direct dual-mode listings include output validation schemas for four tools. Full output field descriptions are available in their references below and in detailed `sa_search_tools` inspection.
 
 ## What You Can Ask an AI Client
 
@@ -11,7 +11,7 @@ When connected via stdio, an AI assistant can call read-only StockAnalyzer tools
 - **Review chart structure & patterns**: inspect confirmed candlestick, chart, and market-structure patterns (`sa_detect_candle_patterns`, `sa_detect_chart_patterns`, `sa_analyze_market_structure`).
 - **Check portfolio risk & backtests**: summarize holdings, VaR/CVaR, or run causal backtests (`sa_get_portfolio_summary`, `sa_analyze_portfolio_risk`, `sa_run_backtest`).
 
-- **Research a stock pair:** [screen candidates](tools/sa_screen_cointegrated_pairs.md), [page the retained ranks](tools/sa_get_pair_screening_results.md), or [run the ordinary pair backtest](tools/sa_backtest_pair_strategy.md). The [isolated Core paths](../ja/API_SPECIFICATION.md#pair-trading-phase-1-isolated-core-contracts) are not MCP options.
+- **Research a stock pair:** [screen candidates](tools/sa_screen_cointegrated_pairs.md), [page the retained ranks](tools/sa_get_pair_screening_results.md), or [run the ordinary pair backtest](tools/sa_backtest_pair_strategy.md). The [isolated Core paths](../API_SPECIFICATION.md#pair-trading-phase-1-isolated-core-contracts) are not MCP options.
 
 For server startup flags, client setup, and permission modes, see the [MCP Server Command Reference](../MCP_SERVER_COMMAND_REFERENCE.md).
 
@@ -75,6 +75,7 @@ For AI agents determining whether a task belongs in MCP or requires the GUI, see
 | `sa_get_portfolio_summary` | Read-Only | [tools/sa_get_portfolio_summary.md](tools/sa_get_portfolio_summary.md) | Returns the user's saved portfolio valued by the application's own valuation: total value, unrealized and realized profit, cash and its ratio, every open position with its lates... |
 | `sa_get_portfolio_transaction` | Read-Only (`--enable-portfolio-write`) | [tools/sa_get_portfolio_transaction.md](tools/sa_get_portfolio_transaction.md) | Returns one portfolio transaction with the revision an update or delete requires. |
 | `sa_get_rl_playback` | Execution (`--enable-execution`) | [tools/sa_get_rl_playback.md](tools/sa_get_rl_playback.md) | Replays a registered reinforcement learning model over the stored daily bars of a symbol to evaluate action values (Q-values for Hold, Buy, Sell with discount factor 0.99), the ... |
+| `sa_get_result_page` | Read-Only | [tools/sa_get_result_page.md](tools/sa_get_result_page.md) | Pages retained symbol results in the same running server, preserving saved ranks and sort values when available. |
 | `sa_get_seasonality` | Read-Only | [tools/sa_get_seasonality.md](tools/sa_get_seasonality.md) | Extracts the historical calendar seasonality matrix and monthly fractional return statistics for a symbol. |
 | `sa_get_settings` | Read-Only | [tools/sa_get_settings.md](tools/sa_get_settings.md) | Returns selected StockAnalyzer settings that shape what the tools accept: the default symbol, screener and backtest condition limits, the zigzag threshold (percent) and the pred... |
 | `sa_get_symbol_coverage` | Read-Only | [tools/sa_get_symbol_coverage.md](tools/sa_get_symbol_coverage.md) | Retrieves time-series data coverage (stored bar counts, earliest and latest timestamps across D1, W1, MN1) and metadata status for the given symbols. |
@@ -136,8 +137,8 @@ The portfolio write tools need `Data/portfolio.protocol.json`, which the StockAn
 
 ## Role-Based Toolset Profiles (`--toolset`)
 
-- **Default direct listing:** 61 domain tools, all read-only; no meta tools are listed. **Read-only progressive listing:** 2 meta tools, while selected domain tools remain callable. Both list counts were observed in an existing executable-dispatch regression.
-- **Profile counts (registration-catalog evidence):** `core` 18, `technical` 6, `technical-extended` 10, `screener` 5, `backtest` 6, `portfolio` 7, `ml` 4 and `pair-trading` 5. Pass a comma-separated selection or `all` (default). These sets partition the 61 built-in domain tools, not opt-in or meta tools.
+- **Default direct listing:** 62 domain tools, all read-only; no meta tools are listed. **Read-only progressive listing:** 2 meta tools, while selected domain tools remain callable. Both list counts were observed in an existing executable-dispatch regression.
+- **Profile counts (registration-catalog evidence):** `core` 19, `technical` 6, `technical-extended` 10, `screener` 5, `backtest` 6, `portfolio` 7, `ml` 4 and `pair-trading` 5. Pass a comma-separated selection or `all` (default). These sets partition the 62 built-in domain tools, not opt-in or meta tools.
 - **Opt-in and callable counts:** see the [registration and listing matrix](../MCP_SERVER_COMMAND_REFERENCE.md#221---toolset-profiles--role-based-launch-templates). The complete reference index above is not one `tools/list` response.
 
 ### Example Profiles

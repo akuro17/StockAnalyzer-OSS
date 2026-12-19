@@ -24,7 +24,7 @@ internal sealed class ListResultHandlesTool : IMcpTool
     public string Name => ToolName;
 
     public string Description =>
-        $"Lists active result handles (max {McpResultHandleStore.MaxHandles}) from storeResult: true, most-recently-used first (preserves LRU order). " +
+        $"Lists active result handles (max {McpResultHandleStore.MaxHandles}) from storeResult: true, most-recently-used first (preserves LRU order); rowsAvailable reports retained detail. " +
         ToolJson.DocLink(Name);
 
     public bool IsHeavy => false;
@@ -49,7 +49,7 @@ internal sealed class ListResultHandlesTool : IMcpTool
     public Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)
     {
         int previewCount = ToolArgs.NonNegativeWithin(arguments, PreviewCountArgument, DefaultPreviewCount, MaxPreviewCount);
-        IReadOnlyList<SymbolListHandleEntry> entries = _resultHandles.SnapshotMostRecentFirst();
+        IReadOnlyList<ResultHandleListing> entries = _resultHandles.ListWithAvailability();
 
         string json = ToolJson.Build(writer =>
         {
@@ -57,12 +57,14 @@ internal sealed class ListResultHandlesTool : IMcpTool
             writer.WriteNumber("maxHandles", McpResultHandleStore.MaxHandles);
             writer.WriteNumber("activeCount", entries.Count);
             writer.WriteStartArray("handles");
-            foreach (SymbolListHandleEntry entry in entries)
+            foreach (ResultHandleListing listing in entries)
             {
+                SymbolListHandleEntry entry = listing.Entry;
                 writer.WriteStartObject();
                 writer.WriteString("resultId", entry.ResultId);
                 writer.WriteString("sourceTool", entry.SourceTool);
                 writer.WriteNumber("symbolCount", entry.Symbols.Count);
+                writer.WriteBoolean(GetResultPageTool.RowsAvailableKey, listing.RowsAvailable);
                 writer.WriteStartArray("previewSymbols");
                 int previewTake = Math.Min(previewCount, entry.Symbols.Count);
                 for (int i = 0; i < previewTake; i++)

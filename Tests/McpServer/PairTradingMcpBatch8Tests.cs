@@ -680,7 +680,7 @@ public sealed class PairTradingMcpBatch8Tests : IDisposable
             McpTestSupport.EmptyDataConfiguration(_emptyRoot),
             new LogSink(new StringWriter(), quiet: true));
 
-        Assert.Equal(61, full.Tools.Tools.Count);
+        Assert.Equal(62, full.Tools.Tools.Count);
 
         using McpServerRuntime filtered = McpServerComposition.Create(
             McpTestSupport.EmptyDataConfiguration(_emptyRoot),

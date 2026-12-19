@@ -31,7 +31,7 @@ internal static class BacktestReportJson
 
     /// <summary>The schema text of <see cref="CompactReportArgument"/>, shared by every tool that offers it.</summary>
     public const string CompactReportDescription =
-        "Write each metric as a bare number (null unless Valid), plus unavailableMetrics and metricUnits. Default false.";
+        "Bare numeric metrics (null unless Valid), plus unavailableMetrics/metricUnits. Default false.";
 
     /// <summary>Returns the <see cref="CompactReportArgument"/> schema description reflecting whether <c>--compact-defaults</c> is active.</summary>
     public static string GetCompactReportDescription(bool compactDefaults = false)

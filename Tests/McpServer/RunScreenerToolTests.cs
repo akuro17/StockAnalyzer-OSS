@@ -592,6 +592,8 @@ public sealed class RunScreenerToolTests : IDisposable
         JsonElement schema = tool.GetProperty("inputSchema");
         Assert.False(schema.GetProperty("additionalProperties").GetBoolean());
         Assert.False(schema.TryGetProperty("required", out _)); // exactly one of conditionTree and templateId is checked by the tool
+        Assert.All(new[] { "conditionTree", "templateId" }, name =>
+            Assert.Contains("Exactly one of conditionTree/templateId.", schema.GetProperty("properties").GetProperty(name).GetProperty("description").GetString()));
         Assert.True(tool.GetProperty("annotations").GetProperty("readOnlyHint").GetBoolean());
         Assert.Contains("sa_get_capabilities", tool.GetProperty("description").GetString());
     }

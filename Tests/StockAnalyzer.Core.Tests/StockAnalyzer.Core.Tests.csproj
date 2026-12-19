@@ -19,6 +19,8 @@
     <Compile Include="..\TestDataIsolationBootstrap.cs" Link="TestDataIsolationBootstrap.cs" />
     <Compile Include="..\TestRepositoryRoot.cs" Link="TestRepositoryRoot.cs" />
     <Compile Include="..\TestTraits.cs" Link="TestTraits.cs" />
+    <Compile Include="..\SlowTestTraitPolicy.cs" Link="SlowTestTraitPolicy.cs" />
+    <Compile Include="..\SlowTestTraitCoverageTests.cs" Link="SlowTestTraitCoverageTests.cs" />
     <Compile Include="..\FixedTrainingLimitSource.cs" Link="TestHelpers\FixedTrainingLimitSource.cs" />
     <Compile Include="..\CharacterizationSupport.cs" Link="CharacterizationSupport.cs" />
     <Compile Include="..\WorkspaceSourceTestDoubles.cs" Link="WorkspaceSourceTestDoubles.cs" />

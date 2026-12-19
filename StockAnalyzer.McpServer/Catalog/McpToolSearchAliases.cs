@@ -1,6 +1,8 @@
 using System.Collections.Frozen;
 using StockAnalyzer.McpServer.Tools;
 
+using StockAnalyzer.McpServer.Tools;
+
 namespace StockAnalyzer.McpServer.Catalog;
 
 /// <summary>
@@ -70,6 +72,8 @@ internal static class McpToolSearchAliases
                 "advance_decline", "mcclellan", "breadth", "new_highs", "new_lows"),
             ["sa_analyze_cycles"] = Aliases(
                 "fft", "hilbert", "autocorrelation", "dominant_cycle", "periodogram", "spectral"),
+            [GetResultPageTool.ToolName] = Aliases(
+                "result_page", "saved_screener_page", "saved_rank", "rank_paging"),
             ["sa_list_result_handles"] = Aliases(
                 "handles", "result_handles", "result_id", "screener_results", "cache"),
             ["sa_get_fundamentals"] = Aliases(

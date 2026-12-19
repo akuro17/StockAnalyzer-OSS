@@ -17,7 +17,7 @@ namespace StockAnalyzer.McpServer.Tools.Discussion;
 /// A consequence for the command log: one entry is recorded for this call (the executor's), none for the inner tool.
 /// </para>
 /// </summary>
-internal sealed class DiscussionAttachAnalysisTool : IMcpTool, IDynamicExecutionProfileTool
+internal sealed class DiscussionAttachAnalysisTool : IMcpTool, IDynamicExecutionProfileTool, IPreparedResultHandleTool
 {
     private static readonly JsonElement EmptyArguments = JsonDocument.Parse("{}").RootElement;
 
@@ -91,6 +91,9 @@ internal sealed class DiscussionAttachAnalysisTool : IMcpTool, IDynamicExecution
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)
+        => (await PrepareResultAsync(arguments, cancellationToken).ConfigureAwait(false)).CompleteDirectCall(cancellationToken);
+
+    public async Task<PreparedResultHandleOutput> PrepareResultAsync(JsonElement arguments, CancellationToken cancellationToken)
     {
         string sessionId = ToolArgs.String(arguments, DiscussionArgumentNames.SessionId)!;
         string token = ToolArgs.String(arguments, DiscussionArgumentNames.ParticipantToken)!;
@@ -137,7 +140,9 @@ internal sealed class DiscussionAttachAnalysisTool : IMcpTool, IDynamicExecution
             throw DiscussionToolCalls.ToToolException(error);
         }
 
-        string result = await inner.Tool.InvokeAsync(innerArguments, cancellationToken).ConfigureAwait(false);
+        PreparedResultHandleOutput innerResult = inner.Tool is IPreparedResultHandleTool prepared
+            ? await prepared.PrepareResultAsync(innerArguments, cancellationToken).ConfigureAwait(false)
+            : new PreparedResultHandleOutput(await inner.Tool.InvokeAsync(innerArguments, cancellationToken).ConfigureAwait(false));
 
         // P4: the board checks token, state and room again, then the size, the reuse and the memory budget, and stores the text as it is.
         string commit = Build(writer =>
@@ -146,7 +151,7 @@ internal sealed class DiscussionAttachAnalysisTool : IMcpTool, IDynamicExecution
             writer.WriteString(DiscussionArgumentNames.Tool, toolName);
             writer.WritePropertyName(DiscussionArgumentNames.Arguments);
             writer.WriteRawValue(canonical);
-            writer.WriteString(DiscussionArgumentNames.Result, result);
+            writer.WriteString(DiscussionArgumentNames.Result, innerResult.StructuredJson);
             if (note is not null)
             {
                 writer.WriteString(DiscussionArgumentNames.Note, note);
@@ -157,7 +162,9 @@ internal sealed class DiscussionAttachAnalysisTool : IMcpTool, IDynamicExecution
                 writer.WriteString(DiscussionArgumentNames.AnalysisIntent, normalizedIntent);
             }
         });
-        return await DiscussionToolCalls.ExecuteAsync(_gateway, DiscussionOperations.AttachCommit, _identity, commit, cancellationToken).ConfigureAwait(false);
+        string receipt = await DiscussionToolCalls.ExecuteAsync(_gateway, DiscussionOperations.AttachCommit, _identity, commit, cancellationToken).ConfigureAwait(false);
+        // The board's independently committed exact snapshot is unchanged. Cache publication belongs to the outer response owner.
+        return new PreparedResultHandleOutput(receipt, innerResult.Publication);
     }
 
     /// <summary>The registered, read-only, non-image, non-discussion tool of that name; anything else lists the tools that are allowed.</summary>

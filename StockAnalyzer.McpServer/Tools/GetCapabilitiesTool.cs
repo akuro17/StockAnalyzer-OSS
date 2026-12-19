@@ -5,6 +5,7 @@ using StockAnalyzer.Core.Models.ReinforcementLearning;
 using StockAnalyzer.Core.Models.Training;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.McpServer.Catalog;
+using StockAnalyzer.McpServer.Limits;
 
 namespace StockAnalyzer.McpServer.Tools;
 
@@ -17,6 +18,7 @@ internal sealed class GetCapabilitiesTool : IMcpTool
     private const string ScreenerCatalogArgument = "includeScreenerCatalog";
     private const string RegisteredOnlyArgument = "registeredOnly";
     private const string IndicatorsArgument = "includeIndicators";
+    private const string LimitsArgument = "includeLimits";
 
     /// <summary>The unit of every period parameter and result length the tools use, whatever the time frame.</summary>
     public const string PeriodUnit = "bars";
@@ -25,15 +27,22 @@ internal sealed class GetCapabilitiesTool : IMcpTool
     private readonly ScreenerCatalog _screenerCatalog;
     private readonly SandboxedExecutionSettings? _execution;
     private readonly bool _compactDefaults;
+    private readonly McpLimitsSnapshot? _limitSnapshot;
 
     /// <param name="execution">The settings of the execution tools when <c>--enable-execution</c> is given; null when they are not offered.</param>
     /// <param name="compactDefaults">True when the server was started with <c>--compact-defaults</c>.</param>
     public GetCapabilitiesTool(IndicatorCatalog catalog, ScreenerCatalog screenerCatalog, SandboxedExecutionSettings? execution = null, bool compactDefaults = false)
+        : this(catalog, screenerCatalog, execution, compactDefaults, null)
+    {
+    }
+
+    internal GetCapabilitiesTool(IndicatorCatalog catalog, ScreenerCatalog screenerCatalog, SandboxedExecutionSettings? execution, bool compactDefaults, McpLimitsSnapshot? limitSnapshot)
     {
         _catalog = catalog;
         _screenerCatalog = screenerCatalog;
         _execution = execution;
         _compactDefaults = compactDefaults;
+        _limitSnapshot = limitSnapshot;
     }
 
     public string Name => "sa_get_capabilities";
@@ -51,11 +60,12 @@ internal sealed class GetCapabilitiesTool : IMcpTool
 
     public string InputSchemaJson => ToolSchema.Object()
         .String(CategoryArgument, "Only indicators of this category.", allowedValues: Enum.GetNames<CoreIndicatorCategory>())
-        .StringArray(FilterArgument, "Only these indicator types (case-insensitive names, for example RSI). Turns the details on unless includeDetails is false.", minItems: 1)
-        .Boolean(DetailsArgument, "Add parameters, output series and flags to each indicator. Default: true when indicatorTypeFilter is given, otherwise false.")
+        .StringArray(FilterArgument, "Filter types (case-insensitive e.g. RSI); enables details unless includeDetails:false.", minItems: 1)
+        .Boolean(DetailsArgument, "Add indicator parameters, series, flags. Default true with indicatorTypeFilter, false otherwise.")
         .Boolean(ScreenerCatalogArgument, "Add the screener catalogue (columns, criteria, price sources, operators). Default false.")
         .Boolean(RegisteredOnlyArgument, "Only return indicators that are registered for calculation (isRegistered true). Default false.")
         .Boolean(IndicatorsArgument, "Include indicators/unitUndefined (false emits []). Default true.")
+        .Boolean(LimitsArgument, "Include validated numeric limits and their logical configuration source. Default false.")
         .Build();
 
     public string? OutputSchemaJson => OutputSchema;
@@ -101,6 +111,7 @@ internal sealed class GetCapabilitiesTool : IMcpTool
             .ObjectArray("indicators", "Available indicators.", indicatorItem, required: true)
             .StringArray("unitUndefined", "Indicators with undefined output unit.", required: true)
             .NestedObject("backtestOptimization", "Backtest optimization settings.", backtestOptSchema, required: true)
+            .FreeObject("limits", "Opt-in numeric configuration limits keyed by setting name.")
             .Build();
     }
 
@@ -113,6 +124,7 @@ internal sealed class GetCapabilitiesTool : IMcpTool
         bool screener = ToolArgs.Boolean(arguments, ScreenerCatalogArgument) ?? false;
         bool registeredOnly = ToolArgs.Boolean(arguments, RegisteredOnlyArgument) ?? false;
         bool includeIndicators = ToolArgs.Boolean(arguments, IndicatorsArgument) ?? true;
+        bool includeLimits = ToolArgs.Boolean(arguments, LimitsArgument) ?? false;
 
         if (!includeIndicators)
         {
@@ -152,7 +164,7 @@ internal sealed class GetCapabilitiesTool : IMcpTool
                     $"Set {IndicatorsArgument} to true, or omit {RegisteredOnlyArgument}.");
             }
 
-            return Task.FromResult(BuildJson(new List<IndicatorCatalogEntry>(), details: false, screener, includeExecution: true));
+            return Task.FromResult(BuildJson(new List<IndicatorCatalogEntry>(), details: false, screener, includeExecution: true, includeLimits: includeLimits));
         }
 
         IEnumerable<IndicatorCatalogEntry> selected = _catalog.Entries;
@@ -177,7 +189,7 @@ internal sealed class GetCapabilitiesTool : IMcpTool
             selected = selected.Where(entry => entry.IsRegistered);
         }
 
-        return Task.FromResult(BuildJson(selected.ToList(), details, screener, includeExecution: true));
+        return Task.FromResult(BuildJson(selected.ToList(), details, screener, includeExecution: true, includeLimits: includeLimits));
     }
 
     /// <summary>The whole indicator catalogue with details (the content of the indicator catalogue resource).</summary>
@@ -191,7 +203,7 @@ internal sealed class GetCapabilitiesTool : IMcpTool
         writer.WriteEndObject();
     });
 
-    private string BuildJson(List<IndicatorCatalogEntry> entries, bool details, bool screener, bool includeExecution = false)
+    private string BuildJson(List<IndicatorCatalogEntry> entries, bool details, bool screener, bool includeExecution = false, bool includeLimits = false)
     {
         return ToolJson.Build(writer =>
         {
@@ -235,6 +247,10 @@ internal sealed class GetCapabilitiesTool : IMcpTool
             }
 
             WriteBacktestOptimization(writer);
+            if (includeLimits)
+            {
+                (_limitSnapshot ?? throw new InvalidOperationException("The host did not supply validated limits.")).WriteJson(writer);
+            }
             if (includeExecution)
             {
                 WriteExecution(writer);

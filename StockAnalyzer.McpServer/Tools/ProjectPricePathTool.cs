@@ -79,7 +79,7 @@ internal sealed class ProjectPricePathTool : IMcpTool
         "{\"symbol\":\"7203-T\",\"timeFrame\":\"D1\",\"method\":\"Arima\",\"horizonBars\":20}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .String(SymbolArgument, "Ticker symbol ('.' == '-', e.g. 7203-T).", required: true)
+        .String(SymbolArgument, SymbolResolver.TickerDescription, required: true)
         .String(TimeFrameArgument, $"Bar timeframe ({ToolArgs.SupportedTimeFrameNames}).", required: true, allowedValues: Enum.GetNames<TimeFrame>())
         .String(EndDateArgument, $"Inclusive end date ({ToolJson.DateFormat}).")
         .Integer(LookbackArgument, $"Stored bars loaded up to endDate (1..{_limits.MaxCandlesPerRequest}).", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)

@@ -59,18 +59,18 @@ internal sealed class FindSupportResistanceTool : IMcpTool
         "{\"symbol\":\"7203-T\",\"timeFrame\":\"D1\",\"mode\":\"StructuralPivots\",\"maxLevels\":10}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .String(SymbolArgument, "Ticker symbol; '.' and '-' are interchangeable (7203.T and 7203-T are the same).", required: true)
+        .String(SymbolArgument, SymbolResolver.TickerDescription, required: true)
         .String(TimeFrameArgument, $"Time frame of the bars ({ToolArgs.SupportedTimeFrameNames}).", required: true, allowedValues: Enum.GetNames<TimeFrame>())
-        .String(EndDateArgument, $"Last date to include ({ToolJson.DateFormat}). If specified, bars up to this date are evaluated.")
-        .Integer(LookbackArgument, $"Stored bars loaded up to endDate, newest last. Default and maximum {_limits.MaxCandlesPerRequest}.", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
+        .String(EndDateArgument, ToolJson.InclusiveEndDateDescription)
+        .Integer(LookbackArgument, $"Stored bars through endDate, newest last. Default/max {_limits.MaxCandlesPerRequest}.", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
         .String(ModeArgument, $"SSA calculation mode: {string.Join(", ", SupportedModes)}. Default StructuralPivots.", allowedValues: SupportedModes)
         .Integer(EmbeddingDimensionArgument, $"SSA embedding dimension / lag window length (>= 2). Default {IndicatorDefaultConstants.SsaAnomalyDefaultEmbeddingDimension}.", defaultValue: IndicatorDefaultConstants.SsaAnomalyDefaultEmbeddingDimension, minimum: 2)
         .Integer(NumComponentsArgument, $"Number of reconstructed SSA components when autoRank is false (>= 1). Default {IndicatorDefaultConstants.SsaAnomalyDefaultNumComponents}.", defaultValue: IndicatorDefaultConstants.SsaAnomalyDefaultNumComponents, minimum: 1)
         .Boolean(AutoRankArgument, "Automatically estimate signal rank via cumulative energy threshold. Default true.")
         .Integer(MaxLevelsArgument, $"Maximum total support and resistance levels to return (1..{_limits.MaxSupportResistanceLevels}). Default {_limits.MaxSupportResistanceLevels}.", defaultValue: _limits.MaxSupportResistanceLevels, minimum: 1, maximum: _limits.MaxSupportResistanceLevels)
-        .Number(ClusterToleranceArgument, "StructuralPivots: multiplier of residualStdDev merging close extrema into effectiveClusterTolerance. Default 0.5.")
+        .Number(ClusterToleranceArgument, "StructuralPivots: residualStdDev multiplier for effectiveClusterTolerance merging extrema. Default 0.5.")
         .Number(MultiplierArgument, $"Volatility multiplier for DynamicEnvelopes mode. Default {IndicatorDefaultConstants.SsaResidualBandDefaultMultiplier}.")
-        .Boolean(SymbolResolver.AllowUnregisteredArgument, "Accept a symbol that is not in the ticker list but has stored bars. Default false.")
+        .Boolean(SymbolResolver.AllowUnregisteredArgument, SymbolResolver.AllowUnregisteredStoredBarsDescription)
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

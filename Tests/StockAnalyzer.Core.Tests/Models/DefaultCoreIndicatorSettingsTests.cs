@@ -53,7 +53,7 @@ public class DefaultCoreIndicatorSettingsTests
         // + 6 TrimmedMA + WinsorizedMA + HuberMA + BiweightMA + GeometricMA + HarmonicMA (disabled by default, DSL expansion run I-3).
         // + 2 PolynomialRegression + NonlinearRegression (disabled by default, DSL expansion run I-4).
         // + 5 OneSampleTTest + TwoSampleTTest + KsTwoSampleTest + MannWhitneyUTest + KlDivergence (disabled by default, DSL expansion run I-5).
-        // + 6 SmcMarketStructureShift + SmcLiquiditySweep + SmcOrderBlock + SmcBreakerBlock + SmcFairValueGap + SmcInversionFvg (disabled by default, SMC suite v3.2).
+        // + 6 SmcMarketStructureShift + SmcLiquiditySweep + SmcOrderBlock + SmcBreakerBlock + SmcFairValueGap + SmcInversionFvg (disabled by default, SMC suite). Canonical specification: ../../../docs/Github/ChartPatterns/02_Market_Structure/SMC_SPEC_VERSION.md.
         Assert.Equal(214, defaults.Count);
     }
 

@@ -255,6 +255,11 @@
                         </AutoCompleteBox.ItemTemplate>
                     </AutoCompleteBox>
 
+                    <TextBlock Text="{l:Localize Note_SearchTruncatedBanner}"
+                               IsVisible="{Binding IsSearchTruncatedVisible}"
+                               TextWrapping="Wrap" FontSize="{DynamicResource HelperFontSize}"
+                               Foreground="{DynamicResource Brush.Semantic.Warning}"/>
+
                     <!-- Filter Chips Row -->
                     <ItemsControl ItemsSource="{Binding SelectedTickerCodes}"
                                   IsVisible="{Binding SelectedTickerCodes.Count, Converter={x:Static conv:NumericalConverters.IsGreaterThanZero}}">

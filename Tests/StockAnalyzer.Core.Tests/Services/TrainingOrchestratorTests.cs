@@ -1084,3 +1084,110 @@ namespace StockAnalyzer.Core.Tests.Services
         }
     }
 }
+
+namespace StockAnalyzer.Core.Tests.Services
+{
+    /// <summary>Fast rejection boundaries: no interpreter or training framework can be started by these fixtures.</summary>
+    public sealed class TrainingOrchestratorTestsFast
+    {
+        private static TrainingJobConfig Config() => new()
+        { Symbols = new[] { "IR02" }, Architecture = "gbdt", WindowSize = 10, Horizon = 5, Framework = TrainingFramework.LightGBM };
+        private static IndicatorChannelExporter Exporter() => new(new Mock<IMarketDataProvider>(MockBehavior.Strict).Object, IndicatorFactory.Default);
+        [Theory]
+        [InlineData(true)][InlineData(false)]
+        public async Task RejectedResolutionUsesOnlyDiagnosticHookAndNeverPythonService(bool configured)
+        {
+            var python = new Mock<IPythonService>(MockBehavior.Strict); var resolver = new Rejecting(configured); var diagnostic = new Diagnostic();
+            var run = new TrainingOrchestrator(python.Object, Exporter(), executableResolver: resolver, executableFailureClassifier: diagnostic);
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => run.StartTrainingAsync(Config()));
+            Assert.Equal(configured ? "configured" : "unset", error.Message); Assert.Equal(1, resolver.Calls); Assert.Equal(1, diagnostic.Resolutions); Assert.Equal(0, diagnostic.Launches); python.VerifyNoOtherCalls();
+            // The first rejected run released the existing job gate.
+            await Assert.ThrowsAsync<InvalidOperationException>(() => run.StartTrainingAsync(Config()));
+        }
+        [Fact]
+        public async Task DefaultNullDiagnosticKeepsExistingFileNotFoundContract()
+        {
+            var run = new TrainingOrchestrator(new Mock<IPythonService>(MockBehavior.Strict).Object, Exporter(), executableResolver: new Rejecting(true));
+            var error = await Assert.ThrowsAsync<FileNotFoundException>(() => run.StartTrainingAsync(Config()));
+            Assert.Equal("The Python interpreter is not installed.", error.Message);
+        }
+        [Fact]
+        public async Task PreCancelledRunDoesNotResolveOrClassify()
+        {
+            var resolver = new Rejecting(true); var diagnostic = new Diagnostic();
+            var run = new TrainingOrchestrator(new Mock<IPythonService>(MockBehavior.Strict).Object, Exporter(), executableResolver: resolver, executableFailureClassifier: diagnostic);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.StartTrainingAsync(Config(), ct: new CancellationToken(true)));
+            Assert.Equal(0, resolver.Calls); Assert.Equal(0, diagnostic.Resolutions); Assert.Equal(0, diagnostic.Launches);
+        }
+        [Fact]
+        public async Task InvalidJobIsNotMisclassifiedAsInterpreterFailure()
+        {
+            var diagnostic = new Diagnostic(); var resolver = new Rejecting(true);
+            var run = new TrainingOrchestrator(new Mock<IPythonService>(MockBehavior.Strict).Object, Exporter(), executableResolver: resolver, executableFailureClassifier: diagnostic);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => run.StartTrainingAsync(Config() with { Symbols = Array.Empty<string>() }));
+            Assert.Equal(0, resolver.Calls); Assert.Equal(0, diagnostic.Resolutions);
+        }
+        [Theory]
+        [InlineData(false)][InlineData(true)]
+        public async Task NonExecutableOrDisappearedFileIsALaunchFailureWithInnerEvidence(bool disappear)
+        {
+            string directory = Directory.CreateTempSubdirectory("sa_ir02_no_launch_").FullName;
+            try
+            {
+                string path = Path.Combine(directory, "not-python.exe");
+                File.WriteAllText(path, "not an executable");
+                var python = new Mock<IPythonService>(MockBehavior.Strict); var diagnostic = new Diagnostic();
+                var run = new TrainingOrchestrator(python.Object, Exporter(), executableResolver: new NonExecutable(path, disappear), executableFailureClassifier: diagnostic);
+                var error = await Assert.ThrowsAsync<InvalidOperationException>(() => run.StartTrainingAsync(Config()));
+                Assert.Equal("launch", error.Message); Assert.NotNull(error.InnerException); Assert.Equal(1, diagnostic.Launches); Assert.Equal(0, diagnostic.Resolutions); python.VerifyNoOtherCalls();
+            }
+            finally { Directory.Delete(directory, true); }
+        }
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task CancellationInsideRejectedResolutionPreservesLegacyAndOptInContracts(bool optInDiagnostic)
+        {
+            using var cts = new CancellationTokenSource();
+            var resolver = new Mock<StockAnalyzer.Core.Execution.IPythonExecutableResolver>(MockBehavior.Strict);
+            string failedPath = "";
+            resolver.Setup(r => r.TryResolve(out failedPath)).Callback(() => cts.Cancel()).Returns(false);
+            var python = new Mock<IPythonService>(MockBehavior.Strict);
+            var logger = new CapturingLogger<TrainingOrchestrator>();
+            var diagnostic = new Diagnostic();
+            var run = new TrainingOrchestrator(python.Object, Exporter(), logger: logger,
+                executableResolver: resolver.Object, executableFailureClassifier: optInDiagnostic ? diagnostic : null);
+
+            if (optInDiagnostic)
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.StartTrainingAsync(Config(), ct: cts.Token));
+            else
+            {
+                var error = await Assert.ThrowsAsync<FileNotFoundException>(() => run.StartTrainingAsync(Config(), ct: cts.Token));
+                Assert.Equal("The Python interpreter is not installed.", error.Message);
+            }
+            Assert.True(cts.IsCancellationRequested);
+            resolver.Verify(r => r.TryResolve(out failedPath), Times.Once);
+            Assert.Equal(0, diagnostic.Resolutions);
+            Assert.Equal(0, diagnostic.Launches);
+            Assert.DoesNotContain(logger.Entries, entry => entry.Message.Contains("starting run", StringComparison.Ordinal));
+            python.VerifyNoOtherCalls();
+        }
+
+        private sealed class Rejecting(bool configured) : StockAnalyzer.Core.Execution.IPythonExecutableResolver
+        {
+            public int Calls; public bool UsesConfiguredPath => configured;
+            public bool TryResolve(out string executablePath) { Calls++; executablePath = ""; return false; }
+        }
+        private sealed class NonExecutable(string path, bool disappear) : StockAnalyzer.Core.Execution.IPythonExecutableResolver
+        {
+            public bool UsesConfiguredPath => true;
+            public bool TryResolve(out string executablePath) { if (disappear) File.Delete(path); executablePath = path; return true; }
+        }
+        private sealed class Diagnostic : StockAnalyzer.Core.Execution.IPythonExecutableFailureClassifier
+        {
+            public int Resolutions, Launches;
+            public Exception ResolutionRejected(bool usesConfiguredPath) { Resolutions++; return new InvalidOperationException(usesConfiguredPath ? "configured" : "unset"); }
+            public Exception LaunchFailed(string executablePath, Exception cause) { Launches++; return new InvalidOperationException("launch", cause); }
+        }
+    }
+}

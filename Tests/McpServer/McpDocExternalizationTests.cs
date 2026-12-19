@@ -75,9 +75,9 @@ public sealed class McpDocExternalizationTests
         // +3,855 B cumulative over pre-Run-6 112,282 B); ceiling raised to nearest 500-B step (116,500 B <= 120,000 B cumulative limit).
         // Two-symbol backtests (2026-12-10): the look-ahead note in the four backtest tool descriptions raised it from 116,482 to 116,990 bytes
         // (+508 B; +4,708 B cumulative over 112,282 B); ceiling raised to the next 500-B step (135,000 B).
-        // Flexible Search Extensions (2026-12-16): adding sa_query_knowledge and sa_search_tickers opt-in extensions
-        // raised default tools/list slightly above 135,000 B; ceiling raised to 140,000 B.
-        Assert.True(defaultBytes < 140_000, $"Expected default tools/list under 140,000 bytes, got {defaultBytes} bytes.");
+        // Discovery annotations are compacted to restore the documented 135,000-byte ceiling.
+        Assert.True(defaultBytes < McpTestSupport.DefaultToolsListByteBudget,
+            $"Expected default tools/list under {McpTestSupport.DefaultToolsListByteBudget} bytes, got {defaultBytes} bytes.");
 
         int defaultDescriptionBytes = 0;
         foreach (JsonElement tool in defaultTools.EnumerateArray())
@@ -85,7 +85,8 @@ public sealed class McpDocExternalizationTests
             defaultDescriptionBytes += Encoding.UTF8.GetByteCount(tool.GetProperty("description").GetString()!);
         }
 
-        Assert.True(defaultDescriptionBytes < 18_000, $"Expected default tool descriptions under 18,000 bytes, got {defaultDescriptionBytes} bytes.");
+        Assert.True(defaultDescriptionBytes < McpTestSupport.DefaultToolDescriptionsByteBudget,
+            $"Expected default tool descriptions under {McpTestSupport.DefaultToolDescriptionsByteBudget} bytes, got {defaultDescriptionBytes} bytes.");
 
         (_, JsonElement allTools) = await ListToolsAsync(enableExecution: true, enableDiscussion: true, enableNotesWrite: true, enablePortfolioWrite: true, enableChartExport: true);
         foreach (JsonElement tool in allTools.EnumerateArray())

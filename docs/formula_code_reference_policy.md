@@ -1814,10 +1814,78 @@ kind: formula
 source: "docs/indicators_formulas.md"
 source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
-content: preserved_verbatim
+content: current_behavior_reference_v1
 ```
 
 $$ \Delta Phase_t = \text{atan2}(SmoothIm_t, SmoothRe_t) $$
+
+#### Hilbert Main/IQ compatibility reference v1 (IR01, 2026-12-19)
+
+This reference specifies the existing `CoreHilbertTransformIndicator` projection at
+development baseline `fe505ef14df1ede1bfaf94dcb3019ff904df4985`. It does not select a
+different Ehlers convention or define FFT-based library Hilbert transforms as equivalent.
+Resources 104-106 together define Main/InPhase/Quadrature; 107-108 retain the separate
+phase/unwrapping definition. The test-only independent reference is
+`Tests/StockAnalyzer.Core.Tests/CoreHilbertTransformSpecificationParityTests.cs`.
+
+**Input and state.** Indices are zero-based and chronological. Candle input uses the
+selected `PriceSource`; Typical, `(High + Low + Close) / 3`, is only the default.
+`CalculateSeries` consumes its supplied prices directly and ignores `dynamicPeriods`.
+For each maximal non-null segment, restart local `t=0`, clear all buffers, and seed
+`Period = SmoothPeriod = PrevPeriod = clamp(DefaultPeriod, MinPeriod, MaxPeriod)`.
+`I2Prev = Q2Prev = SmoothRe = SmoothIm = 0`. Never substitute zero for a null price.
+All recurrences and constants below are C# `decimal` unless explicitly marked double;
+keep left-to-right evaluation and the indicated parentheses, not algebraic reassociation.
+
+```text
+Smooth[t] = (4*P[t] + 3*P[t-1] + 2*P[t-2] + P[t-3]) / 10   (t >= 3)
+Smooth[t] = P[t]                                          (t < 3)
+F(x,t) = 0.0962*x[t] + 0.5769*x[t-2] - 0.5769*x[t-4] - 0.0962*x[t-6]
+F(x,t) = 0                                                (t < 6)
+AmpCorr = 0.075*PrevPeriod + 0.54
+
+FirDetrender: D[t] = F(Smooth,t)*AmpCorr                    (t >= 6; else 0)
+Wma4:         D[t] = P[t] - Smooth[t]                       (t >= 3; else 0)
+HighPass:     D[t] = c0*(P[t] - 2*P[t-1] + P[t-2]) + c1*D[t-1] - c2*D[t-2]
+                                                            (t >= 2; else 0)
+Q1[t] = F(D,t)*AmpCorr                                    (t >= 6; else 0)
+I1[t] = D[t-3]                                           (t >= 3; else 0)
+jI[t] = F(I1,t)*AmpCorr                                   (t >= 6; else 0)
+jQ[t] = F(Q1,t)*AmpCorr                                   (t >= 6; else 0)
+I2 = 0.2*(I1[t] - jQ[t]) + 0.8*I2Prev
+Q2 = 0.2*(Q1[t] + jI[t]) + 0.8*Q2Prev
+Re = I2*I2Prev + Q2*Q2Prev
+Im = I2*Q2Prev - Q2*I2Prev
+I2Prev = I2; Q2Prev = Q2                                  (after Re/Im)
+SmoothRe = 0.2*Re + 0.8*oldSmoothRe
+SmoothIm = 0.2*Im + 0.8*oldSmoothIm
+```
+
+**HighPass coefficients.** Once per segment, use the clamped seed, not an evolving
+period: double `cutoff = max(4, seed)`, `theta = 0.707 * (2.0 * Math.PI) / cutoff`,
+`c = Math.Cos(theta)`. If `abs(c) < 1e-9`, alpha is decimal `0.07`; otherwise narrow
+double `(c + Math.Sin(theta) - 1.0) / c` once with
+`IndicatorCalculationHelper.ToDecimalOrNull`, using `0.07` only if it returns null.
+Then in decimal: `half = 1 - alpha/2`, `oneMinus = 1-alpha`,
+`c0=half*half`, `c1=2*oneMinus`, `c2=oneMinus*oneMinus`.
+Neither Wma4 nor HighPass multiplies its Detrender by AmpCorr. Subsequent Q1/jI/jQ
+still do. The defensive cosine fallback is unreachable for the valid cutoff range.
+
+**Guard and raw estimate.** First evaluate
+`SmoothRe*SmoothRe + SmoothIm*SmoothIm` in decimal, then convert that sum to double.
+Only if it is strictly greater than double-converted decimal `1e-10` calculate
+`angle = Math.Atan2((double)SmoothIm, (double)SmoothRe)`. For `angle > 0.001`,
+calculate double `(2.0 * Math.PI) / angle` and narrow a finite result to decimal;
+otherwise retain PrevPeriod. A false magnitude guard or non-finite period also
+retains PrevPeriod. Do not square after conversion, use `atan(Im/Re)`, take an
+absolute angle, or replace this discriminator angle with `atan2(-Q2,I2)`.
+
+**Compatibility boundary.** The engine still directly casts its finite period and
+sqrt amplitude to decimal. Those legacy conversions are an adjacent rule-compliance
+concern, not approved remediation or a new non-finite/overflow fallback in IR01.
+For segments of at least two values, all engine intermediate stages still execute,
+even when the facade later masks a bar. The engine's one-value fast path skips
+those recurrences and returns its fixed warmup sample; the facade masks it to null.
 
 <a id="indicators_formulas_resource_105"></a>
 
@@ -1829,10 +1897,34 @@ kind: formula
 source: "docs/indicators_formulas.md"
 source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
-content: preserved_verbatim
+content: current_behavior_reference_v1
 ```
 
 $$ Period_t = SmoothBeta \cdot RawPeriod_t + (1-SmoothBeta) \cdot Period_{t-1} $$
+
+Continue resource 104 in this exact order, before this EMA:
+
+```text
+if raw > 1.5*PrevPeriod: raw = 1.5*PrevPeriod
+if raw < 0.67*PrevPeriod: raw = 0.67*PrevPeriod
+safeDelta = max(DeltaLimit, 0.0000000001)
+raw = clamp(raw, PrevPeriod-safeDelta, PrevPeriod+safeDelta)
+raw = clamp(raw, MinPeriod, MaxPeriod)
+Period = SmoothBeta*raw + (1-SmoothBeta)*oldPeriod
+```
+
+Facade defaults are seed 14, MinPeriod 6, MaxPeriod 50, SmoothBeta 0.1,
+DeltaLimit 3.0, FirDetrender. The facade floors DeltaLimit and clamps the seed
+before constructing engine parameters; it does not call the separate UI parameter
+`Validate` method. The engine validates before calculation, including empty engine
+input: seed in bounds, MinPeriod >= 2, MaxPeriod > MinPeriod, beta in (0,1],
+positive DeltaLimit, WarmupBars >= 7, StabilityWindow >= 2, stability threshold
+in (0,90], positive MicroAmplitudeThreshold, and MinimumCyclePeriod in [2,MaxPeriod].
+The latter quality settings are fixed at their existing defaults for this facade.
+An all-null nonempty facade input constructs parameters but never calls the engine;
+thus only facade preparation (including invalid clamp bounds) runs in that case.
+An undefined DetrendMode currently takes the FirDetrender branch; no new enum
+validation is introduced here.
 
 <a id="indicators_formulas_resource_106"></a>
 
@@ -1844,10 +1936,35 @@ kind: formula
 source: "docs/indicators_formulas.md"
 source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
-content: preserved_verbatim
+content: current_behavior_reference_v1
 ```
 
 $$ SmoothPeriod_t = 0.33 \cdot Period_t + 0.67 \cdot SmoothPeriod_{t-1} $$
+
+After the EMA in resource 105, evaluate this second EMA in decimal, then assign
+`PrevPeriod = Period` (not SmoothPeriod). Output `Main = clamp(SmoothPeriod,
+MinPeriod, MaxPeriod)`, `InPhase = I2`, `Quadrature = Q2`. Main is in bars, I/Q
+in price-native units. They are not normalized; changing timeframe does not
+change those meanings. Additional engine phase/quality fields are not facade series.
+
+The facade masks local segment indices 0..49 to null in all three series, including
+every new segment after a null gap; local index 50 is the first possible value.
+A missing input itself is null in all three. A one-value segment gives one null
+in each series, including the engine's one-value fast path. No previous state is
+carried across gaps. Empty public `CalculateSeries` input returns successful empty
+MainValues **with no named series**: `CoreIndicatorBase.CalculateSeries` returns
+`IndicatorResult.Empty` before dispatch. The internal Hilbert empty branch instead
+has a Main-only success shape; it is not the public empty-series route. Null public
+input returns failure. Errors from nonempty calculation, including engine validation
+or decimal overflow, become the existing failed IndicatorResult through the base
+wrapper; direct engine calls still throw. Do not fabricate numeric fallback values
+or assume that validation runs on public empty input.
+
+Acceptance for the in-process independent reference is exact decimal equality
+(maximum absolute difference 0) and identical null masks for all three public
+series. Fixed invariant-culture decimal input strings, input SHA256, configuration,
+runtime and reference version must accompany evidence. This does not establish
+equality to other Hilbert algorithms or reproduce an unprovided historical snapshot.
 
 <a id="indicators_formulas_resource_107"></a>
 

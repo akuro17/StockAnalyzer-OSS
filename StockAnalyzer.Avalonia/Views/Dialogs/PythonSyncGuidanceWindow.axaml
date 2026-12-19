@@ -47,84 +47,91 @@
 
             <!-- Body -->
             <ScrollViewer Grid.Row="1"
+                          x:Name="BodyScroll"
+                          Theme="{StaticResource SidebarScrollViewerTheme}"
                           AllowAutoHide="False"
                           VerticalScrollBarVisibility="Auto"
                           HorizontalScrollBarVisibility="Disabled"
-                          Padding="24,16">
-                <StackPanel Spacing="12">
-                    <!-- Ticker Already Registered Banner (shown when invoked from Add Ticker / Bulk Import) -->
-                    <Border Background="{DynamicResource Brush.Background.Tertiary}"
-                            BorderBrush="{DynamicResource Brush.Accent.Primary}"
-                            BorderThickness="1"
-                            CornerRadius="4"
-                            Padding="12,8"
-                            IsVisible="{Binding IsTickerAlreadyRegistered}">
-                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
-                            <PathIcon Grid.Column="0"
-                                      Data="{x:Static ui:SharedIconGeometries.Info}"
-                                      Width="16" Height="16"
-                                      VerticalAlignment="Top"
-                                      Margin="0,2,0,0"
-                                      Foreground="{DynamicResource Brush.Accent.Primary}"/>
-                            <TextBlock Grid.Column="1"
-                                       Text="{l:Localize PythonSyncGuide_TickerRegisteredNotice}"
-                                       FontSize="{DynamicResource DetailFontSize}"
-                                       Foreground="{DynamicResource Brush.Text.Primary}"
-                                       TextWrapping="Wrap"/>
-                        </Grid>
-                    </Border>
+                          Padding="0">
+                <Border MaxWidth="{Binding #BodyScroll.Viewport.Width}"
+                        Padding="24,16,24,16"
+                        Background="Transparent">
+                    <StackPanel Spacing="12">
+                        <!-- Ticker Already Registered Banner (shown when invoked from Add Ticker / Bulk Import) -->
+                        <Border Background="{DynamicResource Brush.Background.Tertiary}"
+                                BorderBrush="{DynamicResource Brush.Accent.Primary}"
+                                BorderThickness="1"
+                                CornerRadius="4"
+                                Padding="12,8"
+                                IsVisible="{Binding IsTickerAlreadyRegistered}">
+                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                                <PathIcon Grid.Column="0"
+                                          Data="{x:Static ui:SharedIconGeometries.Info}"
+                                          Width="16" Height="16"
+                                          VerticalAlignment="Top"
+                                          Margin="0,2,0,0"
+                                          Foreground="{DynamicResource Brush.Accent.Primary}"/>
+                                <TextBlock Grid.Column="1"
+                                           Text="{l:Localize PythonSyncGuide_TickerRegisteredNotice}"
+                                           FontSize="{DynamicResource DetailFontSize}"
+                                           Foreground="{DynamicResource Brush.Text.Primary}"
+                                           TextWrapping="Wrap"/>
+                            </Grid>
+                        </Border>
 
-                    <!-- Reason Summary -->
-                    <TextBlock Text="{Binding ReasonMessage}"
-                               FontSize="{DynamicResource BaseFontSize}"
-                               FontWeight="SemiBold"
-                               Foreground="{DynamicResource Brush.Text.Primary}"
-                               TextWrapping="Wrap"/>
+                        <!-- Reason Summary -->
+                        <TextBlock Text="{Binding ReasonMessage}"
+                                   FontSize="{DynamicResource BaseFontSize}"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource Brush.Text.Primary}"
+                                   TextWrapping="Wrap"/>
 
-                    <!-- Setup Steps -->
-                    <TextBlock Text="{l:Localize PythonSyncGuide_StepsHeader}"
-                               FontSize="{DynamicResource DetailFontSize}"
-                               FontWeight="SemiBold"
-                               Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                        <!-- Setup Steps -->
+                        <TextBlock Text="{l:Localize PythonSyncGuide_StepsHeader}"
+                                   FontSize="{DynamicResource DetailFontSize}"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource Brush.Text.Secondary}"
+                                   TextWrapping="Wrap"/>
 
-                    <TextBox Text="{Binding SetupCommandsText, Mode=OneWay}"
-                             IsReadOnly="True"
-                             AcceptsReturn="True"
-                             TextWrapping="Wrap"
-                             FontFamily="Consolas, Roboto Mono, monospace"
-                             FontSize="{DynamicResource HelperFontSize}"
-                             Background="{DynamicResource Brush.Background.Tertiary}"
-                             BorderBrush="{DynamicResource Brush.Border.Primary}"
-                             BorderThickness="1"
-                             CornerRadius="4"
-                             Padding="10,8"/>
+                        <TextBox Text="{Binding SetupCommandsText, Mode=OneWay}"
+                                 IsReadOnly="True"
+                                 AcceptsReturn="True"
+                                 TextWrapping="Wrap"
+                                 FontFamily="Consolas, Roboto Mono, monospace"
+                                 FontSize="{DynamicResource HelperFontSize}"
+                                 Background="{DynamicResource Brush.Background.Tertiary}"
+                                 BorderBrush="{DynamicResource Brush.Border.Primary}"
+                                 BorderThickness="1"
+                                 CornerRadius="4"
+                                 Padding="10,8"/>
 
-                    <!-- appsettings.json PythonPath Configuration -->
-                    <TextBlock Text="{Binding AppSettingsHeaderText}"
-                               FontSize="{DynamicResource DetailFontSize}"
-                               FontWeight="SemiBold"
-                               TextWrapping="Wrap"
-                               Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                        <!-- appsettings.json PythonPath Configuration -->
+                        <TextBlock Text="{Binding AppSettingsHeaderText}"
+                                   FontSize="{DynamicResource DetailFontSize}"
+                                   FontWeight="SemiBold"
+                                   TextWrapping="Wrap"
+                                   Foreground="{DynamicResource Brush.Text.Secondary}"/>
 
-                    <TextBox Text="{Binding AppSettingsSnippetText, Mode=OneWay}"
-                             IsReadOnly="True"
-                             AcceptsReturn="True"
-                             TextWrapping="Wrap"
-                             FontFamily="Consolas, Roboto Mono, monospace"
-                             FontSize="{DynamicResource HelperFontSize}"
-                             Background="{DynamicResource Brush.Background.Tertiary}"
-                             BorderBrush="{DynamicResource Brush.Border.Primary}"
-                             BorderThickness="1"
-                             CornerRadius="4"
-                             Padding="10,8"/>
+                        <TextBox Text="{Binding AppSettingsSnippetText, Mode=OneWay}"
+                                 IsReadOnly="True"
+                                 AcceptsReturn="True"
+                                 TextWrapping="Wrap"
+                                 FontFamily="Consolas, Roboto Mono, monospace"
+                                 FontSize="{DynamicResource HelperFontSize}"
+                                 Background="{DynamicResource Brush.Background.Tertiary}"
+                                 BorderBrush="{DynamicResource Brush.Border.Primary}"
+                                 BorderThickness="1"
+                                 CornerRadius="4"
+                                 Padding="10,8"/>
 
-                    <!-- Sanitized Diagnostic Detail -->
-                    <TextBlock Text="{Binding DiagnosticDetail}"
-                               IsVisible="{Binding HasDiagnosticDetail}"
-                               FontSize="{DynamicResource HelperFontSize}"
-                               Foreground="{DynamicResource Brush.Text.Secondary}"
-                               TextWrapping="Wrap"/>
-                </StackPanel>
+                        <!-- Sanitized Diagnostic Detail -->
+                        <TextBlock Text="{Binding DiagnosticDetail}"
+                                   IsVisible="{Binding HasDiagnosticDetail}"
+                                   FontSize="{DynamicResource HelperFontSize}"
+                                   Foreground="{DynamicResource Brush.Text.Secondary}"
+                                   TextWrapping="Wrap"/>
+                    </StackPanel>
+                </Border>
             </ScrollViewer>
 
             <!-- Footer (64px): Auxiliary left, Primary right -->

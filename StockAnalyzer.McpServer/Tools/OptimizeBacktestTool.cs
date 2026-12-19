@@ -76,10 +76,10 @@ internal sealed class OptimizeBacktestTool : IMcpTool
         "\"parameterRanges\":[{\"name\":\"period\",\"start\":5,\"end\":21,\"step\":2}],\"objective\":\"annualizedSharpe\",\"topK\":5}";
 
     public string InputSchemaJson => BacktestSweep.WithRangesAndObjective(ToolSchema.Object()
-        .String(SymbolArgument, "The symbol to test (a ticker from sa_list_tickers).", required: true)
+        .String(SymbolArgument, "Test ticker (sa_list_tickers).", required: true)
         .FreeObject(ConditionsArgument, "The conditions of sa_run_backtest with {\"$param\": name} placeholders where numbers go.", required: true))
         .Integer(TopKArgument, $"How many ranked combinations to return. Default and maximum {_limits.MaxOptimizationTopK}.", defaultValue: _limits.MaxOptimizationTopK, minimum: 1, maximum: _limits.MaxOptimizationTopK)
-        .Integer(MinTradesArgument, $"The fewest trades a combination must make (in the ranked period) to be ranked. Default {_limits.DefaultMinInSampleTrades}; 0 also ranks a combination that never traded.", defaultValue: _limits.DefaultMinInSampleTrades, minimum: 0)
+        .Integer(MinTradesArgument, $"Min trades in ranked period for eligibility. Default {_limits.DefaultMinInSampleTrades}; 0 also ranks a combination that never traded.", defaultValue: _limits.DefaultMinInSampleTrades, minimum: 0)
         .String(StartArgument, "First evaluated day, yyyy-MM-dd. Default: the start of the stored history.")
         .String(EndArgument, "Last evaluated day, yyyy-MM-dd. Default: the latest stored bar.")
         .String(OutOfSampleArgument, "Optional yyyy-MM-dd: rank on the days before it and also run the returned combinations from it to the end.")
@@ -87,7 +87,7 @@ internal sealed class OptimizeBacktestTool : IMcpTool
         .FreeObject(BacktestSettingsBinder.AccountArgument, "Capital, cost, sizing and margin settings, as for sa_run_backtest; numbers may be placeholders.")
         .FreeObject(BacktestSettingsBinder.RiskArgument, "{stopLossRatio, takeProfitRatio, dynamicExits}, as for sa_run_backtest; numbers may be placeholders.")
         .FreeObject(BacktestSettingsBinder.ReportArgument, "Report settings, as for sa_run_backtest; numbers may be placeholders.")
-        .Boolean(SymbolResolver.AllowUnregisteredArgument, "Accept a symbol that is not in the ticker list but has stored bars. Default false.")
+        .Boolean(SymbolResolver.AllowUnregisteredArgument, SymbolResolver.AllowUnregisteredStoredBarsDescription)
         .Boolean(BacktestReportJson.CompactReportArgument, $"Write every metric in ranking[].metrics as its bare number (null when its status is not Valid) and list non-Valid ones in unavailableMetrics [{{name, status}}] (only when any exist). Default {(_compactDefaults ? "true" : "false")}.")
         .Build();
 

@@ -18,6 +18,8 @@ internal sealed class SymbolResolver
 {
     /// <summary>The name of the argument that lets a call use symbols that are not in the ticker list but have stored daily bars.</summary>
     public const string AllowUnregisteredArgument = "allowUnregistered";
+    public const string TickerDescription = "Ticker; dot and hyphen equivalent (7203.T=7203-T).";
+    public const string AllowUnregisteredStoredBarsDescription = "Allow unregistered symbols with stored bars. Default false.";
 
     /// <summary>The most symbol names a warning spells out; the rest is counted.</summary>
     private const int MaxNamesListed = 10;

@@ -1377,4 +1377,258 @@ public class ExportChartImageDialogViewModelTests
             s => s.ExportToFileAsync(It.IsAny<string>(), It.IsAny<byte[]>()),
             Times.Never);
     }
+    private static (ExportChartImageDialogViewModel Vm, Mock<IChartImageExportService> Export) CreateIr03SaveSut(
+        IChartSettingsManager settings, IDialogService dialog, bool withIndicator = false,
+        Func<Task>? beforeRender = null, Func<Task>? afterWrite = null)
+    {
+        var f = StockAnalyzer.Avalonia.Tests.Services.ChartImageExportServiceTests.CreateIr03Fixture(withIndicator);
+        var actual = new ChartImageExportService();
+        var export = new Mock<IChartImageExportService>();
+        export.Setup(s => s.RenderChartImageAsync(
+                It.IsAny<ChartDataSnapshot>(), It.IsAny<ChartLayoutContext>(), It.IsAny<ICoordinateTransform>(),
+                It.IsAny<ChartImageExportOptions>(), It.IsAny<IThemeManager>(), It.IsAny<ChartObjectManager>(),
+                It.IsAny<IChartRenderer>(), It.IsAny<IChartRenderConfig>(), It.IsAny<ChartType>(),
+                It.IsAny<RulerRenderer>(), It.IsAny<ChartImageMetadata>()))
+            .Returns(async (ChartDataSnapshot snapshot, ChartLayoutContext layout, ICoordinateTransform transform,
+                ChartImageExportOptions options, IThemeManager theme, ChartObjectManager manager,
+                IChartRenderer renderer, IChartRenderConfig config, ChartType chartType,
+                RulerRenderer ruler, ChartImageMetadata metadata) =>
+            {
+                if (beforeRender != null) await beforeRender();
+                return await actual.RenderChartImageAsync(snapshot, layout, transform, options, theme,
+                    manager, renderer, config, chartType, ruler, metadata);
+            });
+        export.Setup(s => s.ExportToFileAsync(It.IsAny<string>(), It.IsAny<byte[]>()))
+            .Returns(async (string path, byte[] bytes) =>
+            {
+                bool result = await actual.ExportToFileAsync(path, bytes);
+                if (afterWrite != null) await afterWrite();
+                return result;
+            });
+        // No rendered controls or asynchronous Bitmap updates in these command-only checks.
+        export.Setup(s => s.RenderChartPreviewAsync(
+                It.IsAny<ChartDataSnapshot>(), It.IsAny<ChartLayoutContext>(), It.IsAny<ICoordinateTransform>(),
+                It.IsAny<ChartImageExportOptions>(), It.IsAny<IThemeManager>(), It.IsAny<ChartObjectManager>(),
+                It.IsAny<IChartRenderer>(), It.IsAny<IChartRenderConfig>(), It.IsAny<ChartType>(),
+                It.IsAny<RulerRenderer>(), It.IsAny<ChartImageMetadata>(), It.IsAny<int>()))
+            .ReturnsAsync(Array.Empty<byte>());
+        // The real indicator service calculates its image, but preview requests return no bytes here.
+        var indicator = new Mock<IIndicatorImageExportService>();
+        indicator.Setup(s => s.RenderSingleIndicatorImageAsync(
+                It.IsAny<ChartDataSnapshot>(), It.IsAny<ChartLayoutContext>(), It.IsAny<ICoordinateTransform>(),
+                It.IsAny<CoreIndicatorSettings>(), It.IsAny<ChartImageExportOptions>(), It.IsAny<IThemeManager>(),
+                It.IsAny<IChartRenderConfig>(), It.IsAny<ChartType>(), It.IsAny<ChartImageMetadata>(),
+                It.IsAny<int?>(), It.IsAny<CancellationToken>()))
+            .Returns((ChartDataSnapshot snapshot, ChartLayoutContext layout, ICoordinateTransform transform,
+                CoreIndicatorSettings setting, ChartImageExportOptions options, IThemeManager theme,
+                IChartRenderConfig config, ChartType chartType, ChartImageMetadata metadata,
+                int? previewWidth, CancellationToken ct) => previewWidth.HasValue
+                    ? Task.FromResult(Array.Empty<byte>())
+                    : actual.RenderSingleIndicatorImageAsync(snapshot, layout, transform, setting, options,
+                        theme, config, chartType, metadata, null, ct));
+        var vm = new ExportChartImageDialogViewModel(f.Snapshot, f.Layout, f.Transform,
+            new ChartObjectManager(), new CandleStickRenderer(), f.Config, ChartType.Candlestick,
+            new RulerRenderer(), f.Theme, export.Object, dialog, new Mock<ITemplateService>().Object,
+            "IR03", "Fixture", "Daily", chartSettingsManager: settings, indicatorExportService: indicator.Object);
+        return (vm, export);
+    }
+
+    [Theory]
+    [InlineData(ChartExportTargetMode.FullChart, "fresh")]
+    [InlineData(ChartExportTargetMode.FullChart, "refuse")]
+    [InlineData(ChartExportTargetMode.FullChart, "overwrite")]
+    [InlineData(ChartExportTargetMode.SelectedIndicator, "fresh")]
+    [InlineData(ChartExportTargetMode.SelectedIndicator, "refuse")]
+    [InlineData(ChartExportTargetMode.SelectedIndicator, "overwrite")]
+    public async Task Ir03_SaveCommand_CommitsOnlyRequestedImageAndSeparatePreference(
+        ChartExportTargetMode mode, string operation)
+    {
+        using var work = StockAnalyzer.Avalonia.Tests.Services.ChartImageExportServiceTests.Ir03Directory.Create(
+            mode + "_" + operation);
+        string directory = work.DirectoryPath;
+        string output = Path.Combine(directory, "output");
+        string preferences = Path.Combine(directory, "preferences", "user_chart_settings.json");
+        Directory.CreateDirectory(output);
+        var settings = new ChartSettingsManager(preferences);
+        await settings.EnsureLoadedAsync();
+        byte[] initialPreferences = await File.ReadAllBytesAsync(preferences);
+        int preferenceUpdates = 0;
+        settings.SettingsChanged += () => preferenceUpdates++;
+        var dialog = new Mock<IDialogService>();
+        dialog.Setup(d => d.ShowConfirmationAsync(It.IsAny<string>(), It.IsAny<string>()))
+            .ReturnsAsync(operation == "overwrite");
+        var (vm, export) = CreateIr03SaveSut(settings, dialog.Object, withIndicator: true);
+        using (vm)
+        {
+            vm.SaveDirectory = output;
+            vm.FileName = "requested";
+            vm.SelectedTargetMode = mode;
+            vm.SelectedSizeMode = ChartExportSizeMode.Custom;
+            vm.CustomSizingMode = ChartExportCustomSizingMode.Free;
+            vm.CustomWidth = 800;
+            vm.CustomHeight = 483;
+            vm.IncludeVisualHeader = false;
+            vm.EmbedFileMetadata = false;
+            bool? closed = null;
+            vm.RequestClose = result => closed = result;
+            byte[] original = [12, 34, 56, 78];
+            if (operation != "fresh") await File.WriteAllBytesAsync(vm.FilePath, original);
+            Assert.Equal(operation == "fresh" ? 0 : 1, Directory.GetFiles(output).Length);
+            Assert.Equal(initialPreferences, await File.ReadAllBytesAsync(preferences));
+            await vm.SaveCommand.ExecuteAsync(null).WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.Equal(new[] { vm.FilePath }, Directory.GetFiles(output));
+            bool accepted = operation != "refuse";
+            Assert.Equal(accepted ? 1 : 0, preferenceUpdates);
+            Assert.True(File.Exists(preferences));
+            export.Verify(s => s.ExportToFileAsync(vm.FilePath, It.IsAny<byte[]>()),
+                accepted ? Times.Once() : Times.Never());
+            if (accepted)
+            {
+                Assert.True(closed);
+                using var png = global::SkiaSharp.SKBitmap.Decode(vm.FilePath);
+                Assert.NotNull(png);
+                Assert.Equal(800, png.Width);
+                Assert.Equal(483, png.Height);
+                Assert.Equal(new[] { preferences }, Directory.GetFiles(Path.GetDirectoryName(preferences)!));
+                Assert.Equal(2, Directory.GetFiles(directory, "*", SearchOption.AllDirectories).Length);
+            }
+            else
+            {
+                Assert.Null(closed);
+                Assert.Equal(original, await File.ReadAllBytesAsync(vm.FilePath));
+                Assert.Equal(initialPreferences, await File.ReadAllBytesAsync(preferences));
+                Assert.Equal(2, Directory.GetFiles(directory, "*", SearchOption.AllDirectories).Length);
+            }
+            if (work.KeepEvidence)
+                await File.WriteAllTextAsync(Path.Combine(directory, "observations.txt"),
+                    $"mode={mode}; operation={operation}; imagesBefore={(operation == "fresh" ? 0 : 1)}; imagesAfter=1; preferencesBefore=1; preferencesAfter=1; preferenceSaveEvents={preferenceUpdates}; retainedStaging=0");
+            dialog.Verify(d => d.ShowConfirmationAsync(It.IsAny<string>(), It.IsAny<string>()),
+                operation == "fresh" ? Times.Never() : Times.Once());
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Ir03_CancelBeforeWriteOrAfterCommit_PreservesActualCommitBoundary(bool afterCommit)
+    {
+        using var work = StockAnalyzer.Avalonia.Tests.Services.ChartImageExportServiceTests.Ir03Directory.Create(
+            afterCommit ? "cancel_after_commit" : "cancel_before_write");
+        string directory = work.DirectoryPath;
+        string preferences = Path.Combine(directory, "preferences", "user_chart_settings.json");
+        var settings = new ChartSettingsManager(preferences);
+        await settings.EnsureLoadedAsync();
+        byte[] initialPreferences = await File.ReadAllBytesAsync(preferences);
+        var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task Gate()
+        {
+            entered.TrySetResult(true);
+            await release.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        var (vm, export) = CreateIr03SaveSut(settings, new Mock<IDialogService>().Object,
+            beforeRender: afterCommit ? null : Gate, afterWrite: afterCommit ? Gate : null);
+        using (vm)
+        {
+            vm.SaveDirectory = directory;
+            vm.FileName = "requested";
+            vm.IncludeVisualHeader = false;
+            // In the real dialog, a close request disposes the view model.
+            vm.RequestClose = _ => vm.Dispose();
+            Assert.Equal(new[] { preferences }, Directory.GetFiles(directory, "*", SearchOption.AllDirectories));
+            var save = vm.SaveCommand.ExecuteAsync(null);
+            try
+            {
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Equal(afterCommit, File.Exists(vm.FilePath));
+                vm.CancelCommand.Execute(null);
+            }
+            finally { release.TrySetResult(true); }
+            await save.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(initialPreferences, await File.ReadAllBytesAsync(preferences));
+            Assert.Equal(afterCommit ? 2 : 1, Directory.GetFiles(directory, "*", SearchOption.AllDirectories).Length);
+            export.Verify(s => s.ExportToFileAsync(It.IsAny<string>(), It.IsAny<byte[]>()),
+                afterCommit ? Times.Once() : Times.Never());
+            if (work.KeepEvidence)
+                await File.WriteAllTextAsync(Path.Combine(directory, "observations.txt"),
+                    $"afterCommit={afterCommit}; imagesBefore=0; imagesAfter={(afterCommit ? 1 : 0)}; preferencesBefore=1; preferencesAfter=1; preferenceBytesUnchanged=true; retainedStaging=0");
+            if (afterCommit)
+            {
+                using var image = global::SkiaSharp.SKBitmap.Decode(vm.FilePath);
+                Assert.NotNull(image);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Ir03_RepeatedUiCommandAttempt_IsDisabledWhileFirstSaveIsInFlight()
+    {
+        using var work = StockAnalyzer.Avalonia.Tests.Services.ChartImageExportServiceTests.Ir03Directory.Create("repeated_command");
+        string directory = work.DirectoryPath;
+        string preferences = Path.Combine(directory, "preferences", "user_chart_settings.json");
+        var settings = new ChartSettingsManager(preferences);
+        await settings.EnsureLoadedAsync();
+        var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (vm, export) = CreateIr03SaveSut(settings, new Mock<IDialogService>().Object,
+            beforeRender: async () =>
+            {
+                entered.TrySetResult(true);
+                await release.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            });
+        using (vm)
+        {
+            vm.SaveDirectory = directory;
+            vm.FileName = "requested";
+            vm.RequestClose = _ => { };
+            var first = vm.SaveCommand.ExecuteAsync(null);
+            try
+            {
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.True(vm.IsExporting);
+                Assert.False(vm.SaveCommand.CanExecute(null));
+                // Avalonia's command route checks CanExecute. Direct ExecuteAsync bypass is not a UI click.
+                if (vm.SaveCommand.CanExecute(null)) vm.SaveCommand.Execute(null);
+                Assert.False(File.Exists(vm.FilePath));
+            }
+            finally { release.TrySetResult(true); }
+            await first.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.False(vm.IsExporting);
+            Assert.True(vm.SaveCommand.CanExecute(null));
+            export.Verify(s => s.ExportToFileAsync(vm.FilePath, It.IsAny<byte[]>()), Times.Once());
+            Assert.Equal(2, Directory.GetFiles(directory, "*", SearchOption.AllDirectories).Length);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Ir03_AllSizeModes_KeepExactExistingGeometryContract(bool header)
+    {
+        var (vm, _) = CreateIr03SaveSut(new FakeChartSettingsManager(), new Mock<IDialogService>().Object);
+        using (vm)
+        {
+            vm.IncludeVisualHeader = header;
+            int baseHeight = header ? 371 : 319;
+            vm.SelectedSizeMode = ChartExportSizeMode.CurrentWindow;
+            Assert.Equal((441, baseHeight, 1f), vm.CalculateOutputDimensions());
+            foreach (var preset in new[]
+            {
+                (ChartExportSizeMode.Preset1280x720, 1280, 720),
+                (ChartExportSizeMode.Preset1920x1080, 1920, 1080),
+                (ChartExportSizeMode.Preset3840x2160, 3840, 2160)
+            })
+            {
+                vm.SelectedSizeMode = preset.Item1;
+                double scale = Math.Min(preset.Item2 / 441.0, preset.Item3 / (double)baseHeight);
+                Assert.Equal(((int)Math.Round(441 * scale), (int)Math.Round(baseHeight * scale), (float)scale),
+                    vm.CalculateOutputDimensions());
+            }
+            vm.SelectedSizeMode = ChartExportSizeMode.Custom;
+            vm.CustomSizingMode = ChartExportCustomSizingMode.Free;
+            vm.CustomWidth = 800;
+            vm.CustomHeight = 483;
+            Assert.Equal((800, 483, 1f), vm.CalculateOutputDimensions());
+        }
+    }
 }

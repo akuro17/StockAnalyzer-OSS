@@ -740,4 +740,220 @@ public class ChartImageExportServiceTests
         Assert.Equal((byte)255, bitmap.GetPixel(0, 0).Alpha);
         Assert.Equal((byte)255, bitmap.GetPixel(0, bitmap.Height - 1).Alpha);
     }
+    // IR03: real, pinned non-last bullish/bearish candles; the neutral bar is not a body-color oracle.
+    internal static (ChartDataSnapshot Snapshot, ChartLayoutContext Layout, GenericCoordinateTransform Transform,
+        CandlestickRenderConfig Config, ThemeManager Theme) CreateIr03Fixture(bool withIndicator = false)
+    {
+        var candles = new List<CoreCandleData>();
+        for (int i = 0; i < 8; i++)
+        {
+            decimal open = 100m;
+            decimal close = i == 3 ? 100m : (i % 2 == 0 ? 90m : 110m);
+            candles.Add(new CoreCandleData(new DateTime(2026, 1, 1).AddDays(i),
+                open, 120m, 80m, close, 1000));
+        }
+        var settings = new List<CoreIndicatorSettings>();
+        var results = new Dictionary<string, StockAnalyzer.Core.Models.Indicators.IIndicatorResult>();
+        if (withIndicator)
+        {
+            var indicator = StockAnalyzer.Core.Models.Indicators.IndicatorFactory.CreateStatic(
+                IndicatorType.SMA, new StockAnalyzer.Core.Models.Parameters.CoreSmaParameter { Period = 2 });
+            Assert.NotNull(indicator);
+            var setting = indicator!.GetDefaultSettings();
+            setting.Id = "ir03_sma2";
+            setting.IsEnabled = true;
+            setting.IsOverlay = true;
+            settings.Add(setting);
+            results.Add(setting.Id, indicator.Calculate(candles));
+        }
+        var snapshot = new ChartDataSnapshot(candles: candles, symbol: "IR03", timeframe: "Daily",
+            indicatorSettings: settings, indicatorResults: results, startIndex: 0, count: candles.Count,
+            visibleCandleCount: candles.Count);
+        var layout = ChartLayoutService.CreateLayout(new Rect(0, 0, 441, 319), ChartType.Candlestick,
+            settings, false, true);
+        var transform = ChartExportTransformHelper.CreateExportTransform(layout, snapshot, ChartType.Candlestick,
+            candles, false, true, PriceScaleType.Linear);
+        var (_, _, _, template) = CreateTestContext();
+        var theme = new ThemeManager();
+        var config = ((CandlestickRenderConfig)template) with
+        {
+            ThemeManager = theme, Transform = transform, VisibleCandleCount = candles.Count,
+            BullishColor = IndicatorColor.FromRgb(41, 193, 117),
+            BearishColor = IndicatorColor.FromRgb(211, 57, 89),
+            NeutralColor = IndicatorColor.FromRgb(71, 99, 171)
+        };
+        return (snapshot, layout, transform, config, theme);
+    }
+
+    internal sealed class Ir03Directory : IDisposable
+    {
+        private readonly DirectoryInfo _directory;
+        private readonly string? _cleanupRoot;
+
+        private Ir03Directory(DirectoryInfo directory, string? cleanupRoot)
+        {
+            _directory = directory;
+            _cleanupRoot = cleanupRoot;
+        }
+
+        public string DirectoryPath => _directory.FullName;
+        public bool KeepEvidence => _cleanupRoot is null;
+
+        public static Ir03Directory Create(string scenario)
+        {
+            string prefix = "ir03_" + scenario + "_";
+            string? evidenceRoot = Environment.GetEnvironmentVariable("SA_IR03_EVIDENCE_DIR");
+            if (string.IsNullOrWhiteSpace(evidenceRoot))
+            {
+                string tempRoot = Path.GetFullPath(Path.GetTempPath());
+                return new Ir03Directory(Directory.CreateTempSubdirectory(prefix), tempRoot);
+            }
+
+            if (!Path.IsPathFullyQualified(evidenceRoot))
+                throw new ArgumentException("IR03 evidence retention requires an absolute directory.");
+            var retained = Directory.CreateDirectory(
+                Path.Combine(Path.GetFullPath(evidenceRoot), prefix + Guid.NewGuid().ToString("N")));
+            return new Ir03Directory(retained, cleanupRoot: null);
+        }
+
+        public void Dispose()
+        {
+            if (_cleanupRoot is null) return;
+            // Cleanup is restricted to the one immediate child atomically created for this test.
+            if (Path.GetRelativePath(_cleanupRoot, DirectoryPath) != _directory.Name)
+                throw new IOException("Refusing to clean an IR03 directory outside its temporary root.");
+            RemoveOwnedTree(_directory);
+        }
+
+        private static void RemoveOwnedTree(DirectoryInfo directory)
+        {
+            if (!directory.Exists) return;
+            RejectReparsePoint(directory);
+            foreach (var entry in directory.EnumerateFileSystemInfos())
+            {
+                RejectReparsePoint(entry);
+                if (entry is DirectoryInfo child)
+                    RemoveOwnedTree(child);
+                else
+                    entry.Delete();
+            }
+            directory.Delete(); // Never recursively delete a parent or follow a linked entry.
+        }
+
+        private static void RejectReparsePoint(FileSystemInfo entry)
+        {
+            if ((File.GetAttributes(entry.FullName) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("Refusing to follow a reparse point while cleaning an IR03 fixture.");
+        }
+    }
+
+    public static IEnumerable<object[]> Ir03RasterCases()
+    {
+        foreach (var size in new[] { "current", "custom", "fhd" })
+        foreach (var header in new[] { false, true })
+        foreach (var theme in new[] { "current", "dark", "light", "override" })
+            yield return new object[] { size, header, theme };
+    }
+
+    [Theory]
+    [MemberData(nameof(Ir03RasterCases))]
+    public async Task Ir03_PreviewAndSavedPng_PreserveExactDimensionsAndConfiguredBodyInteriors(
+        string size, bool header, string themeName)
+    {
+        var f = CreateIr03Fixture();
+        var originalTheme = f.Theme.CurrentTheme;
+        var originalLayout = f.Layout.TotalBounds;
+        var first = f.Snapshot.Candles[1];
+        var second = f.Snapshot.Candles[2];
+        var point1 = new ChartPoint(first.Timestamp, (first.Open + first.Close) / 2);
+        var point2 = new ChartPoint(second.Timestamp, (second.Open + second.Close) / 2);
+        var originalPoint1 = f.Transform.ChartToScreen(point1);
+        var originalPoint2 = f.Transform.ChartToScreen(point2);
+        var originalMetadata = f.Transform.Metadata;
+        double totalHeight = 319 + (header ? 52 : 0);
+        double fit = Math.Min(1920.0 / 441, 1080 / totalHeight);
+        int width = size == "custom" ? 800 : size == "fhd" ? (int)Math.Round(441 * fit) : 441;
+        int height = size == "custom" ? 483 : size == "fhd" ? 1080 : (int)totalHeight;
+        float fullScale = size == "fhd" ? (float)fit : 1f;
+        var options = new ChartImageExportOptions
+        {
+            Format = ImageExportFormat.Png, IncludeVisualHeader = header, EmbedFileMetadata = false,
+            IncludeCrosshair = false, UseTransparentBackground = false, Scale = fullScale,
+            CustomWidth = size == "custom" ? 800 : null,
+            CustomHeight = size == "custom" ? 483 : null,
+            ThemeMode = themeName == "current" ? ChartImageExportThemeMode.Current
+                : themeName == "light" ? ChartImageExportThemeMode.Light : ChartImageExportThemeMode.Dark,
+            OverrideThemeColors = themeName == "override" ? ThemeColors.Light with
+            {
+                ChartBackground = IndicatorColor.FromRgb(237, 226, 199),
+                Bullish = IndicatorColor.FromRgb(255, 0, 255),
+                Bearish = IndicatorColor.FromRgb(0, 255, 255)
+            } : null
+        };
+        using var work = Ir03Directory.Create(size + "_" + header + "_" + themeName);
+        string directory = work.DirectoryPath;
+        var sut = new ChartImageExportService();
+        using var renderer = new CandleStickRenderer();
+        using var ruler = new RulerRenderer();
+        var manager = new ChartObjectManager();
+        var metadata = new ChartImageMetadata { Symbol = "IR03", GeneratedAt = new DateTime(2026, 1, 9) };
+        var preview = await sut.RenderChartPreviewAsync(f.Snapshot, f.Layout, f.Transform, options,
+            f.Theme, manager, renderer, f.Config, ChartType.Candlestick, ruler, metadata, 300);
+        var full = await sut.RenderChartImageAsync(f.Snapshot, f.Layout, f.Transform, options,
+            f.Theme, manager, renderer, f.Config, ChartType.Candlestick, ruler, metadata);
+        string target = Path.Combine(directory, "chart.png");
+        Assert.True(await sut.ExportToFileAsync(target, full));
+        var saved = await File.ReadAllBytesAsync(target);
+        Assert.Equal(full, saved);
+        Assert.Equal(new[] { target }, Directory.GetFiles(directory));
+
+        var sampleLayout = size == "custom"
+            ? ChartLayoutService.CreateLayout(new Rect(0, 0, 800, 483 - (header ? 52 : 0)),
+                ChartType.Candlestick, f.Snapshot.IndicatorSettings, false, true,
+                f.Layout.MarginTop, f.Layout.MarginBottom, f.Layout.MarginRight, f.Layout.MarginLeft)
+            : f.Layout;
+        var sampleTransform = size == "custom"
+            ? ChartExportTransformHelper.CreateExportTransform(sampleLayout, f.Snapshot, ChartType.Candlestick,
+                f.Snapshot.Candles, false, true, PriceScaleType.Linear)
+            : f.Transform;
+        var colors = new[] { new global::SkiaSharp.SKColor(41, 193, 117, 255),
+            new global::SkiaSharp.SKColor(211, 57, 89, 255) };
+        var points = new[] { point1, point2 };
+        var observations = new List<string>();
+        void Check(byte[] bytes, int expectedWidth, int expectedHeight, float scale, string kind)
+        {
+            using var bitmap = global::SkiaSharp.SKBitmap.Decode(bytes);
+            Assert.NotNull(bitmap);
+            Assert.Equal(expectedWidth, bitmap.Width);
+            Assert.Equal(expectedHeight, bitmap.Height);
+            for (int i = 0; i < points.Length; i++)
+            {
+                var local = sampleTransform.ChartToScreen(points[i]);
+                int x = (int)Math.Floor((local.X + sampleLayout.ChartArea.Left) * scale);
+                int y = (int)Math.Floor((local.Y + sampleLayout.ChartArea.Top + (header ? 52 : 0)) * scale);
+                // A 3x3 interior patch, not a whole-image color histogram or the wick/last candle.
+                for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++)
+                    Assert.Equal(colors[i], bitmap.GetPixel(x + dx, y + dy));
+                observations.Add($"{kind}: {bitmap.Width}x{bitmap.Height}; bar={i + 1}; x={x}; y={y}; expected=actual={colors[i]}");
+            }
+        }
+        Check(saved, width, height, fullScale, "saved");
+        double ratio = Math.Min(1.0, 300.0 / width);
+        Check(preview, (int)Math.Round(width * ratio), (int)Math.Round(height * ratio),
+            (float)(fullScale * ratio), "preview");
+        Assert.Equal(originalPoint1, f.Transform.ChartToScreen(point1));
+        Assert.Equal(originalPoint2, f.Transform.ChartToScreen(point2));
+        Assert.Equal(originalMetadata, f.Transform.Metadata);
+        Assert.Equal(originalLayout, f.Layout.TotalBounds);
+        Assert.Same(originalTheme, f.Theme.CurrentTheme);
+        Assert.Same(f.Transform, f.Config.Transform);
+        Assert.Equal(0, f.Snapshot.StartIndex);
+        Assert.Equal(8, f.Snapshot.Candles.Count);
+        if (work.KeepEvidence)
+        {
+            await File.WriteAllBytesAsync(Path.Combine(directory, "preview.evidence"), preview);
+            await File.WriteAllLinesAsync(Path.Combine(directory, "observations.txt"), observations);
+        }
+    }
 }

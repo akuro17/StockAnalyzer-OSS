@@ -42,6 +42,7 @@ internal static class McpToolsetCatalog
                 "sa_get_active_workspace",
                 "sa_evaluate_expressions",
                 "sa_list_result_handles",
+                GetResultPageTool.ToolName,
                 "sa_list_edinet_filings",
                 "sa_query_company_master",
                 "sa_list_index_constituents",

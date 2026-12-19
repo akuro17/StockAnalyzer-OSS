@@ -49,6 +49,12 @@ public partial class NoteEditorViewModel : ViewModelBase
         ? Services.LocalizationManager.Instance["Note_ReadOnlyBanner"]
         : _storageGate.DisabledToolTip;
 
+    internal void NotifyWriteAccessChanged()
+    {
+        SaveCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(StorageDisabledToolTip));
+    }
+
     /// <summary>Soft warning displayed when the UTF-8 body byte count reaches <see cref="BodySoftWarningUtf8Bytes"/> (saving remains allowed).</summary>
     [ObservableProperty]
     private string? _bodyLengthWarningMessage;

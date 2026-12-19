@@ -111,7 +111,7 @@ internal sealed class CalculateChartSeriesTool : IMcpTool
     public string? ExampleArgumentsJson => "{\"symbol\":\"7203-T\",\"timeFrame\":\"D1\",\"chartType\":\"HeikinAshi\",\"outputTailCount\":200}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .String(SymbolArgument, "Ticker symbol ('.' == '-', e.g. 7203-T).", required: true)
+        .String(SymbolArgument, SymbolResolver.TickerDescription, required: true)
         .String(TimeFrameArgument, $"Bar timeframe ({ToolArgs.SupportedTimeFrameNames}).", required: true, allowedValues: Enum.GetNames<TimeFrame>())
         .String(ChartTypeArgument, $"Target chart type ({string.Join(", ", SupportedChartTypes)}).", required: true, allowedValues: SupportedChartTypes)
         .String(EndDateArgument, $"Inclusive end date ({ToolJson.DateFormat}).")

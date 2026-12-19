@@ -1,4 +1,5 @@
 # SMC Order Block (`SmcOrderBlock`) — Strict Formal Specification (v3.0)
+[Canonical SMC specification revision](SMC_SPEC_VERSION.md)
 
 - **Category**: `Market Structure`
 - **IndicatorType**: `SmcOrderBlock` (Display: `"SMC Order Block"`)

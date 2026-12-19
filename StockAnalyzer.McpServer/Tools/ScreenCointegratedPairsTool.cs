@@ -50,11 +50,11 @@ internal sealed class ScreenCointegratedPairsTool : IMcpStagedResultTool
             .Number(
                 "bhFdrAlpha",
                 FormattableString.Invariant(
-                    $"Nominal alpha for exploratory BH and optional frozen-family BY numerical labels, strictly in (0, 1). Default {PairTradingDefaults.DefaultBhFdrAlpha}."))
+                    $"Nominal alpha for exploratory BH/optional frozen-family BY labels (0<alpha<1). Default {PairTradingDefaults.DefaultBhFdrAlpha}."))
             .Boolean("requireSameSector", "When true, restrict candidate pairs to matching sector metadata. Default true.")
-            .Boolean("strictPriceBasis", "When true, fail if signal and accounting price bases cannot be verified without fallback. Default false.")
-            .Boolean("includeFrozenByDiagnostics", "When true, return a separate fixed-family Benjamini-Yekutieli numerical diagnostic without an FDR guarantee. Default false.")
-            .String("marketProfileId", "Optional market profile override (e.g. JPX_TSE, US_EQUITIES).")
+            .Boolean("strictPriceBasis", PairTradingMcpMapper.StrictPriceBasisDescription)
+            .Boolean("includeFrozenByDiagnostics", "Add separate fixed-family Benjamini-Yekutieli diagnostic (no FDR guarantee). Default false.")
+            .String("marketProfileId", PairTradingMcpMapper.MarketProfileDescription)
             .Integer(
                 "maxReturnedPairs",
                 FormattableString.Invariant(
@@ -62,7 +62,7 @@ internal sealed class ScreenCointegratedPairsTool : IMcpStagedResultTool
                 defaultValue: _limits.MaxPairScreenReturnedCandidates,
                 minimum: 1,
                 maximum: _limits.MaxPairScreenReturnedCandidates)
-            .Boolean("storeResult", "When true, store the screening response in the in-memory LRU cache and return resultHandleId. Default false.")
+            .Boolean("storeResult", "Store retained screen in memory (LRU), return resultHandleId. Default false.")
             .Integer(
                 SeriesOutputOptions.DecimalPlacesArgument,
                 SeriesOutputOptions.DecimalPlacesDescription("output numbers", _compactDefaults),

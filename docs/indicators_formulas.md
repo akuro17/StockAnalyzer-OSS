@@ -3706,6 +3706,14 @@ definition:
 
 ## Hilbert Transform
 
+Main/InPhase/Quadrature compatibility reference: **v1 (IR01, 2026-12-19)**.
+The exact current-behavior recurrence, numerical operation order, initial conditions,
+guards and public API boundaries are in existing resources
+[104](formula_code_reference_policy.md#indicators_formulas_resource_104),
+[105](formula_code_reference_policy.md#indicators_formulas_resource_105), and
+[106](formula_code_reference_policy.md#indicators_formulas_resource_106).
+This documents the existing algorithm, not a replacement by another Hilbert variant.
+
 ```yaml
 id: indicators_formulas_0212
 kind: formula
@@ -3726,16 +3734,16 @@ scope: Hilbert Transform / Formulas
 definition:
   items:
   - step: '1.'
-    subject: Smooth Typical Price $P_t = (High+Low+Close)/3$ with a 4-bar WMA
-    value: $Smooth_t = (4P_t+3P_{t-1}+2P_{t-2}+P_{t-3})/10$
+    subject: Select the configured PriceSource (Typical is the default, not a fixed input).
+    value: Apply the four-bar smoother with the segment-start conditions in resource 104.
   - step: '2.'
-    value: Computes adaptive amplitude correction $AmpCorr_t = 0.075 \cdot Period_{t-1} + 0.54$.
+    value: Compute adaptive amplitude correction from the previous first-stage period.
   - step: '3.'
-    value: Computes Detrender/Q1/I1/jI/jQ using a 7-tap Hilbert FIR filter (coefficients $a=0.0962$, $b=0.5769$).
+    value: Compute the selected Detrender and the exact FIR taps and I1 delay in resource 104.
   - step: '4.'
-    value: 'Computes the analytic signal with front-end smoothing (0.2/0.8) - $I2_t = 0.2(I1_t-jQ_t)+0.8 I2_{t-1}$, $Q2_t = 0.2(Q1_t+jI_t)+0.8 Q2_{t-1}$'
+    value: Compute the analytic signal with the specified front-end smoothing.
   - step: '5.'
-    value: Computes instantaneous phase with the Homodyne Discriminator (complex correlation) and applies back-end smoothing (0.2/0.8).
+    value: Compute Re/Im using the previous I/Q before assignment, then smooth Re/Im.
 ```
 
 [indicators_formulas_resource_104](formula_code_reference_policy.md#indicators_formulas_resource_104)
@@ -3747,11 +3755,11 @@ scope: Hilbert Transform / Formulas
 definition:
   items:
   - step: '6.'
-    value: When $\Delta Phase_t > 0.001$, $RawPeriod_t = 2\pi / \Delta Phase_t$; otherwise, retains the previous value.
+    value: Apply the magnitude guard and positive atan2-angle test in resource 104, retaining the previous period when guarded.
   - step: '7.'
-    value: Clamps in order by the Ehlers ratio rate limiter ($0.67\times$ ~ $1.5\times$ prevPeriod), `DeltaLimit` absolute clamp ($prevPeriod \pm DeltaLimit$), and `MinPeriod`/`MaxPeriod`.
+    value: Apply ratio, absolute DeltaLimit and MinPeriod/MaxPeriod clamps in the exact order in resource 105.
   - step: '8.'
-    value: Computes the final output using 2-stage exponential smoothing.
+    value: Apply the two EMA stages and update PrevPeriod from the first stage, as specified in resources 105-106.
 ```
 
 [indicators_formulas_resource_105](formula_code_reference_policy.md#indicators_formulas_resource_105)
@@ -3801,21 +3809,19 @@ definition:
     clauses:
     - fact: 'Enum `HilbertDetrendMode` that selects the Detrender ($Detrender_t$) in step 3. Default is `FirDetrender` (step 3 above, results identical to conventional). All 3 modes are causal (use only past bars).'
   - subject: FirDetrender
-    value: Multiplies the 7-tap FIR from step 3 ($a=0.0962$, $b=0.5769$) by $AmpCorr_t$. Valid from $t \ge 6$, 0 for previous bars.
+    value: The default FIR detrender uses the amplitude correction; exact taps and initial zeros are in resource 104.
   - subject: Wma4
     clauses:
-    - fact: $Detrender_t = P_t - Smooth_t$ ($Smooth_t$ is the 4-bar WMA from step 1). Valid from $t \ge 3$, 0 for previous bars.
-    - fact: Does not multiply by $AmpCorr_t$ ($AmpCorr$ is an amplitude correction specific to the 7-tap FIR).
+    - fact: Uses price minus the four-bar smoother, with initial zeros as defined in resource 104.
+    - fact: Does not apply amplitude correction at the detrender stage.
   - subject: HighPass
     clauses:
-    - fact: 'Ehlers 2-pole high-pass. Cutoff period $P_c = \max(4, \text{DefaultPeriod})$, $\theta = 0.707 \cdot 2\pi / P_c$, $\alpha = (\cos\theta + \sin\theta - 1)/\cos\theta$.'
-    - fact: '$c_0 = (1-\alpha/2)^2$, $c_1 = 2(1-\alpha)$, $c_2 = (1-\alpha)^2$, $Detrender_t = c_0 (P_t - 2P_{t-1} + P_{t-2}) + c_1 Detrender_{t-1} - c_2 Detrender_{t-2}$. Input is raw price $P_t$ (not smoothed). Valid from $t \ge 2$, 0 for previous bars. Does not multiply by $AmpCorr_t$.'
-    - fact: 'The coefficients are computed once in `double` ($\cos$, $\sin$) and converted back to `decimal` with `IndicatorCalculationHelper.ToDecimalOrNull` (dimensionless filter coefficients, the double exception of the project rules). The recurrence itself is `decimal`.'
-    - fact: 'Unreachable guard - when $\alpha$ is non-finite or $|\cos\theta| < 10^{-9}$, uses $\alpha = 0.07$ (equivalent to a cutoff period of approximately 61 bars). For $P_c \ge 4$, values are at least $\cos\theta \approx 0.44$ and do not degenerate, so $\alpha = 0.07$ is a defensive value rather than a design value. Fallback coefficients are computed from $\alpha = 0.07$ using only `decimal` arithmetic with the same formulas ($c_0, c_1, c_2$) without adding new constants.'
+    - fact: Uses the raw selected price and a fixed cutoff from the clamped seed, with no detrender amplitude correction.
+    - fact: Resource 104 specifies coefficient calculation, decimal narrowing, initial zeros and the defensive fallback. Subsequent FIR/IQ stages are shared by all modes.
   - subject: Output scale
     clauses:
-    - fact: '`Main` (dominant cycle period, number of bars) and Sine do not depend on amplitude scale (derived from phase ratios).'
-    - fact: '`InPhase` / `Quadrature` (as well as `Amplitude` / `Power` / `NormalizedInPhase` of `HilbertSampleResult`) have amplitude in price units, so the scale differs by DetrendMode (only `FirDetrender` is multiplied by $AmpCorr_t$). Do not compare values across modes.'
+    - fact: 'Main is derived from phase correlation, but the absolute magnitude guard and decimal rounding prevent a universal promise of exact amplitude or offset invariance. Each transformed input must be evaluated against the same reference independently.'
+    - fact: 'Public InPhase/Quadrature are price-native, not normalized, and their scale differs by DetrendMode. Do not compare their amplitudes across modes.'
   - subject: Warm-up
     value: Validity is determined by `WarmupBars` (default 50) regardless of DetrendMode. The initial transient of HighPass decays to approximately 1.2% of the initial value after 50 bars even at a cutoff period of 50.
 ```
@@ -3829,14 +3835,14 @@ scope: Hilbert Transform / Parameters
 definition:
   items:
   - subject: DefaultPeriod
-    value: Initial seed value and fallback period when invalid (default 14)
+    value: Initial seed (default 14), clamped by the facade. A guarded estimate retains the previous first-stage Period rather than resetting to this seed.
   - subject: MinPeriod
     value: Lower output clamp (default 6, Ehlers recommended value)
   - subject: MaxPeriod
     value: Upper output clamp (default 50, Ehlers recommended value)
   - subject: SmoothBeta
     clauses:
-    - fact: Smoothing coefficient of the final-stage cycle EMA (default 0.1).
+    - fact: Smoothing coefficient of the first cycle EMA (default 0.1). The second and final EMA uses the fixed coefficient specified in resource 106.
     - fact: Smaller values produce a slower and smoother response.
   - subject: DeltaLimit
     clauses:
@@ -3857,6 +3863,15 @@ definition:
 ```
 
 ### Output Series
+
+For nonempty input, all three output series share the exact input length. Each null
+is preserved and resets recurrence state and the 50-position null warmup. Local
+index 50 of each non-null segment is the first possible output. DynamicPeriods
+supplied to this facade is ignored. Main remains in bars on every timeframe.
+The public empty-series result has empty MainValues and no named series; the
+internal empty helper branch has a different Main-only shape. Public null input
+fails. Parameter validation, facade seed/delta adjustments and failure propagation
+are specified in resources 105-106; no exceptional-value fallback is newly promised.
 
 ```yaml
 id: indicators_formulas_0218

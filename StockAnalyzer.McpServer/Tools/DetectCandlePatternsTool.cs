@@ -54,14 +54,14 @@ internal sealed class DetectCandlePatternsTool : IMcpTool
         "{\"symbol\":\"7203-T\",\"timeFrame\":\"D1\",\"windowBars\":5,\"requireTrendContext\":true}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .String(SymbolArgument, "Ticker symbol; '.' and '-' are interchangeable (7203.T and 7203-T are the same).", required: true)
+        .String(SymbolArgument, SymbolResolver.TickerDescription, required: true)
         .String(TimeFrameArgument, $"Time frame of the bars ({ToolArgs.SupportedTimeFrameNames}).", required: true, allowedValues: Enum.GetNames<TimeFrame>())
-        .String(EndDateArgument, $"Last date to include ({ToolJson.DateFormat}). If specified, bars up to this date are evaluated.")
-        .Integer(LookbackArgument, $"Stored bars loaded up to endDate, newest last. Default and maximum {_limits.MaxCandlesPerRequest}.", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
+        .String(EndDateArgument, ToolJson.InclusiveEndDateDescription)
+        .Integer(LookbackArgument, $"Stored bars through endDate, newest last. Default/max {_limits.MaxCandlesPerRequest}.", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
         .Integer(WindowBarsArgument, $"Number of trailing bars to scan for candlestick patterns (1..{_limits.MaxOutputTailBars}). Default 1 (evaluates latest bar only).", defaultValue: 1, minimum: 1, maximum: _limits.MaxOutputTailBars)
-        .Boolean(ExcludePatternBarsArgument, "Exclude pattern constituent bars when computing local ATR and average body size volatility context. Default false.")
+        .Boolean(ExcludePatternBarsArgument, "Exclude pattern bars from local ATR/average-body volatility context. Default false.")
         .Boolean(RequireTrendContextArgument, "Require confirmed prior trend for reversal candlestick patterns to trigger. Default false.")
-        .Boolean(SymbolResolver.AllowUnregisteredArgument, "Accept a symbol that is not in the ticker list but has stored bars. Default false.")
+        .Boolean(SymbolResolver.AllowUnregisteredArgument, SymbolResolver.AllowUnregisteredStoredBarsDescription)
         .Build();
 
     /// <summary>

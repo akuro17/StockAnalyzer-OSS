@@ -75,10 +75,10 @@ internal sealed class DetectDivergencesTool : IMcpTool
         "{\"symbol\":\"7203-T\",\"timeFrame\":\"D1\",\"indicator\":\"RSI\",\"pivotOrder\":5,\"detectCrosses\":true,\"shortMaPeriod\":25,\"longMaPeriod\":75}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .String(SymbolArgument, "The symbol to test (a ticker from sa_list_tickers).", required: true)
+        .String(SymbolArgument, "Test ticker (sa_list_tickers).", required: true)
         .String(TimeFrameArgument, $"Time frame of the bars ({string.Join(", ", ReadOnlyGatewayContract.SupportedBacktestTimeFrames)}). Default D1.", allowedValues: Enum.GetNames<TimeFrame>())
-        .String(StartArgument, "First evaluated day, yyyy-MM-dd. Default: start of stored history.")
-        .String(EndArgument, "Last evaluated day, yyyy-MM-dd. Default: latest stored bar.")
+        .String(StartArgument, "First evaluated day (yyyy-MM-dd); default history start.")
+        .String(EndArgument, "Last evaluated day (yyyy-MM-dd); default latest bar.")
         .String(IndicatorArgument, "Indicator type to compare price against for divergence (e.g. RSI, MACD, Stochastics). Default RSI.")
         .FreeObject(IndicatorParametersArgument, "Optional parameters for the divergence indicator (e.g. {\"Period\": 14}).")
         .Integer(PivotOrderArgument, "Number of bars on each side to confirm a swing high/low (2..50). Default 5.", defaultValue: IndicatorDefaultConstants.DivergencePivotLookback, minimum: 2, maximum: 50)
@@ -86,7 +86,7 @@ internal sealed class DetectDivergencesTool : IMcpTool
         .Integer(ShortMaPeriodArgument, "Short-term moving average period for GC/DC (1..200). Default 25.", defaultValue: IndicatorDefaultConstants.CrossShortPeriod, minimum: 1, maximum: 200)
         .Integer(LongMaPeriodArgument, "Long-term moving average period for GC/DC (2..500). Default 75.", defaultValue: IndicatorDefaultConstants.CrossLongPeriod, minimum: 2, maximum: 500)
         .Integer(MaxEventsArgument, $"Most events to return. Default and maximum {_limits.MaxReturnedEvents}.", defaultValue: _limits.MaxReturnedEvents, minimum: 1, maximum: _limits.MaxReturnedEvents)
-        .Boolean(SymbolResolver.AllowUnregisteredArgument, "Accept a symbol that is not in the ticker list but has stored bars. Default false.")
+        .Boolean(SymbolResolver.AllowUnregisteredArgument, SymbolResolver.AllowUnregisteredStoredBarsDescription)
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

@@ -92,7 +92,7 @@ namespace StockAnalyzer.Avalonia.Tests.ViewModels;
 /// RollingMaxDrawdown, TreynorRatio, InformationRatio, TrackingError, RollingCovariance, TrimmedMA, WinsorizedMA, HuberMA, BiweightMA, GeometricMA, HarmonicMA, PolynomialRegression, NonlinearRegression,
 /// OneSampleTTest, TwoSampleTTest, KsTwoSampleTest, MannWhitneyUTest, KlDivergence: per type in the driver dialog 1 catalog line and one preview line per output and naming, in the source dialog 1 catalog
 /// line and 2 preview lines), with the itemN numbers of the later items shifted by the inserted items. The categories lines are unchanged.
-/// TWENTY-THIRD additive update (2026-11-29, SMC suite v3.2, Master Prompt 3): re-captured as 2682 lines (2598 + 84). Compared with the item index number removed,
+/// TWENTY-THIRD additive update (2026-11-29, SMC suite, Master Prompt 3; canonical specification: <c>../../../docs/Github/ChartPatterns/02_Market_Structure/SMC_SPEC_VERSION.md</c>): re-captured as 2682 lines (2598 + 84). Compared with the item index number removed,
 /// NO old line changed or disappeared (2598 of 2598 lines matched in order, 0 missing); the additions are the 6 SMC indicator types (SmcMarketStructureShift, SmcLiquiditySweep,
 /// SmcOrderBlock, SmcBreakerBlock, SmcFairValueGap, SmcInversionFvg: 14 lines each across both dialogs = 84 lines), with later itemN numbers shifted accordingly.
 /// TWENTY-FOURTH owner-approved update (2026-12-04, main-series names, decision D-2 = A): re-captured as 2756 lines (2682 + 74). The 37 types whose main series had no name now list

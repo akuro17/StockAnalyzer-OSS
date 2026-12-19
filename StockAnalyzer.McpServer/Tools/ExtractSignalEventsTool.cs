@@ -100,11 +100,11 @@ internal sealed class ExtractSignalEventsTool : IMcpTool
         "{\"symbol\":\"7203-T\",\"timeFrame\":\"D1\",\"condition\":{\"left\":{\"indicator\":\"RSI\",\"parameters\":{\"Period\":14}},\"comparison\":\"LessThan\",\"right\":30},\"eventMode\":\"FirstTrueBarOfRun\",\"forwardBars\":[5,10],\"maxEvents\":50}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .String(SymbolArgument, "The symbol to test (a ticker from sa_list_tickers).", required: true)
+        .String(SymbolArgument, "Test ticker (sa_list_tickers).", required: true)
         .String(TimeFrameArgument, $"Time frame of the bars ({string.Join(", ", ReadOnlyGatewayContract.SupportedBacktestTimeFrames)}).", required: true, allowedValues: Enum.GetNames<TimeFrame>())
         .FreeObject(ConditionArgument, "A condition group {operator: And|Or, children: [...]} or a single comparison {left, comparison, right}.", required: true)
-        .String(StartArgument, "First evaluated day, yyyy-MM-dd. Default: start of stored history.")
-        .String(EndArgument, "Last evaluated day, yyyy-MM-dd. Default: latest stored bar.")
+        .String(StartArgument, "First evaluated day (yyyy-MM-dd); default history start.")
+        .String(EndArgument, "Last evaluated day (yyyy-MM-dd); default latest bar.")
         .String(EventModeArgument, $"Event filter mode: {EveryTrueBarMode} (default, every bar matching condition) or {FirstTrueBarOfRunMode} (only the initial true bar of consecutive matches).", allowedValues: EventModes)
         .IntegerArray(ForwardBarsArgument, $"Forward bar horizons (each 1..{_limits.MaxForwardBars}, at most {_limits.MaxForwardBarsList} horizons).")
         .Boolean(IncludeEventStudyArgument, $"true adds eventStudy: count, missingCount, mean, median, stdDev, min, max and positiveRatio of the forward returns per horizon and basis over all events (before {MaxEventsArgument}). Needs {ForwardBarsArgument}. Default false.")
@@ -112,7 +112,7 @@ internal sealed class ExtractSignalEventsTool : IMcpTool
         .String(OrderArgument, $"Output ordering: {OldestFirstOrder} (default) or {NewestFirstOrder}.", allowedValues: OrderValues)
         .Boolean(IncludeBooleanSeriesArgument, "Include boolean series for every bar in the evaluation window. Default false.")
         .Boolean(CompactRowsArgument, $"true returns 'events' as [] and writes '{EventColumnsKey}' plus '{EventRowsKey}' (one row per event, comparisons as [path, left, right, result]). Default {(_compactDefaults ? "true" : "false")}.")
-        .Boolean(SymbolResolver.AllowUnregisteredArgument, "Accept a symbol that is not in the ticker list but has stored bars. Default false.")
+        .Boolean(SymbolResolver.AllowUnregisteredArgument, SymbolResolver.AllowUnregisteredStoredBarsDescription)
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

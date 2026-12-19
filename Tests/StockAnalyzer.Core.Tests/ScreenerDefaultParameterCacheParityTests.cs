@@ -148,7 +148,7 @@ public class ScreenerDefaultParameterCacheParityTests
     //   Old -> new hash: 71164AAB93992241F8B4E0ABA6BF432B8D3B681E0853FC7B46D077FAEE2388BC -> 171A6A6382BAD0C81FA89991651304AA53AE07AFBE03D25DB0ECDE54E436B61E.
     //   No other line (including AmihudIlliquidity or any other Axis B MP-1..MP-8 change) changed: BuildReportAtTwentySecondPin puts the 5 ChoppinessIndex lines back to their prior values
     //   and hashes identically to the twenty-second pin (OnlyTheLinesOfChoppinessIndexMovedSinceTheTwentySecondPin).
-    // TWENTY-FOURTH re-pin, 2026-11-29 (SMC suite v3.2, Master Prompt 3; purely additive under the standing rule of lessons_webai_expansion_20261114_0001):
+    // TWENTY-FOURTH re-pin, 2026-11-29 (SMC suite, Master Prompt 3; purely additive under the standing rule of lessons_webai_expansion_20261114_0001; canonical specification: ../../docs/Github/ChartPatterns/02_Market_Structure/SMC_SPEC_VERSION.md):
     //   Added types: SmcMarketStructureShift, SmcLiquiditySweep, SmcOrderBlock, SmcBreakerBlock, SmcFairValueGap, SmcInversionFvg (30 lines, 5 variants each; 1485 -> 1515 lines).
     //   Old -> new hash: 171A6A6382BAD0C81FA89991651304AA53AE07AFBE03D25DB0ECDE54E436B61E -> C9925688E2C8B1CEC1F6615266B184143E866DEE5AAD740A1A035EFAE55AB5CF.
     //   No existing line changed: BuildReportAtTwentyThirdPin removes SmcFlagTypes and hashes identically to FingerprintBeforeSmc (171A6A63...B61E).

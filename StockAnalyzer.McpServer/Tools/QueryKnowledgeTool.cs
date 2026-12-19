@@ -21,7 +21,7 @@ namespace StockAnalyzer.McpServer.Tools;
 /// sa_query_knowledge: unified read-only MCP tool for querying relations, structured tags,
 /// entity dictionary entries, and saved search queries/presets.
 /// </summary>
-internal sealed class QueryKnowledgeTool : IMcpTool
+internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
 {
     public const string ToolName = "sa_query_knowledge";
     private const int DefaultLimit = 20;
@@ -100,6 +100,9 @@ internal sealed class QueryKnowledgeTool : IMcpTool
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)
+        => (await PrepareResultAsync(arguments, cancellationToken).ConfigureAwait(false)).CompleteDirectCall(cancellationToken);
+
+    public async Task<PreparedResultHandleOutput> PrepareResultAsync(JsonElement arguments, CancellationToken cancellationToken)
     {
         try
         {
@@ -111,7 +114,7 @@ internal sealed class QueryKnowledgeTool : IMcpTool
         }
     }
 
-    private async Task<string> InvokeCoreAsync(JsonElement arguments, CancellationToken cancellationToken)
+    private async Task<PreparedResultHandleOutput> InvokeCoreAsync(JsonElement arguments, CancellationToken cancellationToken)
     {
         string mode = ToolArgs.String(arguments, "mode")
             ?? throw new ToolException(ToolErrorCodes.InvalidArgument, "Argument 'mode' is required.", "mode");
@@ -147,7 +150,8 @@ internal sealed class QueryKnowledgeTool : IMcpTool
                 throw new ToolException(ToolErrorCodes.InvalidArgument, "'storeResult' is not allowed for mode 'saved_queries'.", McpResultHandleStore.StoreResultArgument);
             }
 
-            return await HandleSavedQueriesAsync(arguments, offset, limit, cancellationToken).ConfigureAwait(false);
+            return new PreparedResultHandleOutput(
+                await HandleSavedQueriesAsync(arguments, offset, limit, cancellationToken).ConfigureAwait(false));
         }
 
         DateOnly? asOf = ParseOptionalDate(arguments, "asOf");
@@ -234,7 +238,7 @@ internal sealed class QueryKnowledgeTool : IMcpTool
         });
     }
 
-    private async Task<string> HandleTagsAsync(
+    private async Task<PreparedResultHandleOutput> HandleTagsAsync(
         JsonElement arguments,
         int offset,
         int limit,
@@ -258,12 +262,13 @@ internal sealed class QueryKnowledgeTool : IMcpTool
             throw new ToolException(ToolErrorCodes.DataUnavailable, $"Structured tags store status is {res.StoreStatus}.");
         }
 
-        string? resultId = storeResult
-            ? await StoreRegisteredSymbolsAsync(res.Items.Select(i => i.CanonicalSymbol), cancellationToken).ConfigureAwait(false)
+        McpResultHandleStore.PreparedPublication? pending = storeResult
+            ? await PrepareRegisteredSymbolsAsync(res.Items.Select(i => i.CanonicalSymbol), cancellationToken).ConfigureAwait(false)
             : null;
+        string? resultId = pending?.Entry.ResultId;
 
         List<StructuredTagRecord> page = res.Items.Skip(offset).Take(limit).ToList();
-        return ToolJson.Build(writer =>
+        string json = ToolJson.Build(writer =>
         {
             writer.WriteStartObject();
             writer.WriteString("mode", "tags");
@@ -293,9 +298,10 @@ internal sealed class QueryKnowledgeTool : IMcpTool
             writer.WriteEndArray();
             writer.WriteEndObject();
         });
+        return new PreparedResultHandleOutput(json, pending);
     }
 
-    private async Task<string> HandleEntitiesAsync(
+    private async Task<PreparedResultHandleOutput> HandleEntitiesAsync(
         JsonElement arguments,
         int offset,
         int limit,
@@ -323,12 +329,13 @@ internal sealed class QueryKnowledgeTool : IMcpTool
             filtered.Add(e);
         }
 
-        string? resultId = storeResult
-            ? await StoreRegisteredSymbolsAsync(filtered.Where(e => e.IsRegistered).Select(e => e.CanonicalSymbol), cancellationToken).ConfigureAwait(false)
+        McpResultHandleStore.PreparedPublication? pending = storeResult
+            ? await PrepareRegisteredSymbolsAsync(filtered.Where(e => e.IsRegistered).Select(e => e.CanonicalSymbol), cancellationToken).ConfigureAwait(false)
             : null;
+        string? resultId = pending?.Entry.ResultId;
 
         List<EntityDictionaryEntry> page = filtered.Skip(offset).Take(limit).ToList();
-        return ToolJson.Build(writer =>
+        string json = ToolJson.Build(writer =>
         {
             writer.WriteStartObject();
             writer.WriteString("mode", "entities");
@@ -356,9 +363,10 @@ internal sealed class QueryKnowledgeTool : IMcpTool
             writer.WriteEndArray();
             writer.WriteEndObject();
         });
+        return new PreparedResultHandleOutput(json, pending);
     }
 
-    private async Task<string> HandleRelationsAsync(
+    private async Task<PreparedResultHandleOutput> HandleRelationsAsync(
         JsonElement arguments,
         int offset,
         int limit,
@@ -438,11 +446,12 @@ internal sealed class QueryKnowledgeTool : IMcpTool
         HashSet<string>? seedSymbols = null;
         if (inputHandle is not null)
         {
-            IReadOnlyList<string> slice = _resultHandles.ResolveSymbolsSlice(
-                inputHandle, minCount: 0, maxCount: _limits.MaxFilterEvaluationSymbols, seedOffset, seedLimit);
+            IReadOnlyList<string> slice = storeResult
+                ? _resultHandles.ResolveSymbolsSliceForSave(inputHandle, 0, _limits.MaxFilterEvaluationSymbols, seedOffset, seedLimit, limitKey: null)
+                : _resultHandles.ResolveSymbolsSlice(inputHandle, 0, _limits.MaxFilterEvaluationSymbols, seedOffset, seedLimit);
             if (slice.Count == 0)
             {
-                return WriteRelations(offset, limit, layerScope, storeResult, null);
+                return WriteRelations(offset, limit, layerScope, storeResult, inputHandle, null);
             }
 
             registered = await ReadRegisteredSymbolsAsync(cancellationToken).ConfigureAwait(false);
@@ -458,7 +467,7 @@ internal sealed class QueryKnowledgeTool : IMcpTool
 
             if (seedSymbols.Count == 0)
             {
-                return WriteRelations(offset, limit, layerScope, storeResult, null);
+                return WriteRelations(offset, limit, layerScope, storeResult, inputHandle, null);
             }
         }
 
@@ -495,15 +504,19 @@ internal sealed class QueryKnowledgeTool : IMcpTool
         if (res.Error == RelationGraphQueryError.DataUnavailable)
             throw new ToolException(ToolErrorCodes.DataUnavailable, res.ErrorMessage ?? "Relation store unavailable.");
 
-        return WriteRelations(offset, limit, layerScope, storeResult, res);
+        return WriteRelations(offset, limit, layerScope, storeResult, inputHandle, res);
     }
 
-    private string WriteRelations(int offset, int limit, KnowledgeQueryLayerScope layerScope, bool storeResult, RelationGraphQueryResult? res)
+    private PreparedResultHandleOutput WriteRelations(int offset, int limit, KnowledgeQueryLayerScope layerScope, bool storeResult, string? inputHandle, RelationGraphQueryResult? res)
     {
-        string? resultId = storeResult ? _resultHandles.Store(ToolName, res?.ReachedCanonicalSymbols ?? Array.Empty<string>()).ResultId : null;
+        McpResultHandleStore.PreparedPublication? pending = storeResult
+            ? _resultHandles.Prepare(ToolName, res?.ReachedCanonicalSymbols ?? Array.Empty<string>(),
+                captureRows: false, sortValues: null, inputHandle)
+            : null;
+        string? resultId = pending?.Entry.ResultId;
         IReadOnlyList<RelationGraphHit> items = res?.Items ?? Array.Empty<RelationGraphHit>();
         List<RelationGraphHit> page = items.Skip(offset).Take(limit).ToList();
-        return ToolJson.Build(writer =>
+        string json = ToolJson.Build(writer =>
         {
             writer.WriteStartObject();
             writer.WriteString("mode", "relations");
@@ -541,6 +554,7 @@ internal sealed class QueryKnowledgeTool : IMcpTool
             writer.WriteEndArray();
             writer.WriteEndObject();
         });
+        return new PreparedResultHandleOutput(json, pending);
     }
 
     private static DateOnly? ParseOptionalDate(JsonElement args, string name)
@@ -662,7 +676,7 @@ internal sealed class QueryKnowledgeTool : IMcpTool
         }
     }
 
-    private async Task<string> StoreRegisteredSymbolsAsync(IEnumerable<string?> candidates, CancellationToken cancellationToken)
+    private async Task<McpResultHandleStore.PreparedPublication> PrepareRegisteredSymbolsAsync(IEnumerable<string?> candidates, CancellationToken cancellationToken)
     {
         var symbols = new SortedSet<string>(StringComparer.Ordinal);
         HashSet<string>? registered = null;
@@ -678,7 +692,7 @@ internal sealed class QueryKnowledgeTool : IMcpTool
             }
         }
 
-        return _resultHandles.Store(ToolName, symbols.ToArray()).ResultId;
+        return _resultHandles.Prepare(ToolName, symbols.ToArray(), captureRows: false, sortValues: null, inputResultId: null);
     }
 
     private static bool TryCanonicalRegisteredShape(string? value, out string canonical) =>

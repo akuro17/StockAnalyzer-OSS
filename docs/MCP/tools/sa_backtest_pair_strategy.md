@@ -6,7 +6,7 @@
 
 Runs the ordinary causal two-leg strategy on `symbolY` (dependent leg) and `symbolX` (independent/hedge leg) with one initial formation segment and one following evaluation segment, next-open execution (`T+1` open fills with optional `includeDelayedCloseRobustnessTest`), lot-rounded position sizing, separate gross and net PnL/Sharpe/Sortino accounting in `decimal`, short-borrow fee and dividend cash-flow accounting, and a 3x3 cost sensitivity grid (`oneWayCostBps` in `{5, 15, 35}` x `annualBorrowRatePercent` in `{1, 3, 10}`). Inline closed trade records are capped at `maxReturnedTrades` (`0..MaxPairBacktestTrades`, omitted value uses the active cap; standard 200) and report `returnedTradeCount` and `tradesTruncated`. All `decimal` accounting figures are serialized directly as JSON numbers without passing through `double`. Always includes `warnings` (capped at `MaxReturnedWarnings`) and the standard `disclaimer` field. `decimalPlaces` (0 to 10, optional; defaults to 4 under `--compact-defaults`) rounds output numbers only; counts and dates are never rounded. Heavy read-only tool (`HeavyToolTimeoutSeconds`).
 
-The [isolated strict terminal, rolling multi-window and OOS PSR paths](../../ja/API_SPECIFICATION.md#pair-trading-phase-1-isolated-core-contracts) are not options of this tool. `strictPriceBasis` controls only price reconstruction; it does not switch terminal handling or the public tool's input limits.
+The [isolated strict terminal, rolling multi-window and OOS PSR paths](../../API_SPECIFICATION.md#pair-trading-phase-1-isolated-core-contracts) are not options of this tool. `strictPriceBasis` controls only price reconstruction; it does not switch terminal handling or the public tool's input limits.
 
 ## Arguments (`inputSchema`)
 

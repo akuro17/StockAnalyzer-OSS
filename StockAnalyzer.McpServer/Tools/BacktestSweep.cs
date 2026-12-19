@@ -66,7 +66,7 @@ internal sealed class BacktestSweep
         => schema
             .ObjectArray(
                 BacktestParameterGrid.RangesArgument,
-                "The values of every placeholder: {name, start, end, step}. start, start + step, ... up to end.",
+                "Placeholder grids {name,start,end,step}: start, start+step, ... up to end.",
                 ToolSchema.Object()
                     .String("name", "The placeholder name used in $param.", required: true)
                     .Number("start", "First value.", required: true)
@@ -74,7 +74,7 @@ internal sealed class BacktestSweep
                     .Number("step", "Distance between values; greater than 0.", required: true),
                 required: true,
                 minItems: 1)
-            .String(ObjectiveArgument, "The report metric to rank by (a name from sa_get_capabilities backtestOptimization.objectives, for example annualizedSharpe).", required: true)
+            .String(ObjectiveArgument, "Ranking metric (sa_get_capabilities.backtestOptimization.objectives, e.g. annualizedSharpe).", required: true)
             .String(DirectionArgument, $"{Maximize} (default: the highest value is best) or {Minimize}.", allowedValues: new[] { Maximize, Minimize });
 
     /// <summary>Writes the "warnings" array when there is at least one warning.</summary>

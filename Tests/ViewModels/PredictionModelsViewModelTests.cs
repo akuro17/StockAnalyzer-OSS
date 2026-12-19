@@ -22,8 +22,11 @@ public class PredictionModelsViewModelTests
 {
     private static readonly TimeSpan BarrierTimeout = TimeSpan.FromSeconds(10);
 
-    public PredictionModelsViewModelTests()
+    private readonly Xunit.Abstractions.ITestOutputHelper _output;
+
+    public PredictionModelsViewModelTests(Xunit.Abstractions.ITestOutputHelper output)
     {
+        _output = output;
         LocalizationManager.Instance.Initialize("en");
     }
 
@@ -1547,4 +1550,159 @@ public class PredictionModelsViewModelTests
         noDialogVm.SelectedGeneration = Assert.Single(noDialogVm.GenerationRows.Where(r => r.IsItem)).Summary;
         Assert.False(noDialogVm.RenameSelectedGenerationCommand.CanExecute(null));
     });
+
+    private const int Ir05ModelWindow = 10;
+    private const string Ir05ModelClassOrder = "Up,Down,Neutral";
+    private const string Ir05SortedHeaderLabels = "Down/Neutral/Up";
+
+    private static StockAnalyzerSettings Ir05Settings(string root, string[] orderedLabels, IPredictionSettingsManager manager)
+    {
+        const string nonexistentLegacyModel = "no-legacy-model.onnx";
+        var predictionOptions = new StockAnalyzer.Core.Models.Settings.PredictionSettings
+        {
+            ModelPath = Path.Combine(root, nonexistentLegacyModel),
+            WindowSize = Ir05ModelWindow,
+            ClassLabels = orderedLabels,
+        };
+        return new StockAnalyzerSettings(
+            new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(),
+            OptionsFor<StockAnalyzer.Core.Models.Settings.PythonSettings>(),
+            OptionsFor<StockAnalyzer.Core.Models.Settings.ChartDefaultSettings>(),
+            Microsoft.Extensions.Options.Options.Create(predictionOptions),
+            OptionsFor<StockAnalyzer.Core.Models.Settings.ScreenerSettings>(),
+            OptionsFor<StockAnalyzer.Core.Models.Settings.SmartScreenerSettings>(),
+            OptionsFor<StockAnalyzer.Core.Models.Settings.InfrastructureSettings>(),
+            OptionsFor<StockAnalyzer.Core.Models.Settings.MarketStructureSettings>(),
+            OptionsFor<StockAnalyzer.Core.Models.Settings.PatternRecognitionSettings>(),
+            OptionsFor<StockAnalyzer.Core.Models.Settings.ResilienceSettings>(),
+            OptionsFor<StockAnalyzer.Core.Models.Settings.LocalizationSettings>(),
+            predictionSettingsManager: manager);
+
+        static Microsoft.Extensions.Options.IOptions<T> OptionsFor<T>() where T : class, new()
+            => Microsoft.Extensions.Options.Options.Create(new T());
+    }
+
+    [Fact]
+    public async Task IR05_SortedHeaderDoesNotChangeActiveModelOrItsOrderedProbabilityOutput()
+    {
+        var root = StockAnalyzer.TestSupport.TestDataIsolationBootstrap.NewTempDirectory("IR05ModelActivation");
+        var registryRoot = Path.Combine(root, "generations");
+        try
+        {
+            var manager = new FakePredictionSettingsManager();
+            manager.SetWindowSize(Ir05ModelWindow);
+            var expectedLabels = Ir05ModelClassOrder.Split(',');
+            var settings = Ir05Settings(root, expectedLabels, manager);
+            using var registry = new ModelGenerationRegistry(registryRoot, predictionSettings: settings);
+            var source = CopyRegistrableFixture(root, 1);
+            var generation = await registry.RegisterAsync(source);
+            Assert.Equal(Ir05ModelClassOrder, generation.ClassOrder);
+            Assert.Equal(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(source))).ToLowerInvariant(), generation.ModelHash);
+
+            var messenger = new CommunityToolkit.Mvvm.Messaging.StrongReferenceMessenger();
+            using var vm = new PredictionModelsViewModel(manager, modelRegistry: registry, messenger: messenger, settings: settings);
+            await vm.GenerationGroupingTask;
+            var header = Assert.Single(vm.GenerationRows.Where(r => r.IsHeader));
+            Assert.Contains(Ir05SortedHeaderLabels, header.HeaderText);
+            Assert.False(header.IsSelectable);
+            Assert.Null(registry.ActiveId);
+            await vm.ToggleGenerationRowActivationCommand.ExecuteAsync(header);
+            CommunityToolkit.Mvvm.Messaging.IMessengerExtensions.Send(messenger, new StockAnalyzer.Avalonia.Common.PredictionConfigurationChangedMessage());
+            await vm.GenerationGroupingTask;
+            var inactiveRow = Assert.Single(vm.GenerationRows.Where(r => r.IsItem));
+            Assert.False(inactiveRow.IsActive);
+            Assert.Null(registry.ActiveId);
+
+            await vm.ToggleGenerationRowActivationCommand.ExecuteAsync(inactiveRow);
+            await vm.GenerationGroupingTask;
+            var activeRow = Assert.Single(vm.GenerationRows.Where(r => r.IsItem));
+            Assert.NotSame(inactiveRow, activeRow);
+            Assert.True(activeRow.IsActive);
+            Assert.Equal(generation.ModelId, activeRow.Summary!.ModelId);
+            Assert.Equal(generation.ModelId, registry.ActiveId);
+            Assert.Equal(LocalizationManager.Instance["Settings_ModelGenerations_Activated"], vm.GenerationStatusMessage);
+            using (var reopened = new ModelGenerationRegistry(registryRoot, predictionSettings: settings))
+                Assert.Equal(generation.ModelId, reopened.ActiveId);
+
+            // The native tensor corroborates label-to-index mapping; the normalizer is shared deliberately.
+            var candles = Enumerable.Range(0, Ir05ModelWindow).Select(i => new CandleData(
+                new DateTime(2024, 1, 1).AddDays(i), 100m + i, 104m + i, 97m + i, 101m + i, 1000 + 10 * i)).ToArray();
+            var processor = new MLDataProcessor();
+            using var predictor = new PredictionService(settings, processor, modelRegistry: registry);
+            var prediction = await predictor.PredictAsync(candles);
+            Assert.False(prediction.IsFallback);
+            Assert.Equal(generation.ModelId, prediction.ModelId);
+            Assert.Equal(expectedLabels, prediction.Scores.Select(s => s.Label));
+
+            using var options = OnnxSessionOptionsFactory.CreateInferenceOptions(settings);
+            using var session = new InferenceSession(source, options);
+            Assert.Equal(Ir05ModelClassOrder, session.ModelMetadata.CustomMetadataMap[PredictionModelMetadata.ClassOrderKey]);
+            var tensor = processor.NormalizeCandles(candles);
+            var inputName = Assert.Single(session.InputMetadata.Keys);
+            var outputName = Assert.Single(session.OutputMetadata.Keys);
+            using var input = OrtValue.CreateTensorValueFromMemory(OrtMemoryInfo.DefaultInstance, tensor.AsMemory(),
+                new long[] { 1, Ir05ModelWindow, tensor.Length / Ir05ModelWindow });
+            using var runOptions = new RunOptions();
+            using var output = session.Run(runOptions, new[] { inputName }, new[] { input }, new[] { outputName });
+            var expectedScores = Assert.Single(output).GetTensorDataAsSpan<float>().ToArray();
+            Assert.True(expectedScores.Distinct().Count() > 1, "Fixture should expose a label permutation.");
+            Assert.Equal(expectedScores, prediction.Scores.Select(s => s.Score));
+            Assert.Contains(Ir05SortedHeaderLabels, Assert.Single(vm.GenerationRows.Where(r => r.IsHeader)).HeaderText);
+            Assert.Equal(Ir05ModelClassOrder, registry.GetManifest(generation.ModelId)!.ClassOrder);
+            _output.WriteLine($"IR05 grouped header: {header.HeaderText}; metadata and configured order: {Ir05ModelClassOrder}; active ID: {registry.ActiveId}; ONNX SHA256: {generation.ModelHash}");
+            _output.WriteLine("IR05 actual ordered probabilities: " + string.Join(", ", prediction.Scores.Select(s =>
+                FormattableString.Invariant($"{s.Label}={s.Score:R}"))) + "; direct ONNX exact match");
+
+            vm.SelectedGenerationRow = activeRow;
+            await vm.ToggleGenerationActivationCommand.ExecuteAsync(null);
+            await vm.GenerationGroupingTask;
+            Assert.Null(registry.ActiveId);
+            Assert.False(Assert.Single(vm.GenerationRows.Where(r => r.IsItem)).IsActive);
+            _output.WriteLine("IR05 inactive opening/refresh/header no-op; valid row activation persisted; selected-row activation button deactivated.");
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task IR05_SameLabelSetInWrongOrderIsRejectedWithoutSettingAnActivePointer()
+    {
+        var root = StockAnalyzer.TestSupport.TestDataIsolationBootstrap.NewTempDirectory("IR05WrongOrder");
+        var registryRoot = Path.Combine(root, "generations");
+        try
+        {
+            var manager = new FakePredictionSettingsManager();
+            manager.SetWindowSize(Ir05ModelWindow);
+            var rejectedLabels = Ir05SortedHeaderLabels.Split('/');
+            var settings = Ir05Settings(root, rejectedLabels, manager);
+            using var registry = new ModelGenerationRegistry(registryRoot, predictionSettings: settings);
+            var generation = await registry.RegisterAsync(CopyRegistrableFixture(root, 1));
+            Assert.Equal(Ir05ModelClassOrder, generation.ClassOrder);
+            Assert.Equal(generation.ClassOrder.Split(',').OrderBy(s => s, StringComparer.Ordinal), rejectedLabels);
+            var refusal = await Assert.ThrowsAsync<InvalidOperationException>(() => registry.ActivateAsync(generation.ModelId, manual: true));
+            Assert.Equal("Model class labels disagree with current prediction settings.", refusal.Message);
+            var pointer = Path.Combine(registryRoot, "active.json");
+            Assert.False(File.Exists(pointer));
+
+            using var vm = new PredictionModelsViewModel(manager, modelRegistry: registry, settings: settings,
+                messenger: new CommunityToolkit.Mvvm.Messaging.StrongReferenceMessenger());
+            await vm.GenerationGroupingTask;
+            var row = Assert.Single(vm.GenerationRows.Where(r => r.IsItem));
+            await vm.ToggleGenerationRowActivationCommand.ExecuteAsync(row);
+            await vm.GenerationGroupingTask;
+            var rebuilt = Assert.Single(vm.GenerationRows.Where(r => r.IsItem));
+            Assert.NotSame(row, rebuilt);
+            Assert.False(rebuilt.IsActive);
+            Assert.Null(registry.ActiveId);
+            Assert.False(File.Exists(pointer));
+            Assert.Equal(LocalizationManager.Instance["Settings_ModelGenerations_Error_Incompatible"], vm.GenerationStatusMessage);
+            _output.WriteLine($"IR05 same label set, wrong configured order {string.Join(",", rejectedLabels)} vs model {generation.ClassOrder}: {refusal.Message} Row status={vm.GenerationStatusMessage}; no active pointer.");
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
 }

@@ -2184,3 +2184,304 @@ public class TickerListViewModelTests
         }
     }
 }
+
+/// <summary>
+/// IR04: non-rendered reachability evidence. A passing fixture does not prove original Linux geometry or pointer input.
+/// The existing queue is serialized because hydration posts from background tasks; its ordering is not replaced.
+/// </summary>
+[Collection("MessengerSharedState")]
+public sealed class TickerListReachabilityTests
+{
+    private readonly Xunit.Abstractions.ITestOutputHelper _output;
+    public TickerListReachabilityTests(Xunit.Abstractions.ITestOutputHelper output) => _output = output;
+
+    private sealed class SerializedTestQueue : IDispatcherService
+    {
+        private readonly TestHelpers.QueuedDispatcherService _queue = new();
+        private readonly object _gate = new();
+        public void Post(Action action) { lock (_gate) _queue.Post(action); }
+        public void Post<T>(Action<T> action, T state) { lock (_gate) _queue.Post(action, state); }
+        public Task PostAsync(Func<Task> action) { lock (_gate) return _queue.PostAsync(action); }
+        public Task PostAsync<T>(Func<T, Task> action, T state) { lock (_gate) return _queue.PostAsync(action, state); }
+        public void Drain() { lock (_gate) _queue.RunAll(); }
+        public bool CheckAccess() => true;
+        public void VerifyAccess() { }
+    }
+
+    private static Mock<IMarketDataProvider> Provider(IReadOnlyList<string> symbols)
+    {
+        var provider = new Mock<IMarketDataProvider>(MockBehavior.Strict);
+        provider.Setup(p => p.GetAvailableTickersAsync()).ReturnsAsync(symbols);
+        provider.Setup(p => p.GetMetadataAsync(It.IsAny<string>())).ReturnsAsync(TickerMetadata.Unknown);
+        provider.Setup(p => p.GetTickersDataAsync(It.IsAny<string>(), TimeFrame.D1))
+            .ReturnsAsync(Array.Empty<CandleData>());
+        provider.Setup(p => p.GetTimeSeriesLastUpdatedAsync(It.IsAny<string>())).ReturnsAsync((DateTimeOffset?)null);
+        return provider;
+    }
+
+    private static Mock<IWatchlistManager> Watchlists()
+    {
+        var manager = new Mock<IWatchlistManager>();
+        manager.Setup(m => m.GetAllProfiles()).Returns(new List<StockAnalyzer.Core.Models.Watchlist.WatchlistProfile>());
+        return manager;
+    }
+
+    private static TickerListViewModel Create(IMarketDataProvider provider, SerializedTestQueue queue,
+        IMessenger messenger, IWatchlistManager? watchlists = null)
+        => new(provider, new Mock<IPythonService>(MockBehavior.Strict).Object, messenger, queue,
+            watchlists ?? Watchlists().Object, null!, null!, null!,
+            new MockChartSettingsManager(), NullLogger<TickerListViewModel>.Instance);
+
+    private static async Task Settle(TickerListViewModel vm, SerializedTestQueue queue)
+    {
+        // Explicitly await the public refresh and drain the actual posted callbacks, rather than assert before ApplyPendingTickers.
+        queue.Drain();
+        await vm.RefreshExistingTagsAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        do
+        {
+            queue.Drain();
+            if (vm.DisplayItems.All(row => row.AreBarsRead) && !vm.IsHydrating) return;
+            await Task.Delay(10);
+        } while (DateTime.UtcNow < deadline);
+        throw new TimeoutException("Ticker fixture hydration did not settle.");
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2515)]
+    public async Task IR04_AllTickers_DispatchDrainPreservesExactSourceRowsAndColumns(int count)
+    {
+        var symbols = Enumerable.Range(0, count).Select(i => $"IR{i:D4}").Reverse().ToArray();
+        var provider = Provider(symbols);
+        var queue = new SerializedTestQueue();
+        using var vm = Create(provider.Object, queue, new WeakReferenceMessenger());
+        var columns = vm.ActiveColumns.Select(c => c.MemberName).ToArray();
+
+        await Settle(vm, queue);
+        var expected = symbols.OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToArray();
+        Assert.Equal(expected, vm.AllTickerSymbols);
+        Assert.Equal(expected, vm.AvailableTickers);
+        Assert.Equal(expected, vm.DisplayItems.Select(row => row.Symbol));
+        Assert.Equal(count, vm.DisplayItems.Select(row => row.Symbol).Distinct().Count());
+        Assert.True(vm.IsAllTickersSelected);
+        Assert.Empty(Assert.IsType<AllTickersNode>(vm.SelectedNode).Children!);
+        Assert.Equal(new[] { "IsChecked", "Symbol", "Name", "Close", "ChangePercent" }, columns);
+        Assert.Equal(columns, vm.ActiveColumns.Select(c => c.MemberName));
+
+        // Source selection and quick filter must intersect, not fabricate rows or require ticker tree children.
+        vm.TickerTagFilter.FilterText = "IR00";
+        await Settle(vm, queue);
+        Assert.Equal(expected.Where(s => s.Contains("IR00", StringComparison.OrdinalIgnoreCase)),
+            vm.DisplayItems.Select(row => row.Symbol));
+        vm.SelectedNode = vm.Groups.Single(n => n.Id == TickerListViewModel.WatchlistsCategoryId);
+        await Settle(vm, queue);
+        Assert.Empty(vm.DisplayItems);
+        vm.SelectedNode = vm.Groups.Single(n => n.Id == TickerListViewModel.AllTickersId);
+        vm.TickerTagFilter.FilterText = "";
+        await Settle(vm, queue);
+        Assert.Equal(expected, vm.DisplayItems.Select(row => row.Symbol));
+        Assert.Equal(columns, vm.ActiveColumns.Select(c => c.MemberName));
+        Assert.All(provider.Invocations, call => Assert.StartsWith("Get", call.Method.Name));
+        _output.WriteLine($"IR04 source={count}, rows={vm.DisplayItems.Count}, unique={count}, defaultColumns={string.Join(",", columns)}; filter/category/restore exact; no writes.");
+    }
+
+    private static (WorkspaceCoordinator Coordinator, Mock<IWorkspaceLayoutTarget> Target)
+        Coordinator(TickerListViewModel vm, SerializedTestQueue queue, string workspacePath, IWatchlistManager manager)
+    {
+        // A non-rendered layout sink bridges the production coordinator's ticker calls to the real ticker view model.
+        // Actual MainWindow/tab geometry is intentionally deferred, not simulated as GUI acceptance.
+        var target = new Mock<IWorkspaceLayoutTarget>();
+        target.SetupAllProperties();
+        target.Setup(t => t.LeftPanelTabs).Returns(new System.Collections.ObjectModel.ObservableCollection<StockAnalyzer.Core.Models.UI.WorkspaceViewItem>());
+        target.Setup(t => t.RightPanelTabs).Returns(new System.Collections.ObjectModel.ObservableCollection<StockAnalyzer.Core.Models.UI.WorkspaceViewItem>());
+        target.Setup(t => t.TopPanelTabs).Returns(new System.Collections.ObjectModel.ObservableCollection<StockAnalyzer.Core.Models.UI.WorkspaceViewItem>());
+        target.Setup(t => t.BottomPanelTabs).Returns(new System.Collections.ObjectModel.ObservableCollection<StockAnalyzer.Core.Models.UI.WorkspaceViewItem>());
+        target.Setup(t => t.SetActiveColumns(It.IsAny<IEnumerable<string>>())).Callback<IEnumerable<string>>(vm.SetActiveColumns);
+        target.Setup(t => t.ApplyColumnWidths(It.IsAny<Dictionary<string, string>>())).Callback<Dictionary<string, string>>(vm.ApplyColumnWidths);
+        target.Setup(t => t.RefreshTickerListNodes()).Callback(vm.RefreshNodes);
+        target.Setup(t => t.SelectTickerListNodeById(It.IsAny<Guid>())).Callback<Guid>(vm.SelectNodeById);
+        target.SetupSet(t => t.SelectedTicker = It.IsAny<string>()).Callback<string>(s => vm.SelectedTicker = s);
+        var coordinator = new WorkspaceCoordinator(new StockAnalyzer.Core.Models.UI.LayoutStateStore(),
+            new Mock<IWorkspaceSerializationService>(MockBehavior.Strict).Object, manager,
+            Microsoft.Extensions.Options.Options.Create(new WorkspaceCoordinatorOptions { WorkspacePath = workspacePath }),
+            queue, NullLogger<WorkspaceCoordinator>.Instance);
+        coordinator.Bind(target.Object);
+        return (coordinator, target);
+    }
+
+    [Fact]
+    public async Task IR04_FreshWritableStartup_SeedsOnlyAuthoritativeDefaultAndRequestsDefaultLayout()
+    {
+        using var root = StockAnalyzer.TestSupport.ReadOnlyDataRootFixture.Create(readOnly: false);
+        string tickerPath = System.IO.Path.Combine(root.Root, "StockAnalyzer.Python", "tickers.json");
+        string workspacePath = System.IO.Path.Combine(root.DataRoot, "Config", "default_workspace.json");
+        var settings = new MarketDataSettings
+        {
+            DailyDataPath = System.IO.Path.Combine(root.DataRoot, "Daily"),
+            WeeklyDataPath = System.IO.Path.Combine(root.DataRoot, "Weekly"),
+            MonthlyDataPath = System.IO.Path.Combine(root.DataRoot, "Monthly"),
+            MetadataPath = System.IO.Path.Combine(root.DataRoot, "Metadata"),
+            TickerListPath = tickerPath
+        };
+        StockAnalyzer.Core.Common.DataDirectoryLayout.EnsureAllDirectories(root.DataRoot);
+        System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(tickerPath)!);
+        Assert.False(System.IO.File.Exists(tickerPath));
+        Assert.False(System.IO.File.Exists(workspacePath));
+        using var db = new DuckDBConnectionManager(NullLogger<DuckDBConnectionManager>.Instance);
+        var python = new Mock<IPythonService>(MockBehavior.Strict);
+        var realProvider = new ParquetMarketDataProvider(db, python.Object,
+            Microsoft.Extensions.Options.Options.Create(settings), NullLogger<ParquetMarketDataProvider>.Instance);
+        var returned = await realProvider.GetAvailableTickersAsync();
+        Assert.Equal(StockAnalyzer.Core.Common.TickerListDefaults.DefaultSymbols, returned);
+        Assert.Equal(StockAnalyzer.Core.Common.TickerListDefaults.DefaultSymbols,
+            System.Text.Json.JsonSerializer.Deserialize<string[]>(System.IO.File.ReadAllText(tickerPath)));
+        // Provider output is frozen at this boundary; downstream hydration is synthetic and never reads market history.
+        var queue = new SerializedTestQueue();
+        var watchlists = Watchlists();
+        using var vm = Create(Provider(returned).Object, queue, new WeakReferenceMessenger(), watchlists.Object);
+        var (coordinator, target) = Coordinator(vm, queue, workspacePath, watchlists.Object);
+        await coordinator.InitializeWorkspaceAsync();
+        await Settle(vm, queue);
+        Assert.Equal(returned, vm.DisplayItems.Select(r => r.Symbol));
+        Assert.True(target.Object.IsLeftPanelVisible);
+        target.Verify(t => t.InitializeDefaultPanelTabs(), Times.Once);
+        Assert.False(System.IO.File.Exists(workspacePath));
+        python.VerifyNoOtherCalls();
+        _output.WriteLine($"IR04 fresh writable: registered/provider/rows={returned.Count}; seed={string.Join(",", returned)}; default-layout request=1; no saved workspace/Python invocation.");
+    }
+
+    [Fact]
+    public async Task IR04_SavedWorkspace_RestoresHiddenPanelAndColumnsWithoutRewritingPreferences()
+    {
+        using var root = StockAnalyzer.TestSupport.ReadOnlyDataRootFixture.Create(readOnly: false);
+        string path = System.IO.Path.Combine(root.Root, "saved_workspace.json");
+        var saved = new WorkspaceSettings
+        {
+            IsLeftPanelVisible = false, LeftPanelWidth = 347, SelectedTicker = "IR0001",
+            TickerListVisibleColumns = new List<string> { "Symbol", "Close" },
+            TickerListColumnWidths = new Dictionary<string, string> { ["Close"] = "137" }
+        };
+        using (var serializer = new WorkspaceSerializationService()) await serializer.SaveAsync(saved, path);
+        var before = System.IO.File.ReadAllBytes(path);
+        var queue = new SerializedTestQueue();
+        var watchlists = Watchlists();
+        using var vm = Create(Provider(new[] { "IR0001", "IR0002" }).Object, queue, new WeakReferenceMessenger(), watchlists.Object);
+        var (coordinator, target) = Coordinator(vm, queue, path, watchlists.Object);
+        await coordinator.InitializeWorkspaceAsync();
+        await Settle(vm, queue);
+        Assert.False(target.Object.IsLeftPanelVisible);
+        Assert.Equal(347, target.Object.LeftPanelWidth);
+        Assert.Equal("IR0001", vm.SelectedTicker);
+        Assert.Equal("IR0001", vm.SelectedItem!.Symbol);
+        Assert.Equal(new[] { "Symbol", "Close" }, vm.ActiveColumns.Select(c => c.MemberName));
+        Assert.Equal("137", vm.GetColumnWidths()["Close"]);
+        vm.TickerTagFilter.FilterText = "IR0002";
+        await Settle(vm, queue);
+        Assert.Equal("IR0002", Assert.Single(vm.DisplayItems).Symbol);
+        Assert.Equal(new[] { "Symbol", "Close" }, vm.ActiveColumns.Select(c => c.MemberName));
+        Assert.False(target.Object.IsLeftPanelVisible);
+        Assert.Equal(before, System.IO.File.ReadAllBytes(path));
+        target.Verify(t => t.InitializeDefaultPanelTabs(), Times.Never);
+        _output.WriteLine("IR04 saved: selected=IR0001; columns=Symbol,Close (Name/IsChecked remain hidden); Close width=137; left panel stays hidden; saved bytes unchanged.");
+    }
+
+    [Fact]
+    public async Task IR04_RowSelection_UsesExistingMessageRouteAndTreeSelectionDoesNotImpersonateRow()
+    {
+        var queue = new SerializedTestQueue();
+        using var vm = Create(Provider(new[] { "IR0001", "IR0002" }).Object, queue, WeakReferenceMessenger.Default);
+        await Settle(vm, queue);
+        var messages = new List<string>();
+        var recipient = new object();
+        WeakReferenceMessenger.Default.Register<TickerSelectedMessage>(recipient, (_, message) => messages.Add(message.Value));
+        try
+        {
+            vm.SelectedNode = vm.Groups.Single(n => n.Id == TickerListViewModel.WatchlistsCategoryId);
+            await Settle(vm, queue);
+            vm.NotifyUserClickedTickerRow(null);
+            Assert.Empty(messages);
+            vm.SelectedNode = vm.Groups.Single(n => n.Id == TickerListViewModel.AllTickersId);
+            await Settle(vm, queue);
+            var parts = TestHelpers.MainWindowViewModelFactory.Create();
+            using var main = parts.Vm;
+            vm.SelectedItem = vm.DisplayItems.Single(r => r.Symbol == "IR0002");
+            queue.Drain();
+            Assert.Equal("IR0002", vm.SelectedTicker);
+            Assert.Equal(new[] { "IR0002" }, messages);
+            Assert.Equal("IR0002", main.SelectedTicker);
+            Assert.Equal("IR0002", main.ChartViewModel.Symbol);
+            _output.WriteLine("IR04 row -> SelectedTicker -> one TickerSelectedMessage -> MainWindow.SelectedTicker/Chart.Symbol=IR0002; tree/null-row sends no symbol.");
+        }
+        finally
+        {
+            WeakReferenceMessenger.Default.UnregisterAll(recipient);
+        }
+    }
+
+    [Fact]
+    public async Task IR04_QueuedNodeChange_AfterDisposeDoesNotApplyDeferredFilter()
+    {
+        var queue = new SerializedTestQueue();
+        using var vm = Create(Provider(new[] { "IR0001" }).Object, queue, new WeakReferenceMessenger());
+        await Settle(vm, queue);
+        var before = vm.DisplayItems.ToArray();
+        vm.SelectedNode = vm.Groups.Single(n => n.Id == TickerListViewModel.WatchlistsCategoryId);
+        vm.Dispose();
+        queue.Drain();
+        // Dispose detaches subscriptions and clears its cache, but does not clear DisplayItems.
+        // Applying the deferred empty-category filter here would alter the retained row.
+        Assert.Equal(before, vm.DisplayItems);
+        _output.WriteLine("IR04 queued node change after Dispose: retained row is unchanged; deferred filter is suppressed.");
+    }
+
+    [Fact]
+    public async Task IR04_PersistedEmptyRegistry_StaysEmptyThroughProviderAndViewModel()
+    {
+        using var root = StockAnalyzer.TestSupport.ReadOnlyDataRootFixture.Create(readOnly: false);
+        string tickerPath = System.IO.Path.Combine(root.Root, MarketDataSettings.DefaultTickerListPath);
+        var settings = new MarketDataSettings
+        {
+            DailyDataPath = System.IO.Path.Combine(root.DataRoot, "Daily"),
+            WeeklyDataPath = System.IO.Path.Combine(root.DataRoot, "Weekly"),
+            MonthlyDataPath = System.IO.Path.Combine(root.DataRoot, "Monthly"),
+            MetadataPath = System.IO.Path.Combine(root.DataRoot, "Metadata"),
+            TickerListPath = tickerPath
+        };
+        StockAnalyzer.Core.Common.DataDirectoryLayout.EnsureAllDirectories(root.DataRoot);
+        System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(tickerPath)!);
+        var original = "[]\n"u8.ToArray();
+        System.IO.File.WriteAllBytes(tickerPath, original);
+        using var db = new DuckDBConnectionManager(NullLogger<DuckDBConnectionManager>.Instance);
+        var python = new Mock<IPythonService>(MockBehavior.Strict);
+        var provider = new ParquetMarketDataProvider(db, python.Object,
+            Microsoft.Extensions.Options.Options.Create(settings), NullLogger<ParquetMarketDataProvider>.Instance);
+        var registered = await provider.GetRegisteredTickersAsync();
+        var available = await provider.GetAvailableTickersAsync();
+        Assert.Empty(registered);
+        Assert.Empty(available);
+
+        var queue = new SerializedTestQueue();
+        using var vm = Create(provider, queue, new WeakReferenceMessenger());
+        bool published = false;
+        vm.PropertyChanged += (_, change) => published |= change.PropertyName == nameof(vm.DisplayItems);
+        // The first synchronous node refresh happened in the constructor. Wait for the actual
+        // provider-backed publication on the queued dispatcher, not a still-empty initial collection.
+        var timeout = System.Diagnostics.Stopwatch.StartNew();
+        while (!published && timeout.Elapsed < TimeSpan.FromSeconds(10))
+        {
+            queue.Drain();
+            if (!published) await Task.Delay(10);
+        }
+        Assert.True(published, "The persisted empty list did not reach the queued DisplayItems publication.");
+        await Settle(vm, queue);
+        Assert.True(vm.IsAllTickersSelected);
+        Assert.Empty(vm.AllTickerSymbols);
+        Assert.Empty(vm.AvailableTickers);
+        Assert.Empty(vm.DisplayItems);
+        Assert.Equal(original, System.IO.File.ReadAllBytes(tickerPath));
+        python.VerifyNoOtherCalls();
+        _output.WriteLine($"IR04 persisted empty: registered={registered.Count}, available={available.Count}, rows={vm.DisplayItems.Count}; queued publication observed; exact [] file bytes unchanged; no seed or Python invocation.");
+    }
+}

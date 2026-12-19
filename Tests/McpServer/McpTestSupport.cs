@@ -26,11 +26,12 @@ internal sealed class FakeTool : IMcpTool
 {
     private readonly Func<JsonElement, CancellationToken, Task<string>> _invoke;
 
-    public FakeTool(string name, Func<JsonElement, CancellationToken, Task<string>> invoke, string? schemaJson = null, bool isHeavy = false, bool isExecution = false, bool usesExecutionTurn = true, bool? isReadOnly = null)
+    public FakeTool(string name, Func<JsonElement, CancellationToken, Task<string>> invoke, string? schemaJson = null, bool isHeavy = false, bool isExecution = false, bool usesExecutionTurn = true, bool? isReadOnly = null, string? outputSchemaJson = null)
     {
         Name = name;
         _invoke = invoke;
         InputSchemaJson = schemaJson ?? ToolSchema.Object().Build();
+        OutputSchemaJson = outputSchemaJson;
         IsHeavy = isHeavy;
         IsExecution = isExecution;
         UsesExecutionTurn = usesExecutionTurn;
@@ -48,6 +49,7 @@ internal sealed class FakeTool : IMcpTool
     public string Description => "Test tool.";
 
     public string InputSchemaJson { get; }
+    public string? OutputSchemaJson { get; }
 
     public bool IsHeavy { get; }
 
@@ -56,6 +58,9 @@ internal sealed class FakeTool : IMcpTool
 
 internal static class McpTestSupport
 {
+    public const int DefaultToolsListByteBudget = 135_000;
+    public const int DefaultToolDescriptionsByteBudget = 18_000;
+
     /// <summary>A configuration whose data folders do not exist (the server then reports an incomplete data folder and serves no data), with optional <c>AiIntegration</c> limit overrides.</summary>
     public static IConfiguration EmptyDataConfiguration(string emptyRoot, params (string Key, int Value)[] limits)
     {

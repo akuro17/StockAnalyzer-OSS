@@ -13,15 +13,21 @@ public class PythonSettingsViewModelTests
     // stub whose getter always returns true regardless of Set calls), this fake actually tracks the
     // last value passed to SetShowUpdateConfirmationDialog, so Save/Revert round-trips can be verified
     // without touching the real Data/Config/user_python_settings.json file.
-    private class FakePythonSettingsManager : IPythonSettingsManager
+    private class FakePythonSettingsManager : IPythonSettingsManager, IPythonSettingsPersistence
     {
         public bool ShowUpdateConfirmationDialog { get; private set; } = true;
         public void SetShowUpdateConfirmationDialog(bool value) => ShowUpdateConfirmationDialog = value;
         public Task SaveAsync() => Task.CompletedTask;
+        public Task SaveCheckedAsync(System.Threading.CancellationToken ct = default) => Task.CompletedTask;
         public Task LoadAsync() => Task.CompletedTask;
         public event PropertyChangedEventHandler? PropertyChanged;
     }
 
+    private sealed class EmptyPathStore : IApplicationPythonPathSettingsStore
+    {
+        public ApplicationPythonPathSnapshot Read() => new(null, false, "");
+        public Task<ApplicationPythonPathSnapshot> SaveAsync(string? path, ApplicationPythonPathSnapshot expected, System.Threading.CancellationToken ct = default) => Task.FromResult(expected);
+    }
     [Fact]
     public void PythonSettingsViewModel_DefaultsToShowUpdateDialogEnabled()
     {
@@ -46,7 +52,7 @@ public class PythonSettingsViewModelTests
     [Fact]
     public async Task PythonSettingsViewModel_SaveChangesAsync_ClearsIsModified()
     {
-        var vm = new PythonSettingsViewModel(new FakePythonSettingsManager());
+        var vm = new PythonSettingsViewModel(new FakePythonSettingsManager(), pathStore: new EmptyPathStore());
         vm.SelectedShowUpdateConfirmationDialog = false;
         Assert.True(vm.IsModified);
 
@@ -58,7 +64,7 @@ public class PythonSettingsViewModelTests
     [Fact]
     public void PythonSettingsViewModel_RevertChanges_RestoresSnapshot()
     {
-        var vm = new PythonSettingsViewModel(new FakePythonSettingsManager());
+        var vm = new PythonSettingsViewModel(new FakePythonSettingsManager(), pathStore: new EmptyPathStore());
         vm.SelectedShowUpdateConfirmationDialog = false;
 
         vm.RevertChanges();

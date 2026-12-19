@@ -87,7 +87,7 @@ internal sealed class EvaluateExpressionsTool : IMcpTool
             maximum: SeriesOutputOptions.MaxDecimalPlaces)
         .Boolean(
             AllowFunctionNameVariablesArgument,
-            "Optional boolean (default false). When true, declared variable and expression names may match built-in function names while 'nan', 'inf', and duplicate names remain rejected.",
+            "Allow variable/expression names matching built-in functions; nan, inf and duplicates forbidden. Default false.",
             required: false)
         .Build();
 

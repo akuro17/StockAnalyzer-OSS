@@ -1,4 +1,5 @@
 # SMC Fair Value Gap (`SmcFairValueGap`) — Strict Formal Specification (v3.0)
+[Canonical SMC specification revision](SMC_SPEC_VERSION.md)
 
 - **Category**: `Market Structure`
 - **IndicatorType**: `SmcFairValueGap` (Display: `"SMC Fair Value Gap (FVG)"`)

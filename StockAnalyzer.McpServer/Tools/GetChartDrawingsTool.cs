@@ -59,12 +59,12 @@ internal sealed class GetChartDrawingsTool : IMcpTool
     public string? ExampleArgumentsJson => "{\"symbol\":\"7203-T\",\"timeFrame\":\"D1\"}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .String(SymbolArgument, "Ticker symbol; '.' and '-' are interchangeable (7203.T and 7203-T are the same).", required: true)
+        .String(SymbolArgument, SymbolResolver.TickerDescription, required: true)
         .String(TimeFrameArgument, "Chart time frame (stored per D1, W1, MN1 chart).", required: true, allowedValues: StoredTimeFrames.Select(frame => frame.ToString()))
         .String(ContextArgument, $"Drawing context: {DefaultContext} (default), Linear, Kagi, Renko, PointAndFigure, ThreeLineBreak, ReverseWatch. Case-sensitive.")
         .String(EndDateArgument, $"Evaluate the values at the last stored bar on or before this date ({ToolJson.DateFormat}); later bars are never read. Default: the last stored bar.")
         .Integer(LookbackArgument, $"Bars loaded up to endDate for bar-based tools (regression, VWAP, classic pivots). Default/max {_limits.MaxCandlesPerRequest}.", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
-        .Boolean(SymbolResolver.AllowUnregisteredArgument, "Accept a symbol that is not in the ticker list but has stored bars. Default false.")
+        .Boolean(SymbolResolver.AllowUnregisteredArgument, SymbolResolver.AllowUnregisteredStoredBarsDescription)
         .Boolean(IncludeParametersArgument, "Include saved style/parameter map per object. Default true.")
         .Boolean(IncludeCalculatedValuesArgument, "Include calculatedValues/valuesSupported (false skips bar loading). Default true.")
         .Build();

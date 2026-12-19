@@ -64,15 +64,15 @@ internal sealed class AnalyzeMarketStructureTool : IMcpTool
         "{\"symbol\":\"7203-T\",\"timeFrame\":\"D1\",\"zigzagThresholdPercent\":5.0,\"outputTailCount\":50}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .String(SymbolArgument, "Ticker symbol; '.' and '-' are interchangeable (7203.T and 7203-T are the same).", required: true)
+        .String(SymbolArgument, SymbolResolver.TickerDescription, required: true)
         .String(TimeFrameArgument, $"Time frame of the bars ({ToolArgs.SupportedTimeFrameNames}).", required: true, allowedValues: Enum.GetNames<TimeFrame>())
-        .String(EndDateArgument, $"Last date to include ({ToolJson.DateFormat}). If specified, bars up to this date are evaluated.")
-        .Integer(LookbackArgument, $"Stored bars loaded up to endDate, newest last. Default and maximum {_limits.MaxCandlesPerRequest}.", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
+        .String(EndDateArgument, ToolJson.InclusiveEndDateDescription)
+        .Integer(LookbackArgument, $"Stored bars through endDate, newest last. Default/max {_limits.MaxCandlesPerRequest}.", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
         .Number(ZigZagThresholdArgument, $"Minimum price change percentage to confirm a swing pivot (0.1..50.0). Default {DefaultZigZagThreshold}%.")
-        .Integer(LeftStrengthArgument, $"Accepted for compatibility and IGNORED: pivots come from zigzagThresholdPercent only, so this value does not change the result (a warning is returned when it is given). Must be >= 1. Default {DefaultStrength}.", defaultValue: DefaultStrength, minimum: 1)
-        .Integer(RightStrengthArgument, $"Accepted for compatibility and IGNORED: pivots come from zigzagThresholdPercent only, so this value does not change the result (a warning is returned when it is given). Must be >= 1. Default {DefaultStrength}.", defaultValue: DefaultStrength, minimum: 1)
+        .Integer(LeftStrengthArgument, $"Compatibility only; IGNORED with warning (pivots use zigzagThresholdPercent). Min 1. Default {DefaultStrength}.", defaultValue: DefaultStrength, minimum: 1)
+        .Integer(RightStrengthArgument, $"Compatibility only; IGNORED with warning (pivots use zigzagThresholdPercent). Min 1. Default {DefaultStrength}.", defaultValue: DefaultStrength, minimum: 1)
         .Integer(TailArgument, $"Maximum number of trailing pivots and shifts to return (1..{_limits.MaxOutputTailBars}). Default {_limits.DefaultOutputTailBars}.", defaultValue: _limits.DefaultOutputTailBars, minimum: 1, maximum: _limits.MaxOutputTailBars)
-        .Boolean(SymbolResolver.AllowUnregisteredArgument, "Accept a symbol that is not in the ticker list but has stored bars. Default false.")
+        .Boolean(SymbolResolver.AllowUnregisteredArgument, SymbolResolver.AllowUnregisteredStoredBarsDescription)
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

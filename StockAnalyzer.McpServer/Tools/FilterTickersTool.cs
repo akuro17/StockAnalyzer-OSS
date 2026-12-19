@@ -19,7 +19,7 @@ namespace StockAnalyzer.McpServer.Tools;
 /// Screener condition. The universe is a list of symbols, a saved ticker group or every registered symbol; the rules are AND-ed by the same
 /// evaluator the saved filters use, the condition is run by the same Screener service as sa_run_screener on the symbols the rules kept.
 /// </summary>
-internal sealed class FilterTickersTool : IMcpTool
+internal sealed class FilterTickersTool : IMcpTool, IPreparedResultHandleTool
 {
     private const string SymbolsArgument = "symbols";
     private const string GroupIdArgument = "groupId";
@@ -105,12 +105,15 @@ internal sealed class FilterTickersTool : IMcpTool
         .StringArray(IncludeFieldsArgument, "Ticker columns to add to each returned match; each must be a known column name or alias.")
         .Integer(OffsetArgument, "Number of matches to skip. Default 0.", defaultValue: 0, minimum: 0)
         .Integer(LimitArgument, $"Page size. Default {_limits.DefaultTickerPageSize}, at most {_limits.MaxTickersPerPage}.", defaultValue: _limits.DefaultTickerPageSize, minimum: 1, maximum: _limits.MaxTickersPerPage)
-        .Boolean(SymbolResolver.AllowUnregisteredArgument, "Evaluate listed symbols that are not in the ticker list but have stored daily bars. Applies to symbols and symbolsFromResultId (groupId and all-tickers modes evaluate registered symbols only). Default false.")
+        .Boolean(SymbolResolver.AllowUnregisteredArgument, "Allow off-list symbols with stored daily bars via symbols/symbolsFromResultId only; groupId/all use registered symbols. Default false.")
         .Boolean(McpResultHandleStore.StoreResultArgument, $"Store all matching symbols in memory and return {McpResultHandleStore.ResultIdKey} for downstream tools. Default false.")
         .Boolean(IncludeMatchesArgument, $"Include matches in the response. Default true; false requires {McpResultHandleStore.StoreResultArgument} true and cannot be combined with {IncludeFieldsArgument}.")
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)
+        => (await PrepareResultAsync(arguments, cancellationToken).ConfigureAwait(false)).CompleteDirectCall(cancellationToken);
+
+    public async Task<PreparedResultHandleOutput> PrepareResultAsync(JsonElement arguments, CancellationToken cancellationToken)
     {
         int offset = ToolArgs.NonNegativeWithin(arguments, OffsetArgument, 0, int.MaxValue);
         int limit = ToolArgs.PositiveWithin(arguments, LimitArgument, _limits.DefaultTickerPageSize, _limits.MaxTickersPerPage);
@@ -150,7 +153,7 @@ internal sealed class FilterTickersTool : IMcpTool
         }
 
         var evaluator = new TickerFilterEvaluator(_gateway);
-        Universe universe = await ResolveUniverseAsync(arguments, allowUnregistered, rules, evaluator, warnings, cancellationToken).ConfigureAwait(false);
+        Universe universe = await ResolveUniverseAsync(arguments, allowUnregistered, rules, evaluator, warnings, storeResult, cancellationToken).ConfigureAwait(false);
 
         IReadOnlyList<string> matches = rules.Count == 0
             ? universe.Symbols
@@ -165,7 +168,7 @@ internal sealed class FilterTickersTool : IMcpTool
                     ToolErrorCodes.LimitExceeded,
                     $"{matches.Count} symbols reach the screener, which exceeds the limit of {_limits.MaxScreenerSymbols}.",
                     screenerPath,
-                    "Narrow the universe or add rules so that fewer symbols remain for the screener.");
+                    McpLimitsSnapshot.ConfigurationHint(nameof(McpLimits.MaxScreenerSymbols), "Narrow the universe or add rules so that fewer symbols remain for the screener."));
             }
 
             screenerEvaluated = matches.Count;
@@ -173,7 +176,7 @@ internal sealed class FilterTickersTool : IMcpTool
             matches = screened.OrderBy(symbol => symbol, StringComparer.Ordinal).ToList();
         }
 
-        string? storedResultId = storeResult ? _resultHandles.Store(Name, matches).ResultId : null;
+
         List<string> page = includeMatches ? matches.Skip(offset).Take(limit).ToList() : new List<string>();
         var rows = new Dictionary<string, TickerRow>(StringComparer.Ordinal);
         if (includeFields.Count > 0)
@@ -185,7 +188,12 @@ internal sealed class FilterTickersTool : IMcpTool
             }
         }
 
-        return ToolJson.Build(writer =>
+        McpResultHandleStore.PreparedPublication? pending = storeResult
+            ? _resultHandles.Prepare(Name, matches, captureRows: false, sortValues: null,
+                ToolArgs.String(arguments, McpResultHandleStore.SymbolsFromResultIdArgument))
+            : null;
+        string? storedResultId = pending?.Entry.ResultId;
+        string json = ToolJson.Build(writer =>
         {
             writer.WriteStartObject();
             writer.WriteStartObject("universe");
@@ -250,6 +258,7 @@ internal sealed class FilterTickersTool : IMcpTool
             writer.WriteEndArray();
             writer.WriteEndObject();
         });
+        return new PreparedResultHandleOutput(json, pending);
     }
 
     private IReadOnlyList<FilterRule> ReadRules(JsonElement arguments)
@@ -265,7 +274,7 @@ internal sealed class FilterTickersTool : IMcpTool
                 ToolErrorCodes.LimitExceeded,
                 $"At most {_limits.MaxInlineFilterRules} rules per call.",
                 RulesArgument,
-                $"Send fewer rules, or raise AiIntegration:{nameof(McpLimits.MaxInlineFilterRules)}.");
+                McpLimitsSnapshot.ConfigurationHint(nameof(McpLimits.MaxInlineFilterRules), "Send fewer rules."));
         }
 
         var rules = new List<FilterRule>();
@@ -360,7 +369,7 @@ internal sealed class FilterTickersTool : IMcpTool
     }
 
     private async Task<Universe> ResolveUniverseAsync(
-        JsonElement arguments, bool allowUnregistered, IReadOnlyList<FilterRule> rules, TickerFilterEvaluator evaluator, List<string> warnings, CancellationToken cancellationToken)
+        JsonElement arguments, bool allowUnregistered, IReadOnlyList<FilterRule> rules, TickerFilterEvaluator evaluator, List<string> warnings, bool storeResult, CancellationToken cancellationToken)
     {
         IReadOnlyList<string>? requested = ToolArgs.StringArray(arguments, SymbolsArgument);
         string? groupIdRaw = ToolArgs.String(arguments, GroupIdArgument)?.Trim();
@@ -380,12 +389,14 @@ internal sealed class FilterTickersTool : IMcpTool
             throw new ToolException(ToolErrorCodes.InvalidArgument, $"'{SymbolsArgument}' and '{GroupIdArgument}' cannot be combined.", GroupIdArgument, "Send one of them, or neither for every registered symbol.");
         }
 
-        (int sliceOffset, int? sliceLimit) = McpResultHandleStore.ReadSliceArguments(arguments, resultIdRaw, 1, _limits.MaxFilterEvaluationSymbols);
+        (int sliceOffset, int? sliceLimit) = McpResultHandleStore.ReadSliceArguments(arguments, resultIdRaw, 1, _limits.MaxFilterEvaluationSymbols, nameof(McpLimits.MaxFilterEvaluationSymbols));
         IReadOnlyList<string> available = await _gateway.GetAvailableTickersAsync(cancellationToken).ConfigureAwait(false);
 
         if (resultIdRaw is not null)
         {
-            IReadOnlyList<string> slice = _resultHandles.ResolveSymbolsSlice(resultIdRaw, minCount: 0, maxCount: _limits.MaxFilterEvaluationSymbols, sliceOffset, sliceLimit);
+            IReadOnlyList<string> slice = storeResult
+                ? _resultHandles.ResolveSymbolsSliceForSave(resultIdRaw, 0, _limits.MaxFilterEvaluationSymbols, sliceOffset, sliceLimit, nameof(McpLimits.MaxFilterEvaluationSymbols))
+                : _resultHandles.ResolveSymbolsSlice(resultIdRaw, 0, _limits.MaxFilterEvaluationSymbols, sliceOffset, sliceLimit, nameof(McpLimits.MaxFilterEvaluationSymbols));
             return await ValidateSymbolUniverseAsync("resultHandle", slice, available, allowUnregistered, rejectUnregistered: true, rules, evaluator, warnings, cancellationToken).ConfigureAwait(false);
         }
 
@@ -502,7 +513,7 @@ internal sealed class FilterTickersTool : IMcpTool
         ToolErrorCodes.LimitExceeded,
         $"The universe has {count} symbols, which exceeds the limit of {_limits.MaxFilterEvaluationSymbols}.",
         parameter,
-        $"Send fewer symbols or a smaller group, or raise AiIntegration:{nameof(McpLimits.MaxFilterEvaluationSymbols)}.");
+        McpLimitsSnapshot.ConfigurationHint(nameof(McpLimits.MaxFilterEvaluationSymbols), "Send fewer symbols or a smaller group."));
 
     private static void WriteFieldValue(Utf8JsonWriter writer, object? value)
     {

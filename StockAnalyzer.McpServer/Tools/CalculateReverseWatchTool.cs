@@ -56,9 +56,9 @@ internal sealed class CalculateReverseWatchTool : IMcpTool
     public string? ExampleArgumentsJson => "{\"symbol\":\"7203-T\",\"timeFrame\":\"D1\",\"period\":25,\"outputTailCount\":200}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .String(SymbolArgument, "Ticker symbol; '.' and '-' are interchangeable (7203.T and 7203-T are the same).", required: true)
+        .String(SymbolArgument, SymbolResolver.TickerDescription, required: true)
         .String(TimeFrameArgument, $"Time frame of the bars. Supported: {ToolArgs.SupportedTimeFrameNames}.", required: true, allowedValues: Enum.GetNames<TimeFrame>())
-        .String(EndDateArgument, $"Last date to include ({ToolJson.DateFormat}). If specified, bars up to this date are evaluated.")
+        .String(EndDateArgument, ToolJson.InclusiveEndDateDescription)
         .Integer(PeriodArgument, $"Moving-average window in bars, 1 to {_limits.MaxCandlesPerRequest}. Default {ChartConstants.DefaultReverseWatchPeriod}.", defaultValue: ChartConstants.DefaultReverseWatchPeriod, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
         .Boolean(MaBasedArgument, $"true (default): average the price and volume over the period; false: use the close and volume of each bar.")
         .Boolean(LogVolumeArgument, "Take log10 of the volume before the curve is built. Default false.")

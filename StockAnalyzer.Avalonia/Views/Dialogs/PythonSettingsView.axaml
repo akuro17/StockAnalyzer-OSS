@@ -14,6 +14,23 @@
 
     <ScrollViewer VerticalScrollBarVisibility="Auto">
         <StackPanel Spacing="20" Margin="16">
+            <Border Background="{DynamicResource Brush.Background.Secondary}" BorderBrush="{DynamicResource Brush.Border.Primary}" BorderThickness="1" CornerRadius="8" Padding="16">
+                <StackPanel Spacing="12">
+                    <TextBlock FontSize="{DynamicResource BaseFontSize}" Text="{l:Localize Settings_Python_Path_Title}" FontWeight="Bold" Foreground="{DynamicResource Brush.Accent.Primary}"/>
+                    <TextBlock FontSize="{DynamicResource HelperFontSize}" Text="{l:Localize Settings_Python_Path_Applied}"/>
+                    <TextBlock FontSize="{DynamicResource HelperFontSize}" Text="{Binding AppliedPythonPath}" TextWrapping="Wrap"/>
+                    <TextBlock FontSize="{DynamicResource HelperFontSize}" Text="{Binding ResolverStatus}" TextWrapping="Wrap"/>
+                    <TextBlock FontSize="{DynamicResource HelperFontSize}" Text="{Binding ResolvedPythonPath}" TextWrapping="Wrap"/>
+                    <TextBlock FontSize="{DynamicResource HelperFontSize}" Text="{Binding RouteNotice}" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                    <TextBlock FontSize="{DynamicResource HelperFontSize}" Text="{l:Localize Settings_Python_Path_NextRestart}"/>
+                    <TextBox FontSize="{DynamicResource DetailFontSize}" Text="{Binding DraftPythonPath}" IsEnabled="{Binding !IsSaveInProgress}" AutomationProperties.AutomationId="PythonSettings_Path"/>
+                    <TextBlock FontSize="{DynamicResource HelperFontSize}" Text="{l:Localize Settings_Python_Path_SavedValue}"/>
+                    <TextBlock FontSize="{DynamicResource HelperFontSize}" Text="{Binding SavedPythonPath}" TextWrapping="Wrap"/>
+                    <TextBlock FontSize="{DynamicResource HelperFontSize}" Text="{l:Localize Settings_Python_Path_RestartRequired}" IsVisible="{Binding RequiresRestart}" TextWrapping="Wrap"/>
+                    <TextBlock FontSize="{DynamicResource HelperFontSize}" Text="{l:Localize Settings_Python_Path_PackageWarning}" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                    <TextBlock FontSize="{DynamicResource HelperFontSize}" Text="{Binding PathStatusMessage}" TextWrapping="Wrap"/>
+                </StackPanel>
+            </Border>
 
             <Border Background="{DynamicResource Brush.Background.Secondary}"
                     BorderBrush="{DynamicResource Brush.Border.Primary}"
@@ -26,7 +43,7 @@
                     <StackPanel Spacing="12">
                         <Grid ColumnDefinitions="*, Auto">
                             <TextBlock Text="{l:Localize Settings_Python_ShowUpdateDialog}" VerticalAlignment="Center" FontSize="{DynamicResource DetailFontSize}"/>
-                            <ToggleSwitch Grid.Column="1" IsChecked="{Binding SelectedShowUpdateConfirmationDialog}" OnContent="" OffContent=""/>
+                            <ToggleSwitch IsEnabled="{Binding !IsSaveInProgress}" Grid.Column="1" IsChecked="{Binding SelectedShowUpdateConfirmationDialog}" OnContent="" OffContent=""/>
                         </Grid>
 
                         <TextBlock Text="{l:Localize Settings_Python_ShowUpdateDialog_Desc}"

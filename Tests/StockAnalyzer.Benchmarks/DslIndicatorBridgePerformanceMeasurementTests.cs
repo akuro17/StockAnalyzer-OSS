@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using StockAnalyzer.Core.Calculator;
+using StockAnalyzer.TestSupport;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -13,6 +14,7 @@ namespace StockAnalyzer.Benchmarks
     /// calculator accepts (512 bars). There is no pass/fail threshold on the numbers: they go to the test output and the step log, and a
     /// later decision (budget classes, per-row cost) is taken from them, not from this test. Only the public calculator API is used.
     /// </summary>
+    [Trait(TestTraits.CategoryKey, TestTraits.Slow)]
     public class DslIndicatorBridgePerformanceMeasurementTests
     {
         private const int BarCount = 512;

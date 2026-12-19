@@ -95,7 +95,7 @@ internal static class McpServerComposition
     {
         var builder = new ConfigurationBuilder()
             .SetBasePath(baseDirectory)
-            .AddJsonFile(ConfigurationFileName, optional: true, reloadOnChange: false);
+            .Add(new McpLimitsSnapshot.AppSettingsConfigurationSource { Path = ConfigurationFileName, Optional = true, ReloadOnChange = false });
 
         string userSettingsPath = userSettingsPathOverride
             ?? PathDiscovery.ResolveConfigPathWithoutCreating(Core.Models.Settings.McpServerSettings.UserConfigFileName);
@@ -111,7 +111,7 @@ internal static class McpServerComposition
 
             if (allowedEntries.Count > 0)
             {
-                builder.AddInMemoryCollection(allowedEntries!);
+                builder.Add(new McpLimitsSnapshot.UserOverlayConfigurationSource(allowedEntries));
             }
         }
 
@@ -310,7 +310,7 @@ internal static class McpServerComposition
         INoteQueryService? noteQueryService = null)
     {
         McpLimits limits = configuration.GetSection(McpLimits.SectionName).Get<McpLimits>() ?? new McpLimits();
-        McpLimitsContract.Validate(limits);
+        McpLimitsSnapshot limitSnapshot = McpLimitsSnapshot.Create(limits, configuration);
         Core.Models.Settings.RlPortfolioSettings portfolioSettings = ReadPortfolioSettings(configuration, log);
         Core.Models.Settings.PortfolioMarketRateSettings marketRateSettings = ReadMarketRateSettings(configuration);
 
@@ -514,7 +514,7 @@ internal static class McpServerComposition
                 DiscussionSettingsValidator.ValidateAgainstHost(discussionSettings, limits.MaxResponseBytes, limits.ToolTimeoutSeconds);
             }
 
-            var capabilitiesTool = new GetCapabilitiesTool(catalog, screenerCatalog, executionSettings, compactDefaults);
+            var capabilitiesTool = new GetCapabilitiesTool(catalog, screenerCatalog, executionSettings, compactDefaults, limitSnapshot);
             var dataIdentity = new InstanceDataIdentity(gateway, marketData.DailyDataPath);
             var settingsTool = new GetSettingsTool(settings, dataIdentity);
             var modelRegistry = services.GetService<IRlModelGenerationRegistry>() as ReadOnlyModelGenerationRegistry ?? new ReadOnlyModelGenerationRegistry();
@@ -613,7 +613,9 @@ internal static class McpServerComposition
                 new BuildTemplateTool(templateBuilder),
                 new EvaluateExpressionsTool(limits),
                 new ListResultHandlesTool(resultHandles),
+                new GetResultPageTool(resultHandles, limits),
                 new ScreenCointegratedPairsTool(gateway, limits, pairScreeningResultStore, compactDefaults),
+                new GetPairScreeningResultsTool(pairScreeningResultStore, limits),
                 new AnalyzePairSpreadTool(gateway, limits, compactDefaults),
                 new BacktestPairStrategyTool(gateway, limits, compactDefaults),
                 new EvaluatePairRisksTool(gateway, limits, compactDefaults),

@@ -5,9 +5,17 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.Messaging;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging.Abstractions;
 using SkiaSharp;
 using StockAnalyzer.Avalonia.Common;
@@ -21,6 +29,8 @@ using StockAnalyzer.Avalonia.ViewModels.TickerList;
 using StockAnalyzer.Avalonia.Tests.Services;
 using StockAnalyzer.Avalonia.Tests.TestHelpers;
 using static StockAnalyzer.Avalonia.Tests.TestHelpers.NoteTimelineTestFixture;
+using StockAnalyzer.Avalonia.Views.Notes;
+using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Interfaces;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Notes;
@@ -41,8 +51,11 @@ namespace StockAnalyzer.Avalonia.Tests.ViewModels.Notes;
 // NoteTimelineView_ComposePanelTests.cs and NoteTimelineView_ReplyConnectorLineTests.cs via the
 // `using static` import below). IDispatcherService uses the project-wide
 // StockAnalyzer.Avalonia.Tests.Services.SynchronousDispatcherService.
+[Collection("LocalizationSharedState")]
 public class NoteTimelineViewModelTests
 {
+    public NoteTimelineViewModelTests() => LocalizationManager.Instance.Initialize("en");
+
     private static string CreateIsolatedTempDirectory()
     {
         var tempDir = Path.Combine(Path.GetTempPath(), "sa_note_timeline_test_" + Guid.NewGuid());
@@ -1352,6 +1365,64 @@ public class NoteTimelineViewModelTests
         {
             try { Directory.Delete(tempDir, true); } catch { /* best-effort cleanup */ }
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SaveEditCommand_WhenEditorChangesDuringSave_PreservesCurrentEditorAndPublishesSavedNote(bool replaceEditor)
+    {
+        var messenger = new WeakReferenceMessenger();
+        using var f = await Nt02Fixture.CreateAsync(messenger: messenger);
+        var received = new List<NotesChangedInAppMessage>();
+        messenger.Register<NotesChangedInAppMessage>(received, static (recipient, message) =>
+            ((List<NotesChangedInAppMessage>)recipient).Add(message));
+
+        f.Timeline.EditingNote = f.Editor;
+        f.Editor.Body = "original saved draft";
+        f.Editor.RelatedTicker = "NT" + Guid.NewGuid().ToString("N");
+        var lookup = f.Query.LatestBody;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.Query.LatestBody = async (ticker, ct) =>
+        {
+            entered.TrySetResult();
+            await release.Task.WaitAsync(ct);
+            return await lookup(ticker, ct);
+        };
+
+        NoteEditorViewModel? replacement = null;
+        var save = f.Timeline.SaveEditCommand.ExecuteAsync(null);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.False(save.IsCompleted);
+            f.Timeline.CancelEditCommand.Execute(null);
+            if (replaceEditor)
+            {
+                f.Timeline.BeginCreateCommand.Execute(null);
+                replacement = Assert.IsType<NoteEditorViewModel>(f.Timeline.EditingNote);
+                replacement.Body = "replacement draft";
+            }
+        }
+        finally
+        {
+            release.TrySetResult();
+            await save;
+        }
+
+        Assert.Same(replacement, f.Timeline.EditingNote);
+        if (replacement is not null)
+        {
+            Assert.Equal("replacement draft", replacement.Body);
+            Assert.Null(replacement.SavedNote);
+        }
+        var saved = Assert.Single(await f.Repository.GetAllActiveAsync());
+        Assert.Equal("original saved draft", saved.Body);
+        Assert.Equal(saved.Id, Assert.Single(f.Timeline.DisplayedNotes).Note.Id);
+        var notification = Assert.Single(received);
+        Assert.Equal(saved.Id, notification.NoteId);
+        Assert.Equal(NoteInAppChangeKind.Updated, notification.ChangeKind);
     }
 
     [Fact]
@@ -3356,6 +3427,1153 @@ public class NoteTimelineViewModelTests
             }
         }
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NT02_SaveEdit_BlockedStorageOrSchema_NeverInvokesEditor(bool degraded)
+    {
+        using var f = await Nt02Fixture.CreateAsync(readOnly: !degraded);
+        f.Timeline.EditingNote = f.Editor;
+        f.Editor.Body = "preserved draft";
+        var pending = new PendingImageAttachment(new byte[] { 1, 2, 3 }, "pending.png", Guid.NewGuid(), null);
+        f.Editor.PendingAttachments.Add(pending);
+        if (degraded) f.Schema.MarkDegradedReadOnly("synthetic future schema");
+        Assert.False(f.Timeline.SaveEditCommand.CanExecute(null));
+        await f.Timeline.SaveEditCommand.ExecuteAsync(null);
+        Assert.Null(f.Editor.SaveCommand.ExecutionTask);
+        Assert.Same(f.Editor, f.Timeline.EditingNote);
+        Assert.Equal("preserved draft", f.Editor.Body);
+        Assert.Same(pending, Assert.Single(f.Editor.PendingAttachments));
+        Assert.Empty(await f.Repository.GetAllActiveAsync());
+        Assert.Empty(Directory.GetFiles(Path.Combine(f.Root, PathDiscovery.AttachmentsFolderName)));
+        Assert.Equal(0, f.MetadataChanges);
+    }
+
+    [Fact]
+    public async Task NT02_SaveEdit_RealSchemaFailureDuringRefresh_NotifiesOuterInnerAndTooltip()
+    {
+        using var f = await Nt02Fixture.CreateAsync();
+        f.Timeline.EditingNote = f.Editor;
+        f.Editor.Body = "keep typed text";
+        int outer = 0, inner = 0, tooltip = 0;
+        f.Timeline.SaveEditCommand.CanExecuteChanged += (_, _) => outer++;
+        f.Editor.SaveCommand.CanExecuteChanged += (_, _) => inner++;
+        f.Editor.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(f.Editor.StorageDisabledToolTip)) tooltip++; };
+        Assert.True(f.Timeline.SaveEditCommand.CanExecute(null));
+        Assert.True(f.Editor.SaveCommand.CanExecute(null));
+        await using (var connection = await f.Manager.OpenConnectionAsync())
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = $"PRAGMA user_version = {NoteSchemaInitializer.CurrentSchemaVersion + 1};";
+            await command.ExecuteNonQueryAsync();
+        }
+        // A timeline that has already initialized does not discover external version changes.
+        // Deliver the real initializer's error to the existing refresh failure path.
+        f.Query.Page = async (_, ct) =>
+        {
+            await f.Initializer.InitializeAsync(ct);
+            throw new InvalidOperationException("The synthetic future schema must be rejected.");
+        };
+        await f.Timeline.RefreshAsync();
+        Assert.True(f.Schema.IsDegradedReadOnly);
+        Assert.True(outer > 0);
+        Assert.True(inner > 0);
+        Assert.True(tooltip > 0);
+        Assert.False(f.Timeline.SaveEditCommand.CanExecute(null));
+        Assert.False(f.Editor.SaveCommand.CanExecute(null));
+        Assert.Equal(LocalizationManager.Instance["Note_ReadOnlyBanner"], f.Editor.StorageDisabledToolTip);
+        await f.Timeline.SaveEditCommand.ExecuteAsync(null);
+        Assert.Null(f.Editor.SaveCommand.ExecutionTask);
+        Assert.Same(f.Editor, f.Timeline.EditingNote);
+        Assert.Equal("keep typed text", f.Editor.Body);
+    }
+
+    [Fact]
+    public async Task NT02_SaveEdit_NullBlankOversizeConflictAndHealthySave_PreserveExistingBehavior()
+    {
+        using var f = await Nt02Fixture.CreateAsync();
+        await f.Timeline.SaveEditCommand.ExecuteAsync(null);
+        Assert.Empty(await f.Repository.GetAllActiveAsync());
+        f.Timeline.EditingNote = f.Editor;
+        foreach (var body in new[] { " ", new string('x', NoteEditorViewModel.BodyMaxUtf8Bytes + 1) })
+        {
+            f.Editor.Body = body;
+            Assert.False(f.Editor.SaveCommand.CanExecute(null));
+            await f.Timeline.SaveEditCommand.ExecuteAsync(null);
+            Assert.Same(f.Editor, f.Timeline.EditingNote);
+            Assert.Equal(body, f.Editor.Body);
+            Assert.Empty(await f.Repository.GetAllActiveAsync());
+        }
+        f.Editor.Body = "one healthy save";
+        await Task.WhenAll(f.Timeline.SaveEditCommand.ExecuteAsync(null), f.Timeline.SaveEditCommand.ExecuteAsync(null));
+        var saved = Assert.Single(await f.Repository.GetAllActiveAsync());
+        Assert.Equal("one healthy save", saved.Body);
+        Assert.Null(f.Timeline.EditingNote);
+        await f.Repository.UpdateAsync(saved with { Body = "external change" });
+        var conflictEditor = f.NewEditor();
+        conflictEditor.LoadForEdit(saved);
+        conflictEditor.Body = "local conflicting draft";
+        f.Timeline.EditingNote = conflictEditor;
+        await f.Timeline.SaveEditCommand.ExecuteAsync(null);
+        Assert.Same(conflictEditor, f.Timeline.EditingNote);
+        Assert.NotNull(conflictEditor.SaveConflictMessage);
+        Assert.Equal("local conflicting draft", conflictEditor.Body);
+        Assert.Equal("external change", (await f.Repository.GetByIdAsync(saved.Id))!.Body);
+    }
+
+    [Fact]
+    public async Task NT02_SearchTruncation_RefreshReplacePageOrAndBrowsingVisibility()
+    {
+        using var f = await Nt02Fixture.CreateAsync();
+        AssertNt02State(f.Timeline, false, false);
+        var first = MakeNote("first", DateTime.Now);
+        var second = MakeNote("second", DateTime.Now.AddDays(-1));
+        var third = MakeNote("third", DateTime.Now.AddDays(-2));
+        f.Query.Page = (_, _) => Task.FromResult(Nt02Page(first, true, true));
+        await f.Timeline.RefreshAsync();
+        AssertNt02State(f.Timeline, true, true);
+        var notifications = new List<string?>();
+        f.Timeline.PropertyChanged += (_, e) => notifications.Add(e.PropertyName);
+        f.Timeline.EditingNote = f.Editor;
+        AssertNt02State(f.Timeline, true, false);
+        f.Timeline.EditingNote = null;
+        AssertNt02State(f.Timeline, true, true);
+        f.Timeline.SelectedDetailItem = Assert.Single(f.Timeline.DisplayedNotes);
+        AssertNt02State(f.Timeline, true, false);
+        f.Timeline.SelectedDetailItem = null;
+        AssertNt02State(f.Timeline, true, true);
+        Assert.Contains("IsSearchTruncatedVisible", notifications);
+        f.Query.Page = (_, _) => Task.FromResult(Nt02Page(first, false, true));
+        await f.Timeline.RefreshAsync();
+        AssertNt02State(f.Timeline, false, false);
+        f.Query.Page = (_, _) => Task.FromResult(Nt02Page(second, true, true));
+        await f.Timeline.LoadMoreVisibleNotesAsync();
+        AssertNt02State(f.Timeline, true, true);
+        f.Query.Page = (_, _) => Task.FromResult(Nt02Page(third, false, false));
+        await f.Timeline.LoadMoreVisibleNotesAsync();
+        AssertNt02State(f.Timeline, true, true);
+        Assert.Equal(new[] { first.Id, second.Id, third.Id }, f.Timeline.DisplayedNotes.Select(i => i.Note.Id));
+        f.Query.Page = (_, _) => Task.FromResult(Nt02Page(first, false, false));
+        await f.Timeline.RefreshAsync();
+        AssertNt02State(f.Timeline, false, false);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NT02_SearchTruncation_StaleRefreshOrPage_CannotReplaceAcceptedState(bool page)
+    {
+        using var f = await Nt02Fixture.CreateAsync();
+        f.Query.Page = (_, _) => Task.FromResult(Nt02Page(MakeNote("first", DateTime.Now), false, true));
+        await f.Timeline.RefreshAsync();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<NotePageResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.Query.Page = (_, _) => { entered.TrySetResult(); return release.Task; };
+        var stale = page ? f.Timeline.LoadMoreVisibleNotesAsync() : f.Timeline.RefreshAsync();
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var replacement = MakeNote("accepted replacement", DateTime.Now);
+        f.Query.Page = (_, _) => Task.FromResult(Nt02Page(replacement, false, false));
+        await f.Timeline.RefreshAsync();
+        release.SetResult(Nt02Page(MakeNote("stale", DateTime.Now), true, false));
+        await stale;
+        AssertNt02State(f.Timeline, false, false);
+        Assert.Equal(replacement.Id, Assert.Single(f.Timeline.DisplayedNotes).Note.Id);
+    }
+
+    [Fact]
+    public async Task NT02_SearchTruncation_PageStartedWhileRefreshPending_CannotUseStaleCursorOnNewResult()
+    {
+        using var f = await Nt02Fixture.CreateAsync();
+        f.Query.Page = (_, _) => Task.FromResult(Nt02Page(MakeNote("first", DateTime.Now), false, true));
+        await f.Timeline.RefreshAsync();
+        var refreshEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pageEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRefresh = new TaskCompletionSource<NotePageResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releasePage = new TaskCompletionSource<NotePageResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.Query.Page = (criteria, _) =>
+        {
+            if (criteria.Cursor is null)
+            {
+                refreshEntered.TrySetResult();
+                return releaseRefresh.Task;
+            }
+            pageEntered.TrySetResult();
+            return releasePage.Task;
+        };
+        var refresh = f.Timeline.RefreshAsync();
+        await refreshEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var page = f.Timeline.LoadMoreVisibleNotesAsync();
+        await pageEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var replacement = MakeNote("accepted replacement", DateTime.Now);
+        releaseRefresh.SetResult(Nt02Page(replacement, false, false));
+        await refresh;
+        releasePage.SetResult(Nt02Page(MakeNote("old cursor only", DateTime.Now), true, false));
+        await page;
+        AssertNt02State(f.Timeline, false, false);
+        Assert.Equal(replacement.Id, Assert.Single(f.Timeline.DisplayedNotes).Note.Id);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task NT02_SearchTruncation_FailedOrCancelledResponse_PreservesKnownState(bool page, bool cancelled)
+    {
+        using var f = await Nt02Fixture.CreateAsync();
+        var note = MakeNote("accepted", DateTime.Now);
+        f.Query.Page = (_, _) => Task.FromResult(Nt02Page(note, true, true));
+        await f.Timeline.RefreshAsync();
+        f.Query.Page = (_, _) => Task.FromException<NotePageResult>(cancelled
+            ? new OperationCanceledException() : new IOException("synthetic query failure"));
+        if (!page && cancelled) await f.Timeline.RefreshAsync();
+        else if (cancelled) await Assert.ThrowsAsync<OperationCanceledException>(() => f.Timeline.LoadMoreVisibleNotesAsync());
+        else await Assert.ThrowsAsync<IOException>(() => page ? f.Timeline.LoadMoreVisibleNotesAsync() : f.Timeline.RefreshAsync());
+        AssertNt02State(f.Timeline, true, true);
+        Assert.Equal(note.Id, Assert.Single(f.Timeline.DisplayedNotes).Note.Id);
+    }
+
+    [Fact]
+    public async Task NT02_SearchTruncation_DisposeAndInMemoryReveal_DoNotOverwriteState()
+    {
+        using var f = await Nt02Fixture.CreateAsync();
+        var notes = new[] { MakeNote("first", DateTime.Now), MakeNote("second", DateTime.Now.AddDays(-1)) };
+        f.Query.Page = (_, _) => Task.FromResult(new NotePageResult(notes, Array.Empty<Note>(), null, false, null, true));
+        await f.Timeline.RefreshAsync();
+        Assert.Single(f.Timeline.DisplayedNotes);
+        f.Query.Page = (_, _) => throw new InvalidOperationException("in-memory reveal must not query");
+        await f.Timeline.LoadMoreVisibleNotesAsync();
+        Assert.Equal(2, f.Timeline.DisplayedNotes.Count);
+        AssertNt02State(f.Timeline, true, true);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<NotePageResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.Query.Page = (_, _) => { entered.TrySetResult(); return release.Task; };
+        var refresh = f.Timeline.RefreshAsync();
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        f.Timeline.Dispose();
+        release.SetResult(Nt02Page(notes[0], false, false));
+        await refresh;
+        AssertNt02State(f.Timeline, true, true);
+    }
+
+    private static NotePageResult Nt02Page(Note note, bool truncated, bool more) => new(
+        new[] { note }, Array.Empty<Note>(), more ? new NoteQueryCursor(note.IsPinned, note.CreatedAt.ToUniversalTime().Ticks, note.Id.ToString()) : null,
+        more, null, truncated);
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task NT02_Degradation_RealInitializerFailureUpdatesActivePeerOnce(bool futureSchema, bool page)
+    {
+        var messenger = new WeakReferenceMessenger();
+        using var f = await Nt02Fixture.CreateAsync(messenger: messenger);
+        using var unrelated = await Nt02Fixture.CreateAsync(messenger: messenger);
+        using var initiating = f.NewTimeline();
+        using var disposed = f.NewTimeline();
+        await disposed.RefreshAsync();
+        var disposedNotifications = CountChanges(disposed, null);
+        disposed.Dispose();
+
+        var note = MakeNote("synthetic migration row", DateTime.Now);
+        await f.Repository.CreateAsync(note);
+        f.Query.Page = (_, _) => Task.FromResult(Nt02Page(note, false, true));
+        await initiating.RefreshAsync();
+        Assert.True(initiating.HasMoreVisibleNotes);
+
+        f.Timeline.EditingNote = f.Editor;
+        f.Editor.Body = "active peer draft";
+        var initiatingEditor = f.NewEditor();
+        initiating.EditingNote = initiatingEditor;
+        initiatingEditor.Body = "initiating draft";
+        unrelated.Timeline.EditingNote = unrelated.Editor;
+        unrelated.Editor.Body = "unrelated draft";
+        var peerNotifications = CountChanges(f.Timeline, f.Editor);
+        var initiatingNotifications = CountChanges(initiating, initiatingEditor);
+        var unrelatedNotifications = CountChanges(unrelated.Timeline, unrelated.Editor);
+        Assert.True(f.Timeline.SaveEditCommand.CanExecute(null));
+        Assert.True(f.Editor.SaveCommand.CanExecute(null));
+
+        f.Query.Page = (_, _) => Task.FromException<NotePageResult>(new IOException("does not degrade schema"));
+        await Assert.ThrowsAsync<IOException>(() => page ? initiating.LoadMoreVisibleNotesAsync() : initiating.RefreshAsync());
+        Assert.False(f.Schema.IsDegradedReadOnly);
+        Assert.Equal(new int[3], peerNotifications);
+        Assert.Equal(new int[3], initiatingNotifications);
+
+        await using (var connection = await f.Manager.OpenConnectionAsync())
+        {
+            await using var command = connection.CreateCommand();
+            // Invalid legacy timestamp fails during the real v4-to-v5 backfill and restores the backup.
+            command.CommandText = futureSchema
+                ? $"PRAGMA user_version = {NoteSchemaInitializer.CurrentSchemaVersion + 1};"
+                : "UPDATE Notes SET CreatedAt = 'not-a-timestamp'; PRAGMA user_version = 4;";
+            await command.ExecuteNonQueryAsync();
+        }
+        // Deliver the real initializer failure to the Timeline entry without reinitializing production queries.
+        f.Query.Page = async (_, ct) =>
+        {
+            await f.Initializer.InitializeAsync(ct);
+            throw new InvalidOperationException("The synthetic initializer must fail.");
+        };
+        Task TriggerAsync() => page ? initiating.LoadMoreVisibleNotesAsync() : initiating.RefreshAsync();
+        if (futureSchema) await TriggerAsync();
+        else await Assert.ThrowsAsync<FormatException>(TriggerAsync);
+
+        Assert.True(f.Schema.IsDegradedReadOnly);
+        Assert.Equal(new[] { 1, 1, 1 }, peerNotifications);
+        Assert.Equal(new[] { 1, 1, 1 }, initiatingNotifications);
+        Assert.False(f.Timeline.SaveEditCommand.CanExecute(null));
+        Assert.False(f.Editor.SaveCommand.CanExecute(null));
+        Assert.Equal(LocalizationManager.Instance["Note_ReadOnlyBanner"], f.Editor.StorageDisabledToolTip);
+        Assert.Equal("active peer draft", f.Editor.Body);
+        Assert.True(unrelated.Timeline.SaveEditCommand.CanExecute(null));
+        Assert.Equal(new int[3], unrelatedNotifications);
+        Assert.Equal(new int[3], disposedNotifications);
+
+        // Re-observing the same degraded state at both entries must not notify either tab again.
+        f.Query.Page = (_, _) => Task.FromResult(Nt02Page(note, false, true));
+        await initiating.RefreshAsync();
+        await f.Timeline.RefreshAsync();
+        Assert.Equal(new[] { 1, 1, 1 }, peerNotifications);
+        Assert.Equal(new[] { 1, 1, 1 }, initiatingNotifications);
+
+        static int[] CountChanges(NoteTimelineViewModel timeline, NoteEditorViewModel? editor)
+        {
+            int[] counts = new int[3];
+            timeline.SaveEditCommand.CanExecuteChanged += (_, _) => counts[0]++;
+            if (editor is not null)
+            {
+                editor.SaveCommand.CanExecuteChanged += (_, _) => counts[1]++;
+                editor.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(editor.StorageDisabledToolTip)) counts[2]++; };
+            }
+            return counts;
+        }
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NT02_StartupSchemaNotification_RealInitializerUpdatesIdleEditor(bool? futureSchema)
+    {
+        var messenger = new WeakReferenceMessenger();
+        using var f = await Nt02Fixture.CreateAsync(messenger: messenger);
+        using var unrelated = await Nt02Fixture.CreateAsync(messenger: messenger);
+        using var disposed = f.NewTimeline();
+        await disposed.RefreshAsync();
+        var disposedEditor = f.NewEditor();
+        disposed.EditingNote = disposedEditor;
+        var disposedChanges = ObserveSaveNotifications(disposed, disposedEditor);
+        disposed.Dispose();
+
+        f.Timeline.EditingNote = f.Editor;
+        f.Editor.Body = "idle startup draft";
+        var pending = new PendingImageAttachment(new byte[] { 1, 2, 3 }, "pending.png", Guid.NewGuid(), null);
+        f.Editor.PendingAttachments.Add(pending);
+        unrelated.Timeline.EditingNote = unrelated.Editor;
+        unrelated.Editor.Body = "unrelated draft";
+        var changes = ObserveSaveNotifications(f.Timeline, f.Editor);
+        var unrelatedChanges = ObserveSaveNotifications(unrelated.Timeline, unrelated.Editor);
+        Assert.True(f.Timeline.SaveEditCommand.CanExecute(null));
+        Assert.True(f.Editor.SaveCommand.CanExecute(null));
+
+        if (futureSchema.HasValue)
+        {
+            await f.Repository.CreateAsync(MakeNote("synthetic migration row", DateTime.Now));
+            await using var connection = await f.Manager.OpenConnectionAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = futureSchema.Value
+                ? $"PRAGMA user_version = {NoteSchemaInitializer.CurrentSchemaVersion + 1};"
+                : "UPDATE Notes SET CreatedAt = 'not-a-timestamp'; PRAGMA user_version = 4;";
+            await command.ExecuteNonQueryAsync();
+        }
+
+        Task StartupAsync() => global::StockAnalyzer.Avalonia.App.InitializeNotesSchemaForStartupAsync(f.Initializer, f.Schema, messenger);
+        if (futureSchema is true)
+        {
+            var error = await Assert.ThrowsAsync<NoteSchemaUnsupportedException>(StartupAsync);
+            Assert.Equal(NoteSchemaInitializer.CurrentSchemaVersion + 1, error.DetectedVersion);
+        }
+        else if (futureSchema is false) await Assert.ThrowsAsync<FormatException>(StartupAsync);
+        else await StartupAsync();
+
+        // The only operation since changing schema is the same bridge used by startup.
+        Assert.Equal(futureSchema.HasValue, f.Schema.IsDegradedReadOnly);
+        Assert.Equal(futureSchema.HasValue ? new[] { 1, 1, 1 } : new int[3], changes);
+        Assert.Equal(!futureSchema.HasValue, f.Timeline.SaveEditCommand.CanExecute(null));
+        Assert.Equal(!futureSchema.HasValue, f.Editor.SaveCommand.CanExecute(null));
+        Assert.Equal(futureSchema.HasValue ? LocalizationManager.Instance["Note_ReadOnlyBanner"] : null, f.Editor.StorageDisabledToolTip);
+        Assert.Equal(new int[3], unrelatedChanges);
+        Assert.Equal(new int[3], disposedChanges);
+
+        if (futureSchema.HasValue)
+        {
+            // A later Timeline observation of the same state must not republish UI changes.
+            f.Query.Page = (_, _) => Task.FromResult(new NotePageResult(Array.Empty<Note>(), Array.Empty<Note>(), null, false, null, false));
+            await f.Timeline.RefreshAsync();
+            Assert.Equal(new[] { 1, 1, 1 }, changes);
+            var databaseSnapshot = ReadDatabaseBytes(f.Manager.DatabasePath);
+            Assert.NotNull(databaseSnapshot);
+            var walSnapshot = ReadDatabaseBytes(f.Manager.DatabasePath + "-wal");
+            await f.Timeline.SaveEditCommand.ExecuteAsync(null);
+            Assert.Equal(databaseSnapshot, ReadDatabaseBytes(f.Manager.DatabasePath));
+            Assert.Equal(walSnapshot, ReadDatabaseBytes(f.Manager.DatabasePath + "-wal"));
+            Assert.Null(f.Editor.SaveCommand.ExecutionTask);
+            Assert.Empty(Directory.GetFiles(Path.Combine(f.Root, StockAnalyzer.Core.Common.PathDiscovery.AttachmentsFolderName)));
+            Assert.Equal(0, f.MetadataChanges);
+        }
+        Assert.Same(f.Editor, f.Timeline.EditingNote);
+        Assert.Equal("idle startup draft", f.Editor.Body);
+        Assert.Same(pending, Assert.Single(f.Editor.PendingAttachments));
+
+        static byte[]? ReadDatabaseBytes(string path)
+        {
+            if (!File.Exists(path)) return null;
+            // Match SQLite's sharing while checking the isolated database, including uncheckpointed writes.
+            using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var snapshot = new MemoryStream();
+            stream.CopyTo(snapshot);
+            return snapshot.ToArray();
+        }
+
+        static int[] ObserveSaveNotifications(NoteTimelineViewModel timeline, NoteEditorViewModel editor)
+        {
+            int[] changes = new int[3];
+            timeline.SaveEditCommand.CanExecuteChanged += (_, _) => changes[0]++;
+            editor.SaveCommand.CanExecuteChanged += (_, _) => changes[1]++;
+            editor.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(editor.StorageDisabledToolTip)) changes[2]++; };
+            return changes;
+        }
+    }
+
+    [Fact]
+    public async Task NT02_SearchTruncation_CancelAfterDispatchQueued_PreservesAcceptedResult()
+    {
+        var dispatcher = new Nt02PublicationDispatcher();
+        using var f = await Nt02Fixture.CreateAsync(dispatcher: dispatcher);
+        var accepted = MakeNote("accepted", DateTime.Now);
+        f.Query.Page = (_, _) => Task.FromResult(Nt02Page(accepted, true, false));
+        await f.Timeline.RefreshAsync();
+        f.Query.Page = (_, _) => Task.FromResult(Nt02Page(MakeNote("cancelled", DateTime.Now), false, false));
+        using var cancellation = new System.Threading.CancellationTokenSource();
+        dispatcher.HoldNextPublication = true;
+        var refresh = f.Timeline.RefreshAsync(cancellation.Token);
+        await dispatcher.Queued.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        cancellation.Cancel();
+        dispatcher.Release.SetResult();
+        await refresh;
+        AssertNt02State(f.Timeline, true, true);
+        Assert.Equal(accepted.Id, Assert.Single(f.Timeline.DisplayedNotes).Note.Id);
+    }
+
+    private sealed class Nt02PublicationDispatcher : IDispatcherService
+    {
+        private readonly SynchronousDispatcherService _inner = new();
+        public bool HoldNextPublication { get; set; }
+        public TaskCompletionSource Queued { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public void Post(Action action) => _inner.Post(action);
+        public void Post<T>(Action<T> action, T state) => _inner.Post(action, state);
+        public Task PostAsync(Func<Task> action) => _inner.PostAsync(action);
+        public async Task PostAsync<T>(Func<T, Task> action, T state)
+        {
+            if (HoldNextPublication)
+            {
+                HoldNextPublication = false;
+                Queued.SetResult();
+                await Release.Task;
+            }
+            await _inner.PostAsync(action, state);
+        }
+        public bool CheckAccess() => _inner.CheckAccess();
+        public void VerifyAccess() => _inner.VerifyAccess();
+    }
+
+    private static void AssertNt02State(NoteTimelineViewModel timeline, bool truncated, bool visible)
+    {
+        // Public-property reflection allows this test to run red before the binding exists.
+        var flag = typeof(NoteTimelineViewModel).GetProperty("IsSearchTruncated");
+        var visibility = typeof(NoteTimelineViewModel).GetProperty("IsSearchTruncatedVisible");
+        Assert.NotNull(flag);
+        Assert.NotNull(visibility);
+        Assert.Equal(truncated, Assert.IsType<bool>(flag.GetValue(timeline)));
+        Assert.Equal(visible, Assert.IsType<bool>(visibility.GetValue(timeline)));
+    }
+
+    // Controlled page completion only; every other operation retains the real query/factory path.
+    private sealed class Nt02PageQuery(INoteQueryService inner) : INoteQueryService
+    {
+        public Func<NoteQueryCriteria, System.Threading.CancellationToken, Task<NotePageResult>> Page { get; set; } = inner.QueryPageAsync;
+        public Func<string, System.Threading.CancellationToken, Task<NoteLatestBodyProjection?>> LatestBody { get; set; } = inner.GetLatestBodyForTickerAsync;
+        public Task<NotePageResult> QueryPageAsync(NoteQueryCriteria c, System.Threading.CancellationToken ct = default) => Page(c, ct);
+        public Task<NotePageResult> QueryRealPageAsync(NoteQueryCriteria c, System.Threading.CancellationToken ct = default) => inner.QueryPageAsync(c, ct);
+        public Func<System.Threading.CancellationToken, Task<IReadOnlyList<Note>>> DeletedParents { get; set; } = inner.GetDeletedNotesReferencedAsParentAsync;
+        public Task<Note?> GetByIdAsync(Guid id, System.Threading.CancellationToken ct = default) => inner.GetByIdAsync(id, ct);
+        public Task<IReadOnlyList<Note>> GetByIdsAsync(IEnumerable<Guid> ids, System.Threading.CancellationToken ct = default) => inner.GetByIdsAsync(ids, ct);
+        public Task<int> CountDeletedAsync(System.Threading.CancellationToken ct = default) => inner.CountDeletedAsync(ct);
+        public Task<IReadOnlyList<Note>> GetAncestorChainAsync(Guid id, System.Threading.CancellationToken ct = default) => inner.GetAncestorChainAsync(id, ct);
+        public Task<IReadOnlyList<Note>> GetDeletedNotesReferencedAsParentAsync(System.Threading.CancellationToken ct = default) => DeletedParents(ct);
+        public Task<IReadOnlyList<string>> GetAllUsedHashtagsAsync(System.Threading.CancellationToken ct = default) => inner.GetAllUsedHashtagsAsync(ct);
+        public Task<IReadOnlyList<Note>> GetUpcomingCatalystsAsync(CatalystQueryCriteria c, System.Threading.CancellationToken ct = default) => inner.GetUpcomingCatalystsAsync(c, ct);
+        public Task<NoteLatestBodyProjection?> GetLatestBodyForTickerAsync(string ticker, System.Threading.CancellationToken ct = default) => LatestBody(ticker, ct);
+        public Task<IReadOnlyDictionary<string, NoteLatestBodyProjection>> GetLatestBodiesByTickerAsync(IReadOnlyCollection<string> tickers, System.Threading.CancellationToken ct = default) => inner.GetLatestBodiesByTickerAsync(tickers, ct);
+    }
+
+    private sealed class Nt02Fixture : IDisposable
+    {
+        public string Root { get; } = CreateIsolatedTempDirectory();
+        public NoteDatabaseConnectionManager Manager { get; private set; } = null!;
+        public NoteSchemaInitializer Initializer { get; private set; } = null!;
+        public NoteRepository Repository { get; private set; } = null!;
+        public NoteSchemaState Schema { get; } = new();
+        public Nt02PageQuery Query { get; private set; } = null!;
+        public NoteTimelineViewModel Timeline { get; private set; } = null!;
+        public NoteEditorViewModel Editor { get; private set; } = null!;
+        public Func<NoteEditorViewModel> NewEditor { get; private set; } = null!;
+        public Func<NoteTimelineViewModel> NewTimeline { get; private set; } = null!;
+        public int MetadataChanges { get; private set; }
+        public FakeNotesSettingsManager Settings { get; } = new();
+
+        public static async Task<Nt02Fixture> CreateAsync(bool readOnly = false, IDispatcherService? dispatcher = null, IMessenger? messenger = null,
+            int pageSize = 1, int collapseThreshold = 3, bool useQueryService = true)
+        {
+            var f = new Nt02Fixture();
+            f.Manager = new NoteDatabaseConnectionManager(notesDirectoryOverride: f.Root, pooling: false);
+            f.Initializer = new NoteSchemaInitializer(f.Manager, schemaState: f.Schema);
+            await f.Initializer.InitializeAsync();
+            f.Repository = new NoteRepository(f.Manager);
+            var attachments = new AttachmentRepository(f.Manager);
+            var metadata = new UserStrategyMetadataRepository();
+            metadata.StrategyChanged += _ => f.MetadataChanges++;
+            var market = new StockAnalyzer.Avalonia.Tests.TestHelpers.FakeMarketDataProvider();
+            dispatcher ??= new SynchronousDispatcherService();
+            messenger ??= new WeakReferenceMessenger();
+            var settings = f.Settings;
+            settings.SetTimelinePageSize(pageSize);
+            settings.SetThreadCollapseThreshold(collapseThreshold);
+            var storage = new StockAnalyzer.Core.Common.DataStorageState(new(
+                !readOnly, readOnly ? StockAnalyzer.Core.Common.DataStorageReadOnlyReason.DataRootNotWritable : StockAnalyzer.Core.Common.DataStorageReadOnlyReason.None, f.Root, null));
+            var query = new NoteQueryService(new StorageAwareNoteReadConnectionFactory(f.Manager, f.Schema, storage), f.Schema);
+            f.Query = new Nt02PageQuery(query);
+            var cache = new TickerMetadataNotesCacheSynchronizer(f.Repository, metadata, noteQueryService: f.Query);
+            f.NewEditor = () => new NoteEditorViewModel(f.Repository, attachments, cache, market, dispatcher, settings, dataStorageState: storage, schemaState: f.Schema);
+            f.Editor = f.NewEditor();
+            f.NewTimeline = () => new NoteTimelineViewModel(f.Repository, f.Initializer, cache, f.NewEditor,
+                new FakeDialogService(), new FakeWatchlistManager(), market, attachments, dispatcher,
+                FakeTickerStateStore.FromProfiles(Array.Empty<WatchlistProfile>()), new OrphanedAttachmentScanResultHolder(), settings,
+                dataStorageState: storage, messenger: messenger, noteQueryService: useQueryService ? f.Query : null, schemaState: f.Schema);
+            f.Timeline = f.NewTimeline();
+            await f.Timeline.RefreshAsync();
+            return f;
+        }
+
+        public void Dispose()
+        {
+            Timeline?.Dispose();
+            // Temporary SQLite handles may outlive cancellation; never mask the test's assertion.
+            try { Directory.Delete(Root, recursive: true); }
+            catch (IOException) { /* The OS temporary-directory cleaner removes retained fixtures. */ }
+        }
+    }
+
+    private static readonly DateTime Nt04Time = new(2026, 9, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly Guid Nt04P = Guid.Parse("04000000-0000-0000-0000-000000000001");
+    private static readonly Guid Nt04R = Guid.Parse("04000000-0000-0000-0000-000000000002");
+    private static readonly Guid Nt04A = Guid.Parse("04000000-0000-0000-0000-000000000003");
+    private static readonly Guid Nt04B = Guid.Parse("04000000-0000-0000-0000-000000000004");
+    private static readonly Guid Nt04C = Guid.Parse("04000000-0000-0000-0000-000000000005");
+    private static readonly Guid Nt04D = Guid.Parse("04000000-0000-0000-0000-000000000006");
+    private static readonly Guid Nt04E = Guid.Parse("04000000-0000-0000-0000-000000000007");
+    private static readonly Lazy<string?> Nt04EvidenceDirectory = new(() =>
+    {
+        var root = Environment.GetEnvironmentVariable("SA_NT04_EVIDENCE_DIR");
+        return string.IsNullOrWhiteSpace(root) ? null : Path.Combine(root, $"NT04-{Guid.NewGuid():N}");
+    });
+
+    private static Note Nt04Note(Guid id, int day, Guid? parent = null, bool pinned = false, string body = "xy earnings") =>
+        new(id, body, Nt04Time.AddDays(day), Nt04Time.AddDays(day)) { ParentNoteId = parent, IsPinned = pinned };
+
+    [Theory]
+    [InlineData("xy")]
+    [InlineData("earnings")]
+    public async Task NT04_SearchBothHit_FirstPage(string term)
+    {
+        using var f = await Nt02Fixture.CreateAsync(pageSize: 8, collapseThreshold: 10);
+        var parent = Nt04Note(Nt04P, 1);
+        var reply = Nt04Note(Nt04R, 2, Nt04P);
+        await f.Repository.CreateAsync(parent);
+        await f.Repository.CreateAsync(reply);
+        var requests = ObserveNt04Pages(f.Query);
+        await SearchNt04Async(f.Timeline, term);
+
+        var first = Assert.Single(requests);
+        Assert.Null(first.Criteria.Cursor);
+        AssertNt04Page(first.Result, [Nt04R, Nt04P], [Nt04R], null);
+        Assert.Null(first.Result.TotalMatchedCount);
+        AssertNt04Page((await AssertNt04ExactCountAsync(f.Query, first.Criteria, 2)), [Nt04R, Nt04P], [Nt04R], null);
+        Assert.Equal(new[] { Nt04P, Nt04R }, f.Timeline.DisplayedNotes.Select(item => item.Note.Id));
+        Assert.False(f.Timeline.HasMoreVisibleNotes);
+        var displayedParent = f.Timeline.DisplayedNotes[0];
+        var displayedReply = f.Timeline.DisplayedNotes[1];
+        Assert.Same(first.Result.Items[1], displayedParent.Note);
+        Assert.Same(first.Result.Items[0], displayedReply.Note);
+        AssertNt04Connectors(displayedParent, displayedReply);
+        Assert.False(displayedParent.ReplyCommand.CanExecute(null));
+        Assert.True(displayedReply.ReplyCommand.CanExecute(null));
+        await WriteNt04EvidenceAsync(nameof(NT04_SearchBothHit_FirstPage) + "_" + term, Nt04PageEvidence(f.Timeline, requests, 2));
+    }
+
+    [Fact]
+    public async Task NT04_SearchBothHit_LaterPage()
+    {
+        using var f = await Nt02Fixture.CreateAsync(pageSize: 2, collapseThreshold: 10);
+        foreach (var row in new[] { Nt04Note(Nt04A, 5), Nt04Note(Nt04B, 4), Nt04Note(Nt04P, 1), Nt04Note(Nt04R, 2, Nt04P), Nt04Note(Nt04C, 0) })
+            await f.Repository.CreateAsync(row);
+        var requests = ObserveNt04Pages(f.Query);
+        await SearchNt04Async(f.Timeline, "xy");
+        var first = Assert.Single(requests);
+        Assert.Null(first.Criteria.Cursor);
+        AssertNt04Page(first.Result, [Nt04A, Nt04B], [], Nt04B);
+        AssertNt04Page((await AssertNt04ExactCountAsync(f.Query, first.Criteria, 5)), [Nt04A, Nt04B], [], Nt04B);
+        Assert.Equal(new[] { Nt04A, Nt04B }, f.Timeline.DisplayedNotes.Select(item => item.Note.Id));
+        var initial = f.Timeline.DisplayedNotes.ToArray();
+        Assert.True(f.Timeline.HasMoreVisibleNotes);
+
+        await f.Timeline.LoadMoreVisibleNotesAsync();
+        Assert.Equal(2, requests.Count);
+        Assert.Equal(first.Result.NextCursor, requests[1].Criteria.Cursor);
+        AssertNt04Page(requests[1].Result, [Nt04R, Nt04P], [Nt04R], Nt04P);
+        Assert.Equal(new[] { Nt04A, Nt04B, Nt04P, Nt04R }, f.Timeline.DisplayedNotes.Select(item => item.Note.Id));
+        AssertNt04Connectors(f.Timeline.DisplayedNotes[2], f.Timeline.DisplayedNotes[3]);
+        Assert.True(f.Timeline.HasMoreVisibleNotes);
+
+        await f.Timeline.LoadMoreVisibleNotesAsync();
+        Assert.Equal(3, requests.Count);
+        Assert.Equal(requests[1].Result.NextCursor, requests[2].Criteria.Cursor);
+        AssertNt04Page(requests[2].Result, [Nt04C], [], null);
+        Assert.Equal(new[] { Nt04A, Nt04B, Nt04P, Nt04R, Nt04C }, f.Timeline.DisplayedNotes.Select(item => item.Note.Id));
+        Assert.Same(initial[0], f.Timeline.DisplayedNotes[0]);
+        Assert.Same(initial[1], f.Timeline.DisplayedNotes[1]);
+        Assert.False(f.Timeline.HasMoreVisibleNotes);
+        await WriteNt04EvidenceAsync(nameof(NT04_SearchBothHit_LaterPage), Nt04PageEvidence(f.Timeline, requests, 5));
+    }
+
+    [Fact]
+    public async Task NT04_CrossPageDescendantThenMatch()
+    {
+        using var f = await Nt02Fixture.CreateAsync(pageSize: 1, collapseThreshold: 10);
+        foreach (var row in new[] { Nt04Note(Nt04P, 1, pinned: true), Nt04Note(Nt04R, 2, Nt04P), Nt04Note(Nt04C, 0) })
+            await f.Repository.CreateAsync(row);
+        var requests = ObserveNt04Pages(f.Query);
+        await SearchNt04Async(f.Timeline, "xy");
+        var first = Assert.Single(requests);
+        Assert.Null(first.Criteria.Cursor);
+        AssertNt04Page(first.Result, [Nt04P], [Nt04R], Nt04P);
+        Assert.Equal(new[] { Nt04P, Nt04R }, f.Timeline.DisplayedNotes.Select(item => item.Note.Id));
+        var initial = f.Timeline.DisplayedNotes.ToArray();
+        Assert.True(f.Timeline.HasMoreVisibleNotes);
+
+        await f.Timeline.LoadMoreVisibleNotesAsync();
+        Assert.Equal(2, requests.Count);
+        Assert.Equal(first.Result.NextCursor, requests[1].Criteria.Cursor);
+        AssertNt04Page(requests[1].Result, [Nt04R], [], Nt04R);
+        Assert.Equal(new[] { Nt04P, Nt04R }, f.Timeline.DisplayedNotes.Select(item => item.Note.Id));
+        Assert.Same(initial[0], f.Timeline.DisplayedNotes[0]);
+        Assert.Same(initial[1], f.Timeline.DisplayedNotes[1]);
+        Assert.True(f.Timeline.HasMoreVisibleNotes);
+
+        await f.Timeline.LoadMoreVisibleNotesAsync();
+        Assert.Equal(3, requests.Count);
+        Assert.Equal(requests[1].Result.NextCursor, requests[2].Criteria.Cursor);
+        AssertNt04Page(requests[2].Result, [Nt04C], [], null);
+        Assert.Equal(new[] { Nt04P, Nt04R, Nt04C }, f.Timeline.DisplayedNotes.Select(item => item.Note.Id));
+        Assert.Same(initial[0], f.Timeline.DisplayedNotes[0]);
+        Assert.Same(initial[1], f.Timeline.DisplayedNotes[1]);
+        AssertNt04Connectors(f.Timeline.DisplayedNotes[0], f.Timeline.DisplayedNotes[1]);
+        Assert.False(f.Timeline.HasMoreVisibleNotes);
+        await f.Timeline.LoadMoreVisibleNotesAsync();
+        Assert.Equal(3, requests.Count);
+        Assert.Equal(new[] { Nt04P, Nt04R, Nt04C }, f.Timeline.DisplayedNotes.Select(item => item.Note.Id));
+        await WriteNt04EvidenceAsync(nameof(NT04_CrossPageDescendantThenMatch), Nt04PageEvidence(f.Timeline, requests, null));
+    }
+
+    [Fact]
+    public async Task NT05_ReplyBeforeParent_ReordersAcceptedPagesAndPreservesUnaffectedCards()
+    {
+        using var f = await Nt02Fixture.CreateAsync(pageSize: 1, collapseThreshold: 10);
+        var parent = Nt04Note(Nt04P, 1);
+        var reply = Nt04Note(Nt04R, 3, Nt04P, body: "xy descendantonly") with { QuotedNoteId = Nt04P };
+        foreach (var row in new[] { parent, reply, Nt04Note(Nt04A, 2), Nt04Note(Nt04C, 0, body: "xy descendantonly") })
+            await f.Repository.CreateAsync(row);
+        var requests = ObserveNt04Pages(f.Query);
+        await SearchNt04Async(f.Timeline, "xy");
+
+        AssertNt04Page(Assert.Single(requests).Result, [Nt04R], [], Nt04R);
+        var originalReply = Assert.Single(f.Timeline.DisplayedNotes);
+        Assert.False(originalReply.ConnectsUpToParentCard);
+        Assert.Equal(Nt04P, originalReply.QuotedNotePreview?.Id);
+        originalReply.IsExpanded = true;
+        var changes = new List<System.Collections.Specialized.NotifyCollectionChangedAction>();
+        f.Timeline.DisplayedNotes.CollectionChanged += (_, e) => changes.Add(e.Action);
+
+        await f.Timeline.LoadMoreVisibleNotesAsync();
+        Assert.Equal(requests[0].Result.NextCursor, requests[1].Criteria.Cursor);
+        AssertNt04Page(requests[1].Result, [Nt04A], [], Nt04A);
+        Assert.Equal(new[] { Nt04R, Nt04A }, f.Timeline.DisplayedNotes.Select(item => item.Note.Id));
+        Assert.Same(originalReply, f.Timeline.DisplayedNotes[0]);
+        var unrelated = f.Timeline.DisplayedNotes[1];
+        Assert.Equal(System.Collections.Specialized.NotifyCollectionChangedAction.Add, Assert.Single(changes));
+        changes.Clear();
+
+        await f.Timeline.LoadMoreVisibleNotesAsync();
+        Assert.Equal(requests[1].Result.NextCursor, requests[2].Criteria.Cursor);
+        AssertNt04Page(requests[2].Result, [Nt04P], [Nt04R], Nt04P);
+        Assert.Equal(new[] { Nt04A, Nt04P, Nt04R }, f.Timeline.DisplayedNotes.Select(item => item.Note.Id));
+        Assert.Same(unrelated, f.Timeline.DisplayedNotes[0]);
+        var displayedReply = f.Timeline.DisplayedNotes[2];
+        Assert.Same(originalReply.Note, displayedReply.Note);
+        Assert.Same(originalReply.QuotedNotePreview, displayedReply.QuotedNotePreview);
+        Assert.True(displayedReply.IsExpanded);
+        AssertNt04Connectors(f.Timeline.DisplayedNotes[1], displayedReply);
+        Assert.False(f.Timeline.DisplayedNotes[1].ReplyCommand.CanExecute(null));
+        Assert.True(displayedReply.ReplyCommand.CanExecute(null));
+        Assert.DoesNotContain(System.Collections.Specialized.NotifyCollectionChangedAction.Reset, changes);
+
+        await f.Timeline.LoadMoreVisibleNotesAsync();
+        Assert.Equal(requests[2].Result.NextCursor, requests[3].Criteria.Cursor);
+        AssertNt04Page(requests[3].Result, [Nt04C], [], null);
+        Assert.Equal(new[] { Nt04A, Nt04P, Nt04R, Nt04C }, f.Timeline.DisplayedNotes.Select(item => item.Note.Id));
+        Assert.Same(displayedReply, f.Timeline.DisplayedNotes[2]);
+        Assert.False(f.Timeline.HasMoreVisibleNotes);
+
+        // A replacement search must start with only its accepted inputs; an unmatched live parent
+        // must not be carried over from the previous search when the next page arrives.
+        requests.Clear();
+        await SearchNt04Async(f.Timeline, "descendantonly");
+        Assert.Equal(Nt04R, Assert.Single(f.Timeline.DisplayedNotes).Note.Id);
+        AssertNt04Page(Assert.Single(requests).Result, [Nt04R], [], Nt04R);
+        await f.Timeline.LoadMoreVisibleNotesAsync();
+        AssertNt04Page(requests[1].Result, [Nt04C], [], null);
+        Assert.Equal(new[] { Nt04R, Nt04C }, f.Timeline.DisplayedNotes.Select(item => item.Note.Id));
+        Assert.False(f.Timeline.DisplayedNotes[0].ConnectsUpToParentCard);
+        Assert.False(f.Timeline.HasMoreVisibleNotes);
+    }
+
+    [Fact]
+    public async Task NT05_LateAncestor_ReparentsDeletedContextAndRetainsLiveLeaf()
+    {
+        using var f = await Nt02Fixture.CreateAsync(pageSize: 1, collapseThreshold: 10);
+        foreach (var row in new[] { Nt04Note(Nt04P, 1), Nt04Note(Nt04D, 2, Nt04P), Nt04Note(Nt04R, 3, Nt04D) })
+            await f.Repository.CreateAsync(row);
+        await f.Repository.SoftDeleteAsync(Nt04D);
+        var requests = ObserveNt04Pages(f.Query);
+        await SearchNt04Async(f.Timeline, "xy");
+
+        AssertNt04Page(Assert.Single(requests).Result, [Nt04R], [], Nt04R);
+        Assert.Equal(new[] { Nt04D, Nt04R }, f.Timeline.DisplayedNotes.Select(item => item.Note.Id));
+        var originalReply = f.Timeline.DisplayedNotes[1];
+        Assert.True(f.Timeline.DisplayedNotes[0].IsTombstone);
+
+        await f.Timeline.LoadMoreVisibleNotesAsync();
+        Assert.Equal(requests[0].Result.NextCursor, requests[1].Criteria.Cursor);
+        Assert.Equal(Nt04P, Assert.Single(requests[1].Result.Items).Id);
+        Assert.True(new[] { Nt04D, Nt04R }.ToHashSet().SetEquals(requests[1].Result.Descendants.Select(n => n.Id)));
+        Assert.Equal(new[] { Nt04P, Nt04D, Nt04R }, f.Timeline.DisplayedNotes.Select(item => item.Note.Id));
+        Assert.True(f.Timeline.DisplayedNotes[0].ConnectsDownToReplyCard);
+        var tombstone = f.Timeline.DisplayedNotes[1];
+        Assert.True(tombstone.IsTombstone);
+        Assert.True(tombstone.ConnectsUpToParentCard);
+        Assert.True(tombstone.ConnectsDownToReplyCard);
+        Assert.False(tombstone.ReplyCommand.CanExecute(null));
+        Assert.False(tombstone.QuoteCommand.CanExecute(null));
+        Assert.Same(originalReply, f.Timeline.DisplayedNotes[2]);
+        Assert.True(originalReply.ReplyCommand.CanExecute(null));
+        Assert.False(f.Timeline.HasMoreVisibleNotes);
+    }
+
+    [Fact]
+    public async Task NT05_CollapsedDescendantsMatchingLaterPages_RemainHiddenAndAdvanceCursor()
+    {
+        using var f = await Nt02Fixture.CreateAsync(pageSize: 1, collapseThreshold: 3);
+        foreach (var row in new[] { Nt04Note(Nt04P, 1, pinned: true), Nt04Note(Nt04A, 2, Nt04P),
+                     Nt04Note(Nt04B, 3, Nt04A), Nt04Note(Nt04D, 4, Nt04B), Nt04Note(Nt04R, 5, Nt04D), Nt04Note(Nt04C, 0) })
+            await f.Repository.CreateAsync(row);
+        var requests = ObserveNt04Pages(f.Query);
+        await SearchNt04Async(f.Timeline, "xy");
+
+        Assert.Equal(Nt04P, Assert.Single(f.Timeline.DisplayedNotes).Note.Id);
+        Assert.Equal(2, f.Timeline.DisplayedNotes[0].CollapsedReplyCount);
+        Assert.Single(requests);
+        await f.Timeline.LoadMoreVisibleNotesAsync(); // Reveal the already fetched tail, without querying.
+        Assert.Single(requests);
+        var initial = f.Timeline.DisplayedNotes.ToArray();
+        Assert.Equal(new[] { Nt04P, Nt04D, Nt04R }, initial.Select(item => item.Note.Id));
+
+        foreach (var id in new[] { Nt04R, Nt04D, Nt04B, Nt04A })
+        {
+            await f.Timeline.LoadMoreVisibleNotesAsync();
+            Assert.Equal(requests[^2].Result.NextCursor, requests[^1].Criteria.Cursor);
+            Assert.Equal(id, Assert.Single(requests[^1].Result.Items).Id);
+            Assert.Equal(id.ToString("D"), requests[^1].Result.NextCursor?.Id);
+            Assert.Equal(initial, f.Timeline.DisplayedNotes);
+            Assert.Equal(2, f.Timeline.DisplayedNotes[0].CollapsedReplyCount);
+            Assert.True(f.Timeline.HasMoreVisibleNotes);
+        }
+        await f.Timeline.LoadMoreVisibleNotesAsync();
+        Assert.Equal(requests[^2].Result.NextCursor, requests[^1].Criteria.Cursor);
+        AssertNt04Page(requests[^1].Result, [Nt04C], [], null);
+        Assert.Equal(new[] { Nt04P, Nt04D, Nt04R, Nt04C }, f.Timeline.DisplayedNotes.Select(item => item.Note.Id));
+        Assert.Equal(initial, f.Timeline.DisplayedNotes.Take(initial.Length));
+        Assert.False(f.Timeline.HasMoreVisibleNotes);
+    }
+
+    [Fact]
+    public async Task NT05_LateRoot_RecomputesWholeThreadCollapseFromUnprunedInputs()
+    {
+        using var f = await Nt02Fixture.CreateAsync(pageSize: 1, collapseThreshold: 3);
+        foreach (var row in new[] { Nt04Note(Nt04P, 1), Nt04Note(Nt04A, 2, Nt04P),
+                     Nt04Note(Nt04B, 3, Nt04A), Nt04Note(Nt04D, 4, Nt04B), Nt04Note(Nt04R, 5, Nt04D) })
+            await f.Repository.CreateAsync(row);
+        var requests = ObserveNt04Pages(f.Query);
+        await SearchNt04Async(f.Timeline, "xy");
+
+        Assert.Equal(Nt04R, Assert.Single(f.Timeline.DisplayedNotes).Note.Id);
+        foreach (var id in new[] { Nt04D, Nt04B, Nt04A })
+        {
+            await f.Timeline.LoadMoreVisibleNotesAsync();
+            Assert.Equal(requests[^2].Result.NextCursor, requests[^1].Criteria.Cursor);
+            Assert.Equal(id, Assert.Single(requests[^1].Result.Items).Id);
+        }
+        Assert.Equal(new[] { Nt04A, Nt04D, Nt04R }, f.Timeline.DisplayedNotes.Select(item => item.Note.Id));
+        Assert.Equal(1, f.Timeline.DisplayedNotes[0].CollapsedReplyCount);
+        var tail = f.Timeline.DisplayedNotes.Skip(1).ToArray();
+
+        await f.Timeline.LoadMoreVisibleNotesAsync();
+        Assert.Equal(requests[^2].Result.NextCursor, requests[^1].Criteria.Cursor);
+        Assert.Equal(Nt04P, Assert.Single(requests[^1].Result.Items).Id);
+        Assert.Equal(new[] { Nt04P, Nt04D, Nt04R }, f.Timeline.DisplayedNotes.Select(item => item.Note.Id));
+        Assert.Equal(2, f.Timeline.DisplayedNotes[0].CollapsedReplyCount);
+        Assert.True(f.Timeline.DisplayedNotes[0].HasCollapsedRepliesBelow);
+        Assert.False(f.Timeline.DisplayedNotes[0].ConnectsDownToReplyCard);
+        Assert.Equal(tail, f.Timeline.DisplayedNotes.Skip(1));
+        AssertNt04Connectors(tail[0], tail[1]);
+        Assert.False(tail[0].ReplyCommand.CanExecute(null));
+        Assert.True(tail[1].ReplyCommand.CanExecute(null));
+        Assert.False(f.Timeline.HasMoreVisibleNotes);
+    }
+
+    [Fact]
+    public async Task NT04_InputPrecedence_PreservesCompleteWinner()
+    {
+        using var f = await Nt02Fixture.CreateAsync(pageSize: 10, collapseThreshold: 10);
+        var p = Nt04Note(Nt04P, 1, pinned: true, body: "first item");
+        var r = Nt04Note(Nt04R, 2, Nt04P, body: "first descendant") with
+        {
+            UpdatedAt = Nt04Time.AddDays(3),
+            ChartAnchorDate = Nt04Time,
+            ChartTimeframe = TimeFrame.D1,
+            RelatedTicker = "7203.T",
+            Hashtags = ["earnings"],
+            AttachmentIds = [Nt04B],
+            LinkUrls = ["https://example.com/earnings"],
+            QuotedNoteId = Nt04P,
+            CatalystDate = Nt04Time.AddDays(30)
+        };
+        var d = Nt04Note(Nt04D, 3, Nt04R, body: "deleted descendant") with { IsDeleted = true };
+        var c = Nt04Note(Nt04C, 4, Nt04D);
+        var e = Nt04Note(Nt04E, 0, body: "first deleted context") with { IsDeleted = true };
+        var a = Nt04Note(Nt04A, 5, Nt04E);
+        Note[] items = [p, p with { Body = "later item", UpdatedAt = Nt04Time.AddDays(10), IsPinned = false }, a];
+        Note[] descendants = [r, r with { Body = "later descendant", UpdatedAt = Nt04Time.AddDays(10), ParentNoteId = null },
+            p with { Body = "descendant loses to item" }, d, c];
+        Note[] deleted = [e, e with { Body = "later context" }, r with { Body = "context loses to descendant", IsDeleted = true },
+            d with { Body = "context loses to deleted descendant" }, p with { Body = "context loses to item", IsDeleted = true }];
+        var itemsBefore = items.ToArray();
+        var descendantsBefore = descendants.ToArray();
+        var deletedBefore = deleted.ToArray();
+        var cursor = new NoteQueryCursor(false, a.CreatedAt.Ticks, a.Id.ToString("D"));
+        var original = new NotePageResult(items, descendants, cursor, true, 7, true);
+        f.Query.Page = (_, _) => Task.FromResult(original);
+        f.Query.DeletedParents = _ => Task.FromResult<IReadOnlyList<Note>>(deleted);
+        await f.Timeline.RefreshAsync();
+
+        Note[] expected = [p, r, d, c, e, a];
+        var actual = f.Timeline.DisplayedNotes.Select(item => item.Note).ToArray();
+        Assert.Equal(expected.Select(n => n.Id), actual.Select(n => n.Id));
+        for (var i = 0; i < expected.Length; i++) Assert.Same(expected[i], actual[i]);
+        Assert.Equal(itemsBefore, items);
+        Assert.Equal(descendantsBefore, descendants);
+        Assert.Equal(deletedBefore, deleted);
+        Assert.Same(items, original.Items);
+        Assert.Same(descendants, original.Descendants);
+        Assert.Same(cursor, original.NextCursor);
+        Assert.Equal(7, original.TotalMatchedCount);
+        Assert.True(original.HasMore);
+        Assert.True(original.IsSearchTruncated);
+        Assert.True(f.Timeline.HasMoreVisibleNotes);
+        Assert.True(f.Timeline.IsSearchTruncated);
+        Assert.True(f.Timeline.DisplayedNotes[2].IsTombstone);
+        Assert.True(f.Timeline.DisplayedNotes[4].IsTombstone);
+        await WriteNt04EvidenceAsync(nameof(NT04_InputPrecedence_PreservesCompleteWinner),
+            new { displayed = actual.Select(n => n.Id).ToArray(), cursor, original.HasMore, original.TotalMatchedCount, original.IsSearchTruncated });
+    }
+
+    [Fact]
+    public async Task NT04_RepositoryFallback_UniqueInputsUnchanged()
+    {
+        using var f = await Nt02Fixture.CreateAsync(pageSize: 10, collapseThreshold: 10, useQueryService: false);
+        foreach (var row in new[] { Nt04Note(Nt04P, 1, pinned: true), Nt04Note(Nt04R, 2, Nt04P), Nt04Note(Nt04D, 3, Nt04R),
+                     Nt04Note(Nt04E, 4, Nt04D), Nt04Note(Nt04C, 5, Nt04E), Nt04Note(Nt04A, 6) })
+            await f.Repository.CreateAsync(row);
+        await f.Repository.SoftDeleteAsync(Nt04D);
+        await f.Timeline.RefreshAsync();
+        var expanded = f.Timeline.DisplayedNotes.Select(item => item.Note.Id).ToArray();
+        Assert.Equal(new[] { Nt04P, Nt04R, Nt04D, Nt04E, Nt04C, Nt04A }, expanded);
+        Assert.True(f.Timeline.DisplayedNotes[2].IsTombstone);
+        Assert.True(f.Timeline.DisplayedNotes[0].ConnectsDownToReplyCard);
+        Assert.True(f.Timeline.DisplayedNotes[1].ConnectsUpToParentCard);
+        Assert.True(f.Timeline.DisplayedNotes[1].ConnectsDownToReplyCard);
+        Assert.True(f.Timeline.DisplayedNotes[2].ConnectsUpToParentCard);
+        Assert.True(f.Timeline.DisplayedNotes[2].ConnectsDownToReplyCard);
+
+        f.Settings.SetThreadCollapseThreshold(3);
+        await f.Timeline.RefreshAsync();
+        var collapsed = f.Timeline.DisplayedNotes.Select(item => item.Note.Id).ToArray();
+        Assert.Equal(new[] { Nt04P, Nt04E, Nt04C, Nt04A }, collapsed);
+        Assert.True(f.Timeline.DisplayedNotes[0].HasCollapsedRepliesBelow);
+        Assert.Equal(2, f.Timeline.DisplayedNotes[0].CollapsedReplyCount);
+        Assert.False(f.Timeline.DisplayedNotes[0].ConnectsDownToReplyCard);
+        await WriteNt04EvidenceAsync(nameof(NT04_RepositoryFallback_UniqueInputsUnchanged), new { expanded, collapsed });
+    }
+
+    [AvaloniaFact]
+    public async Task NT04V_OriginalBothHitRenderedRegression()
+    {
+        // The test app uses a drawing stub. Scope the Skia backend to this one rendered regression;
+        // the installed Avalonia runtime exposes the scope API, but its reference assembly hides it.
+        var enterScope = typeof(AvaloniaLocator).GetMethod("EnterScope",
+            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+        Assert.NotNull(enterScope);
+        using var renderScope = Assert.IsAssignableFrom<IDisposable>(enterScope.Invoke(null, null));
+        global::Avalonia.Skia.SkiaPlatform.Initialize();
+        // Do not reuse the parent headless application's cached stub glyph typefaces in the Skia scope.
+        var locator = typeof(AvaloniaLocator).GetProperty("CurrentMutable")!.GetValue(null);
+        var fontBackendType = typeof(FontManager).Assembly.GetType("Avalonia.Platform.IFontManagerImpl", throwOnError: true)!;
+        var fontBackend = typeof(AvaloniaLocator).GetMethod("GetService")!.Invoke(locator, [fontBackendType]);
+        var localFonts = Assert.IsType<FontManager>(Activator.CreateInstance(typeof(FontManager), [fontBackend]));
+        typeof(AvaloniaLocator).GetMethod("BindToSelf")!.MakeGenericMethod(typeof(FontManager)).Invoke(locator, [localFonts]);
+        using var fixture = global::StockAnalyzer.TestSupport.ReadOnlyDataRootFixture.Create(readOnly: false);
+        using var baseDirectory = fixture.UseAsBaseDirectory();
+        var notesPath = Path.Combine(fixture.DataRoot, PathDiscovery.NotesFolderName);
+        var metadataPath = Path.Combine(fixture.Root, MarketDataSettings.DefaultMetadataDataPath);
+        Directory.CreateDirectory(metadataPath);
+        var oldBundles = UserStrategyMetadataRepository.SignalBundlesDirectory;
+        var oldProvider = UserStrategyMetadataRepository.MarketDataProvider;
+        UserStrategyMetadataRepository.SignalBundlesDirectory = metadataPath;
+        UserStrategyMetadataRepository.MarketDataProvider = null;
+        try
+        {
+            var services = new ServiceCollection();
+            services.AddCommonServices(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["MarketData:DailyDataPath"] = Path.Combine(fixture.Root, MarketDataSettings.DefaultDailyDataPath),
+                ["MarketData:MetadataPath"] = metadataPath,
+            }).Build());
+            services.AddViewModels();
+            var manager = new NoteDatabaseConnectionManager(notesDirectoryOverride: notesPath, pooling: false);
+            services.Replace(ServiceDescriptor.Singleton(manager));
+            services.Replace(ServiceDescriptor.Singleton<IDataStorageState>(new DataStorageState(
+                new DataStorageStatus(true, DataStorageReadOnlyReason.None, fixture.DataRoot, null))));
+            services.Replace(ServiceDescriptor.Singleton<IMessenger>(new WeakReferenceMessenger()));
+            // Only the ancillary market/workspace services are substituted; the Notes stack uses production DI.
+            services.Replace(ServiceDescriptor.Singleton<IMarketDataProvider>(new FakeMarketDataProvider()));
+            services.Replace(ServiceDescriptor.Singleton<IWatchlistManager>(new FakeWatchlistManager()));
+            services.Replace(ServiceDescriptor.Singleton<ITickerStateStore>(FakeTickerStateStore.FromProfiles(Array.Empty<WatchlistProfile>())));
+            services.RemoveAll<IMetadataSearchSnapshotProvider>();
+            await using var provider = services.BuildServiceProvider();
+            var initializer = provider.GetRequiredService<NoteSchemaInitializer>();
+            var query = Assert.IsType<NoteQueryService>(provider.GetRequiredService<INoteQueryService>());
+            Assert.IsType<StorageAwareNoteReadConnectionFactory>(provider.GetRequiredService<INoteReadConnectionFactory>());
+            Assert.Equal(Path.Combine(notesPath, NoteDatabaseConnectionManager.DatabaseFileName), manager.DatabasePath);
+            _ = provider.GetRequiredService<AttachmentRepository>();
+            var settings = provider.GetRequiredService<INotesSettingsManager>();
+            settings.SetTimelinePageSize(20);
+            await initializer.InitializeAsync();
+            const int limit = NoteQueryService.DefaultShortKeywordScanRowLimit;
+            var parent = Nt04Note(Nt04P, 1, body: "xy parent");
+            var reply = Nt04Note(Nt04R, 2, Nt04P, body: "xy reply");
+            await using (var connection = await manager.OpenConnectionAsync())
+            using (var transaction = connection.BeginTransaction(deferred: false))
+            {
+                for (var i = 0; i < limit - 2; i++)
+                    await NoteRepository.InsertNoteAsync(connection, transaction, MakeNote("xy synthetic row", Nt04Time.AddSeconds(i)), default);
+                await NoteRepository.InsertNoteAsync(connection, transaction, parent, default);
+                await NoteRepository.InsertNoteAsync(connection, transaction, reply, default);
+                transaction.Commit();
+            }
+
+            using var timeline = provider.GetRequiredService<NoteTimelineViewModel>();
+            await timeline.RefreshAsync();
+            var view = new NoteTimelineView { DataContext = timeline };
+            var window = new Window { Width = 1120, Height = 780, Content = view };
+            try
+            {
+                window.Show();
+                RenderNt04();
+                Assert.NotNull(view.FindControl<AutoCompleteBox>("SearchSuggestionBox"));
+                await SearchNt04Async(timeline, "xy");
+                Assert.False(timeline.IsSearchTruncated);
+                var raw = await query.QueryPageAsync(new NoteQueryCriteria
+                {
+                    PageSize = settings.TimelinePageSize, NormalizedSearchTerms = ["xy"],
+                    ContextMode = NoteContextMode.TimelineRootsWithDescendants, ShortKeywordScanRowLimit = limit
+                });
+                Assert.Equal(new[] { Nt04R, Nt04P }, raw.Items.Take(2).Select(note => note.Id));
+                Assert.Equal(Nt04R, Assert.Single(raw.Descendants).Id);
+                Assert.False(raw.IsSearchTruncated);
+
+                RenderNt04();
+                var displayed = timeline.DisplayedNotes.Select(item => item.Note.Id).ToArray();
+                var expected = new[] { Nt04P, Nt04R };
+                Assert.Equal(expected, displayed.Where(id => id == Nt04P || id == Nt04R));
+                var viewport = Assert.IsType<ScrollViewer>(view.FindControl<ScrollViewer>("TimelineScrollViewer"));
+                var cardGeometry = expected.Select(id =>
+                {
+                    var card = Assert.Single(view.GetVisualDescendants().OfType<NoteCardView>()
+                        .Where(card => card.IsEffectivelyVisible && card.DataContext is NoteTimelineItemViewModel item && item.Note.Id == id));
+                    var item = Assert.IsType<NoteTimelineItemViewModel>(card.DataContext);
+                    var at = Assert.IsType<global::Avalonia.Point>(card.TranslatePoint(default, viewport));
+                    Assert.True(card.Bounds.Width > 0 && card.Bounds.Height > 0);
+                    Assert.True(at.Y >= 0 && at.Y + card.Bounds.Height <= viewport.Bounds.Height);
+                    return new { id, at.X, at.Y, card.Bounds.Width, card.Bounds.Height, item.ConnectsUpToParentCard, item.ConnectsDownToReplyCard };
+                }).ToArray();
+                Assert.True(cardGeometry[0].Y < cardGeometry[1].Y);
+                AssertNt04Connectors(timeline.DisplayedNotes.Single(item => item.Note.Id == Nt04P), timeline.DisplayedNotes.Single(item => item.Note.Id == Nt04R));
+
+                using var image = new global::Avalonia.Media.Imaging.RenderTargetBitmap(
+                    new PixelSize((int)view.Bounds.Width, (int)view.Bounds.Height), new Vector(96, 96));
+                image.Render(view);
+                using var pixels = new MemoryStream();
+                image.Save(pixels);
+                var png = pixels.ToArray();
+                using var raster = SKBitmap.Decode(png);
+                Assert.NotNull(raster);
+                Assert.True(raster.Width > 0 && raster.Height > 0);
+                Assert.True(raster.Pixels.Distinct().Take(2).Count() == 2, "The rendered PNG must not be a uniform frame.");
+                await WriteNt04EvidenceFileAsync("NT04V-render.png", png);
+                await WriteNt04EvidenceAsync(nameof(NT04V_OriginalBothHitRenderedRegression), new
+                {
+                    displayed, cardGeometry,
+                    rawItems = raw.Items.Select(note => note.Id).ToArray(),
+                    rawDescendants = raw.Descendants.Select(note => note.Id).ToArray(),
+                    raw.IsSearchTruncated, imageWidth = raster.Width, imageHeight = raster.Height,
+                    assemblies = new[] { typeof(NoteTimelineView).Assembly, typeof(NoteQueryService).Assembly, GetType().Assembly }
+                        .Select(assembly => new { path = assembly.Location, sha256 = Convert.ToHexString(
+                            System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(assembly.Location))) }).ToArray()
+                });
+            }
+            finally
+            {
+                window.Close();
+            }
+        }
+        finally
+        {
+            UserStrategyMetadataRepository.SignalBundlesDirectory = oldBundles;
+            UserStrategyMetadataRepository.MarketDataProvider = oldProvider;
+        }
+    }
+
+    private static void RenderNt04()
+    {
+        Dispatcher.UIThread.RunJobs();
+        AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+        Dispatcher.UIThread.RunJobs();
+    }
+
+    private static async Task SearchNt04Async(NoteTimelineViewModel timeline, string term)
+    {
+        timeline.SearchText = term;
+        await timeline.TriggerImmediateSearchAsync();
+    }
+
+    private static List<(NoteQueryCriteria Criteria, NotePageResult Result)> ObserveNt04Pages(Nt02PageQuery query)
+    {
+        var requests = new List<(NoteQueryCriteria Criteria, NotePageResult Result)>();
+        query.Page = async (criteria, ct) =>
+        {
+            var result = await query.QueryRealPageAsync(criteria, ct);
+            Assert.Equal(NoteCountMode.None, criteria.CountMode);
+            Assert.Null(result.TotalMatchedCount);
+            requests.Add((criteria, result));
+            return result;
+        };
+        return requests;
+    }
+
+    private static async Task<NotePageResult> AssertNt04ExactCountAsync(Nt02PageQuery query, NoteQueryCriteria criteria, int count)
+    {
+        var result = await query.QueryRealPageAsync(criteria with { CountMode = NoteCountMode.ExactTotal });
+        Assert.Equal(count, result.TotalMatchedCount);
+        return result;
+    }
+
+    private static void AssertNt04Page(NotePageResult result, Guid[] items, Guid[] descendants, Guid? cursorId)
+    {
+        Assert.Equal(items, result.Items.Select(note => note.Id));
+        Assert.Equal(descendants, result.Descendants.Select(note => note.Id));
+        Assert.Equal(cursorId is not null, result.HasMore);
+        Assert.Equal(cursorId?.ToString("D"), result.NextCursor?.Id);
+        if (result.NextCursor is { } cursor)
+        {
+            var last = result.Items[^1];
+            Assert.Equal(last.IsPinned, cursor.IsPinned);
+            Assert.Equal(last.CreatedAt.Ticks, cursor.CreatedAtUtcTicks);
+        }
+        Assert.False(result.IsSearchTruncated);
+    }
+
+    private static void AssertNt04Connectors(NoteTimelineItemViewModel parent, NoteTimelineItemViewModel reply)
+    {
+        Assert.False(parent.ConnectsUpToParentCard);
+        Assert.True(parent.ConnectsDownToReplyCard);
+        Assert.True(reply.ConnectsUpToParentCard);
+        Assert.False(reply.ConnectsDownToReplyCard);
+    }
+
+    private static object Nt04PageEvidence(NoteTimelineViewModel timeline,
+        List<(NoteQueryCriteria Criteria, NotePageResult Result)> requests, int? exactCount) => new
+    {
+        exactCount,
+        displayed = timeline.DisplayedNotes.Select(item => item.Note.Id).ToArray(),
+        timeline.HasMoreVisibleNotes,
+        pages = requests.Select(page => new
+        {
+            inputCursor = page.Criteria.Cursor,
+            items = page.Result.Items.Select(note => note.Id).ToArray(),
+            descendants = page.Result.Descendants.Select(note => note.Id).ToArray(),
+            page.Result.NextCursor, page.Result.HasMore, page.Result.TotalMatchedCount, page.Result.IsSearchTruncated
+        }).ToArray()
+    };
+
+    private static Task WriteNt04EvidenceAsync(string name, object data)
+    {
+        if (Nt04EvidenceDirectory.Value is null) return Task.CompletedTask;
+        var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(data,
+            new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+        return WriteNt04EvidenceFileAsync(name + ".json", bytes);
+    }
+
+    private static async Task WriteNt04EvidenceFileAsync(string name, byte[] content)
+    {
+        if (Nt04EvidenceDirectory.Value is not { } output) return;
+        var path = Path.Combine(output, name);
+        Assert.True(await AtomicFileWriter.WriteAllBytesIfNotExistsAsync(path, content),
+            $"Evidence already exists: {path}");
+    }
+
 
     private sealed class StubNoteSnapshotProvider : IMetadataSearchSnapshotProvider
     {

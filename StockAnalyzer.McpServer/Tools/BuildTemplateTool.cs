@@ -52,15 +52,15 @@ internal sealed class BuildTemplateTool : IMcpTool
 
     public string InputSchemaJson => ToolSchema.Object()
         .String(TemplateTypeArgument, "Which template kind to build: screener (default) or backtestCondition.", allowedValues: TemplateTypes)
-        .String(NameArgument, "Human-readable name of the template (1..200 characters). Required when baseTemplateId is omitted; defaults to base template name otherwise.")
+        .String(NameArgument, "Template name (1..200 chars); required without baseTemplateId, otherwise defaults to base name.")
         .String(DescriptionArgument, "Optional human-readable description (at most 1000 characters).")
         .String(TemplateIdArgument, "Optional GUID for the template. Defaults to baseTemplateId when provided, or a new GUID otherwise.")
-        .String(BaseTemplateIdArgument, "Optional GUID of an existing saved template to merge or update conditions into (ids from sa_list_templates).")
+        .String(BaseTemplateIdArgument, "Saved template GUID for condition merge/update (sa_list_templates).")
         .String(MergeModeArgument, "How new conditions combine with baseTemplateId: appendAnd (default), appendOr, or replace.", allowedValues: MergeModes)
         .String(TimeFrameArgument, "Time frame for conditions that do not specify their own: D1 (default), W1, or MN1.")
         .FreeObject(ConditionTreeArgument, "The Screener condition tree (required when templateType is screener; forbidden for backtestCondition).")
         .FreeObject(ConditionsArgument, "The Backtest conditions object with up to 6 roots (for backtestCondition; forbidden for screener).")
-        .FreeObject(RiskManagementArgument, "The Backtest risk management object: {stopLossRatio?: number, takeProfitRatio?: number} (for backtestCondition; forbidden for screener).")
+        .FreeObject(RiskManagementArgument, "{stopLossRatio?:number,takeProfitRatio?:number}; backtestCondition only, forbidden for screener.")
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

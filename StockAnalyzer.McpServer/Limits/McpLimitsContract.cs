@@ -77,110 +77,130 @@ public static class McpLimitsContract
     /// </summary>
     private const int EquityCurvePointMaxBytes = 160;
 
-    public static void Validate(McpLimits limits)
+    public static void Validate(McpLimits limits) => Validate(limits, null);
+
+    internal static IReadOnlyList<McpLimitBand> DescribeValidated(McpLimits limits)
     {
-        Band(nameof(McpLimits.MaxCandlesPerRequest), limits.MaxCandlesPerRequest, 1, MaxCandlesPerRequestBandMaximum);
-        Band(nameof(McpLimits.DefaultCandleCount), limits.DefaultCandleCount, 1, limits.MaxCandlesPerRequest);
-        Band(nameof(McpLimits.MaxIndicatorsPerCall), limits.MaxIndicatorsPerCall, 1, 64);
-        Band(nameof(McpLimits.MaxDerivedSeriesPerCall), limits.MaxDerivedSeriesPerCall, 1, 64);
-        Band(nameof(McpLimits.DefaultSummaryTrendBars), limits.DefaultSummaryTrendBars, SeriesSummaryStatistics.MinTrendBars, MaxCandlesPerRequestBandMaximum);
-        Band(nameof(McpLimits.MaxLookbackOffsets), limits.MaxLookbackOffsets, 1, 1000);
-        Band(nameof(McpLimits.MaxSymbolsPerMetadataCall), limits.MaxSymbolsPerMetadataCall, 1, 500);
-        Band(nameof(McpLimits.MaxReturnedTrades), limits.MaxReturnedTrades, 0, 1000);
-        Band(nameof(McpLimits.MaxReturnedEvents), limits.MaxReturnedEvents, 1, 2000);
-        Band(nameof(McpLimits.MaxForwardBars), limits.MaxForwardBars, 1, 500);
-        Band(nameof(McpLimits.MaxForwardBarsList), limits.MaxForwardBarsList, 1, 32);
-        Band(nameof(McpLimits.MaxReturnedWarnings), limits.MaxReturnedWarnings, 0, 200);
-        Band(nameof(McpLimits.MaxOutputTailBars), limits.MaxOutputTailBars, 1, limits.MaxCandlesPerRequest);
-        Band(nameof(McpLimits.DefaultOutputTailBars), limits.DefaultOutputTailBars, 1, limits.MaxOutputTailBars);
-        Band(nameof(McpLimits.ToolTimeoutSeconds), limits.ToolTimeoutSeconds, 1, 900);
-        Band(nameof(McpLimits.HeavyToolTimeoutSeconds), limits.HeavyToolTimeoutSeconds, limits.ToolTimeoutSeconds, 1800);
-        Band(nameof(McpLimits.QueueWaitSeconds), limits.QueueWaitSeconds, 0, 600);
-        Band(nameof(McpLimits.MaxConcurrentReadOnlyCalls), limits.MaxConcurrentReadOnlyCalls, 1, MaxConcurrentReadOnlyCallsBandMaximum);
-        Band(nameof(McpLimits.MaxResponseBytes), limits.MaxResponseBytes, 64 * Kibibyte, 8 * Mebibyte);
-        Band(nameof(McpLimits.MaxResponseTokens), limits.MaxResponseTokens, MinResponseTokensBand, MaxResponseTokensBand);
-        Band(nameof(McpLimits.MaxRequestBytes), limits.MaxRequestBytes, 4 * Kibibyte, 8 * Mebibyte);
-        Band(nameof(McpLimits.MaxScreenerSymbols), limits.MaxScreenerSymbols, 1, 5000);
-        Band(nameof(McpLimits.MaxReturnedMatches), limits.MaxReturnedMatches, 1, 1000);
-        Band(nameof(McpLimits.MaxSecondarySymbolsPerCall), limits.MaxSecondarySymbolsPerCall, 1, 8);
-        Band(nameof(McpLimits.MaxCrossAssetSymbols), limits.MaxCrossAssetSymbols, 2, 500);
-        Band(nameof(McpLimits.MaxBreadthSymbols), limits.MaxBreadthSymbols, 1, 5000);
-        Band(nameof(McpLimits.MaxPortfolioBacktestSymbols), limits.MaxPortfolioBacktestSymbols, 1, 500);
-        Band(nameof(McpLimits.MaxRebalanceUniverseSymbols), limits.MaxRebalanceUniverseSymbols, 1, 5000);
-        Band(nameof(McpLimits.MaxRebalanceHoldings), limits.MaxRebalanceHoldings, 1, 500);
-        Band(nameof(McpLimits.MaxRebalanceDates), limits.MaxRebalanceDates, 1, 600);
-        Band(nameof(McpLimits.MaxBatchIndicatorSymbols), limits.MaxBatchIndicatorSymbols, 1, 200);
-        Band(nameof(McpLimits.MaxBatchIndicatorTailBars), limits.MaxBatchIndicatorTailBars, 1, 50);
-        Band(nameof(McpLimits.MaxReturnedNotes), limits.MaxReturnedNotes, 1, 500);
-        Band(nameof(McpLimits.MaxBulkNoteItems), limits.MaxBulkNoteItems, 1, 500);
-        Band(nameof(McpLimits.MaxReturnedClosedPositions), limits.MaxReturnedClosedPositions, 1, 1000);
-        Band(nameof(McpLimits.MaxReturnedTransactions), limits.MaxReturnedTransactions, 1, 1000);
-        Band(nameof(McpLimits.MaxCalculatorExpressions), limits.MaxCalculatorExpressions, 1, 100);
-        Band(nameof(McpLimits.MaxCalculatorVariables), limits.MaxCalculatorVariables, 1, CalculatorLimits.MaxAllowedInputVariables);
-        Band(nameof(McpLimits.MaxCatalystHorizonDays), limits.MaxCatalystHorizonDays, 1, 3650);
-        Band(nameof(McpLimits.MaxPivotStrength), limits.MaxPivotStrength, 1, 500);
-        Band(nameof(McpLimits.MaxComparisonTargets), limits.MaxComparisonTargets, 1, WatchlistConstants.MaxRelativePerformanceTargets);
-        Band(nameof(McpLimits.MaxTickersPerPage), limits.MaxTickersPerPage, 1, 5000);
-        Band(nameof(McpLimits.DefaultTickerPageSize), limits.DefaultTickerPageSize, 1, limits.MaxTickersPerPage);
-        Band(nameof(McpLimits.MaxGroupNodes), limits.MaxGroupNodes, 1, 5000);
-        Band(nameof(McpLimits.MaxFilterEvaluationSymbols), limits.MaxFilterEvaluationSymbols, 1, 10000);
-        Band(nameof(McpLimits.MaxInlineFilterRules), limits.MaxInlineFilterRules, 1, 128);
-        Band(nameof(McpLimits.MaxEquityCurvePoints), limits.MaxEquityCurvePoints, 1, 50000);
-        Band(nameof(McpLimits.MaxDrawdownEpisodes), limits.MaxDrawdownEpisodes, 1, 50);
-        Band(nameof(McpLimits.MaxOptimizationCombinations), limits.MaxOptimizationCombinations, 1, 20000);
-        Band(nameof(McpLimits.MaxOptimizationTopK), limits.MaxOptimizationTopK, 1, 100);
-        Band(nameof(McpLimits.MaxOptimizationParameters), limits.MaxOptimizationParameters, 1, 8);
-        Band(nameof(McpLimits.OptimizationDegreeOfParallelism), limits.OptimizationDegreeOfParallelism, 1, 64);
-        Band(nameof(McpLimits.MaxWalkForwardWindows), limits.MaxWalkForwardWindows, 1, 60);
-        Band(nameof(McpLimits.DefaultMinInSampleTrades), limits.DefaultMinInSampleTrades, 0, 1000);
-        Band(nameof(McpLimits.MaxVolumeProfileBins), limits.MaxVolumeProfileBins, 2, 500);
-        Band(nameof(McpLimits.MaxSupportResistanceLevels), limits.MaxSupportResistanceLevels, 1, 100);
-        Band(nameof(McpLimits.MaxDrawingEvaluationDates), limits.MaxDrawingEvaluationDates, 1, 500);
-        Band(nameof(McpLimits.MaxCycleBins), limits.MaxCycleBins, 1, 500);
-        Band(nameof(McpLimits.MaxReturnedPatterns), limits.MaxReturnedPatterns, 1, 1000);
-        Band(nameof(McpLimits.MaxProjectionBars), limits.MaxProjectionBars, 1, 100);
-        Band(nameof(McpLimits.MaxSeasonalityYears), limits.MaxSeasonalityYears, (int)SeasonalityChartConstants.MinYearsToOverlay, (int)SeasonalityChartConstants.MaxYearsToOverlay);
-        Band(nameof(McpLimits.MaxListedModels), limits.MaxListedModels, 1, 1000);
-        Band(nameof(McpLimits.MaxChartImageWidth), limits.MaxChartImageWidth, MinChartImageWidthBand, MaxChartImageSideBand);
-        Band(nameof(McpLimits.MaxChartImageHeight), limits.MaxChartImageHeight, MinChartImageHeightBand, MaxChartImageSideBand);
-        Band(nameof(McpLimits.DefaultChartImageWidth), limits.DefaultChartImageWidth, MinChartImageWidthBand, limits.MaxChartImageWidth);
-        Band(nameof(McpLimits.DefaultChartImageHeight), limits.DefaultChartImageHeight, MinChartImageHeightBand, limits.MaxChartImageHeight);
-        Band(nameof(McpLimits.MaxChartImageBars), limits.MaxChartImageBars, 1, MaxChartImageBarsBandMaximum);
-        Band(nameof(McpLimits.DefaultChartImageBars), limits.DefaultChartImageBars, 1, limits.MaxChartImageBars);
-        Band(nameof(McpLimits.MaxImageOverlays), limits.MaxImageOverlays, 1, 16);
-        Band(nameof(McpLimits.MaxImageMarkers), limits.MaxImageMarkers, 0, 500);
-        Band(nameof(McpLimits.MaxImageSavedDrawings), limits.MaxImageSavedDrawings, 1, 500);
-        Band(nameof(McpLimits.MaxImageBarsListed), limits.MaxImageBarsListed, 0, MaxChartImageBarsBandMaximum);
-        Band(nameof(McpLimits.MaxDrawingFileBytes), limits.MaxDrawingFileBytes, 64 * Kibibyte, 64 * Mebibyte);
+        var bands = new List<McpLimitBand>();
+        Validate(limits, bands);
+        return bands;
+    }
+
+    private static void Validate(McpLimits limits, List<McpLimitBand>? bands)
+    {
+        Band(nameof(McpLimits.MaxCandlesPerRequest), limits.MaxCandlesPerRequest, 1, MaxCandlesPerRequestBandMaximum, bands);
+        BandAtMostPeer(nameof(McpLimits.DefaultCandleCount), limits.DefaultCandleCount, 1,
+            nameof(McpLimits.MaxCandlesPerRequest), limits.MaxCandlesPerRequest, bands);
+        Band(nameof(McpLimits.MaxIndicatorsPerCall), limits.MaxIndicatorsPerCall, 1, 64, bands);
+        Band(nameof(McpLimits.MaxDerivedSeriesPerCall), limits.MaxDerivedSeriesPerCall, 1, 64, bands);
+        Band(nameof(McpLimits.DefaultSummaryTrendBars), limits.DefaultSummaryTrendBars, SeriesSummaryStatistics.MinTrendBars, MaxCandlesPerRequestBandMaximum, bands);
+        Band(nameof(McpLimits.MaxLookbackOffsets), limits.MaxLookbackOffsets, 1, 1000, bands);
+        Band(nameof(McpLimits.MaxSymbolsPerMetadataCall), limits.MaxSymbolsPerMetadataCall, 1, 500, bands);
+        Band(nameof(McpLimits.MaxReturnedTrades), limits.MaxReturnedTrades, 0, 1000, bands);
+        Band(nameof(McpLimits.MaxReturnedEvents), limits.MaxReturnedEvents, 1, 2000, bands);
+        Band(nameof(McpLimits.MaxForwardBars), limits.MaxForwardBars, 1, 500, bands);
+        Band(nameof(McpLimits.MaxForwardBarsList), limits.MaxForwardBarsList, 1, 32, bands);
+        Band(nameof(McpLimits.MaxReturnedWarnings), limits.MaxReturnedWarnings, 0, 200, bands);
+        BandAtMostPeer(nameof(McpLimits.MaxOutputTailBars), limits.MaxOutputTailBars, 1,
+            nameof(McpLimits.MaxCandlesPerRequest), limits.MaxCandlesPerRequest, bands);
+        BandAtMostPeer(nameof(McpLimits.DefaultOutputTailBars), limits.DefaultOutputTailBars, 1,
+            nameof(McpLimits.MaxOutputTailBars), limits.MaxOutputTailBars, bands);
+        Band(nameof(McpLimits.ToolTimeoutSeconds), limits.ToolTimeoutSeconds, 1, 900, bands);
+        BandAtLeastPeer(nameof(McpLimits.HeavyToolTimeoutSeconds), limits.HeavyToolTimeoutSeconds, 1800,
+            nameof(McpLimits.ToolTimeoutSeconds), limits.ToolTimeoutSeconds, bands);
+        Band(nameof(McpLimits.QueueWaitSeconds), limits.QueueWaitSeconds, 0, 600, bands);
+        Band(nameof(McpLimits.MaxConcurrentReadOnlyCalls), limits.MaxConcurrentReadOnlyCalls, 1, MaxConcurrentReadOnlyCallsBandMaximum, bands);
+        Band(nameof(McpLimits.MaxResponseBytes), limits.MaxResponseBytes, 64 * Kibibyte, 8 * Mebibyte, bands);
+        Band(nameof(McpLimits.MaxResponseTokens), limits.MaxResponseTokens, MinResponseTokensBand, MaxResponseTokensBand, bands);
+        Band(nameof(McpLimits.MaxRequestBytes), limits.MaxRequestBytes, 4 * Kibibyte, 8 * Mebibyte, bands);
+        Band(nameof(McpLimits.MaxScreenerSymbols), limits.MaxScreenerSymbols, 1, 5000, bands);
+        Band(nameof(McpLimits.MaxReturnedMatches), limits.MaxReturnedMatches, 1, 1000, bands);
+        Band(nameof(McpLimits.MaxSecondarySymbolsPerCall), limits.MaxSecondarySymbolsPerCall, 1, 8, bands);
+        Band(nameof(McpLimits.MaxCrossAssetSymbols), limits.MaxCrossAssetSymbols, 2, 500, bands);
+        Band(nameof(McpLimits.MaxBreadthSymbols), limits.MaxBreadthSymbols, 1, 5000, bands);
+        Band(nameof(McpLimits.MaxPortfolioBacktestSymbols), limits.MaxPortfolioBacktestSymbols, 1, 500, bands);
+        Band(nameof(McpLimits.MaxRebalanceUniverseSymbols), limits.MaxRebalanceUniverseSymbols, 1, 5000, bands);
+        Band(nameof(McpLimits.MaxRebalanceHoldings), limits.MaxRebalanceHoldings, 1, 500, bands);
+        Band(nameof(McpLimits.MaxRebalanceDates), limits.MaxRebalanceDates, 1, 600, bands);
+        Band(nameof(McpLimits.MaxBatchIndicatorSymbols), limits.MaxBatchIndicatorSymbols, 1, 200, bands);
+        Band(nameof(McpLimits.MaxBatchIndicatorTailBars), limits.MaxBatchIndicatorTailBars, 1, 50, bands);
+        Band(nameof(McpLimits.MaxReturnedNotes), limits.MaxReturnedNotes, 1, 500, bands);
+        Band(nameof(McpLimits.MaxBulkNoteItems), limits.MaxBulkNoteItems, 1, 500, bands);
+        Band(nameof(McpLimits.MaxReturnedClosedPositions), limits.MaxReturnedClosedPositions, 1, 1000, bands);
+        Band(nameof(McpLimits.MaxReturnedTransactions), limits.MaxReturnedTransactions, 1, 1000, bands);
+        Band(nameof(McpLimits.MaxCalculatorExpressions), limits.MaxCalculatorExpressions, 1, 100, bands);
+        Band(nameof(McpLimits.MaxCalculatorVariables), limits.MaxCalculatorVariables, 1, CalculatorLimits.MaxAllowedInputVariables, bands);
+        Band(nameof(McpLimits.MaxCatalystHorizonDays), limits.MaxCatalystHorizonDays, 1, 3650, bands);
+        Band(nameof(McpLimits.MaxPivotStrength), limits.MaxPivotStrength, 1, 500, bands);
+        Band(nameof(McpLimits.MaxComparisonTargets), limits.MaxComparisonTargets, 1, WatchlistConstants.MaxRelativePerformanceTargets, bands);
+        Band(nameof(McpLimits.MaxTickersPerPage), limits.MaxTickersPerPage, 1, 5000, bands);
+        BandAtMostPeer(nameof(McpLimits.DefaultTickerPageSize), limits.DefaultTickerPageSize, 1,
+            nameof(McpLimits.MaxTickersPerPage), limits.MaxTickersPerPage, bands);
+        Band(nameof(McpLimits.MaxGroupNodes), limits.MaxGroupNodes, 1, 5000, bands);
+        Band(nameof(McpLimits.MaxFilterEvaluationSymbols), limits.MaxFilterEvaluationSymbols, 1, 10000, bands);
+        Band(nameof(McpLimits.MaxInlineFilterRules), limits.MaxInlineFilterRules, 1, 128, bands);
+        Band(nameof(McpLimits.MaxEquityCurvePoints), limits.MaxEquityCurvePoints, 1, 50000, bands);
+        Band(nameof(McpLimits.MaxDrawdownEpisodes), limits.MaxDrawdownEpisodes, 1, 50, bands);
+        Band(nameof(McpLimits.MaxOptimizationCombinations), limits.MaxOptimizationCombinations, 1, 20000, bands);
+        Band(nameof(McpLimits.MaxOptimizationTopK), limits.MaxOptimizationTopK, 1, 100, bands);
+        Band(nameof(McpLimits.MaxOptimizationParameters), limits.MaxOptimizationParameters, 1, 8, bands);
+        Band(nameof(McpLimits.OptimizationDegreeOfParallelism), limits.OptimizationDegreeOfParallelism, 1, 64, bands);
+        Band(nameof(McpLimits.MaxWalkForwardWindows), limits.MaxWalkForwardWindows, 1, 60, bands);
+        Band(nameof(McpLimits.DefaultMinInSampleTrades), limits.DefaultMinInSampleTrades, 0, 1000, bands);
+        Band(nameof(McpLimits.MaxVolumeProfileBins), limits.MaxVolumeProfileBins, 2, 500, bands);
+        Band(nameof(McpLimits.MaxSupportResistanceLevels), limits.MaxSupportResistanceLevels, 1, 100, bands);
+        Band(nameof(McpLimits.MaxDrawingEvaluationDates), limits.MaxDrawingEvaluationDates, 1, 500, bands);
+        Band(nameof(McpLimits.MaxCycleBins), limits.MaxCycleBins, 1, 500, bands);
+        Band(nameof(McpLimits.MaxReturnedPatterns), limits.MaxReturnedPatterns, 1, 1000, bands);
+        Band(nameof(McpLimits.MaxProjectionBars), limits.MaxProjectionBars, 1, 100, bands);
+        Band(nameof(McpLimits.MaxSeasonalityYears), limits.MaxSeasonalityYears, (int)SeasonalityChartConstants.MinYearsToOverlay, (int)SeasonalityChartConstants.MaxYearsToOverlay, bands);
+        Band(nameof(McpLimits.MaxListedModels), limits.MaxListedModels, 1, 1000, bands);
+        Band(nameof(McpLimits.MaxChartImageWidth), limits.MaxChartImageWidth, MinChartImageWidthBand, MaxChartImageSideBand, bands);
+        Band(nameof(McpLimits.MaxChartImageHeight), limits.MaxChartImageHeight, MinChartImageHeightBand, MaxChartImageSideBand, bands);
+        BandAtMostPeer(nameof(McpLimits.DefaultChartImageWidth), limits.DefaultChartImageWidth, MinChartImageWidthBand,
+            nameof(McpLimits.MaxChartImageWidth), limits.MaxChartImageWidth, bands);
+        BandAtMostPeer(nameof(McpLimits.DefaultChartImageHeight), limits.DefaultChartImageHeight, MinChartImageHeightBand,
+            nameof(McpLimits.MaxChartImageHeight), limits.MaxChartImageHeight, bands);
+        Band(nameof(McpLimits.MaxChartImageBars), limits.MaxChartImageBars, 1, MaxChartImageBarsBandMaximum, bands);
+        BandAtMostPeer(nameof(McpLimits.DefaultChartImageBars), limits.DefaultChartImageBars, 1,
+            nameof(McpLimits.MaxChartImageBars), limits.MaxChartImageBars, bands);
+        Band(nameof(McpLimits.MaxImageOverlays), limits.MaxImageOverlays, 1, 16, bands);
+        Band(nameof(McpLimits.MaxImageMarkers), limits.MaxImageMarkers, 0, 500, bands);
+        Band(nameof(McpLimits.MaxImageSavedDrawings), limits.MaxImageSavedDrawings, 1, 500, bands);
+        Band(nameof(McpLimits.MaxImageBarsListed), limits.MaxImageBarsListed, 0, MaxChartImageBarsBandMaximum, bands);
+        Band(nameof(McpLimits.MaxDrawingFileBytes), limits.MaxDrawingFileBytes, 64 * Kibibyte, 64 * Mebibyte, bands);
         ValidateChartImageFontFamily(limits.ChartImageFontFamily);
-        Band(nameof(McpLimits.MaxChartExportSymbols), limits.MaxChartExportSymbols, 1, 200);
-        Band(nameof(McpLimits.MaxChartExportImages), limits.MaxChartExportImages, 1, 200);
-        Band(nameof(McpLimits.BacktestMinBarsForRatioMetrics), limits.BacktestMinBarsForRatioMetrics, 2, 1000);
-        Band(nameof(McpLimits.BacktestSizingWarnRatio), limits.BacktestSizingWarnRatio, 0.0m, 1.0m);
-        Band(nameof(McpLimits.BacktestMinTradesForConfidence), limits.BacktestMinTradesForConfidence, 1, 100000);
+        Band(nameof(McpLimits.MaxChartExportSymbols), limits.MaxChartExportSymbols, 1, 200, bands);
+        Band(nameof(McpLimits.MaxChartExportImages), limits.MaxChartExportImages, 1, 200, bands);
+        Band(nameof(McpLimits.BacktestMinBarsForRatioMetrics), limits.BacktestMinBarsForRatioMetrics, 2, 1000, bands);
+        Band(nameof(McpLimits.BacktestSizingWarnRatio), limits.BacktestSizingWarnRatio, 0.0m, 1.0m, bands);
+        Band(nameof(McpLimits.BacktestMinTradesForConfidence), limits.BacktestMinTradesForConfidence, 1, 100000, bands);
         Band(
             nameof(McpLimits.HostMemoryShareRatio),
             limits.HostMemoryShareRatio,
             DynamicResourceBoundsCalculator.MinHostMemoryShareRatio,
-            DynamicResourceBoundsCalculator.MaxHostMemoryShareRatio);
-        Band(nameof(McpLimits.MaxPairScreenSymbols), limits.MaxPairScreenSymbols, 2, 200);
-        Band(nameof(McpLimits.MaxPairScreenPairs), limits.MaxPairScreenPairs, 1, FrozenByScreenOptions.MaximumFamilyCapacity);
-        Band(nameof(McpLimits.MaxPairScreenReturnedCandidates), limits.MaxPairScreenReturnedCandidates, 1, 100);
-        Band(nameof(McpLimits.MaxPairBacktestTrades), limits.MaxPairBacktestTrades, 0, 1000);
-        Band(nameof(McpLimits.MaxPairSpreadSeriesBars), limits.MaxPairSpreadSeriesBars, 1, 5000);
-        Band(nameof(McpLimits.DefaultPairSpreadSeriesBars), limits.DefaultPairSpreadSeriesBars, 1, limits.MaxPairSpreadSeriesBars);
-        Band(nameof(McpLimits.MinCompactImageWidthPx), limits.MinCompactImageWidthPx, 32, Math.Min(320, limits.MaxChartImageWidth));
-        Band(nameof(McpLimits.MinCompactImageHeightPx), limits.MinCompactImageHeightPx, 16, Math.Min(240, limits.MaxChartImageHeight));
-        Band(nameof(McpLimits.CompactChartMaxPixels), limits.CompactChartMaxPixels, 1_024, 262_144);
-        Band(nameof(McpLimits.MaxCompactChartExportImages), limits.MaxCompactChartExportImages, 1, 5_000);
-        Band(nameof(McpLimits.MaxChartExportGroupMembers), limits.MaxChartExportGroupMembers, 1, 5_000);
-        Band(nameof(McpLimits.MaxBatchTotalPixels), limits.MaxBatchTotalPixels, 1_000_000L, 1_000_000_000L);
-        Band(nameof(McpLimits.MaxChartExportParallelism), limits.MaxChartExportParallelism, 1, 16);
-        Band(nameof(McpLimits.MaxManifestBytes), limits.MaxManifestBytes, 1 * Mebibyte, 32 * Mebibyte);
-        Band(nameof(McpLimits.MinLineBarSpacingPx), limits.MinLineBarSpacingPx, 0.25m, 4.0m);
-        Band(nameof(McpLimits.CompactVerticalPaddingPercent), limits.CompactVerticalPaddingPercent, 0.0m, 20.0m);
-        Band(nameof(McpLimits.MinBarsToRenderNormalized), limits.MinBarsToRenderNormalized, 2, 60);
-        Band(nameof(McpLimits.DefaultNormalizationBars), limits.DefaultNormalizationBars, 2, 5000);
+            DynamicResourceBoundsCalculator.MaxHostMemoryShareRatio, bands);
+        Band(nameof(McpLimits.MaxPairScreenSymbols), limits.MaxPairScreenSymbols, 2, 200, bands);
+        Band(nameof(McpLimits.MaxPairScreenPairs), limits.MaxPairScreenPairs, 1, FrozenByScreenOptions.MaximumFamilyCapacity, bands);
+        Band(nameof(McpLimits.MaxPairScreenReturnedCandidates), limits.MaxPairScreenReturnedCandidates, 1, 100, bands);
+        Band(nameof(McpLimits.MaxPairBacktestTrades), limits.MaxPairBacktestTrades, 0, 1000, bands);
+        Band(nameof(McpLimits.MaxPairSpreadSeriesBars), limits.MaxPairSpreadSeriesBars, 1, 5000, bands);
+        BandAtMostPeer(nameof(McpLimits.DefaultPairSpreadSeriesBars), limits.DefaultPairSpreadSeriesBars, 1,
+            nameof(McpLimits.MaxPairSpreadSeriesBars), limits.MaxPairSpreadSeriesBars, bands);
+        BandAtMostPeer(nameof(McpLimits.MinCompactImageWidthPx), limits.MinCompactImageWidthPx, 32,
+            nameof(McpLimits.MaxChartImageWidth), limits.MaxChartImageWidth, bands, hardMaximum: 320);
+        BandAtMostPeer(nameof(McpLimits.MinCompactImageHeightPx), limits.MinCompactImageHeightPx, 16,
+            nameof(McpLimits.MaxChartImageHeight), limits.MaxChartImageHeight, bands, hardMaximum: 240);
+        Band(nameof(McpLimits.CompactChartMaxPixels), limits.CompactChartMaxPixels, 1_024, 262_144, bands);
+        Band(nameof(McpLimits.MaxCompactChartExportImages), limits.MaxCompactChartExportImages, 1, 5_000, bands);
+        Band(nameof(McpLimits.MaxChartExportGroupMembers), limits.MaxChartExportGroupMembers, 1, 5_000, bands);
+        Band(nameof(McpLimits.MaxBatchTotalPixels), limits.MaxBatchTotalPixels, 1_000_000L, 1_000_000_000L, bands);
+        Band(nameof(McpLimits.MaxChartExportParallelism), limits.MaxChartExportParallelism, 1, 16, bands);
+        Band(nameof(McpLimits.MaxManifestBytes), limits.MaxManifestBytes, 1 * Mebibyte, 32 * Mebibyte, bands);
+        Band(nameof(McpLimits.MinLineBarSpacingPx), limits.MinLineBarSpacingPx, 0.25m, 4.0m, bands);
+        Band(nameof(McpLimits.CompactVerticalPaddingPercent), limits.CompactVerticalPaddingPercent, 0.0m, 20.0m, bands);
+        Band(nameof(McpLimits.MinBarsToRenderNormalized), limits.MinBarsToRenderNormalized, 2, 60, bands);
+        Band(nameof(McpLimits.DefaultNormalizationBars), limits.DefaultNormalizationBars, 2, 5000, bands);
         if (limits.MinBarsToRenderNormalized > limits.DefaultNormalizationBars)
         {
             throw new McpLimitsException(
@@ -188,11 +208,14 @@ public static class McpLimitsContract
                 $"= {limits.MinBarsToRenderNormalized} must not exceed {nameof(McpLimits.DefaultNormalizationBars)} ({limits.DefaultNormalizationBars}).");
         }
 
+        TightenReportedBound(bands, nameof(McpLimits.MinBarsToRenderNormalized), maximum: limits.DefaultNormalizationBars);
+        TightenReportedBound(bands, nameof(McpLimits.DefaultNormalizationBars), minimum: limits.MinBarsToRenderNormalized);
+
         ValidateHexColor(nameof(McpLimits.DefaultBaselineAboveColor), limits.DefaultBaselineAboveColor);
         ValidateHexColor(nameof(McpLimits.DefaultBaselineBelowColor), limits.DefaultBaselineBelowColor);
         ValidateHexColor(nameof(McpLimits.DefaultBaselineLineColor), limits.DefaultBaselineLineColor);
-        Band(nameof(McpLimits.MaxAbandonedCalls), limits.MaxAbandonedCalls, 1, 16);
-        Band(nameof(McpLimits.MaxAbandonedAgeSeconds), limits.MaxAbandonedAgeSeconds, 30, 3600);
+        Band(nameof(McpLimits.MaxAbandonedCalls), limits.MaxAbandonedCalls, 1, 16, bands);
+        Band(nameof(McpLimits.MaxAbandonedAgeSeconds), limits.MaxAbandonedAgeSeconds, 30, 3600, bands);
     }
 
     /// <summary>
@@ -229,36 +252,76 @@ public static class McpLimitsContract
     /// <summary>The trend window in force when a call names none: <see cref="McpLimits.DefaultSummaryTrendBars"/> within <see cref="EffectiveMaxTrendBars"/>.</summary>
     public static int EffectiveDefaultTrendBars(McpLimits limits) => Math.Min(limits.DefaultSummaryTrendBars, EffectiveMaxTrendBars(limits));
 
-    private static void Band(string key, int value, int minimum, int maximum)
+    // A validated lowerKey <= upperKey relation restricts both published single-key intervals.
+    // The original validation still runs on the same key, with the same range and error order.
+    private static void BandAtMostPeer(
+        string key, int value, int minimum, string peerKey, int peer, List<McpLimitBand>? bands, int? hardMaximum = null)
+    {
+        Band(key, value, minimum, Math.Min(peer, hardMaximum ?? peer), bands);
+        TightenReportedBound(bands, peerKey, minimum: value);
+    }
+
+    private static void BandAtLeastPeer(
+        string key, int value, int maximum, string peerKey, int peer, List<McpLimitBand>? bands)
+    {
+        Band(key, value, peer, maximum, bands);
+        TightenReportedBound(bands, peerKey, maximum: value);
+    }
+
+    private static void TightenReportedBound(List<McpLimitBand>? bands, string key, int? minimum = null, int? maximum = null)
+    {
+        if (bands is null)
+        {
+            return;
+        }
+
+        int index = bands.FindIndex(band => band.Key == key);
+        McpLimitBand current = bands[index];
+        bands[index] = current with
+        {
+            Minimum = minimum is int lo ? Math.Max((int)current.Minimum, lo) : current.Minimum,
+            Maximum = maximum is int hi ? Math.Min((int)current.Maximum, hi) : current.Maximum,
+        };
+    }
+
+    private static void Band(string key, int value, int minimum, int maximum, List<McpLimitBand>? bands)
     {
         if (value < minimum || value > maximum)
         {
             throw new McpLimitsException(key, $"= {value} is outside {minimum}..{maximum}.");
         }
+
+        bands?.Add(new McpLimitBand(key, value, minimum, maximum));
     }
 
-    private static void Band(string key, long value, long minimum, long maximum)
+    private static void Band(string key, long value, long minimum, long maximum, List<McpLimitBand>? bands)
     {
         if (value < minimum || value > maximum)
         {
             throw new McpLimitsException(key, FormattableString.Invariant($"= {value} is outside {minimum}..{maximum}."));
         }
+
+        bands?.Add(new McpLimitBand(key, value, minimum, maximum));
     }
 
-    private static void Band(string key, decimal value, decimal minimum, decimal maximum)
+    private static void Band(string key, decimal value, decimal minimum, decimal maximum, List<McpLimitBand>? bands)
     {
         if (value < minimum || value > maximum)
         {
             throw new McpLimitsException(key, FormattableString.Invariant($"= {value} is outside {minimum}..{maximum}."));
         }
+
+        bands?.Add(new McpLimitBand(key, value, minimum, maximum));
     }
 
-    private static void Band(string key, double value, double minimum, double maximum)
+    private static void Band(string key, double value, double minimum, double maximum, List<McpLimitBand>? bands)
     {
         if (!double.IsFinite(value) || value < minimum || value > maximum)
         {
             throw new McpLimitsException(key, FormattableString.Invariant($"= {value} is outside {minimum}..{maximum}."));
         }
+
+        bands?.Add(new McpLimitBand(key, value, minimum, maximum));
     }
 
     private static void ValidateChartImageFontFamily(string? value)

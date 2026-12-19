@@ -36,6 +36,7 @@ public sealed class McpStdoutPurityTests
         "sa_get_seasonality",
         "sa_list_models",
         "sa_list_result_handles",
+        "sa_get_result_page",
         "sa_get_model_explanation",
         "sa_get_symbol_coverage",
         "sa_get_template_detail",
@@ -107,10 +108,11 @@ public sealed class McpStdoutPurityTests
             (22, McpTestSupport.CallMessage(22, "sa_nothing", "{}")),
             (23, McpTestSupport.CallMessage(23, "sa_list_ticker_groups", "{}")),
             (70, McpTestSupport.CallMessage(70, "sa_list_result_handles", "{}")),
+            (83, McpTestSupport.CallMessage(83, "sa_get_result_page", """{"resultId":"res_absent"}""")),
             (71, McpTestSupport.CallMessage(71, "sa_get_fundamentals", """{"symbols":["NOSUCH"],"fields":["FiledRevenue"]}""")),
             (72, McpTestSupport.CallMessage(72, "sa_run_rebalance_backtest", """{"symbols":["NOSUCH"],"rankBy":[{"price":"Close","direction":"Descending"}],"holdings":1,"startDate":"2024-01-01","endDate":"2024-12-31"}""")),
             (73, McpTestSupport.CallMessage(73, "sa_screen_cointegrated_pairs", """{"symbols":["NOSUCH1","NOSUCH2"]}""")),
-            (83, McpTestSupport.CallMessage(83, "sa_get_pair_screening_results", """{"handleId":"pair_scr_000001"}""")),
+            (84, McpTestSupport.CallMessage(84, "sa_get_pair_screening_results", """{"handleId":"pair_scr_000001"}""")),
             (74, McpTestSupport.CallMessage(74, "sa_analyze_pair_spread", """{"symbolY":"NOSUCH1","symbolX":"NOSUCH2"}""")),
             (75, McpTestSupport.CallMessage(75, "sa_backtest_pair_strategy", """{"symbolY":"NOSUCH1","symbolX":"NOSUCH2"}""")),
             (76, McpTestSupport.CallMessage(76, "sa_evaluate_pair_risks", """{"symbolY":"NOSUCH1","symbolX":"NOSUCH2"}""")),
@@ -189,6 +191,10 @@ public sealed class McpStdoutPurityTests
                 if (id.ValueKind == JsonValueKind.Number)
                 {
                     ids.Add(id.GetInt32());
+                    if (id.GetInt32() == 84)
+                    {
+                        Assert.Equal("DATA_UNAVAILABLE", McpTestSupport.ErrorCodeOf(document));
+                    }
                     if (id.GetInt32() == 41)
                     {
                         listedTools = root.GetProperty("result").GetProperty("tools").EnumerateArray().Select(tool => tool.GetProperty("name").GetString()!).ToArray();

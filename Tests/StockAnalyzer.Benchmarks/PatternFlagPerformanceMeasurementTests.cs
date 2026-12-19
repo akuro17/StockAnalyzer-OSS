@@ -8,6 +8,7 @@ using StockAnalyzer.Core.Models.Indicators.PatternFlags;
 using StockAnalyzer.Core.Models.Indicators.PatternFlags.Candles;
 using StockAnalyzer.Core.Models.Screener;
 using StockAnalyzer.Core.Services;
+using StockAnalyzer.TestSupport;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -17,6 +18,7 @@ namespace StockAnalyzer.Benchmarks
     /// Measurement-only records (time and allocated bytes) of the chart-pattern flag indicators (plan ChartPatterns56, probe P-4, decision D-9 A "measure first"). There is no pass/fail
     /// threshold on the numbers: they go to the test output and to the step log, and a later run decides from them whether a per-calculation memo is justified.
     /// </summary>
+    [Trait(TestTraits.CategoryKey, TestTraits.Slow)]
     public class PatternFlagPerformanceMeasurementTests
     {
         private const int MeasuredRuns = 7;

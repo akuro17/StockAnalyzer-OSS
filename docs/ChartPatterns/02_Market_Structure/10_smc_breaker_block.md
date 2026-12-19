@@ -1,4 +1,5 @@
 # SMC Breaker Block (`SmcBreakerBlock`) — Strict Formal Specification (v3.0)
+[Canonical SMC specification revision](SMC_SPEC_VERSION.md)
 
 - **Category**: `Market Structure`
 - **IndicatorType**: `SmcBreakerBlock` (Display: `"SMC Breaker Block"`)

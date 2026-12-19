@@ -52,17 +52,17 @@ internal sealed class GetCandlesTool : IMcpTool
     public string? ExampleArgumentsJson => "{\"symbol\":\"7203-T\",\"timeFrame\":\"D1\",\"count\":200}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .String(SymbolArgument, "Ticker symbol; '.' and '-' are interchangeable (7203.T and 7203-T are the same).", required: true)
+        .String(SymbolArgument, SymbolResolver.TickerDescription, required: true)
         .String(TimeFrameArgument, $"Time frame of the bars. Supported: {SupportedNames}.", required: true, allowedValues: Enum.GetNames<TimeFrame>())
         .Integer(CountArgument, $"Number of bars in the requested time frame. Default {_limits.DefaultCandleCount}, at most {_limits.MaxCandlesPerRequest}.", defaultValue: _limits.DefaultCandleCount, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
         .String(StartDateArgument, $"First date to include ({ToolJson.DateFormat}).")
         .String(EndDateArgument, $"Last date to include ({ToolJson.DateFormat}).")
-        .Boolean(PartialBarOutput.CompleteBarsOnlyArgument, "W1 and MN1 only: drop the last bar when its period has not ended yet (see lastBarPartial). Default false.")
+        .Boolean(PartialBarOutput.CompleteBarsOnlyArgument, "W1/MN1: drop incomplete latest bar (lastBarPartial). Default false.")
         .Integer(SeriesOutputOptions.DecimalPlacesArgument, _compactDefaults
-            ? $"Round open, high, low and close to this many decimal places (0 to {SeriesOutputOptions.MaxDecimalPlaces}; away from zero at the midpoint). Volume is never rounded. Default {SeriesOutputOptions.DefaultCompactDecimalPlaces}."
-            : $"Round open, high, low and close to this many decimal places (0 to {SeriesOutputOptions.MaxDecimalPlaces}; away from zero at the midpoint). Volume is never rounded. Default: prices as stored.", defaultValue: _compactDefaults ? SeriesOutputOptions.DefaultCompactDecimalPlaces : null, minimum: 0, maximum: SeriesOutputOptions.MaxDecimalPlaces)
+            ? $"Round OHLC output decimals (0 to {SeriesOutputOptions.MaxDecimalPlaces}; away from zero at the midpoint). Volume is never rounded. Default {SeriesOutputOptions.DefaultCompactDecimalPlaces}."
+            : $"Round OHLC output decimals (0 to {SeriesOutputOptions.MaxDecimalPlaces}; away from zero at the midpoint). Volume unchanged. Default stored prices.", defaultValue: _compactDefaults ? SeriesOutputOptions.DefaultCompactDecimalPlaces : null, minimum: 0, maximum: SeriesOutputOptions.MaxDecimalPlaces)
         .Boolean(CompactRowsArgument, $"true returns 'candles' as an empty array and the bars as '{CandleColumnsKey}' plus '{CandleRowsKey}' (one row per bar, in the order of the columns). Default {(_compactDefaults ? "true" : "false")}.")
-        .Boolean(SymbolResolver.AllowUnregisteredArgument, "Accept symbols outside the ticker list when stored daily bars exist on disk (response includes a warnings entry; never fetches data). Default false.")
+        .Boolean(SymbolResolver.AllowUnregisteredArgument, "Allow off-list symbols with local daily bars (warning; no fetch). Default false.")
         .Build();
 
     public string? OutputSchemaJson => OutputSchema;

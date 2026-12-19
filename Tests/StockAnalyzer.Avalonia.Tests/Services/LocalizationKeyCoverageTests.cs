@@ -91,6 +91,29 @@ public class LocalizationKeyCoverageTests
     }
 
     [Fact]
+    public void NT02_NoteSearchBannerAndSaveTooltip_UseExistingBindingsAndLocales()
+    {
+        var document = System.Xml.Linq.XDocument.Load(Path.Combine(TestSolution.Root,
+            "StockAnalyzer.Avalonia", "Views", "Notes", "NoteTimelineView.axaml"));
+        System.Xml.Linq.XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var search = document.Descendants().Single(e => (string?)e.Attribute(x + "Name") == "SearchSuggestionBox");
+        var banner = Assert.Single(search.Parent!.Elements().Where(e =>
+            (string?)e.Attribute("Text") == "{l:Localize Note_SearchTruncatedBanner}"));
+        Assert.Equal("{Binding IsSearchTruncatedVisible}", (string?)banner.Attribute("IsVisible"));
+        Assert.DoesNotContain(banner.Ancestors(), e => e.Name.LocalName == "ItemsControl");
+        var save = document.Descendants().Single(e => e.Name.LocalName == "Button" &&
+            ((string?)e.Attribute("Command"))?.EndsWith(".SaveEditCommand}", StringComparison.Ordinal) == true);
+        Assert.Equal("{Binding StorageDisabledToolTip}", (string?)save.Attribute("ToolTip.Tip"));
+        Assert.Equal("True", (string?)save.Attribute("ToolTip.ShowOnDisabled"));
+        foreach (var locale in Locales)
+        {
+            var keys = LoadLocaleKeys(locale);
+            Assert.Contains("Note_SearchTruncatedBanner", keys);
+            Assert.Contains("Note_ReadOnlyBanner", keys);
+        }
+    }
+
+    [Fact]
     public void Scan_FindsAPlausibleNumberOfKeys()
     {
         var axamlKeys = ScanAxamlLocalizeKeys();
@@ -644,5 +667,31 @@ public class LocalizationKeyCoverageTests
                 keys.Add(property.Name);
         }
         return keys;
+    }
+    [Theory]
+    [InlineData("en", "Fit within {0}")]
+    // Japanese text fixtures use Unicode escapes while asserting the exact resource wording.
+    [InlineData("ja", "{0}\u4EE5\u5185\u306B\u30D5\u30A3\u30C3\u30C8")]
+    public void Ir03_FixedSizePresetLabels_ExplicitlyDescribeMaximumBounds(string locale, string pattern)
+    {
+        using var stream = typeof(LocalizationManager).Assembly.GetManifestResourceStream(LocaleResourceName(locale));
+        Assert.NotNull(stream);
+        using var document = JsonDocument.Parse(stream!);
+        foreach (var preset in new[]
+        {
+            (ChartExportSizeMode.Preset1280x720, "1280 × 720", "HD"),
+            (ChartExportSizeMode.Preset1920x1080, "1920 × 1080", "Full HD"),
+            (ChartExportSizeMode.Preset3840x2160, "3840 × 2160", "4K UHD")
+        })
+        {
+            var key = $"Enum_ChartExportSizeMode_{preset.Item1}";
+            Assert.Equal(string.Format(pattern, preset.Item2) + $" ({preset.Item3})",
+                document.RootElement.GetProperty(key).GetString());
+        }
+        // CurrentWindow has no fixed bounding dimensions; Custom keeps its existing exact-size contract.
+        Assert.Equal(locale == "en" ? "Current Window Size" : "\u73FE\u5728\u306E\u30A6\u30A3\u30F3\u30C9\u30A6\u30B5\u30A4\u30BA",
+            document.RootElement.GetProperty("Enum_ChartExportSizeMode_CurrentWindow").GetString());
+        Assert.Equal(locale == "en" ? "Custom Size" : "\u30AB\u30B9\u30BF\u30E0\u30B5\u30A4\u30BA",
+            document.RootElement.GetProperty("Enum_ChartExportSizeMode_Custom").GetString());
     }
 }

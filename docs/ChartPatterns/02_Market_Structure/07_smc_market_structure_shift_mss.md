@@ -1,4 +1,5 @@
 # SMC Market Structure Shift with Displacement (`SmcMarketStructureShift`) — Strict Formal Specification (v3.0)
+[Canonical SMC specification revision](SMC_SPEC_VERSION.md)
 
 - **Category**: `Market Structure`
 - **IndicatorType**: `SmcMarketStructureShift` (Display: `"SMC Market Structure Shift (MSS)"`)

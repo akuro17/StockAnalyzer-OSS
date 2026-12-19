@@ -13,6 +13,7 @@ using StockAnalyzer.Core.Models.Notes;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services.Notes;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace StockAnalyzer.Core.Tests.Services.Notes;
 
@@ -20,12 +21,156 @@ public sealed class NoteQueryServiceTests : IDisposable
 {
     private readonly string _tempDir;
     private readonly string _dbPath;
+    private readonly ITestOutputHelper _output;
 
-    public NoteQueryServiceTests()
+    public NoteQueryServiceTests(ITestOutputHelper output)
     {
+        _output = output;
         _tempDir = Path.Combine(Path.GetTempPath(), $"NoteQueryServiceTests_{Guid.NewGuid():N}");
         Directory.CreateDirectory(_tempDir);
         _dbPath = Path.Combine(_tempDir, NoteDatabaseConnectionManager.DatabaseFileName);
+    }
+
+    [Fact]
+    public async Task NT03_ChronologicalIndexEvidence_ActualPlansAndResultsDoNotRegress()
+    {
+        const string activeIndex = "IX_Notes_Active_Newest_Keyset";
+        const string tickerIndex = "IX_Notes_CanonicalTicker_Newest";
+        const string createActive = "CREATE INDEX IX_Notes_Active_Newest_Keyset ON Notes(CreatedAtUtcTicks DESC, Id DESC) WHERE IsDeleted = 0;";
+        const string createTicker = "CREATE INDEX IX_Notes_CanonicalTicker_Newest ON Notes(CanonicalTicker, CreatedAtUtcTicks DESC, Id DESC) WHERE IsDeleted = 0 AND CanonicalTicker IS NOT NULL;";
+        const string firstSql = "SELECT * FROM Notes n WHERE n.IsDeleted = 0 ORDER BY n.CreatedAtUtcTicks DESC, n.Id DESC LIMIT $limit;";
+        const string cursorSql = "SELECT * FROM Notes n WHERE n.IsDeleted = 0 AND (n.CreatedAtUtcTicks < $cursorTicks OR (n.CreatedAtUtcTicks = $cursorTicks AND n.Id < $cursorId)) ORDER BY n.CreatedAtUtcTicks DESC, n.Id DESC LIMIT $limit;";
+        const string latestSql = "SELECT CanonicalTicker, Body, CreatedAtUtcTicks FROM Notes WHERE CanonicalTicker = $ticker AND IsDeleted = 0 ORDER BY CreatedAtUtcTicks DESC, Id DESC LIMIT 1;";
+        const string ticker = "NVDA";
+        const int pageSize = 1;
+        var time = new DateTime(2026, 9, 1, 1, 0, 0, DateTimeKind.Utc);
+        Guid Id(int suffix) => new(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, checked((byte)suffix));
+        Note[] notes =
+        {
+            CreateNote("older pinned NVDA", time.AddDays(-1), ticker, id: Id(1)) with { IsPinned = true },
+            CreateNote("pinned without a ticker", time, id: Id(2)) with { IsPinned = true },
+            CreateNote("different ticker", time.AddDays(1), "MSFT", id: Id(3)),
+            CreateNote("reply without a ticker", time.AddDays(2), parentNoteId: Id(1), id: Id(4)),
+            CreateNote("earlier id at newest timestamp", time.AddDays(3), ticker, id: Id(5)),
+            CreateNote("newest active NVDA", time.AddDays(3), ticker, id: Id(6)),
+            CreateNote("newer deleted NVDA", time.AddDays(4), ticker, isDeleted: true, id: Id(7)),
+        };
+        await InitializeV5DatabaseAsync();
+        await InsertV5NotesAsync(notes);
+        var factory = new ReadOnlyNoteConnectionFactory(_dbPath);
+        var service = new NoteQueryService(factory);
+        var shippedSchema = await ReadAsync("SELECT name, sql FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'Notes' ORDER BY name;");
+        var shipped = shippedSchema.Select(row => row[0]).ToHashSet(StringComparer.Ordinal);
+        Assert.Contains("IX_Notes_Active_Root_Keyset", shipped);
+        Assert.Contains("IX_Notes_Active_Flat_Keyset", shipped);
+        Assert.Contains("IX_Notes_CanonicalTicker_Active", shipped);
+        var shippedPlans = await CaptureAsync();
+
+        // Normalize only this synthetic database to the historical-v5 baseline.
+        await ExecuteNonQueryOnNewConnectionAsync($"DROP INDEX IF EXISTS {activeIndex}; DROP INDEX IF EXISTS {tickerIndex};");
+        var oldSchema = await ReadAsync("SELECT name, sql FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'Notes' ORDER BY name;");
+        var baseline = await CaptureAsync();
+        await ExecuteNonQueryOnNewConnectionAsync(createActive);
+        var activeOnly = await CaptureAsync();
+        await ExecuteNonQueryOnNewConnectionAsync($"DROP INDEX {activeIndex}; {createTicker}");
+        var tickerOnly = await CaptureAsync();
+        await ExecuteNonQueryOnNewConnectionAsync($"DROP INDEX {tickerIndex};");
+
+        bool activeQualifies = RemovesSort(baseline, activeOnly, 0, activeIndex) && RemovesSort(baseline, activeOnly, 1, activeIndex);
+        bool tickerQualifies = RemovesSort(baseline, tickerOnly, 2, tickerIndex);
+        if (activeQualifies) await ExecuteNonQueryOnNewConnectionAsync(createActive);
+        if (tickerQualifies) await ExecuteNonQueryOnNewConnectionAsync(createTicker);
+        var final = await CaptureAsync();
+        foreach (var stage in new[] { activeOnly, tickerOnly, final, shippedPlans })
+        {
+            for (int i = 0; i < baseline.Rows.Length; i++)
+                Assert.Equal(JsonSerializer.Serialize(baseline.Rows[i]), JsonSerializer.Serialize(stage.Rows[i]));
+        }
+        if (activeQualifies) Assert.True(RemovesSort(baseline, final, 0, activeIndex) && RemovesSort(baseline, final, 1, activeIndex));
+        if (tickerQualifies) Assert.True(RemovesSort(baseline, final, 2, tickerIndex));
+        if (shipped.Contains(activeIndex)) Assert.True(activeQualifies && RemovesSort(baseline, shippedPlans, 0, activeIndex) && RemovesSort(baseline, shippedPlans, 1, activeIndex));
+        if (shipped.Contains(tickerIndex)) Assert.True(tickerQualifies && RemovesSort(baseline, shippedPlans, 2, tickerIndex));
+
+        string?[][] fixture = await ReadAsync("SELECT * FROM Notes ORDER BY Id;");
+        string fingerprint = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(JsonSerializer.Serialize(fixture))));
+        var pragmas = new Dictionary<string, string?>();
+        foreach (string name in new[] { "user_version", "journal_mode", "automatic_index", "cache_size", "temp_store", "synchronous", "foreign_keys", "busy_timeout" })
+            pragmas.Add(name, (await ReadAsync($"PRAGMA {name};"))[0][0]);
+        Assert.Equal("5", pragmas["user_version"]);
+        _output.WriteLine("NT03_EVIDENCE " + JsonSerializer.Serialize(new
+        {
+            Framework = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
+            Provider = typeof(SqliteConnection).Assembly.GetName().Version?.ToString(),
+            Native = await ReadAsync("SELECT sqlite_version(), sqlite_source_id();"), Pragmas = pragmas, Fingerprint = fingerprint, Fixture = fixture,
+            OldSchema = oldSchema, ShippedSchema = shippedSchema, Candidates = new[] { createActive, createTicker },
+            Sql = new[] { firstSql, cursorSql, latestSql }, Limit = pageSize + 1, Cursor = Id(6).ToString("D"), CursorTicks = time.AddDays(3).Ticks, Ticker = ticker,
+            Baseline = baseline.Plans, ActiveOnly = activeOnly.Plans, TickerOnly = tickerOnly.Plans, Final = final.Plans, ShippedPlans = shippedPlans.Plans,
+            ActiveQualifies = activeQualifies, TickerQualifies = tickerQualifies,
+            ChronologicalIds = new[] { Id(6), Id(5), Id(4), Id(3), Id(2), Id(1) }, PinnedIds = new[] { Id(2), Id(1), Id(6), Id(5), Id(4), Id(3) },
+            Latest = final.Rows[2]
+        }));
+
+        async Task<(string?[][][] Plans, string?[][][] Rows)> CaptureAsync()
+        {
+            await VerifyPagesAsync(NoteQuerySortOrder.NewestFirst, new[] { 6, 5, 4, 3, 2, 1 });
+            await VerifyPagesAsync(NoteQuerySortOrder.PinnedThenNewest, new[] { 2, 1, 6, 5, 4, 3 });
+            var latest = await service.GetLatestBodyForTickerAsync("nvda");
+            Assert.Equal(new NoteLatestBodyProjection(ticker, notes[5].Body, time.AddDays(3).Ticks), latest);
+            Assert.Equal(notes[2].Body, (await service.GetLatestBodyForTickerAsync("MSFT"))!.Body);
+            Assert.Null(await service.GetLatestBodyForTickerAsync("ABSENT"));
+            var first = new (string, object)[] { ("$limit", pageSize + 1) };
+            var cursor = new (string, object)[] { ("$limit", pageSize + 1), ("$cursorTicks", time.AddDays(3).Ticks), ("$cursorId", Id(6).ToString("D")) };
+            var oneTicker = new (string, object)[] { ("$ticker", ticker) };
+            var rows = new[] { await ReadAsync(firstSql, first), await ReadAsync(cursorSql, cursor), await ReadAsync(latestSql, oneTicker) };
+            Assert.Equal(new[] { Id(6).ToString("D"), Id(5).ToString("D") }, rows[0].Select(row => row[0]));
+            Assert.Equal(new[] { Id(5).ToString("D"), Id(4).ToString("D") }, rows[1].Select(row => row[0]));
+            Assert.Equal(notes[5].Body, Assert.Single(rows[2])[1]);
+            var plans = new[] { await ReadAsync("EXPLAIN QUERY PLAN " + firstSql, first), await ReadAsync("EXPLAIN QUERY PLAN " + cursorSql, cursor), await ReadAsync("EXPLAIN QUERY PLAN " + latestSql, oneTicker) };
+            return (plans, rows);
+        }
+
+        async Task VerifyPagesAsync(NoteQuerySortOrder sort, int[] expected)
+        {
+            var criteria = new NoteQueryCriteria { ContextMode = NoteContextMode.FlatOnly, DeletionScope = NoteDeletionScope.ActiveOnly, SortOrder = sort, PageSize = pageSize };
+            for (int i = 0; i < expected.Length; i++)
+            {
+                var page = await service.QueryPageAsync(criteria);
+                Note actual = Assert.Single(page.Items);
+                Note expectedNote = notes[expected[i] - 1];
+                Assert.Equal((expectedNote.Id, expectedNote.Body, expectedNote.IsPinned, expectedNote.IsDeleted, expectedNote.ParentNoteId, expectedNote.RelatedTicker),
+                    (actual.Id, actual.Body, actual.IsPinned, actual.IsDeleted, actual.ParentNoteId, actual.RelatedTicker));
+                Assert.Empty(page.Descendants);
+                bool more = i + 1 < expected.Length;
+                Assert.Equal(more, page.HasMore);
+                Assert.Equal(more ? new NoteQueryCursor(expectedNote.IsPinned, expectedNote.CreatedAt.Ticks, expectedNote.Id.ToString("D")) : null, page.NextCursor);
+                criteria = criteria with { Cursor = page.NextCursor };
+            }
+        }
+
+        async Task<string?[][]> ReadAsync(string sql, params (string Name, object Value)[] parameters)
+        {
+            await using var lease = await factory.AcquireAsync();
+            await using var command = lease.Connection!.CreateCommand();
+            command.CommandText = sql;
+            foreach (var (name, value) in parameters) command.Parameters.AddWithValue(name, value);
+            await using var reader = await command.ExecuteReaderAsync();
+            var rows = new List<string?[]>();
+            while (await reader.ReadAsync())
+            {
+                var row = new string?[reader.FieldCount];
+                for (int i = 0; i < row.Length; i++)
+                    row[i] = reader.IsDBNull(i) ? null : Convert.ToString(reader.GetValue(i), CultureInfo.InvariantCulture);
+                rows.Add(row);
+            }
+            return rows.ToArray();
+        }
+
+        static bool RemovesSort((string?[][][] Plans, string?[][][] Rows) before, (string?[][][] Plans, string?[][][] Rows) after, int query, string index)
+        {
+            static bool HasSort(string?[][] plan) => plan.Any(r => r[3]?.Contains("ORDER BY", StringComparison.OrdinalIgnoreCase) == true && r[3]!.Contains("TEMP B-TREE", StringComparison.OrdinalIgnoreCase));
+            return HasSort(before.Plans[query]) && !HasSort(after.Plans[query]) &&
+                after.Plans[query].Any(r => r[3]?.Contains(index, StringComparison.Ordinal) == true);
+        }
     }
 
     public void Dispose()

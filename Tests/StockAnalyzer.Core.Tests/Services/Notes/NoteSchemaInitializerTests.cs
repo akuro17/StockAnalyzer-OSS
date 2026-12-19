@@ -2,9 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Services.Notes;
 using Xunit;
 
@@ -12,6 +15,233 @@ namespace StockAnalyzer.Core.Tests.Services.Notes;
 
 public class NoteSchemaInitializerTests
 {
+    private const string Nt03ActiveIndex = "IX_Notes_Active_Newest_Keyset";
+    private const string Nt03TickerIndex = "IX_Notes_CanonicalTicker_Newest";
+    private const string Nt03DropOptionalIndexes = $"DROP INDEX {Nt03ActiveIndex}; DROP INDEX {Nt03TickerIndex};";
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(4)]
+    [InlineData(5)]
+    public async Task NT03_Initialize_AddsOnlyProvenIndexesAndIsIdempotent(int version)
+    {
+        using var fixture = new Nt03Fixture();
+        var manager = fixture.Manager;
+        var id = Guid.NewGuid().ToString("D");
+        if (version >= 4) await SeedVersion4DatabaseAsync(manager, id, "preserved note", "2026-08-12T10:00:00Z", "2026-08-12T10:00:00Z", "NVDA");
+        if (version == 5) await fixture.InitializeHistoricalV5Async();
+
+        var original = version == 5 ? await Nt03IndexDefinitionsAsync(manager) : null;
+        await new NoteSchemaInitializer(manager).InitializeAsync();
+        var indexes = await Nt03IndexDefinitionsAsync(manager);
+        Assert.Equal(5L, await GetUserVersionAsync(manager));
+        Assert.Contains(Nt03ActiveIndex, indexes.Keys);
+        Assert.Contains(Nt03TickerIndex, indexes.Keys);
+        Assert.Equal(new[] { "CreatedAtUtcTicks", "Id" }, await GetIndexColumnsAsync(manager, Nt03ActiveIndex));
+        Assert.Equal(new[] { "CanonicalTicker", "CreatedAtUtcTicks", "Id" }, await GetIndexColumnsAsync(manager, Nt03TickerIndex));
+        Assert.Contains("IX_Notes_Active_Root_Keyset", indexes.Keys);
+        Assert.Contains("IX_Notes_Active_Flat_Keyset", indexes.Keys);
+        Assert.Contains("IX_Notes_CanonicalTicker_Active", indexes.Keys);
+        if (original is not null)
+        {
+            Assert.Equal(original, indexes.Where(x => x.Key != Nt03ActiveIndex && x.Key != Nt03TickerIndex));
+        }
+        var schemaCookie = await Nt03ExecuteScalarAsync(manager, "PRAGMA schema_version;");
+        await new NoteSchemaInitializer(manager).InitializeAsync();
+        Assert.Equal(schemaCookie, await Nt03ExecuteScalarAsync(manager, "PRAGMA schema_version;"));
+        Assert.Equal(indexes, await Nt03IndexDefinitionsAsync(manager));
+        if (version >= 4) Assert.Equal("preserved note", await Nt03ExecuteScalarAsync(manager, "SELECT Body FROM Notes;"));
+    }
+
+    [Theory]
+    [InlineData("CanonicalTicker, Body DESC, Id DESC", "IsDeleted = 0 AND CanonicalTicker IS NOT NULL")]
+    [InlineData("CanonicalTicker, CreatedAtUtcTicks ASC, Id DESC", "IsDeleted = 0 AND CanonicalTicker IS NOT NULL")]
+    [InlineData("CanonicalTicker, CreatedAtUtcTicks DESC, Id DESC", "IsDeleted = 1 AND CanonicalTicker IS NOT NULL")]
+    public async Task NT03_Initialize_PreservesAndReportsIncompatibleSameName(string columns, string predicate)
+    {
+        using var fixture = new Nt03Fixture();
+        var manager = fixture.Manager;
+        await fixture.InitializeHistoricalV5Async();
+        await Nt03ExecuteScalarAsync(manager, $"CREATE INDEX {Nt03TickerIndex} ON Notes({columns}) WHERE {predicate};");
+        var before = await Nt03IndexDefinitionsAsync(manager);
+        var logger = new CapturingLogger<NoteSchemaInitializer>();
+
+        await new NoteSchemaInitializer(manager, logger).InitializeAsync();
+
+        Assert.Equal(before, await Nt03IndexDefinitionsAsync(manager));
+        Assert.DoesNotContain(Nt03ActiveIndex, before.Keys);
+        Assert.Contains(logger.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains(Nt03TickerIndex, StringComparison.Ordinal));
+        Assert.Equal(5L, await GetUserVersionAsync(manager));
+    }
+
+    [Fact]
+    public async Task NT03_Initialize_KeepsExistingCompatibleDefinitionWithoutRedefinition()
+    {
+        using var fixture = new Nt03Fixture();
+        var manager = fixture.Manager;
+        await fixture.InitializeHistoricalV5Async();
+        await Nt03ExecuteScalarAsync(manager, $"""
+            CREATE INDEX "{Nt03TickerIndex}" ON "Notes"("CanonicalTicker" ASC, [CreatedAtUtcTicks] DESC, `Id` DESC)
+            where [IsDeleted]=0 and "CanonicalTicker" is not null;
+            """);
+        var before = await Nt03IndexDefinitionsAsync(manager);
+        await new NoteSchemaInitializer(manager).InitializeAsync();
+        var after = await Nt03IndexDefinitionsAsync(manager);
+        Assert.Contains(Nt03ActiveIndex, after.Keys);
+        Assert.Equal(before[Nt03TickerIndex], after[Nt03TickerIndex]);
+    }
+
+    [Theory]
+    [InlineData("read-only")]
+    [InlineData("degraded")]
+    [InlineData("future")]
+    public async Task NT03_Initialize_IneligibleStorageAddsNoOptionalDdl(string condition)
+    {
+        using var fixture = new Nt03Fixture();
+        var manager = fixture.Manager;
+        await fixture.InitializeHistoricalV5Async();
+        var before = await Nt03IndexDefinitionsAsync(manager);
+        var schema = new NoteSchemaState();
+        if (condition == "read-only")
+        {
+            var storage = new DataStorageState(new DataStorageStatus(false, DataStorageReadOnlyReason.DataRootNotWritable, fixture.Root, null));
+            var readOnlyManager = new NoteDatabaseConnectionManager(notesDirectoryOverride: fixture.Root, dataStorageState: storage, pooling: false);
+            await Assert.ThrowsAsync<DataStorageReadOnlyException>(() => new NoteSchemaInitializer(readOnlyManager, schemaState: schema).InitializeAsync());
+        }
+        else if (condition == "future")
+        {
+            await Nt03ExecuteScalarAsync(manager, $"PRAGMA user_version = {NoteSchemaInitializer.CurrentSchemaVersion + 1};");
+            await Assert.ThrowsAsync<NoteSchemaUnsupportedException>(() => new NoteSchemaInitializer(manager, schemaState: schema).InitializeAsync());
+        }
+        else
+        {
+            schema.MarkDegradedReadOnly("synthetic prior failure");
+            await new NoteSchemaInitializer(manager, schemaState: schema).InitializeAsync();
+        }
+        Assert.Equal(before, await Nt03IndexDefinitionsAsync(manager));
+        Assert.Equal(condition == "future" ? NoteSchemaInitializer.CurrentSchemaVersion + 1 : 5L, await GetUserVersionAsync(manager));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NT03_Initialize_OptionalTransactionRollsBackWithoutRestoringMigration(bool cancel)
+    {
+        using var fixture = new Nt03Fixture();
+        var manager = fixture.Manager;
+        await SeedVersion4DatabaseAsync(manager, Guid.NewGuid().ToString("D"), "migrated note", "2026-08-12T10:00:00Z", "2026-08-12T10:00:00Z", "NVDA");
+        var logger = new CapturingLogger<NoteSchemaInitializer>();
+        var state = new NoteSchemaState();
+        using var cts = new CancellationTokenSource();
+        int reachedCommit = 0;
+        var initializer = new NoteSchemaInitializer(manager, logger, state)
+        {
+            BeforeChronologicalIndexCommitAsync = _ =>
+            {
+                reachedCommit++;
+                if (!cancel) throw new SqliteException("synthetic optional index commit error", 1);
+                cts.Cancel();
+                return Task.CompletedTask;
+            }
+        };
+
+        if (cancel) await Assert.ThrowsAnyAsync<OperationCanceledException>(() => initializer.InitializeAsync(cts.Token));
+        else await initializer.InitializeAsync(cts.Token);
+
+        Assert.Equal(1, reachedCommit);
+        Assert.Equal(5L, await GetUserVersionAsync(manager));
+        Assert.Equal("migrated note", await Nt03ExecuteScalarAsync(manager, "SELECT Body FROM Notes;"));
+        var indexes = await Nt03IndexDefinitionsAsync(manager);
+        Assert.DoesNotContain(Nt03ActiveIndex, indexes.Keys);
+        Assert.DoesNotContain(Nt03TickerIndex, indexes.Keys);
+        Assert.Contains("IX_Notes_Active_Root_Keyset", indexes.Keys);
+        Assert.Contains("IX_Notes_Active_Flat_Keyset", indexes.Keys);
+        Assert.Contains("IX_Notes_CanonicalTicker_Active", indexes.Keys);
+        Assert.False(state.IsDegradedReadOnly);
+        if (!cancel) Assert.Contains(logger.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("synthetic optional index commit error", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task NT03_Initialize_SerializesInitializersAndGuardsOptionalWritesWithImmediateTransaction()
+    {
+        using var fixture = new Nt03Fixture();
+        await fixture.InitializeHistoricalV5Async();
+        var reachedCommit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = new NoteSchemaInitializer(fixture.Manager)
+        {
+            BeforeChronologicalIndexCommitAsync = async ct =>
+            {
+                reachedCommit.TrySetResult();
+                await release.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            }
+        };
+        var otherManager = new NoteDatabaseConnectionManager(notesDirectoryOverride: fixture.Root, pooling: false, defaultTimeoutSeconds: 1);
+        var second = new NoteSchemaInitializer(otherManager);
+        var firstTask = first.InitializeAsync();
+        Task? secondTask = null;
+        try
+        {
+            await reachedCommit.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            secondTask = second.InitializeAsync();
+            Assert.False(secondTask.IsCompleted);
+            await using var competitor = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = fixture.Manager.DatabasePath, Mode = SqliteOpenMode.ReadWrite, Pooling = false, DefaultTimeout = 1,
+            }.ToString());
+            await competitor.OpenAsync();
+            var busy = Assert.Throws<SqliteException>(() => competitor.BeginTransaction(deferred: false).Dispose());
+            Assert.Contains(busy.SqliteErrorCode, new[] { 5, 6 });
+        }
+        finally
+        {
+            release.TrySetResult();
+            await Task.WhenAll(firstTask, secondTask ?? Task.CompletedTask);
+        }
+        var indexes = await Nt03IndexDefinitionsAsync(fixture.Manager);
+        Assert.Contains(Nt03ActiveIndex, indexes.Keys);
+        Assert.Contains(Nt03TickerIndex, indexes.Keys);
+    }
+
+    private sealed class Nt03Fixture : IDisposable
+    {
+        public string Root { get; } = CreateIsolatedTempDirectory();
+        public NoteDatabaseConnectionManager Manager { get; }
+
+        public Nt03Fixture() => Manager = new NoteDatabaseConnectionManager(notesDirectoryOverride: Root, pooling: false);
+
+        public async Task InitializeHistoricalV5Async()
+        {
+            await new NoteSchemaInitializer(Manager).InitializeAsync();
+            await Nt03ExecuteScalarAsync(Manager, Nt03DropOptionalIndexes);
+        }
+
+        public void Dispose()
+        {
+            try { Directory.Delete(Root, recursive: true); }
+            catch (IOException) { /* Temporary databases may still have a native handle. */ }
+        }
+    }
+
+    private static async Task<object?> Nt03ExecuteScalarAsync(NoteDatabaseConnectionManager manager, string sql)
+    {
+        using var connection = await manager.OpenConnectionAsync();
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        return await command.ExecuteScalarAsync();
+    }
+
+    private static async Task<SortedDictionary<string, string>> Nt03IndexDefinitionsAsync(NoteDatabaseConnectionManager manager)
+    {
+        using var connection = await manager.OpenConnectionAsync();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT name, sql FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'Notes' AND sql IS NOT NULL;";
+        using var reader = await command.ExecuteReaderAsync();
+        var definitions = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        while (await reader.ReadAsync()) definitions.Add(reader.GetString(0), reader.GetString(1));
+        return definitions;
+    }
+
     private static string CreateIsolatedTempDirectory()
     {
         var tempDir = Path.Combine(Path.GetTempPath(), "sa_notes_schema_test_" + Guid.NewGuid());

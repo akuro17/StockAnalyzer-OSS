@@ -6,6 +6,8 @@
 
 Runs one read-only analysis tool on this server and stores its exact result in the discussion as a numbered context, so every participant discusses identical, hashed data. Use it for numbers instead of typing them from memory; other participants fetch the context with sa_discussion_get_analysis, and a post can refer to it with contextIds. The same tool, arguments and result are stored once (reused true). Execution tools, image tools, discussion tools and the note tools of --enable-notes-write are refused, and a result larger than maxContextBytes is refused, never cut. The call takes the single tool turn like any analysis and may take as long as a heavy tool; other participants can still read and post meanwhile.
 
+If the attached tool used `storeResult: true` for a shared symbol result, its `resultId` is process-local and published only after the outer response is accepted. The exact Discussion snapshot and its hash can remain after a late outer response failure; the snapshot alone does not guarantee a live symbol handle.
+
 ## Arguments (`inputSchema`)
 
 | Argument | Type | Req | Constraints / Default | Description |

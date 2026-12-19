@@ -38,7 +38,7 @@ internal sealed class BacktestPairStrategyTool : IMcpTool
 
         InputSchemaJson = ToolSchema.Object()
             .String("symbolY", "Dependent leg ticker symbol (e.g. 7203-T or AAPL).", required: true)
-            .String("symbolX", "Independent/hedge leg ticker symbol; must differ from symbolY.", required: true)
+            .String("symbolX", "Hedge leg ticker, distinct from symbolY.", required: true)
             .String("startDate", $"Optional inclusive start date ({ToolJson.DateFormat}). Must be on or before endDate when both are set.")
             .String("endDate", $"Optional inclusive end date ({ToolJson.DateFormat}). Default: latest available common date.")
             .Integer(
@@ -65,7 +65,7 @@ internal sealed class BacktestPairStrategyTool : IMcpTool
             .Number(
                 "entryZ",
                 FormattableString.Invariant(
-                    $"Entry Z-score threshold (must satisfy 0 <= exitZ < biasZ < entryZ < stopZ). Default {PairTradingDefaults.DefaultEntryZ}."))
+                    $"Entry Z threshold (0 <= exitZ < biasZ < entryZ < stopZ). Default {PairTradingDefaults.DefaultEntryZ}."))
             .Number(
                 "exitZ",
                 FormattableString.Invariant($"Mean-reversion exit Z-score threshold. Default {PairTradingDefaults.DefaultExitZ}."))
@@ -92,7 +92,7 @@ internal sealed class BacktestPairStrategyTool : IMcpTool
             .Number(
                 "allocatedGrossCapital",
                 FormattableString.Invariant(
-                    $"Gross capital allocated across both legs (> 0, accounting currency). Default {PairTradingDefaults.DefaultAllocatedGrossCapital}."))
+                    $"Gross capital for both legs (>0, accounting currency). Default {PairTradingDefaults.DefaultAllocatedGrossCapital}."))
             .String(
                 "capitalBaseMode",
                 "Capital denominator basis for return and turnover ratios. Default GrossNotional.",
@@ -113,8 +113,8 @@ internal sealed class BacktestPairStrategyTool : IMcpTool
                 minimum: PairTradingMcpMapper.MinLotSizeOverride,
                 maximum: PairTradingMcpMapper.MaxLotSizeOverride)
             .Boolean("includeDelayedCloseRobustnessTest", "When true, compute delayed-close execution robustness net return. Default false.")
-            .String("marketProfileId", "Optional market profile override (e.g. JPX_TSE, US_EQUITIES).")
-            .Boolean("strictPriceBasis", "When true, fail if signal and accounting price bases cannot be verified without fallback. Default false.")
+            .String("marketProfileId", PairTradingMcpMapper.MarketProfileDescription)
+            .Boolean("strictPriceBasis", PairTradingMcpMapper.StrictPriceBasisDescription)
             .Integer(
                 "maxReturnedTrades",
                 FormattableString.Invariant(

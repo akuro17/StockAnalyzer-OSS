@@ -15,6 +15,8 @@ internal static partial class PairTradingMcpMapper
 {
     public const int MinLotSizeOverride = 1;
     public const int MaxLotSizeOverride = 100000;
+    public const string StrictPriceBasisDescription = "Require verified signal/accounting price bases without fallback. Default false.";
+    public const string MarketProfileDescription = "Market profile override (e.g. JPX_TSE, US_EQUITIES).";
 
     [GeneratedRegex(
         @"(?:[A-Za-z]:[\\/]|\\\\|/(?:Users|home|var|tmp|etc|opt|working_dir|mnt|srv|root|data|app|Volumes|private)/)(?:[^\s'""<>|\\/:]+(?: [^\s'""<>|\\/:]+){0,3}[\\/])*[^\s'""<>|\\/:]+(?: [^\s'""<>|\\/:]+\.[A-Za-z0-9]{1,10})?",

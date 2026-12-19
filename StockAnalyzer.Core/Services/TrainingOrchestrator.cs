@@ -43,6 +43,7 @@ public sealed class TrainingOrchestrator : ITrainingOrchestrator
     private readonly int _maxRunDurationSeconds;
     private readonly TrainingJobGate _jobGate;
     private readonly IPythonExecutableResolver? _executableResolver;
+    private readonly IPythonExecutableFailureClassifier? _executableFailureClassifier;
     private readonly IPerformanceProfileService? _performanceProfileService;
     private readonly IResourceBudgetCoordinator? _resourceBudgetCoordinator;
     private readonly ITrainingLimitSource? _limitSource;
@@ -61,7 +62,8 @@ public sealed class TrainingOrchestrator : ITrainingOrchestrator
         IPerformanceProfileService? performanceProfileService = null,
         IResourceBudgetCoordinator? resourceBudgetCoordinator = null,
         ITrainingLimitSource? limitSource = null,
-        TrainingBudgetCoordinator? trainingBudgetCoordinator = null)
+        TrainingBudgetCoordinator? trainingBudgetCoordinator = null,
+        IPythonExecutableFailureClassifier? executableFailureClassifier = null)
     {
         _pythonService = pythonService ?? throw new ArgumentNullException(nameof(pythonService));
         _indicatorChannelExporter = indicatorChannelExporter ?? throw new ArgumentNullException(nameof(indicatorChannelExporter));
@@ -71,6 +73,7 @@ public sealed class TrainingOrchestrator : ITrainingOrchestrator
         _modelGenerations = modelGenerations;
         _jobGate = jobGate ?? new TrainingJobGate();
         _executableResolver = executableResolver;
+        _executableFailureClassifier = executableFailureClassifier;
         _performanceProfileService = performanceProfileService;
         _resourceBudgetCoordinator = resourceBudgetCoordinator;
         _limitSource = limitSource;
@@ -277,8 +280,16 @@ public sealed class TrainingOrchestrator : ITrainingOrchestrator
             string pythonExe;
             if (_executableResolver is null)
                 pythonExe = await _pythonService.ResolvePythonExecutablePathAsync(runToken).ConfigureAwait(false);
-            else if (!_executableResolver.TryResolve(out pythonExe))
-                throw new FileNotFoundException("The Python interpreter is not installed.");
+            else
+            {
+                bool resolved = _executableResolver.TryResolve(out pythonExe);
+                // Preserve the legacy resolver result when diagnostics are not enabled.
+                if (_executableFailureClassifier is not null)
+                    runToken.ThrowIfCancellationRequested();
+                if (!resolved)
+                    throw _executableFailureClassifier?.ResolutionRejected(_executableResolver.UsesConfiguredPath)
+                        ?? new FileNotFoundException("The Python interpreter is not installed.");
+            }
             var scriptPath = PythonScriptLocator.Resolve(OrchestratorScriptRelativePath);
 
             var remaining = TimeSpan.FromSeconds(resourceLimits.MaxRunDurationSeconds) - runClock.Elapsed;
@@ -335,8 +346,16 @@ public sealed class TrainingOrchestrator : ITrainingOrchestrator
                     "TrainingOrchestrator: starting run {RunId} ({Framework}/{Architecture}, {SymbolCount} symbol(s)).",
                     runId, config.Framework, config.Architecture, config.Symbols.Length);
 
-                if (!process.Start())
-                    throw new InvalidOperationException("Training process did not start.");
+                if (_executableFailureClassifier is not null)
+                    runToken.ThrowIfCancellationRequested();
+                try
+                {
+                    if (!process.Start()) throw new InvalidOperationException("Training process did not start.");
+                }
+                catch (Exception error) when (_executableFailureClassifier is not null && error is not OperationCanceledException)
+                {
+                    throw _executableFailureClassifier.LaunchFailed(pythonExe, error);
+                }
                 processStarted = true;
                 // Register only after Start. An already-cancelled token invokes the callback now,
                 // closing the narrow cancellation window between the pre-start check and Start.

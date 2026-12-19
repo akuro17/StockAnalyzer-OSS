@@ -166,7 +166,8 @@ public sealed class McpToolSweepTests : IDisposable
         ("sa_search_tickers", """{"query":"MSFT","limit":5,"includeSnippets":true}"""),
         ("sa_list_ticker_groups", "{}"),
         ("sa_list_result_handles", "{}"),
-        ("sa_filter_tickers", """{"symbols":["MSFT","7203.T"],"rules":[{"field":"Close","operator":">","value":"1"}],"includeFields":["Close","Sector"]}"""),
+        ("sa_filter_tickers", """{"symbols":["MSFT","7203.T"],"rules":[{"field":"Close","operator":">","value":"1"}],"includeFields":["Close","Sector"],"storeResult":true}"""),
+        ("sa_get_result_page", """{"resultId":"res_0001"}"""),
         ("sa_get_candles", """{"symbol":"MSFT","timeFrame":"D1","count":5}"""),
         ("sa_get_ticker_metadata", """{"symbols":["MSFT","7203.T"]}"""),
         ("sa_get_capabilities","""{"indicatorTypeFilter":["RSI"],"includeScreenerCatalog":true}"""),
@@ -213,7 +214,8 @@ public sealed class McpToolSweepTests : IDisposable
         ("sa_get_template_detail", $$$"""{"templateType":"screener","templateId":"{{{SweepTemplateId}}}"}"""),
         ("sa_build_template", """{"templateType":"screener","name":"SweepBuild","conditionTree":""" + HighClose + "}"),
         ("sa_evaluate_expressions", """{"variables":{"close":2950,"atr":48.5},"expressions":[{"name":"stop","expression":"close - 2 * atr"}]}"""),
-        ("sa_screen_cointegrated_pairs", """{"symbols":["MSFT","7203-T"],"formationLookbackDays":120,"requireSameSector":false}"""),
+        ("sa_screen_cointegrated_pairs", """{"symbols":["MSFT","7203-T"],"formationLookbackDays":120,"requireSameSector":false,"storeResult":true}"""),
+        ("sa_get_pair_screening_results", """{"handleId":"pair_scr_000001"}"""),
         ("sa_analyze_pair_spread", """{"symbolY":"MSFT","symbolX":"7203-T","formationLookbackDays":120,"zScoreWindow":20}"""),
         ("sa_backtest_pair_strategy", """{"symbolY":"MSFT","symbolX":"7203-T","formationLookbackDays":120,"tradingPeriodDays":60,"zScoreWindow":20}"""),
         ("sa_evaluate_pair_risks", """{"symbolY":"MSFT","symbolX":"7203-T","lookbackDays":120}"""),
@@ -359,6 +361,14 @@ public sealed class McpToolSweepTests : IDisposable
             using JsonDocument document = JsonDocument.Parse(response);
             Assert.False(McpTestSupport.IsError(document), $"{tool}: {McpTestSupport.Structured(document)}");
             Assert.True(Encoding.UTF8.GetByteCount(response) < limit, tool);
+            if (tool == "sa_screen_cointegrated_pairs")
+                Assert.Equal("pair_scr_000001", McpTestSupport.Structured(document).GetProperty("resultHandleId").GetString());
+            if (tool == "sa_get_pair_screening_results")
+            {
+                JsonElement page = McpTestSupport.Structured(document);
+                Assert.Equal(page.GetProperty("retainedCount").GetInt32(), page.GetProperty("returnedCount").GetInt32());
+                Assert.Equal(page.GetProperty("returnedCount").GetInt32(), page.GetProperty("candidates").GetArrayLength());
+            }
         }
     }
 

@@ -15,11 +15,6 @@ public static class ChartConstants
     #region Chart Margins
 
     /// <summary>
-    /// Default horizontal margin for chart drawing area (pixels).
-    /// </summary>
-    public const float DefaultChartMarginHorizontal = 20f;
-
-    /// <summary>
     /// Default top margin for chart drawing area (pixels).
     /// </summary>
     public const float DefaultChartMarginTop = 35f;

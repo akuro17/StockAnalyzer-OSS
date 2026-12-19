@@ -35,8 +35,9 @@ internal interface IMcpTool
     bool UsesExecutionTurn => true;
 
     /// <summary>
-    /// True (the default for every tool that does not start work) when a call changes nothing and a repeated call is the same call. Written to the tool's
-    /// <c>readOnlyHint</c> and <c>idempotentHint</c> annotations. A tool that changes in-memory state without being an execution tool returns False.
+    /// Read-only classification for proxy routing and the <c>readOnlyHint</c> and <c>idempotentHint</c> annotations.
+    /// Documented process-local result-handle publication, expiration and recency changes are permitted for read-only research tools.
+    /// Execution, user-data writes and substantive discussion actions are non-read-only (SA_AI_INTEGRATION.md, sa_ai_integration_0006).
     /// </summary>
     bool IsReadOnly => !IsExecution;
 

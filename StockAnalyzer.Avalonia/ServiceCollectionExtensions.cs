@@ -14,6 +14,22 @@ namespace StockAnalyzer.Avalonia;
 
 public static class ServiceCollectionExtensions
 {
+    // The explicit nulls preserve Windows setup and isolate this seam from ambient MCP resolvers.
+    internal static TrainingOrchestrator CreateGuiTrainingOrchestrator(IServiceProvider sp, bool isWindows) => new(
+        sp.GetRequiredService<IPythonService>(), sp.GetRequiredService<IndicatorChannelExporter>(),
+        logger: sp.GetService<ILogger<TrainingOrchestrator>>(),
+        resourceSettings: sp.GetService<ITrainingResourceSettings>(),
+        sourceSnapshotProvider: sp.GetService<ITrainingSourceSnapshotProvider>(),
+        modelGenerations: sp.GetService<IModelGenerationRegistry>(),
+        jobGate: sp.GetService<TrainingJobGate>(),
+        executableResolver: isWindows ? null : new Core.Execution.ConfiguredPythonExecutableResolver(
+            sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<Core.Models.Settings.PythonSettings>>(),
+            new Core.Execution.EmbeddedPythonExecutableResolver()),
+        performanceProfileService: sp.GetService<IPerformanceProfileService>(),
+        resourceBudgetCoordinator: sp.GetService<IResourceBudgetCoordinator>(),
+        limitSource: sp.GetService<ITrainingLimitSource>(),
+        trainingBudgetCoordinator: sp.GetService<TrainingBudgetCoordinator>(),
+        executableFailureClassifier: isWindows ? null : new GuiSupervisedPythonFailureClassifier());
     public static void AddCommonServices(this IServiceCollection services, IConfiguration configuration)
     {
         // Bridges ILogger<T> (used throughout ViewModels/Services) to the Serilog sinks configured
@@ -38,7 +54,11 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<Core.Interfaces.IWorkspaceSerializationService, Core.Services.WorkspaceSerializationService>();
         services.AddSingleton<Core.Theme.IThemeManager, Core.Theme.ThemeManager>();
         services.AddSingleton<IFontSettingsManager, FontSettingsManager>();
-        services.AddSingleton<IPythonSettingsManager, PythonSettingsManager>();
+        services.AddSingleton<PythonSettingsManager>();
+        services.AddSingleton<IPythonSettingsManager>(sp => sp.GetRequiredService<PythonSettingsManager>());
+        services.AddSingleton<IPythonSettingsPersistence>(sp => sp.GetRequiredService<PythonSettingsManager>());
+        services.AddSingleton<IApplicationPythonPathSettingsStore>(_ =>
+            new ApplicationPythonPathSettingsStore(System.IO.Path.Combine(AppContext.BaseDirectory, "appsettings.json")));
         services.AddSingleton<IPredictionSettingsManager, PredictionSettingsManager>();
         services.AddSingleton<Core.Services.ITrainingResourceSettings>(
             _ => new Core.Services.TrainingResourceSettings());
@@ -300,7 +320,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<Core.Services.IMLDataProcessor, Core.Services.MLDataProcessor>();
         services.AddSingleton<Core.Services.IndicatorChannelExporter>(); // TrainingOrchestrator dependency
         services.AddSingleton<Core.Services.ITrainingSourceSnapshotProvider, Core.Services.TrainingSourceSnapshotProvider>();
-        services.AddSingleton<Core.Services.ITrainingOrchestrator, Core.Services.TrainingOrchestrator>();
+        services.AddSingleton<Core.Services.ITrainingOrchestrator>(sp => CreateGuiTrainingOrchestrator(sp, OperatingSystem.IsWindows()));
         services.AddSingleton<Core.Services.TrainingJobGate>();
         // The backend (legacy JSON or monitoring.db) is selected once at startup; one instance (and one monitor gate) per
         // backend sits behind the cached-read, current-health and notification-outbox contracts.

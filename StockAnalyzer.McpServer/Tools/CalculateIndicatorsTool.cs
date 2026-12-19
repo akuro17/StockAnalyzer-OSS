@@ -88,7 +88,7 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
     public string? ExampleArgumentsJson => "{\"symbol\":\"7203-T\",\"timeFrame\":\"D1\",\"indicators\":[{\"id\":\"sma25\",\"type\":\"SMA\",\"parameters\":{\"Period\":25}}],\"outputTailCount\":200}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .String(SymbolArgument, "Ticker symbol ('.' == '-', e.g. 7203-T).", required: true)
+        .String(SymbolArgument, SymbolResolver.TickerDescription, required: true)
         .String(TimeFrameArgument, $"Bar timeframe ({ToolArgs.SupportedTimeFrameNames}).", required: true, allowedValues: Enum.GetNames<TimeFrame>())
         .ObjectArray(
             IndicatorsArgument,
@@ -106,14 +106,14 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
         .Boolean(PartialBarOutput.CompleteBarsOnlyArgument, "W1/MN1 only: true drops incomplete last period, false keeps it; both add partial-bar keys.")
         .Boolean(SeriesOutputOptions.SummaryArgument, _compactDefaults
             ? "Add per-series stats (count, latest, mean, stdDev, zScoreOfLatest, percentileRankOfLatest, trendSlope, trendBars). Default true (unless includeSeries is true or lookbackOffsets is given)."
-            : "Add per-series stats (count, latest, mean, stdDev, zScoreOfLatest, percentileRankOfLatest, trendSlope, trendBars). Default false.")
+            : "Add per-series count,latest,mean,stdDev,zScoreOfLatest,percentileRankOfLatest,trendSlope,trendBars. Default false.")
         .Integer(SeriesOutputOptions.TrendBarsArgument, $"Summary trendBars window ({SeriesSummaryStatistics.MinTrendBars}..{McpLimitsContract.EffectiveMaxTrendBars(_limits)}; needs summary true). Default {McpLimitsContract.EffectiveDefaultTrendBars(_limits)}.", defaultValue: McpLimitsContract.EffectiveDefaultTrendBars(_limits), minimum: SeriesSummaryStatistics.MinTrendBars, maximum: McpLimitsContract.EffectiveMaxTrendBars(_limits))
         .Integer(SeriesOutputOptions.SummaryBarsArgument, SeriesOutputOptions.SummaryBarsDescription(_limits), minimum: SeriesSummaryStatistics.MinTrendBars, maximum: McpLimitsContract.EffectiveMaxSummaryBars(_limits))
         .Boolean(SeriesOutputOptions.SummaryDistributionArgument, SeriesOutputOptions.SummaryDistributionDescription)
         .IntegerArray(SeriesOutputOptions.LookbackOffsetsArgument, $"Non-negative bar offsets back from last bar for pastValues (max {_limits.MaxLookbackOffsets}).")
         .Boolean(SeriesOutputOptions.IncludeSeriesArgument, _compactDefaults
             ? "false omits series/projectedValues/timestamps (needs summary true or lookbackOffsets; excludes outputTailCount). Default false (true when outputTailCount is given)."
-            : "false omits series/projectedValues/timestamps (needs summary true or lookbackOffsets; excludes outputTailCount). Default true.")
+            : "false omits series/projectedValues/timestamps; requires summary:true or lookbackOffsets, excludes outputTailCount. Default true.")
         .Boolean(SymbolResolver.AllowUnregisteredArgument, "Allow unregistered symbols with stored daily bars. Default false.")
         .Integer(SeriesOutputOptions.DecimalPlacesArgument, SeriesOutputOptions.DecimalPlacesDescription("output decimals", _compactDefaults), defaultValue: _compactDefaults ? SeriesOutputOptions.DefaultCompactDecimalPlaces : null, minimum: 0, maximum: SeriesOutputOptions.MaxDecimalPlaces)
         .Build();
@@ -122,19 +122,19 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
     internal static ToolSchema IndicatorItemSchema()
         => ToolSchema.Object()
         .String("id", "Unique client id keying this result.", required: true)
-        .String("type", "Indicator type name (case-insensitive, from sa_get_capabilities).", required: true)
+        .String("type", "Indicator type (case-insensitive; sa_get_capabilities).", required: true)
         .FreeObject("parameters", "Parameter map, e.g. {\"Period\":14} (names/ranges: sa_get_capabilities).")
         .String(IndicatorTimeFrameKey, $"Indicator timeframe (call's or coarser: {ToolArgs.SupportedTimeFrameNames}); coarser aligns via PreviousClosedPeriod.", allowedValues: Enum.GetNames<TimeFrame>())
-        .String("priceSource", "Input price field (e.g. Close). Default: indicator default.", allowedValues: Enum.GetNames<PriceType>())
+        .String("priceSource", "Price input (e.g. Close); indicator default.", allowedValues: Enum.GetNames<PriceType>())
         .String("sourceIndicatorId", "Upstream indicator id feeding price input.")
         .String("sourceOutputSeriesName", "Output series of sourceIndicatorId (default: main).")
         .String("dynamicPeriodIndicatorId", "Upstream indicator id driving adaptive period.")
-        .String("dynamicPeriodOutputSeriesName", "Output series of dynamicPeriodIndicatorId (default: main).");
+        .String("dynamicPeriodOutputSeriesName", "dynamicPeriodIndicatorId output series (default main).");
 
     /// <summary>The schema of one entry of <c>derived</c>: shared by sa_calculate_indicators and sa_calculate_indicators_batch.</summary>
     internal static ToolSchema DerivedItemSchema()
         => ToolSchema.Object()
-        .String(DerivedSeriesPlan.IdKey, "Unique client id across indicators and derived series.", required: true)
+        .String(DerivedSeriesPlan.IdKey, "Unique ID across indicators/derived series.", required: true)
         .String(DerivedSeriesPlan.OperationKey, "Binary operation.", required: true, allowedValues: Enum.GetNames<SeriesOperation>())
         .FreeObject(DerivedSeriesPlan.LeftKey, $"{{\"{DerivedSeriesPlan.ReferenceKey}\":\"<id>\",\"{DerivedSeriesPlan.SeriesNameKey}\"?:\"<series>\"}} or {{\"{DerivedSeriesPlan.ConstantKey}\":<num>}}.", required: true)
         .FreeObject(DerivedSeriesPlan.RightKey, $"Same forms as {DerivedSeriesPlan.LeftKey}.", required: true);

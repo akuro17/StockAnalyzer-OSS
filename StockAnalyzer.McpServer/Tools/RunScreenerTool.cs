@@ -22,10 +22,11 @@ namespace StockAnalyzer.McpServer.Tools;
 /// sa_run_screener: evaluates a condition tree on the stored daily bars of many symbols with the application's own Screener service
 /// and returns the symbols that meet it. The tool only maps the request to the Screener's condition objects and the result to JSON.
 /// </summary>
-internal sealed class RunScreenerTool : IMcpTool
+internal sealed class RunScreenerTool : IMcpTool, IPreparedResultHandleTool
 {
     private const string ConditionArgument = "conditionTree";
     private const string TemplateArgument = "templateId";
+    private const string ConditionChoiceDescription = $"Exactly one of {ConditionArgument}/{TemplateArgument}.";
     private const string SymbolsArgument = "symbols";
     private const string GroupIdArgument = "groupId";
     private const string TimeFrameArgument = "timeFrame";
@@ -108,26 +109,29 @@ internal sealed class RunScreenerTool : IMcpTool
     public string? ExampleArgumentsJson => "{\"timeFrame\":\"D1\",\"conditionTree\":{\"left\":{\"price\":\"Close\"},\"comparison\":\"GreaterThan\",\"right\":{\"indicator\":\"SMA\",\"parameters\":{\"Period\":10},\"timeFrame\":\"W1\"}},\"maxReturnedMatches\":50}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .FreeObject(ConditionArgument, "The condition tree (see the tool description). Give this or templateId.")
-        .String(TemplateArgument, "Id of a saved Screener template (from sa_list_templates). Give this or conditionTree.")
+        .FreeObject(ConditionArgument, $"Condition tree. {ConditionChoiceDescription}")
+        .String(TemplateArgument, $"Saved screener template ID (sa_list_templates). {ConditionChoiceDescription}")
         .StringArray(SymbolsArgument, $"Symbols to screen (max {_limits.MaxScreenerSymbols}); omit to screen all. Excludes {GroupIdArgument}, {McpResultHandleStore.SymbolsFromResultIdArgument}.", minItems: 1)
         .String(GroupIdArgument, $"Workspace ticker group guid. Excludes {SymbolsArgument}, {McpResultHandleStore.SymbolsFromResultIdArgument}.")
         .String(McpResultHandleStore.SymbolsFromResultIdArgument, $"Handle from sa_run_screener/sa_filter_tickers ({McpResultHandleStore.StoreResultArgument}). Excludes {SymbolsArgument}, {GroupIdArgument}.")
         .Integer(McpResultHandleStore.ResultOffsetArgument, $"0-based offset in {McpResultHandleStore.SymbolsFromResultIdArgument}. Default 0.", defaultValue: 0, minimum: 0)
         .Integer(McpResultHandleStore.ResultLimitArgument, $"Max symbols from {McpResultHandleStore.SymbolsFromResultIdArgument} (1..{_limits.MaxScreenerSymbols}).", minimum: 1, maximum: _limits.MaxScreenerSymbols)
         .String(TimeFrameArgument, $"Time frame of the bars of every side that names no timeFrame of its own. Supported: {ToolArgs.SupportedTimeFrameNames}. Default {ScreenerTimeFrame}.", allowedValues: Enum.GetNames<TimeFrame>())
-        .Boolean(PartialBarOutput.CompleteBarsOnlyArgument, "W1 and MN1 only (ignored for D1): true (default) evaluates the last complete period when the latest one has not ended; false evaluates the partial period and says so (partialLastBar).")
-        .FreeObject(SortByArgument, "Rank the matched symbols by one side: {indicator|price|column: name, parameters?, outputSeriesName?, offset?} (the same side object as in conditionTree; not criteria or a text column).")
+        .Boolean(PartialBarOutput.CompleteBarsOnlyArgument, "W1/MN1 only: true (default) excludes incomplete latest period; false includes it (partialLastBar). Ignored for D1.")
+        .FreeObject(SortByArgument, "Rank matches by conditionTree side {indicator|price|column:name,parameters?,outputSeriesName?,offset?}; excludes criteria/text columns.")
         .String(SortDirectionArgument, $"{SortDescending} (default: larger value first) or {SortAscending}. Needs sortBy.", allowedValues: new[] { SortDescending, SortAscending })
         .String(AsOfDateArgument, $"Evaluation date ({ToolJson.DateFormat}, inclusive): each symbol is evaluated on its last bar on or before it. Default: the latest stored bar. Columns other than those read from the bars are refused with it.")
         .Boolean(ValuesArgument, "Add the values each comparison read, per returned symbol. Default false.")
-        .Boolean(SymbolResolver.AllowUnregisteredArgument, "Accept symbols that are not in the ticker list but have stored daily bars. Applies to symbols and symbolsFromResultId (groupId and all-tickers modes evaluate registered symbols only). Default false.")
-        .Integer(MaxMatchesArgument, $"Most matched symbols to return. Default and maximum {_limits.MaxReturnedMatches}.", defaultValue: _limits.MaxReturnedMatches, minimum: 1, maximum: _limits.MaxReturnedMatches)
+        .Boolean(SymbolResolver.AllowUnregisteredArgument, "Allow off-list symbols with stored daily bars via symbols/symbolsFromResultId only; groupId/all use registered symbols. Default false.")
+        .Integer(MaxMatchesArgument, $"Matched symbols returned. Default/max {_limits.MaxReturnedMatches}.", defaultValue: _limits.MaxReturnedMatches, minimum: 1, maximum: _limits.MaxReturnedMatches)
         .Boolean(McpResultHandleStore.StoreResultArgument, $"Store all matched symbols in memory and return {McpResultHandleStore.ResultIdKey} for downstream tools. Default false.")
         .Boolean(IncludeMatchedSymbolsArgument, $"Include matchedSymbols (and ranking) in the response. Default true; false requires {McpResultHandleStore.StoreResultArgument} true and cannot be combined with {ValuesArgument}.")
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)
+        => (await PrepareResultAsync(arguments, cancellationToken).ConfigureAwait(false)).CompleteDirectCall(cancellationToken);
+
+    public async Task<PreparedResultHandleOutput> PrepareResultAsync(JsonElement arguments, CancellationToken cancellationToken)
     {
         TimeFrame timeFrame = ToolArgs.HasNonNullProperty(arguments, TimeFrameArgument, out _) ? ToolArgs.SupportedTimeFrame(arguments, TimeFrameArgument) : ScreenerTimeFrame;
         DateOnly? asOf = ToolArgs.Date(arguments, AsOfDateArgument);
@@ -176,7 +180,7 @@ internal sealed class RunScreenerTool : IMcpTool
                 GroupIdArgument);
         }
 
-        (int sliceOffset, int? sliceLimit) = McpResultHandleStore.ReadSliceArguments(arguments, resultIdText, 1, _limits.MaxScreenerSymbols);
+        (int sliceOffset, int? sliceLimit) = McpResultHandleStore.ReadSliceArguments(arguments, resultIdText, 1, _limits.MaxScreenerSymbols, nameof(McpLimits.MaxScreenerSymbols));
 
         int maxMatches = ToolArgs.PositiveWithin(arguments, MaxMatchesArgument, _limits.MaxReturnedMatches, _limits.MaxReturnedMatches);
         bool includeValues = ToolArgs.Boolean(arguments, ValuesArgument) ?? false;
@@ -317,7 +321,7 @@ internal sealed class RunScreenerTool : IMcpTool
             throw new ToolException(ToolErrorCodes.InvalidArgument, "sortDirection needs sortBy.", SortDirectionArgument, "Give sortBy, or omit sortDirection.");
         }
 
-        (List<string> universe, bool isCustom, string? resolvedGroupId) = await ResolveUniverseAsync(arguments, allowUnregistered, sliceOffset, sliceLimit, warnings, cancellationToken).ConfigureAwait(false);
+        (List<string> universe, bool isCustom, string? resolvedGroupId) = await ResolveUniverseAsync(arguments, allowUnregistered, sliceOffset, sliceLimit, warnings, storeResult, cancellationToken).ConfigureAwait(false);
         if (asOf is not null && resolvedGroupId is not null)
         {
             warnings.Add("The members of the group are those of today (a group defined by filter rules is resolved on today's stored data), not those on asOfDate.");
@@ -404,7 +408,7 @@ internal sealed class RunScreenerTool : IMcpTool
             ordered = matched.OrderBy(symbol => symbol, StringComparer.Ordinal).ToList();
         }
 
-        string? storedResultId = storeResult ? _resultHandles.Store(Name, ordered).ResultId : null;
+
         List<string> returned = includeMatchedSymbols ? ordered.Take(maxMatches).ToList() : new List<string>();
         Dictionary<string, TickerMetadata?>? metadata = null;
         ValueBars? candles = null;
@@ -420,7 +424,11 @@ internal sealed class RunScreenerTool : IMcpTool
         bool writeCompleteBarsOnly = sideFrames ? framesResult!.Frames.Count > 0 : isPeriodFrame;
         List<(string Name, string SuggestedIndicator)> legacyCriteria = CollectLegacyCriteria(leaves);
 
-        return ToolJson.Build(writer =>
+        McpResultHandleStore.PreparedPublication? pending = storeResult
+            ? _resultHandles.Prepare(Name, ordered, captureRows: true, sortValues, resultIdText)
+            : null;
+        string? storedResultId = pending?.Entry.ResultId;
+        string json = ToolJson.Build(writer =>
         {
             writer.WriteStartObject();
             writer.WriteString("timeFrame", timeFrame.ToString());
@@ -572,6 +580,7 @@ internal sealed class RunScreenerTool : IMcpTool
 
             writer.WriteEndObject();
         });
+        return new PreparedResultHandleOutput(json, pending);
     }
 
     /// <summary>The saved template with that id; the offsets of its entries must respect the application's own limit (the Screener service refuses them otherwise).</summary>
@@ -599,7 +608,7 @@ internal sealed class RunScreenerTool : IMcpTool
     }
 
     private async Task<(List<string> Symbols, bool IsCustom, string? GroupId)> ResolveUniverseAsync(
-        JsonElement arguments, bool allowUnregistered, int sliceOffset, int? sliceLimit, List<string> warnings, CancellationToken cancellationToken)
+        JsonElement arguments, bool allowUnregistered, int sliceOffset, int? sliceLimit, List<string> warnings, bool storeResult, CancellationToken cancellationToken)
     {
         IReadOnlyList<string> available = await _gateway.GetAvailableTickersAsync(cancellationToken).ConfigureAwait(false);
         IReadOnlyList<string>? requested = ToolArgs.StringArray(arguments, SymbolsArgument);
@@ -608,7 +617,9 @@ internal sealed class RunScreenerTool : IMcpTool
 
         if (resultIdRaw is not null)
         {
-            IReadOnlyList<string> handleSymbols = _resultHandles.ResolveSymbolsSlice(resultIdRaw, minCount: 0, maxCount: _limits.MaxScreenerSymbols, sliceOffset, sliceLimit);
+            IReadOnlyList<string> handleSymbols = storeResult
+                ? _resultHandles.ResolveSymbolsSliceForSave(resultIdRaw, 0, _limits.MaxScreenerSymbols, sliceOffset, sliceLimit, nameof(McpLimits.MaxScreenerSymbols))
+                : _resultHandles.ResolveSymbolsSlice(resultIdRaw, 0, _limits.MaxScreenerSymbols, sliceOffset, sliceLimit, nameof(McpLimits.MaxScreenerSymbols));
             List<string> resolved = await ValidateScreenedSymbolsAsync(handleSymbols, available, allowUnregistered, isResultHandle: true, warnings, cancellationToken).ConfigureAwait(false);
             return (resolved, true, null);
         }
@@ -621,7 +632,7 @@ internal sealed class RunScreenerTool : IMcpTool
                     ToolErrorCodes.LimitExceeded,
                     $"At most {_limits.MaxScreenerSymbols} symbols per call.",
                     SymbolsArgument,
-                    "Send fewer symbols, or omit symbols to screen every available symbol.");
+                    McpLimitsSnapshot.ConfigurationHint(nameof(McpLimits.MaxScreenerSymbols), "Send fewer symbols, or omit symbols to screen every available symbol."));
             }
 
             List<string> resolved = await ValidateScreenedSymbolsAsync(requested, available, allowUnregistered, isResultHandle: false, warnings, cancellationToken).ConfigureAwait(false);
@@ -638,7 +649,7 @@ internal sealed class RunScreenerTool : IMcpTool
                     ToolErrorCodes.LimitExceeded,
                     $"The group contains {group.Symbols.Count} symbols, exceeding the limit of {_limits.MaxScreenerSymbols}.",
                     GroupIdArgument,
-                    "Narrow the group or filter.");
+                    McpLimitsSnapshot.ConfigurationHint(nameof(McpLimits.MaxScreenerSymbols), "Narrow the group or filter."));
             }
 
             return (group.Symbols.ToList(), true, groupId.ToString("D").ToLowerInvariant());

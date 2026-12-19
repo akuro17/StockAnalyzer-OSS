@@ -1,7 +1,7 @@
 namespace StockAnalyzer.Core.Services.Analysis.PatternEngines;
 
 /// <summary>
-/// Normative constants for the 6 Smart Money Concepts (SMC) indicators (spec v3.2).
+/// Normative constants for the 6 Smart Money Concepts (SMC) indicators; canonical specification: <c>../../../../docs/Github/ChartPatterns/02_Market_Structure/SMC_SPEC_VERSION.md</c>.
 /// Tunable user parameters live in <c>PatternFlagParameterLimits.Smc.cs</c>.
 /// </summary>
 public static partial class PatternSpecConstants
