@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Threading.Tasks;
+using StockAnalyzer.Core.Models.Notes;
 using StockAnalyzer.Core.Services;
 using Xunit;
 
@@ -10,6 +11,25 @@ namespace StockAnalyzer.Core.Tests.Services.Notes;
 [Collection("UserStrategyMetadataRepository MarketDataProvider")]
 public class NotesCacheForKeyTests
 {
+    [Fact]
+    public async Task NDB03_EmptyWinnerClearsTheCacheRatherThanFallingBackToAnotherNote()
+    {
+        using var fixture = await NotesCacheFixture.CreateAsync();
+        string stem = NotesCacheFixture.UniqueTicker();
+        var instant = new DateTime(2026, 8, 19, 12, 0, 0, DateTimeKind.Utc);
+        var first = new Note(Guid.Parse("00000000-0000-0000-0000-000000000001"), "older preview", instant, instant) { RelatedTicker = stem + ".T" };
+        var winner = new Note(Guid.Parse("00000000-0000-0000-0000-000000000002"), " #tag ", instant, instant) { RelatedTicker = stem + "-T" };
+        await fixture.Notes.CreateAsync(first);
+        await fixture.Synchronizer.RecalculateNotesCacheForKeyAsync(stem + "-T");
+        Assert.True(await fixture.WaitForStoredNotesAsync(stem + "-T", "older preview"));
+        await fixture.Notes.CreateAsync(winner);
+        Assert.Equal((winner.Id, " #tag "), await TickerMetadataNotesCacheSynchronizerTests.Ndb03SqlWinnerAsync(fixture.Connections, stem + "-T"));
+        Assert.False(await fixture.Synchronizer.IsNotesCacheCurrentForKeyAsync(stem + "-T"));
+        var result = await fixture.Synchronizer.RecalculateAllNotesCachesAsync();
+        Assert.Equal((1, 1, 0), (result.Total, result.Rewritten, result.Failed));
+        Assert.True(await fixture.WaitForStoredNotesAsync(stem + "-T", expected: null));
+        Assert.True(await fixture.Synchronizer.IsNotesCacheCurrentForKeyAsync(stem + "-T"));
+    }
     // C-12: a ticker that has never had a metadata file must still end up with a verified cache, otherwise its journal row never completes.
     [Fact]
     public async Task TickerWithoutMetadataFile_RecalculationCreatesTheFile_AndTheStoredNotesEqualTheDesiredText()

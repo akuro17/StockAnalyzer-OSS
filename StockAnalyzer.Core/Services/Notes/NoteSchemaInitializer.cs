@@ -2,12 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.IO;
-using System.Text.RegularExpressions;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using StockAnalyzer.Core.Common;
 
 namespace StockAnalyzer.Core.Services.Notes;
 
@@ -24,18 +25,6 @@ public sealed class NoteSchemaInitializer
     private const int SqliteBusy = 5;
     private const int SqliteLocked = 6;
     private const long AutoVacuumIncremental = 2;
-    private const string ActiveNewestIndexName = "IX_Notes_Active_Newest_Keyset";
-    private const string TickerNewestIndexName = "IX_Notes_CanonicalTicker_Newest";
-    private const string CreateActiveNewestIndexSql =
-        "CREATE INDEX " + ActiveNewestIndexName + " ON Notes(CreatedAtUtcTicks DESC, Id DESC) WHERE IsDeleted = 0;";
-    private const string CreateTickerNewestIndexSql =
-        "CREATE INDEX " + TickerNewestIndexName + " ON Notes(CanonicalTicker, CreatedAtUtcTicks DESC, Id DESC) WHERE IsDeleted = 0 AND CanonicalTicker IS NOT NULL;";
-
-    // Match exactly the proven predicates (allowing whitespace, case and identifier quoting).
-    private static readonly Regex ChronologicalIndexPredicate = new(
-        """\A\s*WHERE\s+(?:IsDeleted|"IsDeleted"|\[IsDeleted\]|`IsDeleted`)\s*=\s*0(?:\s+(?<ticker>AND\s+(?:CanonicalTicker|"CanonicalTicker"|\[CanonicalTicker\]|`CanonicalTicker`)\s+IS\s+NOT\s+NULL))?\s*;?\s*\z""",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
-
     private static readonly SemaphoreSlim _initLock = new(1, 1);
 
     private readonly NoteDatabaseConnectionManager _connectionManager;
@@ -55,6 +44,11 @@ public sealed class NoteSchemaInitializer
         _schemaState = schemaState;
     }
 
+    // Instance-local seams exercise failures at real provider boundaries; production leaves them unset.
+    internal Func<Guid>? MigrationAttemptIdFactory { get; set; }
+    internal Func<string, SqliteConnection, CancellationToken, Task>? MigrationCheckpointAsync { get; set; }
+    internal Action<string>? MigrationCleanupCompleted { get; set; }
+
     /// <summary>
     /// Creates or migrates the Notes/Attachments/NoteHashtags/NotesFts tables (and supporting indexes)
     /// if the database's user_version is behind <see cref="CurrentSchemaVersion"/>.
@@ -63,157 +57,227 @@ public sealed class NoteSchemaInitializer
     public async Task InitializeAsync(CancellationToken ct = default)
     {
         await _initLock.WaitAsync(ct).ConfigureAwait(false);
+        SqliteConnection? connection = null;
+        Exception? failure = null;
+        var attempt = new MigrationAttempt();
+        bool migrationBoundary = true;
         try
         {
-            using var connection = await _connectionManager.OpenConnectionAsync(ct).ConfigureAwait(false);
-
-            var currentVersion = await GetUserVersionAsync(connection, null, ct).ConfigureAwait(false);
-            if (currentVersion > CurrentSchemaVersion)
-            {
-                var reason = $"Notes database schema version {currentVersion} is newer than supported version {CurrentSchemaVersion}.";
-                _schemaState?.MarkDegradedReadOnly(reason);
-                throw new NoteSchemaUnsupportedException(currentVersion, CurrentSchemaVersion);
-            }
-
-            if (currentVersion == CurrentSchemaVersion)
-            {
-                _logger?.LogDebug("notes.db schema already at version {Version}; checking incremental auto_vacuum.", currentVersion);
-                await TryConfigureIncrementalAutoVacuumAsync(connection, ct).ConfigureAwait(false);
-                await TryEnsureChronologicalIndexesAsync(connection, ct).ConfigureAwait(false);
-                return;
-            }
-
-            string dbPath = _connectionManager.DatabasePath;
-            string? backupPath = null;
-            if (currentVersion >= 1 && !string.IsNullOrWhiteSpace(dbPath) && File.Exists(dbPath))
-            {
-                backupPath = await CreatePreMigrationBackupAsync(connection, dbPath, _logger, ct).ConfigureAwait(false);
-            }
-
-            bool shouldConfigureAutoVacuum = false;
-            using (var transaction = connection.BeginTransaction(deferred: false))
-            {
-                try
-                {
-                    currentVersion = await GetUserVersionAsync(connection, transaction, ct).ConfigureAwait(false);
-                    if (currentVersion > CurrentSchemaVersion)
-                    {
-                        transaction.Rollback();
-                        var reason = $"Notes database schema version {currentVersion} is newer than supported version {CurrentSchemaVersion}.";
-                        _schemaState?.MarkDegradedReadOnly(reason);
-                        throw new NoteSchemaUnsupportedException(currentVersion, CurrentSchemaVersion);
-                    }
-
-                    if (currentVersion == CurrentSchemaVersion)
-                    {
-                        _logger?.LogDebug("notes.db schema already at version {Version}; skipping initialization.", currentVersion);
-                        transaction.Commit();
-                        shouldConfigureAutoVacuum = true;
-                    }
-                    else
-                    {
-                        if (currentVersion < 1)
-                        {
-                            await ExecuteAsync(connection, transaction, CreateNotesTableSql, ct).ConfigureAwait(false);
-                            await ExecuteAsync(connection, transaction, CreateAttachmentsTableSql, ct).ConfigureAwait(false);
-                            await ExecuteAsync(connection, transaction, CreateNotesRelatedTickerIndexSql, ct).ConfigureAwait(false);
-                            await ExecuteAsync(connection, transaction, CreateNotesCreatedAtIndexSql, ct).ConfigureAwait(false);
-                        }
-
-                        if (currentVersion < 2)
-                        {
-                            if (currentVersion >= 1)
-                            {
-                                // Notes table already existed at v1 (without the thread columns); add them in place
-                                // so existing rows and their data are preserved (SQLite ALTER TABLE ADD COLUMN is non-destructive).
-                                await ExecuteAsync(connection, transaction, AddQuotedNoteIdColumnSql, ct).ConfigureAwait(false);
-                                await ExecuteAsync(connection, transaction, AddParentNoteIdColumnSql, ct).ConfigureAwait(false);
-                            }
-
-                            await ExecuteAsync(connection, transaction, CreateNotesQuotedNoteIdIndexSql, ct).ConfigureAwait(false);
-                            await ExecuteAsync(connection, transaction, CreateNotesParentNoteIdIndexSql, ct).ConfigureAwait(false);
-                        }
-
-                        if (currentVersion < 3)
-                        {
-                            if (currentVersion >= 1)
-                            {
-                                await ExecuteAsync(connection, transaction, AddCatalystDateColumnSql, ct).ConfigureAwait(false);
-                            }
-
-                            await ExecuteAsync(connection, transaction, CreateNotesCatalystDateIndexSql, ct).ConfigureAwait(false);
-                        }
-
-                        if (currentVersion < 4)
-                        {
-                            await ExecuteAsync(connection, transaction, CreateExternalChangesTableSql, ct).ConfigureAwait(false);
-                            await ExecuteAsync(connection, transaction, CreateExternalChangesNoteIdIndexSql, ct).ConfigureAwait(false);
-                            await ExecuteAsync(connection, transaction, CreateExternalChangesPendingIndexSql, ct).ConfigureAwait(false);
-                        }
-
-                        if (currentVersion < 5)
-                        {
-                            await ApplyVersion5MigrationAsync(connection, transaction, currentVersion, ct).ConfigureAwait(false);
-                        }
-
-                        await SetUserVersionAsync(connection, transaction, CurrentSchemaVersion, ct).ConfigureAwait(false);
-
-                        transaction.Commit();
-                        shouldConfigureAutoVacuum = true;
-                        _logger?.LogInformation("notes.db schema initialized to version {Version}.", CurrentSchemaVersion);
-                    }
-                }
-                catch (NoteSchemaUnsupportedException)
-                {
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    try
-                    {
-                        transaction.Rollback();
-                    }
-                    catch
-                    {
-                        // Ignore rollback failures when SQLite has already aborted the transaction.
-                    }
-
-                    transaction.Dispose();
-                    connection.Close();
-                    SqliteConnection.ClearPool(connection);
-
-                    if (backupPath is not null && File.Exists(backupPath))
-                    {
-                        try
-                        {
-                            DeleteWalSidecars(dbPath);
-                            File.Copy(backupPath, dbPath, overwrite: true);
-                            _schemaState?.MarkDegradedReadOnly($"Notes database migration to v{CurrentSchemaVersion} failed and was rolled back: {ex.Message}");
-                        }
-                        catch (Exception restoreEx)
-                        {
-                            _schemaState?.MarkDegradedReadOnly($"Failed to restore notes.db after migration failure: {restoreEx.Message}");
-                        }
-                    }
-                    else if (currentVersion >= 1)
-                    {
-                        _schemaState?.MarkDegradedReadOnly($"Notes database migration to v{CurrentSchemaVersion} failed: {ex.Message}");
-                    }
-
-                    throw;
-                }
-            }
-
-            if (shouldConfigureAutoVacuum)
-            {
-                await TryConfigureIncrementalAutoVacuumAsync(connection, ct).ConfigureAwait(false);
-            }
-
+            connection = await _connectionManager.OpenConnectionAsync(ct).ConfigureAwait(false);
+            attempt.Stage = "ReadVersion";
+            attempt.SourceVersion = await GetUserVersionAsync(connection, null, ct).ConfigureAwait(false);
+            RejectFutureVersion(attempt.SourceVersion);
+            if (attempt.SourceVersion != CurrentSchemaVersion)
+                await MigrateAsync(connection, attempt, ct).ConfigureAwait(false);
+            // Optional maintenance retains its independent transaction/error behavior.
+            migrationBoundary = false;
+            await TryConfigureIncrementalAutoVacuumAsync(connection, ct).ConfigureAwait(false);
             await TryEnsureChronologicalIndexesAsync(connection, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            failure = migrationBoundary && ex is not DataStorageReadOnlyException
+                ? SafeMigrationFailure(ex, attempt, ct) : ex;
+            if (migrationBoundary && ex is not DataStorageReadOnlyException)
+            {
+                if (ex is not OperationCanceledException || attempt.MigrationStarted)
+                    _schemaState?.MarkDegradedReadOnly(failure.Message);
+                LogMigrationDiagnostic(LogLevel.Warning, "{MigrationFailure}", failure.Message);
+            }
         }
         finally
         {
-            _initLock.Release();
+            try
+            {
+                if (connection is not null)
+                {
+                    Cleanup("ConnectionClose", connection.Close, attempt, ref failure);
+                    Cleanup("ConnectionDispose", connection.Dispose, attempt, ref failure);
+                }
+            }
+            finally
+            {
+                _initLock.Release();
+            }
+        }
+        if (failure is not null) ExceptionDispatchInfo.Capture(failure).Throw();
+    }
+
+    private void RejectFutureVersion(long version)
+    {
+        if (version <= CurrentSchemaVersion) return;
+        var error = new NoteSchemaUnsupportedException(version, CurrentSchemaVersion);
+        _schemaState?.MarkDegradedReadOnly(error.Message);
+        throw error;
+    }
+
+    private async Task CheckpointAsync(string stage, SqliteConnection connection, MigrationAttempt attempt, CancellationToken ct)
+    {
+        attempt.Stage = stage;
+        if (MigrationCheckpointAsync is not null)
+            await MigrationCheckpointAsync(stage, connection, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+    }
+
+    private async Task MigrateAsync(SqliteConnection connection, MigrationAttempt attempt, CancellationToken ct)
+    {
+        bool exactBackupPublished = false;
+        if (attempt.SourceVersion >= 1)
+        {
+            attempt.Id = (MigrationAttemptIdFactory?.Invoke() ?? Guid.NewGuid()).ToString("N");
+            attempt.BackupName = $"{NoteDatabaseConnectionManager.DatabaseFileName}.v{attempt.SourceVersion}.{attempt.Id}.bak";
+            exactBackupPublished = await CreatePreMigrationBackupAsync(connection, attempt, ct).ConfigureAwait(false);
+        }
+        SqliteTransaction? transaction = null;
+        Exception? failure = null;
+        bool committed = false;
+        try
+        {
+            await CheckpointAsync("BeforeMigration", connection, attempt, ct).ConfigureAwait(false);
+            transaction = connection.BeginTransaction(deferred: false);
+            attempt.Stage = "RecheckVersion";
+            long currentVersion = await GetUserVersionAsync(connection, transaction, ct).ConfigureAwait(false);
+            RejectFutureVersion(currentVersion);
+            if (currentVersion != CurrentSchemaVersion && currentVersion != attempt.SourceVersion)
+                throw new InvalidOperationException("SourceVersionChanged");
+            if (currentVersion != CurrentSchemaVersion)
+            {
+                // A version may have changed again since the snapshot. Never apply DDL against
+                // an existing schema without an independently verified backup of that exact version.
+                if (currentVersion >= 1 && !exactBackupPublished)
+                    throw new InvalidOperationException("SourceVersionBackupUnavailable");
+                attempt.MigrationStarted = true;
+                attempt.Stage = "Migration";
+                if (currentVersion < 1)
+                {
+                    await ExecuteAsync(connection, transaction, CreateNotesTableSql, ct).ConfigureAwait(false);
+                    await ExecuteAsync(connection, transaction, CreateAttachmentsTableSql, ct).ConfigureAwait(false);
+                    await ExecuteAsync(connection, transaction, CreateNotesRelatedTickerIndexSql, ct).ConfigureAwait(false);
+                    await ExecuteAsync(connection, transaction, CreateNotesCreatedAtIndexSql, ct).ConfigureAwait(false);
+                }
+
+                if (currentVersion < 2)
+                {
+                    if (currentVersion >= 1)
+                    {
+                        // Notes table already existed at v1 (without the thread columns); add them in place
+                        // so existing rows and their data are preserved (SQLite ALTER TABLE ADD COLUMN is non-destructive).
+                        await ExecuteAsync(connection, transaction, AddQuotedNoteIdColumnSql, ct).ConfigureAwait(false);
+                        await ExecuteAsync(connection, transaction, AddParentNoteIdColumnSql, ct).ConfigureAwait(false);
+                    }
+
+                    await ExecuteAsync(connection, transaction, CreateNotesQuotedNoteIdIndexSql, ct).ConfigureAwait(false);
+                    await ExecuteAsync(connection, transaction, CreateNotesParentNoteIdIndexSql, ct).ConfigureAwait(false);
+                }
+
+                if (currentVersion < 3)
+                {
+                    if (currentVersion >= 1)
+                    {
+                        await ExecuteAsync(connection, transaction, AddCatalystDateColumnSql, ct).ConfigureAwait(false);
+                    }
+
+                    await ExecuteAsync(connection, transaction, CreateNotesCatalystDateIndexSql, ct).ConfigureAwait(false);
+                }
+
+                if (currentVersion < 4)
+                {
+                    await ExecuteAsync(connection, transaction, CreateExternalChangesTableSql, ct).ConfigureAwait(false);
+                    await ExecuteAsync(connection, transaction, CreateExternalChangesNoteIdIndexSql, ct).ConfigureAwait(false);
+                    await ExecuteAsync(connection, transaction, CreateExternalChangesPendingIndexSql, ct).ConfigureAwait(false);
+                }
+
+                if (currentVersion < 5)
+                {
+                    await ApplyVersion5MigrationAsync(connection, transaction, currentVersion, ct).ConfigureAwait(false);
+                }
+
+                await SetUserVersionAsync(connection, transaction, CurrentSchemaVersion, ct).ConfigureAwait(false);
+            }
+            await CheckpointAsync("BeforeCommit", connection, attempt, ct).ConfigureAwait(false);
+            transaction.Commit();
+            committed = true;
+            if (attempt.MigrationStarted)
+                LogMigrationDiagnostic(LogLevel.Information, "notes.db schema initialized to version {Version}.", CurrentSchemaVersion);
+        }
+        catch (Exception ex) { failure = SafeMigrationFailure(ex, attempt, ct); }
+        finally
+        {
+            if (transaction is not null)
+            {
+                if (!committed) Cleanup("Rollback", transaction.Rollback, attempt, ref failure);
+                Cleanup("TransactionDispose", transaction.Dispose, attempt, ref failure);
+            }
+        }
+        if (failure is not null) ExceptionDispatchInfo.Capture(failure).Throw();
+    }
+
+    private sealed class MigrationAttempt
+    {
+        public string Stage { get; set; } = "OpenConnection";
+        public long SourceVersion { get; set; } = -1;
+        public string Id { get; set; } = "none";
+        public string BackupName { get; set; } = NoteDatabaseConnectionManager.DatabaseFileName;
+        public bool MigrationStarted { get; set; }
+        public bool TemporaryHandlesReleased { get; set; } = true;
+    }
+
+    private sealed class SafeMigrationException : InvalidOperationException
+    {
+        public SafeMigrationException(string message) : base(message) { }
+        public override string ToString() => $"Notes migration: {Message}";
+    }
+
+    private static Exception SafeMigrationFailure(Exception error, MigrationAttempt attempt, CancellationToken ct = default)
+    {
+        if (error is SafeMigrationException or NoteSchemaUnsupportedException) return error;
+        // Never retain provider text, Data dictionaries, filesystem messages or an inner exception chain.
+        string message = $"Notes migration stage={attempt.Stage}; category={FailureCategory(error)}; backup={attempt.BackupName}; source={attempt.SourceVersion}; target={CurrentSchemaVersion}; attempt={attempt.Id}.";
+        return error is OperationCanceledException
+            ? new OperationCanceledException(message, innerException: null, ct)
+            : new SafeMigrationException(message);
+    }
+
+    private static string FailureCategory(Exception error) => error switch
+    {
+        OperationCanceledException => "Cancelled",
+        UnauthorizedAccessException => "AccessDenied",
+        SqliteException sqlite when sqlite.SqliteErrorCode is SqliteBusy or SqliteLocked => "Busy",
+        SqliteException => "Sqlite",
+        IOException => "IO",
+        FormatException => "InvalidData",
+        _ => "Validation"
+    };
+
+    private void LogMigrationDiagnostic(LogLevel level, string template, params object?[] values)
+    {
+        // A customer-configured logging provider must not alter a committed outcome,
+        // supersede the primary failure, or interrupt independent resource cleanup.
+        try { _logger?.Log(level, template, values); }
+        catch (Exception) { /* Diagnostics are best effort; never retry the same sink here. */ }
+    }
+
+    private bool Cleanup(string stage, Action action, MigrationAttempt attempt, ref Exception? failure)
+    {
+        try
+        {
+            action();
+            MigrationCleanupCompleted?.Invoke(stage);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            string previousStage = attempt.Stage;
+            attempt.Stage = stage;
+            var safe = SafeMigrationFailure(ex, attempt);
+            attempt.Stage = previousStage;
+            LogMigrationDiagnostic(LogLevel.Warning, "Notes migration cleanup: {CleanupFailure}", safe.Message);
+            if (failure is null)
+            {
+                failure = safe;
+                _schemaState?.MarkDegradedReadOnly(safe.Message);
+            }
+            return false;
         }
     }
 
@@ -235,13 +299,13 @@ public sealed class NoteSchemaInitializer
             if (!CanEnsureChronologicalIndexes || await GetUserVersionAsync(connection, transaction, ct).ConfigureAwait(false) != CurrentSchemaVersion)
                 return;
 
-            bool activeExists = await HasCompatibleChronologicalIndexAsync(connection, transaction, ActiveNewestIndexName, tickerScoped: false, ct).ConfigureAwait(false);
-            bool tickerExists = await HasCompatibleChronologicalIndexAsync(connection, transaction, TickerNewestIndexName, tickerScoped: true, ct).ConfigureAwait(false);
+            bool activeExists = await HasCompatibleChronologicalIndexAsync(connection, transaction, NoteChronologicalIndexContract.ActiveNewest, ct).ConfigureAwait(false);
+            bool tickerExists = await HasCompatibleChronologicalIndexAsync(connection, transaction, NoteChronologicalIndexContract.TickerNewest, ct).ConfigureAwait(false);
             if (activeExists && tickerExists) return;
 
             if (!CanEnsureChronologicalIndexes) return;
-            if (!activeExists) await ExecuteAsync(connection, transaction, CreateActiveNewestIndexSql, ct).ConfigureAwait(false);
-            if (!tickerExists) await ExecuteAsync(connection, transaction, CreateTickerNewestIndexSql, ct).ConfigureAwait(false);
+            if (!activeExists) await ExecuteAsync(connection, transaction, NoteChronologicalIndexContract.ActiveNewest.CreateSql, ct).ConfigureAwait(false);
+            if (!tickerExists) await ExecuteAsync(connection, transaction, NoteChronologicalIndexContract.TickerNewest.CreateSql, ct).ConfigureAwait(false);
             if (BeforeChronologicalIndexCommitAsync is { } beforeCommit)
                 await beforeCommit(ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
@@ -259,108 +323,131 @@ public sealed class NoteSchemaInitializer
     }
 
     private static async Task<bool> HasCompatibleChronologicalIndexAsync(
-        SqliteConnection connection, SqliteTransaction transaction, string name, bool tickerScoped, CancellationToken ct)
+        SqliteConnection connection, SqliteTransaction transaction, NoteChronologicalIndexContract.Definition index, CancellationToken ct)
     {
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText = """
-            SELECT s.tbl_name, s.sql, i."unique", i.origin, i.partial
-            FROM sqlite_schema s
-            LEFT JOIN pragma_index_list('Notes') i ON i.name = s.name
-            WHERE s.name = $name COLLATE NOCASE AND s.type IN ('index', 'table', 'view');
-            """;
-        command.Parameters.AddWithValue("$name", name);
-        using (var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false))
+        return await NoteChronologicalIndexContract.InspectAsync(connection, transaction, index, ct).ConfigureAwait(false) switch
         {
-            if (!await reader.ReadAsync(ct).ConfigureAwait(false)) return false;
-            if (!string.Equals(reader.GetString(0), "Notes", StringComparison.OrdinalIgnoreCase) || reader.IsDBNull(1) ||
-                reader.IsDBNull(2) || reader.GetInt64(2) != 0 || reader.GetString(3) != "c" || reader.GetInt64(4) != 1)
-                throw IncompatibleChronologicalIndex(name);
-
-            string sql = reader.GetString(1);
-            int keyListEnd = sql.IndexOf(')');
-            if (keyListEnd < 0) throw IncompatibleChronologicalIndex(name);
-            var match = ChronologicalIndexPredicate.Match(sql[(keyListEnd + 1)..]);
-            if (!match.Success || match.Groups["ticker"].Success != tickerScoped)
-                throw IncompatibleChronologicalIndex(name);
-        }
-
-        command.CommandText = "SELECT name, \"desc\", coll FROM pragma_index_xinfo($name) WHERE \"key\" = 1 ORDER BY seqno;";
-        using var columns = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
-        if ((tickerScoped && !await ReadExpectedKeyAsync("CanonicalTicker", descending: false).ConfigureAwait(false)) ||
-            !await ReadExpectedKeyAsync("CreatedAtUtcTicks", descending: true).ConfigureAwait(false) ||
-            !await ReadExpectedKeyAsync("Id", descending: true).ConfigureAwait(false) ||
-            await columns.ReadAsync(ct).ConfigureAwait(false))
-            throw IncompatibleChronologicalIndex(name);
-
-        return true;
-
-        async Task<bool> ReadExpectedKeyAsync(string column, bool descending) =>
-            await columns.ReadAsync(ct).ConfigureAwait(false) && !columns.IsDBNull(0) &&
-            string.Equals(columns.GetString(0), column, StringComparison.OrdinalIgnoreCase) &&
-            columns.GetBoolean(1) == descending && string.Equals(columns.GetString(2), "BINARY", StringComparison.OrdinalIgnoreCase);
+            NoteChronologicalIndexContract.Match.Compatible => true,
+            NoteChronologicalIndexContract.Match.Missing => false,
+            _ => throw IncompatibleChronologicalIndex(index.Name),
+        };
     }
 
     private static InvalidOperationException IncompatibleChronologicalIndex(string name) =>
         new($"Existing Notes schema object '{name}' conflicts with its optional index definition.");
 
-    private static async Task<string> CreatePreMigrationBackupAsync(
-        SqliteConnection connection,
-        string dbPath,
-        ILogger<NoteSchemaInitializer>? logger,
-        CancellationToken ct)
+    private async Task<bool> CreatePreMigrationBackupAsync(SqliteConnection source, MigrationAttempt attempt, CancellationToken ct)
     {
-        using (var checkpointCmd = connection.CreateCommand())
+        string backupPath = Path.Combine(Path.GetDirectoryName(_connectionManager.DatabasePath)!, attempt.BackupName);
+        string temporaryPath = backupPath + ".tmp";
+        bool owned = false;
+        bool published = false;
+        Exception? failure = null;
+        try
         {
-            checkpointCmd.CommandText = "PRAGMA wal_checkpoint(TRUNCATE);";
-            using var reader = await checkpointCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-            if (await reader.ReadAsync(ct).ConfigureAwait(false))
+            await CheckpointAsync("BeforeBackup", source, attempt, ct).ConfigureAwait(false);
+            // Do not adopt another attempt's files, including a forced GUID collision.
+            RequireNoSnapshotSidecars(backupPath);
+            RequireNoSnapshotSidecars(temporaryPath);
+            using (new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+            owned = true;
+            await WithTemporaryConnectionAsync(temporaryPath, SqliteOpenMode.ReadWrite, attempt, ct, async destination =>
             {
-                long busy = reader.GetInt64(0);
-                if (busy != 0)
+                await CheckpointAsync("Backup", source, attempt, ct).ConfigureAwait(false);
+                source.BackupDatabase(destination); // Synchronous: cancellation cannot interrupt this native call.
+                ct.ThrowIfCancellationRequested();
+                using var journal = destination.CreateCommand();
+                journal.CommandText = "PRAGMA journal_mode=DELETE;";
+                if (!string.Equals(await journal.ExecuteScalarAsync(ct).ConfigureAwait(false) as string, "delete", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("SnapshotJournalMode");
+            }).ConfigureAwait(false);
+            await CheckpointAsync("BeforeBackupVerification", source, attempt, ct).ConfigureAwait(false);
+            if (new FileInfo(temporaryPath).Length <= 0) throw new InvalidOperationException("EmptySnapshot");
+            RequireNoSnapshotSidecars(temporaryPath);
+            long snapshotVersion = -1;
+            await WithTemporaryConnectionAsync(temporaryPath, SqliteOpenMode.ReadOnly, attempt, ct, async verifier =>
+            {
+                attempt.Stage = "BackupVerification";
+                using (var check = verifier.CreateCommand())
                 {
-                    logger?.LogWarning("wal_checkpoint(TRUNCATE) reported busy={Busy} before creating v4 backup.", busy);
+                    check.CommandText = "PRAGMA quick_check;";
+                    using var rows = await check.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                    if (!await rows.ReadAsync(ct).ConfigureAwait(false) || rows.GetString(0) != "ok" || await rows.ReadAsync(ct).ConfigureAwait(false))
+                        throw new InvalidOperationException("SnapshotIntegrity");
                 }
+                snapshotVersion = await GetUserVersionAsync(verifier, null, ct).ConfigureAwait(false);
+                // A future schema cannot be validated against today's table layout. Its standalone
+                // integrity must still be readable; only the live locked version classifies the attempt.
+                if (snapshotVersion > CurrentSchemaVersion) return;
+                using var tables = verifier.CreateCommand();
+                tables.CommandText = snapshotVersion >= JournalSchemaVersion
+                    ? "SELECT COUNT(*) FROM Notes; SELECT COUNT(*) FROM Attachments; SELECT COUNT(*) FROM NoteExternalChanges;"
+                    : "SELECT COUNT(*) FROM Notes; SELECT COUNT(*) FROM Attachments;";
+                using var tableRows = await tables.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                do { while (await tableRows.ReadAsync(ct).ConfigureAwait(false)) _ = tableRows.GetInt64(0); }
+                while (await tableRows.NextResultAsync(ct).ConfigureAwait(false));
+            }).ConfigureAwait(false);
+            RequireNoSnapshotSidecars(temporaryPath);
+            // A verified version mismatch is not a valid backup for this attempt. Clean it up and
+            // defer the live version decision to the immediate transaction; other faults still fail.
+            if (snapshotVersion == attempt.SourceVersion)
+            {
+                await CheckpointAsync("BeforeBackupPublish", source, attempt, ct).ConfigureAwait(false);
+                RequireNoSnapshotSidecars(temporaryPath);
+                RequireNoSnapshotSidecars(backupPath);
+                File.Move(temporaryPath, backupPath, overwrite: false);
+                published = true;
+                LogMigrationDiagnostic(LogLevel.Information, "Notes snapshot published: backup={Backup}; source={Source}; target={Target}; attempt={Attempt}.", attempt.BackupName, attempt.SourceVersion, CurrentSchemaVersion, attempt.Id);
             }
         }
-
-        string bakTmpPath = dbPath + ".v4.bak.tmp";
-        string bakPath = dbPath + ".v4.bak";
-
-        if (File.Exists(bakTmpPath))
+        catch (Exception ex) { failure = SafeMigrationFailure(ex, attempt, ct); }
+        finally
         {
-            File.Delete(bakTmpPath);
+            if (owned && !published && attempt.TemporaryHandlesReleased)
+            {
+                // Exact owned paths only; both temporary connections have completed close/dispose attempts.
+                foreach (string suffix in new[] { "-journal", "-wal", "-shm", "" })
+                    Cleanup("UnpublishedCleanup", () => File.Delete(temporaryPath + suffix), attempt, ref failure);
+            }
         }
-
-        File.Copy(dbPath, bakTmpPath, overwrite: true);
-        var tmpInfo = new FileInfo(bakTmpPath);
-        if (!tmpInfo.Exists || tmpInfo.Length <= 0)
-        {
-            throw new IOException($"Pre-migration backup file was empty: {bakTmpPath}");
-        }
-
-        File.Move(bakTmpPath, bakPath, overwrite: true);
-        return bakPath;
+        if (failure is not null) ExceptionDispatchInfo.Capture(failure).Throw();
+        return published;
     }
 
-    private static void DeleteWalSidecars(string dbPath)
+    private async Task WithTemporaryConnectionAsync(string path, SqliteOpenMode mode, MigrationAttempt attempt,
+        CancellationToken ct, Func<SqliteConnection, Task> operation)
     {
-        if (string.IsNullOrWhiteSpace(dbPath))
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Mode = mode, Pooling = false }.ToString());
+        Exception? failure = null;
+        attempt.TemporaryHandlesReleased = false;
+        try
         {
-            return;
+            await connection.OpenAsync(ct).ConfigureAwait(false);
+            await operation(connection).ConfigureAwait(false);
         }
+        catch (Exception ex) { failure = SafeMigrationFailure(ex, attempt, ct); }
+        finally
+        {
+            bool closed = Cleanup(mode == SqliteOpenMode.ReadOnly ? "VerifierClose" : "DestinationClose", connection.Close, attempt, ref failure);
+            bool disposed = Cleanup(mode == SqliteOpenMode.ReadOnly ? "VerifierDispose" : "DestinationDispose", connection.Dispose, attempt, ref failure);
+            attempt.TemporaryHandlesReleased = closed && disposed;
+        }
+        if (failure is not null) ExceptionDispatchInfo.Capture(failure).Throw();
+    }
 
-        string walPath = dbPath + "-wal";
-        string shmPath = dbPath + "-shm";
-        if (File.Exists(walPath))
-        {
-            File.Delete(walPath);
-        }
+    private static void RequireNoSnapshotSidecars(string path)
+    {
+        RequireAbsent(path + "-wal");
+        RequireAbsent(path + "-shm");
+        RequireAbsent(path + "-journal");
+    }
 
-        if (File.Exists(shmPath))
-        {
-            File.Delete(shmPath);
-        }
+    private static void RequireAbsent(string path)
+    {
+        try { _ = File.GetAttributes(path); }
+        catch (FileNotFoundException) { return; }
+        // Access failures are failures, never evidence of absence.
+        throw new IOException("SnapshotArtifactExists");
     }
 
     private static async Task ApplyVersion5MigrationAsync(

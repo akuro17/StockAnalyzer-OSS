@@ -163,6 +163,70 @@ public sealed class BacktestProfileBudgetWiringTests : IDisposable
     }
 
     [Fact]
+    public async Task BacktestEngine_ExactEstimatedCoordinatorCeiling_AcceptsAndOneByteLowerRejects()
+    {
+        var service = await CreateServiceWith64MiBBudgetAsync("exact_coordinator");
+        var bars = MakeBars(120);
+        var input = new BacktestInput(bars, "EXACT", TimeFrame.D1, BacktestInput.CurrentDataVersion, bars[0].Timestamp, bars[^1].Timestamp, 0, 20);
+        var strategy = new MultiRequestStrategy(TimeFrame.D1, count: 2);
+        const long expectedBytes = 120L * (64L + 2L * 16L);
+        Assert.Equal(expectedBytes, BacktestEngine.EstimateWorkingMemoryBytes(input, strategy.GetRequiredIndicators()));
+        var legacy = new BacktestEngine(IndicatorFactory.Default).Run(input, DefaultConfig(), strategy);
+
+        using var exact = new ResourceBudgetCoordinator(explicitCeilingBytes: expectedBytes);
+        var accepted = new BacktestEngine(IndicatorFactory.Default, performanceProfileService: service, resourceBudgetCoordinator: exact)
+            .Run(input, DefaultConfig(), strategy);
+        Assert.Equal(RunStatus.Completed, accepted.Status);
+        Assert.Equal(legacy.ReproducibilityHash, accepted.ReproducibilityHash);
+        Assert.Equal(legacy.Trades, accepted.Trades);
+        Assert.Equal(legacy.EquityPoints, accepted.EquityPoints);
+        Assert.Equal(0L, exact.CurrentReservedBytes);
+
+        using var oneByteLower = new ResourceBudgetCoordinator(explicitCeilingBytes: expectedBytes - 1);
+        var error = Assert.Throws<ResourceBudgetExceededException>(() =>
+            new BacktestEngine(IndicatorFactory.Default, performanceProfileService: service, resourceBudgetCoordinator: oneByteLower)
+                .Run(input, DefaultConfig(), strategy));
+        Assert.Equal(expectedBytes, error.EstimatedBytes);
+        Assert.Equal(expectedBytes - 1, error.BudgetBytes);
+        Assert.Equal(0L, oneByteLower.CurrentReservedBytes);
+    }
+
+    [Fact]
+    public async Task BacktestEngine_AtFullProfileBudget_ProfileOnlyWarnsButSharedCoordinatorRejects()
+    {
+        var service = await CreateServiceWith64MiBBudgetAsync("exact_profile");
+        long budget = service.ResolveEffectiveResources().MaxWorkingMemoryBudgetBytes.Value;
+        // 2,048 * (64 + 2,044 * 16) = 67,108,864: this is an attainable exact estimate.
+        var bars = MakeBars(2_048);
+        var input = new BacktestInput(bars, "FULL", TimeFrame.D1, BacktestInput.CurrentDataVersion, bars[0].Timestamp, bars[^1].Timestamp, 0, 20);
+        var strategy = new MultiRequestStrategy(TimeFrame.D1, count: 2_044);
+        Assert.Equal(budget, BacktestEngine.EstimateWorkingMemoryBytes(input, strategy.GetRequiredIndicators()));
+        var logger = new RecordingLogger<BacktestEngine>();
+        var accepted = new BacktestEngine(IndicatorFactory.Default, logger, service).Run(input, DefaultConfig(), strategy);
+        Assert.Equal(RunStatus.Completed, accepted.Status);
+        Assert.Contains(logger.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("80%"));
+
+        using var shared = new ResourceBudgetCoordinator(service);
+        var error = Assert.Throws<ResourceBudgetExceededException>(() =>
+            new BacktestEngine(IndicatorFactory.Default, performanceProfileService: service, resourceBudgetCoordinator: shared)
+                .Run(input, DefaultConfig(), strategy));
+        Assert.Equal(budget, error.EstimatedBytes);
+        Assert.Equal(ResourceBudgetCoordinator.CeilingFor(budget), error.BudgetBytes);
+        Assert.Equal(0L, shared.CurrentReservedBytes);
+
+        // One extra bar is 32,768 bytes, not an invented one-byte estimator increment.
+        var aboveBars = MakeBars(2_049);
+        var above = new BacktestInput(aboveBars, "LEGACY", TimeFrame.D1, BacktestInput.CurrentDataVersion, aboveBars[0].Timestamp, aboveBars[^1].Timestamp, 0, 20);
+        Assert.Equal(budget + 32_768L, BacktestEngine.EstimateWorkingMemoryBytes(above, strategy.GetRequiredIndicators()));
+        var aboveError = Assert.Throws<ResourceBudgetExceededException>(() =>
+            new BacktestEngine(IndicatorFactory.Default, performanceProfileService: service).Run(above, DefaultConfig(), strategy));
+        Assert.Equal(budget + 32_768L, aboveError.EstimatedBytes);
+        Assert.Equal(budget, aboveError.BudgetBytes);
+        var legacy = new BacktestEngine(IndicatorFactory.Default).Run(above, DefaultConfig(), strategy);
+        Assert.Equal(RunStatus.Completed, legacy.Status);
+    }
+
+    [Fact]
     public void ComputeEntryQuantity_ZeroPriceOrZeroDenominator_ReturnsZeroSafelyWithoutDivideByZero()
     {
         var percentConfig = new BacktestConfiguration

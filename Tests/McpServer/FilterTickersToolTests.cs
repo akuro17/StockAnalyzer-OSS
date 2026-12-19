@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -19,6 +20,7 @@ using StockAnalyzer.McpServer;
 using StockAnalyzer.McpServer.Protocol;
 using StockAnalyzer.TestSupport;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace StockAnalyzer.Tests.McpServer;
 
@@ -33,9 +35,11 @@ public sealed class FilterTickersToolTests : IDisposable
     private readonly ReadOnlyDataTreeFixture _fixture = ReadOnlyDataTreeFixture.Create(5, Msft, Aapl, Nvda, NoBars);
     private readonly List<McpServerRuntime> _runtimes = new();
     private readonly string _workspacePath;
+    private readonly ITestOutputHelper _output;
 
-    public FilterTickersToolTests()
+    public FilterTickersToolTests(ITestOutputHelper output)
     {
+        _output = output;
         string configDir = Path.Combine(_fixture.Root, "Config");
         Directory.CreateDirectory(configDir);
         _workspacePath = Path.Combine(configDir, LayoutConstants.DefaultWorkspaceFileName);
@@ -929,4 +933,46 @@ public sealed class FilterTickersToolTests : IDisposable
 
         Assert.Equal(before, _fixture.Snapshot());
     }
+
+    [Fact]
+    public async Task SavedAndInlineRuleDiagnosticsRemainDistinctThroughTheIsolatedStdioHost()
+    {
+        await SeedMetadataAsync();
+        var good = new FilterSettings { Name = "Known", ParentId = TickerGroupIds.AllTickers,
+            Rules = new() { new FilterRule { Field = "Tag", Operator = " ContainsTag ", Value = "Hardware" } } };
+        var bad = new FilterSettings { Name = "Broken", ParentId = TickerGroupIds.AllTickers,
+            Rules = new() { new FilterRule { Field = "Tag", Operator = "typo", Value = "Hardware" } } };
+        await new WorkspaceSerializationService().SaveAsync(new WorkspaceSettings { TagFilters = new() { good, bad } }, _workspacePath);
+        var dispatcher = await StartAsync();
+        string Request(int id, object args) => JsonSerializer.Serialize(new { jsonrpc = "2.0", id, method = "tools/call",
+            @params = new { name = "sa_filter_tickers", arguments = args } });
+        string[] lines = { Request(1, new { groupId = good.Id, storeResult = true }), Request(2, new { groupId = bad.Id, storeResult = true }),
+            Request(3, new { symbols = new[] { Aapl }, storeResult = true, rules = new[] { new { field = "Tag", @operator = "typo", value = "Hardware" } } }) };
+        var before = _fixture.Snapshot();
+        string rawInput = string.Join("\n", lines) + "\n";
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(rawInput));
+        using var output = new MemoryStream();
+        int code = await McpServerHost.RunAsync(input, output, dispatcher, 1 << 20, new LogSink(new StringWriter()), CancellationToken.None);
+        string rawOutput = Encoding.UTF8.GetString(output.ToArray());
+        _output.WriteLine("REQUEST STDIN:\n" + rawInput + "RESPONSE STDOUT:\n" + rawOutput);
+        Assert.Equal(0, code);
+        Assert.Equal(before, _fixture.Snapshot());
+        var docs = rawOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(x => JsonDocument.Parse(x)).ToArray();
+        try
+        {
+            var responses = docs.ToDictionary(d => d.RootElement.GetProperty("id").GetInt32());
+            var valid = McpTestSupport.Structured(responses[1]);
+            Assert.Equal(new[] { Aapl }, Symbols(valid));
+            Assert.False(string.IsNullOrWhiteSpace(valid.GetProperty("resultId").GetString()));
+            AssertError(responses[2], "INVALID_ARGUMENT", "groupId");
+            JsonElement error = McpTestSupport.Structured(responses[2]);
+            Assert.Contains("rule index 0", error.GetProperty("message").GetString());
+            Assert.Contains("OperatorNotValid", error.GetProperty("message").GetString());
+            Assert.False(error.TryGetProperty("resultId", out _));
+            AssertError(responses[3], "INVALID_ARGUMENT", "rules[0].operator");
+            Assert.False(McpTestSupport.Structured(responses[3]).TryGetProperty("resultId", out _));
+        }
+        finally { foreach (var doc in docs) doc.Dispose(); }
+    }
+
 }

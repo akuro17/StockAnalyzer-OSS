@@ -37,6 +37,127 @@ public sealed class NoteExternalWriteServiceTests : IDisposable
     private NoteExternalWriteService Writer(bool allowModifyAppNotes = false)
         => new(NotesDatabaseLocation.FromDirectory(_directory), new NoteWriteSettings(allowModifyAppNotes));
 
+    [Theory]
+    [InlineData(4, false)]
+    [InlineData(5, true)]
+    [InlineData(6, false)]
+    public async Task NDB04_OwnershipLookup_OnlyExactSchemaMayReadJournal(int version, bool owned)
+    {
+        await InitializeAsync();
+        var writer = Writer();
+        var ownedId = Guid.Parse("00000000-0000-0000-0000-000000000001");
+        var created = await writer.CreateAsync(Create("synthetic external note", ownedId), "synthetic fixture");
+        Assert.Equal(NoteWriteStatus.Created, created.Status);
+        var app = await AddAppNoteAsync("synthetic non-owned note");
+        await ExecuteAsync($"PRAGMA user_version={version};");
+        var before = await SnapshotAsync();
+        Assert.Equal(owned, await writer.IsExternallyCreatedAsync(ownedId));
+        Assert.False(await writer.IsExternallyCreatedAsync(app.Id));
+        Assert.False(await writer.IsExternallyCreatedAsync(Guid.Empty));
+        Assert.Equal(before, await SnapshotAsync());
+        Assert.Equal(version.ToString(CultureInfo.InvariantCulture), Assert.Single(await QueryAsync("PRAGMA user_version;")));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NDB04_OwnershipLookup_ConcurrentVersionAndJournalCommitUsesOneSnapshot(bool initiallyOwned)
+    {
+        await InitializeAsync();
+        Assert.Equal("wal", Assert.Single(await QueryAsync("PRAGMA journal_mode;")));
+        var lookup = Writer();
+        var id = Guid.Parse("00000000-0000-0000-0000-000000000001");
+        if (initiallyOwned)
+            Assert.Equal(NoteWriteStatus.Created, (await Writer().CreateAsync(Create("initially owned", id), "synthetic")).Status);
+
+        int committed = 0;
+        lookup.AfterOwnershipVersionReadAsync = async ct =>
+        {
+            using var writer = await _connections.OpenConnectionAsync(ct);
+            using var transaction = writer.BeginTransaction(deferred: false);
+            using var command = writer.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = initiallyOwned
+                ? "DELETE FROM NoteExternalChanges WHERE NoteId = $id; PRAGMA user_version=6;"
+                : "INSERT INTO NoteExternalChanges(NoteId,Operation,ChangedAt) VALUES($id,'create','2026-08-19T12:00:00Z'); PRAGMA user_version=6;";
+            command.Parameters.AddWithValue("$id", id.ToString("D"));
+            await command.ExecuteNonQueryAsync(ct);
+            transaction.Commit();
+            committed++;
+        };
+
+        // The writer must commit while the lookup is still between the two reads; the lookup must
+        // see the journal from v5 rather than the newer journal in the current WAL snapshot.
+        Assert.Equal(initiallyOwned, await lookup.IsExternallyCreatedAsync(id));
+        Assert.Equal(1, committed);
+        Assert.Equal("6", Assert.Single(await QueryAsync("PRAGMA user_version;")));
+        Assert.Equal(initiallyOwned ? "0" : "1", Assert.Single(await QueryAsync("SELECT COUNT(*) FROM NoteExternalChanges;")));
+        Assert.False(await Writer().IsExternallyCreatedAsync(id));
+    }
+
+    [Fact]
+    public async Task NDB04_OwnershipLookup_CancellationBetweenReadsRemainsCancellation()
+    {
+        await InitializeAsync();
+        var lookup = Writer();
+        using var cancellation = new CancellationTokenSource();
+        lookup.AfterOwnershipVersionReadAsync = ct =>
+        {
+            Assert.Equal(cancellation.Token, ct);
+            cancellation.Cancel();
+            return Task.CompletedTask;
+        };
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => lookup.IsExternallyCreatedAsync(Guid.NewGuid(), cancellation.Token));
+        Assert.Equal(cancellation.Token, error.CancellationToken);
+        Assert.Equal("5", Assert.Single(await QueryAsync("PRAGMA user_version;")));
+    }
+
+    [Theory]
+    [InlineData(4)]
+    [InlineData(6)]
+    public async Task NDB04_OwnershipLookup_UnsupportedSchemaDoesNotNeedAJournal(int version)
+    {
+        await InitializeAsync();
+        await ExecuteAsync($"DROP TABLE NoteExternalChanges; PRAGMA user_version={version};");
+        var before = await QueryAsync("SELECT type, name, sql FROM sqlite_schema ORDER BY name;");
+        Assert.False(await Writer().IsExternallyCreatedAsync(Guid.NewGuid()));
+        Assert.Equal(before, await QueryAsync("SELECT type, name, sql FROM sqlite_schema ORDER BY name;"));
+        Assert.Equal(version.ToString(CultureInfo.InvariantCulture), Assert.Single(await QueryAsync("PRAGMA user_version;")));
+    }
+
+    [Fact]
+    public async Task NDB04_OwnershipLookup_MissingDatabaseDoesNotCreateFolderOrFile()
+    {
+        string missing = Path.Combine(_directory, "never-created");
+        var location = NotesDatabaseLocation.FromDirectory(missing);
+        var writer = new NoteExternalWriteService(location, new NoteWriteSettings(false));
+        Assert.False(await writer.IsExternallyCreatedAsync(Guid.NewGuid()));
+        Assert.False(Directory.Exists(missing));
+        Assert.False(File.Exists(location.DatabasePath));
+    }
+
+    [Fact]
+    public async Task NDB04_OwnershipLookup_CorruptDatabaseRemainsDataUnavailable()
+    {
+        byte[] original = "synthetic non-SQLite contents"u8.ToArray();
+        await File.WriteAllBytesAsync(_connections.DatabasePath, original);
+        await Assert.ThrowsAsync<DataUnavailableException>(() => Writer().IsExternallyCreatedAsync(Guid.NewGuid()));
+        Assert.Equal(original, await File.ReadAllBytesAsync(_connections.DatabasePath));
+    }
+
+    [WindowsFact]
+    public async Task NDB04_OwnershipLookup_ExistingDatabaseWithAnExclusiveHandleRemainsDataUnavailable()
+    {
+        await InitializeAsync();
+        using (new FileStream(_connections.DatabasePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            // Exercise the read error after File.Exists succeeds, independently of ambiguous denied paths.
+            Assert.True(File.Exists(_connections.DatabasePath));
+            await Assert.ThrowsAsync<DataUnavailableException>(() => Writer().IsExternallyCreatedAsync(Guid.NewGuid()));
+        }
+        Assert.Equal("5", Assert.Single(await QueryAsync("PRAGMA user_version;")));
+    }
+
     private static NoteCreateRequest Create(string body, Guid? id = null, string? ticker = null, DateTime? catalyst = null)
         => new(id, body, ticker, catalyst, null, null);
 

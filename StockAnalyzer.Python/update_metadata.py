@@ -350,8 +350,15 @@ def normalize_metadata_last_updated(df: pl.DataFrame) -> pl.DataFrame:
     return df.with_columns(pl.col(METADATA_LAST_UPDATED_COLUMN).cast(METADATA_LAST_UPDATED_DTYPE))
 
 
-def _atomic_write_parquet(df: pl.DataFrame, output_path: str) -> None:
-    tmp_path = f"{output_path}.tmp"
+def _atomic_write_parquet(df: pl.DataFrame, output_path: str, *, stage_owner=None) -> None:
+    if stage_owner is None:
+        tmp_path = f"{output_path}.tmp"
+    else:
+        from sync_outcome import owned_stage_path
+        tmp_path = owned_stage_path(os.path.dirname(output_path), stage_owner, "forced")
+        # Reserve the exact same-volume name exclusively; never overwrite or clean a pre-existing stage.
+        with open(tmp_path, "xb"):
+            pass
     try:
         df.write_parquet(tmp_path)
         os.replace(tmp_path, output_path)
@@ -363,7 +370,7 @@ def _atomic_write_parquet(df: pl.DataFrame, output_path: str) -> None:
                 pass
 
 
-def update_ticker_metadata(symbol, metadata_root=DEFAULT_METADATA_ROOT, impute_missing=False):
+def update_ticker_metadata(symbol, metadata_root=DEFAULT_METADATA_ROOT, impute_missing=False, *, stage_owner=None):
     """Fetch metadata for a ticker and save it atomically as a canonical ``{symbol}.meta.parquet`` file."""
     canonical_symbol = validate_and_canonicalize_ticker(symbol, auto_suffix_japanese_code=True)
     if canonical_symbol is None:
@@ -505,7 +512,10 @@ def update_ticker_metadata(symbol, metadata_root=DEFAULT_METADATA_ROOT, impute_m
             return False
 
         # Atomic Safe Write (write .tmp then os.replace directly; remove legacy dot file only post-commit)
-        _atomic_write_parquet(df, output_path)
+        if stage_owner is None:
+            _atomic_write_parquet(df, output_path)
+        else:
+            _atomic_write_parquet(df, output_path, stage_owner=stage_owner)
         remove_legacy_alias_file(existing_meta_path, output_path, logger)
 
         logger.info(f"Saved metadata for {canonical_symbol} to {output_path}")

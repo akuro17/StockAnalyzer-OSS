@@ -91,6 +91,27 @@ public class NoteSchemaInitializerTests
         Assert.Equal(before[Nt03TickerIndex], after[Nt03TickerIndex]);
     }
 
+    [Fact]
+    public async Task NDB07_SharedIndexInspectorPreservesInitializerDiagnosticForNamedTable()
+    {
+        using var fixture = new Nt03Fixture();
+        var manager = fixture.Manager;
+        await fixture.InitializeHistoricalV5Async();
+        await Nt03ExecuteScalarAsync(manager, $"CREATE TABLE {Nt03TickerIndex}(Id TEXT);");
+        var before = await Nt03IndexDefinitionsAsync(manager);
+        var schemaCookie = await Nt03ExecuteScalarAsync(manager, "PRAGMA schema_version;");
+        var logger = new CapturingLogger<NoteSchemaInitializer>();
+
+        await new NoteSchemaInitializer(manager, logger).InitializeAsync();
+
+        Assert.Equal(before, await Nt03IndexDefinitionsAsync(manager));
+        Assert.Equal(schemaCookie, await Nt03ExecuteScalarAsync(manager, "PRAGMA schema_version;"));
+        Assert.Equal("table", await Nt03ExecuteScalarAsync(manager, $"SELECT type FROM sqlite_schema WHERE name = '{Nt03TickerIndex}';"));
+        Assert.Equal(5L, await GetUserVersionAsync(manager));
+        Assert.Contains(logger.Entries, e => e.Level == LogLevel.Warning &&
+            e.Message.Contains($"Existing Notes schema object '{Nt03TickerIndex}' conflicts with its optional index definition.", StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData("read-only")]
     [InlineData("degraded")]
@@ -551,6 +572,16 @@ public class NoteSchemaInitializerTests
                             IsPinned INTEGER NOT NULL DEFAULT 0,
                             IsDeleted INTEGER NOT NULL DEFAULT 0
                         );
+                        CREATE TABLE Attachments (
+                            Id TEXT PRIMARY KEY NOT NULL,
+                            StoredFileName TEXT NOT NULL,
+                            OriginalFileName TEXT NOT NULL,
+                            MimeType TEXT NOT NULL,
+                            Width INTEGER NOT NULL,
+                            Height INTEGER NOT NULL,
+                            FileSizeBytes INTEGER NOT NULL,
+                            CreatedAt TEXT NOT NULL
+                        );
                         """;
                     await createTable.ExecuteNonQueryAsync();
                 }
@@ -628,7 +659,7 @@ public class NoteSchemaInitializerTests
             Assert.False(schemaState.IsDegradedReadOnly);
             Assert.Equal(5, await GetUserVersionAsync(connectionManager));
 
-            string backupPath = connectionManager.DatabasePath + ".v4.bak";
+            string backupPath = Assert.Single(Directory.GetFiles(tempDir, "notes.db.v4.*.bak"));
             Assert.True(File.Exists(backupPath));
             Assert.True(new FileInfo(backupPath).Length > 0);
 
@@ -729,13 +760,13 @@ public class NoteSchemaInitializerTests
     }
 
     [Fact]
-    public async Task InitializeAsync_RollsBackAndRestoresBackupOnFailure_AndRejectsNewerSchema()
+    public async Task InitializeAsync_RollsBackWithoutRestoringBackupOnFailure_AndRejectsNewerSchema()
     {
         var tempDir = CreateIsolatedTempDirectory();
         var futureDir = CreateIsolatedTempDirectory();
         try
         {
-            // Use pooling: true (production DI default) to verify SqliteConnection.ClearPool releases handles cleanly on restore.
+            // Keep the production source pooling default; only snapshot handles must be unpooled.
             var connectionManager = new NoteDatabaseConnectionManager(NullLogger<NoteDatabaseConnectionManager>.Instance, tempDir, pooling: true);
             var noteId = Guid.NewGuid().ToString();
             await SeedVersion4DatabaseAsync(connectionManager, noteId, "corrupt row", "not-a-timestamp", "2026-08-12T10:00:00", "MSFT");
@@ -743,11 +774,13 @@ public class NoteSchemaInitializerTests
             var failedState = new NoteSchemaState();
             var initializer = new NoteSchemaInitializer(connectionManager, NullLogger<NoteSchemaInitializer>.Instance, failedState);
 
-            await Assert.ThrowsAsync<FormatException>(() => initializer.InitializeAsync());
+            var migrationFailure = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => initializer.InitializeAsync());
+            Assert.Contains("category=InvalidData", migrationFailure.Message);
+            Assert.Null(migrationFailure.InnerException);
             Assert.True(failedState.IsDegradedReadOnly);
             Assert.False(string.IsNullOrWhiteSpace(failedState.DegradedReason));
             Assert.Equal(4, await GetUserVersionAsync(connectionManager));
-            Assert.True(File.Exists(connectionManager.DatabasePath + ".v4.bak"));
+            Assert.Single(Directory.GetFiles(tempDir, "notes.db.v4.*.bak"));
 
             var futureManager = new NoteDatabaseConnectionManager(NullLogger<NoteDatabaseConnectionManager>.Instance, futureDir, pooling: false);
             using (var conn = await futureManager.OpenConnectionAsync())

@@ -3,13 +3,19 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Threading.Tasks;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
+using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.Headless.XUnit;
+using Avalonia.VisualTree;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging.Abstractions;
 using StockAnalyzer.Avalonia.Common;
+using StockAnalyzer.Avalonia.Services;
 using StockAnalyzer.Avalonia.Tests.Services;
 using StockAnalyzer.Avalonia.Tests.TestHelpers;
 using static StockAnalyzer.Avalonia.Tests.TestHelpers.NoteTimelineTestFixture;
@@ -41,6 +47,174 @@ namespace StockAnalyzer.Avalonia.Tests.Views.Notes;
 /// </summary>
 public class NoteTimelineView_UnifiedSearchTests
 {
+    [AvaloniaFact]
+    public async Task NDB06_GroupedHeadlessSearchStatusLayout()
+    {
+        // Use the same disposable renderer/font scope as the existing NT04 rendered regression.
+        // The default headless glyph stub must not enter caches used by a later Skia raster test.
+        var locatorType = typeof(AvaloniaLocator);
+        var enterScope = locatorType.GetMethod("EnterScope");
+        Assert.NotNull(enterScope);
+        using var rendererScope = Assert.IsAssignableFrom<IDisposable>(enterScope.Invoke(null, null));
+        global::Avalonia.Skia.SkiaPlatform.Initialize();
+        var locator = locatorType.GetProperty("CurrentMutable")!.GetValue(null);
+        var fontBackendType = typeof(FontManager).Assembly.GetType("Avalonia.Platform.IFontManagerImpl", throwOnError: true)!;
+        var fontBackend = locatorType.GetMethod("GetService")!.Invoke(locator, [fontBackendType]);
+        var fontManager = Assert.IsType<FontManager>(Activator.CreateInstance(typeof(FontManager), [fontBackend]));
+        using var localFonts = fontManager as IDisposable;
+        locatorType.GetMethod("BindToSelf")!.MakeGenericMethod(typeof(FontManager)).Invoke(locator, [fontManager]);
+
+        string folder = Path.Combine(Path.GetTempPath(), "sa_ndb06_layout_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var storage = new StockAnalyzer.Core.Common.DataStorageState(new(false,
+                StockAnalyzer.Core.Common.DataStorageReadOnlyReason.DataRootNotWritable, folder, null));
+            var settings = new FakeNotesSettingsManager();
+            settings.SetTimelinePageSize(10); // Render one page; the SQL candidate window still contains 5,000 rows.
+            var (timeline, _, _) = await CreateTimelineAsync(folder, dataStorageState: storage, notesSettingsManager: settings,
+                dispatcherService: new DispatcherService(),
+                messenger: new CommunityToolkit.Mvvm.Messaging.WeakReferenceMessenger());
+            using var lifetime = timeline;
+            using (var fixture = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = Path.Combine(folder, NoteDatabaseConnectionManager.DatabaseFileName), Pooling = false
+            }.ToString()))
+            {
+                fixture.Open();
+                using var seed = fixture.CreateCommand();
+                seed.CommandText = """
+                    WITH RECURSIVE fixture(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM fixture WHERE i < $count)
+                    INSERT INTO Notes(Id, Body, CreatedAt, UpdatedAt, NormalizedBody, CreatedAtUtcTicks, UpdatedAtUtcTicks)
+                    SELECT printf('00000000-0000-0000-0000-%012d',i), 'a b c d e f g h i j',
+                        '2026-01-02T00:00:00.0000000Z', '2026-01-02T00:00:00.0000000Z',
+                        'a b c d e f g h i j', 639029088000000000, 639029088000000000 FROM fixture;
+                    """;
+                seed.Parameters.AddWithValue("$count", NoteQueryService.DefaultShortKeywordScanRowLimit + 1);
+                Assert.Equal(NoteQueryService.DefaultShortKeywordScanRowLimit + 1, seed.ExecuteNonQuery());
+            }
+            var view = new StockAnalyzer.Avalonia.Views.Notes.NoteTimelineView { DataContext = timeline };
+            var window = new Window { Content = view, Width = 1120, Height = 780 };
+            window.Show();
+            try
+            {
+                Layout();
+                var omitted = view.FindControl<TextBlock>("NoteSearchTermsOmittedBanner")!;
+                var readOnly = view.FindControl<Border>("NotesReadOnlyBanner")!;
+                var search = view.FindControl<AutoCompleteBox>("SearchSuggestionBox")!;
+                Assert.NotNull(omitted);
+                Assert.NotNull(readOnly);
+                Assert.NotNull(search);
+                // Edit the actual mounted search box after initial binding has settled.
+                search.Text = "a b c d e f g h i j k";
+                Layout();
+                Assert.Equal("a b c d e f g h i j k", timeline.SearchText);
+                await timeline.TriggerImmediateSearchAsync();
+                Layout();
+                Assert.False(timeline.IsStorageWritable);
+                Assert.True(timeline.IsSearchTruncatedVisible,
+                    $"One extra structural row must truncate: rows={timeline.DisplayedNotes.Count}; query={timeline.FilterCriteria.SearchText}");
+                Assert.True(timeline.IsSearchTermsOmittedVisible);
+                var stack = Assert.IsType<StackPanel>(omitted.Parent);
+                string truncationText = LocalizationManager.Instance["Note_SearchTruncatedBanner"];
+                var truncation = Assert.Single(view.GetVisualDescendants().OfType<TextBlock>(), b => b.Text == truncationText);
+                Assert.True(omitted.IsEffectivelyVisible, $"Term warning not rendered: visible={omitted.IsVisible}, bounds={omitted.Bounds}");
+                Assert.True(truncation.IsEffectivelyVisible, $"Scan warning not rendered: visible={truncation.IsVisible}, bounds={truncation.Bounds}");
+                Assert.True(readOnly.IsEffectivelyVisible, $"Read-only banner not rendered: visible={readOnly.IsVisible}, bounds={readOnly.Bounds}");
+                Assert.Same(truncation, stack.Children[stack.Children.IndexOf(omitted) - 1]);
+                Assert.IsType<ItemsControl>(stack.Children[stack.Children.IndexOf(omitted) + 1]);
+                Assert.Equal(TextWrapping.Wrap, omitted.TextWrapping);
+                Assert.Equal(truncation.FontSize, omitted.FontSize);
+                Assert.Equal(truncation.Foreground, omitted.Foreground);
+                Assert.True(readOnly.Bounds.Bottom <= search.Bounds.Top);
+                Assert.True(search.Bounds.Bottom <= truncation.Bounds.Top);
+                Assert.True(truncation.Bounds.Bottom <= omitted.Bounds.Top);
+                var singleLine = new TextBlock
+                {
+                    FontFamily = omitted.FontFamily, FontSize = omitted.FontSize, Text = omitted.Text,
+                };
+                singleLine.Measure(Size.Infinity);
+                Assert.True(omitted.Bounds.Width > 0 && omitted.Bounds.Width < singleLine.DesiredSize.Width);
+                Assert.True(omitted.Bounds.Height > singleLine.DesiredSize.Height);
+                var browse = new { Window = window.Bounds, ReadOnly = readOnly.Bounds, Search = search.Bounds,
+                    Truncation = truncation.Bounds, Omitted = omitted.Bounds, SingleLine = singleLine.DesiredSize };
+                using var frame = new global::Avalonia.Media.Imaging.RenderTargetBitmap(
+                    new PixelSize((int)view.Bounds.Width, (int)view.Bounds.Height), new Vector(96, 96));
+                frame.Render(view);
+                using var frameBytes = new MemoryStream();
+                frame.Save(frameBytes);
+                byte[] renderedBytes = frameBytes.ToArray();
+                using var pixels = SkiaSharp.SKBitmap.Decode(renderedBytes);
+                Assert.NotNull(pixels);
+                Assert.Equal(new PixelSize(1120, 780), new PixelSize(pixels.Width, pixels.Height));
+                Assert.Equal(2, pixels.Pixels.Distinct().Take(2).Count());
+
+                // Mount an already-open composer in read-only storage to verify the existing disabled Save presentation.
+                timeline.BeginCreateCommand.Execute(null);
+                Assert.NotNull(timeline.EditingNote);
+                timeline.EditingNote!.Body = "synthetic draft";
+                Layout();
+                var save = Assert.Single(view.GetVisualDescendants().OfType<Button>(),
+                    b => ReferenceEquals(b.Command, timeline.SaveEditCommand));
+                Assert.False(save.IsEffectivelyEnabled);
+                Assert.True(ToolTip.GetShowOnDisabled(save));
+                string tip = Assert.IsType<string>(ToolTip.GetTip(save));
+                Assert.NotEmpty(tip);
+                Assert.Equal(timeline.EditingNote!.StorageDisabledToolTip, tip);
+                Assert.True(readOnly.IsEffectivelyVisible);
+                Assert.False(truncation.IsEffectivelyVisible || omitted.IsEffectivelyVisible);
+                var saveInfo = new { Bounds = save.Bounds, Enabled = save.IsEffectivelyEnabled, Tip = tip };
+                timeline.CancelEditCommand.Execute(null);
+                Layout();
+                Assert.True(truncation.IsEffectivelyVisible && omitted.IsEffectivelyVisible);
+                timeline.SelectedDetailItem = timeline.DisplayedNotes[0];
+                Layout();
+                Assert.True(readOnly.IsEffectivelyVisible);
+                Assert.False(truncation.IsEffectivelyVisible || omitted.IsEffectivelyVisible);
+                timeline.SelectedDetailItem = null;
+                search.Text = "a b c d e f g h i j";
+                Layout();
+                Assert.Equal("a b c d e f g h i j", timeline.SearchText);
+                await timeline.TriggerImmediateSearchAsync();
+                Layout();
+                Assert.True(truncation.IsEffectivelyVisible);
+                Assert.False(omitted.IsEffectivelyVisible);
+
+                if (Environment.GetEnvironmentVariable("NDB06_EVIDENCE") is { Length: > 0 } evidence)
+                {
+                    await File.WriteAllBytesAsync(Path.Combine(evidence, "grouped-headless-layout.png"), renderedBytes);
+                    await File.WriteAllTextAsync(Path.Combine(evidence, "grouped-headless-layout.json"),
+                        JsonSerializer.Serialize(new { Browse = browse, Save = saveInfo,
+                            AtTen = new { Truncation = truncation.IsEffectivelyVisible, Omitted = omitted.IsEffectivelyVisible },
+                            AtEleven = true, ComposerAndDetailHideSearchWarnings = true }, new JsonSerializerOptions { WriteIndented = true }));
+                }
+            }
+            finally
+            {
+                window.Close();
+                Dispatcher.UIThread.RunJobs();
+            }
+        }
+        finally
+        {
+            // The shared fixture initializer pools its writable connection; release only this fixture.
+            using var fixturePool = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = Path.Combine(folder, NoteDatabaseConnectionManager.DatabaseFileName),
+                Mode = SqliteOpenMode.ReadWriteCreate,
+            }.ToString());
+            SqliteConnection.ClearPool(fixturePool);
+            Directory.Delete(folder, recursive: true);
+        }
+
+        static void Layout()
+        {
+            Dispatcher.UIThread.RunJobs();
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
     private static async Task<(NoteTimelineViewModel Timeline, Window Window, StockAnalyzer.Avalonia.Views.Notes.NoteTimelineView View, WatchlistNode WatchlistNode)> MountViewAsync(
         string tempDir, Func<NoteRepository, Task>? seedNotesAsync = null)
     {

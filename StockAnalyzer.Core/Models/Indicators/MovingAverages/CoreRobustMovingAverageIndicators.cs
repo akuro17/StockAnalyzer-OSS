@@ -112,31 +112,7 @@ public class CoreHuberMaIndicator : CoreWindowPriceAverageIndicatorBase, IProfil
         => Compute(window, CalculatorLimits.Default.MaxExecutionOps);
 
     protected override decimal? Compute(ReadOnlySpan<decimal> window, int maxExecutionOps)
-    {
-        double[]? rented = window.Length > MathBufferLimits.StackAllocThreshold
-            ? LargeBufferPool<double>.Rent(window.Length)
-            : null;
-        try
-        {
-            Span<double> values = rented is null ? stackalloc double[window.Length] : rented.AsSpan(0, window.Length);
-            for (int i = 0; i < window.Length; i++)
-            {
-                values[i] = (double)window[i];
-            }
-
-            int effectiveOps = maxExecutionOps > 0 ? maxExecutionOps : CalculatorLimits.Default.MaxExecutionOps;
-            var budget = DslExecutionBudget.Create(effectiveOps);
-            MathResult<double> result = DslRobustStatisticsMath.HuberLocation(values, ref budget, (double)TuningK);
-            return result.IsOk ? IndicatorCalculationHelper.ToDecimalOrNull(result.Value) : null;
-        }
-        finally
-        {
-            if (rented is not null)
-            {
-                LargeBufferPool<double>.Return(rented, clearArray: false);
-            }
-        }
-    }
+        => RobustLocationWindowCalculator.Calculate(window, maxExecutionOps, TuningK, RobustLocationWindowCalculator.Kernel.Huber);
 }
 
 /// <summary>
@@ -183,31 +159,7 @@ public class CoreBiweightMaIndicator : CoreWindowPriceAverageIndicatorBase, IPro
         => Compute(window, CalculatorLimits.Default.MaxExecutionOps);
 
     protected override decimal? Compute(ReadOnlySpan<decimal> window, int maxExecutionOps)
-    {
-        double[]? rented = window.Length > MathBufferLimits.StackAllocThreshold
-            ? LargeBufferPool<double>.Rent(window.Length)
-            : null;
-        try
-        {
-            Span<double> values = rented is null ? stackalloc double[window.Length] : rented.AsSpan(0, window.Length);
-            for (int i = 0; i < window.Length; i++)
-            {
-                values[i] = (double)window[i];
-            }
-
-            int effectiveOps = maxExecutionOps > 0 ? maxExecutionOps : CalculatorLimits.Default.MaxExecutionOps;
-            var budget = DslExecutionBudget.Create(effectiveOps);
-            MathResult<double> result = DslRobustStatisticsMath.BiweightLocation(values, ref budget, (double)TuningC);
-            return result.IsOk ? IndicatorCalculationHelper.ToDecimalOrNull(result.Value) : null;
-        }
-        finally
-        {
-            if (rented is not null)
-            {
-                LargeBufferPool<double>.Return(rented, clearArray: false);
-            }
-        }
-    }
+        => RobustLocationWindowCalculator.Calculate(window, maxExecutionOps, TuningC, RobustLocationWindowCalculator.Kernel.Biweight);
 }
 
 /// <summary>

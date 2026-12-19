@@ -26,6 +26,10 @@ internal sealed class EvaluateExpressionsTool : IMcpTool
     private const int MaxInputArrayElements = 2_048;
     private const string DependencyFailedCode = "DEPENDENCY_FAILED";
 
+    // Disclosure reads the same owners as evaluation; it does not select profile-expanded limits.
+    internal static int TotalInputArrayElementsLimit => MaxInputArrayElements;
+    internal static string ArithmeticContract => $"{ArithmeticName}; {TranscendentalArithmeticName}";
+
     private static readonly string MaxTranscendentalMagnitudeText =
         IndicatorDefaultConstants.MaxDoubleToDecimalMagnitude.ToString("0.##e0", CultureInfo.InvariantCulture);
 

@@ -133,6 +133,7 @@ public class TickerSyncService : ITickerSyncService
                 model.MarkSyncing();
                 _dispatcherService.Post(static i => i.UpdateFromModel(), ivm);
 
+                int deleteLatestBarsCount = vm.DeleteLatestBarsCount;
                 var currentConfig = new SyncSessionConfig(
                     IsTimeSeriesSyncEnabled: vm.IsTimeSeriesSyncEnabled,
                     IsMetadataSyncEnabled: vm.IsMetadataSyncEnabled,
@@ -143,15 +144,22 @@ public class TickerSyncService : ITickerSyncService
                     StartSyncPeriodYears: vm.StartSyncPeriodYears,
                     IsForcePeriodDownloadEnabled: vm.IsForcePeriodDownloadEnabled,
                     IsImputeMissingMetadataEnabled: vm.IsImputeMissingMetadataEnabled
-                );
-
-                if (vm.DeleteLatestBarsCount > 0 && _marketDataProvider != null)
+                )
                 {
-                    await _marketDataProvider.DeleteLatestTickerDataAsync(symbol, vm.DeleteLatestBarsCount);
+                    TrimLatestBarsCount = vm.IsTimeSeriesSyncEnabled ? deleteLatestBarsCount : 0
+                };
+
+                if (!currentConfig.IsTimeSeriesSyncEnabled && deleteLatestBarsCount > 0 && _marketDataProvider != null)
+                {
+                    linkedCts.Token.ThrowIfCancellationRequested();
+                    int deleted = await _marketDataProvider.DeleteLatestTickerDataAsync(symbol, deleteLatestBarsCount);
                     _marketDataProvider.InvalidateMetadataCache(symbol);
                     _snapshotInvalidator?.Invalidate();
                     _timeFrameManager?.InvalidateCache(symbol);
                     _marketBreadthSeriesProvider?.ClearCache();
+                    linkedCts.Token.ThrowIfCancellationRequested();
+                    if (!currentConfig.IsMetadataSyncEnabled && deleted > 0)
+                        currentConfig = currentConfig with { PublishedTrimBarsCount = deleted };
                 }
 
                 await _pythonService.RunUpdatePipelineAsync(symbol, currentConfig, ivm.ProgressReporter, linkedCts.Token);

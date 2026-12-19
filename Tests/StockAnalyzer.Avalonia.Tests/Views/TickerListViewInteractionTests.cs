@@ -7,6 +7,7 @@ using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using CommunityToolkit.Mvvm.Messaging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -19,6 +20,7 @@ using StockAnalyzer.Core.Interfaces;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Watchlist;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace StockAnalyzer.Avalonia.Tests.Views;
 
@@ -26,6 +28,60 @@ namespace StockAnalyzer.Avalonia.Tests.Views;
 [Collection("MessengerSharedState")]
 public class TickerListViewInteractionTests
 {
+    private readonly ITestOutputHelper _output;
+
+    public TickerListViewInteractionTests(ITestOutputHelper output) => _output = output;
+
+    [AvaloniaFact]
+    public void QuickFilterStatusIsBoundBelowTheInputAndAboveTheGridWithoutTakingFocus()
+    {
+        using var vm = StockAnalyzer.Avalonia.Tests.ViewModels.TickerListViewModelTests.CreateViewModel(
+            new Mock<StockAnalyzer.Core.Services.IMarketDataProvider>().Object,
+            new StockAnalyzer.Avalonia.Tests.Services.SynchronousDispatcherService(), new StrongReferenceMessenger());
+        var view = new StockAnalyzer.Avalonia.Views.TickerListView { DataContext = vm };
+        var window = new Window { Content = view, Width = 530, Height = 475 };
+        try
+        {
+            window.Show();
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            Dispatcher.UIThread.RunJobs();
+            var box = view.FindControl<AutoCompleteBox>("TickerTagFilterBox")!;
+            var grid = view.FindControl<TreeDataGrid>("MainGrid")!;
+            var status = view.FindControl<TextBlock>("TickerTagFilterStatus")!;
+            Assert.NotNull(box);
+            Assert.NotNull(grid);
+            Assert.NotNull(status);
+            Assert.False(status.IsVisible);
+            Assert.Equal(global::Avalonia.Media.TextWrapping.Wrap, status.TextWrapping);
+            Assert.False(status.Focusable);
+
+            box.ApplyTemplate();
+            var textBox = box.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "PART_TextBox");
+            Assert.True(textBox.Focus());
+            foreach (var outcome in new[] { QuickFilterOutcome.NoMatches, QuickFilterOutcome.QueryRejected, QuickFilterOutcome.Failed })
+            {
+                vm.TickerTagFilter.SetSearchPresentation(QuickFilterState.Idle, outcome);
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+                Dispatcher.UIThread.RunJobs();
+                Assert.True(status.IsVisible);
+                Assert.Equal(vm.TickerTagFilter.StatusText, status.Text);
+                Assert.False(string.IsNullOrWhiteSpace(status.Text));
+                Assert.True(textBox.IsFocused);
+                var boxBottom = box.TranslatePoint(new global::Avalonia.Point(0, box.Bounds.Height), window)!.Value.Y;
+                var statusTop = status.TranslatePoint(default, window)!.Value.Y;
+                var gridTop = grid.TranslatePoint(default, window)!.Value.Y;
+                Assert.True(status.Bounds.Width > 0 && status.Bounds.Height > 0);
+                Assert.True(boxBottom <= statusTop && statusTop + status.Bounds.Height <= gridTop);
+                _output.WriteLine($"{outcome}: {status.Text}; boxBottom={boxBottom}; statusTop={statusTop}; status={status.Bounds.Width}x{status.Bounds.Height}; gridTop={gridTop}; focused={textBox.IsFocused}");
+            }
+            vm.TickerTagFilter.SetSearchPresentation(QuickFilterState.Idle, QuickFilterOutcome.Matches);
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(status.IsVisible);
+            Assert.True(textBox.IsFocused);
+        }
+        finally { window.Close(); }
+    }
+
     [AvaloniaFact]
     public void TickerTagFilter_TextStaysSynchronizedAcrossViewModelAndView()
     {

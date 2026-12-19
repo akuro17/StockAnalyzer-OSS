@@ -60,7 +60,7 @@ public interface INoteExternalWriteService
 
     Task<NoteWriteResult> SoftDeleteAsync(Guid id, string expectedRevision, string? clientName, CancellationToken ct = default);
 
-    /// <summary>True when the Note was created through this service. False when the database is absent or too old to record it.</summary>
+    /// <summary>True when the current Notes schema records a create through this service. False when the database is absent or its schema is not the current version.</summary>
     /// <exception cref="DataUnavailableException">The database cannot be read now.</exception>
     Task<bool> IsExternallyCreatedAsync(Guid id, CancellationToken ct = default);
 }
@@ -88,6 +88,9 @@ public sealed class NoteExternalWriteService : INoteExternalWriteService, INoteB
     private readonly NotesDatabaseLocation _location;
     private readonly NoteWriteSettings _settings;
     private readonly ILogger<NoteExternalWriteService> _logger;
+
+    // Test-only scheduling seam for one read; does not expose the connection or transaction.
+    internal Func<CancellationToken, Task>? AfterOwnershipVersionReadAsync { get; set; }
 
     public NoteExternalWriteService(NotesDatabaseLocation location, NoteWriteSettings settings, ILogger<NoteExternalWriteService>? logger = null)
     {
@@ -213,12 +216,19 @@ public sealed class NoteExternalWriteService : INoteExternalWriteService, INoteB
         try
         {
             await using var connection = await OpenReadOnlyAsync(ct).ConfigureAwait(false);
-            if (await NoteSchemaInitializer.GetUserVersionAsync(connection, null, ct).ConfigureAwait(false) < NoteSchemaInitializer.CurrentSchemaVersion)
+            // Both reads must describe one snapshot even if a separate process commits a schema
+            // change in between. A deferred transaction on this read-only handle takes no writer slot.
+            await using var snapshot = connection.BeginTransaction(deferred: true);
+            if (await NoteSchemaInitializer.GetUserVersionAsync(connection, snapshot, ct).ConfigureAwait(false) != NoteSchemaInitializer.CurrentSchemaVersion)
             {
                 return false;
             }
 
-            return await IsCreatedHereAsync(connection, null, id, ct).ConfigureAwait(false);
+            if (AfterOwnershipVersionReadAsync is { } afterVersion)
+                await afterVersion(ct).ConfigureAwait(false);
+
+            ct.ThrowIfCancellationRequested();
+            return await IsCreatedHereAsync(connection, snapshot, id, ct).ConfigureAwait(false);
         }
         catch (Exception error) when (error is SqliteException or IOException or UnauthorizedAccessException)
         {

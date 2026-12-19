@@ -26,6 +26,13 @@ public sealed record GroupMembers(
 public interface ITickerGroupResolver
 {
     Task<GroupMembers> ResolveAsync(Guid groupId, int maxFilterEvaluationSymbols, CancellationToken cancellationToken = default);
+    Task<GroupMembers> ResolveSavedAsync(Guid groupId, int maxFilterEvaluationSymbols, CancellationToken cancellationToken = default)
+        => ResolveAsync(groupId, maxFilterEvaluationSymbols, cancellationToken);
+}
+
+public sealed class InvalidSavedTickerGroupException(SavedFilterRefusal refusal) : Exception(refusal.Describe())
+{
+    public SavedFilterRefusal Refusal { get; } = refusal;
 }
 
 /// <summary>
@@ -49,7 +56,13 @@ public sealed class TickerGroupResolver : ITickerGroupResolver
         _workspaceSource = workspaceSource ?? throw new ArgumentNullException(nameof(workspaceSource));
     }
 
-    public async Task<GroupMembers> ResolveAsync(Guid groupId, int maxFilterEvaluationSymbols, CancellationToken cancellationToken = default)
+    public Task<GroupMembers> ResolveAsync(Guid groupId, int maxFilterEvaluationSymbols, CancellationToken cancellationToken = default)
+        => ResolveCoreAsync(groupId, maxFilterEvaluationSymbols, strict: false, cancellationToken);
+
+    public Task<GroupMembers> ResolveSavedAsync(Guid groupId, int maxFilterEvaluationSymbols, CancellationToken cancellationToken = default)
+        => ResolveCoreAsync(groupId, maxFilterEvaluationSymbols, strict: true, cancellationToken);
+
+    private async Task<GroupMembers> ResolveCoreAsync(Guid groupId, int maxFilterEvaluationSymbols, bool strict, CancellationToken cancellationToken)
     {
         if (maxFilterEvaluationSymbols <= 0)
         {
@@ -58,8 +71,8 @@ public sealed class TickerGroupResolver : ITickerGroupResolver
 
         IReadOnlyStockAnalyzerGateway gateway = _gateway.Value;
         var workspaceSettings = await _workspaceSource.LoadAsync(cancellationToken).ConfigureAwait(false);
-        var registry = await gateway.GetAvailableTickersAsync(cancellationToken).ConfigureAwait(false);
-
+        IReadOnlyList<string> registry = strict
+            ? Array.Empty<string>() : await gateway.GetAvailableTickersAsync(cancellationToken).ConfigureAwait(false);
         var tree = TickerGroupTree.Build(workspaceSettings, registry, TickerGroupTree.DefaultMaxDepth);
         var nodeMap = tree.Nodes.ToDictionary(n => n.Id);
 
@@ -68,6 +81,23 @@ public sealed class TickerGroupResolver : ITickerGroupResolver
             throw new GroupNotFoundException(groupId);
         }
 
+        Dictionary<Guid, FilterSettings>? admitted = null;
+        if (strict)
+        {
+            admitted = new();
+            Guid candidate = groupId;
+            while (nodeMap.TryGetValue(candidate, out TickerGroupNodeInfo? node) && node.Kind == TickerGroupKind.Filter)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (admitted.ContainsKey(candidate)) throw new InvalidOperationException($"Cycle detected in ticker group tree at group '{candidate}'.");
+                var admission = FilterRuleValidator.AdmitSaved(candidate, node.Name, node.Rules);
+                if (admission.Refusal is { } refusal) throw new InvalidSavedTickerGroupException(refusal);
+                admitted.Add(candidate, admission.Snapshot!);
+                candidate = node.ParentId ?? TickerGroupIds.AllTickers;
+            }
+        }
+
+        if (strict) registry = await gateway.GetAvailableTickersAsync(cancellationToken).ConfigureAwait(false);
         var registrySet = new HashSet<string>(registry, StringComparer.OrdinalIgnoreCase);
         var resolvedCache = new Dictionary<Guid, GroupMembers>();
         var visiting = new HashSet<Guid>();
@@ -96,7 +126,10 @@ public sealed class TickerGroupResolver : ITickerGroupResolver
             {
                 if (node.Kind != TickerGroupKind.Filter)
                 {
-                    var rawMembers = node.Members ?? Array.Empty<string>();
+                    // Only the All Tickers root depends on the registry at tree construction time.
+                    var rawMembers = strict && node.Kind == TickerGroupKind.AllTickers
+                        ? (TickerGroupTree.Build(null, registry).Nodes[0].Members ?? Array.Empty<string>())
+                        : (node.Members ?? Array.Empty<string>());
                     var registered = rawMembers
                         .Where(registrySet.Contains)
                         .OrderBy(s => s, StringComparer.Ordinal)
@@ -112,7 +145,8 @@ public sealed class TickerGroupResolver : ITickerGroupResolver
                     var parentGroup = await ResolveNodeAsync(parentId).ConfigureAwait(false);
                     var parentSymbols = parentGroup.Symbols;
 
-                    var unknownRuleFields = CollectUnknownRuleFields(node.Rules);
+                    IReadOnlyList<FilterRule>? rules = admitted is null ? node.Rules : admitted[id].Rules;
+                    var unknownRuleFields = admitted is null ? CollectUnknownRuleFields(rules) : Array.Empty<string>();
 
                     // Cap check before reading per-symbol data (cumulative across all evaluated filter nodes)
                     long projectedEvaluations = cumulativeEvaluatedSymbols + parentSymbols.Count;
@@ -129,7 +163,7 @@ public sealed class TickerGroupResolver : ITickerGroupResolver
                         return emptyResult;
                     }
 
-                    if (node.Rules == null || node.Rules.Count == 0)
+                    if (rules == null || rules.Count == 0)
                     {
                         var allParent = new GroupMembers(parentSymbols, 0, unknownRuleFields, TickerGroupKind.Filter);
                         resolvedCache[id] = allParent;
@@ -138,7 +172,7 @@ public sealed class TickerGroupResolver : ITickerGroupResolver
 
                     cumulativeEvaluatedSymbols = projectedEvaluations;
 
-                    var matchedSorted = (await evaluator.FilterAsync(parentSymbols, node.Rules, cancellationToken).ConfigureAwait(false)).ToList();
+                    var matchedSorted = (await evaluator.FilterAsync(parentSymbols, rules, cancellationToken).ConfigureAwait(false)).ToList();
                     var filterResult = new GroupMembers(matchedSorted, 0, unknownRuleFields, TickerGroupKind.Filter);
                     resolvedCache[id] = filterResult;
                     return filterResult;

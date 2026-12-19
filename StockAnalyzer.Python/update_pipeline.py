@@ -4,7 +4,11 @@ import subprocess
 import logging
 import argparse
 import threading
-from symbol_validator import is_well_formed_ticker
+import tempfile
+import uuid
+import json
+from sync_outcome import (add_report_arguments, read_report, write_report, result_entry, load_config_tickers,
+                          market_roots, request_targets, split_sync_targets, validate_forced_metadata_scope, validate_stage_owner, STAGE_CHILD_PID)
 from user_series_guard import split_user_series, warn_protected
 
 # Setup Logging
@@ -24,7 +28,8 @@ def _terminate_process_tree(process):
         pass
 
 
-def run_script(script_name, start_progress, end_progress, ticker=None, extra_args=None, timeout_seconds=None):
+def run_script(script_name, start_progress, end_progress, ticker=None, extra_args=None, timeout_seconds=None, terminal=None,
+               child_pid_path=None):
     """
     Runs a python script and reports progress based on the range provided.
     Enforces an optional wall-clock timeout across stdout streaming and process exit.
@@ -58,6 +63,10 @@ def run_script(script_name, start_progress, end_progress, ticker=None, extra_arg
             bufsize=1
         )
 
+        if child_pid_path is not None:
+            with open(child_pid_path, "x", encoding="ascii") as stream:
+                stream.write(str(process.pid))
+
         if timeout_seconds is not None:
             def _on_timeout():
                 timed_out.set()
@@ -90,6 +99,15 @@ def run_script(script_name, start_progress, end_progress, ticker=None, extra_arg
             logging.error(f"Timeout running {script_name} after {timeout_seconds}s.")
             return False
 
+        if terminal is not None:
+            path, invocation, targets = terminal
+            document = read_report(path, invocation, targets, process.returncode)
+            if any(r["status"] not in ("Published", "NoUpdate", "Protected", "RejectedInvalidVendorData") for r in document["results"]):
+                raise ValueError("Non-daily outcome from the daily child")
+            if process.returncode == 0:
+                print(f"PROGRESS:{end_progress}", flush=True)
+            return document
+
         if process.returncode != 0:
             logging.error(f"Error running {script_name}. See logs above for details.")
             return False
@@ -109,6 +127,12 @@ def run_script(script_name, start_progress, end_progress, ticker=None, extra_arg
         logging.error(f"Timeout waiting for {script_name} after {timeout_seconds}s.")
         return False
     except Exception as e:
+        if process is not None:
+            _terminate_process_tree(process)
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
         logging.error(f"Execution failed for {script_name}: {e}")
         return False
     finally:
@@ -131,26 +155,88 @@ def main():
     parser.add_argument("--full-history", action="store_true", help="Download max period if no existing data.")
     parser.add_argument("--force-period", action="store_true", help="Force download anew within lookback period range without incremental sync.")
     parser.add_argument("--timeout", type=float, default=None, help="Optional per-step timeout in seconds.")
+    parser.add_argument("--trim-latest-bars", type=int, default=0)
+    add_report_arguments(parser)
     args = parser.parse_args()
+    validate_stage_owner(parser, args)
+    if bool(args.result_path) != bool(args.invocation_id):
+        parser.error("result path and invocation ID must be paired")
+    if args.trim_latest_bars < 0:
+        parser.error("--trim-latest-bars must be non-negative")
 
     if args.timeout is not None and args.timeout <= 0:
         parser.error("--timeout must be positive.")
 
-    if args.ticker:
-        for t in args.ticker.split(","):
-            if not is_well_formed_ticker(t):
-                logging.error(f"Invalid ticker in --ticker: {t!r}")
-                sys.exit(1)
+    try:
+        config_path = os.path.join(os.path.dirname(__file__), "tickers.json")
+        targets = request_targets(args.ticker, lambda: load_config_tickers(config_path), args.targets_path,
+                                  args.result_path, args.invocation_id)
+        daily_root, default_metadata_root = market_roots(__file__)
+        if not args.skip_daily:
+            kept, protected = split_sync_targets(targets, daily_root, default_metadata_root if args.force_metadata else None)
+            if args.force_metadata:
+                validate_forced_metadata_scope(args.ticker, kept)
+    except (ValueError, OSError) as e:
+        parser.error(str(e))
 
-        # An imported user series is never a sync target. When nothing else was asked for the pipeline has nothing to do and succeeds. The pipeline knows no data folder, so it judges by the reserved prefix (the registry lists only prefixed symbols); the scripts it starts read the registry themselves.
-        kept, protected = split_user_series([t for t in args.ticker.split(",") if t.strip()])
+    if not args.skip_daily:
         warn_protected("update_pipeline.py", protected)
-        if protected:
-            if not kept:
-                print("PROGRESS:100")
-                sys.stdout.flush()
-                return
-            args.ticker = ",".join(kept)
+        if not kept:
+            if args.result_path:
+                write_report(args.result_path, args.invocation_id, targets, [result_entry(t, "Protected") for t in targets])
+            print("PROGRESS:100", flush=True)
+            return
+        print("PROGRESS:0", flush=True)
+        # If C# supplied an invocation-owned path, all child report stages live underneath it.
+        caller_dir = os.path.dirname(os.path.abspath(args.result_path)) if args.result_path else None
+        with tempfile.TemporaryDirectory(prefix="sa-daily-result-", dir=caller_dir) as private:
+            child_path = os.path.join(private, "result.json")
+            child_targets = os.path.join(private, "targets.json")
+            child_scope = kept if args.ticker is not None else targets
+            with open(child_targets, "w", encoding="utf-8") as stream:
+                json.dump(child_scope, stream)
+            invocation = args.invocation_id if args.stage_reservation else uuid.uuid4().hex
+            daily_args = ["--result-path", child_path, "--invocation-id", invocation, "--targets-path", child_targets,
+                          "--start-period", str(args.start_period), "--trim-latest-bars", str(args.trim_latest_bars)]
+            for flag, enabled in (("--full-history", args.full_history), ("--force-period", args.force_period),
+                                  ("--force-metadata", args.force_metadata), ("--impute-missing", args.impute_missing)):
+                if enabled:
+                    daily_args.append(flag)
+            if args.delay is not None:
+                daily_args.extend(["--delay", str(args.delay)])
+            if args.stage_reservation:
+                daily_args.extend(["--stage-reservation", args.stage_reservation])
+            # Config stays an unbounded file snapshot. Only an explicit request is passed as ticker text.
+            child_ticker = ",".join(kept) if args.ticker is not None else None
+            ownership = {} if args.stage_reservation is None else {
+                "child_pid_path": os.path.join(os.path.dirname(args.stage_reservation), STAGE_CHILD_PID)}
+            document = run_script("update_daily.py", 15, 100, child_ticker, daily_args, timeout_seconds=args.timeout,
+                                  terminal=(child_path, invocation, child_scope), **ownership)
+            if not isinstance(document, dict):
+                raise SystemExit(1)
+            by_symbol = {r["symbol"]: r for r in document["results"]}
+            if args.ticker is not None:
+                by_symbol.update((t, result_entry(t, "Protected")) for t in protected)
+            results = [by_symbol[t] for t in targets]
+            if args.result_path:
+                write_report(args.result_path, args.invocation_id, targets, results)
+            if any(r["status"] == "RejectedInvalidVendorData" for r in results):
+                raise SystemExit(1)
+            logging.info("Pipeline completed successfully.")
+            print("PROGRESS:100", flush=True)
+            return
+
+    # Independent no-daily route retains its historical metadata/protection behavior.
+    # An omitted --ticker was never expanded into the Daily config for the standalone metadata command.
+    kept, protected = split_user_series(targets) if args.ticker is not None else (targets, [])
+    warn_protected("update_pipeline.py", protected)
+    if protected and not kept:
+        if args.result_path:
+            write_report(args.result_path, args.invocation_id, targets, [result_entry(t, "Protected") for t in targets])
+        print("PROGRESS:100", flush=True)
+        return
+    if args.ticker:
+        args.ticker = ",".join(kept)
 
     print("PROGRESS:0")
     sys.stdout.flush()
@@ -164,30 +250,11 @@ def main():
             logging.error("Pipeline failed at update_metadata.py")
             sys.exit(1)
 
-    # Step 2: Update Daily Data (10% -> 100%)
-    # Weekly and monthly timeframes are generated authoritatively in C# (TimeFrameParquetGenerator).
-    daily_failed = False
-    if not args.skip_daily:
-        daily_extra_args = []
-        if args.delay is not None:
-            daily_extra_args.extend(["--delay", str(args.delay)])
-        if args.start_period:
-            daily_extra_args.extend(["--start-period", str(args.start_period)])
-        if args.full_history:
-            daily_extra_args.append("--full-history")
-        if args.force_period:
-            daily_extra_args.append("--force-period")
+    logging.info("Skipping update_daily.py as requested by --skip-daily")
 
-        if not run_script("update_daily.py", 15, 100, args.ticker, daily_extra_args, timeout_seconds=args.timeout):
-            logging.error("update_daily.py failed")
-            daily_failed = True
-    else:
-        logging.info("Skipping update_daily.py as requested by --skip-daily")
-
-    if daily_failed:
-        logging.error("Pipeline failed at update_daily.py")
-        sys.exit(1)
-
+    if args.result_path:
+        write_report(args.result_path, args.invocation_id, targets,
+                     [result_entry(t, "Protected" if t in protected else "MetadataOnly" if args.force_metadata else "NothingToDo") for t in targets])
     logging.info("Pipeline completed successfully.")
     print("PROGRESS:100")
     sys.stdout.flush()

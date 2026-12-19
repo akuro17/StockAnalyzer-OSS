@@ -10,6 +10,7 @@ using StockAnalyzer.Avalonia.Tests.Services;
 using StockAnalyzer.Avalonia.Tests.TestHelpers;
 using StockAnalyzer.Avalonia.ViewModels;
 using StockAnalyzer.Avalonia.ViewModels.TickerList;
+using StockAnalyzer.Avalonia.ViewModels.Watchlist;
 using StockAnalyzer.Core.Interfaces;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Services;
@@ -21,9 +22,9 @@ namespace StockAnalyzer.Avalonia.Tests.ViewModels;
 [Collection("LocalizationSharedState")]
 public sealed class TickerListViewModelEditFilterTests
 {
-    private static TickerListViewModel CreateViewModel(IDialogService dialog)
+    private static TickerListViewModel CreateViewModel(IDialogService dialog, Mock<IMarketDataProvider>? market = null)
     {
-        var market = new Mock<IMarketDataProvider>();
+        market ??= new Mock<IMarketDataProvider>();
         var viewModel = new TickerListViewModel(
             marketDataProvider: market.Object,
             pythonService: new Mock<IPythonService>().Object,
@@ -55,4 +56,34 @@ public sealed class TickerListViewModelEditFilterTests
         Assert.NotSame(rule, restored);
         Assert.All(typeof(FilterRule).GetProperties(), property => Assert.Equal(property.GetValue(rule), property.GetValue(restored)));
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InvalidSelectedFilterClearsRowsBeforeDailyHydrationAndClearsNoticeOnReplacement(bool nested)
+    {
+        LocalizationManager.Instance.Initialize("en");
+        var market = new Mock<IMarketDataProvider>();
+        using var viewModel = CreateViewModel(new Mock<IDialogService>().Object, market);
+        viewModel.DisplayItems.Add(new WatchlistItemViewModel("OLD", "OLD", "", "", 0, 0, 0, 0, 0, 0, 0));
+        var refused = new FilterNode(new FilterSettings { Name = "BadFilter", Rules = new() {
+            new FilterRule { Field = "Close", Operator = "nonsense", Value = "20" } } });
+        viewModel.Groups.Add(refused);
+        var selected = refused;
+        if (nested)
+        {
+            selected = new FilterNode(new FilterSettings { Name = "Child", ParentId = AllTickersNode.StaticId });
+            refused.Children!.Add(selected);
+        }
+        viewModel.SelectedNode = selected;
+        await viewModel.FilterRowLoad;
+        Assert.Empty(viewModel.DisplayItems);
+        Assert.True(viewModel.HasSavedFilterNotice);
+        Assert.Contains("BadFilter", viewModel.SavedFilterNotice);
+        Assert.Contains("nonsense", viewModel.SavedFilterNotice);
+        market.Verify(m => m.GetTickersDataAsync(It.IsAny<string>(), It.IsAny<StockAnalyzer.Core.Models.TimeFrame>()), Times.Never());
+        viewModel.SelectedNode = null;
+        Assert.False(viewModel.HasSavedFilterNotice);
+    }
+
 }

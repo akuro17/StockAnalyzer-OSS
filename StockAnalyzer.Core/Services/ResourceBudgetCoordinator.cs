@@ -81,7 +81,7 @@ public sealed class ResourceBudgetCoordinator : IResourceBudgetCoordinator, IDis
             ObjectDisposedException.ThrowIf(_disposed, this);
 
             long ceiling = ComputeCeilingLocked();
-            if (estimatedBytes > ceiling || _reservedBytes + estimatedBytes > ceiling)
+            if (!FitsRemainingCapacityLocked(estimatedBytes, ceiling))
             {
                 lease = null;
                 return false;
@@ -123,7 +123,7 @@ public sealed class ResourceBudgetCoordinator : IResourceBudgetCoordinator, IDis
                     ceiling);
             }
 
-            if (_waiters.Count == 0 && _reservedBytes + estimatedBytes <= ceiling)
+            if (_waiters.Count == 0 && FitsRemainingCapacityLocked(estimatedBytes, ceiling))
             {
                 _reservedBytes += estimatedBytes;
                 return new ValueTask<IDisposable>(new BudgetLease(this, estimatedBytes));
@@ -193,7 +193,7 @@ public sealed class ResourceBudgetCoordinator : IResourceBudgetCoordinator, IDis
                 continue;
             }
 
-            if (_reservedBytes + head.Bytes > ceiling)
+            if (!FitsRemainingCapacityLocked(head.Bytes, ceiling))
             {
                 break;
             }
@@ -217,6 +217,10 @@ public sealed class ResourceBudgetCoordinator : IResourceBudgetCoordinator, IDis
             }
         }
     }
+
+    // Active leases survive profile shrink. Check subtraction only after ruling out an already exceeded ceiling.
+    private bool FitsRemainingCapacityLocked(long estimatedBytes, long ceiling)
+        => _reservedBytes <= ceiling && estimatedBytes <= ceiling - _reservedBytes;
 
     private long ComputeCeilingLocked()
     {

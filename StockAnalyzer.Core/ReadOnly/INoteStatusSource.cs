@@ -9,7 +9,8 @@ public sealed record NoteDatabaseStatus(
     long ActiveNoteCount,
     long TrashedNoteCount,
     long PendingExternalChangeCount,
-    long LatestJournalSeq);
+    long LatestJournalSeq,
+    bool ChronologicalIndexesReady = false);
 
 /// <summary>Read-only diagnostic status of the Ticker Notes database (never creates or migrates anything).</summary>
 public interface INoteStatusSource

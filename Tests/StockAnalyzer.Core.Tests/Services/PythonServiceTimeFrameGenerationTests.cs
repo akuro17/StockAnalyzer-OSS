@@ -1,9 +1,21 @@
+#nullable enable
 using System;
 using System.Collections.Generic;
+using System.Data.Common;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Linq;
+using System.Text.Json;
+using System.Security.Cryptography;
+using System.Runtime.InteropServices;
+using Xunit.Abstractions;
+using Microsoft.Extensions.Options;
+using Moq;
+using StockAnalyzer.Core.Interfaces;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Services;
+using StockAnalyzer.Core.Services.UserSeries;
 using StockAnalyzer.Core.Tests.TestHelpers;
 using Xunit;
 
@@ -11,10 +23,12 @@ namespace StockAnalyzer.Core.Tests.Services;
 
 /// <summary>
 /// The weekly and monthly files are read by the screener, scatter plot, backtest and training, so a failed generation after the daily update must reach
-/// the sync result (the sync item turns to Error). Only the decision is tested here; no Python process is started.
+/// the sync result (the sync item turns to Error). No Python process is started; guarded routing uses isolated real Parquet fixtures.
 /// </summary>
 public sealed class PythonServiceTimeFrameGenerationTests
 {
+    private readonly ITestOutputHelper _output;
+    public PythonServiceTimeFrameGenerationTests(ITestOutputHelper output) => _output = output;
     private sealed class FakeGenerator : ITimeFrameParquetGenerator
     {
         private readonly Func<string?, CancellationToken, int> _generate;
@@ -92,5 +106,376 @@ public sealed class PythonServiceTimeFrameGenerationTests
         await using var service = CreateService(new FakeGenerator((_, token) => { token.ThrowIfCancellationRequested(); return 0; }));
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.GenerateTimeFramesAsync("AAA", null, cts.Token));
+    }
+
+    private sealed class IsolatedParquet : IDisposable
+    {
+        private readonly DirectoryInfo _root;
+        private readonly bool _retain;
+        private readonly ITestOutputHelper? _output;
+        internal IOptions<MarketDataSettings> Settings { get; }
+        internal string Root => _root.FullName;
+        internal DuckDBConnectionManager Db { get; } = new();
+        internal TimeFrameParquetGenerator Generator { get; }
+        internal static readonly CandleData[] Bars =
+        {
+            new(new DateTime(2026, 1, 6), 10, 13, 9, 12, 42),
+            new(new DateTime(2026, 1, 7), 12, 15, 11, 14, 58)
+        };
+
+        internal IsolatedParquet(ITestOutputHelper? output = null)
+        {
+            _output = output;
+            string? evidenceRoot = Environment.GetEnvironmentVariable("SA_L10_EVIDENCE_ROOT");
+            _retain = !string.IsNullOrEmpty(evidenceRoot);
+            _root = Directory.CreateDirectory(Path.Combine(evidenceRoot ?? Path.GetTempPath(), "sa-l10-vendor-sweep-" + Guid.NewGuid().ToString("N")));
+            var paths = new MarketDataSettings
+            {
+                DailyDataPath = _root.CreateSubdirectory("Daily").FullName,
+                WeeklyDataPath = _root.CreateSubdirectory("Weekly").FullName,
+                MonthlyDataPath = _root.CreateSubdirectory("Monthly").FullName
+            };
+            Settings = Options.Create(paths);
+            Generator = new TimeFrameParquetGenerator(Db, Settings);
+            Evidence("runtime", new { RuntimeInformation.FrameworkDescription, Version = Environment.Version.ToString(), Environment.ProcessId,
+                Core = typeof(TimeFrameParquetGenerator).Assembly.Location, CoreSha256 = Hash(typeof(TimeFrameParquetGenerator).Assembly.Location),
+                Test = GetType().Assembly.Location, TestSha256 = Hash(GetType().Assembly.Location) });
+        }
+
+        internal static string Hash(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
+        internal void Evidence(string name, object data)
+        {
+            string json = JsonSerializer.Serialize(new { name, data });
+            File.AppendAllText(Path.Combine(Root, "evidence.jsonl"), json + Environment.NewLine);
+            _output?.WriteLine(json);
+            _output?.WriteLine("Fixture root: " + Root);
+        }
+
+        internal async Task AssertExactFilesAndReaderAsync(string symbol, CandleData dailyExpected)
+        {
+            var readerService = new ParquetDataService(Db, Settings);
+            foreach (var (frame, directory, date) in new[] { (TimeFrame.W1, "Weekly", new DateTime(2026, 1, 5, 0, 0, 0, DateTimeKind.Utc)),
+                (TimeFrame.MN1, "Monthly", new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc)) })
+            {
+                var expected = dailyExpected with { Timestamp = date };
+                using (var lease = await Db.AcquireLockAsync("L10F01SyncReadback"))
+                {
+                    using var command = ((DbConnection)Db.GetConnection()).CreateCommand();
+                    command.CommandText = $"SELECT * FROM read_parquet('{ParquetMarketDataProvider.FormatDuckDbPath(PathFor(directory, symbol))}') ORDER BY date";
+                    using var reader = await command.ExecuteReaderAsync();
+                    Assert.Equal(new[] { "date", "open", "high", "low", "close", "volume" }, Enumerable.Range(0, reader.FieldCount).Select(reader.GetName));
+                    Assert.True(await reader.ReadAsync());
+                    var actual = new CandleData(DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc), Convert.ToDecimal(reader.GetValue(1)),
+                        Convert.ToDecimal(reader.GetValue(2)), Convert.ToDecimal(reader.GetValue(3)), Convert.ToDecimal(reader.GetValue(4)), reader.GetInt64(5));
+                    Evidence("sync-comparison", new { symbol, frame, expected, actual, tolerance = 0,
+                        difference = new { DateTicks = (actual.Timestamp - expected.Timestamp).Ticks, Open = actual.Open - expected.Open,
+                            High = actual.High - expected.High, Low = actual.Low - expected.Low, Close = actual.Close - expected.Close, Volume = actual.Volume - expected.Volume } });
+                    Assert.Equal(expected, actual);
+                    Assert.False(await reader.ReadAsync());
+                }
+                var normal = await readerService.LoadCandlesAsync(symbol, frame, 0, true);
+                Evidence("sync-normal-reader", new { symbol, frame, rows = normal });
+                Assert.Equal(new[] { expected }, normal);
+            }
+        }
+        internal string PathFor(string frame, string symbol) => Path.Combine(_root.FullName, frame, $"{symbol}.parquet");
+
+        internal async Task WriteDailyAsync(string symbol, IReadOnlyList<CandleData>? bars = null)
+        {
+            using (await Db.AcquireLockAsync("L10FixtureDaily"))
+                await TimeFrameParquetGenerator.WriteTimeFrameParquetAsync((DbConnection)Db.GetConnection(), bars ?? Bars, TimeFrame.D1,
+                    PathFor("Daily", symbol), CancellationToken.None);
+        }
+
+        internal async Task AssertDerivedValuesAsync(string symbol)
+        {
+            foreach (var (frame, periodStart) in new[] { ("Weekly", new DateTime(2026, 1, 5)), ("Monthly", new DateTime(2026, 1, 1)) })
+            {
+                using var lease = await Db.AcquireLockAsync("L10FixtureVerify");
+                using var command = ((DbConnection)Db.GetConnection()).CreateCommand();
+                string path = PathFor(frame, symbol).Replace('\\', '/').Replace("'", "''", StringComparison.Ordinal);
+                command.CommandText = $"SELECT date, open, high, low, close, volume FROM read_parquet('{path}')";
+                using var reader = await command.ExecuteReaderAsync();
+                Assert.True(await reader.ReadAsync());
+                Assert.Equal(periodStart, reader.GetDateTime(0));
+                Assert.Equal(10f, reader.GetFloat(1));
+                Assert.Equal(15f, reader.GetFloat(2));
+                Assert.Equal(9f, reader.GetFloat(3));
+                Assert.Equal(14f, reader.GetFloat(4));
+                Assert.Equal(100L, reader.GetInt64(5));
+                Assert.False(await reader.ReadAsync());
+            }
+        }
+
+        public void Dispose()
+        {
+            Db.Dispose();
+            Evidence("final-files", Directory.GetFiles(Root, "*", SearchOption.AllDirectories).Where(p => Path.GetFileName(p) != "evidence.jsonl")
+                .Select(p => new { Path = p, Sha256 = Hash(p) }));
+            if (!_retain) _root.Delete(recursive: true);
+        }
+    }
+
+    private static PythonSyncReport Terminal(params (string Symbol, string Status)[] outcomes)
+        => new(Array.ConvertAll(outcomes, outcome => new PythonSyncEntry(outcome.Symbol, outcome.Status, 0, Array.Empty<string>())));
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task GuardedOmnibus_VisitsLegacySortedScope_ProtectsRequestedAndIndependentUserSeries(bool protectedInReport, bool metadataOnly)
+    {
+        using var fixture = new IsolatedParquet();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await fixture.WriteDailyAsync("ZZVENDOR");
+        await fixture.WriteDailyAsync("AAA");
+        var protectedSymbols = new[] { "LEGACYUSER", "USR-X" };
+        byte[] corruptDaily = { 0x11, 0x22, 0x33 };
+        byte[] weeklySentinel = { 0x41, 0x42 };
+        byte[] monthlySentinel = { 0x51, 0x52 };
+        foreach (string symbol in protectedSymbols)
+        {
+            // A per-file DuckDB read of this malformed Daily fixture would fail the whole generation.
+            File.WriteAllBytes(fixture.PathFor("Daily", symbol), corruptDaily);
+            File.WriteAllBytes(fixture.PathFor("Weekly", symbol), weeklySentinel);
+            File.WriteAllBytes(fixture.PathFor("Monthly", symbol), monthlySentinel);
+        }
+
+        var registry = new Mock<IUserSeriesRegistryReader>(MockBehavior.Strict);
+        registry.Setup(r => r.GetSymbolsAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new[] { "LEGACYUSER" });
+        var realGuard = new UserSeriesGuard(registry.Object);
+        var visits = new List<string>();
+        var guard = new Mock<IUserSeriesGuard>(MockBehavior.Strict);
+        guard.Setup(g => g.IsUserSeriesAsync(It.IsAny<string?>(), deadline.Token))
+            .Returns(async (string? symbol, CancellationToken token) =>
+            {
+                visits.Add(symbol!);
+                // An async guard that can acquire this lock proves caller did not hold it while checking.
+                using var lease = await fixture.Db.AcquireLockAsync("L10FixtureGuard", token);
+                return await realGuard.IsUserSeriesAsync(symbol, token);
+            });
+        await using var service = new PythonService(new PythonIpcTestSettingsBase(), timeframeGenerator: fixture.Generator, userSeriesGuard: guard.Object);
+        var terminal = protectedInReport
+            ? Terminal(("AAA", "Published"), ("USR-X", "Protected"))
+            : Terminal(("AAA", metadataOnly ? "MetadataOnly" : "Published"));
+        await service.CompleteUpdateOutcomeAsync(terminal, null, null, deadline.Token);
+
+        Assert.Equal(new[] { "AAA", "LEGACYUSER", "USR-X", "ZZVENDOR" }, visits);
+        await fixture.AssertDerivedValuesAsync("AAA");
+        await fixture.AssertDerivedValuesAsync("ZZVENDOR");
+        foreach (string symbol in protectedSymbols)
+        {
+            Assert.Equal(corruptDaily, File.ReadAllBytes(fixture.PathFor("Daily", symbol)));
+            Assert.Equal(weeklySentinel, File.ReadAllBytes(fixture.PathFor("Weekly", symbol)));
+            Assert.Equal(monthlySentinel, File.ReadAllBytes(fixture.PathFor("Monthly", symbol)));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GuardErrorOrCancellationAfterAwait_NeverFallsBackToUnfilteredSweep(bool cancel)
+    {
+        using var fixture = new IsolatedParquet();
+        using var cts = new CancellationTokenSource();
+        await fixture.WriteDailyAsync("AAA");
+        await fixture.WriteDailyAsync("ZZVENDOR");
+        var visits = new List<string>();
+        var guard = new Mock<IUserSeriesGuard>(MockBehavior.Strict);
+        guard.Setup(g => g.IsUserSeriesAsync(It.IsAny<string?>(), cts.Token))
+            .Returns(async (string? symbol, CancellationToken _) =>
+            {
+                visits.Add(symbol!);
+                await Task.Yield();
+                if (!cancel) throw new InvalidOperationException("Synthetic guard failure");
+                cts.Cancel();
+                return false; // The caller must observe cancellation even if the predicate returned normally.
+            });
+        await using var service = new PythonService(new PythonIpcTestSettingsBase(), timeframeGenerator: fixture.Generator, userSeriesGuard: guard.Object);
+        var terminal = Terminal(("AAA", "Published"));
+        if (cancel)
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.CompleteUpdateOutcomeAsync(terminal, null, null, cts.Token));
+        else
+            Assert.Contains("Synthetic guard failure", (await Assert.ThrowsAsync<PythonSyncOutcomeException>(() =>
+                service.CompleteUpdateOutcomeAsync(terminal, null, null, cts.Token))).Message);
+        Assert.Equal(new[] { "AAA" }, visits);
+        Assert.False(File.Exists(fixture.PathFor("Weekly", "AAA")));
+        Assert.False(File.Exists(fixture.PathFor("Monthly", "AAA")));
+        Assert.False(File.Exists(fixture.PathFor("Weekly", "ZZVENDOR")));
+        Assert.False(File.Exists(fixture.PathFor("Monthly", "ZZVENDOR")));
+    }
+
+    [Fact]
+    public async Task UnsupportedGuardedGenerator_StopsOmnibusButKeepsNamedAndGuardlessRoutes()
+    {
+        var calls = new List<string?>();
+        var generator = new FakeGenerator((symbol, _) => { calls.Add(symbol); return 0; });
+        var guard = new Mock<IUserSeriesGuard>(MockBehavior.Strict);
+        await using var guarded = new PythonService(new PythonIpcTestSettingsBase(), timeframeGenerator: generator, userSeriesGuard: guard.Object);
+        var terminal = Terminal(("AAA", "NoUpdate"));
+        Assert.Contains("guarded vendor sweep", (await Assert.ThrowsAsync<PythonSyncOutcomeException>(() =>
+            guarded.CompleteUpdateOutcomeAsync(terminal, null, null, CancellationToken.None))).Message);
+        Assert.Empty(calls);
+        await guarded.CompleteUpdateOutcomeAsync(terminal, "AAA", null, CancellationToken.None);
+        await using var guardless = CreateService(generator);
+        await guardless.CompleteUpdateOutcomeAsync(terminal, null, null, CancellationToken.None);
+        Assert.Equal(new string?[] { "AAA", null }, calls);
+    }
+
+    [Fact]
+    public async Task PublicGeneratorAndIndependentImportRemainUnfiltered()
+    {
+        using var fixture = new IsolatedParquet();
+        await fixture.WriteDailyAsync("USR-A");
+        Assert.Equal(0, await fixture.Generator.GenerateAsync(null));
+        Assert.True(await fixture.Generator.GenerateForSymbolAsync("USR-B", IsolatedParquet.Bars));
+        await fixture.AssertDerivedValuesAsync("USR-A");
+        await fixture.AssertDerivedValuesAsync("USR-B");
+    }
+
+    [Theory]
+    [InlineData(1, "NothingToDo", false)]
+    [InlineData(2, "NothingToDo", false)]
+    [InlineData(0, "NothingToDo", false)]
+    [InlineData(1, "Protected", false)]
+    [InlineData(1, "NothingToDo", true)]
+    public async Task IndependentTrim_ChangesOnlyConfirmedNamedDerivation(int trim, string status, bool cancelled)
+    {
+        const string symbol = "AAA";
+        using var fixture = new IsolatedParquet(_output);
+        await fixture.WriteDailyAsync(symbol);
+        await fixture.WriteDailyAsync("UNREQUESTED");
+        Assert.Equal(0, await fixture.Generator.GenerateAsync(symbol));
+        var originalDerived = new[] { "Weekly", "Monthly" }.ToDictionary(frame => fixture.PathFor(frame, symbol),
+            frame => IsolatedParquet.Hash(fixture.PathFor(frame, symbol)));
+        var settings = fixture.Settings.Value;
+        settings.MetadataPath = Directory.CreateDirectory(Path.Combine(fixture.Root, "Metadata")).FullName;
+        settings.TickerListPath = Path.Combine(fixture.Root, "tickers.json");
+        File.WriteAllText(settings.TickerListPath, "[]");
+        await using var service = CreateService(fixture.Generator);
+        var provider = new ParquetMarketDataProvider(fixture.Db, service, fixture.Settings);
+        string oldDaily = IsolatedParquet.Hash(fixture.PathFor("Daily", symbol));
+        int deleted = status == "Protected" ? trim : await provider.DeleteLatestTickerDataAsync(symbol, trim);
+        string trimmedDaily = IsolatedParquet.Hash(fixture.PathFor("Daily", symbol));
+        Assert.Equal(trim > 0 && status != "Protected", oldDaily != trimmedDaily);
+        string invocation = Guid.NewGuid().ToString("N");
+        string raw = JsonSerializer.Serialize(new { schema = "stockanalyzer.daily-sync", version = 1, invocation, complete = true,
+            targets = new[] { symbol }, results = new[] { new { symbol, status, invalidCount = 0, reasons = Array.Empty<string>() } } });
+        string terminalPath = Path.Combine(fixture.Root, "terminal.json");
+        File.WriteAllText(terminalPath, raw);
+        var terminal = PythonSyncOutcome.Read(terminalPath, invocation, new[] { symbol }, 0, false);
+        fixture.Evidence("independent-trim", new { trim, deleted, status, cancelled, raw, oldDaily, trimmedDaily, originalDerived });
+        using var cts = new CancellationTokenSource();
+        if (cancelled) cts.Cancel();
+        Task Finish() => service.CompleteUpdateOutcomeAsync(terminal, symbol, null, cts.Token, publishedTrimBarsCount: deleted);
+        if (cancelled)
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(Finish);
+        else if (deleted == 2)
+            Assert.Contains("Weekly and monthly", (await Assert.ThrowsAsync<PythonSyncOutcomeException>(Finish)).Message);
+        else
+            await Finish();
+        if (trim == 1 && status == "NothingToDo" && !cancelled)
+            await fixture.AssertExactFilesAndReaderAsync(symbol, IsolatedParquet.Bars[0]);
+        else
+            foreach (var (path, hash) in originalDerived) Assert.Equal(hash, IsolatedParquet.Hash(path));
+        Assert.Equal(trimmedDaily, IsolatedParquet.Hash(fixture.PathFor("Daily", symbol)));
+        Assert.False(File.Exists(fixture.PathFor("Weekly", "UNREQUESTED")));
+        Assert.False(File.Exists(fixture.PathFor("Monthly", "UNREQUESTED")));
+    }
+
+    // Frozen terminal field/status data from the isolated vendor reproduction; invocation is rebound to this fixture only.
+    private const string MixedTerminal = """
+        {"schema":"stockanalyzer.daily-sync","version":1,"invocation":"FIXTURE","complete":true,"targets":["AAA","BAD","CL=F","EURUSD=X"],"results":[{"symbol":"AAA","status":"Published","invalidCount":0,"reasons":[]},{"symbol":"BAD","status":"RejectedInvalidVendorData","invalidCount":1,"reasons":["HighBelowClose"]},{"symbol":"CL=F","status":"Published","invalidCount":0,"reasons":[]},{"symbol":"EURUSD=X","status":"RejectedInvalidVendorData","invalidCount":1,"reasons":["NonPositivePrice"]}]}
+        """;
+
+    [Theory]
+    [InlineData("CL=F")]
+    [InlineData("EURUSD=X")]
+    public async Task L10F01_NamedExitZero_RealParserCompletionAndGenerator(string symbol)
+    {
+        using var fixture = new IsolatedParquet(_output);
+        Assert.Equal(8, Environment.Version.Major);
+        var expected = symbol == "CL=F" ? new CandleData(new DateTime(2026, 1, 6), -2, -1, -3, -2, 0)
+            : new CandleData(new DateTime(2026, 1, 6), 10, 13, 9, 12, 42);
+        await fixture.WriteDailyAsync(symbol, new[] { expected });
+        await fixture.WriteDailyAsync("UNREQUESTED");
+        string dailyHash = IsolatedParquet.Hash(fixture.PathFor("Daily", symbol));
+        string invocation = Guid.NewGuid().ToString("N");
+        string terminalPath = Path.Combine(fixture.Root, "terminal.json");
+        string raw = JsonSerializer.Serialize(new { schema = "stockanalyzer.daily-sync", version = 1, invocation, complete = true,
+            targets = new[] { symbol }, results = new[] { new { symbol, status = "Published", invalidCount = 0, reasons = Array.Empty<string>() } } });
+        File.WriteAllText(terminalPath, raw);
+        var terminal = PythonSyncOutcome.Read(terminalPath, invocation, new[] { symbol }, 0, true);
+        await using var service = CreateService(fixture.Generator);
+        await service.CompleteUpdateOutcomeAsync(terminal, symbol, null, CancellationToken.None);
+        fixture.Evidence("sync-outcome", new { raw, exitCode = 0, invocation, generated = new[] { symbol }, generationFailures = Array.Empty<string>() });
+        await fixture.AssertExactFilesAndReaderAsync(symbol, expected);
+        Assert.Equal(dailyHash, IsolatedParquet.Hash(fixture.PathFor("Daily", symbol)));
+        Assert.False(File.Exists(fixture.PathFor("Weekly", "UNREQUESTED")));
+        Assert.False(File.Exists(fixture.PathFor("Monthly", "UNREQUESTED")));
+    }
+
+    [Fact]
+    public async Task L10F01_MixedExitOne_GeneratesOnlyPublishedAndKeepsTypedRejections()
+    {
+        using var fixture = new IsolatedParquet(_output);
+        Assert.Equal(8, Environment.Version.Major);
+        var negative = new CandleData(new DateTime(2026, 1, 6), -2, -1, -3, -2, 0);
+        await fixture.WriteDailyAsync("AAA");
+        await fixture.WriteDailyAsync("CL=F", new[] { negative });
+        await fixture.WriteDailyAsync("UNREQUESTED");
+        foreach (string symbol in new[] { "BAD", "EURUSD=X" })
+        {
+            // These old artifacts must never be read or regenerated on rejected outcomes.
+            foreach (string frame in new[] { "Daily", "Weekly", "Monthly" })
+                File.WriteAllText(fixture.PathFor(frame, symbol), symbol + frame + " sentinel");
+            File.WriteAllText(Path.Combine(fixture.Root, symbol + ".meta.parquet"), "metadata sentinel");
+        }
+        var protectedFiles = Directory.GetFiles(fixture.Root, "*.parquet", SearchOption.AllDirectories).ToDictionary(p => p, File.ReadAllBytes);
+        string invocation = Guid.NewGuid().ToString("N");
+        string raw = MixedTerminal.Replace("FIXTURE", invocation, StringComparison.Ordinal);
+        string terminalPath = Path.Combine(fixture.Root, "terminal.json");
+        File.WriteAllText(terminalPath, raw);
+        var terminal = PythonSyncOutcome.Read(terminalPath, invocation, new[] { "AAA", "BAD", "CL=F", "EURUSD=X" }, 1, true);
+        await using var service = CreateService(fixture.Generator);
+        var rejected = await Assert.ThrowsAsync<PythonSyncRejectedException>(() => service.CompleteUpdateOutcomeAsync(terminal, null, null, CancellationToken.None));
+        fixture.Evidence("sync-outcome", new { raw, exitCode = 1, invocation, exception = rejected.ToString(), rejected.RejectedSymbols, rejected.GenerationFailures,
+            generated = new[] { "AAA", "CL=F" }, preserved = protectedFiles.Select(p => new { Path = p.Key,
+                Before = Convert.ToHexString(SHA256.HashData(p.Value)), After = IsolatedParquet.Hash(p.Key) }) });
+        Assert.Equal(new[] { "BAD", "EURUSD=X" }, rejected.RejectedSymbols);
+        Assert.Empty(rejected.GenerationFailures);
+        await fixture.AssertExactFilesAndReaderAsync("CL=F", negative);
+        await fixture.AssertExactFilesAndReaderAsync("AAA", new CandleData(new DateTime(2026, 1, 6), 10, 15, 9, 14, 100));
+        foreach (var (path, bytes) in protectedFiles) Assert.Equal(bytes, File.ReadAllBytes(path));
+        Assert.False(File.Exists(fixture.PathFor("Weekly", "UNREQUESTED")));
+        Assert.False(File.Exists(fixture.PathFor("Monthly", "UNREQUESTED")));
+        Assert.Empty(Directory.GetFiles(fixture.Root, "*.tmp", SearchOption.AllDirectories));
+    }
+
+    [Theory]
+    [InlineData("fatal")]
+    [InlineData("unknown")]
+    [InlineData("cancelled")]
+    public async Task L10F01_UncertainOrCancelledTerminal_NeverGenerates(string scenario)
+    {
+        using var fixture = new IsolatedParquet(_output);
+        await fixture.WriteDailyAsync("CL=F", new[] { new CandleData(new DateTime(2026, 1, 6), -2, -1, -3, -2, 0) });
+        string invocation = Guid.NewGuid().ToString("N");
+        string raw = JsonSerializer.Serialize(new { schema = "stockanalyzer.daily-sync", version = 1, invocation, complete = true, targets = new[] { "CL=F" },
+            results = new[] { new { symbol = "CL=F", status = scenario == "unknown" ? "Unknown" : "Published", invalidCount = 0, reasons = Array.Empty<string>() } } });
+        string path = Path.Combine(fixture.Root, "terminal.json");
+        File.WriteAllText(path, raw);
+        if (scenario == "cancelled")
+        {
+            var terminal = PythonSyncOutcome.Read(path, invocation, new[] { "CL=F" }, 0, true);
+            await using var service = CreateService(fixture.Generator);
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.CompleteUpdateOutcomeAsync(terminal, "CL=F", null, cts.Token));
+        }
+        else Assert.Throws<PythonSyncOutcomeException>(() => PythonSyncOutcome.Read(path, invocation, new[] { "CL=F" }, scenario == "fatal" ? 2 : 0, true));
+        fixture.Evidence("no-generation", new { scenario, raw });
+        Assert.False(File.Exists(fixture.PathFor("Weekly", "CL=F")));
+        Assert.False(File.Exists(fixture.PathFor("Monthly", "CL=F")));
     }
 }

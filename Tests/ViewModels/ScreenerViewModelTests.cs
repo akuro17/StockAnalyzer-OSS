@@ -1,3 +1,5 @@
+using StockAnalyzer.Core.Models.Settings;
+using StockAnalyzer.Core.Services.Watchlist;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -41,7 +43,13 @@ public class ScreenerViewModelTests
             _meta = meta ?? new();
         }
 
-        public Task<IReadOnlyList<string>> GetAvailableTickersAsync() => Task.FromResult<IReadOnlyList<string>>(_tickers);
+        public int AvailableCallCount { get; private set; }
+
+        public Task<IReadOnlyList<string>> GetAvailableTickersAsync()
+        {
+            AvailableCallCount++;
+            return Task.FromResult<IReadOnlyList<string>>(_tickers);
+        }
 
         /// <summary>Tickers whose metadata call waits until the given task completes (to hold a target-symbol load half way).</summary>
         public Dictionary<string, Task> MetadataGates { get; } = new();
@@ -736,6 +744,7 @@ public class ScreenerViewModelTests
         public List<IScreenerSecondaryCandles> SecondaryScans { get; } = new();
         public string[] Available { get; set; } = { "SPY" };
         public Exception? LoadFails { get; set; }
+        public Task<IScreenerSecondaryCandles>? PendingComparison { get; set; }
         public IScreenerSecondaryCandles? Carrier { get; private set; }
 
         public Task<List<string>> ScreenAsync(List<string> symbols, IScreeningCondition condition, TimeFrame timeFrame, IScreenerSecondaryCandles? secondary, IProgress<int> progress, CancellationToken ct)
@@ -748,6 +757,7 @@ public class ScreenerViewModelTests
         public Task<IScreenerSecondaryCandles> LoadComparisonCandlesAsync(IReadOnlyList<string> spellings, TimeFrame timeFrame, IScreeningCondition condition, CancellationToken ct)
         {
             Loads.Add((spellings.ToArray(), timeFrame));
+            if (PendingComparison is { } pending) return pending;
             if (LoadFails != null)
             {
                 throw LoadFails;
@@ -1259,4 +1269,130 @@ public class ScreenerViewModelTests
         Assert.Equal(0, market.MetadataCallCount);
         Assert.True(snapshotProvider.CallCount >= 4);
     }
+
+    private sealed class DelayedRefusedSource(Guid id, Task<RlSourceResolution> old) : ITickerSourceResolver
+    {
+        public Task<RlSourceResolution> ResolveAsync(IReadOnlyList<RlSourceDescriptor> sources, IReadOnlyCollection<string>? excluded = null, CancellationToken cancellationToken = default)
+            => sources[0].Id == id ? old : Task.FromResult(new RlSourceResolution(ImmutableArray.Create("CURRENT"), ImmutableArray<RlSourceDiagnostic>.Empty));
+    }
+
+    [Fact]
+    public async Task FallbackRefusesSavedFilterBeforeRowsAndBeforeScanThenClearsOnReplacement()
+    {
+        var market = new DummyMarketDataProvider(new() { "AAA" });
+        var service = new RecordingScreenerService();
+        using var vm = new ScreenerViewModel(service, marketDataProvider: market);
+        await vm.LoadTargetSourcesAsync(); // Tag-source discovery is independent of filtering this selection.
+        vm.IndicatorRegistrationViewModel.RegisteredEntries.Add(Entry(PriceSide("Close", TimeFrame.D1)));
+        int initialUniverseReads = market.AvailableCallCount;
+        int initialMetadataReads = market.MetadataCallCount;
+        var bad = new FilterSettings { Name = "InvalidFallback", Rules = new() { new FilterRule { Field = "Tag", Operator = "unknown-op", Value = "Growth" } } };
+        var source = new ScreenerTargetSource(TargetSourceType.SavedFilter, bad.Name, filterSettings: bad);
+        await vm.UpdateTargetSymbolsAsync(source);
+        Assert.Empty(vm.TargetSymbols);
+        Assert.Equal(initialUniverseReads, market.AvailableCallCount);
+        Assert.Equal(initialMetadataReads, market.MetadataCallCount);
+        Assert.Contains("InvalidFallback", vm.StatusMessage);
+        await vm.ScanCommand.ExecuteAsync(null);
+        Assert.Equal(initialUniverseReads, market.AvailableCallCount);
+        Assert.Equal(initialMetadataReads, market.MetadataCallCount);
+        Assert.Empty(service.PlainScans);
+        Assert.Empty(service.SideFrameScans);
+        Assert.Empty(vm.Results);
+        Assert.Contains("InvalidFallback", vm.StatusMessage);
+        await vm.UpdateTargetSymbolsAsync(new ScreenerTargetSource(TargetSourceType.AllTickers, "All"));
+        Assert.Equal(new[] { "AAA" }, vm.TargetSymbols);
+        Assert.DoesNotContain("InvalidFallback", vm.StatusMessage);
+        await vm.ScanCommand.ExecuteAsync(null);
+        Assert.Single(service.PlainScans);
+        Assert.Equal(new[] { "AAA" }, vm.Results);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FallbackRefusesTheActualNestedAncestorWithoutReadingCandidates(bool stale)
+    {
+        var alternate = new FilterSettings { Name = "Other" };
+        var parent = new FilterSettings { Name = "Actual ancestor", ParentId = AllTickersNode.StaticId,
+            Rules = new() { new FilterRule { Field = "Tag", Operator = "unknown-parent", Value = "Growth" } } };
+        var child = new FilterSettings { Name = "Nested", ParentId = stale ? alternate.Id : Guid.Empty };
+        parent.Children.Add(child);
+        // This is the structural node shape ImportFilterSettings builds from the saved Children tree.
+        var root = new AllTickersNode("All");
+        var parentNode = new FilterNode(parent);
+        root.Children!.Add(new FilterNode(alternate));
+        root.Children.Add(parentNode);
+        parentNode.Children!.Add(new FilterNode(Assert.Single(parent.Children)));
+        var store = new StubScreenerTickerStateStore();
+        store.GroupList.Add(root);
+        var market = new DummyMarketDataProvider(new() { "AAA" });
+        var service = new RecordingScreenerService();
+        using var vm = new ScreenerViewModel(service, marketDataProvider: market, tickerStateStore: store);
+        await vm.LoadTargetSourcesAsync();
+        vm.IndicatorRegistrationViewModel.RegisteredEntries.Add(Entry(PriceSide("Close", TimeFrame.D1)));
+        var calls = (market.AvailableCallCount, market.MetadataCallCount);
+
+        await vm.UpdateTargetSymbolsAsync(new ScreenerTargetSource(TargetSourceType.SavedFilter, child.Name, profileId: child.ParentId, filterSettings: child));
+        await vm.ScanCommand.ExecuteAsync(null);
+
+        Assert.Equal(calls, (market.AvailableCallCount, market.MetadataCallCount));
+        Assert.Contains("Actual ancestor", vm.StatusMessage);
+        Assert.Contains("unknown-parent", vm.StatusMessage);
+        Assert.Empty(vm.TargetSymbols);
+        Assert.Empty(service.PlainScans);
+        Assert.Empty(vm.Results);
+        Assert.Equal(stale ? alternate.Id : Guid.Empty, child.ParentId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ADelayedComparisonCannotOverwriteARefusalOrTheSelectionThatReplacesIt(bool replace)
+    {
+        (ScreenerViewModel vm, ComparisonScreenerService service, _) = await TwoSymbolScreenerAsync(Entry(CorrelationSide("SPY")));
+        using var owned = vm;
+        var gate = new TaskCompletionSource<IScreenerSecondaryCandles>(TaskCreationOptions.RunContinuationsAsynchronously);
+        service.PendingComparison = gate.Task;
+        vm.Results.Add("PREVIOUS");
+        Task previous = vm.ScanCommand.ExecuteAsync(null);
+        Assert.Single(service.Loads);
+        var refused = new FilterSettings { Name = "Comparison-refusal", Rules = new() {
+            new FilterRule { Field = "Tag", Operator = "invalid-comparison", Value = "x" } } };
+        await vm.UpdateTargetSymbolsAsync(new ScreenerTargetSource(TargetSourceType.SavedFilter, refused.Name, filterSettings: refused));
+        Assert.Contains(refused.Name, vm.StatusMessage);
+        if (replace)
+            await vm.UpdateTargetSymbolsAsync(new ScreenerTargetSource(TargetSourceType.AllTickers, "Replacement"));
+        string acceptedStatus = vm.StatusMessage;
+        gate.SetResult(new ScreenerSecondaryCandles(new Dictionary<string, IReadOnlyList<CoreCandleData?>>()));
+        await previous.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(acceptedStatus, vm.StatusMessage);
+        Assert.False(vm.IsScanning);
+        Assert.Empty(service.PlainScans);
+        Assert.Empty(service.SecondaryScans);
+        Assert.Equal(new[] { "PREVIOUS" }, vm.Results);
+    }
+
+    [Fact]
+    public async Task StaleResolverRefusalCannotReplaceTheNewSourceAndAcceptedRefusalStopsScan()
+    {
+        var settings = new FilterSettings { Name = "Old" };
+        var completion = new TaskCompletionSource<RlSourceResolution>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var vm = new ScreenerViewModel(tickerSourceResolver: new DelayedRefusedSource(settings.Id, completion.Task));
+        var oldSource = new ScreenerTargetSource(TargetSourceType.SavedFilter, "Old", filterSettings: settings);
+        Task oldLoad = vm.UpdateTargetSymbolsAsync(oldSource);
+        await vm.UpdateTargetSymbolsAsync(new ScreenerTargetSource(TargetSourceType.AllTickers, "All"));
+        var payload = new SavedFilterRefusal(settings.Id, "Old", 0, "Tag", "bad", "X", FilterRuleProblemPart.Operator, FilterRuleProblemReason.OperatorNotValid);
+        completion.SetResult(new RlSourceResolution(ImmutableArray<string>.Empty, ImmutableArray.Create(
+            new RlSourceDiagnostic(RlSourceDiagnosticCode.InvalidSavedFilter, RlSourceDescriptor.SavedFilter(settings.Id)) { Refusal = payload })));
+        await oldLoad;
+        Assert.Equal(new[] { "CURRENT" }, vm.TargetSymbols);
+        Assert.DoesNotContain("Old", vm.StatusMessage);
+        await vm.UpdateTargetSymbolsAsync(oldSource);
+        Assert.Empty(vm.TargetSymbols);
+        await vm.ScanCommand.ExecuteAsync(null);
+        Assert.Contains("Old", vm.StatusMessage);
+    }
+
 }

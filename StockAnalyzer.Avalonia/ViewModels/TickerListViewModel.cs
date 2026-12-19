@@ -146,6 +146,8 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             TickerSearchField.NotesCache);
     private CancellationTokenSource? _quickFilterCts;
     private long _quickFilterGeneration;
+    private long _acceptedQuickFilterGeneration;
+    private TickerGroupNode? _acceptedQuickFilterNode;
     private int _quickFilterDisposed;
     private Task _activeQuickFilterTask = Task.CompletedTask;
 
@@ -2935,6 +2937,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
                     model.MarkSyncing();
                     _dispatcherService.Post(static i => i.UpdateFromModel(), ivm);
 
+                    int deleteLatestBarsCount = vm.DeleteLatestBarsCount;
                     var currentConfig = new SyncSessionConfig(
                         IsTimeSeriesSyncEnabled: vm.IsTimeSeriesSyncEnabled,
                         IsMetadataSyncEnabled: vm.IsMetadataSyncEnabled,
@@ -2945,7 +2948,10 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
                         StartSyncPeriodYears: vm.StartSyncPeriodYears,
                         IsForcePeriodDownloadEnabled: vm.IsForcePeriodDownloadEnabled,
                         IsImputeMissingMetadataEnabled: vm.IsImputeMissingMetadataEnabled
-                    );
+                    )
+                    {
+                        TrimLatestBarsCount = vm.IsTimeSeriesSyncEnabled ? deleteLatestBarsCount : 0
+                    };
 
                     // Re-checked per item: the list was filtered when the session was built, the trim below must never reach a user series.
                     if (_userSeriesGuard != null && await _userSeriesGuard.IsUserSeriesAsync(symbol, linkedCts.Token))
@@ -2953,12 +2959,16 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
                         throw new StockAnalyzer.Core.Models.UserSeries.UserSeriesProtectedException(symbol);
                     }
 
-                    if (vm.DeleteLatestBarsCount > 0)
+                    if (!currentConfig.IsTimeSeriesSyncEnabled && deleteLatestBarsCount > 0)
                     {
-                        await _marketDataProvider.DeleteLatestTickerDataAsync(symbol, vm.DeleteLatestBarsCount);
+                        linkedCts.Token.ThrowIfCancellationRequested();
+                        int deleted = await _marketDataProvider.DeleteLatestTickerDataAsync(symbol, deleteLatestBarsCount);
                         _marketDataProvider.InvalidateMetadataCache(symbol);
                         _timeFrameManager?.InvalidateCache(symbol);
                         _marketBreadthSeriesProvider?.ClearCache();
+                        linkedCts.Token.ThrowIfCancellationRequested();
+                        if (!currentConfig.IsMetadataSyncEnabled && deleted > 0)
+                            currentConfig = currentConfig with { PublishedTrimBarsCount = deleted };
                     }
 
                     await _pythonService.RunUpdatePipelineAsync(symbol, currentConfig, ivm.ProgressReporter, linkedCts.Token);
@@ -3018,7 +3028,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
                         _logger.LogError(ex, "Sync failed for {Symbol}: {Message}", symbol, ex.Message);
                         model.MarkError(ex.Message);
 
-                        if (rollbackOnFailure)
+                        if (rollbackOnFailure && ex is not PythonSyncRejectedException && ex is not PythonSyncOutcomeException)
                         {
                             try
                             {
@@ -3590,6 +3600,8 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             _isInternalChange = false;
         }
 
+        // Internal selection changes skip the normal node-change callback, so refresh its quick-filter ownership here.
+        RefreshQuickFilterForSelectedNode();
         // Trigger grid refresh if the selected node was affected by the sync
         ApplyFilter();
     }
@@ -3962,11 +3974,15 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
     {
         TrackAutoPlayListTransition(value);
         if (_isInternalChange) return;
+        _filterRowLoadCts?.Cancel();
+        SavedFilterNotice = string.Empty;
 
 
         OnPropertyChanged(nameof(SelectedWatchlist));
         OnPropertyChanged(nameof(OtherWatchlists));
         OnPropertyChanged(nameof(AllPortfolios));
+
+        RefreshQuickFilterForSelectedNode();
 
         // Deferred: ApplyFilter() clears/rebuilds DisplayItems synchronously (can be hundreds of rows).
         // Selection changes originating from a tree-row click land in the same input dispatch as the
@@ -3979,22 +3995,6 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             if (vm._isDisposed) return;
             vm.ApplyFilter();
         }, this);
-
-        if (_snapshotProvider != null && Volatile.Read(ref _quickFilterDisposed) == 0)
-        {
-            if (!string.IsNullOrWhiteSpace(TickerTagFilter.FilterText))
-            {
-                ScheduleAsyncQuickFilter(TickerTagFilter.FilterText, TickerTagFilter.Scope, TimeSpan.Zero);
-            }
-            else
-            {
-                Interlocked.Increment(ref _quickFilterGeneration);
-                CancelAndDisposeQuickFilterCts(Interlocked.Exchange(ref _quickFilterCts, null));
-                TickerTagFilter.IsSearching = false;
-                TickerTagFilter.IsQueryLimitExceeded = false;
-                TickerTagFilter.State = QuickFilterState.Idle;
-            }
-        }
 
         // The Column Customization dropdown selection is kept per ticker list.
         if (value != null && value is not ActionNode)
@@ -4009,9 +4009,9 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
     /// filter). A null filter is treated as inactive and contributes no restriction, so
     /// <see cref="ApplyFilter"/>'s pre-existing node-based result is unchanged while both are null.
     /// </summary>
-    private void ApplySecondaryFilters()
+    private void ApplySecondaryFilters(HashSet<string>? quickFilterSymbols)
     {
-        if (_screenerTemplateFilterSymbols is null && _tickerTagFilterSymbols is null)
+        if (_screenerTemplateFilterSymbols is null && quickFilterSymbols is null)
         {
             return;
         }
@@ -4020,7 +4020,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         {
             var ticker = _tickerSortBuffer[i];
             if ((_screenerTemplateFilterSymbols != null && !_screenerTemplateFilterSymbols.Contains(ticker)) ||
-                (_tickerTagFilterSymbols != null && !_tickerTagFilterSymbols.Contains(ticker)))
+                (quickFilterSymbols != null && !quickFilterSymbols.Contains(ticker)))
             {
                 _tickerSortBuffer.RemoveAt(i);
             }
@@ -4032,6 +4032,9 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
     /// substring matching; when a snapshot provider is available, runs the debounced 4-state async search.</summary>
     public void ApplyTickerTagFilter(string? filterText)
     {
+        if (Volatile.Read(ref _quickFilterDisposed) != 0)
+            return;
+
         if (_snapshotProvider is not null)
         {
             ScheduleAsyncQuickFilter(filterText, TickerTagFilter.Scope, QuickFilterDebounceDelay);
@@ -4064,6 +4067,8 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             _tickerTagFilterSymbols = matches;
         }
         ApplyFilter();
+        TickerTagFilter.SetSearchPresentation(QuickFilterState.Idle,
+            string.IsNullOrWhiteSpace(filterText) ? QuickFilterOutcome.None : GetVisibleQuickFilterOutcome());
     }
 
     private void OnQuickFilterScopeChanged(QuickFilterScope scope)
@@ -4088,15 +4093,48 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             return;
         }
 
-        Interlocked.Increment(ref _quickFilterGeneration);
-        CancelAndDisposeQuickFilterCts(Interlocked.Exchange(ref _quickFilterCts, null));
-        Volatile.Write(ref _activeQuickFilterTask, Task.CompletedTask);
-        TickerTagFilter.IsSearching = false;
-        TickerTagFilter.IsQueryLimitExceeded = false;
-        TickerTagFilter.State = QuickFilterState.Idle;
+        TickerGroupNode? node = SelectedNode;
+        long generation = ResetQuickFilterRequest();
+        if (!OwnsQuickFilter(generation, node, CancellationToken.None))
+            return;
         _tickerTagFilterSymbols = null;
         ApplyFilter();
     }
+
+    private void RefreshQuickFilterForSelectedNode()
+    {
+        if (_snapshotProvider is null || Volatile.Read(ref _quickFilterDisposed) != 0)
+            return;
+
+        if (string.IsNullOrWhiteSpace(TickerTagFilter.FilterText))
+            ResetQuickFilterRequest();
+        else
+            ScheduleAsyncQuickFilter(TickerTagFilter.FilterText, TickerTagFilter.Scope, TimeSpan.Zero);
+    }
+
+    private long ResetQuickFilterRequest()
+    {
+        long generation = Interlocked.Increment(ref _quickFilterGeneration);
+        TickerGroupNode? node = SelectedNode;
+        CancelAndDisposeQuickFilterCts(Interlocked.Exchange(ref _quickFilterCts, null));
+        if (OwnsQuickFilter(generation, node, CancellationToken.None))
+        {
+            Volatile.Write(ref _activeQuickFilterTask, Task.CompletedTask);
+            _acceptedQuickFilterNode = null;
+            PresentQuickFilter(QuickFilterState.Idle, queryLimitExceeded: false);
+        }
+        return generation;
+    }
+
+    private QuickFilterOutcome GetVisibleQuickFilterOutcome() =>
+        HasSavedFilterNotice ? QuickFilterOutcome.None :
+        DisplayItems.Count == 0 ? QuickFilterOutcome.NoMatches : QuickFilterOutcome.Matches;
+
+    private bool OwnsQuickFilter(long generation, TickerGroupNode? node, CancellationToken ct) =>
+        Volatile.Read(ref _quickFilterDisposed) == 0 &&
+        generation == Volatile.Read(ref _quickFilterGeneration) &&
+        !ct.IsCancellationRequested &&
+        ReferenceEquals(SelectedNode, node);
 
     internal static bool IsOverLimitFailure(string? rawQuery, TickerSearchQueryParseResult parsed) =>
         rawQuery is not null
@@ -4117,8 +4155,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         }
 
         TickerSearchQueryParseResult parsed = TickerSearchTextNormalizer.ParseQuery(filterText);
-        TickerTagFilter.IsQueryLimitExceeded = IsOverLimitFailure(filterText, parsed);
-
+        bool rejected = IsOverLimitFailure(filterText, parsed);
         long gen = Interlocked.Increment(ref _quickFilterGeneration);
         var nextCts = new CancellationTokenSource();
         CancellationToken ct = nextCts.Token;
@@ -4134,27 +4171,24 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         }
 
         TickerGroupNode? expectedNode = SelectedNode;
-        string rawQuery = filterText;
+        if (!OwnsQuickFilter(gen, expectedNode, ct))
+            return;
+
+        PresentQuickFilter(debounceDelay > TimeSpan.Zero ? QuickFilterState.Debouncing : QuickFilterState.Searching,
+            queryLimitExceeded: rejected);
+        if (!OwnsQuickFilter(gen, expectedNode, ct))
+            return;
+
         string trimmedQuery = filterText.Trim();
         string[] universeSnapshot = _allTickers.ToArray();
         string[] userSeriesSnapshot = _userSeriesSymbols.ToArray();
         Dictionary<string, string?> liveTagOverrides = CaptureQuickFilterLiveTagOverrides();
 
-        if (debounceDelay > TimeSpan.Zero)
-        {
-            TickerTagFilter.IsSearching = false;
-            TickerTagFilter.State = QuickFilterState.Debouncing;
-        }
-        else
-        {
-            TickerTagFilter.IsSearching = true;
-            TickerTagFilter.State = QuickFilterState.Searching;
-        }
-
         Task task = RunQuickFilterAsync(
             gen,
             expectedNode,
-            rawQuery,
+            parsed,
+            rejected,
             trimmedQuery,
             scope,
             debounceDelay,
@@ -4162,7 +4196,8 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             userSeriesSnapshot,
             liveTagOverrides,
             ct);
-        Volatile.Write(ref _activeQuickFilterTask, task);
+        if (OwnsQuickFilter(gen, expectedNode, ct))
+            Volatile.Write(ref _activeQuickFilterTask, task);
     }
 
     private Dictionary<string, string?> CaptureQuickFilterLiveTagOverrides()
@@ -4195,7 +4230,8 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
     private async Task RunQuickFilterAsync(
         long gen,
         TickerGroupNode? expectedNode,
-        string rawQuery,
+        TickerSearchQueryParseResult parsed,
+        bool rejected,
         string trimmedQuery,
         QuickFilterScope scope,
         TimeSpan debounceDelay,
@@ -4204,40 +4240,28 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         Dictionary<string, string?> liveTagOverrides,
         CancellationToken ct)
     {
-        bool applied = false;
+        HashSet<string> matches;
         try
         {
             if (debounceDelay > TimeSpan.Zero)
             {
                 await Task.Delay(debounceDelay, _timeProvider, ct).ConfigureAwait(false);
             }
-
-            ct.ThrowIfCancellationRequested();
-            if (Volatile.Read(ref _quickFilterDisposed) != 0
-                || gen != Volatile.Read(ref _quickFilterGeneration))
-            {
+            if (!OwnsQuickFilter(gen, expectedNode, ct))
                 return;
-            }
 
             if (debounceDelay > TimeSpan.Zero)
             {
                 _dispatcherService.Post(static state =>
                 {
-                    if (Volatile.Read(ref state.Vm._quickFilterDisposed) != 0
-                        || state.Gen != Volatile.Read(ref state.Vm._quickFilterGeneration)
-                        || state.Ct.IsCancellationRequested)
-                    {
-                        return;
-                    }
-
-                    state.Vm.TickerTagFilter.IsSearching = true;
-                    state.Vm.TickerTagFilter.State = QuickFilterState.Searching;
-                }, (Vm: this, Gen: gen, Ct: ct));
+                    if (state.Vm.OwnsQuickFilter(state.Gen, state.Node, state.Ct))
+                        state.Vm.PresentQuickFilter(QuickFilterState.Searching);
+                }, (Vm: this, Gen: gen, Node: expectedNode, Ct: ct));
             }
 
-            HashSet<string> matches = await Task.Run(
+            matches = await Task.Run(
                 () => EvaluateQuickFilterMatchesAsync(
-                    rawQuery,
+                    parsed,
                     trimmedQuery,
                     scope,
                     universeSnapshot,
@@ -4245,82 +4269,106 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
                     liveTagOverrides,
                     ct),
                 ct).ConfigureAwait(false);
-
-            ct.ThrowIfCancellationRequested();
-            if (Volatile.Read(ref _quickFilterDisposed) != 0
-                || gen != Volatile.Read(ref _quickFilterGeneration))
-            {
-                return;
-            }
-
-            _dispatcherService.Post(static state =>
-            {
-                if (Volatile.Read(ref state.Vm._quickFilterDisposed) != 0
-                    || state.Gen != Volatile.Read(ref state.Vm._quickFilterGeneration)
-                    || state.Ct.IsCancellationRequested)
-                {
-                    return;
-                }
-
-                if (!ReferenceEquals(state.Vm.SelectedNode, state.ExpectedNode))
-                {
-                    if (!string.IsNullOrWhiteSpace(state.Vm.TickerTagFilter.FilterText))
-                    {
-                        state.Vm.ScheduleAsyncQuickFilter(
-                            state.Vm.TickerTagFilter.FilterText,
-                            state.Vm.TickerTagFilter.Scope,
-                            TimeSpan.Zero);
-                    }
-                    else
-                    {
-                        state.Vm.TickerTagFilter.IsSearching = false;
-                        state.Vm.TickerTagFilter.State = QuickFilterState.Idle;
-                    }
-                    return;
-                }
-
-                try
-                {
-                    state.Vm._tickerTagFilterSymbols = state.Matches;
-                    state.Vm.ApplyFilter();
-                }
-                finally
-                {
-                    state.Vm.TickerTagFilter.IsSearching = false;
-                    state.Vm.TickerTagFilter.State = QuickFilterState.Idle;
-                }
-            }, (Vm: this, Gen: gen, ExpectedNode: expectedNode, Matches: matches, Ct: ct));
-            applied = true;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            // Expected when superseded by newer input, Escape/clear, node switch, refresh, or Dispose.
+            // The replacement, clear, or Dispose owns the next presentation.
+            return;
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Quick filter search failed for query '{Query}'.", trimmedQuery);
-        }
-        finally
-        {
-            if (!applied)
+            if (OwnsQuickFilter(gen, expectedNode, ct))
             {
-                _dispatcherService.Post(static state =>
-                {
-                    if (Volatile.Read(ref state.Vm._quickFilterDisposed) != 0
-                        || state.Gen != Volatile.Read(ref state.Vm._quickFilterGeneration))
-                    {
-                        return;
-                    }
-
-                    state.Vm.TickerTagFilter.IsSearching = false;
-                    state.Vm.TickerTagFilter.State = QuickFilterState.Idle;
-                }, (Vm: this, Gen: gen));
+                _logger.LogWarning(ex, "Quick filter search failed.");
+                PostQuickFilterCompletion(gen, expectedNode, ct, matches: null,
+                    rejected ? QuickFilterOutcome.QueryRejected : QuickFilterOutcome.Failed);
             }
+            return;
+        }
+
+        QuickFilterOutcome terminal = rejected ? QuickFilterOutcome.QueryRejected :
+            parsed.IsSuccess ? QuickFilterOutcome.Matches : QuickFilterOutcome.None;
+        PostQuickFilterCompletion(gen, expectedNode, ct, matches, terminal);
+    }
+
+    private void PostQuickFilterCompletion(long generation, TickerGroupNode? node, CancellationToken ct,
+        HashSet<string>? matches, QuickFilterOutcome terminal)
+    {
+        if (!OwnsQuickFilter(generation, node, ct))
+            return;
+
+        _dispatcherService.Post(static state =>
+        {
+            var vm = state.Vm;
+            if (!vm.OwnsQuickFilter(state.Generation, state.Node, state.Ct))
+                return;
+
+            var application = state.Matches is { } symbols
+                ? new QuickFilterApplication(state.Generation, state.Node, state.Ct, symbols) : null;
+            var outcome = state.Terminal;
+            try
+            {
+                // Failed evaluation never replaces the previous symbol set or rebuilds its displayed rows.
+                if (application is not null)
+                    vm.ApplyFilterCore(admitted: null, quickFilter: application);
+            }
+            catch (Exception ex)
+            {
+                if (application?.Committed == true)
+                {
+                    // The collections and filter were committed, so a later observer error cannot truthfully
+                    // be described as a failed search that retained the previous rows.
+                    vm._logger.LogWarning(ex, "Quick filter results were applied, but a view notification failed.");
+                }
+                else
+                {
+                    if (outcome != QuickFilterOutcome.QueryRejected)
+                        outcome = QuickFilterOutcome.Failed;
+                    vm._logger.LogWarning(ex, "Quick filter results could not be applied.");
+                }
+            }
+            finally
+            {
+                // Collection notifications may have handed ownership to a new request or Clear.
+                if (vm.OwnsQuickFilter(state.Generation, state.Node, state.Ct))
+                {
+                    if (outcome == QuickFilterOutcome.Matches)
+                    {
+                        vm._acceptedQuickFilterGeneration = state.Generation;
+                        vm._acceptedQuickFilterNode = state.Node;
+                        outcome = vm.GetVisibleQuickFilterOutcome();
+                    }
+                    vm.PresentQuickFilter(QuickFilterState.Idle, outcome);
+                }
+            }
+        }, (Vm: this, Generation: generation, Node: node, Ct: ct, Matches: matches, Terminal: terminal));
+    }
+
+    private void PresentQuickFilter(QuickFilterState state, QuickFilterOutcome outcome = QuickFilterOutcome.None,
+        bool? queryLimitExceeded = null)
+    {
+        try
+        {
+            TickerTagFilter.SetSearchPresentation(state, outcome, queryLimitExceeded);
+        }
+        catch (Exception ex)
+        {
+            // The backing state was committed atomically before observers ran.
+            _logger.LogWarning(ex, "A quick filter presentation notification failed.");
         }
     }
 
+    private sealed class QuickFilterApplication(long generation, TickerGroupNode? node, CancellationToken ct, HashSet<string> symbols)
+    {
+        public long Generation { get; } = generation;
+        public TickerGroupNode? Node { get; } = node;
+        public CancellationToken Ct { get; } = ct;
+        public HashSet<string> Symbols { get; } = symbols;
+        public bool Committed { get; set; }
+    }
+
     private async Task<HashSet<string>> EvaluateQuickFilterMatchesAsync(
-        string rawQuery,
+        TickerSearchQueryParseResult parsed,
         string trimmedQuery,
         QuickFilterScope scope,
         string[] universeSnapshot,
@@ -4336,7 +4384,6 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             liveTagOverrides);
 
         var matches = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        TickerSearchQueryParseResult parsed = TickerSearchTextNormalizer.ParseQuery(rawQuery);
         ImmutableArray<string> tokens = parsed.IsSuccess ? parsed.NormalizedTokens : ImmutableArray<string>.Empty;
 
         IReadOnlyList<string> searchUniverse = universeSnapshot.Length > 0
@@ -4496,9 +4543,30 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         }
     }
 
-    private void ApplyFilter()
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasSavedFilterNotice))]
+    private string _savedFilterNotice = string.Empty;
+
+    public bool HasSavedFilterNotice => !string.IsNullOrEmpty(SavedFilterNotice);
+
+    private void ApplyFilter() => ApplyFilterCore(null);
+
+    private void ApplyFilterCore(IReadOnlyDictionary<Guid, FilterSettings>? admitted, QuickFilterApplication? quickFilter = null)
     {
         var currentTicker = SelectedTicker;
+        SavedFilterRefusal? refusal = null;
+        if (SelectedNode is FilterNode active && admitted is null)
+        {
+            var captured = new Dictionary<Guid, FilterSettings>();
+            refusal = AdmitDisplayedFilterChain(active, captured);
+            admitted = captured;
+        }
+        SavedFilterNotice = refusal is null ? string.Empty : TickerSourceResolver.FormatSavedRefusal(refusal, key => LocalizationManager.Instance[key]);
+        if (SelectedNode is not FilterNode || refusal is not null)
+        {
+            _filterRowLoadCts?.Cancel();
+            FilterRowLoad = Task.CompletedTask;
+        }
 
         _tickerSortBuffer.Clear();
 
@@ -4525,9 +4593,9 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
                 _tickerSortBuffer.Add(_allTickers[i]);
             }
         }
-        else if (SelectedNode is FilterNode filterNode)
+        else if (refusal is null && SelectedNode is FilterNode filterNode)
         {
-            var tickers = GetTickersForNode(filterNode);
+            var tickers = GetTickersForNode(filterNode, admitted!);
             foreach (var ticker in tickers)
             {
                 _tickerSortBuffer.Add(ticker);
@@ -4577,13 +4645,24 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         // Snapshot pre-secondary-filter universe so RS Rating percentile ranks stay invariant across tag/template filtering.
         var rsUniverseSymbols = _tickerSortBuffer.ToList();
 
-        ApplySecondaryFilters();
+        ApplySecondaryFilters(quickFilter?.Symbols ?? _tickerTagFilterSymbols);
 
         _logger.LogDebug("Applying filter for node: {NodeName} (Total all tickers: {AllCount})",
             SelectedNode?.DisplayName ?? "null", _allTickers.Count);
 
         _tickerSortBuffer.Sort(StringComparer.OrdinalIgnoreCase);
-        AvailableTickers.ReplaceRange(_tickerSortBuffer);
+        string[]? projectedTickers = null;
+        List<WatchlistItemViewModel>? projectedRows = null;
+        if (quickFilter is null)
+        {
+            AvailableTickers.ReplaceRange(_tickerSortBuffer);
+        }
+        else
+        {
+            // Resolve all rows before changing either observable collection or replacing the accepted symbols.
+            projectedTickers = _tickerSortBuffer.ToArray();
+            projectedRows = projectedTickers.Select(GetOrCreateViewModelCacheItem).ToList();
+        }
 
         if (!IsSameRsUniverse(_lastRsUniverseSymbols, rsUniverseSymbols))
         {
@@ -4596,19 +4675,30 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             }
         }
 
-        // Sync Display Items
-        DisplayItems.BeginBulkUpdate();
-        try
+        if (quickFilter is null)
         {
-            DisplayItems.Clear();
-            foreach (var ticker in AvailableTickers)
+            // Keep the existing refresh path for all callers other than a new quick-filter result.
+            DisplayItems.BeginBulkUpdate();
+            try
             {
-                DisplayItems.Add(GetOrCreateViewModelCacheItem(ticker));
+                DisplayItems.Clear();
+                foreach (var ticker in AvailableTickers)
+                {
+                    DisplayItems.Add(GetOrCreateViewModelCacheItem(ticker));
+                }
+            }
+            finally
+            {
+                DisplayItems.EndBulkUpdate();
             }
         }
-        finally
+        else
         {
-            DisplayItems.EndBulkUpdate();
+            if (!OwnsQuickFilter(quickFilter.Generation, quickFilter.Node, quickFilter.Ct))
+                return;
+            CommitQuickFilterProjection(quickFilter, projectedTickers!, projectedRows!);
+            if (!OwnsQuickFilter(quickFilter.Generation, quickFilter.Node, quickFilter.Ct))
+                return;
         }
 
         // Restore selection if symbol still exists
@@ -4642,7 +4732,15 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         }
 
         OnPropertyChanged(nameof(DisplayItems));
-        StartHydration(DisplayItems.ToList(), rsUniverseSymbols);
+        // A later secondary filter or saved-filter row hydration can change the visible projection only for the current accepted search.
+        if (Volatile.Read(ref _quickFilterDisposed) == 0 &&
+            ((_snapshotProvider is null && _tickerTagFilterSymbols is not null) ||
+             (TickerTagFilter.Outcome is QuickFilterOutcome.Matches or QuickFilterOutcome.NoMatches
+              && _acceptedQuickFilterGeneration == Volatile.Read(ref _quickFilterGeneration)
+              && ReferenceEquals(SelectedNode, _acceptedQuickFilterNode))))
+            TickerTagFilter.SetSearchPresentation(QuickFilterState.Idle, GetVisibleQuickFilterOutcome());
+        if (refusal is null) StartHydration(DisplayItems.ToList(), rsUniverseSymbols);
+        else _hydrationCts?.Cancel();
         OnPropertyChanged(nameof(SelectAll));
 
         if (BacktestTemplateSelector?.SelectedEntry is { } activeTemplate &&
@@ -4658,14 +4756,60 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             }
         }
 
-        PublishActiveTickerGroup();
+        if (refusal is null) PublishActiveTickerGroup();
 
         // Last: when the rows are already in memory the load completes at once and applies the filter again.
-        if (SelectedNode is FilterNode shownFilter) FilterRowLoad = RefilterWhenRowsAreLoadedAsync(shownFilter);
+        if (refusal is null && SelectedNode is FilterNode shownFilter)
+            FilterRowLoad = RefilterWhenRowsAreLoadedAsync(shownFilter, admitted!);
+    }
+
+    private void CommitQuickFilterProjection(QuickFilterApplication application, string[] tickers,
+        List<WatchlistItemViewModel> rows)
+    {
+        var previousTickers = AvailableTickers.ToArray();
+        var previousRows = DisplayItems.ToArray();
+        AvailableTickers.BeginBulkUpdate();
+        DisplayItems.BeginBulkUpdate();
+        try
+        {
+            try
+            {
+                AvailableTickers.ReplaceRange(tickers);
+                DisplayItems.ReplaceRange(rows);
+                _tickerTagFilterSymbols = application.Symbols;
+                application.Committed = true;
+            }
+            catch
+            {
+                // Both collections are still silent. Never roll them back after releasing the first notification.
+                AvailableTickers.ReplaceRange(previousTickers);
+                DisplayItems.ReplaceRange(previousRows);
+                throw;
+            }
+        }
+        finally
+        {
+            try { FinishQuickFilterBulkUpdate(AvailableTickers, application.Committed); }
+            finally { FinishQuickFilterBulkUpdate(DisplayItems, application.Committed); }
+        }
+    }
+
+    private void FinishQuickFilterBulkUpdate<T>(BulkObservableCollection<T> collection, bool committed)
+    {
+        try { collection.EndBulkUpdate(); }
+        catch (Exception ex) when (committed)
+        {
+            _logger.LogWarning(ex, "Quick filter results were applied, but a collection observer failed.");
+        }
     }
 
     /// <inheritdoc/>
-    public IReadOnlyList<string> GetTickersForNode(TickerGroupNode? node)
+    public IReadOnlyList<string> GetTickersForNode(TickerGroupNode? node) => GetTickersForNodeCore(node, null);
+
+    public IReadOnlyList<string> GetTickersForNode(TickerGroupNode? node, IReadOnlyDictionary<Guid, FilterSettings> admitted)
+        => GetTickersForNodeCore(node, admitted);
+
+    private IReadOnlyList<string> GetTickersForNodeCore(TickerGroupNode? node, IReadOnlyDictionary<Guid, FilterSettings>? admitted)
     {
         if (node == null) return Array.Empty<string>();
 
@@ -4692,8 +4836,9 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         if (node is FilterNode filterNode)
         {
             var parentNode = FindParentNode(Groups, filterNode);
-            var parentTickers = GetTickersForNode(parentNode);
-            return ApplyFilterSettings(parentTickers, filterNode.Settings).ToList();
+            var parentTickers = GetTickersForNodeCore(parentNode, admitted);
+            var settings = admitted is null ? filterNode.Settings : admitted[filterNode.Id];
+            return ApplyFilterSettings(parentTickers, settings).ToList();
         }
         if (node is CategoryNode categoryNode && categoryNode.Children != null)
         {
@@ -4811,16 +4956,36 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
     }
 
     /// <inheritdoc/>
-    public async Task<bool> LoadFilterRowsAsync(TickerGroupNode? node, CancellationToken cancellationToken = default)
+    public Task<bool> LoadFilterRowsAsync(TickerGroupNode? node, CancellationToken cancellationToken = default)
+    {
+        if (node is not FilterNode filterNode) return Task.FromResult(false);
+        var admitted = new Dictionary<Guid, FilterSettings>();
+        return AdmitDisplayedFilterChain(filterNode, admitted) is null
+            ? LoadFilterRowsAsync(node, admitted, cancellationToken) : Task.FromResult(false);
+    }
+
+    private SavedFilterRefusal? AdmitDisplayedFilterChain(FilterNode node, Dictionary<Guid, FilterSettings> admitted)
+    {
+        for (FilterNode? filter = node; filter is not null; filter = FindParentNode(Groups, filter) as FilterNode)
+        {
+            var result = FilterRuleValidator.AdmitSaved(filter.Id, filter.Settings.Name, filter.Settings.Rules);
+            if (result.Refusal is { } refusal) return refusal;
+            admitted.Add(filter.Id, result.Snapshot!);
+        }
+        return null;
+    }
+
+    public async Task<bool> LoadFilterRowsAsync(TickerGroupNode? node, IReadOnlyDictionary<Guid, FilterSettings> admitted,
+        CancellationToken cancellationToken = default)
     {
         if (node is not FilterNode filterNode) return false;
-
+        cancellationToken.ThrowIfCancellationRequested();
         // A filter under a filter reads the rows its parent let through, so the parent is loaded first.
         var parentNode = FindParentNode(Groups, filterNode);
-        bool loaded = await LoadFilterRowsAsync(parentNode, cancellationToken);
-        if (!TickerFilterEvaluator.NeedsCandles(filterNode.Settings.Rules)) return loaded;
+        bool loaded = await LoadFilterRowsAsync(parentNode, admitted, cancellationToken);
+        if (!TickerFilterEvaluator.NeedsCandles(admitted[filterNode.Id].Rules)) return loaded;
 
-        var unread = GetTickersForNode(parentNode).Select(GetOrCreateViewModelCacheItem).Where(static item => !item.AreBarsRead).ToList();
+        var unread = GetTickersForNode(parentNode, admitted).Select(GetOrCreateViewModelCacheItem).Where(static item => !item.AreBarsRead).ToList();
         if (unread.Count == 0) return loaded;
 
         foreach (var item in unread)
@@ -4842,20 +5007,22 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
     /// <summary>The row load started by the last applied filter (internal so that tests can await it).</summary>
     internal Task FilterRowLoad { get; private set; } = Task.CompletedTask;
 
-    private async Task RefilterWhenRowsAreLoadedAsync(FilterNode node)
+    private async Task RefilterWhenRowsAreLoadedAsync(FilterNode node, IReadOnlyDictionary<Guid, FilterSettings> admitted)
     {
         _filterRowLoadCts?.Cancel();
+        _filterRowLoadCts?.Dispose();
         _filterRowLoadCts = new CancellationTokenSource();
         var ct = _filterRowLoadCts.Token;
 
         try
         {
-            if (!await LoadFilterRowsAsync(node, ct) || ct.IsCancellationRequested) return;
+            if (!await LoadFilterRowsAsync(node, admitted, ct) || ct.IsCancellationRequested) return;
 
             _dispatcherService.Post(static state =>
             {
-                if (!state.vm._isDisposed && ReferenceEquals(state.vm.SelectedNode, state.node)) state.vm.ApplyFilter();
-            }, (vm: this, node));
+                if (!state.vm._isDisposed && !state.ct.IsCancellationRequested && ReferenceEquals(state.vm.SelectedNode, state.node))
+                    state.vm.ApplyFilterCore(state.admitted);
+            }, (vm: this, node, admitted, ct));
         }
         catch (OperationCanceledException)
         {
@@ -5759,9 +5926,6 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         Volatile.Write(ref _quickFilterDisposed, 1);
         Interlocked.Increment(ref _quickFilterGeneration);
         CancelAndDisposeQuickFilterCts(Interlocked.Exchange(ref _quickFilterCts, null));
-        TickerTagFilter.IsSearching = false;
-        TickerTagFilter.IsQueryLimitExceeded = false;
-        TickerTagFilter.State = QuickFilterState.Disposed;
         TickerTagFilter.Dispose();
 
         _logger.LogInformation("Disposing TickerListViewModel.");

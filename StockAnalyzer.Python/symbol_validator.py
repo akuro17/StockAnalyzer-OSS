@@ -130,6 +130,14 @@ def validate_and_canonicalize_ticker(raw_symbol: object, auto_suffix_japanese_co
     return canonical
 
 
+
+def is_continuous_futures_format(symbol: str) -> bool:
+    """Format-only parity with TickerSymbol.IsContinuousFuturesFormat, using the shared file-safety bound."""
+    return (isinstance(symbol, str) and 3 <= len(symbol) <= MAX_TICKER_LENGTH
+            and symbol[-2:].upper() == "=F"
+            and all(c.isascii() and c.isalnum() for c in symbol[:-2]))
+
+
 def resolve_parquet_path(directory: str, symbol: str, suffix: str) -> str | None:
     """Resolve existing Parquet path in ``directory`` checking canonical, '^'-toggled, and '.' <-> '-' alias candidates."""
     if not directory or not symbol or not is_plain_file_stem(symbol):

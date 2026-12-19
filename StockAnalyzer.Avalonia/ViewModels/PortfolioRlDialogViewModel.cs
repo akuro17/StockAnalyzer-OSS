@@ -1118,8 +1118,14 @@ public sealed partial class PortfolioRlDialogViewModel : ObservableObject, IDisp
             : summary + Environment.NewLine + PortfolioRlPresentation.Shortfall(preflight, _localization);
         BlockerText = PortfolioRlPresentation.Blocker(_decision.Blocker, RunSettings, _localization);
         Notices.Clear();
-        int missing = _resolution?.Diagnostics.Length ?? 0;
-        if (missing > 0) Notices.Add(string.Format(CultureInfo.CurrentCulture, _localization.GetString("Prl.Source.NotFound"), missing));
+        if (_resolution is { } resolution)
+        {
+            int missing = resolution.Diagnostics.Count(d => d.Code == RlSourceDiagnosticCode.SourceNotFound);
+            if (missing > 0) Notices.Add(string.Format(CultureInfo.CurrentCulture, _localization.GetString("Prl.Source.NotFound"), missing));
+            foreach (var diagnostic in resolution.Diagnostics)
+                if (diagnostic.Code == RlSourceDiagnosticCode.InvalidSavedFilter && diagnostic.Refusal is { } refusal)
+                    Notices.Add(TickerSourceResolver.FormatSavedRefusal(refusal, _localization.GetString));
+        }
         if (_decision.HoldoutUnavailable) Notices.Add(_localization.GetString("Prl.Holdout.Unavailable"));
         if (_decision.SymbolHoldout && preflight.HoldoutSplitRisk) Notices.Add(_localization.GetString("Prl.Preflight.HoldoutRisk"));
         NotifyState();

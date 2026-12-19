@@ -51,6 +51,7 @@ public sealed class TimeframeGenerationPipelineTests
         foreach (string argument in arguments) start.ArgumentList.Add(argument);
         start.Environment["PYTHONIOENCODING"] = "utf-8";
         start.Environment["PYTHONDONTWRITEBYTECODE"] = "1";
+        start.Environment["SA_DATA_ROOT"] = Path.Combine(workingDirectory, "Data", "Daily");
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Python did not start.");
         process.StandardInput.Close();
         Task<string> output = process.StandardOutput.ReadToEndAsync();
@@ -80,12 +81,24 @@ public sealed class TimeframeGenerationPipelineTests
         try
         {
             // The weekly and monthly files are written by the C# TimeFrameParquetGenerator after the pipeline; a generator script next to the pipeline must stay unused.
-            foreach (string script in new[] { "update_pipeline.py", "symbol_validator.py", "symbol_contract.json", "user_series_guard.py", "user_series_contract.json" })
+            foreach (string script in new[] { "update_pipeline.py", "symbol_validator.py", "symbol_contract.json", "user_series_guard.py", "user_series_contract.json", "sync_outcome.py" })
             {
                 File.Copy(Path.Combine(root, "StockAnalyzer.Python", script), Path.Combine(folder, script));
             }
 
-            File.WriteAllText(Path.Combine(folder, "update_daily.py"), $"import sys\nsys.exit({dailyExit})\n");
+            File.WriteAllText(Path.Combine(folder, "update_daily.py"), $$"""
+                import argparse, sys
+                from sync_outcome import add_report_arguments, read_targets, result_entry, write_report
+                parser = argparse.ArgumentParser()
+                parser.add_argument("--ticker")
+                add_report_arguments(parser)
+                args, _ = parser.parse_known_args()
+                assert args.ticker == "AAA"
+                assert read_targets(args.targets_path) == ["AAA"]
+                if {{dailyExit}} == 0:
+                    write_report(args.result_path, args.invocation_id, ["AAA"], [result_entry("AAA", "Published")])
+                sys.exit({{dailyExit}})
+                """);
             File.WriteAllText(Path.Combine(folder, "generate_timeframes.py"),
                 $"import sys\nopen(r'{Path.Combine(folder, GeneratorRanMarker)}', 'w').write('ran')\nsys.exit(0)\n");
 

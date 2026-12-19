@@ -2,6 +2,7 @@ using System;
 using System.Data;
 using System.IO;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using StockAnalyzer.Core.Services.Notes;
 using Xunit;
@@ -10,6 +11,61 @@ namespace StockAnalyzer.Core.Tests.Services.Notes;
 
 public class NoteDatabaseConnectionManagerTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NDB02_KnownDegradation_RejectsBeforeCreatingDatabase(bool initiallyDegraded)
+    {
+        string root = CreateIsolatedTempDirectory();
+        var state = new NoteSchemaState();
+        try
+        {
+            string notesDir = Path.Combine(root, "notes");
+            if (initiallyDegraded) state.MarkDegradedReadOnly("first reason");
+            var manager = new NoteDatabaseConnectionManager(notesDirectoryOverride: notesDir, pooling: false, schemaState: state);
+            Assert.Equal(!initiallyDegraded, manager.IsAvailable);
+            if (initiallyDegraded) Assert.False(Directory.Exists(notesDir));
+            if (!initiallyDegraded) state.MarkDegradedReadOnly("first reason");
+            state.MarkDegradedReadOnly("later reason");
+            Assert.False(manager.IsAvailable);
+            await Assert.ThrowsAsync<NoteDatabaseDegradedReadOnlyException>(() => manager.OpenConnectionAsync());
+            Assert.False(File.Exists(manager.DatabasePath));
+            Assert.False(File.Exists(manager.DatabasePath + "-wal"));
+            Assert.False(File.Exists(manager.DatabasePath + "-shm"));
+            Assert.Equal("first reason", state.DegradedReason);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public async Task NDB02_InitializedConnectionThatFailsDuringSetup_ReleasesUnderlyingWindowsHandle()
+    {
+        string root = CreateIsolatedTempDirectory();
+        try
+        {
+            var logger = new ThrowOnWalSetupLog();
+            var manager = new NoteDatabaseConnectionManager(logger, root, pooling: false);
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => manager.OpenConnectionAsync());
+            Assert.Same(logger.Failure, error);
+            // WAL setup had already opened a real native file; exclusive Windows open proves release.
+            using (new FileStream(manager.DatabasePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+            using var recovered = await manager.OpenConnectionAsync();
+            Assert.Equal(ConnectionState.Open, recovered.State);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    private sealed class ThrowOnWalSetupLog : ILogger<NoteDatabaseConnectionManager>
+    {
+        public InvalidOperationException Failure { get; } = new("synthetic WAL setup failure after native open");
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (formatter(state, exception).Contains("journal_mode", StringComparison.Ordinal)) throw Failure;
+        }
+    }
+
     private static string CreateIsolatedTempDirectory()
     {
         var tempDir = Path.Combine(Path.GetTempPath(), "sa_notes_test_" + Guid.NewGuid());

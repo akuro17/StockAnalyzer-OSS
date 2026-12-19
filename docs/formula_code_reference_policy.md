@@ -17,6 +17,25 @@ definition:
     - symbol
     - section
     - purpose
+  formula_section_resolution:
+    applies_to: "Formulas subsections in the indicator formula specification"
+    source_section_key: Formulas
+    key_meaning: section_kind_not_global_identity
+    identification_order: [source_document, stable_reference_id, owning_indicator_scope, section_kind]
+    owner: "Use the resource link under its owning indicator, not the first repeated heading."
+    cross_reference_link_title: "Cross-reference"
+    cross_reference_use: "A resource link with this Markdown title supports reuse without declaring ownership."
+    comparison: trim_and_case_insensitive
+    historical_headings:
+      - "Formulas (Rescaled Range Analysis)"
+      - "Formulas (Ehlers)"
+      - "Formulas (Blau)"
+      - "Formulas (Expanded Pearson Correlation)"
+      - "Formulas (Standard / Fibonacci / Woodie / Camarilla)"
+      - "Formulas and Decision Criteria"
+      - "Formulas and Missing Rules"
+    unknown_suffix_or_missing_or_duplicate_owner: unresolved
+    durable_links: stable_resource_id_not_generated_heading_ordinal
   loading:
     default: excluded
     on_demand: matching_reference_id_section_only
@@ -1163,7 +1182,7 @@ $$ H = -\frac{1}{\ln(\text{BinCount})} \sum_{p_b > 0} p_b \ln(p_b) $$
 reference_id: indicators_formulas_resource_065
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "Formulas (Rescaled Range Analysis)"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1178,7 +1197,7 @@ $$ E[R/S] = C \cdot N^H $$
 reference_id: indicators_formulas_resource_066
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "Formulas (Rescaled Range Analysis)"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1193,7 +1212,7 @@ $$ H = \frac{\sum_k (x_k - \bar{x})(y_k - \bar{y})}{\sum_k (x_k - \bar{x})^2}, \
 reference_id: indicators_formulas_resource_067
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "Formulas (Ehlers)"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1214,7 +1233,7 @@ Value1 = 0.66 * ((Price - Min) / (Max - Min) - 0.5) + 0.67 * PrevValue1
 reference_id: indicators_formulas_resource_068
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "Formulas (Ehlers)"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1459,7 +1478,7 @@ STC = EMA(%K2, CyclePeriod/2)
 reference_id: indicators_formulas_resource_082
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "Formulas (Blau)"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1562,7 +1581,14 @@ context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
 
-$$ TR_i = \max(High_i - Low_i, |High_i - Close_{i-1}|, |Low_i - Close_{i-1}|) $$
+For DMI, bar indices are zero-based. Bar 0 uses its own range, clamped at zero. At later indices the preceding bar's close is available:
+
+$$
+TR_0=\max(0,H_0-L_0), \qquad
+TR_i=\max\!\left(H_i-L_i,\lvert H_i-C_{i-1}\rvert,\lvert L_i-C_{i-1}\rvert\right)\quad(i>0).
+$$
+
+Here $H_i$, $L_i$, and $C_i$ are high, low, and close in price units. This DMI convention is shared by ADX and ADXR. The [ATR true range](#indicators_formulas_resource_112) starts at index 1 instead.
 
 <a id="indicators_formulas_resource_088"></a>
 
@@ -1692,7 +1718,7 @@ $$ Choppiness = 100 \times \frac{\log_{10}(\frac{\sum_{j=1}^{N} TR_j}{\max(High_
 reference_id: indicators_formulas_resource_096
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "Formulas (Expanded Pearson Correlation)"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1707,7 +1733,7 @@ $$ \text{numerator} = N \sum X Y - \left(\sum X\right)\left(\sum Y\right) $$
 reference_id: indicators_formulas_resource_097
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "Formulas (Expanded Pearson Correlation)"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1722,7 +1748,7 @@ $$ \text{denom}_X = N \sum X^2 - \left(\sum X\right)^2 $$
 reference_id: indicators_formulas_resource_098
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "Formulas (Expanded Pearson Correlation)"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -1737,7 +1763,7 @@ $$ \text{denom}_Y = N \sum Y^2 - \left(\sum Y\right)^2 $$
 reference_id: indicators_formulas_resource_099
 kind: formula
 source: "docs/indicators_formulas.md"
-source_section: "Formulas (Expanded Pearson Correlation)"
+source_section: "Formulas"
 context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
@@ -3664,7 +3690,7 @@ context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
 
-$$\text{TR} = \max(\text{High} - \text{Low}, |\text{High} - \text{Close}_{-1}|, |\text{Low} - \text{Close}_{-1}|)$$
+[Use the DMI true-range definition, including the zero-based first bar](#indicators_formulas_resource_087). It applies to the DMI input of ADX and ADXR, not to ATR's previous-close initialization.
 
 <a id="api_specification_resource_049"></a>
 
@@ -3679,7 +3705,27 @@ context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
 
-$$+\text{DI} = 100 \times \frac{\text{EMA}(+\text{DM}, \text{Period})}{\text{EMA}(\text{TR}, \text{Period})}, \quad -\text{DI} = 100 \times \frac{\text{EMA}(-\text{DM}, \text{Period})}{\text{EMA}(\text{TR}, \text{Period})}$$
+Let $P\ge1$ be the period. At zero-based bar 0 both directional movements are zero. For $i>0$, the raw moves are $u_i=H_i-H_{i-1}$ and $d_i=L_{i-1}-L_i$. Use $+DM_i=u_i$ only if $u_i>d_i$ and $u_i>0$, otherwise zero. Use $-DM_i=d_i$ only if $d_i>u_i$ and $d_i>0$, otherwise zero. A tie sets both to zero.
+
+For each input $x$ in $\{TR,+DM,-DM\}$, DMI stores Wilder's **smoothed sum** $S^x$:
+
+$$
+S^x_{P-1}=\sum_{k=0}^{P-1}x_k,\qquad
+S^x_i=S^x_{i-1}-\frac{S^x_{i-1}}{P}+x_i\quad(i\ge P).
+$$
+
+In exact arithmetic the separately scaled mean $M^x_i=S^x_i/P$ has seed $M^x_{P-1}=\frac{1}{P}\sum_{k=0}^{P-1} x_k$ and recurrence $M^x_i=((P-1)M^x_{i-1}+x_i)/P$. This is not the update for the stored sum and does not imply identical intermediate decimal roundoff.
+
+When $S^{TR}_i>0$, the two directional indicators are
+
+$$
+PDI_i=\frac{S^{+DM}_i}{S^{TR}_i}\times100,\qquad
+MDI_i=\frac{S^{-DM}_i}{S^{TR}_i}\times100.
+$$
+
+Both are zero when $S^{TR}_i\le0$. TR and directional moves (and their smoothed sums) use price units; DI is a dimensionless ratio on the 100-point scale.
+
+The first DI and DX values are at index $P-1$ (index 0 for $P=1$), and earlier positions are null. The DMI helper returns empty lists for null or empty candles and input-length null lists for a nonpositive period or fewer than $P$ bars. Decimal arithmetic overflow propagates from the helper; it neither saturates nor recovers.
 
 <a id="api_specification_resource_050"></a>
 
@@ -3694,7 +3740,16 @@ context: source_section_conditions_units_and_exceptions
 content: preserved_verbatim
 ```
 
-$$\text{DX} = 100 \times \frac{|+\text{DI} - -\text{DI}|}{+\text{DI} + -\text{DI}}, \quad \text{ADX}_i = \frac{\text{ADX}_{i-1} \times (\text{Period} - 1) + \text{DX}_i}{\text{Period}} \quad (\text{seed} = \frac{1}{\text{Period}}\sum_{k=P-1}^{2P-2} \text{DX}_k \text{ at index } 2P-2)$$
+Write $D_i=PDI_i+MDI_i$. If $D_i>0$, $DX_i=(|PDI_i-MDI_i|/D_i)\times100$; otherwise DX is zero. DX and ADX are dimensionless, on the same 100-point scale as DI; ADX measures strength, not direction.
+
+ADX uses Wilder's mean recursion. The initial ADX value is the simple mean of exactly $P$ consecutive DX values:
+
+$$
+ADX_{2P-2}=\frac{1}{P}\sum_{k=P-1}^{2P-2}DX_k,\qquad
+ADX_i=\frac{(P-1)ADX_{i-1}+DX_i}{P}\quad(i>2P-2).
+$$
+
+Indices before $2P-2$ are null. For $P=1$, the same rule places the seed at index 0 and each defined later ADX equals its DX. The ADX helper returns an empty list for null DX, and input-length nulls for a nonpositive period or fewer than $2P-1$ DX entries. A null anywhere in the seed window leaves the seed and remaining tail null. A null after the seed makes that position and the remaining tail null; there is no restart. Decimal arithmetic overflow propagates from the helper without clamping or recovery.
 
 <a id="api_specification_resource_051"></a>
 

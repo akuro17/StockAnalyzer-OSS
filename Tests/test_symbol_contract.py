@@ -10,6 +10,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON_DIR = ROOT / "StockAnalyzer.Python"
 sys.path.insert(0, str(PYTHON_DIR))
@@ -26,6 +28,27 @@ def test_the_validator_reads_the_bound_from_the_contract():
 
 def test_every_probe_of_the_contract_gives_the_expected_answer():
     assert symbol_validator.check_contract(_contract()) == []
+
+
+@pytest.mark.parametrize(
+    "symbol,expected",
+    [
+        ("285A", True),
+        ("285A-T", True),
+        ("285A.T", True),
+        ("285a", True),
+        (" 285a ", True),
+        ("285A/T", False),
+        ("285A\\T", False),
+        ("285A:T", False),
+        ("285A..T", False),
+        ("\u001f285A-T", False),
+    ],
+)
+def test_required_alphanumeric_file_safety_probe_is_present(symbol, expected):
+    probes = _contract()["probes"]
+    assert probes, "the shared corpus must not be empty"
+    assert any(probe["symbol"] == symbol and probe["well_formed"] is expected for probe in probes)
 
 
 def test_every_single_character_between_two_letters_is_judged_like_the_contract():

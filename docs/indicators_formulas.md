@@ -1865,7 +1865,10 @@ definition:
     value: "Implemented (IndicatorType.HurstExponent, CoreHurstExponentIndicator, registered in IndicatorFactory, WebAiExpansion plan 04 T4). Detailed definitions, parameters, and missing rules are held in the Hurst Exponent section (indicators_formulas_0220 to 0222)."
 ```
 
-### Formulas (Rescaled Range Analysis)
+<a id="formulas-rescaled-range-analysis"></a>
+
+### Formulas
+**Scope:** Rescaled Range Analysis.
 
 ```yaml
 id: indicators_formulas_0099
@@ -2073,7 +2076,10 @@ definition:
     value: Brings the price distribution closer to a normal distribution to identify clear turning points
 ```
 
-### Formulas (Ehlers)
+<a id="formulas-ehlers"></a>
+
+### Formulas
+**Scope:** Ehlers.
 
 ```yaml
 id: indicators_formulas_0106
@@ -2431,7 +2437,11 @@ definition:
     - fact: 'Signal line = EMA of SMI over `SignalPeriod`; first value at index `Period + Smooth1 + Smooth2 + SignalPeriod - 4` (23 with the defaults, `SignalPeriod` 5). `SignalPeriod` is not part of the minimum series length.'
 ```
 
-### Formulas (Blau)
+<a id="formulas-blau"></a>
+
+### Formulas
+**Scope:** Blau.
+
 [indicators_formulas_resource_082](formula_code_reference_policy.md#indicators_formulas_resource_082)
 
 ---
@@ -2577,31 +2587,23 @@ definition:
   items:
   - step: '2.'
     subject: Directional Movement (DM)
-    items:
-    - value: $+DM = High_i - High_{i-1}$
-    - value: $-DM = Low_{i-1} - Low_i$
-    - value: $+DM$ if $+DM > -DM$ and $+DM > 0$, otherwise 0 (when $+DM == -DM$, both $+DM = 0$ and $-DM = 0$)
-    - value: $-DM$ if $-DM > +DM$ and $-DM > 0$, otherwise 0
+    value: 'Use the DMI directional-move selection in the linked Wilder resource.'
   - step: '3.'
     subject: Smoothed TR/DM (Wilder's Smoothing)
-    items:
-    - value: $STR_i = STR_{i-1} - (STR_{i-1} / Period) + TR_i = (STR_{i-1} \times (Period - 1) + TR_i) / Period$ (decay weight $(1 - 1/N)^k$)
-    - value: 'Zero guard - initial accumulation spans indices $0 \dots Period - 1$; first valid $+DI$, $-DI$, and $DX$ appear at 0-based index $Period - 1$ (all `null` when $i < Period - 1$ or bar count $< Period$).'
+    value: 'DMI smooths sums. The linked Wilder resource distinguishes those sums from their scaled means.'
   - step: '4.'
     subject: DI (Directional Indicator)
-    items:
-    - value: $+DI = (+DM_{smooth} / STR) \times 100$ (`0` when $STR \le 0$)
-    - value: $-DI = (-DM_{smooth} / STR) \times 100$ (`0` when $STR \le 0$)
+    value: 'Use the DI ratios and their zero guard in the linked Wilder resource.'
   - step: '5.'
     subject: DX
-    items:
-    - value: $DX = \frac{|(+DI) - (-DI)|}{(+DI) + (-DI)} \times 100$ (`0` when $+DI + (-DI) \le 0$; first valid at 0-based index $Period - 1$)
+    value: 'Use the linked DX ratio and zero guard.'
   - step: '6.'
     subject: ADX
-    items:
-    - value: $ADX_i = (ADX_{i-1} \times (Period - 1) + DX_i) / Period$ (Wilder smoothing, weight $1 / Period$)
-    - value: 'Initial value seed - simple average of the first $P$ bars of $DX$ ($DX[P-1 \dots 2P-2]$) at index $2P - 2$. All bars are null when index $< 2P - 2$ or bar count $< 2P - 1$.'
+    value: 'Use the linked ADX seed, recurrence and null-tail rules.'
 ```
+
+[Wilder directional movement, smoothed sums and DI (api_specification_resource_049)](formula_code_reference_policy.md#api_specification_resource_049)
+[DX and ADX (api_specification_resource_050)](formula_code_reference_policy.md#api_specification_resource_050)
 
 ### Parameters
 
@@ -2910,7 +2912,10 @@ definition:
       value: Converts to continuous log rate of return $R_t = \ln(P_t / P_{t-1})$ before computing the correlation (eliminates spurious correlation caused by trends).
 ```
 
-### Formulas (Expanded Pearson Correlation)
+<a id="formulas-expanded-pearson-correlation"></a>
+
+### Formulas
+**Scope:** Expanded Pearson Correlation.
 
 ```yaml
 id: indicators_formulas_0160
@@ -3053,7 +3058,7 @@ kind: formula
 scope: Dmi (Directional Movement Index)
 definition:
   items:
-  - value: Indicator that displays +DI and -DI, which are components of ADX.
+  - value: Indicator that displays +DI and -DI, the two directional components used by ADX; both share the same Wilder DMI initialization.
 ```
 
 ### Formulas
@@ -3069,6 +3074,9 @@ definition:
   - subject: -DI
     value: Downward directional strength (see the ADX section)
 ```
+
+[DMI first-bar true range (indicators_formulas_resource_087)](formula_code_reference_policy.md#indicators_formulas_resource_087 "Cross-reference")
+[DMI movement, seed, units and nulls (api_specification_resource_049)](formula_code_reference_policy.md#api_specification_resource_049)
 
 ### Parameters
 
@@ -4267,7 +4275,7 @@ scope: Atr (Average True Range) / Formulas
 definition:
   items:
   - subject: Initial value
-    value: 'Places the simple average of TR[1..Period] at index Period (index < Period is null. TR[0] is not used because there is no previous close). Input with less than 2 bars produces an empty series'
+    value: 'At zero-based index Period, seed ATR with the mean of TR[1..Period]. ATR uses previous-close true ranges beginning at index 1, so unlike DMI its seed excludes bar 0. Earlier indices are null; fewer than two bars produce an empty series.'
 ```
 
 ### Parameters
@@ -5197,7 +5205,10 @@ definition:
   - value: A leading indicator that calculates pivots and support and resistance for each bar from the high H, low L, and close C of the reference period (SourcePeriod). The default (PreviousBar) is the immediately preceding bar (1 bar prior on the chart timeframe). Bar 0 has all series null because there is no immediately preceding bar. Unit is price (price-native).
 ```
 
-### Formulas (Standard / Fibonacci / Woodie / Camarilla)
+<a id="formulas-standard--fibonacci--woodie--camarilla"></a>
+
+### Formulas
+**Scope:** Standard / Fibonacci / Woodie / Camarilla.
 
 ```yaml
 id: indicators_formulas_0305
@@ -6945,7 +6956,10 @@ definition:
     value: Mathematically and relatively defines traditional Japanese Sakata Five Methods and classical candlestick patterns (reversal and continuation types) to detect trend reversals and strong trend continuation signals.
 ```
 
-### Formulas and Decision Criteria
+<a id="formulas-and-decision-criteria"></a>
+
+### Formulas
+**Also covers:** Decision Criteria.
 
 ```yaml
 id: indicators_formulas_0407
@@ -9836,7 +9850,10 @@ definition:
   description: "Historical-method risk indicator. Rate of return at the lower (1 - ConfidenceLevel) point of the most recent Period simple rates of return (VaR) and the average of rates of return up to that point (CVaR). Unit is rate of return (decimal, -0.02 is -2%)."
 ```
 
-### Formulas and Missing Rules
+<a id="formulas-and-missing-rules"></a>
+
+### Formulas
+**Also covers:** Missing Rules.
 
 ```yaml
 id: indicators_formulas_0553

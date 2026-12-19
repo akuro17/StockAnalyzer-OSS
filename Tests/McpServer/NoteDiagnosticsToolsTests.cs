@@ -114,6 +114,33 @@ public sealed class NoteDiagnosticsToolsTests : IDisposable
     }
 
     [Fact]
+    public async Task NDB07_ChronologicalReadinessIsAnAdditiveBooleanAndNameAloneIsNotReady()
+    {
+        await CreateDatabaseAsync();
+        McpServerRuntime runtime = await StartAsync();
+        const string tool = "sa_get_notes_status";
+        JsonElement ready = await SucceedAsync(runtime, tool, new { });
+        Assert.True(ready.GetProperty("chronologicalIndexesReady").GetBoolean());
+        Assert.Equal(new[]
+        {
+            "databaseExists", "schemaVersion", "requiredSchemaVersion", "schemaReady", "writeFlagEnabled",
+            "allowModifyAppNotes", "activeNoteCount", "trashedNoteCount", "pendingExternalChangeCount",
+            "latestJournalSeq", "remediation", "chronologicalIndexesReady",
+        }, ready.EnumerateObject().Select(p => p.Name));
+
+        await ExecuteSqlAsync("""
+            DROP INDEX IX_Notes_Active_Newest_Keyset;
+            CREATE INDEX IX_Notes_Active_Newest_Keyset
+                ON Notes(CreatedAtUtcTicks ASC, Id DESC) WHERE IsDeleted = 0;
+            """);
+        JsonElement incompatible = await SucceedAsync(runtime, tool, new { });
+        Assert.False(incompatible.GetProperty("chronologicalIndexesReady").GetBoolean());
+        Assert.Equal(ready.EnumerateObject().Where(p => p.Name != "chronologicalIndexesReady").Select(p => p.ToString()),
+            incompatible.EnumerateObject().Where(p => p.Name != "chronologicalIndexesReady").Select(p => p.ToString()));
+        Assert.Equal(incompatible.GetRawText(), (await SucceedAsync(runtime, tool, new { })).GetRawText());
+    }
+
+    [Fact]
     public async Task GetNotesStatus_CoversMissingV3V5V6AndDamagedWithoutEmittingPaths()
     {
         McpServerRuntime runtimeDefault = await StartAsync();
@@ -126,6 +153,7 @@ public sealed class NoteDiagnosticsToolsTests : IDisposable
         Assert.Equal(0, missing.GetProperty("schemaVersion").GetInt64());
         Assert.Equal(5, missing.GetProperty("requiredSchemaVersion").GetInt64());
         Assert.False(missing.GetProperty("schemaReady").GetBoolean());
+        Assert.False(missing.GetProperty("chronologicalIndexesReady").GetBoolean());
         Assert.True(missing.GetProperty("writeFlagEnabled").GetBoolean());
         Assert.False(missing.GetProperty("allowModifyAppNotes").GetBoolean());
         Assert.Equal(0, missing.GetProperty("activeNoteCount").GetInt64());
@@ -148,6 +176,7 @@ public sealed class NoteDiagnosticsToolsTests : IDisposable
         Assert.Equal(5, v5.GetProperty("schemaVersion").GetInt64());
         Assert.Equal(5, v5.GetProperty("requiredSchemaVersion").GetInt64());
         Assert.True(v5.GetProperty("schemaReady").GetBoolean());
+        Assert.True(v5.GetProperty("chronologicalIndexesReady").GetBoolean());
         Assert.True(v5.GetProperty("writeFlagEnabled").GetBoolean());
         Assert.True(v5.GetProperty("allowModifyAppNotes").GetBoolean());
         Assert.Equal(2, v5.GetProperty("activeNoteCount").GetInt64());

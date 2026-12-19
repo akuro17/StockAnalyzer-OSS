@@ -447,8 +447,11 @@ public static class ServiceCollectionExtensions
             sp.GetService<ILogger<Core.Services.UserSeries.UserSeriesImportService>>()));
 
         // Ticker Notes (SQLite)
-        services.AddSingleton<Core.Services.Notes.NoteDatabaseConnectionManager>();
         services.TryAddSingleton<Core.Services.Notes.INoteSchemaState, Core.Services.Notes.NoteSchemaState>();
+        services.AddSingleton<Core.Services.Notes.NoteDatabaseConnectionManager>(sp => new(
+            logger: sp.GetService<ILogger<Core.Services.Notes.NoteDatabaseConnectionManager>>(),
+            dataStorageState: sp.GetService<Core.Common.IDataStorageState>(),
+            schemaState: sp.GetRequiredService<Core.Services.Notes.INoteSchemaState>()));
         services.AddSingleton<Core.Services.Notes.NoteSchemaInitializer>();
         services.AddSingleton<Core.Services.Notes.INoteReadConnectionFactory>(sp =>
             new Services.StorageAwareNoteReadConnectionFactory(

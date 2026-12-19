@@ -3,6 +3,7 @@ using System.IO;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using StockAnalyzer.Core.Models.Watchlist;
 using StockAnalyzer.McpServer.Limits;
 using StockAnalyzer.TestSupport;
 using Xunit;
@@ -16,25 +17,22 @@ namespace StockAnalyzer.Tests.McpServer;
 /// </summary>
 public sealed class McpLimitsDocumentParityTests
 {
-    public sealed record DocLimitEntry(string Key, string DefaultRaw, string BandRaw, int DefaultInt, long DefaultLong, decimal DefaultDecimal, bool HasDecimal, string MinRaw, string MaxRaw);
+    public sealed record DocLimitEntry(string Key, string DefaultRaw, string BandRaw, string MinRaw, string MaxRaw);
 
-    public sealed record CommandRefEntry(string Key, string Type, string DefaultRaw, string HardMinRaw, string HardMaxRaw, int DefaultInt, long DefaultLong, decimal DefaultDecimal, bool HasDecimal);
+    public sealed record CommandRefEntry(string Key, string Type, string DefaultRaw, string HardMinRaw, string HardMaxRaw);
 
-    private static readonly Regex IntPrefixRegex = new(@"^\s*(\d+)", RegexOptions.Compiled);
-    private static readonly Regex DecimalPrefixRegex = new(@"^\s*(-?\d+(?:\.\d+)?)", RegexOptions.Compiled);
+    private const string ComparisonTargetsAnnotation = " (" + nameof(WatchlistConstants) + "." + nameof(WatchlistConstants.MaxRelativePerformanceTargets) + ")";
+    private const NumberStyles IntegerTokenStyle = NumberStyles.AllowLeadingSign;
+    private const NumberStyles RealTokenStyle = IntegerTokenStyle | NumberStyles.AllowDecimalPoint;
+    private static readonly Regex IntegerToken = new(@"\A[+-]?[0-9]+\z", RegexOptions.Compiled);
+    private static readonly Regex RealToken = new(@"\A[+-]?[0-9]+(?:\.[0-9]+)?\z", RegexOptions.Compiled);
     private static readonly Regex YamlKeyRegex = new(@"^\s*-\s*key:\s*(\w+)", RegexOptions.Compiled);
     private static readonly Regex YamlDefaultRegex = new(@"^\s*default:\s*([^\r\n]+)", RegexOptions.Compiled);
     private static readonly Regex YamlBandRegex = new(@"^\s*band:\s*([^\r\n]+)", RegexOptions.Compiled);
 
-    private static string IntegrationDocPath()
-        => Path.Combine(TestRepositoryRoot.Find(), "docs", "SA_AI_INTEGRATION.md");
-
     public static Dictionary<string, DocLimitEntry> LoadIntegrationDocLimits()
     {
-        string path = IntegrationDocPath();
-        Assert.True(File.Exists(path), $"Documentation file not found: {path}");
-
-        string[] lines = File.ReadAllLines(path);
+        string[] lines = File.ReadAllLines(McpParityDocuments.IntegrationPath);
         var entries = new Dictionary<string, DocLimitEntry>(StringComparer.Ordinal);
 
         bool inBlock0004 = false;
@@ -45,20 +43,10 @@ public sealed class McpLimitsDocumentParityTests
 
         void CommitCurrent()
         {
-            if (currentKey is not null && currentDefault is not null && currentBand is not null)
+            if (currentKey is not null)
             {
-                var match = IntPrefixRegex.Match(currentDefault);
-                int defaultInt = match.Success && int.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedInt)
-                    ? parsedInt
-                    : -1;
-                long defaultLong = match.Success && long.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsedLong)
-                    ? parsedLong
-                    : -1L;
-                var decMatch = DecimalPrefixRegex.Match(currentDefault);
-                decimal parsedDec = 0m;
-                bool hasDec = decMatch.Success && decimal.TryParse(decMatch.Groups[1].Value, NumberStyles.Number, CultureInfo.InvariantCulture, out parsedDec);
-                decimal defaultDec = hasDec ? parsedDec : 0m;
-
+                Assert.False(string.IsNullOrWhiteSpace(currentDefault), $"Missing default for '{currentKey}' in {McpParityDocuments.IntegrationName}.");
+                Assert.False(string.IsNullOrWhiteSpace(currentBand), $"Missing band for '{currentKey}' in {McpParityDocuments.IntegrationName}.");
                 string minRaw = string.Empty;
                 string maxRaw = string.Empty;
                 string trimmedBand = currentBand.Trim().Trim('"', '\'');
@@ -69,7 +57,8 @@ public sealed class McpLimitsDocumentParityTests
                     maxRaw = trimmedBand[(dotIndex + 2)..].Trim();
                 }
 
-                entries[currentKey] = new DocLimitEntry(currentKey, currentDefault, currentBand, defaultInt, defaultLong, defaultDec, hasDec, minRaw, maxRaw);
+                Assert.True(entries.TryAdd(currentKey, new DocLimitEntry(currentKey, currentDefault, currentBand, minRaw, maxRaw)),
+                    $"Duplicate limit '{currentKey}' in {McpParityDocuments.IntegrationName}.");
             }
             currentKey = null;
             currentDefault = null;
@@ -120,6 +109,7 @@ public sealed class McpLimitsDocumentParityTests
                     var defaultMatch = YamlDefaultRegex.Match(line);
                     if (defaultMatch.Success)
                     {
+                        Assert.Null(currentDefault);
                         currentDefault = defaultMatch.Groups[1].Value.Trim();
                         continue;
                     }
@@ -127,6 +117,7 @@ public sealed class McpLimitsDocumentParityTests
                     var bandMatch = YamlBandRegex.Match(line);
                     if (bandMatch.Success)
                     {
+                        Assert.Null(currentBand);
                         currentBand = bandMatch.Groups[1].Value.Trim();
                         continue;
                     }
@@ -135,16 +126,13 @@ public sealed class McpLimitsDocumentParityTests
         }
 
         CommitCurrent();
+        Assert.NotEmpty(entries);
         return entries;
     }
 
     public static Dictionary<string, CommandRefEntry> LoadCommandRefLimits()
     {
-        string root = TestRepositoryRoot.Find();
-        string path = Path.Combine(root, "docs", "MCP_SERVER_COMMAND_REFERENCE.md");
-        Assert.True(File.Exists(path), $"Documentation file not found: {path}");
-
-        string[] lines = File.ReadAllLines(path);
+        string[] lines = File.ReadAllLines(McpParityDocuments.CommandReferencePath);
         var entries = new Dictionary<string, CommandRefEntry>(StringComparer.Ordinal);
 
         bool inSection3 = false;
@@ -201,19 +189,8 @@ public sealed class McpLimitsDocumentParityTests
                             continue;
                         }
 
-                        var match = IntPrefixRegex.Match(defaultRaw);
-                        int defaultInt = match.Success && int.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedInt)
-                            ? parsedInt
-                            : -1;
-                        long defaultLong = match.Success && long.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsedLong)
-                            ? parsedLong
-                            : -1L;
-                        var decMatch = DecimalPrefixRegex.Match(defaultRaw);
-                        decimal parsedDec = 0m;
-                        bool hasDec = decMatch.Success && decimal.TryParse(decMatch.Groups[1].Value, NumberStyles.Number, CultureInfo.InvariantCulture, out parsedDec);
-                        decimal defaultDec = hasDec ? parsedDec : 0m;
-
-                        entries[paramName] = new CommandRefEntry(paramName, type, defaultRaw, hardMin, hardMax, defaultInt, defaultLong, defaultDec, hasDec);
+                        Assert.True(entries.TryAdd(paramName, new CommandRefEntry(paramName, type, defaultRaw, hardMin, hardMax)),
+                            $"Duplicate limit '{paramName}' in {McpParityDocuments.CommandReferenceName}.");
                     }
                 }
             }
@@ -231,159 +208,113 @@ public sealed class McpLimitsDocumentParityTests
             .ToList();
     }
 
+    [OptionalIntegrationDocumentFact]
+    public void AllMcpLimitsPropertiesAreDocumentedInIntegration()
+        => AssertDocumentedKeys(LoadIntegrationDocLimits().Keys, McpParityDocuments.IntegrationName);
+
     [Fact]
-    public void AllMcpLimitsPropertiesAreDocumentedInBothSpecifications()
+    public void AllMcpLimitsPropertiesAreDocumentedInCommandReference()
+        => AssertDocumentedKeys(LoadCommandRefLimits().Keys, McpParityDocuments.CommandReferenceName);
+
+    private static void AssertDocumentedKeys(IEnumerable<string> documentKeys, string name)
     {
         var codeProps = GetMcpLimitsProperties().Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
-        var commandRefLimits = LoadCommandRefLimits();
-
-        // 1. Ensure count is significant (at least 40 properties)
+        // Ensure count is significant (at least 40 properties).
         Assert.True(codeProps.Count >= 40, $"Expected at least 40 limits, but found {codeProps.Count}");
+        var keys = documentKeys.ToHashSet(StringComparer.Ordinal);
+        var missing = codeProps.Except(keys).OrderBy(key => key, StringComparer.Ordinal).ToList();
+        var extra = keys.Except(codeProps).OrderBy(key => key, StringComparer.Ordinal).ToList();
 
-        // 2. Parity between Code and SA_AI_INTEGRATION.md (when present in workspace)
-        if (File.Exists(IntegrationDocPath()))
-        {
-            var integrationLimits = LoadIntegrationDocLimits();
-            var missingInIntegration = codeProps.Except(integrationLimits.Keys).ToList();
-            var undocumentedInIntegration = integrationLimits.Keys.Except(codeProps).ToList();
-
-            Assert.True(missingInIntegration.Count == 0,
-                $"The following McpLimits properties are missing from SA_AI_INTEGRATION.md (sa_ai_integration_0004):\n{string.Join(", ", missingInIntegration)}");
-            Assert.True(undocumentedInIntegration.Count == 0,
-                $"The following SA_AI_INTEGRATION.md limits do not exist in McpLimits.cs:\n{string.Join(", ", undocumentedInIntegration)}");
-        }
-
-        // 3. Parity between Code and MCP_SERVER_COMMAND_REFERENCE.md
-        var missingInCommandRef = codeProps.Except(commandRefLimits.Keys).ToList();
-        var undocumentedInCommandRef = commandRefLimits.Keys.Except(codeProps).ToList();
-
-        Assert.True(missingInCommandRef.Count == 0,
-            $"The following McpLimits properties are missing from MCP_SERVER_COMMAND_REFERENCE.md (§3):\n{string.Join(", ", missingInCommandRef)}");
-        Assert.True(undocumentedInCommandRef.Count == 0,
-            $"The following MCP_SERVER_COMMAND_REFERENCE.md limits do not exist in McpLimits.cs:\n{string.Join(", ", undocumentedInCommandRef)}");
+        Assert.True(missing.Count == 0,
+            $"The following McpLimits properties are missing from {name}:\n{string.Join(", ", missing)}");
+        Assert.True(extra.Count == 0,
+            $"The following {name} limits do not exist in McpLimits.cs:\n{string.Join(", ", extra)}");
     }
 
+    [OptionalIntegrationDocumentFact]
+    public void IntegrationDefaultValuesMatchCode()
+        => AssertDocumentDefaults(LoadIntegrationDocLimits(), McpParityDocuments.IntegrationName, static entry => entry.DefaultRaw,
+            allowComparisonTargetsAnnotation: true);
+
     [Fact]
-    public void DefaultValuesMatchAcrossCodeAndDocumentation()
+    public void CommandReferenceDefaultValuesMatchCode()
+        => AssertDocumentDefaults(LoadCommandRefLimits(), McpParityDocuments.CommandReferenceName, static entry => entry.DefaultRaw);
+
+    private static void AssertDocumentDefaults<T>(IReadOnlyDictionary<string, T> document, string name,
+        Func<T, string> readDefault, bool allowComparisonTargetsAnnotation = false)
     {
         var limits = new McpLimits();
-        var codeProps = GetMcpLimitsProperties();
-        Dictionary<string, DocLimitEntry>? integrationLimits = File.Exists(IntegrationDocPath()) ? LoadIntegrationDocLimits() : null;
-        var commandRefLimits = LoadCommandRefLimits();
-
         var mismatches = new List<string>();
-
-        foreach (var prop in codeProps)
+        foreach (PropertyInfo prop in GetMcpLimitsProperties())
         {
-            if (prop.PropertyType == typeof(decimal))
+            if (!document.TryGetValue(prop.Name, out var entry))
             {
-                decimal codeDec = (decimal)prop.GetValue(limits)!;
-                if (integrationLimits is not null && integrationLimits.TryGetValue(prop.Name, out var intDecEntry))
-                {
-                    if (!intDecEntry.HasDecimal || codeDec != intDecEntry.DefaultDecimal)
-                    {
-                        mismatches.Add($"{prop.Name}: Code={codeDec}, SA_AI_INTEGRATION='{intDecEntry.DefaultRaw}'");
-                    }
-                }
-
-                if (commandRefLimits.TryGetValue(prop.Name, out var refDecEntry))
-                {
-                    if (!refDecEntry.HasDecimal || codeDec != refDecEntry.DefaultDecimal)
-                    {
-                        mismatches.Add($"{prop.Name}: Code={codeDec}, MCP_SERVER_COMMAND_REF='{refDecEntry.DefaultRaw}'");
-                    }
-                }
-
+                mismatches.Add($"{prop.Name}: missing from {name}");
                 continue;
             }
 
-            if (prop.PropertyType == typeof(double))
-            {
-                double codeDbl = (double)prop.GetValue(limits)!;
-                if (integrationLimits is not null && integrationLimits.TryGetValue(prop.Name, out var intDblEntry))
-                {
-                    if (!intDblEntry.HasDecimal || Math.Abs(codeDbl - (double)intDblEntry.DefaultDecimal) > 1e-9)
-                    {
-                        mismatches.Add($"{prop.Name}: Code={codeDbl}, SA_AI_INTEGRATION='{intDblEntry.DefaultRaw}'");
-                    }
-                }
-
-                if (commandRefLimits.TryGetValue(prop.Name, out var refDblEntry))
-                {
-                    if (!refDblEntry.HasDecimal || Math.Abs(codeDbl - (double)refDblEntry.DefaultDecimal) > 1e-9)
-                    {
-                        mismatches.Add($"{prop.Name}: Code={codeDbl}, MCP_SERVER_COMMAND_REF='{refDblEntry.DefaultRaw}'");
-                    }
-                }
-
-                continue;
-            }
-
-            if (prop.PropertyType == typeof(string))
-            {
-                string? codeStr = (string?)prop.GetValue(limits);
-                if (integrationLimits is not null && integrationLimits.TryGetValue(prop.Name, out var intStrEntry))
-                {
-                    if (!MatchesStringDefault(codeStr, intStrEntry.DefaultRaw))
-                    {
-                        mismatches.Add($"{prop.Name}: Code='{codeStr ?? "null"}', SA_AI_INTEGRATION='{intStrEntry.DefaultRaw}'");
-                    }
-                }
-
-                if (commandRefLimits.TryGetValue(prop.Name, out var refStrEntry))
-                {
-                    if (!MatchesStringDefault(codeStr, refStrEntry.DefaultRaw))
-                    {
-                        mismatches.Add($"{prop.Name}: Code='{codeStr ?? "null"}', MCP_SERVER_COMMAND_REF='{refStrEntry.DefaultRaw}'");
-                    }
-                }
-
-                continue;
-            }
-
-            if (prop.PropertyType == typeof(long))
-            {
-                long codeLong = (long)prop.GetValue(limits)!;
-                if (integrationLimits.TryGetValue(prop.Name, out var intLongEntry))
-                {
-                    if (codeLong != intLongEntry.DefaultLong)
-                    {
-                        mismatches.Add($"{prop.Name}: Code={codeLong}, SA_AI_INTEGRATION={intLongEntry.DefaultLong} (raw: '{intLongEntry.DefaultRaw}')");
-                    }
-                }
-
-                if (commandRefLimits.TryGetValue(prop.Name, out var refLongEntry))
-                {
-                    if (codeLong != refLongEntry.DefaultLong)
-                    {
-                        mismatches.Add($"{prop.Name}: Code={codeLong}, MCP_SERVER_COMMAND_REF={refLongEntry.DefaultLong} (raw: '{refLongEntry.DefaultRaw}')");
-                    }
-                }
-
-                continue;
-            }
-
-            int codeDefault = (int)prop.GetValue(limits)!;
-
-            if (integrationLimits is not null && integrationLimits.TryGetValue(prop.Name, out var intEntry))
-            {
-                if (codeDefault != intEntry.DefaultInt)
-                {
-                    mismatches.Add($"{prop.Name}: Code={codeDefault}, SA_AI_INTEGRATION={intEntry.DefaultInt} (raw: '{intEntry.DefaultRaw}')");
-                }
-            }
-
-            if (commandRefLimits.TryGetValue(prop.Name, out var refEntry))
-            {
-                if (codeDefault != refEntry.DefaultInt)
-                {
-                    mismatches.Add($"{prop.Name}: Code={codeDefault}, MCP_SERVER_COMMAND_REF={refEntry.DefaultInt} (raw: '{refEntry.DefaultRaw}')");
-                }
-            }
+            string raw = readDefault(entry);
+            object? actual = prop.GetValue(limits);
+            if (!MatchesDocumentedDefault(actual, raw,
+                    allowComparisonTargetsAnnotation && prop.Name == nameof(McpLimits.MaxComparisonTargets)))
+                mismatches.Add($"{prop.Name}: Code={actual ?? "null"}, {name}='{raw}'");
         }
 
         Assert.True(mismatches.Count == 0,
-            $"Default value mismatches between McpLimits and documentation:\n{string.Join("\n", mismatches)}");
+            $"Default value mismatches between McpLimits and {name}:\n{string.Join("\n", mismatches)}");
+    }
+
+    private static bool MatchesDocumentedDefault(object? codeValue, string docRaw, bool allowComparisonTargetsAnnotation = false)
+    {
+        string token = docRaw.Trim();
+        if (allowComparisonTargetsAnnotation && token.EndsWith(ComparisonTargetsAnnotation, StringComparison.Ordinal))
+            token = token[..^ComparisonTargetsAnnotation.Length];
+
+        // Parse the entire token against the CLR declaration. The lexical check also rejects grouping,
+        // exponent, embedded whitespace and trailing NUL that a numeric parser might otherwise allow.
+        return codeValue switch
+        {
+            int value => IntegerToken.IsMatch(token) &&
+                int.TryParse(token, IntegerTokenStyle, CultureInfo.InvariantCulture, out int parsed) && parsed == value,
+            long value => IntegerToken.IsMatch(token) &&
+                long.TryParse(token, IntegerTokenStyle, CultureInfo.InvariantCulture, out long parsed) && parsed == value,
+            decimal value => RealToken.IsMatch(token) &&
+                decimal.TryParse(token, RealTokenStyle, CultureInfo.InvariantCulture, out decimal parsed) && parsed == value,
+            double value => RealToken.IsMatch(token) &&
+                decimal.TryParse(token, RealTokenStyle, CultureInfo.InvariantCulture, out decimal parsed) && Math.Abs(value - (double)parsed) <= 1e-9,
+            _ => MatchesStringDefault((string?)codeValue, docRaw)
+        };
+    }
+
+    [Theory]
+    [InlineData(true, "115200000", true)]
+    [InlineData(true, "115200000.1", false)]
+    [InlineData(true, "115200000garbage", false)]
+    [InlineData(true, "115200000e0", false)]
+    [InlineData(false, "115200000", true)]
+    [InlineData(false, "115200000.0", false)]
+    [InlineData(false, "115,200,000", false)]
+    public void IntegerDefaultsRequireAWholeNumericToken(bool useInt64, string raw, bool expected)
+    {
+        object code = useInt64 ? (object)115_200_000L : 115_200_000;
+        Assert.Equal(expected, MatchesDocumentedDefault(code, raw));
+    }
+
+    [Fact]
+    public void NumericLimitsAndTheKnownComparisonTargetsAnnotationAreTypeSpecific()
+    {
+        Assert.False(MatchesDocumentedDefault(115_200_000L, "115200000\0"));
+        Assert.True(MatchesDocumentedDefault(int.MaxValue, "2147483647"));
+        Assert.False(MatchesDocumentedDefault(int.MaxValue, "2147483648"));
+        Assert.True(MatchesDocumentedDefault(long.MaxValue, "9223372036854775807"));
+        Assert.False(MatchesDocumentedDefault(long.MaxValue, "9223372036854775808"));
+        Assert.True(MatchesDocumentedDefault(0.5m, "0.5"));
+        Assert.True(MatchesDocumentedDefault(0.5d, "0.5"));
+        Assert.False(MatchesDocumentedDefault(0.5m, "0.5abc"));
+        Assert.False(MatchesDocumentedDefault(0.5d, "0.5abc"));
+        Assert.True(MatchesDocumentedDefault(10, "10 (WatchlistConstants.MaxRelativePerformanceTargets)", allowComparisonTargetsAnnotation: true));
+        Assert.False(MatchesDocumentedDefault(10, "10 (WatchlistConstants.MaxRelativePerformanceTargets)"));
+        Assert.False(MatchesDocumentedDefault(10, "10 (OtherConstant)", allowComparisonTargetsAnnotation: true));
     }
 
     private static bool MatchesStringDefault(string? codeValue, string docRaw)
@@ -399,14 +330,9 @@ public sealed class McpLimitsDocumentParityTests
         return string.Equals(codeValue, normalized, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [OptionalIntegrationDocumentFact]
     public void BandDefinitionsMatchAcrossDocumentationSources()
     {
-        if (!File.Exists(IntegrationDocPath()))
-        {
-            return;
-        }
-
         var integrationLimits = LoadIntegrationDocLimits();
         var commandRefLimits = LoadCommandRefLimits();
 
@@ -465,7 +391,7 @@ public sealed class McpLimitsDocumentParityTests
         var codeProps = new HashSet<string> { "MaxCandlesPerRequest", "NonExistentLimit" };
         var docLimits = new Dictionary<string, DocLimitEntry>
         {
-            { "MaxCandlesPerRequest", new DocLimitEntry("MaxCandlesPerRequest", "10000", "1..50000", 10000, 10000L, 10000m, true, "1", "50000") }
+            { "MaxCandlesPerRequest", new DocLimitEntry("MaxCandlesPerRequest", "10000", "1..50000", "1", "50000") }
         };
 
         var missing = codeProps.Except(docLimits.Keys).ToList();

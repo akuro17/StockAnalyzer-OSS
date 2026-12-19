@@ -110,4 +110,25 @@ public sealed class TickerSymbolContractParityTests
         Assert.True(probes > 0);
         Assert.Empty(mismatches);
     }
+
+    [Theory]
+    [InlineData("285A", true)]
+    [InlineData("285A-T", true)]
+    [InlineData("285A.T", true)]
+    [InlineData("285a", true)]
+    [InlineData(" 285a ", true)]
+    [InlineData("285A/T", false)]
+    [InlineData("285A\\T", false)]
+    [InlineData("285A:T", false)]
+    [InlineData("285A..T", false)]
+    [InlineData("\u001f285A-T", false)]
+    public void RequiredAlphanumericFileSafetyProbeIsPresent(string symbol, bool expected)
+    {
+        var probes = Contract().GetProperty("probes").EnumerateArray().ToArray();
+
+        Assert.NotEmpty(probes);
+        Assert.Contains(probes, probe =>
+            probe.GetProperty("symbol").GetString() == symbol &&
+            probe.GetProperty("well_formed").GetBoolean() == expected);
+    }
 }

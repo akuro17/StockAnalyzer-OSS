@@ -1,8 +1,10 @@
 using System;
 using System.IO;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
+using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Notes;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Notes;
@@ -25,6 +27,102 @@ public class TickerMetadataNotesCacheSynchronizerTests
     // that outlives any single test, so every test uses a fresh random ticker to avoid cross-test
     // pollution rather than resetting shared state.
     private static string UniqueTicker() => $"NOTE_TEST_{Guid.NewGuid():N}";
+
+    [Fact]
+    public async Task NDB03_CacheOrdering_TiePermutationsMatchBinarySqliteOracle()
+    {
+        foreach (bool reverse in new[] { false, true })
+        {
+            string root = CreateIsolatedTempDirectory();
+            try
+            {
+                var manager = new NoteDatabaseConnectionManager(notesDirectoryOverride: root, pooling: false);
+                await new NoteSchemaInitializer(manager).InitializeAsync();
+                var repository = new NoteRepository(manager);
+                var metadata = new UserStrategyMetadataRepository();
+                var synchronizer = new TickerMetadataNotesCacheSynchronizer(repository, metadata);
+                string stem = UniqueTicker();
+                var time = new DateTime(2026, 8, 19, 12, 0, 0, DateTimeKind.Utc);
+                var first = new Note(Guid.Parse("00000000-0000-0000-0000-000000000001"), "lower id", time, time) { RelatedTicker = stem + ".T" };
+                var second = new Note(Guid.Parse("00000000-0000-0000-0000-000000000002"), "higher id", time, time) { RelatedTicker = stem + "-T" };
+                await repository.CreateAsync(reverse ? second : first);
+                await repository.CreateAsync(reverse ? first : second);
+                var older = new Note(Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff"), "older despite larger id", time.AddTicks(-1), time) { RelatedTicker = stem + "-T" };
+                await repository.CreateAsync(older);
+                var deleted = new Note(Guid.Parse("00000000-0000-0000-0000-000000000003"), "newer but deleted", time.AddTicks(1), time) { RelatedTicker = stem + ".T" };
+                await repository.CreateAsync(deleted);
+                await repository.SoftDeleteAsync(deleted.Id);
+
+                var expected = await Ndb03SqlWinnerAsync(manager, stem + "-T");
+                Assert.Equal((second.Id, "higher id"), expected);
+                await synchronizer.RecalculateNotesCacheAsync(stem + "-T");
+                Assert.Equal(expected.Body, metadata.GetStrategy(stem + "-T")?.Notes);
+            }
+            finally { Directory.Delete(root, recursive: true); }
+        }
+    }
+
+    [Theory]
+    [InlineData("local")]
+    [InlineData("unspecified")]
+    [InlineData("min")]
+    [InlineData("max")]
+    public async Task NDB03_CacheOrdering_DateTimeKindsAndBoundariesMatchStoredTicks(string input)
+    {
+        string root = CreateIsolatedTempDirectory();
+        try
+        {
+            var manager = new NoteDatabaseConnectionManager(notesDirectoryOverride: root, pooling: false);
+            await new NoteSchemaInitializer(manager).InitializeAsync();
+            var repository = new NoteRepository(manager);
+            var metadata = new UserStrategyMetadataRepository();
+            var synchronizer = new TickerMetadataNotesCacheSynchronizer(repository, metadata);
+            string ticker = UniqueTicker();
+            var utc = input switch
+            {
+                "min" => DateTime.SpecifyKind(DateTime.MinValue, DateTimeKind.Utc),
+                "max" => DateTime.SpecifyKind(DateTime.MaxValue, DateTimeKind.Utc),
+                _ => new DateTime(2026, 8, 19, 12, 0, 0, DateTimeKind.Utc),
+            };
+            var other = input switch
+            {
+                "local" => utc.ToLocalTime(),
+                "unspecified" => DateTime.SpecifyKind(utc.ToLocalTime(), DateTimeKind.Unspecified),
+                _ => DateTime.SpecifyKind(utc, DateTimeKind.Unspecified),
+            };
+            var first = new Note(Guid.Parse("1999999a-0000-0000-0000-000000000001"), "UTC", utc, utc) { RelatedTicker = ticker };
+            var second = new Note(Guid.Parse("1999999a-0000-0000-0000-00000000000a"), "other kind", other, other) { RelatedTicker = ticker };
+            await repository.CreateAsync(first);
+            await repository.CreateAsync(second);
+            var expected = await Ndb03SqlWinnerAsync(manager, ticker);
+            if (input is "local" or "unspecified") Assert.Equal(second.Id, expected.Id);
+            await synchronizer.RecalculateNotesCacheAsync(ticker);
+            Assert.Equal(expected.Body, metadata.GetStrategy(ticker)?.Notes);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    internal static async Task<(Guid Id, string Body)> Ndb03SqlWinnerAsync(NoteDatabaseConnectionManager manager, string ticker)
+    {
+        using var connection = await manager.OpenConnectionAsync();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT coll FROM pragma_index_xinfo('IX_Notes_CanonicalTicker_Newest') WHERE name = 'Id' AND key = 1;";
+        Assert.Equal("BINARY", await command.ExecuteScalarAsync());
+        command.Parameters.AddWithValue("$key", TickerSymbol.Canonicalize(ticker));
+        const string selection = "SELECT Id, Body, hex(CAST(Id AS BLOB)) FROM Notes WHERE IsDeleted = 0 AND CanonicalTicker = $key ORDER BY CreatedAtUtcTicks DESC, ";
+        command.CommandText = selection + "Id DESC LIMIT 1;";
+        (Guid Id, string Body) expected;
+        using (var rows = await command.ExecuteReaderAsync())
+        {
+            Assert.True(await rows.ReadAsync());
+            expected = (Guid.Parse(rows.GetString(0)), rows.GetString(1));
+            Assert.Equal(expected.Id.ToString("D"), rows.GetString(0));
+            Assert.Equal(Convert.ToHexString(Encoding.ASCII.GetBytes(expected.Id.ToString("D"))), rows.GetString(2));
+        }
+        command.CommandText = selection + "Id COLLATE BINARY DESC LIMIT 1;";
+        Assert.Equal(expected.Id.ToString("D"), await command.ExecuteScalarAsync());
+        return expected;
+    }
 
     private static async Task<(NoteRepository NoteRepository, TickerMetadataNotesCacheSynchronizer Synchronizer)> CreateAsync(string tempDir)
     {

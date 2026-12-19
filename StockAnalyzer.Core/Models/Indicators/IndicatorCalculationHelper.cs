@@ -1286,11 +1286,18 @@ public static class IndicatorCalculationHelper
     }
 
     /// <summary>
-    /// Calculates Directional Movement Index (+DI, -DI) and DX series using Welles Wilder's recursive smoothing (RMA).
+    /// Calculates Directional Movement Index (+DI, -DI) and DX from Wilder-smoothed sums.
     /// Single Source of Truth (SSoT) for CoreDmiIndicator, CoreAdxIndicator, and CoreAdxrIndicator.
     /// </summary>
-    /// <param name="candles">List of candle data.</param>
-    /// <param name="period">Wilder smoothing period (must be >= 1).</param>
+    /// <remarks>
+    /// The first bar uses max(0, high minus low) for TR and zero for both DM values.
+    /// Later bars use previous-close TR and the strictly larger positive up/down move, so a tie gives zero DM.
+    /// Seed each sum from zero-based indices 0 through period - 1; first DI/DX are at period - 1.
+    /// The later sum update is S - S / period + x. DI is zero for nonpositive smoothed TR, and DX is zero for a nonpositive DI sum.
+    /// Decimal arithmetic overflow propagates to the caller; the helper does not clamp or recover.
+    /// </remarks>
+    /// <param name="candles">Candle data; null or empty input yields three empty lists.</param>
+    /// <param name="period">A nonpositive period or insufficient candles yields input-length null series.</param>
     /// <returns>A tuple of (+DI, -DI, DX) series aligned with candles.</returns>
     public static (List<decimal?> PlusDi, List<decimal?> MinusDi, List<decimal?> Dx) CalculateWilderDmiSeries(
         IReadOnlyList<CoreCandleData> candles,
@@ -1400,8 +1407,14 @@ public static class IndicatorCalculationHelper
 
     /// <summary>
     /// Calculates the Wilder ADX series from a DX series using standard Wilder recursion.
-    /// Seed is the arithmetic mean of the first <paramref name="period"/> DX values placed at index <c>2 * period - 2</c>.
+    /// Seed is the arithmetic mean of exactly period DX values at zero-based indices period - 1 through 2 * period - 2,
+    /// placed at index <c>2 * period - 2</c>. Earlier positions are null. With period 1 the seed is at index 0.
     /// </summary>
+    /// <remarks>
+    /// Null DX yields an empty list; a nonpositive period or insufficient length yields input-length nulls.
+    /// A null in the seed leaves the seed and remaining tail null; a later null ends the series without resuming.
+    /// Decimal arithmetic overflow propagates to the caller; the helper does not clamp or recover.
+    /// </remarks>
     public static List<decimal?> CalculateWilderAdxSeries(IReadOnlyList<decimal?> dx, int period)
     {
         if (dx == null) return new List<decimal?>();

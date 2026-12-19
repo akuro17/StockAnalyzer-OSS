@@ -3,6 +3,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using StockAnalyzer.Avalonia.ViewModels.TickerList;
 using StockAnalyzer.Core.Models.Screener;
+using StockAnalyzer.Core.Models.Settings;
+using System;
 
 namespace StockAnalyzer.Avalonia.Services
 {
@@ -29,5 +31,11 @@ namespace StockAnalyzer.Avalonia.Services
         /// await it before <see cref="GetTickersForNode"/> for a complete membership. True when something was read.
         /// </summary>
         Task<bool> LoadFilterRowsAsync(TickerGroupNode? node, CancellationToken cancellationToken = default) => Task.FromResult(false);
+
+        IReadOnlyList<string> GetTickersForNode(TickerGroupNode? node, IReadOnlyDictionary<Guid, FilterSettings> admitted)
+            => GetTickersForNode(node);
+
+        Task<bool> LoadFilterRowsAsync(TickerGroupNode? node, IReadOnlyDictionary<Guid, FilterSettings> admitted,
+            CancellationToken cancellationToken = default) => LoadFilterRowsAsync(node, cancellationToken);
     }
 }

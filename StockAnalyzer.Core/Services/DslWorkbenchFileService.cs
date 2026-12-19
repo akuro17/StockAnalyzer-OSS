@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -24,7 +25,7 @@ public enum DslWorkbenchImportFailureKind : byte
     InvalidDataOrIo,
 }
 
-/// <summary>Result of importing CSV/JSON array variables for the local DSL Workbench.</summary>
+/// <summary>Result of importing array variables for the local DSL Workbench.</summary>
 public sealed record DslWorkbenchImportResult(
     bool Succeeded,
     DslWorkbenchImportFailureKind FailureKind,
@@ -55,12 +56,13 @@ public sealed record DslWorkbenchExportRow(
     string ResultText);
 
 /// <summary>
-/// Handles working-memory-guarded CSV/JSON array variable import and atomic result export for the local DSL Workbench.
+/// Handles working-memory-guarded array variable import and atomic result export for the local DSL Workbench.
 /// </summary>
 public interface IDslWorkbenchFileService
 {
     /// <summary>
-    /// Validates working-memory byte limits and streams/parses array variables from a local CSV or JSON file.
+    /// Validates working-memory byte limits and parses array variables from a supported local file.
+    /// The import formats are declared in <see cref="DslWorkbenchFileService.SupportedImportExtensions"/>.
     /// </summary>
     Task<DslWorkbenchImportResult> ImportArraysAsync(
         string filePath,
@@ -92,6 +94,34 @@ public sealed class DslWorkbenchFileService : IDslWorkbenchFileService
 {
     private const int StreamBufferSize = 65_536;
     private const long Utf8NewlineEstimateBytes = 2L;
+
+    private enum ImportParserFamily : byte { Csv, Json }
+
+    private static readonly ImmutableArray<(string Extension, ImportParserFamily Parser)> ImportFormats =
+    [
+        (".csv", ImportParserFamily.Csv),
+        (".txt", ImportParserFamily.Csv),
+        (".json", ImportParserFamily.Json),
+    ];
+
+    /// <summary>Supported array-import extensions in display order; this is not an export allowlist.</summary>
+    public static ImmutableArray<string> SupportedImportExtensions { get; } =
+        ImportFormats.Select(static format => format.Extension).ToImmutableArray();
+
+    private static bool TryResolveImportParser(string extension, out ImportParserFamily parser)
+    {
+        foreach (var format in ImportFormats)
+        {
+            if (string.Equals(extension, format.Extension, StringComparison.OrdinalIgnoreCase))
+            {
+                parser = format.Parser;
+                return true;
+            }
+        }
+
+        parser = default;
+        return false;
+    }
 
     /// <summary>Shared strict finite decimal parser used by DSL scalar/array inputs.</summary>
     public static bool TryParseStrictDecimal(string? text, out decimal value)
@@ -128,18 +158,21 @@ public sealed class DslWorkbenchFileService : IDslWorkbenchFileService
                 actualFileBytes: fileInfo.Length);
         }
 
-        string ext = Path.GetExtension(filePath).ToLowerInvariant();
-        if (ext is not (".json" or ".csv" or ".txt"))
+        string ext = Path.GetExtension(filePath);
+        if (!TryResolveImportParser(ext, out var parser))
         {
-            return DslWorkbenchImportResult.Fail(DslWorkbenchImportFailureKind.UnsupportedExtension, ext);
+            return DslWorkbenchImportResult.Fail(DslWorkbenchImportFailureKind.UnsupportedExtension, ext.ToLowerInvariant());
         }
 
         var remainingCounts = new Dictionary<string, int>(existingElementCounts, StringComparer.Ordinal);
         try
         {
-            Dictionary<string, decimal[]> parsed = ext == ".json"
-                ? await ImportJsonArraysInternalAsync(filePath, maxImportBytes, limits, remainingCounts, cancellationToken).ConfigureAwait(false)
-                : await ImportCsvArraysInternalAsync(filePath, maxImportBytes, limits, remainingCounts, cancellationToken).ConfigureAwait(false);
+            Dictionary<string, decimal[]> parsed = parser switch
+            {
+                ImportParserFamily.Json => await ImportJsonArraysInternalAsync(filePath, maxImportBytes, limits, remainingCounts, cancellationToken).ConfigureAwait(false),
+                ImportParserFamily.Csv => await ImportCsvArraysInternalAsync(filePath, maxImportBytes, limits, remainingCounts, cancellationToken).ConfigureAwait(false),
+                _ => throw new InvalidOperationException("Unrecognized DSL Workbench import parser."),
+            };
 
             return DslWorkbenchImportResult.Ok(parsed);
         }

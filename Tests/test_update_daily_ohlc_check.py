@@ -1,4 +1,4 @@
-"""Tests for warning-only OHLCV invariant checking in update_daily.py and parity with candle_invariant_contract.json."""
+"""Tests for vendor admission and non-destructive diagnostic OHLCV checking in update_daily.py and parity with candle_invariant_contract.json."""
 
 import datetime
 import json
@@ -98,17 +98,18 @@ class UpdateDailyOhlcCheckTests(unittest.TestCase):
                 ]))
 
                 with self.assertLogs(level="INFO") as captured:
-                    update_daily.update_ticker(provider, "8035-T")
+                    self.assertEqual(0, update_daily.update_ticker(provider, "8035-T"))
 
                 warnings = [r for r in captured.records if r.levelno >= logging.WARNING]
                 self.assertEqual([], warnings)
 
                 merged = pl.read_parquet(Path(tmp) / "8035-T.parquet")
                 self.assertEqual(3, merged.height)
+                self.assertEqual(stored.row(0, named=True), merged.sort("date").row(0, named=True))
             finally:
                 update_daily.DATA_ROOT = old_root
 
-    def test_invalid_fetched_bar_logs_warning_and_writes_file_without_dropping_row(self):
+    def test_invalid_fetched_bar_refuses_whole_candidate_and_retains_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             old_root = update_daily.DATA_ROOT
             try:
@@ -123,22 +124,25 @@ class UpdateDailyOhlcCheckTests(unittest.TestCase):
                     (datetime.date(2026, 11, 23), 1490.0, 1505.0, 1480.0, 1500.0, 1800),
                 ]))
 
+                before = (Path(tmp) / "8411-T.parquet").read_bytes()
                 with self.assertLogs(level="WARNING") as captured:
-                    update_daily.update_ticker(provider, "8411-T")
+                    count = update_daily.update_ticker(provider, "8411-T")
+                self.assertIs(type(count), int)
+                self.assertEqual(1, count)
 
                 warning_msgs = [r.getMessage() for r in captured.records if r.levelno == logging.WARNING]
                 self.assertEqual(1, len(warning_msgs))
-                self.assertIn("8411-T: invalid bar 2026-11-20", warning_msgs[0])
+                self.assertIn("8411-T: invalid vendor bar 2026-11-20", warning_msgs[0])
                 self.assertIn("Close 1486.5 < Low 1487.5", warning_msgs[0])
-                self.assertIn("stored as fetched", warning_msgs[0])
+                self.assertIn("candidate refused", warning_msgs[0])
 
                 merged = pl.read_parquet(Path(tmp) / "8411-T.parquet").sort("date")
-                self.assertEqual(3, merged.height)
-                self.assertEqual(datetime.date(2026, 11, 20), merged["date"][1])
+                self.assertEqual(1, merged.height)
+                self.assertEqual(before, (Path(tmp) / "8411-T.parquet").read_bytes())
             finally:
                 update_daily.DATA_ROOT = old_root
 
-    def test_warning_lines_are_capped_by_named_constant_and_all_rows_still_stored(self):
+    def test_refusal_lines_are_bounded_and_all_stored_rows_retained(self):
         with tempfile.TemporaryDirectory() as tmp:
             old_root = update_daily.DATA_ROOT
             try:
@@ -155,15 +159,42 @@ class UpdateDailyOhlcCheckTests(unittest.TestCase):
                 ]
                 provider = _ScriptedProvider(_provider_frame(rows))
 
+                before = (Path(tmp) / "7203-T.parquet").read_bytes()
                 with self.assertLogs(level="WARNING") as captured:
-                    update_daily.update_ticker(provider, "7203-T")
+                    count = update_daily.update_ticker(provider, "7203-T")
+                self.assertEqual(bad_count, count)
 
                 warning_msgs = [r.getMessage() for r in captured.records if r.levelno == logging.WARNING]
                 self.assertEqual(update_daily.MAX_LOGGED_INVALID_BARS + 1, len(warning_msgs))
                 self.assertIn("3 more invalid bar(s) omitted", warning_msgs[-1])
 
                 merged = pl.read_parquet(Path(tmp) / "7203-T.parquet")
-                self.assertEqual(1 + bad_count, merged.height)
+                self.assertEqual(1, merged.height)
+                self.assertEqual(before, (Path(tmp) / "7203-T.parquet").read_bytes())
+            finally:
+                update_daily.DATA_ROOT = old_root
+
+    def test_malformed_input_is_not_an_invalid_bar_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old_root = update_daily.DATA_ROOT
+            try:
+                update_daily.DATA_ROOT = tmp
+                frame = pd.DataFrame({"date": [pd.Timestamp("2026-11-20")], "close": [1.0]})
+                with self.assertRaises(update_daily.InvalidVendorDataError) as raised:
+                    update_daily.update_ticker(_ScriptedProvider(frame), "8411-T")
+                self.assertEqual(["MalformedColumns"], raised.exception.reasons)
+                self.assertEqual([], list(Path(tmp).iterdir()))
+            finally:
+                update_daily.DATA_ROOT = old_root
+
+    def test_uncertain_provider_is_not_an_invalid_bar_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old_root = update_daily.DATA_ROOT
+            try:
+                update_daily.DATA_ROOT = tmp
+                with self.assertRaisesRegex(RuntimeError, "incomplete"):
+                    update_daily.update_ticker(_ScriptedProvider(None), "8411-T")
+                self.assertEqual([], list(Path(tmp).iterdir()))
             finally:
                 update_daily.DATA_ROOT = old_root
 

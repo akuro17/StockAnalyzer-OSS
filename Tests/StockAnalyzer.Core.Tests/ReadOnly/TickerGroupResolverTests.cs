@@ -514,4 +514,28 @@ public sealed class TickerGroupResolverTests
         Assert.Equal(5, ex.Count);
         Assert.Equal(4, ex.Limit);
     }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task StrictSavedGroupRefusesMalformedAncestorBeforeAnyRowsEvenWithEmptyUniverse(bool hasTickers, bool stale)
+    {
+        var ancestor = new FilterSettings { Name = "Broken parent", ParentId = TickerGroupIds.AllTickers,
+            Rules = new() { new FilterRule { Field = "Tag", Operator = "Typo", Value = "tech" } } };
+        var alternate = new FilterSettings { Name = "Other", ParentId = TickerGroupIds.AllTickers };
+        var child = new FilterSettings { Name = "Child", ParentId = stale ? alternate.Id : Guid.Empty,
+            Rules = new() { new FilterRule { Field = "Close", Operator = ">", Value = "12" } } };
+        ancestor.Children.Add(child);
+        var workspace = new WorkspaceSettings { TagFilters = new() { ancestor, alternate } };
+        var gateway = new FakeGateway { Registry = hasTickers ? new() { "AAPL" } : new() };
+        var resolver = new TickerGroupResolver(gateway, new FakeWorkspaceSource(workspace));
+        var error = await Assert.ThrowsAsync<InvalidSavedTickerGroupException>(() => resolver.ResolveSavedAsync(child.Id, 100));
+        Assert.Equal(ancestor.Id, error.Refusal.FilterId);
+        Assert.Equal(0, error.Refusal.RuleIndex);
+        Assert.Contains("OperatorNotValid", error.Message);
+        Assert.Equal(0, gateway.CandlesCallCount);
+        Assert.Equal(0, gateway.MetadataCallCount);
+    }
+
 }

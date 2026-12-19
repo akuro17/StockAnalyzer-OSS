@@ -529,7 +529,7 @@
                       Background="Transparent" />
 
         <!-- Main Content: Tickers -->
-        <Grid Grid.Column="2" RowDefinitions="Auto,*" ClipToBounds="True">
+        <Grid Grid.Column="2" RowDefinitions="Auto,Auto,*" ClipToBounds="True">
             <!-- Right-column filter row: Ticker/Tag filter + Screener Templates (combined via AND,
                  see TickerListViewModel.ApplySecondaryFilters). sa_implement Phase 2
                  (TickerTagFilter design): the "^" seen on this box
@@ -538,6 +538,7 @@
                  clicked precisely, self-dismisses after a few seconds) - confirmed present on this
                  app's other pre-existing AutoCompleteBoxes too, so it is not specific to this field
                  and is not suppressed here. -->
+            <Grid Grid.Row="0" RowDefinitions="Auto,Auto">
             <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="4" Spacing="8">
                 <!-- OneWay keeps an existing ViewModel filter visible when the View is recreated;
                      TextChanged sends user edits back to the ViewModel. Custom filtering is wired in
@@ -655,8 +656,18 @@
                           ToolTip.Tip="{l:Localize TickerList_AutoPlay_ToolTip}"/>
             </StackPanel>
 
+                <TextBlock Grid.Row="1" x:Name="TickerTagFilterStatus" Margin="4,0,4,4"
+                           TextWrapping="Wrap" FontSize="{DynamicResource DetailFontSize}"
+                           Foreground="{DynamicResource Brush.Text.Secondary}"
+                           IsVisible="{Binding TickerTagFilter.HasStatusText}" Text="{Binding TickerTagFilter.StatusText}"/>
+            </Grid>
+
+            <TextBlock Grid.Row="1" Margin="4,0,4,4" TextWrapping="Wrap"
+                       FontSize="{DynamicResource DetailFontSize}"
+                       Foreground="{DynamicResource Brush.Semantic.Warning}"
+                       IsVisible="{Binding HasSavedFilterNotice}" Text="{Binding SavedFilterNotice}"/>
             <TreeDataGrid x:Name="MainGrid"
-                          Grid.Row="1"
+                          Grid.Row="2"
                           FontSize="{DynamicResource DetailFontSize}"
                           ScrollViewer.AllowAutoHide="False"
                           ScrollViewer.VerticalScrollBarVisibility="Auto"

@@ -1,3 +1,4 @@
+using StockAnalyzer.Core.Services.Watchlist;
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
@@ -81,11 +82,14 @@ public sealed class PortfolioRlDialogViewModelTests : IDisposable
     {
         public ImmutableArray<string> Symbols { get; set; } = ImmutableArray.Create("AAA", "BBB", "CCC", "DDD");
         public int Missing { get; set; }
+        public SavedFilterRefusal? Invalid { get; set; }
         public List<IReadOnlyList<RlSourceDescriptor>> Calls { get; } = new();
         public Task<RlSourceResolution> ResolveAsync(IReadOnlyList<RlSourceDescriptor> sources, IReadOnlyCollection<string>? excluded = null, CancellationToken cancellationToken = default)
         {
             Calls.Add(sources.ToArray());
             var diagnostics = Enumerable.Range(0, Missing).Select(_ => new RlSourceDiagnostic(RlSourceDiagnosticCode.SourceNotFound, RlSourceDescriptor.AllTickers())).ToImmutableArray();
+            if (Invalid is { } refusal) diagnostics = diagnostics.Add(new(RlSourceDiagnosticCode.InvalidSavedFilter,
+                RlSourceDescriptor.SavedFilter(refusal.FilterId)) { Refusal = refusal });
             return Task.FromResult(new RlSourceResolution(Symbols, diagnostics));
         }
     }
@@ -2717,4 +2721,18 @@ public sealed class PortfolioRlDialogViewModelTests : IDisposable
     }
 
     private static string Placeholders(string text) => string.Join(",", Regex.Matches(text, @"\{\d+\}").Select(m => m.Value).OrderBy(v => v, StringComparer.Ordinal));
+
+    [Fact]
+    public async Task InvalidSavedFilterNoticeIsSeparateFromMissingSourceCount()
+    {
+        var (vm, _, resolver, store) = Create(preflight: (s, e) => Pre(true, s, e, Ready(4)));
+        resolver.Missing = 1;
+        resolver.Invalid = new(Guid.NewGuid(), "Broken ancestor", 2, "Tag", "typo", "X",
+            FilterRuleProblemPart.Operator, FilterRuleProblemReason.OperatorNotValid);
+        await Loaded(vm, store);
+        Assert.Contains(vm.Notices, n => n.Contains("1 selected source(s) no longer exist"));
+        Assert.DoesNotContain(vm.Notices, n => n.Contains("2 selected source(s) no longer exist"));
+        Assert.Contains(vm.Notices, n => n.Contains("Broken ancestor") && n.Contains("rule index 2") && n.Contains("typo"));
+    }
+
 }

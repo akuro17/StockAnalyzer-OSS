@@ -77,6 +77,17 @@ public class NoteEditorViewModelTests
         return data.ToArray();
     }
 
+    private sealed class CountingBitmap(Stream stream) : global::Avalonia.Media.Imaging.Bitmap(stream)
+    {
+        public int DisposeCalls { get; private set; }
+
+        public override void Dispose()
+        {
+            DisposeCalls++;
+            base.Dispose();
+        }
+    }
+
     private static async Task<(NoteEditorViewModel Editor, NoteRepository NoteRepository)> CreateEditorAsync(
         string tempDir, IMarketDataProvider? marketDataProvider = null)
     {
@@ -92,6 +103,103 @@ public class NoteEditorViewModelTests
 
         var editor = new NoteEditorViewModel(noteRepository, attachmentRepository, cacheSynchronizer, marketDataProvider ?? new FakeMarketDataProvider(), new FakeDispatcherService(), notesSettingsManager, NullLogger<NoteEditorViewModel>.Instance);
         return (editor, noteRepository);
+    }
+
+    [AvaloniaTheory]
+    [InlineData("commit")]
+    [InlineData("failure")]
+    [InlineData("cancelled")]
+    public async Task NDB05_AttachmentAwaitRetainsOwnedPreviewUntilOperationFinally(string ending)
+    {
+        string root = CreateIsolatedTempDirectory();
+        try
+        {
+            var (editor, repository) = await CreateEditorAsync(root);
+            using (editor)
+            {
+                var id = Guid.NewGuid();
+                editor.Body = "typed draft";
+                editor.InsertImagePlaceholder(editor.Body.Length, id);
+                byte[] png = CreateTestPngBytes();
+                using var pngStream = new MemoryStream(png);
+                var preview = new CountingBitmap(pngStream);
+                editor.PendingAttachments.Add(new PendingImageAttachment(png, "staged.png", id, preview));
+                var pending = Assert.Single(editor.PendingAttachments);
+                var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var continueWrite = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var cancellation = new System.Threading.CancellationTokenSource();
+                editor.BeforePendingAttachmentWriteAsync = async () =>
+                {
+                    entered.TrySetResult();
+                    await continueWrite.Task;
+                    if (ending == "failure") throw new IOException("synthetic attachment boundary failure");
+                    cancellation.Token.ThrowIfCancellationRequested();
+                };
+                var save = editor.SaveCommand.ExecuteAsync(null);
+                try
+                {
+                    await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                    Assert.False(editor.SaveCommand.CanExecute(null));
+                    editor.Dispose();
+                    editor.Dispose();
+                    await editor.SaveCommand.ExecuteAsync(null); // forced while disposal is requested
+                    editor.RemovePendingAttachmentCommand.Execute(pending);
+                    editor.AddPendingAttachment(CreateTestPngBytes(), "not-added.png");
+                    editor.PendingAttachments.Add(new PendingImageAttachment([1], "rejected.png", Guid.NewGuid(), null));
+                    Assert.Same(pending, Assert.Single(editor.PendingAttachments));
+                    Assert.Equal(0, preview.DisposeCalls);
+                    Assert.False(save.IsCompleted);
+                    if (ending == "cancelled") cancellation.Cancel();
+                }
+                finally { continueWrite.TrySetResult(); }
+                if (ending == "failure") await Assert.ThrowsAsync<IOException>(() => save);
+                else if (ending == "cancelled") await Assert.ThrowsAnyAsync<OperationCanceledException>(() => save);
+                else await save;
+
+                Assert.Empty(editor.PendingAttachments);
+                Assert.Equal(1, preview.DisposeCalls);
+                Assert.False(editor.SaveCommand.CanExecute(null));
+                editor.Dispose();
+                Assert.Equal(1, preview.DisposeCalls);
+                var stored = await repository.GetAllActiveAsync();
+                if (ending == "commit")
+                {
+                    var committed = Assert.Single(stored);
+                    Assert.Contains(NoteImageTokenExtractor.Build(Assert.Single(committed.AttachmentIds)), committed.Body);
+                }
+                else Assert.Empty(stored);
+            }
+        }
+        finally { try { Directory.Delete(root, true); } catch { /* Pooled fixture. */ } }
+    }
+
+    [AvaloniaFact]
+    public async Task NDB05_IdleEditorDisposalClearsAndDisposesEachPreviewOnlyOnce()
+    {
+        string root = CreateIsolatedTempDirectory();
+        try
+        {
+            var (editor, _) = await CreateEditorAsync(root);
+            using (editor)
+            {
+                editor.Body = "idle draft";
+                byte[] png = CreateTestPngBytes();
+                using var pngStream = new MemoryStream(png);
+                var preview = new CountingBitmap(pngStream);
+                editor.PendingAttachments.Add(new PendingImageAttachment(png, "staged.png", Guid.NewGuid(), preview));
+                var staged = Assert.Single(editor.PendingAttachments);
+                editor.PendingAttachments.Add(staged with { LocalId = Guid.NewGuid() });
+                editor.Dispose();
+                editor.Dispose();
+                editor.AddPendingAttachment(CreateTestPngBytes(), "not-added.png");
+                editor.InsertImagePlaceholder(0, Guid.NewGuid());
+                Assert.Equal("idle draft", editor.Body);
+                Assert.Empty(editor.PendingAttachments);
+                Assert.Equal(1, preview.DisposeCalls);
+                Assert.False(editor.SaveCommand.CanExecute(null));
+            }
+        }
+        finally { try { Directory.Delete(root, true); } catch { /* Pooled fixture. */ } }
     }
 
     // The derived fields come from the shared NoteDerivedFields: same values as the editor produced on its own, for a create and an edit.

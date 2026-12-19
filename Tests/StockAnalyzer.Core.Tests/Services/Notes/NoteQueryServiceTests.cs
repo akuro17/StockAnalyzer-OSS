@@ -284,6 +284,85 @@ public sealed class NoteQueryServiceTests : IDisposable
         Assert.Equal(nSpecial.Id, specialRes.Items[0].Id);
     }
 
+    [Theory]
+    [InlineData("", 0, false)]
+    [InlineData("a Ａ \uFEFF\u200b a", 1, false)]
+    [InlineData("a b c d e f g h i j ａ", 10, false)]
+    [InlineData("a b c d e f g h i j ｋ", 10, true)]
+    public void NDB06_EffectiveTermLimit_PreservesOriginalBoundary(string input, int retained, bool omitted)
+    {
+        var terms = ImmutableArray.Create<string>(null!, " ", input);
+        Assert.Equal(retained, NoteQueryService.PartitionSearchTerms(terms).AllTerms.Count);
+        Assert.Equal(omitted, NoteQueryService.HasOmittedEffectiveSearchTerms(terms));
+        Assert.False(NoteQueryService.HasOmittedEffectiveSearchTerms(default));
+        Assert.False(NoteQueryService.HasOmittedEffectiveSearchTerms(ImmutableArray<string>.Empty));
+    }
+
+    [Fact]
+    public async Task NDB06_EffectiveTerms_PreserveFirstSeenAndIndependentRunePartitions()
+    {
+        const string twoRunes = "𐐨𐐨";
+        const string threeRunes = "𐐨𐐨𐐨";
+        var raw = ImmutableArray.Create("xy　ＡＬＰＨＡ", "\uFEFFx\u200by", "e\u0301", "É", twoRunes,
+            "bravo", threeRunes, "zz", "charlie", "aa", "delta", "omitted");
+        string[] firstTen = ["xy", "alpha", "é", twoRunes, "bravo", threeRunes, "zz", "charlie", "aa", "delta"];
+        var partition = NoteQueryService.PartitionSearchTerms(raw);
+        Assert.Equal(firstTen, partition.AllTerms);
+        Assert.Equal(new[] { "alpha", "bravo", threeRunes, "charlie", "delta" }, partition.FtsTerms);
+        Assert.Equal(new[] { "xy", "é", twoRunes, "zz", "aa" }, partition.ShortTerms);
+        Assert.True(NoteQueryService.HasOmittedEffectiveSearchTerms(raw));
+        Assert.False(NoteQueryService.HasOmittedEffectiveSearchTerms(firstTen.ToImmutableArray()));
+
+        await InitializeV5DatabaseAsync();
+        var first = CreateNote(string.Join(' ', firstTen), new DateTime(2026, 1, 2, 1, 0, 0, DateTimeKind.Utc));
+        var second = CreateNote("omitted only", first.CreatedAt.AddMinutes(1));
+        await InsertV5NotesAsync(first, second);
+        var criteria = new NoteQueryCriteria
+        {
+            ContextMode = NoteContextMode.FlatOnly, ShortKeywordScanRowLimit = 4, PageSize = 2,
+            NormalizedSearchTerms = raw, TextMatchMode = NoteTextMatchMode.All
+        };
+        var service = CreateReadOnlyQueryService();
+        NotePageResult extended = await service.QueryPageAsync(criteria);
+        NotePageResult limited = await service.QueryPageAsync(criteria with { NormalizedSearchTerms = firstTen.ToImmutableArray() });
+        Assert.Equal(first.Id, Assert.Single(extended.Items).Id);
+        Assert.Equal(extended.Items.Select(n => n.Id), limited.Items.Select(n => n.Id));
+        Assert.Equal(extended.IsSearchTruncated, limited.IsSearchTruncated);
+    }
+
+    [Theory]
+    [InlineData(3, false)]
+    [InlineData(4, false)]
+    [InlineData(5, true)]
+    public async Task NDB06_StructuralWindow_BoundaryAndCursorRemainIndependent(int structuralCount, bool truncated)
+    {
+        await InitializeV5DatabaseAsync();
+        var stamp = new DateTime(2026, 1, 2, 1, 0, 0, DateTimeKind.Utc);
+        Note[] rows = Enumerable.Range(0, structuralCount).Select(i =>
+            CreateNote(i == 0 ? "xy longer" : "xy", stamp.AddMinutes(i), relatedTicker: "MSFT")).ToArray();
+        await InsertV5NotesAsync(rows.Append(CreateNote("xy longer", stamp.AddDays(1), relatedTicker: "AAPL")).ToArray());
+        var criteria = new NoteQueryCriteria
+        {
+            CanonicalTicker = "MSFT", ContextMode = NoteContextMode.FlatOnly,
+            TextMatchMode = NoteTextMatchMode.Any, NormalizedSearchTerms = ImmutableArray.Create("xy", "longer"),
+            ShortKeywordScanRowLimit = 4, PageSize = 2,
+        };
+        var service = CreateReadOnlyQueryService();
+        NotePageResult first = await service.QueryPageAsync(criteria);
+        Assert.Equal(truncated, first.IsSearchTruncated);
+        Assert.Equal(rows.Reverse().Take(2).Select(n => n.Id), first.Items.Select(n => n.Id));
+        Assert.NotNull(first.NextCursor);
+        NotePageResult second = await service.QueryPageAsync(criteria with { Cursor = first.NextCursor });
+        Assert.Equal(truncated, second.IsSearchTruncated);
+        Assert.Equal(rows.Reverse().Skip(2).Take(2).Select(n => n.Id), second.Items.Select(n => n.Id));
+        if (structuralCount == 5)
+        {
+            Assert.NotNull(second.NextCursor);
+            NotePageResult third = await service.QueryPageAsync(criteria with { Cursor = second.NextCursor });
+            Assert.Equal(rows[0].Id, Assert.Single(third.Items).Id); // Only its long term can match outside the first K.
+        }
+    }
+
     // T-08: CandidateWindow limit reached sets IsSearchTruncated = true
     [Fact]
     public async Task QueryPageAsync_WhenCandidateWindowExceedsLimit_SetsIsSearchTruncated()

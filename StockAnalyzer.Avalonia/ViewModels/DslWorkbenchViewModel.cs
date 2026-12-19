@@ -289,6 +289,9 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
     private const long DefaultFallbackWorkingMemoryBytes = HardwareCapabilitySnapshot.FallbackMinMemoryBytes * 2L;
     private const long ImportBudgetDivisor = 4L;
     private const long BytesPerMebibyte = 1024L * 1024L;
+    private static readonly string ImportExtensionList = string.Join(", ", DslWorkbenchFileService.SupportedImportExtensions);
+    private static readonly string ImportFormatNames = string.Join(", ", DslWorkbenchFileService.SupportedImportExtensions
+        .Select(static extension => extension[1..].ToUpperInvariant()));
 
     private readonly IDslExecutionService _dslExecutionService;
     private readonly IDslEffectiveDateExecutionService? _effectiveDateExecutionService;
@@ -1314,8 +1317,8 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
             return;
         }
 
-        string title = GetLocalizedOrDefault("DslWorkbench_ImportDialog_Title", "Import Array Variables (CSV / JSON)");
-        string? path = await _dialogService.ShowOpenFileDialogAsync(title, ["csv", "json"]);
+        string title = GetLocalizedFormat("DslWorkbench_ImportDialog_Title", "Import Array Variables ({0})", ImportFormatNames);
+        string? path = await _dialogService.ShowOpenFileDialogAsync(title, DslWorkbenchFileService.SupportedImportExtensions.ToArray());
         if (!string.IsNullOrWhiteSpace(path))
         {
             await ImportArraysFromFileAsync(path);
@@ -1346,7 +1349,7 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
     private void Close() => RequestClose?.Invoke();
 
     /// <summary>
-    /// Imports array variables from a local CSV or JSON file after performing a working-memory size pre-check
+    /// Imports array variables from a supported local file after performing a working-memory size pre-check
     /// (<c>fileBytes &lt;= MaxWorkingMemoryBudgetBytes / 4</c>), cumulative element/arena cap checks across existing and newly imported arrays,
     /// and strict finite <see cref="decimal"/> validation.
     /// </summary>
@@ -1383,10 +1386,11 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
                 DslWorkbenchImportFailureKind.UnsupportedExtension => GetLocalizedFormat(
                     "DslWorkbench_Import_RejectedFormat",
                     "Import rejected: {0}",
-                    GetLocalizedFormat(
-                        "DslWorkbench_Import_UnsupportedExtensionFormat",
-                        "Unsupported file extension '{0}'. Expected .csv or .json.",
-                        importResult.ErrorDetail)),
+                    string.IsNullOrEmpty(importResult.ErrorDetail)
+                        ? GetLocalizedFormat("DslWorkbench_Import_MissingExtensionFormat",
+                            "Missing file extension. Supported extensions: {0}.", ImportExtensionList)
+                        : GetLocalizedFormat("DslWorkbench_Import_UnsupportedExtensionFormat",
+                            "Unsupported file extension '{0}'. Supported extensions: {1}.", importResult.ErrorDetail, ImportExtensionList)),
                 DslWorkbenchImportFailureKind.Cancelled => GetLocalizedOrDefault(
                     "DslWorkbench_Import_Cancelled",
                     "Import cancelled."),

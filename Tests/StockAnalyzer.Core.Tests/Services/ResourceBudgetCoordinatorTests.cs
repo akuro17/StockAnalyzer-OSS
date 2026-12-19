@@ -110,6 +110,193 @@ public sealed class ResourceBudgetCoordinatorTests : IDisposable
     }
 
     [Fact]
+    public void TryAcquire_RejectsOverflowingReservation_ButAcceptsExactCeilingAndZero()
+    {
+        using var coordinator = new ResourceBudgetCoordinator(explicitCeilingBytes: long.MaxValue);
+        Assert.True(coordinator.TryAcquire(long.MaxValue - 1, out IDisposable? held));
+        using (held)
+        {
+            Assert.False(coordinator.TryAcquire(2, out IDisposable? rejected));
+            Assert.Null(rejected);
+            Assert.True(coordinator.TryAcquire(1, out IDisposable? atCeiling));
+            using (atCeiling)
+            {
+                Assert.Equal(long.MaxValue, coordinator.CurrentReservedBytes);
+                Assert.True(coordinator.TryAcquire(0, out IDisposable? zero));
+                zero!.Dispose();
+                Assert.Equal(long.MaxValue, coordinator.CurrentReservedBytes);
+            }
+        }
+
+        Assert.Equal(0L, coordinator.CurrentReservedBytes);
+        Assert.Throws<ArgumentOutOfRangeException>(() => coordinator.TryAcquire(long.MinValue, out _));
+    }
+
+    [Fact]
+    public async Task AcquireAsync_QueuesOverflowingReservation_UntilTheEarlierLeaseReleases()
+    {
+        using var coordinator = new ResourceBudgetCoordinator(explicitCeilingBytes: long.MaxValue);
+        using var earlier = await coordinator.AcquireAsync(long.MaxValue);
+        Task<IDisposable> pending = coordinator.AcquireAsync(1).AsTask();
+        Assert.False(pending.IsCompleted);
+        Assert.Equal(long.MaxValue, coordinator.CurrentReservedBytes);
+
+        earlier.Dispose();
+        using IDisposable admitted = await pending.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1L, coordinator.CurrentReservedBytes);
+    }
+
+    [Fact]
+    public async Task QueuedDispatch_StopsWhenAdmittingTheNextWaiterWouldOverflow()
+    {
+        using var coordinator = new ResourceBudgetCoordinator(explicitCeilingBytes: long.MaxValue - 10);
+        using var large = await coordinator.AcquireAsync(long.MaxValue - 40);
+        using var small = await coordinator.AcquireAsync(10);
+        Task<IDisposable> head = coordinator.AcquireAsync(25).AsTask();
+        Task<IDisposable> tail = coordinator.AcquireAsync(long.MaxValue / 2).AsTask();
+        Assert.False(head.IsCompleted);
+        Assert.False(tail.IsCompleted);
+
+        small.Dispose();
+        using IDisposable first = await head.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(tail.IsCompleted);
+        Assert.Equal(long.MaxValue - 15, coordinator.CurrentReservedBytes);
+
+        large.Dispose();
+        using IDisposable second = await tail.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(long.MaxValue / 2 + 25, coordinator.CurrentReservedBytes);
+    }
+
+    [Fact]
+    public async Task AcquireAsync_AtMaxMinusOne_QueuesTwoAndAcceptsRemainingByte()
+    {
+        using var coordinator = new ResourceBudgetCoordinator(explicitCeilingBytes: long.MaxValue);
+        using IDisposable held = await coordinator.AcquireAsync(long.MaxValue - 1);
+        Task<IDisposable> pending = coordinator.AcquireAsync(2).AsTask();
+        Assert.False(pending.IsCompleted);
+        Assert.True(coordinator.TryAcquire(1, out IDisposable? exact));
+        using (exact)
+        {
+            Assert.Equal(long.MaxValue, coordinator.CurrentReservedBytes);
+            using IDisposable zero = await coordinator.AcquireAsync(0);
+            Assert.Equal(long.MaxValue, coordinator.CurrentReservedBytes);
+        }
+        Assert.False(pending.IsCompleted);
+        held.Dispose();
+        using IDisposable resumed = await pending.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(2L, coordinator.CurrentReservedBytes);
+    }
+
+    [Theory]
+    [InlineData(1_000L)]
+    [InlineData(67_108_864L)]
+    public async Task ExactCeilingAndOneByteOver_PreserveAdmissionAndExceptionFields(long ceiling)
+    {
+        using var coordinator = new ResourceBudgetCoordinator(explicitCeilingBytes: ceiling);
+        var error = Assert.Throws<ResourceBudgetExceededException>(() => coordinator.AcquireAsync(ceiling + 1));
+        Assert.Equal(ceiling + 1, error.EstimatedBytes);
+        Assert.Equal(ceiling, error.BudgetBytes);
+        Assert.False(coordinator.TryAcquire(ceiling + 1, out IDisposable? rejected));
+        Assert.Null(rejected);
+        using IDisposable exact = await coordinator.AcquireAsync(ceiling);
+        Assert.Equal(ceiling, coordinator.CurrentReservedBytes);
+        exact.Dispose();
+        exact.Dispose();
+        Assert.Equal(0L, coordinator.CurrentReservedBytes);
+        using IDisposable later = await coordinator.AcquireAsync(1);
+        Assert.Equal(1L, coordinator.CurrentReservedBytes);
+    }
+
+    [Fact]
+    public async Task ProfileShrink_RetainsActiveLeaseRejectsOversizedHeadAndResumesTailAfterRelease()
+    {
+        var service = CreateProfileService(new HardwareCapabilitySnapshot(8, 16L * 1024 * 1024 * 1024, Is64BitProcess: true));
+        await service.SelectProfileAsync(PerformanceProfile.BuiltInEcoId);
+        long smallerCeiling = ResourceBudgetCoordinator.CeilingFor(service.ResolveEffectiveResources().MaxWorkingMemoryBudgetBytes.Value);
+        await service.SelectProfileAsync(PerformanceProfile.BuiltInStandardId);
+        using var coordinator = new ResourceBudgetCoordinator(service);
+        long originalCeiling = coordinator.EffectiveCeilingBytes;
+        Assert.True(originalCeiling > smallerCeiling);
+        using IDisposable held = await coordinator.AcquireAsync(originalCeiling);
+        Task<IDisposable> oversizedHead = coordinator.AcquireAsync(originalCeiling).AsTask();
+        Task<IDisposable> tail = coordinator.AcquireAsync(1).AsTask();
+        Assert.False(oversizedHead.IsCompleted);
+        Assert.False(tail.IsCompleted);
+
+        await service.SelectProfileAsync(PerformanceProfile.BuiltInEcoId);
+        var error = await Assert.ThrowsAsync<ResourceBudgetExceededException>(() => oversizedHead);
+        Assert.Equal(originalCeiling, error.EstimatedBytes);
+        Assert.Equal(smallerCeiling, error.BudgetBytes);
+        Assert.Equal(originalCeiling, coordinator.CurrentReservedBytes);
+        Assert.False(coordinator.TryAcquire(1, out IDisposable? rejected));
+        Assert.Null(rejected);
+        Assert.False(tail.IsCompleted);
+        Assert.True(coordinator.TryAcquire(0, out IDisposable? zero));
+        zero!.Dispose();
+        Assert.Equal(originalCeiling, coordinator.CurrentReservedBytes);
+
+        held.Dispose();
+        using IDisposable resumed = await tail.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1L, coordinator.CurrentReservedBytes);
+    }
+
+    [Fact]
+    public async Task QueuedFifo_DoesNotPassLiveHead_AndTryAcquireKeepsItsExistingIndependentAdmission()
+    {
+        using var coordinator = new ResourceBudgetCoordinator(explicitCeilingBytes: 100);
+        using IDisposable held = await coordinator.AcquireAsync(80);
+        Task<IDisposable> head = coordinator.AcquireAsync(30).AsTask();
+        Task<IDisposable> tail = coordinator.AcquireAsync(10).AsTask();
+        Assert.False(head.IsCompleted);
+        Assert.False(tail.IsCompleted);
+        Assert.True(coordinator.TryAcquire(5, out IDisposable? direct));
+        Assert.Equal(85L, coordinator.CurrentReservedBytes);
+        direct!.Dispose();
+        Assert.False(head.IsCompleted);
+        Assert.False(tail.IsCompleted);
+        held.Dispose();
+        using IDisposable first = await head.WaitAsync(TimeSpan.FromSeconds(5));
+        using IDisposable second = await tail.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(40L, coordinator.CurrentReservedBytes);
+    }
+
+    [Fact]
+    public async Task CancelledQueueHead_IsDroppedOnRelease_WithoutChargingIt()
+    {
+        using var coordinator = new ResourceBudgetCoordinator(explicitCeilingBytes: 100);
+        using IDisposable held = await coordinator.AcquireAsync(90);
+        using var cancellation = new CancellationTokenSource();
+        Task<IDisposable> head = coordinator.AcquireAsync(30, cancellation.Token).AsTask();
+        Task<IDisposable> tail = coordinator.AcquireAsync(10).AsTask();
+        Assert.False(tail.IsCompleted);
+        cancellation.Cancel();
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => head);
+        Assert.Equal(cancellation.Token, error.CancellationToken);
+        Assert.Equal(90L, coordinator.CurrentReservedBytes);
+        held.Dispose();
+        using IDisposable resumed = await tail.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(10L, coordinator.CurrentReservedBytes);
+    }
+
+    [Fact]
+    public async Task ZeroAndNegativeRequests_PreserveValidationCancellationAndDisposalOrder()
+    {
+        using var coordinator = new ResourceBudgetCoordinator(explicitCeilingBytes: 100);
+        coordinator.Dispose();
+        Assert.True(coordinator.TryAcquire(0, out IDisposable? zero));
+        zero!.Dispose();
+        using IDisposable asyncZero = await coordinator.AcquireAsync(0);
+        Assert.Equal(0L, coordinator.CurrentReservedBytes);
+        Assert.Throws<ObjectDisposedException>(() => coordinator.TryAcquire(1, out _));
+        Assert.Throws<ObjectDisposedException>(() => coordinator.AcquireAsync(1));
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        Assert.Throws<OperationCanceledException>(() => coordinator.AcquireAsync(0, cancellation.Token));
+        Assert.Throws<ArgumentOutOfRangeException>(() => coordinator.TryAcquire(-1, out _));
+        Assert.Throws<ArgumentOutOfRangeException>(() => coordinator.AcquireAsync(-1, cancellation.Token));
+    }
+
+    [Fact]
     public void AnalysisPipelineService_EnforcesCoordinatorCeiling_OnProfileAwareIndicators()
     {
         var snapshot = new HardwareCapabilitySnapshot(8, 16L * 1024 * 1024 * 1024, Is64BitProcess: true);

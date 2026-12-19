@@ -8,8 +8,8 @@ using StockAnalyzer.Core.Services.Notes;
 namespace StockAnalyzer.Core.ReadOnly;
 
 /// <summary>
-/// Reads Ticker Notes database existence, schema version, and table counts using a non-pooled read-only connection.
-/// Never creates directories, files, or schema migrations.
+/// Reads Ticker Notes database existence, schema version, table counts, and chronological index definitions
+/// using a non-pooled read-only connection. Does not create or repair indexes, or perform schema migrations.
 /// </summary>
 public sealed class SqliteNoteStatusSource : INoteStatusSource
 {
@@ -58,16 +58,34 @@ public sealed class SqliteNoteStatusSource : INoteStatusSource
                     cancellationToken).ConfigureAwait(false);
             }
 
+            bool schemaReady = version == NoteSchemaInitializer.CurrentSchemaVersion;
+            bool indexesReady = schemaReady &&
+                await ReadChronologicalIndexesReadyAsync(connection, cancellationToken).ConfigureAwait(false);
             return new NoteDatabaseStatus(
                 DatabaseExists: true,
                 SchemaVersion: version,
                 RequiredSchemaVersion: NoteSchemaInitializer.CurrentSchemaVersion,
-                SchemaReady: version == NoteSchemaInitializer.CurrentSchemaVersion,
+                SchemaReady: schemaReady,
                 ActiveNoteCount: activeCount,
                 TrashedNoteCount: trashedCount,
                 PendingExternalChangeCount: pendingCount,
-                LatestJournalSeq: latestSeq);
+                LatestJournalSeq: latestSeq,
+                ChronologicalIndexesReady: indexesReady);
         }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<bool> ReadChronologicalIndexesReadyAsync(SqliteConnection connection, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        // The outer diagnostic counts retain their existing read behavior. The extra readiness check
+        // sees a single snapshot of the version and both definitions on this read-only connection.
+        await using var snapshot = connection.BeginTransaction(deferred: true);
+        if (await NoteSchemaInitializer.GetUserVersionAsync(connection, snapshot, ct).ConfigureAwait(false) != NoteSchemaInitializer.CurrentSchemaVersion)
+            return false;
+
+        var active = await NoteChronologicalIndexContract.InspectAsync(connection, snapshot, NoteChronologicalIndexContract.ActiveNewest, ct).ConfigureAwait(false);
+        var ticker = await NoteChronologicalIndexContract.InspectAsync(connection, snapshot, NoteChronologicalIndexContract.TickerNewest, ct).ConfigureAwait(false);
+        return active == NoteChronologicalIndexContract.Match.Compatible && ticker == NoteChronologicalIndexContract.Match.Compatible;
     }
 
     private static async Task<(long ActiveCount, long TrashedCount)> ReadNoteCountsAsync(SqliteConnection connection, CancellationToken cancellationToken)

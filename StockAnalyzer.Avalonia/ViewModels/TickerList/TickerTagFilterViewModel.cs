@@ -21,6 +21,15 @@ public enum QuickFilterState
     Disposed = 3
 }
 
+public enum QuickFilterOutcome
+{
+    None = 0,
+    Matches = 1,
+    NoMatches = 2,
+    QueryRejected = 3,
+    Failed = 4
+}
+
 /// <summary>
 /// Backs the Tickers tab's right-column "Ticker / Tag" filter (docs/sa_implementation_plan_TickerTagFilter_Redo
 /// Phase 2). <see cref="FilterText"/> is applied directly as the filter condition on every change -
@@ -59,14 +68,56 @@ public sealed partial class TickerTagFilterViewModel : ObservableObject, IDispos
         set => Scope = value ? QuickFilterScope.Extended : QuickFilterScope.Basic;
     }
 
-    [ObservableProperty]
     private bool _isSearching;
-
-    [ObservableProperty]
     private bool _isQueryLimitExceeded;
-
-    [ObservableProperty]
     private QuickFilterState _state = QuickFilterState.Idle;
+
+    public bool IsSearching { get => _isSearching; set => SetProperty(ref _isSearching, value); }
+    public bool IsQueryLimitExceeded { get => _isQueryLimitExceeded; set => SetProperty(ref _isQueryLimitExceeded, value); }
+    public QuickFilterState State { get => _state; set => SetProperty(ref _state, value); }
+
+    private QuickFilterOutcome _outcome;
+
+    public QuickFilterOutcome Outcome => _outcome;
+
+    public bool HasStatusText => Outcome is QuickFilterOutcome.NoMatches or QuickFilterOutcome.QueryRejected or QuickFilterOutcome.Failed;
+
+    public string StatusText => Outcome switch
+    {
+        QuickFilterOutcome.NoMatches => LocalizationManager.Instance["TickerList_TickerTagFilter_Outcome_NoMatches"],
+        QuickFilterOutcome.QueryRejected => LocalizationManager.Instance["TickerList_TickerTagFilter_Outcome_QueryRejected"],
+        QuickFilterOutcome.Failed => LocalizationManager.Instance["TickerList_TickerTagFilter_Outcome_Failed"],
+        _ => string.Empty
+    };
+
+    internal void SetSearchPresentation(QuickFilterState state, QuickFilterOutcome outcome = QuickFilterOutcome.None,
+        bool? queryLimitExceeded = null)
+    {
+        if (state != QuickFilterState.Idle)
+            outcome = QuickFilterOutcome.None;
+        bool searching = state == QuickFilterState.Searching;
+        bool limit = queryLimitExceeded ?? _isQueryLimitExceeded;
+        bool searchingChanged = _isSearching != searching;
+        bool stateChanged = _state != state;
+        bool outcomeChanged = _outcome != outcome;
+        bool limitChanged = _isQueryLimitExceeded != limit;
+
+        // Observers may synchronously clear or start another request. Commit the entire presentation before the first notification;
+        // this call performs no state writes after an observer can replace it.
+        _isSearching = searching;
+        _state = state;
+        _outcome = outcome;
+        _isQueryLimitExceeded = limit;
+        if (searchingChanged) OnPropertyChanged(nameof(IsSearching));
+        if (stateChanged) OnPropertyChanged(nameof(State));
+        if (outcomeChanged)
+        {
+            OnPropertyChanged(nameof(Outcome));
+            OnPropertyChanged(nameof(HasStatusText));
+            OnPropertyChanged(nameof(StatusText));
+        }
+        if (limitChanged) OnPropertyChanged(nameof(IsQueryLimitExceeded));
+    }
 
     public string ScopeToggleLabel =>
         LocalizationManager.Instance[
@@ -115,7 +166,9 @@ public sealed partial class TickerTagFilterViewModel : ObservableObject, IDispos
     /// </summary>
     public void ClearFilterImmediate()
     {
-        IsQueryLimitExceeded = false;
+        // A standalone filter has no owner to reset the query limit together with its presentation.
+        if (_onEscapePressed is null)
+            IsQueryLimitExceeded = false;
         if (!string.IsNullOrEmpty(FilterText))
         {
             FilterText = string.Empty;
@@ -131,6 +184,7 @@ public sealed partial class TickerTagFilterViewModel : ObservableObject, IDispos
         OnPropertyChanged(nameof(ScopeToggleLabel));
         OnPropertyChanged(nameof(WatermarkText));
         OnPropertyChanged(nameof(QueryLimitExceededToolTip));
+        OnPropertyChanged(nameof(StatusText));
     }
 
     private void OnLocaleChanged(object? sender, EventArgs e)
@@ -157,7 +211,7 @@ public sealed partial class TickerTagFilterViewModel : ObservableObject, IDispos
         }
 
         _isDisposed = true;
-        IsQueryLimitExceeded = false;
+        SetSearchPresentation(QuickFilterState.Disposed, queryLimitExceeded: false);
         LocalizationManager.Instance.LocaleChanged -= OnLocaleChanged;
     }
 }

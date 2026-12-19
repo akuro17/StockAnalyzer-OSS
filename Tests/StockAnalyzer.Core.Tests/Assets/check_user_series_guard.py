@@ -54,11 +54,16 @@ def main():
         (config / guard.REGISTRY_FILE_NAME).write_text(
             json.dumps({"schemaVersion": 1, "series": [{"symbol": "LEGACYIDX"}]}), encoding="utf-8")
 
-        # 3. update_daily.py and update_metadata.py: refused, exit code 0, nothing written
+        # 3. Real code and both default/override roots are isolated together.
+        isolated_scripts = work / "StockAnalyzer.Python"
+        isolated_scripts.mkdir()
+        for name in ("update_daily.py", "update_metadata.py", "data_provider.py", "sync_outcome.py", "symbol_validator.py",
+                     "symbol_contract.json", "user_series_guard.py", "user_series_contract.json", "pair_daily_basis_evidence.py"):
+            shutil.copy(PYTHON_DIR / name, isolated_scripts / name)
         for script, ticker in (("update_daily.py", "USR-A"), ("update_daily.py", "LEGACYIDX"), ("update_daily.py", "usr.a,USR-B"),
                                ("update_metadata.py", "USR-A"), ("update_metadata.py", "usr.b")):
             before = listing(work)
-            code, output = run(PYTHON_DIR, script, ["--ticker", ticker], env)
+            code, output = run(isolated_scripts, script, ["--ticker", ticker], env)
             assert code == 0, (script, ticker, code, output)
             assert "user series" in output, (script, ticker, output)
             assert listing(work) == before, (script, ticker, listing(work))
@@ -66,11 +71,19 @@ def main():
         # 4. update_pipeline.py next to stub sub-scripts: never starts a stub for a user series, passes only the others on
         stubs = work / "pipeline"
         stubs.mkdir()
-        for name in ("update_pipeline.py", "symbol_validator.py", "symbol_contract.json", "user_series_guard.py", "user_series_contract.json"):
+        for name in ("update_pipeline.py", "symbol_validator.py", "symbol_contract.json", "user_series_guard.py", "user_series_contract.json", "sync_outcome.py"):
             shutil.copy(PYTHON_DIR / name, stubs / name)
-        for stub in ("update_daily.py", "update_metadata.py"):
-            (stubs / stub).write_text(
-                "import sys\nprint(' '.join(sys.argv[1:]), file=open(sys.argv[0] + '.args', 'a'))\n", encoding="utf-8")
+        (stubs / "update_daily.py").write_text(
+            "import argparse, sys\n"
+            "from sync_outcome import add_report_arguments, read_targets, result_entry, write_report\n"
+            "p=argparse.ArgumentParser(); p.add_argument('--ticker'); add_report_arguments(p)\n"
+            "args, _ = p.parse_known_args(); targets = read_targets(args.targets_path)\n"
+            "assert [args.ticker] == targets\n"
+            "print(' '.join(sys.argv[1:]), file=open(sys.argv[0] + '.args', 'a'))\n"
+            "write_report(args.result_path, args.invocation_id, targets, [result_entry(t, 'Published') for t in targets])\n",
+            encoding="utf-8")
+        (stubs / "update_metadata.py").write_text(
+            "import sys\nprint(' '.join(sys.argv[1:]), file=open(sys.argv[0] + '.args', 'a'))\n", encoding="utf-8")
 
         code, output = run(stubs, "update_pipeline.py", ["--ticker", "USR-A", "--force-metadata"], env)
         assert code == 0, output
@@ -80,7 +93,8 @@ def main():
         code, output = run(stubs, "update_pipeline.py", ["--ticker", "AAPL,USR-A", "--force-metadata"], env)
         assert code == 0, output
         assert (stubs / "update_daily.py.args").read_text(encoding="utf-8").split()[:2] == ["--ticker", "AAPL"], output
-        assert (stubs / "update_metadata.py.args").read_text(encoding="utf-8").split()[:2] == ["--ticker", "AAPL"], output
+        assert "--force-metadata" in (stubs / "update_daily.py.args").read_text(encoding="utf-8").split(), output
+        assert not (stubs / "update_metadata.py.args").exists(), "metadata belongs to the admitted daily child"
 
         (stubs / "update_daily.py.args").unlink()
         code, output = run(stubs, "update_pipeline.py", ["--ticker", "MSFT"], env)

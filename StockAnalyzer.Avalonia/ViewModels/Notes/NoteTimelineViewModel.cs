@@ -1005,9 +1005,34 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     [NotifyPropertyChangedFor(nameof(IsTimelineListVisible))]
     [NotifyPropertyChangedFor(nameof(IsTimelineBrowsingMode))]
     [NotifyPropertyChangedFor(nameof(IsSearchTruncatedVisible))]
+    [NotifyPropertyChangedFor(nameof(IsSearchTermsOmittedVisible))]
     [NotifyPropertyChangedFor(nameof(IsDetailVisible))]
     [NotifyPropertyChangedFor(nameof(EditingNoteTitle))]
     private NoteEditorViewModel? _editingNote;
+
+    private int _outerSaveActive;
+
+    partial void OnEditingNoteChanged(NoteEditorViewModel? oldValue, NoteEditorViewModel? newValue)
+    {
+        if (oldValue is not null)
+        {
+            oldValue.SaveCommand.CanExecuteChanged -= OnCurrentEditorSaveEligibilityChanged;
+            oldValue.Dispose();
+        }
+        if (_isDisposed)
+        {
+            newValue?.Dispose();
+            return;
+        }
+        if (newValue is not null) newValue.SaveCommand.CanExecuteChanged += OnCurrentEditorSaveEligibilityChanged;
+        SaveEditCommand.NotifyCanExecuteChanged();
+    }
+
+    private void OnCurrentEditorSaveEligibilityChanged(object? sender, EventArgs args)
+    {
+        if (!_isDisposed && ReferenceEquals(sender, EditingNote?.SaveCommand))
+            SaveEditCommand.NotifyCanExecuteChanged();
+    }
 
     /// <summary>Non-null while the individual Note detail page (opened by clicking a card's posted-time
     /// timestamp, closed by <see cref="BackToListCommand"/>) should be shown in place of the timeline
@@ -1016,6 +1041,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     [NotifyPropertyChangedFor(nameof(IsTimelineListVisible))]
     [NotifyPropertyChangedFor(nameof(IsTimelineBrowsingMode))]
     [NotifyPropertyChangedFor(nameof(IsSearchTruncatedVisible))]
+    [NotifyPropertyChangedFor(nameof(IsSearchTermsOmittedVisible))]
     [NotifyPropertyChangedFor(nameof(IsDetailVisible))]
     private NoteTimelineItemViewModel? _selectedDetailItem;
 
@@ -1036,6 +1062,12 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     private bool _isSearchTruncated;
 
     public bool IsSearchTruncatedVisible => IsTimelineBrowsingMode && IsSearchTruncated;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsSearchTermsOmittedVisible))]
+    private bool _isSearchTermsOmitted;
+
+    public bool IsSearchTermsOmittedVisible => IsTimelineBrowsingMode && IsSearchTermsOmitted;
 
     /// <summary>True when the individual Note detail page should be shown (i.e. an item is selected and we are not currently composing/editing).</summary>
     public bool IsDetailVisible => EditingNote is null && SelectedDetailItem is not null;
@@ -1727,6 +1759,13 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     [RelayCommand]
     private void ClearFilters()
     {
+        // Invalidate the accepted generation before clearing the warning, even if rebuilding
+        // filters raises notifications before RefreshAsync can create its next generation.
+        lock (_refreshStateLock)
+        {
+            ++_refreshGeneration;
+        }
+        IsSearchTermsOmitted = false;
         SearchText = string.Empty;
         SelectedTickerCodes.Clear();
         PeriodStart = null;
@@ -1897,6 +1936,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         NoteQueryCursor? nextQueryCursor = null;
         var hasMoreFromQuery = false;
         var isSearchTruncated = false;
+        var isSearchTermsOmitted = false;
         IReadOnlyList<Note> queryThreadInputs = Array.Empty<Note>();
 
         if (_noteQueryService is not null)
@@ -1906,6 +1946,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
             nextQueryCursor = page.NextCursor;
             hasMoreFromQuery = page.HasMore && page.NextCursor is not null;
             isSearchTruncated = page.IsSearchTruncated;
+            isSearchTermsOmitted = NoteQueryService.HasOmittedEffectiveSearchTerms(activeQueryCriteria.NormalizedSearchTerms);
             var deletedReferencedNotes = await _noteQueryService.GetDeletedNotesReferencedAsParentAsync(ct).ConfigureAwait(false);
 
             queryThreadInputs = MergeQueryThreadInputs(page.Items, page.Descendants, deletedReferencedNotes).ToList();
@@ -1985,7 +2026,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
 
         await _dispatcherService.PostAsync(static state =>
         {
-            var (self, gen, token, notes, hashtags, deletedCount, orphanedCount, quotedNotes, collapsed, tombstones, leaves, upcoming, metadataApplied, qCriteria, qCursor, qHasMore, truncated, threadInputs) = state;
+            var (self, gen, token, notes, hashtags, deletedCount, orphanedCount, quotedNotes, collapsed, tombstones, leaves, upcoming, metadataApplied, qCriteria, qCursor, qHasMore, truncated, termsOmitted, threadInputs) = state;
             if (self._isDisposed || token.IsCancellationRequested || gen != Interlocked.Read(ref self._refreshGeneration))
             {
                 return Task.CompletedTask;
@@ -2016,6 +2057,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
             var items = self.BuildItemViewModels(notes, 0, revealCount, quotedNotes, collapsed, tombstones, leaves);
             self.ReplaceAndDispose(self.DisplayedNotes, items);
             self.IsSearchTruncated = truncated;
+            self.IsSearchTermsOmitted = termsOmitted;
 
             if (upcoming is not null)
             {
@@ -2034,7 +2076,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
             }
 
             return Task.CompletedTask;
-        }, (Self: this, Gen: generation, Token: ct, Notes: visible, Hashtags: availableHashtags, DeletedCount: deletedNotesCount, OrphanedCount: orphanedFilesCount, QuotedNotes: quotedNotesById, Collapsed: collapsedCounts, Tombstones: tombstoneIds, Leaves: leafIds, Upcoming: upcomingCatalysts, MetadataApplied: shouldRefreshMetadata, QCriteria: activeQueryCriteria, QCursor: nextQueryCursor, QHasMore: hasMoreFromQuery, Truncated: isSearchTruncated, ThreadInputs: queryThreadInputs)).ConfigureAwait(false);
+        }, (Self: this, Gen: generation, Token: ct, Notes: visible, Hashtags: availableHashtags, DeletedCount: deletedNotesCount, OrphanedCount: orphanedFilesCount, QuotedNotes: quotedNotesById, Collapsed: collapsedCounts, Tombstones: tombstoneIds, Leaves: leafIds, Upcoming: upcomingCatalysts, MetadataApplied: shouldRefreshMetadata, QCriteria: activeQueryCriteria, QCursor: nextQueryCursor, QHasMore: hasMoreFromQuery, Truncated: isSearchTruncated, TermsOmitted: isSearchTermsOmitted, ThreadInputs: queryThreadInputs)).ConfigureAwait(false);
     }
 
     /// <summary>Reveals the next <see cref="INotesSettingsManager.TimelinePageSize"/> notes of the most
@@ -2364,7 +2406,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
             ? LocalizationManager.Instance["Note_ReadOnlyBanner"]
             : _storageGate.DisabledToolTip;
 
-    private sealed record NotesSchemaDegradedMessage(INoteSchemaState State);
+    internal sealed record NotesSchemaDegradedMessage(INoteSchemaState State);
 
     private void PublishObservedSchemaDegradation()
     {
@@ -2404,8 +2446,8 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         OnPropertyChanged(nameof(IsStorageWritable));
         OnPropertyChanged(nameof(StorageDisabledToolTip));
         BeginCreateCommand.NotifyCanExecuteChanged();
-        SaveEditCommand.NotifyCanExecuteChanged();
-        EditingNote?.NotifyWriteAccessChanged();
+        if (EditingNote is { } editor) editor.NotifyWriteAccessChanged();
+        else SaveEditCommand.NotifyCanExecuteChanged();
         OpenTrashCommand.NotifyCanExecuteChanged();
         OpenOrphanedFilesCommand.NotifyCanExecuteChanged();
 
@@ -2418,23 +2460,51 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     [RelayCommand]
     private void CancelEdit() => EditingNote = null;
 
-    [RelayCommand(CanExecute = nameof(IsStorageWritable), AllowConcurrentExecutions = false)]
+    private bool CanSaveEdit() => IsEditorSaveEligible(EditingNote);
+
+    private bool IsEditorSaveEligible(NoteEditorViewModel? editor) =>
+        !_isDisposed && IsStorageWritable && Volatile.Read(ref _outerSaveActive) == 0 &&
+        editor is not null && ReferenceEquals(editor, EditingNote) && editor.SaveCommand.CanExecute(null);
+
+    [RelayCommand(CanExecute = nameof(CanSaveEdit), AllowConcurrentExecutions = false)]
     private async Task SaveEditAsync()
     {
         var editor = EditingNote;
-        if (!IsStorageWritable || editor is null)
+        if (!IsEditorSaveEligible(editor) || Interlocked.CompareExchange(ref _outerSaveActive, 1, 0) != 0)
         {
             return;
         }
 
-        await editor.SaveCommand.ExecuteAsync(null);
-        if (editor.SavedNote is { } savedNote)
+        Note? committed = null;
+        try
         {
-            // The original save still needs to be published if the user closed or replaced its editor.
+            await editor!.SaveForTimelineAsync(saved => committed = saved);
+        }
+        finally
+        {
+            try
+            {
+                if (committed is { } savedNote) await PublishCommittedSaveAsync(editor!, savedNote);
+            }
+            finally
+            {
+                Volatile.Write(ref _outerSaveActive, 0);
+                if (!_isDisposed) SaveEditCommand.NotifyCanExecuteChanged();
+            }
+        }
+    }
+
+    private async Task PublishCommittedSaveAsync(NoteEditorViewModel editor, Note savedNote)
+    {
+        try
+        {
+            // Only the same active editor can be closed. A disposed tab must not start UI work.
+            if (_isDisposed) return;
             if (ReferenceEquals(EditingNote, editor))
             {
                 EditingNote = null;
             }
+            if (_isDisposed) return;
 
             if (SelectedDetailItem is not null && SelectedDetailItem.Note.Id == savedNote.Id)
             {
@@ -2445,19 +2515,33 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
 
             Interlocked.Exchange(ref _needsMetadataRefresh, 1);
             await RefreshAsync();
+        }
+        finally
+        {
+            // A committed save is visible to other live tabs even after this tab was disposed
+            // or a local refresh failed. This is not a notification for a rejected write.
             _messenger.Send(new NotesChangedInAppMessage(_tabInstanceId, NoteInAppChangeKind.Updated, savedNote.Id));
+        }
 
-            if (SelectedDetailItem is not null)
-            {
-                DetailThreadLoadTask = LoadDetailThreadAsync(SelectedDetailItem.Note);
-            }
+        if (!_isDisposed && SelectedDetailItem is not null)
+        {
+            DetailThreadLoadTask = LoadDetailThreadAsync(SelectedDetailItem.Note);
         }
     }
 
     private async Task HandleTogglePinnedRequestedAsync(NoteTimelineItemViewModel item)
     {
+        if (_isDisposed || !IsStorageWritable) return;
         // Only the pin: the card may be older than the stored Note, whose content must not be written back from it.
-        await _noteRepository.SetPinnedAsync(item.Note.Id, !item.Note.IsPinned).ConfigureAwait(false);
+        try
+        {
+            await _noteRepository.SetPinnedAsync(item.Note.Id, !item.Note.IsPinned).ConfigureAwait(false);
+        }
+        catch (NoteDatabaseDegradedReadOnlyException)
+        {
+            PublishObservedSchemaDegradation();
+            return;
+        }
         Interlocked.Exchange(ref _needsMetadataRefresh, 1);
         await RefreshAsync().ConfigureAwait(false);
         _messenger.Send(new NotesChangedInAppMessage(_tabInstanceId, NoteInAppChangeKind.PinnedChanged, item.Note.Id));
@@ -2465,7 +2549,16 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
 
     private async Task HandleDeleteRequestedAsync(NoteTimelineItemViewModel item)
     {
-        await _noteRepository.SoftDeleteAsync(item.Note.Id).ConfigureAwait(false);
+        if (_isDisposed || !IsStorageWritable) return;
+        try
+        {
+            await _noteRepository.SoftDeleteAsync(item.Note.Id).ConfigureAwait(false);
+        }
+        catch (NoteDatabaseDegradedReadOnlyException)
+        {
+            PublishObservedSchemaDegradation();
+            return;
+        }
         if (!string.IsNullOrWhiteSpace(item.Note.RelatedTicker))
         {
             await _cacheSynchronizer.RecalculateNotesCacheAsync(item.Note.RelatedTicker).ConfigureAwait(false);
@@ -2489,8 +2582,30 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     /// of racing the background load - same pattern as <see cref="NoteTimelineItemViewModel.ThumbnailLoadTask"/>.</summary>
     internal Task? DetailThreadLoadTask { get; private set; }
 
-    private void HandleOpenDetailRequested(NoteTimelineItemViewModel item)
+    private long _detailThreadGeneration;
+    private bool _isDetailThreadUnavailable;
+
+    public bool IsDetailThreadUnavailable
     {
+        get => _isDetailThreadUnavailable;
+        private set => SetProperty(ref _isDetailThreadUnavailable, value);
+    }
+
+    private void ResetDetailThreadStatus()
+    {
+        Interlocked.Increment(ref _detailThreadGeneration);
+        IsDetailThreadUnavailable = false;
+    }
+
+    private bool IsCurrentDetailThreadRequest(Guid noteId, long generation) =>
+        !_isDisposed && generation == Interlocked.Read(ref _detailThreadGeneration) && SelectedDetailItem?.Note.Id == noteId;
+
+    private void HandleOpenDetailRequested(NoteTimelineItemViewModel item) =>
+        OpenDetail(item.Note, item.QuotedNotePreview, item.IsTombstone, item.CanReply);
+
+    private void OpenDetail(Note note, Note? quotedNotePreview, bool isTombstone, bool canReply)
+    {
+        if (_isDisposed) return;
         // sa_minimal_fix (bug-list item #3c): item is the exact same NoteTimelineItemViewModel
         // instance rendered in the main timeline list, so its ConnectsDownToReplyCard/
         // HasCollapsedRepliesBelow flags reflect that list's own layout (e.g. true for the head card
@@ -2506,8 +2621,9 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         // page's own ancestor/reply chain) computed them from the same CollectPrunedSubtree-backed
         // logic moments earlier against the same underlying data, so they're already correct for this
         // Note - no need to block the synchronous SelectedDetailItem assignment on a fresh DB query.
+        ResetDetailThreadStatus();
         var previousDetail = SelectedDetailItem;
-        SelectedDetailItem = CreateItemViewModel(item.Note, GetExpandedState(item.Note.Id), item.QuotedNotePreview, isTombstone: item.IsTombstone, canReply: item.CanReply);
+        SelectedDetailItem = CreateItemViewModel(note, GetExpandedState(note.Id), quotedNotePreview, isTombstone: isTombstone, canReply: canReply);
         previousDetail?.Dispose();
         ClearAndDispose(DetailAncestorChain);
         ClearAndDispose(DetailReplies);
@@ -2517,7 +2633,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         // navigating between nested replies inside the detail page itself, spec section 6's "in-thread navigation").
         DetailAncestorChain.Clear();
         DetailReplies.Clear();
-        DetailThreadLoadTask = LoadDetailThreadAsync(item.Note);
+        DetailThreadLoadTask = LoadDetailThreadAsync(note);
     }
 
     /// <summary>
@@ -2529,6 +2645,31 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     /// card's own attachment-thumbnail load).
     /// </summary>
     private async Task LoadDetailThreadAsync(Note note)
+    {
+        long generation = Interlocked.Increment(ref _detailThreadGeneration);
+        try
+        {
+            await LoadDetailThreadCoreAsync(note, generation).ConfigureAwait(false);
+        }
+        catch (NoteDatabaseDegradedReadOnlyException)
+        {
+            // This is the existing legacy detail route being refused, not an empty/readable thread.
+            // Do not fall back to another connection, synthesize thread rows, or fault the UI command.
+            PublishObservedSchemaDegradation();
+            await _dispatcherService.PostAsync(static state =>
+            {
+                var (self, noteId, requestGeneration) = state;
+                if (self.IsCurrentDetailThreadRequest(noteId, requestGeneration))
+                {
+                    self.IsDetailThreadUnavailable = true;
+                    self._logger.LogWarning("The Notes detail thread could not be read in degraded read-only mode.");
+                }
+                return Task.CompletedTask;
+            }, (this, note.Id, generation)).ConfigureAwait(false);
+        }
+    }
+
+    private async Task LoadDetailThreadCoreAsync(Note note, long generation)
     {
         // sa_minimal_fix (bug-list item #3a/#3b) established that a detail page must show the whole
         // connected thread, not just one level; sa_implement (Reply-Leaf Restriction & Deletion
@@ -2562,18 +2703,19 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         // Synchronization") instead of a capturing closure - same pattern as RefreshCoreAsync's post above.
         await _dispatcherService.PostAsync(static state =>
         {
-            var (self, note, freshNote, ancestors, replies, quotedNotesById, pruned) = state;
+            var (self, note, requestGeneration, freshNote, ancestors, replies, quotedNotesById, pruned) = state;
 
             // Stale-response guard: if the user navigated to a different Note's detail page (or back
             // to the list) while the DB reads above were in flight, SelectedDetailItem no longer
             // matches this call's Note - applying the result now would flash the wrong thread onto
             // whatever page is actually showing.
-            if (self.SelectedDetailItem?.Note.Id != note.Id)
+            if (!self.IsCurrentDetailThreadRequest(note.Id, requestGeneration))
             {
                 return Task.CompletedTask;
             }
 
-            var previousDetail = self.SelectedDetailItem;
+            self.IsDetailThreadUnavailable = false;
+            var previousDetail = self.SelectedDetailItem!;
             self.SelectedDetailItem = self.CreateItemViewModel(freshNote, self.GetExpandedState(freshNote.Id), previousDetail.QuotedNotePreview, isTombstone: freshNote.IsDeleted, canReply: previousDetail.CanReply);
             previousDetail.Dispose();
 
@@ -2584,7 +2726,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
                 self.DetailReplies,
                 replies.Select(r => self.CreateItemViewModel(r, self.GetExpandedState(r.Id), ResolveQuotedPreview(r, quotedNotesById), isTombstone: pruned.TombstoneNoteIds.Contains(r.Id), canReply: pruned.LeafNoteIds.Contains(r.Id))).ToList());
             return Task.CompletedTask;
-        }, (Self: this, Note: note, FreshNote: freshNote, Ancestors: ancestors, Replies: replies, QuotedNotesById: quotedNotesById, Pruned: pruned)).ConfigureAwait(false);
+        }, (Self: this, Note: note, Generation: generation, FreshNote: freshNote, Ancestors: ancestors, Replies: replies, QuotedNotesById: quotedNotesById, Pruned: pruned)).ConfigureAwait(false);
     }
 
     private void HandleQuoteRequested(NoteTimelineItemViewModel item)
@@ -2605,6 +2747,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     [RelayCommand]
     private void BackToList()
     {
+        ResetDetailThreadStatus();
         var previousDetail = SelectedDetailItem;
         SelectedDetailItem = null;
         previousDetail?.Dispose();
@@ -2615,13 +2758,13 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     /// <summary>Navigates directly to the detail view of <paramref name="note"/> from an Upcoming Catalyst card click.</summary>
     public void HandleOpenDetailForNote(Note note)
     {
+        if (_isDisposed) return;
         if (EditingNote is not null)
         {
             EditingNote = null;
         }
 
-        var itemVm = CreateItemViewModel(note, GetExpandedState(note.Id), quotedNotePreview: null, isTombstone: note.IsDeleted, canReply: false);
-        HandleOpenDetailRequested(itemVm);
+        OpenDetail(note, quotedNotePreview: null, isTombstone: note.IsDeleted, canReply: false);
     }
 
     /// <summary>
@@ -2714,6 +2857,8 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     {
         if (_isDisposed) return;
         _isDisposed = true;
+        EditingNote = null;
+        ResetDetailThreadStatus();
         _queryThreadInputs = Array.Empty<Note>();
 
         CancelPendingDebounce();

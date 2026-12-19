@@ -34,6 +34,7 @@ public class TickerListViewModelSyncCacheInvalidationTests
         public Mock<IMarketDataProvider> Provider = new();
         public Mock<IPythonService> Python = new();
         public List<string> Calls = new();
+        public SyncSessionConfig? Config;
     }
 
     private static Harness CreateHarness()
@@ -47,7 +48,7 @@ public class TickerListViewModelSyncCacheInvalidationTests
 
         h.Python
             .Setup(p => p.RunUpdatePipelineAsync(It.IsAny<string?>(), It.IsAny<SyncSessionConfig>(), It.IsAny<IProgress<int>?>(), It.IsAny<CancellationToken>()))
-            .Callback(() => h.Calls.Add("pipeline"))
+            .Callback<string?, SyncSessionConfig, IProgress<int>?, CancellationToken>((_, config, _, _) => { h.Calls.Add("pipeline"); h.Config = config; })
             .Returns(Task.CompletedTask);
         h.TimeFrames.Setup(t => t.InvalidateCache(It.IsAny<string?>())).Callback(() => h.Calls.Add("timeframes"));
         h.Breadth.Setup(b => b.ClearCache()).Callback(() => h.Calls.Add("breadth"));
@@ -107,27 +108,53 @@ public class TickerListViewModelSyncCacheInvalidationTests
         }
     }
 
-    [Fact]
-    public async Task SyncFromTickersTab_AfterDeletingTheLatestBars_AlsoDropsTheCachesBeforeTheSync()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DailyEnabled_TrimIsCandidateInput_NoActivePreDelete(bool succeeds)
     {
         var h = CreateHarness();
+        if (!succeeds)
+            h.Python.Setup(p => p.RunUpdatePipelineAsync(It.IsAny<string?>(), It.IsAny<SyncSessionConfig>(), It.IsAny<IProgress<int>?>(), It.IsAny<CancellationToken>()))
+                .Callback<string?, SyncSessionConfig, IProgress<int>?, CancellationToken>((_, config, _, _) => { h.Calls.Add("pipeline"); h.Config = config; })
+                .ThrowsAsync(new PythonSyncOutcomeException("Synthetic refusal"));
+        h.Vm.IsTimeSeriesSyncEnabled = true;
         try
         {
             await SyncTheCheckedTickerAsync(h, deleteLatestBars: 1);
-
-            int delete = h.Calls.IndexOf("delete");
-            int pipeline = h.Calls.IndexOf("pipeline");
-            Assert.True(delete >= 0 && pipeline > delete);
-
-            // One drop right after the delete (before the pipeline) and one after the pipeline.
-            h.TimeFrames.Verify(t => t.InvalidateCache(Symbol), Times.Exactly(2));
-            h.Breadth.Verify(b => b.ClearCache(), Times.Exactly(2));
-            Assert.True(h.Calls.IndexOf("timeframes") > delete && h.Calls.IndexOf("timeframes") < pipeline);
+            Assert.DoesNotContain("delete", h.Calls);
+            Assert.Equal(1, h.Config!.Value.TrimLatestBarsCount);
+            h.TimeFrames.Verify(t => t.InvalidateCache(Symbol), succeeds ? Times.Once() : Times.Never());
+            h.Breadth.Verify(b => b.ClearCache(), succeeds ? Times.Once() : Times.Never());
+            if (!succeeds)
+            {
+                Assert.DoesNotContain("metadata", h.Calls);
+                h.Provider.Verify(p => p.RemoveTickerAsync(It.IsAny<string>()), Times.Never());
+                Assert.Equal(SyncStatus.Error, Assert.Single(h.Session.ViewModel.Items).Status);
+            }
         }
-        finally
+        finally { h.Vm.Dispose(); }
+    }
+
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(false, 0)]
+    [InlineData(true, 1)]
+    public async Task NoDaily_ExplicitDeleteRetainsOldOrdering(bool metadata, int deleted)
+    {
+        var h = CreateHarness();
+        h.Vm.IsTimeSeriesSyncEnabled = false;
+        h.Vm.IsMetadataSyncEnabled = metadata;
+        h.Provider.Setup(p => p.DeleteLatestTickerDataAsync(Symbol, 1)).Callback(() => h.Calls.Add("delete")).ReturnsAsync(deleted);
+        try
         {
-            h.Vm.Dispose();
+            await SyncTheCheckedTickerAsync(h, deleteLatestBars: 1);
+            Assert.True(h.Calls.IndexOf("delete") < h.Calls.IndexOf("pipeline"));
+            Assert.Equal(0, h.Config!.Value.TrimLatestBarsCount);
+            Assert.Equal(metadata ? 0 : deleted, h.Config.Value.PublishedTrimBarsCount);
+            h.TimeFrames.Verify(t => t.InvalidateCache(Symbol), Times.Exactly(2));
         }
+        finally { h.Vm.Dispose(); }
     }
 
     [Fact]

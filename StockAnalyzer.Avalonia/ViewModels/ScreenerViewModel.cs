@@ -11,12 +11,14 @@ using StockAnalyzer.Avalonia.Common;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Services;
+using StockAnalyzer.Core.Services.Watchlist;
 using StockAnalyzer.Core.Services.Search;
 using StockAnalyzer.Core.Services.Analysis;
 using StockAnalyzer.Core.Services.Screener;
 using StockAnalyzer.Core;
 
 using StockAnalyzer.Core.Models.Screener;
+using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Interfaces;
 using StockAnalyzer.Avalonia.Services;
@@ -48,6 +50,10 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
     private CancellationTokenSource? _cts;
     private CancellationTokenSource? _statusResetCts;
     private CancellationTokenSource? _targetSymbolsCts;
+    private long _targetSymbolsRequest;
+    private long _savedFilterPendingRequest;
+    private long _lastSavedFilterRefusalRequest;
+    private SavedFilterRefusal? _savedFilterRefusal;
     private bool _isDisposed;
 
     [ObservableProperty]
@@ -600,9 +606,38 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
 
     public async Task UpdateTargetSymbolsAsync(ScreenerTargetSource? source, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_isDisposed) return;
+        long request = ++_targetSymbolsRequest;
+        if (_savedFilterRefusal is not null || _savedFilterPendingRequest != 0) StatusMessage = "Ready to scan.";
+        _savedFilterRefusal = null;
+        _savedFilterPendingRequest = source?.Type == TargetSourceType.SavedFilter ? request : 0;
+        if (_savedFilterPendingRequest != 0) _statusResetCts?.Cancel();
         TargetSymbols.Clear();
-        if (source == null) return;
+        if (source is null) return;
+        try
+        {
+            await UpdateTargetSymbolsCoreAsync(source, request, cancellationToken);
+        }
+        finally
+        {
+            if (_savedFilterPendingRequest == request) _savedFilterPendingRequest = 0;
+        }
+    }
 
+    private void PublishSavedFilterRefusal(SavedFilterRefusal refusal, long request, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_isDisposed || request != _targetSymbolsRequest) return;
+        _statusResetCts?.Cancel();
+        _lastSavedFilterRefusalRequest = request;
+        _savedFilterRefusal = refusal;
+        _cts?.Cancel();
+        StatusMessage = TickerSourceResolver.FormatSavedRefusal(refusal, key => LocalizationManager.Instance[key]);
+    }
+
+    private async Task UpdateTargetSymbolsCoreAsync(ScreenerTargetSource source, long request, CancellationToken cancellationToken)
+    {
         if (_tickerSourceResolver != null)
         {
             var descriptor = ToDescriptor(source);
@@ -610,6 +645,13 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
             {
                 var resolution = await _tickerSourceResolver.ResolveAsync(new[] { descriptor }, cancellationToken: cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
+                if (_isDisposed || request != _targetSymbolsRequest) return;
+                var invalid = resolution.Diagnostics.FirstOrDefault(d => d.Code == RlSourceDiagnosticCode.InvalidSavedFilter);
+                if (invalid?.Refusal is { } refusal)
+                {
+                    PublishSavedFilterRefusal(refusal, request, cancellationToken);
+                    return;
+                }
                 TargetSymbols.ReplaceRange(resolution.Symbols);
                 return;
             }
@@ -677,8 +719,17 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
                 break;
 
             case TargetSourceType.SavedFilter:
-                if (source.FilterSettings != null && _marketDataProvider != null)
+                if (source.FilterSettings != null)
                 {
+                    var admitted = new Dictionary<Guid, FilterSettings>();
+                    Guid? selectedParent = source.ProfileId is { } parent && parent != Guid.Empty ? parent : null;
+                    if (TickerSourceResolver.AdmitSourceFilterChain(source.FilterSettings, _tickerStateStore, admitted, out _, selectedParent, cancellationToken) is { } refusal)
+                    {
+                        PublishSavedFilterRefusal(refusal, request, cancellationToken);
+                        return;
+                    }
+                    if (_marketDataProvider is null) break;
+                    FilterSettings snapshot = admitted[source.FilterSettings.Id];
                     var filterEngine = new WatchlistFilterEngine();
                     var candidateTickers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -753,9 +804,9 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
                             itemVm = newVm;
                         }
 
-                        var evaluated = await WatchlistFilterEngine.WithDailyBarsAsync(itemVm, meta, _marketDataProvider, source.FilterSettings.Rules);
+                        var evaluated = await WatchlistFilterEngine.WithDailyBarsAsync(itemVm, meta, _marketDataProvider, snapshot.Rules);
                         cancellationToken.ThrowIfCancellationRequested();
-                        if (filterEngine.EvaluateSettings(evaluated, source.FilterSettings))
+                        if (filterEngine.EvaluateSettings(evaluated, snapshot))
                         {
                             staged.Add(ticker);
                         }
@@ -861,7 +912,7 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        TargetSymbols.ReplaceRange(staged);
+        if (!_isDisposed && request == _targetSymbolsRequest) TargetSymbols.ReplaceRange(staged);
     }
 
     private static RlSourceDescriptor? ToDescriptor(ScreenerTargetSource source) => source.Type switch
@@ -891,6 +942,12 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
     private async Task ScanAsync()
     {
         if (_isDisposed || IsScanning) return;
+        if (_savedFilterRefusal is { } refusal)
+        {
+            PublishSavedFilterRefusal(refusal, _targetSymbolsRequest, CancellationToken.None);
+            return;
+        }
+        if (_savedFilterPendingRequest != 0) return;
 
         // Filters condition tree (ScreenerFilterConditionTree Task 3, decision A):
         // the previous per-entry sequential AND/OR fold is replaced by a single recursive tree evaluation, screened
@@ -928,6 +985,10 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
         StatusMessage = "Scanning...";
         var scanCts = new CancellationTokenSource();
         _cts = scanCts;
+        long lastRefusal = _lastSavedFilterRefusalRequest;
+
+        // A valid source change does not cancel an active scan. A refused selection owns its notice even after a subsequent replacement.
+        bool CanPublishScanStatus() => !_isDisposed && _lastSavedFilterRefusalRequest == lastRefusal && _savedFilterRefusal is null;
 
         // A per-condition running match count during scan progress (the old UpdateProgress) has no well-defined
         // meaning for a nested AND/OR tree (a group's contribution is not a running total of any single entry), so
@@ -935,7 +996,7 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
         // scan via UpdateCriteriaFlowItems() below, with no per-item MatchedCount.
         void UpdateProgress(int percent)
         {
-            StatusMessage = $"Scanning... {percent}%";
+            if (!scanCts.IsCancellationRequested && CanPublishScanStatus()) StatusMessage = $"Scanning... {percent}%";
         }
 
         var progress = new Progress<int>(UpdateProgress);
@@ -948,6 +1009,8 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
             if (comparison.Symbols.Count > 0)
             {
                 IScreenerSecondaryCandles loaded = await _screenerService.LoadComparisonCandlesAsync(comparison.Spellings, TimeFrame.D1, condition, scanCts.Token);
+                scanCts.Token.ThrowIfCancellationRequested();
+                if (!CanPublishScanStatus()) return;
                 secondary = loaded;
                 List<string> missing = comparison.Symbols.Where(symbol => loaded.Get(symbol) is null).ToList();
                 if (missing.Count > 0)
@@ -1059,6 +1122,7 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
                 hits = framesResult.Matched.ToList();
             }
 
+            scanCts.Token.ThrowIfCancellationRequested();
             // Rebuild dynamic indicator columns on ActiveColumns
             var fixedCols = ActiveColumns.Where(c => !c.MemberName.StartsWith("Indicator_")).ToList();
             ActiveColumns.Clear();
@@ -1296,6 +1360,7 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
                     }
                 }
 
+                scanCts.Token.ThrowIfCancellationRequested();
                 ResultItems.Add(item);
             }
 
@@ -1315,6 +1380,7 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
 
             UpdateCriteriaFlowItems(counts);
 
+            scanCts.Token.ThrowIfCancellationRequested();
             StatusMessage = hits.Count > 0
                 ? string.Format(LocalizationManager.Instance["Screener_Status_ScanComplete"], hits.Count)
                 : LocalizationManager.Instance["Screener_Status_ScanCompleteNone"];
@@ -1328,12 +1394,12 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
         }
         catch (OperationCanceledException)
         {
-            StatusMessage = "Scan canceled.";
+            if (CanPublishScanStatus()) StatusMessage = "Scan canceled.";
         }
         catch (Exception ex)
         {
             _logger?.LogError(ex, "Error occurred during screener scan execution.");
-            StatusMessage = $"Error: {ex.Message}";
+            if (CanPublishScanStatus()) StatusMessage = $"Error: {ex.Message}";
         }
         finally
         {
@@ -1341,7 +1407,7 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
             // Dispose() may already have cancelled, disposed and cleared _cts while the scan was still running.
             scanCts.Dispose();
             if (ReferenceEquals(_cts, scanCts)) _cts = null;
-            if (!_isDisposed) _ = ScheduleStatusResetAsync();
+            if (CanPublishScanStatus()) _ = ScheduleStatusResetAsync();
         }
     }
 
@@ -1354,7 +1420,7 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
         try
         {
             await Task.Delay(5000, token);
-            if (!token.IsCancellationRequested && !IsScanning)
+            if (!token.IsCancellationRequested && !IsScanning && _savedFilterRefusal is null && _savedFilterPendingRequest == 0)
             {
                 StatusMessage = "Ready to scan.";
             }

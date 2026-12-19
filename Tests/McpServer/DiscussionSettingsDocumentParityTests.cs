@@ -3,7 +3,6 @@ using System.IO;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using StockAnalyzer.Core.Discussion;
-using StockAnalyzer.TestSupport;
 
 namespace StockAnalyzer.Tests.McpServer;
 
@@ -19,15 +18,9 @@ public sealed class DiscussionSettingsDocumentParityTests
 
     private sealed record Row(string Key, string Default, string Band);
 
-    private static string IntegrationDocPath()
-        => Path.Combine(TestRepositoryRoot.Find(), "docs", "SA_AI_INTEGRATION.md");
-
-    private static string[] Lines(string document)
-        => File.ReadAllLines(Path.Combine(TestRepositoryRoot.Find(), "docs", document));
-
     private static (List<Row> Keys, Dictionary<string, string> Fixed) LoadDocumentedTable()
     {
-        string[] lines = Lines("SA_AI_INTEGRATION.md");
+        string[] lines = File.ReadAllLines(McpParityDocuments.IntegrationPath);
         int start = Array.FindIndex(lines, line => line.Trim() == "discussion_section:");
         Assert.True(start >= 0, "discussion_section not found in block 0004");
         var keys = new List<Row>();
@@ -46,14 +39,18 @@ public sealed class DiscussionSettingsDocumentParityTests
             {
                 foreach (string pair in fixedRow.Groups[1].Value.Split(','))
                 {
-                    string[] parts = pair.Split(':');
-                    fixedValues[parts[0].Trim()] = parts[1].Trim();
+                    string[] parts = pair.Split(':', 2, StringSplitOptions.TrimEntries);
+                    Assert.True(parts.Length == 2 && parts[0].Length > 0 && parts[1].Length > 0,
+                        $"Malformed discussion_section fixed entry in {McpParityDocuments.IntegrationName}: {pair}");
+                    Assert.True(fixedValues.TryAdd(parts[0], parts[1]), $"Duplicate discussion_section fixed key '{parts[0]}'.");
                 }
 
                 break;
             }
         }
 
+        Assert.NotEmpty(keys);
+        Assert.NotEmpty(fixedValues);
         return (keys, fixedValues);
     }
 
@@ -83,14 +80,9 @@ public sealed class DiscussionSettingsDocumentParityTests
 
     private static (long, long) Band(DiscussionBand band) => (band.Minimum, band.Maximum);
 
-    [Fact]
+    [OptionalIntegrationDocumentFact]
     public void TheDocumentedKeysAreExactlyThePropertiesOfTheSettings()
     {
-        if (!File.Exists(IntegrationDocPath()))
-        {
-            return;
-        }
-
         (List<Row> keys, _) = LoadDocumentedTable();
 
         string[] properties = typeof(DiscussionSettings).GetProperties(BindingFlags.Public | BindingFlags.Instance).Select(p => p.Name).ToArray();
@@ -99,14 +91,9 @@ public sealed class DiscussionSettingsDocumentParityTests
         Assert.Equal(keys.Count, keys.Select(k => k.Key).Distinct(StringComparer.Ordinal).Count());
     }
 
-    [Fact]
+    [OptionalIntegrationDocumentFact]
     public void EveryDocumentedDefaultIsTheDefaultOfTheSetting()
     {
-        if (!File.Exists(IntegrationDocPath()))
-        {
-            return;
-        }
-
         (List<Row> keys, _) = LoadDocumentedTable();
         var settings = new DiscussionSettings();
 
@@ -119,14 +106,9 @@ public sealed class DiscussionSettingsDocumentParityTests
         }
     }
 
-    [Fact]
+    [OptionalIntegrationDocumentFact]
     public void EveryDocumentedBandIsTheHardBandOfTheCode()
     {
-        if (!File.Exists(IntegrationDocPath()))
-        {
-            return;
-        }
-
         (List<Row> keys, _) = LoadDocumentedTable();
 
         foreach (Row row in keys)
@@ -149,14 +131,9 @@ public sealed class DiscussionSettingsDocumentParityTests
         Assert.Equal(Bands.Count + 2, keys.Count); // the two keys that have no plain band are handled above
     }
 
-    [Fact]
+    [OptionalIntegrationDocumentFact]
     public void TheDocumentedFixedValuesAreTheConstantsOfTheCode()
     {
-        if (!File.Exists(IntegrationDocPath()))
-        {
-            return;
-        }
-
         (_, Dictionary<string, string> fixedValues) = LoadDocumentedTable();
 
         var expected = new Dictionary<string, long>(StringComparer.Ordinal)
@@ -186,7 +163,7 @@ public sealed class DiscussionSettingsDocumentParityTests
     [Fact]
     public void TheStarterPromptOfTheCommandReferenceContainsTheServersRuleTextCharacterForCharacter()
     {
-        string reference = File.ReadAllText(Path.Combine(TestRepositoryRoot.Find(), "docs", "MCP_SERVER_COMMAND_REFERENCE.md"));
+        string reference = File.ReadAllText(McpParityDocuments.CommandReferencePath);
 
         Assert.Contains(DiscussionProtocolText.Text, reference, StringComparison.Ordinal);
         Assert.Contains("```text", reference, StringComparison.Ordinal);
@@ -195,7 +172,7 @@ public sealed class DiscussionSettingsDocumentParityTests
     [Fact]
     public void TheCommandReferenceNamesEveryDiscussionLimitKeyItQuotesAndTheRegistrationExamples()
     {
-        string reference = File.ReadAllText(Path.Combine(TestRepositoryRoot.Find(), "docs", "MCP_SERVER_COMMAND_REFERENCE.md"));
+        string reference = File.ReadAllText(McpParityDocuments.CommandReferencePath);
 
         Assert.Contains("\"args\":[\"--enable-discussion\"]", reference, StringComparison.Ordinal);
         foreach (string key in new[] { "MaxWaitSeconds", "MaxReadLimit", "DefaultReadLimit", "MaxPostsPerMinute", "FloorTimeoutSeconds", "ClosedRetentionSeconds", "MaxMessageBytes", "MaxContextBytes", "CommandLogToFile" })

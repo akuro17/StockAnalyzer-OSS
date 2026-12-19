@@ -16,7 +16,15 @@ namespace StockAnalyzer.Core.Models.Settings
     public class FilterRule
     {
         public string Field { get; set; } = "Tag"; // Default field is "Tag"
-        public string Operator { get; set; } = "Contains"; // "Equals", "NotEquals", "Contains", "NotContains"
+        private string _operator = "Contains";
+        public string Operator
+        {
+            get => _operator;
+            set { _operator = value; HasSpecifiedOperator = true; }
+        }
+
+        // The getter/serialization still expose the legacy default. Admission distinguishes an omitted setter.
+        internal bool HasSpecifiedOperator { get; private set; }
         public string Value { get; set; } = string.Empty;
         public bool IsCompareToField { get; set; } = false;
         public string CompareMode { get; set; } = "Numeric"; // "Numeric", "String", "Indicator"

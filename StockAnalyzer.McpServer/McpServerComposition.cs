@@ -514,7 +514,10 @@ internal static class McpServerComposition
                 DiscussionSettingsValidator.ValidateAgainstHost(discussionSettings, limits.MaxResponseBytes, limits.ToolTimeoutSeconds);
             }
 
-            var capabilitiesTool = new GetCapabilitiesTool(catalog, screenerCatalog, executionSettings, compactDefaults, limitSnapshot);
+            var capabilitiesTool = new GetCapabilitiesTool(catalog, screenerCatalog, executionSettings, compactDefaults, limitSnapshot,
+                () => new McpExecutionContractSnapshot(limits,
+                    services.GetRequiredService<IPerformanceProfileService>(),
+                    services.GetRequiredService<IResourceBudgetCoordinator>()));
             var dataIdentity = new InstanceDataIdentity(gateway, marketData.DailyDataPath);
             var settingsTool = new GetSettingsTool(settings, dataIdentity);
             var modelRegistry = services.GetService<IRlModelGenerationRegistry>() as ReadOnlyModelGenerationRegistry ?? new ReadOnlyModelGenerationRegistry();

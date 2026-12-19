@@ -199,6 +199,46 @@
     {
       "symbol": "\u2028AAPL\u2029",
       "well_formed": true
+    },
+    {
+      "symbol": "285A",
+      "well_formed": true
+    },
+    {
+      "symbol": "285A-T",
+      "well_formed": true
+    },
+    {
+      "symbol": "285A.T",
+      "well_formed": true
+    },
+    {
+      "symbol": "285a",
+      "well_formed": true
+    },
+    {
+      "symbol": " 285a ",
+      "well_formed": true
+    },
+    {
+      "symbol": "285A/T",
+      "well_formed": false
+    },
+    {
+      "symbol": "285A\\T",
+      "well_formed": false
+    },
+    {
+      "symbol": "285A:T",
+      "well_formed": false
+    },
+    {
+      "symbol": "285A..T",
+      "well_formed": false
+    },
+    {
+      "symbol": "\u001f285A-T",
+      "well_formed": false
     }
   ]
 }

@@ -217,4 +217,22 @@ public sealed class RunScreenerToolGroupIdTests : IDisposable
         Assert.Equal("LIMIT_EXCEEDED", McpTestSupport.ErrorCodeOf(response));
         Assert.Equal("groupId", error.GetProperty("param").GetString());
     }
+
+    [Fact]
+    public async Task SavedFilterSyntaxIsInvalidArgumentNotMissingOrEmptySuccess()
+    {
+        var filter = new FilterSettings { Name = "Rejected", ParentId = TickerGroupIds.AllTickers,
+            Rules = new() { new FilterRule { Field = "Close", Operator = "2", Value = "10" } } };
+        await new WorkspaceSerializationService().SaveAsync(new WorkspaceSettings { TagFilters = new() { filter } }, _workspacePath);
+        var dispatcher = await StartAsync();
+        string arguments = $$"""{"conditionTree":{"left":{"price":"Close"},"comparison":"GreaterThan","right":0},"groupId":"{{filter.Id}}"}""";
+        using var response = await CallAsync(dispatcher, arguments);
+        Assert.True(McpTestSupport.IsError(response));
+        JsonElement error = McpTestSupport.Structured(response);
+        Assert.Equal("INVALID_ARGUMENT", error.GetProperty("code").GetString());
+        Assert.Equal("groupId", error.GetProperty("param").GetString());
+        Assert.Contains("OperatorNotValid", error.GetProperty("message").GetString());
+        Assert.False(error.TryGetProperty("resultHandle", out _));
+    }
+
 }

@@ -699,6 +699,109 @@ public sealed class DslWorkbenchViewModelTests
         }
     }
 
+    private static readonly string[] ExpectedArrayImportExtensions = [".csv", ".txt", ".json"];
+
+    [Theory]
+    [InlineData("en", false)]
+    [InlineData("ja", false)]
+    [InlineData("ja", true)]
+    public async Task ArrayImportPickerUsesExactlyTheCoreCatalogAndLoadsAnUppercaseTxt(string language, bool fallback)
+    {
+        const string titleKey = "DslWorkbench_ImportDialog_Title";
+        string displayNames = string.Join(", ", ExpectedArrayImportExtensions.Select(static ext => ext[1..].ToUpperInvariant()));
+        string expectedTitle = LocalizedImportExpectation(fallback ? "en" : language, () =>
+            string.Format(WorkbenchImportResource(titleKey), displayNames));
+        using var locale = new UiLanguage(language);
+        if (fallback)
+        {
+            Assert.NotEqual(expectedTitle, string.Format(WorkbenchImportResource(titleKey), displayNames));
+        }
+
+        string directory = CreateTempDir();
+        try
+        {
+            string fixture = Path.Combine(directory, "picked.TXT");
+            await File.WriteAllTextAsync(fixture, "series\r\n1.25\r\n-0.025\r\n");
+            var dialog = new Mock<IDialogService>(MockBehavior.Strict);
+            string? observedTitle = null;
+            string[]? observedFilters = null;
+            dialog.Setup(d => d.ShowOpenFileDialogAsync(It.IsAny<string>(), It.IsAny<string[]?>()))
+                .Callback((string title, string[]? filters) => { observedTitle = title; observedFilters = filters; })
+                .ReturnsAsync(fixture);
+            ILocalizationService localization = fallback ? new MissingSentinelLocalizationService() : new LocalizationService();
+            using var vm = new DslWorkbenchViewModel(new DslExecutionService(), dialogService: dialog.Object, localizationService: localization);
+
+            await vm.ImportDataFileCommand.ExecuteAsync(null);
+
+            Assert.Equal(expectedTitle, observedTitle);
+            Assert.Equal(ExpectedArrayImportExtensions, DslWorkbenchFileService.SupportedImportExtensions.ToArray());
+            Assert.Equal(ExpectedArrayImportExtensions, observedFilters);
+            var variable = Assert.Single(vm.ArrayVariables);
+            Assert.Equal("series", variable.Name);
+            Assert.Equal(new[] { 1.25m, -0.025m }, variable.Values);
+            dialog.Verify(d => d.ShowOpenFileDialogAsync(It.IsAny<string>(), It.IsAny<string[]?>()), Times.Once);
+            dialog.VerifyNoOtherCalls();
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("en", false, ".tsv")]
+    [InlineData("ja", false, ".tsv")]
+    [InlineData("ja", true, ".tsv")]
+    [InlineData("en", false, null)]
+    [InlineData("ja", false, null)]
+    [InlineData("ja", true, null)]
+    public async Task ArrayImportRefusalListsOnlySupportedExtensionsInCatalogOrder(string language, bool fallback, string? unexpectedExtension)
+    {
+        string expected = LocalizedImportExpectation(fallback ? "en" : language, ExpectedRefusal);
+        using var locale = new UiLanguage(language);
+        if (fallback)
+        {
+            Assert.NotEqual(expected, ExpectedRefusal());
+        }
+
+        string directory = CreateTempDir();
+        try
+        {
+            string fixture = Path.Combine(directory, "picked" + unexpectedExtension?.ToUpperInvariant());
+            await File.WriteAllTextAsync(fixture, "series\r\n1\r\n");
+            ILocalizationService localization = fallback ? new MissingSentinelLocalizationService() : new LocalizationService();
+            using var vm = new DslWorkbenchViewModel(new DslExecutionService(), localizationService: localization);
+            vm.ArrayVariables.Add(new DslArrayVariableItem("kept", new[] { 17.5m }));
+
+            Assert.False(await vm.ImportArraysFromFileAsync(fixture));
+            Assert.Equal(expected, vm.ImportExportMessage);
+            Assert.Contains(string.Join(", ", ExpectedArrayImportExtensions), vm.ImportExportMessage, StringComparison.Ordinal);
+            var now = Assert.Single(vm.ArrayVariables);
+            Assert.Equal("kept", now.Name);
+            Assert.Equal(new[] { 17.5m }, now.Values);
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+
+        string ExpectedRefusal()
+        {
+            string list = string.Join(", ", ExpectedArrayImportExtensions);
+            string detail = unexpectedExtension is null
+                ? string.Format(WorkbenchImportResource("DslWorkbench_Import_MissingExtensionFormat"), list)
+                : string.Format(WorkbenchImportResource("DslWorkbench_Import_UnsupportedExtensionFormat"), unexpectedExtension, list);
+            return string.Format(WorkbenchImportResource("DslWorkbench_Import_RejectedFormat"), detail);
+        }
+    }
+
+    private static string LocalizedImportExpectation(string language, Func<string> format)
+    {
+        using var locale = new UiLanguage(language);
+        return format();
+    }
+
+    private static string WorkbenchImportResource(string key)
+    {
+        var manager = LocalizationManager.Instance;
+        Assert.True(manager.ContainsKey(key), key);
+        return manager.Get(key);
+    }
+
     private sealed class MissingSentinelLocalizationService : ILocalizationService
     {
         public string GetString(string key) => $"[{key}]";

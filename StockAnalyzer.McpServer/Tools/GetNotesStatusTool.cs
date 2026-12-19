@@ -65,6 +65,7 @@ internal sealed class GetNotesStatusTool : INotesWriteTool
             {
                 writer.WriteString("remediation", remediation);
             }
+            writer.WriteBoolean("chronologicalIndexesReady", status.ChronologicalIndexesReady);
 
             writer.WriteEndObject();
         });

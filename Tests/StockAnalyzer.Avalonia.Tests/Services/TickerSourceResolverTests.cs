@@ -321,4 +321,104 @@ public sealed class TickerSourceResolverTests : IDisposable
             Func<IReadOnlyDictionary<string, TickerLongTextProjection>, CancellationToken, Task> onChunkAsync,
             CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ImportedStructuralAncestorRefusesResolverAndTickersDespiteRawParentId(bool stale)
+    {
+        var (_, store) = Create(Array.Empty<string>(), NoTags());
+        var alternate = new FilterSettings { Name = "Other parent", ParentId = AllTickersNode.StaticId };
+        var child = new FilterSettings { Name = "Nested", ParentId = stale ? alternate.Id : Guid.Empty,
+            Rules = new() { new FilterRule { Field = "Close", Operator = ">", Value = "10" } } };
+        var parent = new FilterSettings { Name = "Actual parent", ParentId = AllTickersNode.StaticId,
+            Rules = new() { new FilterRule { Field = "Tag", Operator = "invalid-tag", Value = "Growth" } },
+            Children = new() { child } };
+        store.ImportFilterSettings(new() { alternate, parent });
+        var all = Assert.Single(store.Groups.OfType<AllTickersNode>());
+        var importedParent = Assert.Single(all.Children!.OfType<FilterNode>().Where(n => n.Id == parent.Id));
+        var importedChild = Assert.IsType<FilterNode>(Assert.Single(importedParent.Children!));
+        Assert.Same(child, importedChild.Settings);
+        var market = new Moq.Mock<StockAnalyzer.Core.Services.IMarketDataProvider>(Moq.MockBehavior.Strict);
+        var resolver = new TickerSourceResolver(market.Object, new FakeWatchlistManager(), store);
+        var resolution = await resolver.ResolveAsync(new[] { RlSourceDescriptor.SavedFilter(child.Id) });
+        Assert.Empty(resolution.Symbols);
+        var rejection = Assert.Single(resolution.Diagnostics);
+        Assert.Equal(RlSourceDiagnosticCode.InvalidSavedFilter, rejection.Code);
+        Assert.Equal(parent.Id, rejection.Refusal!.FilterId);
+        Assert.Equal(0, rejection.Refusal.RuleIndex);
+        market.VerifyNoOtherCalls();
+
+        store.SelectedNode = importedChild;
+        await store.FilterRowLoad;
+        Assert.Empty(store.DisplayItems);
+        Assert.True(store.HasSavedFilterNotice);
+        Assert.Equal(stale ? alternate.Id : Guid.Empty, child.ParentId);
+    }
+
+    [Fact]
+    public async Task AValidImportedNestedFilterUsesAdmittedStructuralParentMembers()
+    {
+        var (resolver, store) = Create(new[] { "AAA", "OTHER" }, NoTags());
+        var folder = new TickerListFolderSettings { Name = "F", ChildTickers = new() { "AAA" } };
+        store.ImportCustomTickerCategories(new[] { new TickerParentCategorySettings { Name = "C", Folders = new() { folder } } });
+        var child = new FilterSettings { Name = "Nested", ParentId = AllTickersNode.StaticId };
+        var parent = new FilterSettings { Name = "Parent", ParentId = folder.Id, Children = new() { child } };
+        store.ImportFilterSettings(new() { parent });
+        var result = await resolver.ResolveAsync(new[] { RlSourceDescriptor.SavedFilter(child.Id) });
+        Assert.Equal(new[] { "AAA" }, result.Symbols);
+        Assert.Empty(result.Diagnostics);
+        Assert.Equal(AllTickersNode.StaticId, child.ParentId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AmbiguousOrCircularPlacementIsRefusedBeforeReadingCandidates(bool circular)
+    {
+        var selected = new FilterSettings { Name = "Selected" };
+        var other = new FilterSettings { Name = "Other" };
+        var first = new FilterNode(selected);
+        var second = new FilterNode(other);
+        var store = RowStore(first, Array.Empty<IFilterableSymbol>());
+        store.Groups.Add(second);
+        if (circular)
+        {
+            first.Children!.Add(second);
+            second.Children!.Add(first);
+        }
+        else second.Children!.Add(new FilterNode(selected));
+        var market = new Moq.Mock<StockAnalyzer.Core.Services.IMarketDataProvider>(Moq.MockBehavior.Strict);
+        var resolver = new TickerSourceResolver(market.Object, new FakeWatchlistManager(), store);
+        var result = await resolver.ResolveAsync(new[] { RlSourceDescriptor.SavedFilter(selected.Id) });
+        Assert.Empty(result.Symbols);
+        var refusal = Assert.Single(result.Diagnostics).Refusal!;
+        Assert.Equal(StockAnalyzer.Core.Services.Watchlist.FilterRuleProblemPart.Ancestry, refusal.Part);
+        Assert.Equal(StockAnalyzer.Core.Services.Watchlist.FilterRuleProblemReason.InvalidAncestry, refusal.Reason);
+        market.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task AnInvalidAncestorIsNotMissingAndKeepsAnIndependentSource()
+    {
+        var wl = Profile("Independent", false, "ZED");
+        var (resolver, store) = Create(Array.Empty<string>(), NoTags(), wl);
+        var parent = new FilterSettings { Name = "Broken parent", ParentId = AllTickersNode.StaticId,
+            Rules = new() { new FilterRule { Field = "Tag", Operator = "bad", Value = "Growth" } } };
+        var child = new FilterSettings { Name = "Nested", ParentId = parent.Id,
+            Rules = new() { new FilterRule { Field = "Close", Operator = ">", Value = "10" } } };
+        store.Groups.Add(new FilterNode(parent));
+        store.Groups.Add(new FilterNode(child));
+        var requested = RlSourceDescriptor.SavedFilter(child.Id);
+        var missing = RlSourceDescriptor.SavedFilter(Guid.NewGuid());
+        var resolution = await resolver.ResolveAsync(new[] { missing, requested, RlSourceDescriptor.Watchlist(wl.Id) });
+        Assert.Equal(new[] { "ZED" }, resolution.Symbols);
+        var invalid = Assert.Single(resolution.Diagnostics.Where(d => d.Code == RlSourceDiagnosticCode.InvalidSavedFilter));
+        Assert.Equal(requested, invalid.Source);
+        Assert.Equal(parent.Id, invalid.Refusal!.FilterId);
+        Assert.Equal("Broken parent", invalid.Refusal.FilterName);
+        Assert.Equal(0, invalid.Refusal.RuleIndex);
+        Assert.Equal(missing, Assert.Single(resolution.Diagnostics.Where(d => d.Code == RlSourceDiagnosticCode.SourceNotFound)).Source);
+    }
+
 }

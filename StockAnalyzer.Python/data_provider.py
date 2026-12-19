@@ -7,6 +7,8 @@ import pandas as pd
 import datetime
 import time
 import random
+from dataclasses import dataclass
+from enum import Enum
 
 from symbol_validator import canonicalize_ticker
 
@@ -143,6 +145,11 @@ class _YfinanceFailureCapture:
             self._yf_logger.removeHandler(self._handler)
         return False
 
+    def has_provider_error(self) -> bool:
+        shared = getattr(self._yf_module, "shared", None)
+        errors = getattr(shared, "_ERRORS", None)
+        return isinstance(errors, dict) and any(errors.get(symbol) is not None for symbol in self._symbols)
+
     def inspect(self) -> tuple[bool, bool, str]:
         candidates: list[str] = []
         if self._handler is not None:
@@ -176,6 +183,19 @@ def should_retry_original_spelling(canonical_symbol: str, yf_symbol: str) -> boo
     return yf_symbol != canonical_symbol
 
 
+class DailyVendorFetchStatus(Enum):
+    COMPLETE = "Complete"
+    EMPTY = "Empty"
+    INCOMPLETE = "Incomplete"
+
+
+@dataclass(frozen=True)
+class DailyVendorFetchResult:
+    status: DailyVendorFetchStatus
+    frame: pd.DataFrame | None = None
+    reason: str = ""
+
+
 class StockDataProvider:
     """
     Unified interface for fetching stock data using yfinance.
@@ -202,6 +222,14 @@ class StockDataProvider:
             end_ts = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
 
         return self._get_from_yfinance(symbol, start_ts, end_ts, delay, is_latest, auto_adjust=auto_adjust)
+
+    def get_daily_data_for_vendor_write(self, symbol, start_ts=WHOLE_HISTORY_START_TS, end_ts=None, delay=None):
+        """Vendor-persistence opt-in. The existing public reader method keeps DataFrame/None semantics."""
+        is_latest = end_ts is None
+        if is_latest:
+            end_ts = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
+        return self._get_from_yfinance(symbol, start_ts, end_ts, delay, is_latest, vendor_write=True)
+
 
     def _download(self, request_symbol, start_ts, start_date, end_date, is_latest, auto_adjust):
         """One yfinance download in the request shape of the caller (full history, from a date, or a date window)."""
@@ -254,7 +282,7 @@ class StockDataProvider:
         return delay_val
 
     def _run_download_attempt(self, symbol, request_symbol, start_ts, start_date, end_date, is_latest, auto_adjust):
-        """Execute one _download under _YfinanceFailureCapture, returning (df, is_rate_limit, is_timeout, detail)."""
+        """Execute one _download under _YfinanceFailureCapture, returning (df, is_rate_limit, is_timeout, detail, structured_provider_error)."""
         with _YfinanceFailureCapture(self.yf, (request_symbol,)) as capture:
             try:
                 df = self._download(request_symbol, start_ts, start_date, end_date, is_latest, auto_adjust)
@@ -262,21 +290,21 @@ class StockDataProvider:
                 cap_rl, cap_to, cap_detail = capture.inspect()
                 if _is_rate_limit_exception(e) or cap_rl:
                     detail = str(e) or cap_detail or "HTTP 429 Too Many Requests"
-                    return None, True, False, detail
+                    return None, True, False, detail, True
                 if _is_timeout_exception(e) or cap_to:
                     detail = str(e) or cap_detail or "Request timed out"
-                    return None, False, True, detail
+                    return None, False, True, detail, True
                 raise
 
             cap_rl, cap_to, cap_detail = capture.inspect()
             if df is None or df.empty:
                 if cap_rl:
-                    return df, True, False, cap_detail or "HTTP 429 Too Many Requests"
+                    return df, True, False, cap_detail or "HTTP 429 Too Many Requests", True
                 if cap_to:
-                    return df, False, True, cap_detail or "Request timed out"
-            return df, False, False, cap_detail
+                    return df, False, True, cap_detail or "Request timed out", True
+            return df, False, False, cap_detail, capture.has_provider_error()
 
-    def _get_from_yfinance(self, symbol, start_ts, end_ts, delay=None, is_latest=False, auto_adjust=False):
+    def _get_from_yfinance(self, symbol, start_ts, end_ts, delay=None, is_latest=False, auto_adjust=False, *, vendor_write=False):
         if not self.yf:
             raise RuntimeError("yfinance module not installed.")
 
@@ -312,21 +340,46 @@ class StockDataProvider:
         df_raw = None
         saw_timeout = False
         last_timeout_msg = ""
+        saw_incomplete = False
+        clean_empty = None
+        final_provider_error = False
+
+        def record_attempt(frame, hit_rate_limit, hit_timeout, provider_error):
+            nonlocal saw_incomplete, clean_empty, final_provider_error
+            if not vendor_write:
+                return
+            final_provider_error = hit_rate_limit or hit_timeout or provider_error
+            if frame is None or not isinstance(frame, pd.DataFrame) or final_provider_error:
+                saw_incomplete = True
+            elif frame.empty:
+                columns = frame.columns.get_level_values(0) if isinstance(frame.columns, pd.MultiIndex) else frame.columns
+                names = {str(column).lower() for column in columns}
+                if (len(frame.index) == 0 and set(BASE_COLUMNS[1:]).issubset(names)
+                        and ("date" in names or isinstance(frame.index, pd.DatetimeIndex))):
+                    clean_empty = frame
+                else:
+                    saw_incomplete = True
+
+        def incomplete(reason):
+            return DailyVendorFetchResult(DailyVendorFetchStatus.INCOMPLETE, reason=reason) if vendor_write else None
+
         for attempt in range(3):
             try:
-                df_raw, hit_rate_limit, hit_timeout, detail = self._run_download_attempt(
+                df_raw, hit_rate_limit, hit_timeout, detail, provider_error = self._run_download_attempt(
                     symbol, yf_symbol, start_ts, start_date, end_date, is_latest, auto_adjust
                 )
+                record_attempt(df_raw, hit_rate_limit, hit_timeout, provider_error)
                 if hit_rate_limit:
                     logging.warning(f"yfinance HTTP 429 rate limit for {symbol} ({yf_symbol}): {detail}")
                     _emit_sa_warn(WARN_CODE_YAHOO_RATE_LIMIT, symbol, f"Yahoo Finance rate limit (HTTP 429): {detail}")
-                    return None
+                    return incomplete("RateLimit")
                 if hit_timeout:
                     saw_timeout = True
                     last_timeout_msg = detail
                 if df_raw is not None and not df_raw.empty:
                     break
             except Exception as e:
+                saw_incomplete = True
                 logging.warning(f"yfinance download attempt {attempt + 1} failed for {symbol}: {e}")
             
             if attempt < 2:
@@ -339,17 +392,19 @@ class StockDataProvider:
             # the original spelling.
             logging.info(f"Empty data for {yf_symbol}, retrying once with the original spelling: {symbol}")
             try:
-                df_raw, hit_rate_limit, hit_timeout, detail = self._run_download_attempt(
+                df_raw, hit_rate_limit, hit_timeout, detail, provider_error = self._run_download_attempt(
                     symbol, symbol, start_ts, start_date, end_date, is_latest, auto_adjust
                 )
+                record_attempt(df_raw, hit_rate_limit, hit_timeout, provider_error)
                 if hit_rate_limit:
                     logging.warning(f"Original-spelling retry hit HTTP 429 for {symbol}: {detail}")
                     _emit_sa_warn(WARN_CODE_YAHOO_RATE_LIMIT, symbol, f"Yahoo Finance rate limit (HTTP 429): {detail}")
-                    return None
+                    return incomplete("RateLimit")
                 if hit_timeout:
                     saw_timeout = True
                     last_timeout_msg = detail
             except Exception as e:
+                saw_incomplete = True
                 logging.warning(f"Original-spelling retry download failed for {symbol}: {e}")
 
         if df_raw is None or df_raw.empty:
@@ -358,19 +413,21 @@ class StockDataProvider:
                 index_symbol = "^" + yf_symbol
                 logging.info(f"Empty data for {symbol}, retrying as index: {index_symbol}")
                 try:
-                    df_raw, hit_rate_limit, hit_timeout, detail = self._run_download_attempt(
+                    df_raw, hit_rate_limit, hit_timeout, detail, provider_error = self._run_download_attempt(
                         symbol, index_symbol, start_ts, start_date, end_date, is_latest, auto_adjust
                     )
+                    record_attempt(df_raw, hit_rate_limit, hit_timeout, provider_error)
                     if hit_rate_limit:
                         logging.warning(f"Index retry hit HTTP 429 for {index_symbol}: {detail}")
                         _emit_sa_warn(WARN_CODE_YAHOO_RATE_LIMIT, symbol, f"Yahoo Finance rate limit (HTTP 429): {detail}")
-                        return None
+                        return incomplete("RateLimit")
                     if hit_timeout:
                         saw_timeout = True
                         last_timeout_msg = detail
                     if df_raw is not None and not df_raw.empty:
                         logging.warning(f"Resolved {symbol} daily data via index fallback: using {index_symbol}")
                 except Exception as e:
+                    saw_incomplete = True
                     logging.error(f"Index retry download failed for {index_symbol}: {e}")
             if df_raw is None or df_raw.empty:
                 logging.warning(f"yfinance returned empty data for {symbol}")
@@ -386,7 +443,12 @@ class StockDataProvider:
                         symbol,
                         f"Yahoo Finance returned empty daily data after retries for {symbol}",
                     )
-                return None
+                if vendor_write and not saw_incomplete and clean_empty is not None:
+                    return DailyVendorFetchResult(DailyVendorFetchStatus.EMPTY)
+                return incomplete("Timeout" if saw_timeout else "ProviderOutcomeUncertain")
+
+        if vendor_write and final_provider_error:
+            return incomplete("ProviderOutcomeUncertain")
 
         # Handle MultiIndex columns in recent yfinance
         if isinstance(df_raw.columns, pd.MultiIndex):
@@ -402,6 +464,8 @@ class StockDataProvider:
         available_cols = [c for c in BASE_COLUMNS if c in df_raw.columns]
         
         df = df_raw[available_cols].copy()
+        if vendor_write and len(available_cols) != len(BASE_COLUMNS):
+            return DailyVendorFetchResult(DailyVendorFetchStatus.INCOMPLETE, df, "MalformedColumns")
 
         # Clean nulls: drop rows with missing date or close price
         if 'close' in df.columns and 'date' in df.columns:
@@ -451,6 +515,11 @@ class StockDataProvider:
             fallback = df['close'] if column == ADJ_CLOSE_COLUMN else NO_EVENT_VALUE
             df[column] = values.fillna(fallback).astype('float64')
 
+        if vendor_write:
+            # This branch started with actual rows; only an explicitly empty upstream response can be Empty.
+            if df.empty:
+                return incomplete("AllRowsRemovedDuringNormalization")
+            return DailyVendorFetchResult(DailyVendorFetchStatus.COMPLETE, df)
         return df
 
     def get_ticker_metadata(self, symbol):

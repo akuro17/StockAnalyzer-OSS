@@ -1,11 +1,21 @@
+#nullable enable
 using System;
 using System.Collections.Generic;
 using System.Data.Common;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
+using System.Threading;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using Xunit.Abstractions;
+using StockAnalyzer.Core.Tests.TestHelpers;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Moq;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Services;
 using Xunit;
@@ -19,9 +29,14 @@ public sealed class TimeFrameParquetGeneratorTests : IDisposable
     private readonly IOptions<MarketDataSettings> _settings;
     private readonly TimeFrameParquetGenerator _generator;
 
-    public TimeFrameParquetGeneratorTests()
+    private readonly ITestOutputHelper _output;
+    private readonly bool _retainEvidence;
+    public TimeFrameParquetGeneratorTests(ITestOutputHelper output)
     {
-        _tempRoot = Path.Combine(Path.GetTempPath(), "sa_tf_gen_test_" + Guid.NewGuid().ToString("N"));
+        _output = output;
+        string? evidenceRoot = Environment.GetEnvironmentVariable("SA_L10_EVIDENCE_ROOT");
+        _retainEvidence = !string.IsNullOrEmpty(evidenceRoot);
+        _tempRoot = Path.Combine(evidenceRoot ?? Path.GetTempPath(), "sa_tf_gen_test_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_tempRoot);
 
         var dailyDir = Path.Combine(_tempRoot, "Daily");
@@ -40,11 +55,15 @@ public sealed class TimeFrameParquetGeneratorTests : IDisposable
 
         _dbManager = new DuckDBConnectionManager(NullLogger<DuckDBConnectionManager>.Instance);
         _generator = new TimeFrameParquetGenerator(_dbManager, _settings, NullLogger<TimeFrameParquetGenerator>.Instance);
+        Evidence("runtime", new { RuntimeInformation.FrameworkDescription, Version = Environment.Version.ToString(), Environment.ProcessId,
+            Core = BoundAssembly(typeof(TimeFrameParquetGenerator)), Test = BoundAssembly(GetType()) });
     }
 
     public void Dispose()
     {
+        Evidence("final-files", Directory.GetFiles(_tempRoot, "*", SearchOption.AllDirectories).Where(p => Path.GetFileName(p) != "evidence.jsonl").Select(p => new { Path = p, Sha256 = Hash(p) }));
         _dbManager.Dispose();
+        if (_retainEvidence) return;
         try
         {
             if (Directory.Exists(_tempRoot))
@@ -274,5 +293,361 @@ public sealed class TimeFrameParquetGeneratorTests : IDisposable
                 await dropCmd.ExecuteNonQueryAsync();
             }
         }
+    }
+    private static object BoundAssembly(Type type) => new
+    {
+        type.Assembly.Location,
+        Sha256 = Hash(type.Assembly.Location),
+        TargetFramework = type.Assembly.GetCustomAttributes(typeof(System.Runtime.Versioning.TargetFrameworkAttribute), false)
+            .Cast<System.Runtime.Versioning.TargetFrameworkAttribute>().Single().FrameworkName
+    };
+
+    private static string Hash(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
+
+    private void Evidence(string name, object data)
+    {
+        string json = JsonSerializer.Serialize(new { name, data });
+        File.AppendAllText(Path.Combine(_tempRoot, "evidence.jsonl"), json + Environment.NewLine);
+        _output.WriteLine(json);
+        _output.WriteLine("Fixture root: " + _tempRoot);
+    }
+
+    private static readonly string[] RequiredColumns = { "date", "open", "high", "low", "close", "volume" };
+    private static readonly string[] ValidCells = { "DATE '2026-01-06'", "10::FLOAT", "13::FLOAT", "9::FLOAT", "12::FLOAT", "42::BIGINT" };
+    private string FileFor(string frame, string symbol) => Path.Combine(_tempRoot, frame, symbol + ".parquet");
+    private static string SqlPath(string path) => ParquetMarketDataProvider.FormatDuckDbPath(path);
+    private static string RawText(object value) => value is DBNull ? "<NULL>" : value is DateTime dt
+        ? dt.ToString("O", CultureInfo.InvariantCulture) : Convert.ToString(value, CultureInfo.InvariantCulture)!;
+
+    private async Task WriteRawAsync(string symbol, string query)
+    {
+        using var lease = await _dbManager.AcquireLockAsync("L10F01WriteRaw");
+        using var command = ((DbConnection)_dbManager.GetConnection()).CreateCommand();
+        command.CommandText = $"COPY ({query}) TO '{SqlPath(FileFor("Daily", symbol))}' (FORMAT PARQUET)";
+        await command.ExecuteNonQueryAsync();
+    }
+
+    private async Task<List<object[]>> ReadRawAsync(string path)
+    {
+        using var lease = await _dbManager.AcquireLockAsync("L10F01ReadRaw");
+        using var command = ((DbConnection)_dbManager.GetConnection()).CreateCommand();
+        command.CommandText = $"SELECT * FROM read_parquet('{SqlPath(path)}')";
+        using var reader = await command.ExecuteReaderAsync();
+        var columns = Enumerable.Range(0, reader.FieldCount).Select(i => new { Name = reader.GetName(i), Type = reader.GetDataTypeName(i) }).ToArray();
+        var rows = new List<object[]>();
+        while (await reader.ReadAsync())
+        {
+            var row = new object[reader.FieldCount];
+            reader.GetValues(row);
+            rows.Add(row);
+        }
+        Evidence("raw-file", new { path, Sha256 = Hash(path), columns,
+            rows = rows.Select(r => r.Select(v => new { Type = v.GetType().FullName, Value = RawText(v) })) });
+        return rows;
+    }
+
+    private static CandleData Bar(int year, int month, int day, decimal o, decimal h, decimal l, decimal c, long v)
+        => new(new DateTime(year, month, day, 0, 0, 0, DateTimeKind.Utc), o, h, l, c, v);
+
+    private async Task AssertDerivedAsync(string symbol, CandleData[] weekly, CandleData[] monthly)
+    {
+        var service = new ParquetDataService(_dbManager, _settings, NullLogger<ParquetDataService>.Instance);
+        foreach (var (frame, name, expected) in new[] { (TimeFrame.W1, "Weekly", weekly), (TimeFrame.MN1, "Monthly", monthly) })
+        {
+            var raw = await ReadRawAsync(FileFor(name, symbol));
+            using (var lease = await _dbManager.AcquireLockAsync("L10F01Schema"))
+            {
+                using var command = ((DbConnection)_dbManager.GetConnection()).CreateCommand();
+                command.CommandText = $"SELECT * FROM read_parquet('{SqlPath(FileFor(name, symbol))}') LIMIT 0";
+                using var reader = await command.ExecuteReaderAsync();
+                Assert.Equal(RequiredColumns, Enumerable.Range(0, reader.FieldCount).Select(reader.GetName));
+                Assert.Equal(new[] { typeof(DateOnly), typeof(float), typeof(float), typeof(float), typeof(float), typeof(long) },
+                    Enumerable.Range(0, reader.FieldCount).Select(reader.GetFieldType));
+            }
+            Assert.Equal(expected.Length, raw.Count);
+            var actual = raw.Select(r => new CandleData(DateTime.SpecifyKind(((DateOnly)r[0]).ToDateTime(TimeOnly.MinValue), DateTimeKind.Utc),
+                Convert.ToDecimal(r[1]), Convert.ToDecimal(r[2]), Convert.ToDecimal(r[3]), Convert.ToDecimal(r[4]), (long)r[5])).ToArray();
+            for (int i = 0; i < expected.Length; i++)
+                Evidence("comparison", new { symbol, frame = name, index = i, expected = expected[i], actual = actual[i],
+                    difference = new { DateTicks = (actual[i].Timestamp - expected[i].Timestamp).Ticks,
+                        Open = actual[i].Open - expected[i].Open, High = actual[i].High - expected[i].High,
+                        Low = actual[i].Low - expected[i].Low, Close = actual[i].Close - expected[i].Close,
+                        Volume = actual[i].Volume - expected[i].Volume }, tolerance = 0 });
+            Assert.Equal(expected, actual);
+            var normal = await service.LoadCandlesAsync(symbol, frame, 0, includePartialBar: true);
+            Evidence("normal-reader", new { symbol, frame = name, count = 0, includePartialBar = true, rows = normal });
+            Assert.Equal(expected, normal);
+            Assert.Equal(expected, await service.LoadCandlesAsync(symbol, frame, 0));
+            Assert.Equal(expected.TakeLast(1), await service.LoadCandlesAsync(symbol, frame, 1, true));
+        }
+    }
+
+    [Theory]
+    [InlineData("CL=F", -2, -1, -3, -2, 0)]
+    [InlineData("ZERO=F", 0, 0, 0, 0, 0)]
+    [InlineData("POS=F", 10, 13, 9, 12, 42)]
+    [InlineData("CROSS=F", -1, 3, -4, 2, 58)]
+    public async Task L10F01_SignedSingleRows_PersistAndReadExactly(string symbol, int o, int h, int l, int c, long v)
+    {
+        Assert.Equal(8, Environment.Version.Major);
+        await WriteDailyParquetAsync(symbol, new[] { Bar(2026, 1, 6, o, h, l, c, v) });
+        await ReadRawAsync(FileFor("Daily", symbol));
+        string dailyHash = Hash(FileFor("Daily", symbol));
+        Assert.Equal(0, await _generator.GenerateAsync(symbol));
+        await AssertDerivedAsync(symbol, new[] { Bar(2026, 1, 5, o, h, l, c, v) }, new[] { Bar(2026, 1, 1, o, h, l, c, v) });
+        Assert.Equal(dailyHash, Hash(FileFor("Daily", symbol)));
+        var reader = new ParquetDataService(_dbManager, _settings);
+        Assert.Empty(await reader.LoadCandlesAsync(symbol, TimeFrame.W1, 0, false));
+        Assert.Empty(await reader.LoadCandlesAsync(symbol, TimeFrame.MN1, 0, false));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task L10F01_MixedAndZeroCloseSeries_KeepEveryContribution(bool zeroClose)
+    {
+        const string symbol = "MIX=F";
+        var first = zeroClose ? Bar(2026, 1, 6, 0, 1, -3, 0, 42) : Bar(2026, 1, 6, -2, -1, -3, -2, 42);
+        await WriteDailyParquetAsync(symbol, new[] { first, Bar(2026, 1, 7, -1, 3, -4, 2, 58) });
+        await ReadRawAsync(FileFor("Daily", symbol));
+        Assert.Equal(0, await _generator.GenerateAsync(symbol));
+        await AssertDerivedAsync(symbol, new[] { Bar(2026, 1, 5, first.Open, 3, -4, 2, 100) },
+            new[] { Bar(2026, 1, 1, first.Open, 3, -4, 2, 100) });
+    }
+
+    [Fact]
+    public async Task L10F01_BoundariesAndDuplicateDay_UseIndependentExactExpectations()
+    {
+        const string symbol = "BOUND=F";
+        await WriteRawAsync(symbol, "SELECT * FROM (VALUES " +
+            "(TIMESTAMP '2026-01-29 12:00:00',-2::FLOAT,1::FLOAT,-3::FLOAT,0::FLOAT,10::BIGINT)," +
+            "(TIMESTAMP '2026-01-30 12:00:00',0,3,-4,2,20)," +
+            "(TIMESTAMP '2026-02-01 12:00:00',3,5,0,4,30)," +
+            "(TIMESTAMP '2026-02-02 09:00:00',99,100,98,99,999)," +
+            "(TIMESTAMP '2026-02-02 15:00:00',7,10,6,9,40)) t(date,open,high,low,close,volume)");
+        await ReadRawAsync(FileFor("Daily", symbol));
+        Assert.Equal(0, await _generator.GenerateAsync(symbol));
+        var weekly = new[] { Bar(2026, 1, 26, -2, 5, -4, 4, 60), Bar(2026, 2, 2, 7, 10, 6, 9, 40) };
+        var monthly = new[] { Bar(2026, 1, 1, -2, 3, -4, 2, 30), Bar(2026, 2, 1, 3, 10, 0, 9, 70) };
+        await AssertDerivedAsync(symbol, weekly, monthly);
+        var reader = new ParquetDataService(_dbManager, _settings);
+        foreach (var (frame, expected) in new[] { (TimeFrame.W1, weekly[0]), (TimeFrame.MN1, monthly[0]) })
+        {
+            var actual = await reader.LoadCandlesAsync(symbol, frame, 0, false);
+            Evidence("partial-excluded", new { frame, expected, actual });
+            Assert.Equal(new[] { expected }, actual);
+            Assert.Equal(new[] { expected }, await reader.LoadCandlesAsync(symbol, frame, 1, false));
+        }
+    }
+
+    public static IEnumerable<object[]> L10F01SymbolCases()
+    {
+        foreach (string s in new[] { "A=F", "1=f", "cl=f", new string('A', TickerSymbolLimits.FileSafetyMaxLength - 2) + "=F" })
+            yield return new object[] { s, true };
+        // A non-ASCII root is not eligible for strict continuous-futures derivation.
+        foreach (string s in new[] { "=F", "A=F=F", "A-B=F", "A.B=F", "^A=F", "\u682A=F", "AAA", "^GSPC", "EURUSD=X",
+            new string('A', TickerSymbolLimits.FileSafetyMaxLength - 1) + "=F" })
+            yield return new object[] { s, false };
+    }
+
+    [Theory]
+    [MemberData(nameof(L10F01SymbolCases))]
+    public async Task L10F01_Classification_IsNarrowAndKeepsLegacy(string symbol, bool strict)
+    {
+        Assert.Equal(strict, TickerSymbol.IsContinuousFuturesFormat(symbol.AsSpan(), TickerSymbolLimits.FileSafetyMaxLength));
+        await WriteDailyParquetAsync(symbol, new[] { Bar(2026, 1, 6, -2, -1, -3, -2, 0) });
+        int failed = await _generator.GenerateAsync(symbol);
+        Evidence("classification", new { symbol, strict, failed });
+        Assert.Equal(strict ? 0 : 1, failed);
+        if (strict) await AssertDerivedAsync(symbol, new[] { Bar(2026, 1, 5, -2, -1, -3, -2, 0) }, new[] { Bar(2026, 1, 1, -2, -1, -3, -2, 0) });
+        else { Assert.False(File.Exists(FileFor("Weekly", symbol))); Assert.False(File.Exists(FileFor("Monthly", symbol))); }
+    }
+
+    [Theory]
+    [InlineData("AAA")]
+    [InlineData("^GSPC")]
+    [InlineData("EURUSD=X")]
+    public async Task L10F01_NonFutures_PreservePositiveAndSignedLegacyValues(string symbol)
+    {
+        await WriteDailyParquetAsync(symbol, new[] { Bar(2026, 1, 6, -2, -1, -3, -2, 42), Bar(2026, 1, 7, -1, 3, -4, 2, 58) });
+        Assert.Equal(0, await _generator.GenerateAsync(symbol));
+        await AssertDerivedAsync(symbol, new[] { Bar(2026, 1, 5, 2, 3, 2, 2, 58) }, new[] { Bar(2026, 1, 1, 2, 3, 2, 2, 58) });
+    }
+
+    public static IEnumerable<object[]> L10F01InvalidCases()
+    {
+        for (int col = 0; col < 6; col++)
+        {
+            yield return new object[] { col, "", "missing" };
+            yield return new object[] { col, "NULL", "null" };
+        }
+        for (int col = 1; col < 6; col++)
+        {
+            foreach (string type in new[] { "FLOAT", "DOUBLE" })
+                foreach (string value in new[] { "NaN", "Infinity", "-Infinity" })
+                    yield return new object[] { col, $"'{value}'::{type}", "nonfinite" };
+            yield return new object[] { col, "'not-a-number'::VARCHAR", "text" };
+            yield return new object[] { col, "1e30::DOUBLE", "range" };
+        }
+        yield return new object[] { 0, "'not-a-date'::VARCHAR", "text" };
+        yield return new object[] { 5, "-1::BIGINT", "negative" };
+        foreach (string type in new[] { "FLOAT", "DOUBLE", "DECIMAL(38,28)" })
+            foreach (string value in new[] { "-0.25", "-0.5", type == "FLOAT" ? "-1e-40" : type == "DOUBLE" ? "-1e-300" : "-0.0000000000000000000000000001" })
+                yield return new object[] { 5, $"{value}::{type}", "negative" };
+        yield return new object[] { 2, "8::FLOAT", "structure" }; // H < L, O, C
+        yield return new object[] { 1, "14::FLOAT", "structure" }; // H < O
+        yield return new object[] { 4, "14::FLOAT", "structure" }; // H < C
+        yield return new object[] { 1, "8::FLOAT", "structure" }; // L > O
+        yield return new object[] { 4, "8::FLOAT", "structure" }; // L > C
+    }
+
+    [Theory]
+    [MemberData(nameof(L10F01InvalidCases))]
+    public async Task L10F01_InvalidStoredInput_FailsBeforeEitherDestinationChanges(int column, string expression, string kind)
+    {
+        foreach (bool seed in new[] { true, false })
+        {
+            string symbol = seed ? "BADSEED=F" : "BADABSENT=F";
+            var cells = (string[])ValidCells.Clone();
+            cells[0] = "DATE '2026-01-07'";
+            cells[column] = expression;
+            var indices = Enumerable.Range(0, 6).Where(i => kind != "missing" || i != column).ToArray();
+            string query = "SELECT " + string.Join(",", indices.Select(i => $"{ValidCells[i]} AS {RequiredColumns[i]}")) +
+                " UNION ALL SELECT " + string.Join(",", indices.Select(i => cells[i]));
+            await WriteRawAsync(symbol, query);
+            var rows = await ReadRawAsync(FileFor("Daily", symbol));
+            Assert.Equal(2, rows.Count);
+            Assert.Equal(kind == "missing" ? 5 : 6, rows[1].Length);
+            if (kind != "missing")
+            {
+                object raw = rows[1][column];
+                if (kind == "null") Assert.IsType<DBNull>(raw);
+                if (kind == "text") Assert.StartsWith("not-a-", Assert.IsType<string>(raw));
+                if (kind == "nonfinite") Assert.True(raw is float f && !float.IsFinite(f) || raw is double d && !double.IsFinite(d));
+                if (kind == "range") Assert.True(Convert.ToDouble(raw) > (column == 5 ? long.MaxValue : (double)decimal.MaxValue));
+                if (kind == "negative")
+                {
+                    Assert.True(raw is float f && f < 0 || raw is double d && d < 0 || raw is decimal m && m < 0 || raw is long l && l < 0);
+                    if (expression.EndsWith("::FLOAT", StringComparison.Ordinal)) Assert.IsType<float>(raw);
+                    if (expression.EndsWith("::DOUBLE", StringComparison.Ordinal)) Assert.IsType<double>(raw);
+                    if (expression.Contains("DECIMAL", StringComparison.Ordinal)) Assert.IsType<decimal>(raw);
+                }
+            }
+            string meta = Path.Combine(_tempRoot, symbol + ".meta.parquet");
+            File.WriteAllText(meta, "metadata sentinel");
+            if (seed) { File.WriteAllText(FileFor("Weekly", symbol), "weekly sentinel"); File.WriteAllText(FileFor("Monthly", symbol), "monthly sentinel"); }
+            var before = Directory.GetFiles(_tempRoot, "*.parquet", SearchOption.AllDirectories).ToDictionary(p => p, File.ReadAllBytes);
+            int failed = await _generator.GenerateAsync(symbol);
+            Evidence("invalid-result", new { column, expression, kind, seed, expected = 1, actual = failed,
+                before = before.Select(p => new { Path = p.Key, Sha256 = Convert.ToHexString(SHA256.HashData(p.Value)) }),
+                after = before.Select(p => new { Path = p.Key, Sha256 = Hash(p.Key) }) });
+            Assert.Equal(1, failed);
+            foreach (var (path, bytes) in before) Assert.Equal(bytes, File.ReadAllBytes(path));
+            if (!seed) { Assert.False(File.Exists(FileFor("Weekly", symbol))); Assert.False(File.Exists(FileFor("Monthly", symbol))); }
+            Assert.Empty(Directory.GetFiles(_tempRoot, "*.tmp", SearchOption.AllDirectories));
+        }
+    }
+
+    [Theory]
+    [InlineData("0.25::FLOAT", 0)]
+    [InlineData("0.5::DOUBLE", 0)]
+    [InlineData("1.5::DECIMAL(10,2)", 2)]
+    public async Task L10F01_NonnegativeFractionalVolume_KeepsSharedConversion(string expression, long expected)
+    {
+        await WriteRawAsync("FRACTION=F", "SELECT DATE '2026-01-06' AS date, 0::FLOAT AS open, 0::FLOAT AS high, 0::FLOAT AS low, 0::FLOAT AS close, " + expression + " AS volume");
+        await ReadRawAsync(FileFor("Daily", "FRACTION=F"));
+        Assert.Equal(0, await _generator.GenerateAsync("FRACTION=F"));
+        await AssertDerivedAsync("FRACTION=F", new[] { Bar(2026, 1, 5, 0, 0, 0, 0, expected) }, new[] { Bar(2026, 1, 1, 0, 0, 0, 0, expected) });
+    }
+
+    [Theory]
+    [InlineData("empty")]
+    [InlineData("missing-file")]
+    [InlineData("missing-directory")]
+    [InlineData("overflow")]
+    [InlineData("cancelled")]
+    public async Task L10F01_ErrorAndStagingPaths_PreserveExistingPair(string scenario)
+    {
+        const string symbol = "ERROR=F";
+        File.WriteAllText(FileFor("Weekly", symbol), "old weekly");
+        File.WriteAllText(FileFor("Monthly", symbol), "old monthly");
+        if (scenario == "empty") await WriteRawAsync(symbol, "SELECT " + string.Join(",", ValidCells.Select((v, i) => v + " AS " + RequiredColumns[i])) + " WHERE FALSE");
+        else if (scenario == "missing-directory") Directory.Delete(_settings.Value.DailyDataPath!);
+        else if (scenario != "missing-file") await WriteDailyParquetAsync(symbol, new[] {
+            Bar(2026, 1, 6, -2, -1, -3, -2, scenario == "overflow" ? long.MaxValue : 42), Bar(2026, 1, 7, -1, 3, -4, 2, 1) });
+        if (File.Exists(FileFor("Daily", symbol))) await ReadRawAsync(FileFor("Daily", symbol));
+        var before = Directory.GetFiles(_tempRoot, "*.parquet", SearchOption.AllDirectories).ToDictionary(p => p, File.ReadAllBytes);
+        using var cancel = new CancellationTokenSource();
+        if (scenario == "cancelled") cancel.Cancel();
+        int? result = null;
+        Exception? error = await Record.ExceptionAsync(async () => result = await _generator.GenerateAsync(symbol, cancel.Token));
+        Evidence("error-path", new { scenario, result, error = error?.ToString(), stages = Directory.GetFiles(_tempRoot, "*.tmp", SearchOption.AllDirectories) });
+        if (scenario == "overflow") Assert.IsType<OverflowException>(error);
+        else { Assert.Null(error); Assert.Equal(1, result); }
+        foreach (var (path, bytes) in before) Assert.Equal(bytes, File.ReadAllBytes(path));
+        Assert.Empty(Directory.GetFiles(_tempRoot, "*.tmp", SearchOption.AllDirectories));
+        Assert.Empty(Directory.GetFiles(_tempRoot, "*.bak.*", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public async Task L10F01_MonthlyDestinationCollision_RollsBackWeeklyAndCleansOwnedStages()
+    {
+        const string symbol = "COLLISION=F";
+        var beforeBars = new[] { Bar(2026, 1, 6, 10, 13, 9, 12, 42) };
+        Assert.True(await _generator.GenerateForSymbolAsync(symbol, beforeBars));
+
+        string weekly = FileFor("Weekly", symbol);
+        string monthly = FileFor("Monthly", symbol);
+        // A nonempty directory at the destination filename blocks a file move on Windows and Unix alike.
+        // File sharing flags do not prevent replacement uniformly across these platforms.
+        string priorMonthly = monthly + ".preserved";
+        File.Move(monthly, priorMonthly);
+        Directory.CreateDirectory(monthly);
+        string obstruction = Path.Combine(monthly, "obstruction.sentinel");
+        File.WriteAllText(obstruction, "monthly destination obstruction");
+        var signed = new[] { Bar(2026, 1, 6, -2, -1, -3, -2, 0) };
+        await WriteDailyParquetAsync(symbol, signed);
+        string daily = FileFor("Daily", symbol);
+        await ReadRawAsync(daily);
+        var before = new[] { weekly, priorMonthly, obstruction, daily }.ToDictionary(path => path, File.ReadAllBytes);
+        var logger = new Mock<ILogger<TimeFrameParquetGenerator>>();
+        var generator = new TimeFrameParquetGenerator(_dbManager, _settings, logger.Object);
+
+        int result = await generator.GenerateAsync(symbol);
+
+        var error = Assert.Single(logger.Invocations, call =>
+            call.Method.Name == nameof(ILogger.Log) && Equals(call.Arguments[0], LogLevel.Error));
+        string? message = error.Arguments[2]?.ToString();
+        Assert.Contains("Failed to generate timeframes", message);
+        var failure = Assert.IsAssignableFrom<Exception>(error.Arguments[3]);
+        Assert.True(failure is IOException or UnauthorizedAccessException, failure.ToString());
+        var stages = Directory.GetFiles(_tempRoot, "*.tmp", SearchOption.AllDirectories);
+        var backups = Directory.GetFiles(_tempRoot, "*.bak.*", SearchOption.AllDirectories);
+        Evidence("monthly-destination-collision", new { expected = 1, actual = result, message, error = failure.ToString(),
+            directoryExists = Directory.Exists(monthly), fileExists = File.Exists(monthly), stages, backups,
+            before = before.Select(pair => new { Path = pair.Key, Sha256 = Convert.ToHexString(SHA256.HashData(pair.Value)) }),
+            after = before.Keys.Select(path => new { Path = path, Sha256 = Hash(path) }) });
+        Assert.Equal(1, result);
+        Assert.True(Directory.Exists(monthly));
+        Assert.False(File.Exists(monthly));
+        foreach (var (path, bytes) in before) Assert.Equal(bytes, File.ReadAllBytes(path));
+        Assert.Empty(stages);
+        Assert.Empty(backups);
+    }
+
+    [Fact]
+    public async Task L10F01_DirectSignedImportAndD1Provider_KeepExistingContracts()
+    {
+        const string symbol = "DIRECT=F";
+        var bars = new[] { Bar(2026, 1, 6, -2, -1, -3, -2, 0) };
+        Assert.True(await _generator.GenerateForSymbolAsync(symbol, bars));
+        await WriteDailyParquetAsync(symbol, bars);
+        await AssertDerivedAsync(symbol, new[] { Bar(2026, 1, 5, -2, -1, -3, -2, 0) }, new[] { Bar(2026, 1, 1, -2, -1, -3, -2, 0) });
+        var provider = new ParquetMarketDataProvider(_dbManager, new MockPythonServiceBase(), _settings);
+        var daily = await provider.GetTickersDataAsync(symbol, TimeFrame.D1);
+        Assert.Equal(bars.Select(b => b.Close), daily.Select(b => b.Close));
+        await Assert.ThrowsAsync<NotSupportedException>(() => provider.GetTickersDataAsync(symbol, TimeFrame.W1));
+        await Assert.ThrowsAsync<NotSupportedException>(() => provider.GetTickersDataAsync(symbol, TimeFrame.MN1));
+        Assert.Equal(1, await _generator.GenerateAsync("../escape=F"));
     }
 }

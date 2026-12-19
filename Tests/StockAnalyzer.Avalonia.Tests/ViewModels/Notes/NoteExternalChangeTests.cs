@@ -199,6 +199,7 @@ public sealed class NoteExternalChangeTests : IDisposable
         editor.InsertImagePlaceholder(editor.Body.Length, localId);
         editor.AddPendingAttachment(PngBytes(), "chart.png", localId);
         var typed = editor.Body;
+        var staged = Assert.Single(editor.PendingAttachments);
         bool changed = false;
         editor.PropertyChanged += (_, e) =>
         {
@@ -214,7 +215,8 @@ public sealed class NoteExternalChangeTests : IDisposable
         Assert.True(changed);
         Assert.NotNull(editor.SaveConflictMessage);
         Assert.Equal(typed, editor.Body);
-        Assert.Single(editor.PendingAttachments);
+        Assert.Same(staged, Assert.Single(editor.PendingAttachments));
+        Assert.True(editor.SaveCommand.CanExecute(null));
         Assert.Equal(0, AttachmentFileCount());
         Assert.Equal(0, await AttachmentRowCountAsync());
         Assert.Equal("written elsewhere", (await notes.GetByIdAsync(note.Id))!.Body);
@@ -233,6 +235,7 @@ public sealed class NoteExternalChangeTests : IDisposable
         editor.InsertImagePlaceholder(editor.Body.Length, localId);
         editor.AddPendingAttachment(PngBytes(), "chart.png", localId);
         var typed = editor.Body;
+        var staged = Assert.Single(editor.PendingAttachments);
         using (var connection = await Connections().OpenConnectionAsync())
         using (var command = connection.CreateCommand())
         {
@@ -243,7 +246,8 @@ public sealed class NoteExternalChangeTests : IDisposable
         await Assert.ThrowsAsync<Microsoft.Data.Sqlite.SqliteException>(() => editor.SaveCommand.ExecuteAsync(null));
 
         Assert.Equal(typed, editor.Body);
-        Assert.Single(editor.PendingAttachments);
+        Assert.Same(staged, Assert.Single(editor.PendingAttachments));
+        Assert.True(editor.SaveCommand.CanExecute(null));
         Assert.Equal(0, AttachmentFileCount());
         Assert.Equal(0, await AttachmentRowCountAsync());
     }

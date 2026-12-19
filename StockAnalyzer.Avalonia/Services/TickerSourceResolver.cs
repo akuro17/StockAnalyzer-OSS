@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -11,6 +12,7 @@ using StockAnalyzer.Core.Models.Screener;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Search;
+using StockAnalyzer.Core.Services.Watchlist;
 
 namespace StockAnalyzer.Avalonia.Services;
 
@@ -56,10 +58,13 @@ public sealed record RlSourceDescriptor
     private static Guid? RequireNonEmpty(Guid? id, string name) => id is { } value && value == Guid.Empty ? throw new ArgumentException("An empty id is not a profile.", name) : id;
 }
 
-public enum RlSourceDiagnosticCode { SourceNotFound }
+public enum RlSourceDiagnosticCode { SourceNotFound, InvalidSavedFilter }
 
 /// <summary>A source that could not be resolved; it contributes no symbols and never throws.</summary>
-public sealed record RlSourceDiagnostic(RlSourceDiagnosticCode Code, RlSourceDescriptor Source);
+public sealed record RlSourceDiagnostic(RlSourceDiagnosticCode Code, RlSourceDescriptor Source)
+{
+    public SavedFilterRefusal? Refusal { get; init; }
+}
 
 public sealed record RlSourceResolution(ImmutableArray<string> Symbols, ImmutableArray<RlSourceDiagnostic> Diagnostics);
 
@@ -114,7 +119,23 @@ public sealed class TickerSourceResolver : ITickerSourceResolver
         foreach (var source in ordered)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var symbols = await ResolveOneAsync(source, cancellationToken);
+            IReadOnlyList<string>? symbols;
+            if (source.Kind == RlSourceKind.SavedFilter)
+            {
+                var filter = FindNode<FilterNode>(_store.Groups, source.Id!.Value);
+                if (filter is null) symbols = null;
+                else
+                {
+                    var admitted = new Dictionary<Guid, FilterSettings>();
+                    if (AdmitSourceFilterChain(filter.Settings, _store, admitted, out var structuralParent, cancellationToken: cancellationToken) is { } refusal)
+                    {
+                        diagnostics.Add(new(RlSourceDiagnosticCode.InvalidSavedFilter, source) { Refusal = refusal });
+                        continue;
+                    }
+                    symbols = await ResolveFilterAsync(filter.Settings, structuralParent, admitted, cancellationToken);
+                }
+            }
+            else symbols = await ResolveOneAsync(source, cancellationToken);
             if (symbols is null) { diagnostics.Add(new(RlSourceDiagnosticCode.SourceNotFound, source)); continue; }
             foreach (string raw in symbols)
             {
@@ -143,12 +164,10 @@ public sealed class TickerSourceResolver : ITickerSourceResolver
                 return ResolveProfiles(source);
             case RlSourceKind.Tag:
                 return await ResolveTagAsync(source.TagName!, ct);
-            case RlSourceKind.SavedFilter:
-                return FindNode<FilterNode>(source.Id!.Value) is { } filter ? await ResolveFilterAsync(filter.Settings, ct) : null;
             case RlSourceKind.CustomCategory:
-                return FindNode<CustomCategoryNode>(source.Id!.Value) is { } category ? _store.GetTickersForNode(category) : null;
+                return FindNode<CustomCategoryNode>(_store.Groups, source.Id!.Value) is { } category ? _store.GetTickersForNode(category) : null;
             case RlSourceKind.ListFolder:
-                return FindNode<TickerListFolderNode>(source.Id!.Value) is { } folder ? _store.GetTickersForNode(folder) : null;
+                return FindNode<TickerListFolderNode>(_store.Groups, source.Id!.Value) is { } folder ? _store.GetTickersForNode(folder) : null;
             default:
                 throw new ArgumentOutOfRangeException(nameof(source));
         }
@@ -233,17 +252,29 @@ public sealed class TickerSourceResolver : ITickerSourceResolver
     /// Candidate set of a saved filter: its parent profile; else the parent node's tickers (custom category, list folder, category);
     /// else every known ticker. (The Screener silently widens a filter under a custom category to every ticker; the Tickers tab does not.)
     /// </summary>
-    private async Task<IReadOnlyList<string>> ResolveFilterAsync(FilterSettings settings, CancellationToken ct)
+    private async Task<IReadOnlyList<string>> ResolveFilterAsync(FilterSettings settings, TickerGroupNode? structuralParent,
+        IReadOnlyDictionary<Guid, FilterSettings> admitted, CancellationToken ct)
     {
+        FilterSettings snapshot = admitted[settings.Id];
         IEnumerable<string> candidates;
-        var parentProfile = settings.ParentId != Guid.Empty && settings.ParentId != AllTickersNode.StaticId ? _watchlists.GetProfileById(settings.ParentId) : null;
-        var parentNode = parentProfile is null && settings.ParentId != Guid.Empty && settings.ParentId != AllTickersNode.StaticId
-            ? FindNode<TickerGroupNode>(settings.ParentId) : null;
+        Guid parentId = structuralParent?.Id ?? settings.ParentId;
+        bool hasExplicitParent = parentId != Guid.Empty && parentId != AllTickersNode.StaticId;
+        var parentProfile = hasExplicitParent && structuralParent is not FilterNode ? _watchlists.GetProfileById(parentId) : null;
+        var parentNode = parentProfile is null && hasExplicitParent
+            ? structuralParent ?? FindNode<TickerGroupNode>(_store.Groups, parentId) : null;
         if (parentProfile is not null) candidates = parentProfile.Items.Select(i => i.Ticker).ToList();
         else if (parentNode is not null)
         {
-            await _store.LoadFilterRowsAsync(parentNode, ct);
-            candidates = _store.GetTickersForNode(parentNode);
+            if (parentNode is FilterNode)
+            {
+                await _store.LoadFilterRowsAsync(parentNode, admitted, ct);
+                candidates = _store.GetTickersForNode(parentNode, admitted);
+            }
+            else
+            {
+                await _store.LoadFilterRowsAsync(parentNode, ct);
+                candidates = _store.GetTickersForNode(parentNode);
+            }
         }
         else candidates = await CandidatesAsync();
         var candidateSet = new HashSet<string>(candidates, StringComparer.OrdinalIgnoreCase);
@@ -264,8 +295,8 @@ public sealed class TickerSourceResolver : ITickerSourceResolver
             // The same stored columns as a grid row; the stored tag wins in the applier, so the live tag of a shown row is set after it.
             item.ApplyStoredMetadata(meta);
             if (!string.IsNullOrEmpty(liveTag)) item.Tag = liveTag;
-            var evaluated = await WatchlistFilterEngine.WithDailyBarsAsync(item, meta, _market, settings.Rules);
-            if (_filters.EvaluateSettings(evaluated, settings)) result.Add(ticker);
+            var evaluated = await WatchlistFilterEngine.WithDailyBarsAsync(item, meta, _market, snapshot.Rules);
+            if (_filters.EvaluateSettings(evaluated, snapshot)) result.Add(ticker);
         }
         return result;
     }
@@ -287,9 +318,81 @@ public sealed class TickerSourceResolver : ITickerSourceResolver
         return map;
     }
 
-    private T? FindNode<T>(Guid id) where T : TickerGroupNode
+    internal static SavedFilterRefusal? AdmitSourceFilterChain(FilterSettings settings, ITickerStateStore? store,
+        Dictionary<Guid, FilterSettings> admitted, out TickerGroupNode? structuralParent, Guid? selectedParent = null,
+        CancellationToken cancellationToken = default)
     {
-        var pending = new Stack<TickerGroupNode>(_store.Groups.Reverse());
+        var placements = CaptureFilterPlacements(store?.Groups, cancellationToken);
+        structuralParent = placements.TryGetValue(settings.Id, out var selected) ? selected.Parent : null;
+        for (FilterSettings? cursor = settings; cursor is not null;)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            bool located = placements.TryGetValue(cursor.Id, out var placement);
+            if (located) cursor = placement.Node.Settings;
+            if (admitted.ContainsKey(cursor.Id) || (located && placement.Ambiguous))
+                return FilterRuleValidator.RefuseSavedAncestry(cursor.Id, cursor.Name);
+            var result = FilterRuleValidator.AdmitSaved(cursor.Id, cursor.Name, cursor.Rules);
+            if (result.Refusal is { } refusal) return refusal;
+            admitted.Add(cursor.Id, result.Snapshot!);
+
+            // An imported child is owned by its tree parent even if the deserialized ParentId is stale or omitted.
+            // Detached legacy roots have no structural parent and continue to use the explicit or persisted id.
+            if (located && placement.Parent is not null)
+                cursor = (placement.Parent as FilterNode)?.Settings;
+            else
+            {
+                Guid rawParentId = (cursor.Id == settings.Id ? selectedParent : null) ?? cursor.ParentId;
+                cursor = rawParentId != Guid.Empty && placements.TryGetValue(rawParentId, out var rawParent)
+                    ? rawParent.Node.Settings : null;
+            }
+        }
+        return null;
+    }
+
+    private readonly record struct FilterPlacement(FilterNode Node, TickerGroupNode? Parent, bool Ambiguous = false);
+
+    private static Dictionary<Guid, FilterPlacement> CaptureFilterPlacements(IEnumerable<TickerGroupNode>? groups, CancellationToken ct)
+    {
+        var placements = new Dictionary<Guid, FilterPlacement>();
+        if (groups is null) return placements;
+        var pending = new Stack<(TickerGroupNode Node, TickerGroupNode? Parent)>();
+        foreach (var root in groups.Reverse()) pending.Push((root, null));
+        var visited = new HashSet<TickerGroupNode>(ReferenceEqualityComparer.Instance);
+        while (pending.TryPop(out var entry))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (entry.Node is FilterNode filter &&
+                !placements.TryAdd(filter.Id, new FilterPlacement(filter, entry.Parent)))
+                placements[filter.Id] = placements[filter.Id] with { Ambiguous = true };
+            if (!visited.Add(entry.Node) || entry.Node.Children is not { } children) continue;
+            for (int i = children.Count - 1; i >= 0; i--)
+                pending.Push((children[i], entry.Node));
+        }
+        return placements;
+    }
+
+    internal static string FormatSavedRefusal(SavedFilterRefusal refusal, Func<string, string> localize)
+    {
+        if (refusal.Part == FilterRuleProblemPart.Ancestry)
+            return string.Format(CultureInfo.CurrentCulture, localize("SavedFilter_InvalidAncestry"), refusal.FilterName);
+
+        object[] arguments = refusal.Reason switch
+        {
+            FilterRuleProblemReason.UnknownField => new object[] { refusal.Field },
+            FilterRuleProblemReason.OperatorNotValid => new object[] { refusal.Operator, refusal.Field },
+            FilterRuleProblemReason.ValueNotNumber => new object[] { refusal.Value, refusal.Field },
+            FilterRuleProblemReason.TargetFieldUnknown => new object[] { refusal.Value },
+            FilterRuleProblemReason.TargetFieldKindMismatch => new object[] { refusal.Field, refusal.Value },
+            FilterRuleProblemReason.NullRule => Array.Empty<object>(),
+            _ => new object[] { refusal.Operator }
+        };
+        string reason = string.Format(CultureInfo.CurrentCulture, localize($"FilterSettings_Problem_{refusal.Reason}"), arguments);
+        return string.Format(CultureInfo.CurrentCulture, localize("SavedFilter_Refused"), refusal.FilterName, refusal.RuleIndex, reason);
+    }
+
+    private static T? FindNode<T>(IEnumerable<TickerGroupNode> groups, Guid id) where T : TickerGroupNode
+    {
+        var pending = new Stack<TickerGroupNode>(groups.Reverse());
         var visited = new HashSet<TickerGroupNode>(ReferenceEqualityComparer.Instance);
         while (pending.Count > 0)
         {

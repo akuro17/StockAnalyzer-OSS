@@ -10,6 +10,42 @@ namespace StockAnalyzer.Tests.McpServer;
 
 public sealed class ResolvedLimitsCapabilityTests
 {
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ExecutionDisclosureIsIndependentAndDoesNotChangeConfiguredLimitBytes(bool includeLimits, bool includeExecutionContracts)
+    {
+        using var fixture = ReadOnlyDataTreeFixture.Create(3, "AAPL");
+        var configuration = McpTestSupport.DataTreeConfiguration(fixture);
+        configuration["AiIntegration:MaxCalculatorExpressions"] = "7";
+        configuration["AiIntegration:MaxCalculatorVariables"] = "9";
+        configuration["AiIntegration:HostMemoryShareRatio"] = "0.25";
+        using McpServerRuntime runtime = McpServerComposition.Create(
+            new ConfigurationBuilder().AddInMemoryCollection(configuration).Build(), new LogSink(new StringWriter()));
+        await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+        using JsonDocument legacy = await InvokeAsync(runtime, """{"includeIndicators":false,"includeLimits":true}""");
+        using JsonDocument result = await InvokeAsync(runtime, JsonSerializer.Serialize(new { includeIndicators = false, includeLimits, includeExecutionContracts }));
+        JsonElement body = McpTestSupport.Structured(result);
+        Assert.Equal(includeLimits, body.TryGetProperty("limits", out JsonElement limits));
+        Assert.Equal(includeExecutionContracts, body.TryGetProperty("executionContracts", out JsonElement contracts));
+        if (includeLimits) Assert.Equal(McpTestSupport.Structured(legacy).GetProperty("limits").GetRawText(), limits.GetRawText());
+        if (includeExecutionContracts)
+        {
+            var profile = (StockAnalyzer.Core.Services.IPerformanceProfileService)runtime.Services.GetService(typeof(StockAnalyzer.Core.Services.IPerformanceProfileService))!;
+            var coordinator = (StockAnalyzer.Core.Services.IResourceBudgetCoordinator)runtime.Services.GetService(typeof(StockAnalyzer.Core.Services.IResourceBudgetCoordinator))!;
+            JsonElement host = contracts.GetProperty("readOnlyHost");
+            var resources = profile.ResolveEffectiveResources();
+            Assert.Equal(resources.MaxWorkingMemoryBudgetBytes.Value, host.GetProperty("workingMemoryBudgetBytes").GetInt64());
+            Assert.Equal(resources.EffectiveParallelism.Value, host.GetProperty("effectiveParallelism").GetInt32());
+            Assert.Equal(coordinator.EffectiveCeilingBytes, host.GetProperty("reservationCeilingBytes").GetInt64());
+            Assert.Equal(0.25, host.GetProperty("hostMemoryShareRatio").GetDouble());
+            Assert.Equal(0, coordinator.CurrentReservedBytes);
+            Assert.Null(runtime.Services.GetService(typeof(StockAnalyzer.Core.Services.IDslExecutionService)));
+        }
+    }
+
     [Fact]
     public async Task OptInUsesLogicalSourcesAndAuthoritativeRangesWithoutExportingPaths()
     {

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Collections.ObjectModel;
 using System.IO;
@@ -27,7 +28,7 @@ public sealed record PendingImageAttachment(byte[] Bytes, string OriginalFileNam
 /// and link URLs (spec sections 3, 6.1, 8). Constructed fresh for "create" and via
 /// <see cref="LoadForEdit"/> for "edit" (spec section 9.2's Note editing = minor corrections only).
 /// </summary>
-public partial class NoteEditorViewModel : ViewModelBase
+public partial class NoteEditorViewModel : ViewModelBase, IDisposable
 {
     public const int BodySoftWarningUtf8Bytes = 49_152;
     public const int BodyMaxUtf8Bytes = 65_536;
@@ -39,6 +40,14 @@ public partial class NoteEditorViewModel : ViewModelBase
     private readonly IDispatcherService _dispatcherService;
     private readonly INotesSettingsManager _notesSettingsManager;
     private readonly ILogger<NoteEditorViewModel>? _logger;
+    private readonly object _lifetimeGate = new();
+    private readonly OwnedPendingAttachments _pendingAttachments;
+    private EditorLifetime _lifetime;
+
+    private enum EditorLifetime { ActiveIdle, ActiveSaving, DisposeRequested, Disposed }
+
+    // Instance-local gate used by focused attachment-lifetime tests.
+    internal Func<Task>? BeforePendingAttachmentWriteAsync { get; set; }
 
     // Read-only mode (the Data folder is not writable): the timeline does not open the editor then; this keeps Save from running if it is opened anyway.
     private readonly StockAnalyzer.Avalonia.Services.StorageFeatureGate _storageGate;
@@ -97,7 +106,7 @@ public partial class NoteEditorViewModel : ViewModelBase
     private DateTime? _catalystDate;
 
     /// <summary>Images picked but not yet passed through <see cref="AttachmentRepository.SaveAsync"/>.</summary>
-    public ObservableCollection<PendingImageAttachment> PendingAttachments { get; } = new();
+    public ObservableCollection<PendingImageAttachment> PendingAttachments => _pendingAttachments;
 
     /// <summary>Human-readable failure reasons for attachments skipped during the last Save (spec section 8: one bad image never blocks the rest).</summary>
     public ObservableCollection<string> AttachmentErrors { get; } = new();
@@ -135,6 +144,7 @@ public partial class NoteEditorViewModel : ViewModelBase
         _dispatcherService = dispatcherService;
         _notesSettingsManager = notesSettingsManager;
         _logger = logger ?? NullLogger<NoteEditorViewModel>.Instance;
+        _pendingAttachments = new OwnedPendingAttachments(this);
 
         _ = LoadAvailableTickersAsync();
     }
@@ -151,10 +161,11 @@ public partial class NoteEditorViewModel : ViewModelBase
         var tickers = await _marketDataProvider.GetAvailableTickersAsync().ConfigureAwait(false);
         _dispatcherService.Post(() =>
         {
-            AvailableTickers.Clear();
-            foreach (var ticker in tickers)
+            lock (_lifetimeGate)
             {
-                AvailableTickers.Add(ticker);
+                if (_lifetime is EditorLifetime.DisposeRequested or EditorLifetime.Disposed) return;
+                AvailableTickers.Clear();
+                foreach (var ticker in tickers) AvailableTickers.Add(ticker);
             }
         });
     }
@@ -162,6 +173,7 @@ public partial class NoteEditorViewModel : ViewModelBase
     /// <summary>Populates every field from an existing Note so Save performs an update instead of a create.</summary>
     public void LoadForEdit(Note note)
     {
+        if (!CanChangePendingAttachments()) return;
         _editingNoteId = note.Id;
         _originalCreatedAt = note.CreatedAt;
         _originalRelatedTicker = note.RelatedTicker;
@@ -190,6 +202,7 @@ public partial class NoteEditorViewModel : ViewModelBase
 
     private void BeginThreadedNote(Guid? quotedNoteId, Guid? parentNoteId)
     {
+        if (!CanChangePendingAttachments()) return;
         _editingNoteId = null;
         _originalRelatedTicker = null;
         _existingAttachmentIds = ImmutableArray<Guid>.Empty;
@@ -217,6 +230,7 @@ public partial class NoteEditorViewModel : ViewModelBase
     /// <see cref="InsertImagePlaceholder"/> (Image Display Mode = Attachment List: no token needed).</summary>
     public void AddPendingAttachment(byte[] bytes, string originalFileName, Guid? localId = null)
     {
+        if (!CanChangePendingAttachments()) return;
         Bitmap? preview = null;
         try
         {
@@ -228,7 +242,12 @@ public partial class NoteEditorViewModel : ViewModelBase
             // Not a decodable image (or a transient decode failure) - staging still proceeds without a preview.
         }
 
-        PendingAttachments.Add(new PendingImageAttachment(bytes, originalFileName, localId ?? Guid.NewGuid(), preview));
+        lock (_lifetimeGate)
+        {
+            if (_lifetime == EditorLifetime.ActiveIdle)
+                _pendingAttachments.Add(new PendingImageAttachment(bytes, originalFileName, localId ?? Guid.NewGuid(), preview));
+            else preview?.Dispose();
+        }
     }
 
     /// <summary>Embeds a <see cref="NoteImageTokenExtractor"/> placeholder token for
@@ -239,27 +258,89 @@ public partial class NoteEditorViewModel : ViewModelBase
     /// replaces it with the real AttachmentId (or strips it on a failed Save).</summary>
     public void InsertImagePlaceholder(int caretIndex, Guid localId)
     {
-        var token = NoteImageTokenExtractor.Build(localId);
-        var index = Math.Clamp(caretIndex, 0, Body.Length);
-        Body = Body.Insert(index, token);
-    }
-
-    [RelayCommand]
-    private void RemovePendingAttachment(PendingImageAttachment? attachment)
-    {
-        if (attachment is not null && PendingAttachments.Remove(attachment))
+        lock (_lifetimeGate)
         {
-            attachment.Preview?.Dispose();
+            if (_lifetime != EditorLifetime.ActiveIdle) return;
+            var token = NoteImageTokenExtractor.Build(localId);
+            var index = Math.Clamp(caretIndex, 0, Body.Length);
+            Body = Body.Insert(index, token);
         }
     }
 
-    private void ClearPendingAttachments()
+    [RelayCommand(CanExecute = nameof(CanChangePendingAttachments))]
+    private void RemovePendingAttachment(PendingImageAttachment? attachment)
     {
-        var toDispose = PendingAttachments.ToList();
-        PendingAttachments.Clear();
-        foreach (var item in toDispose)
+        if (attachment is not null && CanChangePendingAttachments()) _pendingAttachments.Remove(attachment);
+    }
+
+    private void ClearPendingAttachments() => _pendingAttachments.Clear();
+
+    private bool CanChangePendingAttachments()
+    {
+        lock (_lifetimeGate) return _lifetime == EditorLifetime.ActiveIdle;
+    }
+
+    // Keep the existing observable public surface, but bind its resource ownership to this editor.
+    // External collection edits must not detach or evict an attachment while an operation owns it.
+    private sealed class OwnedPendingAttachments(NoteEditorViewModel owner) : ObservableCollection<PendingImageAttachment>
+    {
+        protected override void InsertItem(int index, PendingImageAttachment item)
         {
-            item.Preview?.Dispose();
+            lock (owner._lifetimeGate)
+                if (owner._lifetime == EditorLifetime.ActiveIdle) base.InsertItem(index, item);
+        }
+
+        protected override void RemoveItem(int index)
+        {
+            lock (owner._lifetimeGate)
+            {
+                if (owner._lifetime != EditorLifetime.ActiveIdle) return;
+                var removed = Items[index];
+                try { base.RemoveItem(index); }
+                finally { ReleaseIfDetached(removed.Preview); }
+            }
+        }
+
+        protected override void SetItem(int index, PendingImageAttachment item)
+        {
+            lock (owner._lifetimeGate)
+            {
+                if (owner._lifetime != EditorLifetime.ActiveIdle) return;
+                var removed = Items[index];
+                try { base.SetItem(index, item); }
+                finally { ReleaseIfDetached(removed.Preview); }
+            }
+        }
+
+        protected override void MoveItem(int oldIndex, int newIndex)
+        {
+            lock (owner._lifetimeGate)
+                if (owner._lifetime == EditorLifetime.ActiveIdle) base.MoveItem(oldIndex, newIndex);
+        }
+
+        protected override void ClearItems()
+        {
+            lock (owner._lifetimeGate)
+                if (owner._lifetime == EditorLifetime.ActiveIdle) ReleaseAll();
+        }
+
+        internal void ReleaseAll()
+        {
+            if (Count == 0) return;
+            var previews = new HashSet<Bitmap>(ReferenceEqualityComparer.Instance);
+            foreach (var item in Items)
+                if (item.Preview is { } preview) previews.Add(preview);
+            try { base.ClearItems(); }
+            finally
+            {
+                foreach (var preview in previews) ReleaseIfDetached(preview);
+            }
+        }
+
+        private void ReleaseIfDetached(Bitmap? preview)
+        {
+            if (preview is not null && !Items.Any(item => ReferenceEquals(item.Preview, preview)))
+                preview.Dispose();
         }
     }
 
@@ -289,11 +370,43 @@ public partial class NoteEditorViewModel : ViewModelBase
         }
     }
 
-    private bool CanSave() =>
-        !string.IsNullOrWhiteSpace(Body) &&
-        _storageGate.IsAvailable &&
-        _schemaState?.IsDegradedReadOnly != true &&
-        Encoding.UTF8.GetByteCount(Body) <= BodyMaxUtf8Bytes;
+    private bool CanSave()
+    {
+        lock (_lifetimeGate)
+            return _lifetime == EditorLifetime.ActiveIdle && CanSaveDraft();
+    }
+
+    private bool CanSaveDraft() =>
+        _storageGate.IsAvailable && _schemaState?.IsDegradedReadOnly != true &&
+        !string.IsNullOrWhiteSpace(Body) && Encoding.UTF8.GetByteCount(Body) <= BodyMaxUtf8Bytes;
+
+    private void NotifyOperationAvailability()
+    {
+        SaveCommand.NotifyCanExecuteChanged();
+        RemovePendingAttachmentCommand.NotifyCanExecuteChanged();
+    }
+
+    public void Dispose()
+    {
+        lock (_lifetimeGate)
+        {
+            if (_lifetime is EditorLifetime.DisposeRequested or EditorLifetime.Disposed) return;
+            if (_lifetime == EditorLifetime.ActiveSaving)
+            {
+                _lifetime = EditorLifetime.DisposeRequested;
+                return; // The in-flight operation releases its own previews in finally.
+            }
+            _lifetime = EditorLifetime.Disposed;
+        }
+
+        void Release()
+        {
+            lock (_lifetimeGate) _pendingAttachments.ReleaseAll();
+        }
+        if (_dispatcherService.CheckAccess()) Release();
+        else _dispatcherService.Post(Release);
+        GC.SuppressFinalize(this);
+    }
 
     /// <summary>
     /// Extracts hashtags and URLs directly from Body (both are auto-derived, spec sections 3.1 and
@@ -304,13 +417,47 @@ public partial class NoteEditorViewModel : ViewModelBase
     /// <see cref="SavedNote"/> stays as it was and the typed text and staged images are kept.
     /// </summary>
     [RelayCommand(CanExecute = nameof(CanSave), AllowConcurrentExecutions = false)]
-    private async Task SaveAsync()
-    {
-        if (!CanSave())
-        {
-            return;
-        }
+    private Task SaveAsync() => RunSaveOperationAsync(null);
 
+    // The parent uses the identical child operation with a per-invocation commit callback. It never
+    // reads stale SavedNote to decide what the currently admitted command persisted.
+    internal Task SaveForTimelineAsync(Action<Note> onCommitted) => RunSaveOperationAsync(onCommitted);
+
+    private async Task RunSaveOperationAsync(Action<Note>? onCommitted)
+    {
+        lock (_lifetimeGate)
+        {
+            if (_lifetime != EditorLifetime.ActiveIdle || !CanSaveDraft()) return;
+            _lifetime = EditorLifetime.ActiveSaving;
+        }
+        Note? previousCommit = SavedNote;
+        try
+        {
+            NotifyOperationAvailability();
+            await SaveCoreAsync(onCommitted);
+        }
+        finally
+        {
+            bool notifyIdle;
+            lock (_lifetimeGate)
+            {
+                try
+                {
+                    if (_lifetime == EditorLifetime.DisposeRequested || !ReferenceEquals(previousCommit, SavedNote))
+                        _pendingAttachments.ReleaseAll();
+                }
+                finally
+                {
+                    _lifetime = _lifetime == EditorLifetime.DisposeRequested ? EditorLifetime.Disposed : EditorLifetime.ActiveIdle;
+                }
+                notifyIdle = _lifetime == EditorLifetime.ActiveIdle;
+            }
+            if (notifyIdle) NotifyOperationAvailability();
+        }
+    }
+
+    private async Task SaveCoreAsync(Action<Note>? onCommitted)
+    {
         SaveConflictMessage = null;
         if (_editingNoteId is { } editedId)
         {
@@ -384,9 +531,8 @@ public partial class NoteEditorViewModel : ViewModelBase
             await _noteRepository.CreateAsync(noteToSave);
         }
 
-        await RecalculateCacheForAffectedTickersAsync(previousRelatedTicker, noteToSave.RelatedTicker);
-
         SavedNote = noteToSave;
+        onCommitted?.Invoke(noteToSave);
         _baseline = noteToSave;
         _editingNoteId = noteToSave.Id;
         _originalCreatedAt = noteToSave.CreatedAt;
@@ -394,7 +540,8 @@ public partial class NoteEditorViewModel : ViewModelBase
         _existingAttachmentIds = noteToSave.AttachmentIds;
         _quotedNoteId = noteToSave.QuotedNoteId;
         _parentNoteId = noteToSave.ParentNoteId;
-        ClearPendingAttachments();
+
+        await RecalculateCacheForAffectedTickersAsync(previousRelatedTicker, noteToSave.RelatedTicker);
 
         _logger?.LogDebug("Saved Note {NoteId} (ticker: {Ticker}).", noteToSave.Id, noteToSave.RelatedTicker ?? "(none)");
     }
@@ -425,6 +572,7 @@ public partial class NoteEditorViewModel : ViewModelBase
 
         foreach (var pending in PendingAttachments.ToList())
         {
+            if (BeforePendingAttachmentWriteAsync is { } beforeWrite) await beforeWrite();
             var result = await _attachmentRepository.SaveAsync(pending.Bytes, pending.OriginalFileName);
             if (result.Success && result.Attachment is not null)
             {

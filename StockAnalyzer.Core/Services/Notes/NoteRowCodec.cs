@@ -27,6 +27,27 @@ public static class NoteRowCodec
         return TickerSearchTextNormalizer.NormalizeText(body).ToLowerInvariant();
     }
 
+    internal static IEnumerable<string> EnumerateDistinctNormalizedSearchTerms(ImmutableArray<string> rawTerms)
+    {
+        if (rawTerms.IsDefaultOrEmpty)
+        {
+            yield break;
+        }
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string rawTerm in rawTerms)
+        {
+            string normalized = NormalizeBody(rawTerm);
+            foreach (string term in normalized.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (seen.Add(term))
+                {
+                    yield return term;
+                }
+            }
+        }
+    }
+
     /// <summary>
     /// Normalizes a raw hashtag string (with or without leading '#' / fullwidth '#') using NFKC,
     /// invariant lowercase, and grapheme-safe truncation to <see cref="HashtagExtractor.MaxHashtagLength"/>.

@@ -10,6 +10,12 @@ using StockAnalyzer.Core.Common;
 
 namespace StockAnalyzer.Core.Services.Notes;
 
+/// <summary>The shared Notes schema state already refused a writable connection.</summary>
+public sealed class NoteDatabaseDegradedReadOnlyException : InvalidOperationException
+{
+    public NoteDatabaseDegradedReadOnlyException() : base("The Notes database is in degraded read-only mode.") { }
+}
+
 /// <summary>
 /// Resolves the location of and opens WAL-mode connections to the Ticker Note SQLite database
 /// (Data\Notes\notes.db). Each call to <see cref="OpenConnectionAsync"/> returns a new, opened
@@ -38,9 +44,10 @@ public sealed class NoteDatabaseConnectionManager
     public const int ConnectionBusyTimeoutMs = 5_000;
 
     private readonly IDataStorageState? _dataStorageState;
+    private readonly INoteSchemaState? _schemaState;
 
-    /// <summary>False when the data folder is read-only: the notes database cannot be opened and the notes feature is off for this run.</summary>
-    public bool IsAvailable => DataStorageGuard.IsWritable(_dataStorageState);
+    /// <summary>Whether a writable Notes connection may be requested in the currently known storage and schema state.</summary>
+    public bool IsAvailable => DataStorageGuard.IsWritable(_dataStorageState) && _schemaState?.IsDegradedReadOnly != true;
 
     /// <param name="logger">Optional logger; falls back to <see cref="NullLogger{T}"/>.</param>
     /// <param name="notesDirectoryOverride">
@@ -53,10 +60,12 @@ public sealed class NoteDatabaseConnectionManager
     /// <param name="pooling">False for a writer that must not keep a database handle open between calls.</param>
     /// <param name="defaultTimeoutSeconds">How long a statement, the ones run while opening included, is repeated on a locked database;
     /// null keeps the library default.</param>
-    public NoteDatabaseConnectionManager(ILogger<NoteDatabaseConnectionManager>? logger = null, string? notesDirectoryOverride = null, IDataStorageState? dataStorageState = null, bool pooling = true, int? defaultTimeoutSeconds = null)
+    /// <param name="schemaState">Optional shared state; an already degraded schema cannot open a writable connection.</param>
+    public NoteDatabaseConnectionManager(ILogger<NoteDatabaseConnectionManager>? logger = null, string? notesDirectoryOverride = null, IDataStorageState? dataStorageState = null, bool pooling = true, int? defaultTimeoutSeconds = null, INoteSchemaState? schemaState = null)
     {
         _logger = logger ?? NullLogger<NoteDatabaseConnectionManager>.Instance;
         _dataStorageState = dataStorageState;
+        _schemaState = schemaState;
 
         var notesDirectory = notesDirectoryOverride ?? NotesDatabaseLocation.DefaultDirectory();
         if (IsAvailable)
@@ -92,16 +101,24 @@ public sealed class NoteDatabaseConnectionManager
     public async Task<SqliteConnection> OpenConnectionAsync(CancellationToken ct = default)
     {
         DataStorageGuard.ThrowIfReadOnly(_dataStorageState, DatabaseOperation);
+        if (_schemaState?.IsDegradedReadOnly == true) throw new NoteDatabaseDegradedReadOnlyException();
         var connection = new SqliteConnection(_connectionString);
-        await connection.OpenAsync(ct).ConfigureAwait(false);
-
-        if (!_walModeConfirmed)
+        try
         {
-            await EnsureWalModeAsync(connection, ct).ConfigureAwait(false);
-        }
+            await connection.OpenAsync(ct).ConfigureAwait(false);
+            if (!_walModeConfirmed)
+            {
+                await EnsureWalModeAsync(connection, ct).ConfigureAwait(false);
+            }
 
-        await ApplyConnectionPragmasAsync(connection, ct).ConfigureAwait(false);
-        return connection;
+            await ApplyConnectionPragmasAsync(connection, ct).ConfigureAwait(false);
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
     }
 
     private static async Task ApplyConnectionPragmasAsync(SqliteConnection connection, CancellationToken ct)

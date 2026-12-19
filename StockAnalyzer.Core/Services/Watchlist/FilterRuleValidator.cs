@@ -26,6 +26,7 @@ public enum FilterRuleProblemPart
     Field,
     Operator,
     Value,
+    Ancestry,
 }
 
 /// <summary>The specific cause of a <see cref="FilterRuleProblem"/>, for callers that show their own message.</summary>
@@ -43,10 +44,23 @@ public enum FilterRuleProblemReason
     BetweenBoundsInvalid,
     InCompareNotAllowed,
     InListEmpty,
+    NullRule,
+    InvalidAncestry,
 }
 
 /// <summary>Why a rule cannot be evaluated meaningfully.</summary>
 public sealed record FilterRuleProblem(FilterRuleProblemPart Part, string Message, FilterRuleProblemReason? Reason = null);
+
+/// <summary>The first saved rule refused in stored order, or a structural refusal with no rule index. Display fields are bounded.</summary>
+public sealed record SavedFilterRefusal(Guid FilterId, string FilterName, int RuleIndex, string Field, string Operator,
+    string Value, FilterRuleProblemPart Part, FilterRuleProblemReason Reason)
+{
+    public string Describe() => Part == FilterRuleProblemPart.Ancestry
+        ? $"Saved filter '{FilterName}' ({FilterId}) has invalid ancestry: {Reason}."
+        : $"Saved filter '{FilterName}' ({FilterId}) refused rule index {RuleIndex}: {Part}/{Reason}.";
+}
+
+public sealed record SavedFilterAdmission(FilterSettings? Snapshot, SavedFilterRefusal? Refusal);
 
 /// <summary>
 /// Strict check of a <see cref="FilterRule"/> before it is evaluated. <see cref="FilterRuleEvaluator"/> is lenient on purpose (a saved filter
@@ -162,6 +176,51 @@ public static class FilterRuleValidator
         }
 
         return null;
+    }
+
+    /// <summary>Captures primitive state once, without altering the persisted rule or the existing editor/inline validator.</summary>
+    public static SavedFilterAdmission AdmitSaved(Guid id, string? name, IReadOnlyList<FilterRule>? rules)
+    {
+        var snapshot = new FilterSettings { Id = id, Name = name ?? string.Empty };
+        if (rules is null) return new(snapshot, null);
+        for (int i = 0; i < rules.Count; i++)
+        {
+            FilterRule? rule = rules[i]?.Clone();
+            if (rule is null)
+                return Refused(i, rule, FilterRuleProblemPart.Field, FilterRuleProblemReason.NullRule);
+            FilterRuleProblem? problem = Validate(rule);
+            if (!rule.HasSpecifiedOperator && problem?.Part != FilterRuleProblemPart.Field)
+                return Refused(i, rule, FilterRuleProblemPart.Operator, FilterRuleProblemReason.OperatorNotValid);
+            if (problem?.Reason is { } reason)
+                return Refused(i, rule, problem.Part, reason);
+            snapshot.Rules.Add(rule);
+        }
+        return new(snapshot, null);
+
+        SavedFilterAdmission Refused(int index, FilterRule? rule, FilterRuleProblemPart part, FilterRuleProblemReason reason)
+            => new(null, new(id, BoundedSavedLabel(name), index, BoundedSavedLabel(rule?.Field),
+                BoundedSavedLabel(rule?.HasSpecifiedOperator == true ? rule.Operator : null),
+                BoundedSavedLabel(rule?.Value), part, reason));
+    }
+
+    public static SavedFilterRefusal RefuseSavedAncestry(Guid id, string? name)
+        => new(id, BoundedSavedLabel(name), -1, string.Empty, string.Empty, string.Empty,
+            FilterRuleProblemPart.Ancestry, FilterRuleProblemReason.InvalidAncestry);
+
+    private static string BoundedSavedLabel(string? value)
+    {
+        const int maxDisplayChars = 64;
+        if (string.IsNullOrEmpty(value)) return string.Empty;
+        var part = value.AsSpan(0, Math.Min(value.Length, maxDisplayChars));
+        // Do not echo path-like or multiline values in notices or tool failures.
+        if (part.Contains('/') || part.Contains('\\') || ContainsControl(part)) return "[hidden]";
+        return value.Length <= maxDisplayChars ? value : part.ToString() + "…";
+    }
+
+    private static bool ContainsControl(ReadOnlySpan<char> part)
+    {
+        foreach (char c in part) if (char.IsControl(c)) return true;
+        return false;
     }
 
     private static FilterRuleProblem? ValidateRange(FilterRule rule)

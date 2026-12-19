@@ -67,4 +67,21 @@ public sealed class CandleInvariantParityTests
             Assert.Equal(expectedCodes.Length == 0, CandleInvariant.IsValidBar(bar));
         }
     }
+    [Fact]
+    public void VendorAdmissionCasesMatchExistingSymbolAwareDiagnosticsExactly()
+    {
+        foreach (JsonElement testCase in Contract().GetProperty("vendor_cases").EnumerateArray())
+        {
+            string symbol = testCase.GetProperty("symbol").GetString()!;
+            DateTime date = DateTime.ParseExact(testCase.GetProperty("date").GetString()!, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+            CandleData bar = CandleData.CreateUnchecked(date, testCase.GetProperty("open").GetDecimal(), testCase.GetProperty("high").GetDecimal(),
+                testCase.GetProperty("low").GetDecimal(), testCase.GetProperty("close").GetDecimal(), testCase.GetProperty("volume").GetInt64());
+            string[] expected = testCase.GetProperty("expected_vendor_codes").EnumerateArray().Select(v => v.GetString()!).ToArray();
+            bool futures = TickerSymbol.IsContinuousFuturesFormat(symbol, TickerSymbolLimits.FileSafetyMaxLength);
+            string[] actual = CandleInvariant.Describe(bar).Where(c => !futures || c != CandleViolationCode.NonPositivePrice).Select(c => c.ToString()).ToArray();
+            Assert.Equal(expected, actual);
+            Assert.Equal(expected.Length == 0 ? 0 : 1, CandleInvariant.DiagnoseSeries(symbol, new[] { bar }).InvalidBarCount);
+        }
+    }
+
 }

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Threading;
@@ -6,8 +7,10 @@ using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using CommunityToolkit.Mvvm.Messaging;
+using Microsoft.Extensions.Logging;
 using StockAnalyzer.Avalonia.Common;
 using StockAnalyzer.Avalonia.Services;
+using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Notes;
 using StockAnalyzer.Core.Services;
@@ -52,11 +55,13 @@ public sealed class NoteTrashItemViewModel
         Func<NoteTrashItemViewModel, Task> onPermanentlyDeleteRequested,
         double bodyFontSize,
         IndicatorColor bodyTextColor,
-        IndicatorColor bodyBackgroundColor)
+        IndicatorColor bodyBackgroundColor,
+        Func<bool>? canMutate = null)
     {
         Note = note;
-        RestoreCommand = new AsyncRelayCommand(() => onRestoreRequested(this));
-        PermanentlyDeleteCommand = new AsyncRelayCommand(() => onPermanentlyDeleteRequested(this));
+        var canExecute = canMutate ?? (() => true);
+        RestoreCommand = new AsyncRelayCommand(() => onRestoreRequested(this), canExecute);
+        PermanentlyDeleteCommand = new AsyncRelayCommand(() => onPermanentlyDeleteRequested(this), canExecute);
         BodyFontSize = bodyFontSize;
         BodyTextColor = bodyTextColor;
         BodyBackgroundColor = bodyBackgroundColor;
@@ -75,7 +80,18 @@ public partial class NoteTrashViewModel : ViewModelBase, IDisposable
     private readonly IDispatcherService? _dispatcherService;
     private readonly PropertyChangedEventHandler _notesSettingsChangedHandler;
     private readonly IMessenger _messenger;
-    private bool _isDisposed;
+    private readonly StorageFeatureGate _storageGate;
+    private readonly INoteSchemaState? _schemaState;
+    private readonly ILogger<NoteTrashViewModel>? _logger;
+    private volatile bool _isDisposed;
+    private int _schemaDegradationNotified;
+    private bool _readFailed;
+
+    public bool IsStorageWritable => !_isDisposed && _storageGate.IsAvailable && _schemaState?.IsDegradedReadOnly != true;
+
+    public string? StorageStatusToolTip => _readFailed
+        ? LocalizationManager.Instance["NoteTrash_LoadError"]
+        : _schemaState?.IsDegradedReadOnly == true ? LocalizationManager.Instance["Note_ReadOnlyBanner"] : _storageGate.DisabledToolTip;
 
     /// <summary>Font size/foreground color for every piece of text this dialog renders (Settings &gt;
     /// Notes, independent of Settings &gt; Theme/Fonts). Exposed here (not just on
@@ -114,13 +130,19 @@ public partial class NoteTrashViewModel : ViewModelBase, IDisposable
         OrphanedAttachmentScanResultHolder orphanedAttachmentHolder,
         INotesSettingsManager notesSettingsManager,
         IDispatcherService? dispatcherService = null,
-        IMessenger? messenger = null)
+        IMessenger? messenger = null,
+        IDataStorageState? dataStorageState = null,
+        INoteSchemaState? schemaState = null,
+        ILogger<NoteTrashViewModel>? logger = null)
     {
         _messenger = messenger ?? WeakReferenceMessenger.Default;
         _noteRepository = noteRepository;
         _cacheSynchronizer = cacheSynchronizer;
         _notesSettingsManager = notesSettingsManager;
         _dispatcherService = dispatcherService;
+        _storageGate = new StorageFeatureGate(dataStorageState);
+        _schemaState = schemaState;
+        _logger = logger;
         _bodyFontSize = _notesSettingsManager.BodyFontSize;
         _bodyTextColor = _notesSettingsManager.BodyTextColor;
         _bodyBackgroundColor = _notesSettingsManager.BodyBackgroundColor;
@@ -145,13 +167,14 @@ public partial class NoteTrashViewModel : ViewModelBase, IDisposable
             BodyFontSize = _notesSettingsManager.BodyFontSize;
             BodyTextColor = _notesSettingsManager.BodyTextColor;
             BodyBackgroundColor = _notesSettingsManager.BodyBackgroundColor;
-            _ = RefreshAsync();
+            _ = RefreshInBackgroundAsync();
         };
         _notesSettingsManager.PropertyChanged += _notesSettingsChangedHandler;
         // Another process can move a Note to the trash while this dialog is open.
-        _messenger.Register<NoteTrashViewModel, NotesChangedExternallyMessage>(this, static (recipient, message) => _ = recipient.RefreshAsync());
+        _messenger.Register<NoteTrashViewModel, NotesChangedExternallyMessage>(this, static (recipient, message) => _ = recipient.RefreshInBackgroundAsync());
+        _messenger.Register<NoteTrashViewModel, NoteTimelineViewModel.NotesSchemaDegradedMessage>(this, static (recipient, message) => recipient.QueueSchemaDegradationNotification(message.State));
 
-        _ = RefreshAsync();
+        _ = RefreshInBackgroundAsync();
     }
 
     /// <summary>Unsubscribes from the Singleton <see cref="INotesSettingsManager"/> so this
@@ -164,6 +187,7 @@ public partial class NoteTrashViewModel : ViewModelBase, IDisposable
 
         _notesSettingsManager.PropertyChanged -= _notesSettingsChangedHandler;
         _messenger.Unregister<NotesChangedExternallyMessage>(this);
+        _messenger.Unregister<NoteTimelineViewModel.NotesSchemaDegradedMessage>(this);
 
         GC.SuppressFinalize(this);
     }
@@ -179,6 +203,7 @@ public partial class NoteTrashViewModel : ViewModelBase, IDisposable
     /// </summary>
     public Task RefreshAsync(CancellationToken ct = default)
     {
+        if (_isDisposed) return Task.CompletedTask;
         lock (_refreshChainLock)
         {
             _refreshChain = _refreshChain.ContinueWith(_ => RefreshCoreAsync(ct), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default).Unwrap();
@@ -186,12 +211,33 @@ public partial class NoteTrashViewModel : ViewModelBase, IDisposable
         }
     }
 
+    private async Task RefreshInBackgroundAsync()
+    {
+        try { await RefreshAsync().ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger?.LogWarning("Cannot refresh the Notes Trash list ({ErrorType}).", ex.GetType().Name);
+        }
+    }
+
     private async Task RefreshCoreAsync(CancellationToken ct)
     {
-        var deleted = await _noteRepository.GetAllDeletedAsync(ct).ConfigureAwait(false);
+        if (_isDisposed) return;
+        IReadOnlyList<Note> deleted;
+        try
+        {
+            deleted = await _noteRepository.GetAllDeletedAsync(ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            PostToUi(() => SetReadFailed(true));
+            throw;
+        }
 
         void UpdateCollection()
         {
+            if (_isDisposed) return;
+            SetReadFailed(false);
             DeletedNotes.Clear();
             foreach (var note in deleted)
             {
@@ -201,44 +247,83 @@ public partial class NoteTrashViewModel : ViewModelBase, IDisposable
                     HandlePermanentlyDeleteRequestedAsync,
                     _notesSettingsManager.BodyFontSize,
                     _notesSettingsManager.BodyTextColor,
-                    _notesSettingsManager.BodyBackgroundColor));
+                    _notesSettingsManager.BodyBackgroundColor,
+                    () => IsStorageWritable));
             }
         }
 
+        PostToUi(UpdateCollection);
+    }
+
+    private void SetReadFailed(bool failed)
+    {
+        if (_isDisposed || failed == _readFailed) return;
+        _readFailed = failed;
+        OnPropertyChanged(nameof(StorageStatusToolTip));
+    }
+
+    private void QueueSchemaDegradationNotification(INoteSchemaState state)
+    {
+        if (_isDisposed || !ReferenceEquals(state, _schemaState) || !state.IsDegradedReadOnly ||
+            Interlocked.Exchange(ref _schemaDegradationNotified, 1) != 0) return;
+        PostToUi(() =>
+        {
+            if (_isDisposed) return;
+            OnPropertyChanged(nameof(IsStorageWritable));
+            OnPropertyChanged(nameof(StorageStatusToolTip));
+            EmptyTrashCommand.NotifyCanExecuteChanged();
+            foreach (var item in DeletedNotes)
+            {
+                item.RestoreCommand.NotifyCanExecuteChanged();
+                item.PermanentlyDeleteCommand.NotifyCanExecuteChanged();
+            }
+        });
+    }
+
+    private void PostToUi(Action action)
+    {
         if (_dispatcherService is not null)
         {
-            _dispatcherService.Post(UpdateCollection);
+            _dispatcherService.Post(action);
         }
         else if (global::Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
         {
-            UpdateCollection();
+            action();
         }
         else
         {
-            global::Avalonia.Threading.Dispatcher.UIThread.Post(UpdateCollection);
+            global::Avalonia.Threading.Dispatcher.UIThread.Post(action);
+        }
+    }
+
+    private async Task<bool> TryMutateAsync(Func<Task> mutation)
+    {
+        if (!IsStorageWritable) return false;
+        try
+        {
+            await mutation().ConfigureAwait(false);
+            return true;
+        }
+        catch (NoteDatabaseDegradedReadOnlyException)
+        {
+            if (_schemaState is { } state) QueueSchemaDegradationNotification(state);
+            return false;
         }
     }
 
     /// <summary>Physically removes every Note currently in the trash, along with their attachment files (spec section 4.6).</summary>
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(IsStorageWritable))]
     private async Task EmptyTrashAsync()
     {
-        await _noteRepository.EmptyTrashAsync().ConfigureAwait(false);
-        await RefreshAsync().ConfigureAwait(false);
+        if (!await TryMutateAsync(() => _noteRepository.EmptyTrashAsync()).ConfigureAwait(false)) return;
+        await FinishCommittedMutationAsync().ConfigureAwait(false);
     }
 
     private async Task HandleRestoreRequestedAsync(NoteTrashItemViewModel item)
     {
-        await _noteRepository.RestoreAsync(item.Note.Id).ConfigureAwait(false);
+        if (!await TryMutateAsync(() => _noteRepository.RestoreAsync(item.Note.Id)).ConfigureAwait(false)) return;
 
-        // spec section 4.4: restoring a Note is one of the five triggers that recalculates the
-        // TickerMetadata.Notes preview cache for its ticker.
-        if (!string.IsNullOrWhiteSpace(item.Note.RelatedTicker))
-        {
-            await _cacheSynchronizer.RecalculateNotesCacheAsync(item.Note.RelatedTicker).ConfigureAwait(false);
-        }
-
-        await RefreshAsync().ConfigureAwait(false);
+        await FinishCommittedMutationAsync(item.Note.RelatedTicker).ConfigureAwait(false);
     }
 
     private async Task HandlePermanentlyDeleteRequestedAsync(NoteTrashItemViewModel item)
@@ -247,7 +332,29 @@ public partial class NoteTrashViewModel : ViewModelBase, IDisposable
         // "latest active" one for its ticker (it was already excluded from that calculation when
         // it was soft-deleted), so no cache recalculation trigger applies here (spec section 4.4
         // lists only create/edit/soft-delete/restore as triggers).
-        await _noteRepository.PermanentlyDeleteAsync(item.Note.Id).ConfigureAwait(false);
-        await RefreshAsync().ConfigureAwait(false);
+        if (!await TryMutateAsync(() => _noteRepository.PermanentlyDeleteAsync(item.Note.Id)).ConfigureAwait(false)) return;
+        await FinishCommittedMutationAsync().ConfigureAwait(false);
+    }
+
+    private async Task FinishCommittedMutationAsync(string? restoredTicker = null)
+    {
+        // A restore updates its derived cache only when Notes can still be read. The repository
+        // mutation is already committed, so a known refusal here must not be reported as a failed write.
+        if (!string.IsNullOrWhiteSpace(restoredTicker))
+        {
+            try { await _cacheSynchronizer.RecalculateNotesCacheAsync(restoredTicker).ConfigureAwait(false); }
+            catch (NoteDatabaseDegradedReadOnlyException) { ReportCommittedReadRefusal("cache"); }
+        }
+
+        // Explicit RefreshAsync callers still receive the actual read error. Only the already
+        // committed command contains this known refusal after RefreshAsync updates the list status.
+        try { await RefreshAsync().ConfigureAwait(false); }
+        catch (NoteDatabaseDegradedReadOnlyException) { ReportCommittedReadRefusal("list"); }
+    }
+
+    private void ReportCommittedReadRefusal(string followUp)
+    {
+        if (_schemaState is { } state) QueueSchemaDegradationNotification(state);
+        _logger?.LogWarning("Notes Trash change committed, but the {FollowUp} refresh was refused in degraded read-only mode.", followUp);
     }
 }

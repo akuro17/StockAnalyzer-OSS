@@ -156,5 +156,682 @@
         "NonPositivePrice"
       ]
     }
+  ],
+  "vendor_cases": [
+    {
+      "name": "AAA_valid_normal",
+      "date": "2026-11-20",
+      "open": 100.0,
+      "high": 105.0,
+      "low": 95.0,
+      "close": 102.5,
+      "volume": 1000,
+      "expected_codes": [],
+      "symbol": "AAA",
+      "expected_vendor_codes": []
+    },
+    {
+      "name": "CL=F_valid_normal",
+      "date": "2026-11-20",
+      "open": 100.0,
+      "high": 105.0,
+      "low": 95.0,
+      "close": 102.5,
+      "volume": 1000,
+      "expected_codes": [],
+      "symbol": "CL=F",
+      "expected_vendor_codes": []
+    },
+    {
+      "name": "EURUSD=X_valid_normal",
+      "date": "2026-11-20",
+      "open": 100.0,
+      "high": 105.0,
+      "low": 95.0,
+      "close": 102.5,
+      "volume": 1000,
+      "expected_codes": [],
+      "symbol": "EURUSD=X",
+      "expected_vendor_codes": []
+    },
+    {
+      "name": "AAA_valid_flat_doji_zero_volume",
+      "date": "2026-11-20",
+      "open": 100.0,
+      "high": 100.0,
+      "low": 100.0,
+      "close": 100.0,
+      "volume": 0,
+      "expected_codes": [],
+      "symbol": "AAA",
+      "expected_vendor_codes": []
+    },
+    {
+      "name": "CL=F_valid_flat_doji_zero_volume",
+      "date": "2026-11-20",
+      "open": 100.0,
+      "high": 100.0,
+      "low": 100.0,
+      "close": 100.0,
+      "volume": 0,
+      "expected_codes": [],
+      "symbol": "CL=F",
+      "expected_vendor_codes": []
+    },
+    {
+      "name": "EURUSD=X_valid_flat_doji_zero_volume",
+      "date": "2026-11-20",
+      "open": 100.0,
+      "high": 100.0,
+      "low": 100.0,
+      "close": 100.0,
+      "volume": 0,
+      "expected_codes": [],
+      "symbol": "EURUSD=X",
+      "expected_vendor_codes": []
+    },
+    {
+      "name": "AAA_audit_8035_t_close_above_high",
+      "date": "2022-05-17",
+      "open": 3821.333,
+      "high": 3866.667,
+      "low": 3770.667,
+      "close": 3869.333,
+      "volume": 1000,
+      "expected_codes": [
+        "HighBelowClose"
+      ],
+      "symbol": "AAA",
+      "expected_vendor_codes": [
+        "HighBelowClose"
+      ]
+    },
+    {
+      "name": "CL=F_audit_8035_t_close_above_high",
+      "date": "2022-05-17",
+      "open": 3821.333,
+      "high": 3866.667,
+      "low": 3770.667,
+      "close": 3869.333,
+      "volume": 1000,
+      "expected_codes": [
+        "HighBelowClose"
+      ],
+      "symbol": "CL=F",
+      "expected_vendor_codes": [
+        "HighBelowClose"
+      ]
+    },
+    {
+      "name": "EURUSD=X_audit_8035_t_close_above_high",
+      "date": "2022-05-17",
+      "open": 3821.333,
+      "high": 3866.667,
+      "low": 3770.667,
+      "close": 3869.333,
+      "volume": 1000,
+      "expected_codes": [
+        "HighBelowClose"
+      ],
+      "symbol": "EURUSD=X",
+      "expected_vendor_codes": [
+        "HighBelowClose"
+      ]
+    },
+    {
+      "name": "AAA_audit_8411_t_close_below_low",
+      "date": "2022-05-17",
+      "open": 1500.0,
+      "high": 1513.5,
+      "low": 1487.5,
+      "close": 1486.5,
+      "volume": 2000,
+      "expected_codes": [
+        "LowAboveClose"
+      ],
+      "symbol": "AAA",
+      "expected_vendor_codes": [
+        "LowAboveClose"
+      ]
+    },
+    {
+      "name": "CL=F_audit_8411_t_close_below_low",
+      "date": "2022-05-17",
+      "open": 1500.0,
+      "high": 1513.5,
+      "low": 1487.5,
+      "close": 1486.5,
+      "volume": 2000,
+      "expected_codes": [
+        "LowAboveClose"
+      ],
+      "symbol": "CL=F",
+      "expected_vendor_codes": [
+        "LowAboveClose"
+      ]
+    },
+    {
+      "name": "EURUSD=X_audit_8411_t_close_below_low",
+      "date": "2022-05-17",
+      "open": 1500.0,
+      "high": 1513.5,
+      "low": 1487.5,
+      "close": 1486.5,
+      "volume": 2000,
+      "expected_codes": [
+        "LowAboveClose"
+      ],
+      "symbol": "EURUSD=X",
+      "expected_vendor_codes": [
+        "LowAboveClose"
+      ]
+    },
+    {
+      "name": "AAA_high_below_low_inverted_range",
+      "date": "2026-11-20",
+      "open": 100.0,
+      "high": 98.0,
+      "low": 102.0,
+      "close": 100.0,
+      "volume": 100,
+      "expected_codes": [
+        "HighBelowLow",
+        "HighBelowOpen",
+        "HighBelowClose",
+        "LowAboveOpen",
+        "LowAboveClose"
+      ],
+      "symbol": "AAA",
+      "expected_vendor_codes": [
+        "HighBelowLow",
+        "HighBelowOpen",
+        "HighBelowClose",
+        "LowAboveOpen",
+        "LowAboveClose"
+      ]
+    },
+    {
+      "name": "CL=F_high_below_low_inverted_range",
+      "date": "2026-11-20",
+      "open": 100.0,
+      "high": 98.0,
+      "low": 102.0,
+      "close": 100.0,
+      "volume": 100,
+      "expected_codes": [
+        "HighBelowLow",
+        "HighBelowOpen",
+        "HighBelowClose",
+        "LowAboveOpen",
+        "LowAboveClose"
+      ],
+      "symbol": "CL=F",
+      "expected_vendor_codes": [
+        "HighBelowLow",
+        "HighBelowOpen",
+        "HighBelowClose",
+        "LowAboveOpen",
+        "LowAboveClose"
+      ]
+    },
+    {
+      "name": "EURUSD=X_high_below_low_inverted_range",
+      "date": "2026-11-20",
+      "open": 100.0,
+      "high": 98.0,
+      "low": 102.0,
+      "close": 100.0,
+      "volume": 100,
+      "expected_codes": [
+        "HighBelowLow",
+        "HighBelowOpen",
+        "HighBelowClose",
+        "LowAboveOpen",
+        "LowAboveClose"
+      ],
+      "symbol": "EURUSD=X",
+      "expected_vendor_codes": [
+        "HighBelowLow",
+        "HighBelowOpen",
+        "HighBelowClose",
+        "LowAboveOpen",
+        "LowAboveClose"
+      ]
+    },
+    {
+      "name": "AAA_high_below_open_only",
+      "date": "2026-11-20",
+      "open": 105.0,
+      "high": 104.0,
+      "low": 100.0,
+      "close": 102.0,
+      "volume": 100,
+      "expected_codes": [
+        "HighBelowOpen"
+      ],
+      "symbol": "AAA",
+      "expected_vendor_codes": [
+        "HighBelowOpen"
+      ]
+    },
+    {
+      "name": "CL=F_high_below_open_only",
+      "date": "2026-11-20",
+      "open": 105.0,
+      "high": 104.0,
+      "low": 100.0,
+      "close": 102.0,
+      "volume": 100,
+      "expected_codes": [
+        "HighBelowOpen"
+      ],
+      "symbol": "CL=F",
+      "expected_vendor_codes": [
+        "HighBelowOpen"
+      ]
+    },
+    {
+      "name": "EURUSD=X_high_below_open_only",
+      "date": "2026-11-20",
+      "open": 105.0,
+      "high": 104.0,
+      "low": 100.0,
+      "close": 102.0,
+      "volume": 100,
+      "expected_codes": [
+        "HighBelowOpen"
+      ],
+      "symbol": "EURUSD=X",
+      "expected_vendor_codes": [
+        "HighBelowOpen"
+      ]
+    },
+    {
+      "name": "AAA_low_above_open_only",
+      "date": "2026-11-20",
+      "open": 98.0,
+      "high": 105.0,
+      "low": 99.0,
+      "close": 102.0,
+      "volume": 100,
+      "expected_codes": [
+        "LowAboveOpen"
+      ],
+      "symbol": "AAA",
+      "expected_vendor_codes": [
+        "LowAboveOpen"
+      ]
+    },
+    {
+      "name": "CL=F_low_above_open_only",
+      "date": "2026-11-20",
+      "open": 98.0,
+      "high": 105.0,
+      "low": 99.0,
+      "close": 102.0,
+      "volume": 100,
+      "expected_codes": [
+        "LowAboveOpen"
+      ],
+      "symbol": "CL=F",
+      "expected_vendor_codes": [
+        "LowAboveOpen"
+      ]
+    },
+    {
+      "name": "EURUSD=X_low_above_open_only",
+      "date": "2026-11-20",
+      "open": 98.0,
+      "high": 105.0,
+      "low": 99.0,
+      "close": 102.0,
+      "volume": 100,
+      "expected_codes": [
+        "LowAboveOpen"
+      ],
+      "symbol": "EURUSD=X",
+      "expected_vendor_codes": [
+        "LowAboveOpen"
+      ]
+    },
+    {
+      "name": "AAA_negative_volume_only",
+      "date": "2026-11-20",
+      "open": 100.0,
+      "high": 105.0,
+      "low": 95.0,
+      "close": 102.0,
+      "volume": -1,
+      "expected_codes": [
+        "NegativeVolume"
+      ],
+      "symbol": "AAA",
+      "expected_vendor_codes": [
+        "NegativeVolume"
+      ]
+    },
+    {
+      "name": "CL=F_negative_volume_only",
+      "date": "2026-11-20",
+      "open": 100.0,
+      "high": 105.0,
+      "low": 95.0,
+      "close": 102.0,
+      "volume": -1,
+      "expected_codes": [
+        "NegativeVolume"
+      ],
+      "symbol": "CL=F",
+      "expected_vendor_codes": [
+        "NegativeVolume"
+      ]
+    },
+    {
+      "name": "EURUSD=X_negative_volume_only",
+      "date": "2026-11-20",
+      "open": 100.0,
+      "high": 105.0,
+      "low": 95.0,
+      "close": 102.0,
+      "volume": -1,
+      "expected_codes": [
+        "NegativeVolume"
+      ],
+      "symbol": "EURUSD=X",
+      "expected_vendor_codes": [
+        "NegativeVolume"
+      ]
+    },
+    {
+      "name": "AAA_non_positive_zero_low",
+      "date": "2026-11-20",
+      "open": 100.0,
+      "high": 105.0,
+      "low": 0.0,
+      "close": 102.0,
+      "volume": 100,
+      "expected_codes": [
+        "NonPositivePrice"
+      ],
+      "symbol": "AAA",
+      "expected_vendor_codes": [
+        "NonPositivePrice"
+      ]
+    },
+    {
+      "name": "CL=F_non_positive_zero_low",
+      "date": "2026-11-20",
+      "open": 100.0,
+      "high": 105.0,
+      "low": 0.0,
+      "close": 102.0,
+      "volume": 100,
+      "expected_codes": [
+        "NonPositivePrice"
+      ],
+      "symbol": "CL=F",
+      "expected_vendor_codes": []
+    },
+    {
+      "name": "EURUSD=X_non_positive_zero_low",
+      "date": "2026-11-20",
+      "open": 100.0,
+      "high": 105.0,
+      "low": 0.0,
+      "close": 102.0,
+      "volume": 100,
+      "expected_codes": [
+        "NonPositivePrice"
+      ],
+      "symbol": "EURUSD=X",
+      "expected_vendor_codes": [
+        "NonPositivePrice"
+      ]
+    },
+    {
+      "name": "AAA_non_positive_negative_close",
+      "date": "2026-11-20",
+      "open": 100.0,
+      "high": 105.0,
+      "low": 95.0,
+      "close": -2.0,
+      "volume": 100,
+      "expected_codes": [
+        "LowAboveClose",
+        "NonPositivePrice"
+      ],
+      "symbol": "AAA",
+      "expected_vendor_codes": [
+        "LowAboveClose",
+        "NonPositivePrice"
+      ]
+    },
+    {
+      "name": "CL=F_non_positive_negative_close",
+      "date": "2026-11-20",
+      "open": 100.0,
+      "high": 105.0,
+      "low": 95.0,
+      "close": -2.0,
+      "volume": 100,
+      "expected_codes": [
+        "LowAboveClose",
+        "NonPositivePrice"
+      ],
+      "symbol": "CL=F",
+      "expected_vendor_codes": [
+        "LowAboveClose"
+      ]
+    },
+    {
+      "name": "EURUSD=X_non_positive_negative_close",
+      "date": "2026-11-20",
+      "open": 100.0,
+      "high": 105.0,
+      "low": 95.0,
+      "close": -2.0,
+      "volume": 100,
+      "expected_codes": [
+        "LowAboveClose",
+        "NonPositivePrice"
+      ],
+      "symbol": "EURUSD=X",
+      "expected_vendor_codes": [
+        "LowAboveClose",
+        "NonPositivePrice"
+      ]
+    },
+    {
+      "name": "AAA_close_above_high_and_negative_volume",
+      "date": "2026-11-20",
+      "open": 100.0,
+      "high": 105.0,
+      "low": 95.0,
+      "close": 106.0,
+      "volume": -5,
+      "expected_codes": [
+        "HighBelowClose",
+        "NegativeVolume"
+      ],
+      "symbol": "AAA",
+      "expected_vendor_codes": [
+        "HighBelowClose",
+        "NegativeVolume"
+      ]
+    },
+    {
+      "name": "CL=F_close_above_high_and_negative_volume",
+      "date": "2026-11-20",
+      "open": 100.0,
+      "high": 105.0,
+      "low": 95.0,
+      "close": 106.0,
+      "volume": -5,
+      "expected_codes": [
+        "HighBelowClose",
+        "NegativeVolume"
+      ],
+      "symbol": "CL=F",
+      "expected_vendor_codes": [
+        "HighBelowClose",
+        "NegativeVolume"
+      ]
+    },
+    {
+      "name": "EURUSD=X_close_above_high_and_negative_volume",
+      "date": "2026-11-20",
+      "open": 100.0,
+      "high": 105.0,
+      "low": 95.0,
+      "close": 106.0,
+      "volume": -5,
+      "expected_codes": [
+        "HighBelowClose",
+        "NegativeVolume"
+      ],
+      "symbol": "EURUSD=X",
+      "expected_vendor_codes": [
+        "HighBelowClose",
+        "NegativeVolume"
+      ]
+    },
+    {
+      "name": "AAA_all_zero_prices",
+      "date": "2026-11-20",
+      "open": 0.0,
+      "high": 0.0,
+      "low": 0.0,
+      "close": 0.0,
+      "volume": 0,
+      "expected_codes": [
+        "NonPositivePrice"
+      ],
+      "symbol": "AAA",
+      "expected_vendor_codes": [
+        "NonPositivePrice"
+      ]
+    },
+    {
+      "name": "CL=F_all_zero_prices",
+      "date": "2026-11-20",
+      "open": 0.0,
+      "high": 0.0,
+      "low": 0.0,
+      "close": 0.0,
+      "volume": 0,
+      "expected_codes": [
+        "NonPositivePrice"
+      ],
+      "symbol": "CL=F",
+      "expected_vendor_codes": []
+    },
+    {
+      "name": "EURUSD=X_all_zero_prices",
+      "date": "2026-11-20",
+      "open": 0.0,
+      "high": 0.0,
+      "low": 0.0,
+      "close": 0.0,
+      "volume": 0,
+      "expected_codes": [
+        "NonPositivePrice"
+      ],
+      "symbol": "EURUSD=X",
+      "expected_vendor_codes": [
+        "NonPositivePrice"
+      ]
+    },
+    {
+      "name": "format_cl=f",
+      "date": "2026-11-20",
+      "open": 0.0,
+      "high": 0.0,
+      "low": 0.0,
+      "close": 0.0,
+      "volume": 0,
+      "expected_codes": [
+        "NonPositivePrice"
+      ],
+      "symbol": "cl=f",
+      "expected_vendor_codes": []
+    },
+    {
+      "name": "format_A1=F",
+      "date": "2026-11-20",
+      "open": 0.0,
+      "high": 0.0,
+      "low": 0.0,
+      "close": 0.0,
+      "volume": 0,
+      "expected_codes": [
+        "NonPositivePrice"
+      ],
+      "symbol": "A1=F",
+      "expected_vendor_codes": []
+    },
+    {
+      "name": "format_A-=F",
+      "date": "2026-11-20",
+      "open": 0.0,
+      "high": 0.0,
+      "low": 0.0,
+      "close": 0.0,
+      "volume": 0,
+      "expected_codes": [
+        "NonPositivePrice"
+      ],
+      "symbol": "A-=F",
+      "expected_vendor_codes": [
+        "NonPositivePrice"
+      ]
+    },
+    {
+      "name": "format_ＣＬ=F",
+      "date": "2026-11-20",
+      "open": 0.0,
+      "high": 0.0,
+      "low": 0.0,
+      "close": 0.0,
+      "volume": 0,
+      "expected_codes": [
+        "NonPositivePrice"
+      ],
+      "symbol": "ＣＬ=F",
+      "expected_vendor_codes": [
+        "NonPositivePrice"
+      ]
+    },
+    {
+      "name": "format_=F",
+      "date": "2026-11-20",
+      "open": 0.0,
+      "high": 0.0,
+      "low": 0.0,
+      "close": 0.0,
+      "volume": 0,
+      "expected_codes": [
+        "NonPositivePrice"
+      ],
+      "symbol": "=F",
+      "expected_vendor_codes": [
+        "NonPositivePrice"
+      ]
+    },
+    {
+      "name": "format_F=X",
+      "date": "2026-11-20",
+      "open": 0.0,
+      "high": 0.0,
+      "low": 0.0,
+      "close": 0.0,
+      "volume": 0,
+      "expected_codes": [
+        "NonPositivePrice"
+      ],
+      "symbol": "F=X",
+      "expected_vendor_codes": [
+        "NonPositivePrice"
+      ]
+    }
   ]
 }

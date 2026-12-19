@@ -1,5 +1,7 @@
 # `sa_filter_tickers`
 
+A `groupId` saved filter and its filter ancestors must be admissible before evaluation. The first invalid saved rule returns `INVALID_ARGUMENT` at `groupId`, with the offending filter and zero-based rule index, the failing part and its reason. This is distinct from `GROUP_NOT_FOUND`, `LIMIT_EXCEEDED` and a valid empty result; no success handle is saved. Existing inline rule errors remain scoped to `rules[index].field`, `.operator` or `.value` as appropriate.
+
 - **Mode**: Read-Only
 
 ## Contract & Constraints

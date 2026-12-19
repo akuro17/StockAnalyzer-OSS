@@ -44,7 +44,7 @@ public sealed class TickerMetadataNotesCacheSynchronizer
     }
 
     /// <summary>
-    /// Finds the non-deleted Note with the greatest <see cref="Note.CreatedAt"/> (not UpdatedAt -
+    /// Finds the non-deleted Note first by UTC CreatedAt ticks and then by ordinal D-format ID (not UpdatedAt -
     /// spec section 4.4) for any spelling of <paramref name="ticker"/> (".T" and "-T" share one cache file), writes its hashtag-free, trimmed full body
     /// into TickerMetadata.Notes (null when that text is empty), and clears the field to null when no
     /// such Note exists.
@@ -184,8 +184,7 @@ public sealed class TickerMetadataNotesCacheSynchronizer
         => latestByKey.TryGetValue(key, out var latest) ? BuildCacheText(latest.Body) : null;
 
     /// <summary>
-    /// The one selection rule of the cache: for each canonical ticker, the Note with the greatest <see cref="Note.CreatedAt"/> among
-    /// the Notes of every spelling of it.
+    /// Selects the latest note of each canonical ticker with the same ordering as the SQL projection.
     /// </summary>
     private static Dictionary<string, Note> LatestByTickerKey(IEnumerable<Note> notes)
     {
@@ -198,13 +197,27 @@ public sealed class TickerMetadataNotesCacheSynchronizer
             }
 
             var key = Models.TickerSymbol.Canonicalize(note.RelatedTicker);
-            if (!latestByKey.TryGetValue(key, out var latest) || note.CreatedAt > latest.CreatedAt)
+            if (!latestByKey.TryGetValue(key, out var latest) || CompareByCreatedAtAndId(note, latest) > 0)
             {
                 latestByKey[key] = note;
             }
         }
 
         return latestByKey;
+    }
+
+    private static int CompareByCreatedAtAndId(Note left, Note right)
+    {
+        int ordering = NoteRowCodec.ToUtcTicks(left.CreatedAt).CompareTo(NoteRowCodec.ToUtcTicks(right.CreatedAt));
+        if (ordering != 0) return ordering;
+
+        // Stored GUIDs use D-format ASCII text, so ordinal character comparison is SQLite BINARY order.
+        const int guidTextLength = 36;
+        Span<char> leftId = stackalloc char[guidTextLength];
+        Span<char> rightId = stackalloc char[guidTextLength];
+        left.Id.TryFormat(leftId, out _, "D");
+        right.Id.TryFormat(rightId, out _, "D");
+        return leftId.SequenceCompareTo(rightId);
     }
 
     /// <summary>Hashtag-free trimmed body capped at <see cref="MetadataNotesCacheMaxUtf16Length"/>, or null when nothing remains.</summary>

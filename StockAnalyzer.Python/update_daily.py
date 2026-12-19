@@ -4,11 +4,13 @@ import math
 import datetime
 import polars as pl
 from types import MappingProxyType
+from dataclasses import dataclass
 from data_provider import (
-    StockDataProvider, CORPORATE_ACTION_COLUMNS, DAILY_COLUMNS, PRICE_COLUMNS, STOCK_SPLITS_COLUMN, WHOLE_HISTORY_START_TS,
+    StockDataProvider, DailyVendorFetchStatus, CORPORATE_ACTION_COLUMNS, DAILY_COLUMNS, PRICE_COLUMNS, STOCK_SPLITS_COLUMN, WHOLE_HISTORY_START_TS,
 )
+from data_provider import StockDataProvider as TypedVendorProvider
 from symbol_validator import (
-    is_well_formed_ticker,
+    is_continuous_futures_format,
     remove_legacy_alias_file,
     resolve_parquet_path,
     validate_and_canonicalize_ticker,
@@ -18,8 +20,11 @@ from pair_daily_basis_evidence import (
     prepare_unverified_evidence,
     publish_unverified_evidence,
 )
-from update_metadata import normalize_metadata_last_updated
-from user_series_guard import split_user_series, warn_protected
+from update_metadata import DEFAULT_METADATA_ROOT, normalize_metadata_last_updated, update_ticker_metadata
+from sync_outcome import (write_report, result_entry, add_report_arguments, load_config_tickers,
+                          request_targets, split_sync_targets, validate_forced_metadata_scope,
+                          validate_stage_owner, owned_stage_path, claim_owned_stages)
+from user_series_guard import warn_protected
 import argparse
 import json
 
@@ -36,18 +41,8 @@ DATA_ROOT = os.environ.get("SA_DATA_ROOT", DEFAULT_DATA_ROOT)
 CONFIG_PATH = os.path.join(os.path.dirname(__file__), "tickers.json")
 
 def load_tickers():
-    if not os.path.exists(CONFIG_PATH):
-        return ["^GSPC"]
-    try:
-        with open(CONFIG_PATH, 'r', encoding='utf-8-sig') as f:
-            data = json.load(f)
-    except (json.JSONDecodeError, OSError) as exc:
-        logging.warning("Failed to read ticker config %s (%s); falling back to ['^GSPC'].", CONFIG_PATH, exc)
-        return ["^GSPC"]
-    if not isinstance(data, list):
-        logging.warning("Ticker config %s does not contain a JSON array; falling back to ['^GSPC'].", CONFIG_PATH)
-        return ["^GSPC"]
-    return [item for item in data if isinstance(item, str) and item.strip()]
+    return load_config_tickers(CONFIG_PATH)
+
 
 def ensure_directories():
     if not os.path.exists(DATA_ROOT):
@@ -199,6 +194,113 @@ def warn_invalid_bars(symbol, frame):
     return invalid_df.height
 
 
+
+class InvalidVendorDataError(Exception):
+    """A terminal refusal, not a retryable provider/transport error."""
+    def __init__(self, symbol, invalid_count, reasons):
+        self.symbol = symbol
+        self.invalid_count = invalid_count
+        self.reasons = reasons
+        super().__init__(f"{symbol}: rejected invalid vendor data ({invalid_count} bar(s)): {', '.join(reasons)}")
+
+
+def vendor_bar_violations(symbol, row):
+    """Reuse the diagnostic ordering; the futures exemption never masks missing/nonfinite prices."""
+    prices = [row[c] for c in PRICE_COLUMNS]
+    if any(p is None or not math.isfinite(p) for p in prices) or row["volume"] is None:
+        return [("NonFiniteOrMissing", "Non-finite or missing normalized OHLCV")]
+    codes = check_ohlc_invariants(row)
+    if is_continuous_futures_format(symbol):
+        codes = [(code, text) for code, text in codes if code != "NonPositivePrice"]
+    return codes
+
+
+def admit_vendor_frame(symbol, frame):
+    """Validate only new normalized rows (or the actual full split replacement), never legacy merged history."""
+    if any(c not in frame.columns for c in EXPECTED_DAILY_DTYPES):
+        raise InvalidVendorDataError(symbol, max(1, frame.height), ["MalformedColumns"])
+    invalid = filter_invalid_bars(frame)
+    count = 0
+    reasons = []
+    for row in invalid.sort("date").iter_rows(named=True):
+        codes = vendor_bar_violations(symbol, row)
+        if not codes:
+            continue
+        count += 1
+        if count <= MAX_LOGGED_INVALID_BARS:
+            logging.warning("%s: invalid vendor bar %s (%s); candidate refused", symbol, row["date"],
+                            ", ".join(text for _, text in codes))
+            for code, _ in codes:
+                if code not in reasons:
+                    reasons.append(code)
+    if count:
+        if count > MAX_LOGGED_INVALID_BARS:
+            logging.warning("%s: %s more invalid bar(s) omitted (total %s); candidate refused",
+                            symbol, count - MAX_LOGGED_INVALID_BARS, count)
+        raise InvalidVendorDataError(symbol, count, reasons)
+
+
+
+def require_vendor_columns(symbol, frame):
+    # An actually absent provider answer is distinct from a malformed (even empty) schema.
+    if frame is not None and (len(frame) or len(frame.columns)) and any(c not in frame.columns for c in EXPECTED_DAILY_DTYPES):
+        raise InvalidVendorDataError(symbol, max(1, len(frame)), ["MalformedColumns"])
+
+
+def normalize_vendor_frame(symbol, frame):
+    try:
+        normalized = normalize_downloaded_frame(frame)
+    except (pl.exceptions.PolarsError, TypeError, ValueError, OverflowError) as exc:
+        raise InvalidVendorDataError(symbol, max(1, len(frame)), ["NormalizationFailed"]) from exc
+    if normalized.is_empty() and len(frame) > 0:
+        raise RuntimeError(f"{symbol}: daily vendor acquisition incomplete (all rows removed during normalization)")
+    return normalized
+
+
+@dataclass
+class PreparedDailyUpdate:
+    symbol: str
+    file_path: str
+    existing_daily_path: str | None
+    frame: object
+    action: str
+    resync_stored_dates: object = None
+    stage_path: str | None = None
+    invocation: str | None = None
+
+    def cleanup(self):
+        if self.stage_path is not None:
+            try:
+                os.remove(self.stage_path)
+            except FileNotFoundError:
+                pass
+            self.stage_path = None
+
+
+def prepare_daily_stage(candidate):
+    """Read back a split stage before forced metadata; only this invocation owns the stage."""
+    os.makedirs(os.path.dirname(candidate.file_path), exist_ok=True)
+    if candidate.invocation is None:
+        candidate.stage_path = create_daily_parquet_stage(candidate.file_path)
+    else:
+        path = owned_stage_path(os.path.dirname(candidate.file_path), candidate.invocation, "daily")
+        with open(path, "xb"):
+            pass
+        candidate.stage_path = path
+    try:
+        candidate.frame.write_parquet(candidate.stage_path, compression="zstd")
+        if candidate.resync_stored_dates is not None:
+            problems = validate_resync_file(candidate.stage_path, candidate.resync_stored_dates, candidate.symbol)
+            if problems:
+                logging.warning("%s: Split resync skipped: written file failed validation (%s); stored file left unchanged",
+                                candidate.symbol, "; ".join(problems))
+                candidate.cleanup()
+                return None
+        return candidate
+    except BaseException:
+        candidate.cleanup()
+        raise
+
 def needs_split_resync(existing_df, df_new):
     """True when the fetched rows hold a split (stock_splits > 0) that the stored file has not recorded.
 
@@ -220,6 +322,24 @@ def needs_split_resync(existing_df, df_new):
     return not unrecorded.is_empty()
 
 
+
+def fetch_vendor_frame(provider, symbol, start_ts, delay=None):
+    if isinstance(provider, TypedVendorProvider):
+        result = provider.get_daily_data_for_vendor_write(symbol, start_ts=start_ts, delay=delay)
+        if result.status is DailyVendorFetchStatus.COMPLETE and result.frame is not None:
+            return result.frame
+        if result.status is DailyVendorFetchStatus.EMPTY:
+            return None
+        if result.reason == "MalformedColumns" and result.frame is not None:
+            raise InvalidVendorDataError(symbol, max(1, len(result.frame)), ["MalformedColumns"])
+        raise RuntimeError(f"{symbol}: daily vendor acquisition incomplete ({result.reason})")
+    # Synthetic/injected providers must return an explicit DataFrame, not ambiguous None.
+    frame = provider.get_daily_data(symbol, start_ts=start_ts, delay=delay)
+    if frame is None:
+        raise RuntimeError(f"{symbol}: daily vendor acquisition incomplete (missing result)")
+    return frame
+
+
 def fetch_split_resync_frame(provider, symbol, existing_df, delay=None):
     """Whole history cut at the OLDEST stored date, or None (a warning is logged) when the stored file must stay as it is.
 
@@ -229,15 +349,16 @@ def fetch_split_resync_frame(provider, symbol, existing_df, delay=None):
     """
     oldest = existing_df.select(pl.col("date").min()).item()
     try:
-        df_pd = provider.get_daily_data(symbol, start_ts=WHOLE_HISTORY_START_TS, delay=delay)
+        df_pd = fetch_vendor_frame(provider, symbol, WHOLE_HISTORY_START_TS, delay)
     except Exception as e:
         logging.warning(f"{symbol}: Split resync failed ({e}); stored file left unchanged")
-        return None
+        raise
+    require_vendor_columns(symbol, df_pd)
     if df_pd is None or df_pd.empty:
         logging.warning(f"{symbol}: Split resync failed (no data returned); stored file left unchanged")
         return None
-    frame = normalize_downloaded_frame(df_pd).filter(pl.col("date") >= oldest).unique(subset=["date"], keep="last").sort("date")
-    warn_invalid_bars(symbol, frame)
+    frame = normalize_vendor_frame(symbol, df_pd).filter(pl.col("date") >= oldest).unique(subset=["date"], keep="last").sort("date")
+    admit_vendor_frame(symbol, frame)
     if frame.is_empty() or frame.select(pl.col("date").min()).item() > oldest:
         logging.warning(f"{symbol}: Split resync skipped: provider history starts later than stored history")
         return None
@@ -287,7 +408,7 @@ def describe_missing_days(missing, stored_count, allowed):
             f"missing {missing.min().isoformat()}..{missing.max().isoformat()}, first {first}")
 
 
-def validate_resync_file(path, stored_dates):
+def validate_resync_file(path, stored_dates, symbol=None):
     """Read the written temp file back; return the list of problems (empty = safe to swap in).
 
     stored_dates: the dates of the stored file that the written file is about to replace.
@@ -295,6 +416,8 @@ def validate_resync_file(path, stored_dates):
     frame = pl.read_parquet(path)
     problems = []
     if frame.columns != list(DAILY_COLUMNS):
+        if symbol is not None:
+            raise RuntimeError(f"{symbol}: split stage column contract mismatch")
         return [f"columns are {frame.columns}"]
     if any(frame.schema[c] != pl.Float32 for c in PRICE_COLUMNS):
         problems.append("price columns are not Float32")
@@ -303,12 +426,20 @@ def validate_resync_file(path, stored_dates):
     if any(frame.schema[c] != pl.Float64 for c in CORPORATE_ACTION_COLUMNS):
         problems.append("corporate-action columns are not Float64")
     if frame.is_empty():
+        if symbol is not None:
+            raise RuntimeError(f"{symbol}: split stage has no rows after successful preparation")
         return problems + ["no rows"]
     dates = frame["date"]
     if dates.null_count() or frame["close"].null_count():
         problems.append("null date or close")
     if not dates.is_sorted() or dates.n_unique() != frame.height:
         problems.append("dates are not strictly increasing")
+    if symbol is not None:
+        admit_vendor_frame(symbol, frame)
+        if dates.dtype != pl.Date:
+            problems.append("date column is not Date")
+        if problems:
+            raise RuntimeError(f"{symbol}: split stage validation failed ({'; '.join(problems)})")
     stored_days = as_calendar_days(stored_dates)
     if dates.min() > stored_days.min():
         problems.append("history starts later than the stored file")
@@ -316,6 +447,8 @@ def validate_resync_file(path, stored_dates):
     allowed = allowed_missing_days(stored_days.len())
     if missing.len() > allowed:
         problems.append(describe_missing_days(missing, stored_days.len(), allowed))
+    if symbol is not None:
+        return problems
     invalid_ohlcv_count = count_invalid_bars(frame)
     if invalid_ohlcv_count > 0:
         logging.warning(
@@ -324,29 +457,38 @@ def validate_resync_file(path, stored_dates):
     return problems
 
 
-def _update_ticker_impl(provider, symbol, delay=None, start_period=5, full_history=False, force_period=False,
-                        pair_basis_evidence=False):
+def prepare_ticker(provider, symbol, delay=None, start_period=5, full_history=False, force_period=False,
+                   trim_latest_bars=0, invocation=None):
     canonical = validate_and_canonicalize_ticker(symbol, auto_suffix_japanese_code=True)
     if canonical is None:
         logging.error(f"Skipping invalid ticker symbol: {symbol!r}")
-        return False, 0
+        return None
     symbol = canonical
     file_path = os.path.join(DATA_ROOT, f"{symbol}.parquet")
     existing_daily_path = file_path if os.path.exists(file_path) else resolve_parquet_path(DATA_ROOT, symbol, ".parquet")
 
     start_ts = WHOLE_HISTORY_START_TS
     existing_df = None
+    trimmed = False
 
     if existing_daily_path is not None:
         try:
             existing_df = pl.read_parquet(existing_daily_path)
+            # Match DeleteLatestTickerDataAsync: canonical file only, earliest of newest N rows,
+            # then remove every date >= that calendar-day cutoff. Never publish this view yet.
+            if trim_latest_bars > 0 and existing_daily_path == file_path and not existing_df.is_empty():
+                cutoff = as_calendar_days(existing_df["date"].sort(descending=True).head(trim_latest_bars)).min()
+                if cutoff is not None:
+                    before = existing_df.height
+                    existing_df = existing_df.filter(pl.col("date") < cutoff).sort("date")
+                    trimmed = existing_df.height != before
             if not existing_df.is_empty() and not force_period:
                 last_date = existing_df.select(pl.col("date")).max().item()
                 next_date = last_date + datetime.timedelta(days=1)
                 start_ts = int(datetime.datetime.combine(next_date, datetime.time.min, tzinfo=datetime.timezone.utc).timestamp())
                 logging.info(f"{symbol}: Found existing data. Last date: {last_date}. Resuming from {start_ts} ({next_date})")
         except Exception as e:
-            logging.error(f"{symbol}: Error reading existing parquet: {e}")
+            raise RuntimeError(f"{symbol}: existing daily Parquet could not be prepared") from e
     
     if (start_ts == WHOLE_HISTORY_START_TS or force_period) and not full_history:
         now = datetime.datetime.now(datetime.timezone.utc)
@@ -355,16 +497,19 @@ def _update_ticker_impl(provider, symbol, delay=None, start_period=5, full_histo
         start_ts = int(start_date.timestamp())
         logging.info(f"{symbol}: {'Forced period re-download' if force_period else 'No existing data'}. Downloading with lookback period of {start_period} years starting Jan 1st ({start_date.strftime('%Y-%m-%d')})")
 
-    df_new_pd = provider.get_daily_data(symbol, start_ts=start_ts, delay=delay)
+    df_new_pd = fetch_vendor_frame(provider, symbol, start_ts, delay)
     
+    require_vendor_columns(symbol, df_new_pd)
     if df_new_pd is None or df_new_pd.empty:
         if existing_df is None:
             raise ValueError(f"Failed to download initial data for new ticker {symbol} (data is empty or failed)")
         logging.info(f"{symbol}: No new data found.")
-        return False, 0
+        if trimmed:
+            return prepare_daily_stage(PreparedDailyUpdate(symbol, file_path, existing_daily_path, existing_df, "Trimmed", invocation=invocation))
+        return None
 
-    df_new = normalize_downloaded_frame(df_new_pd)
-    invalid_bars_count = warn_invalid_bars(symbol, df_new)
+    df_new = normalize_vendor_frame(symbol, df_new_pd)
+    admit_vendor_frame(symbol, df_new)
 
     resync_stored_dates = None  # set only for a split re-sync (the dates it replaces): the extra checks before the swap apply to it alone
     if existing_df is not None:
@@ -376,9 +521,8 @@ def _update_ticker_impl(provider, symbol, delay=None, start_period=5, full_histo
             # A split the file has not recorded: rows stored before it are on the old scale, so replace the whole stored span.
             df_combined = fetch_split_resync_frame(provider, symbol, existing_df, delay)
             if df_combined is None:
-                return False, 0
+                return None
             resync_stored_dates = existing_df["date"]
-            invalid_bars_count = count_invalid_bars(df_combined)
             action = "Re-synced (Split)"
         elif force_period and not full_history:
             now = datetime.datetime.now(datetime.timezone.utc)
@@ -396,16 +540,16 @@ def _update_ticker_impl(provider, symbol, delay=None, start_period=5, full_histo
 
     df_combined = df_combined.filter(pl.col("date").is_not_null() & pl.col("close").is_not_null())
 
-    tmp_path = None
+    return prepare_daily_stage(PreparedDailyUpdate(
+        symbol, file_path, existing_daily_path, df_combined, action, resync_stored_dates, invocation=invocation))
+
+
+def publish_ticker(provider, candidate, pair_basis_evidence=False):
+    symbol, file_path = candidate.symbol, candidate.file_path
+    existing_daily_path, df_combined = candidate.existing_daily_path, candidate.frame
+    resync_stored_dates, action = candidate.resync_stored_dates, candidate.action
+    tmp_path = candidate.stage_path
     try:
-        tmp_path = create_daily_parquet_stage(file_path) if pair_basis_evidence else f"{file_path}.tmp"
-        df_combined.write_parquet(tmp_path, compression="zstd")
-        if resync_stored_dates is not None:
-            problems = validate_resync_file(tmp_path, resync_stored_dates)
-            if problems:
-                logging.warning(f"{symbol}: Split resync skipped: written file failed validation ({'; '.join(problems)}); stored file left unchanged")
-                os.remove(tmp_path)
-                return False, 0
         evidence = None
         if pair_basis_evidence:
             try:
@@ -454,7 +598,12 @@ def _update_ticker_impl(provider, symbol, delay=None, start_period=5, full_histo
                             pl.lit(l).cast(pl.Float64).alias("fifty_two_week_low")
                         ])
                         meta_df = normalize_metadata_last_updated(meta_df)
-                        tmp_meta = f"{meta_path}.tmp"
+                        if candidate.invocation is None:
+                            tmp_meta = f"{meta_path}.tmp"
+                        else:
+                            tmp_meta = owned_stage_path(meta_dir, candidate.invocation, "range")
+                            with open(tmp_meta, "xb"):
+                                pass
                         try:
                             meta_df.write_parquet(tmp_meta)
                             os.replace(tmp_meta, meta_path)
@@ -465,24 +614,53 @@ def _update_ticker_impl(provider, symbol, delay=None, start_period=5, full_histo
                                 os.remove(tmp_meta)
             except Exception as e:
                 logging.warning(f"{symbol}: Could not update 52-week high/low in metadata parquet: {e}")
-        return True, invalid_bars_count
+        return True, 0
     except Exception as e:
         logging.error(f"{symbol}: Failed to write parquet: {e}")
         if tmp_path is not None and os.path.exists(tmp_path):
             os.remove(tmp_path)
         raise
 
+    finally:
+        candidate.cleanup()
+
+
+def _update_ticker_impl(provider, symbol, delay=None, start_period=5, full_history=False, force_period=False,
+                        pair_basis_evidence=False, trim_latest_bars=0, before_publish=None, invocation=None):
+    candidate = prepare_ticker(provider, symbol, delay, start_period, full_history, force_period, trim_latest_bars, invocation)
+    try:
+        # A valid no-update request may still explicitly refresh metadata.
+        if before_publish is not None:
+            before_publish()
+        return publish_ticker(provider, candidate, pair_basis_evidence) if candidate is not None else (False, 0)
+    finally:
+        if candidate is not None:
+            candidate.cleanup()
+
 
 def update_ticker(provider, symbol, delay=None, start_period=5, full_history=False, force_period=False):
-    _, invalid_bars_count = _update_ticker_impl(
-        provider,
-        symbol,
-        delay=delay,
-        start_period=start_period,
-        full_history=full_history,
-        force_period=force_period,
-    )
+    try:
+        _, invalid_bars_count = _update_ticker_impl(
+            provider,
+            symbol,
+            delay=delay,
+            start_period=start_period,
+            full_history=full_history,
+            force_period=force_period,
+        )
+    except InvalidVendorDataError as exc:
+        # Preserve the public row-count result; malformed input still raises and the CLI uses the typed rejection.
+        if any(reason in ("MalformedColumns", "NormalizationFailed") for reason in exc.reasons):
+            raise
+        return exc.invalid_count
     return invalid_bars_count
+
+
+def refresh_metadata(symbol, impute_missing, invocation):
+    stage = {} if invocation is None else {"stage_owner": invocation}
+    if not update_ticker_metadata(symbol, metadata_root=DEFAULT_METADATA_ROOT, impute_missing=impute_missing, **stage):
+        raise RuntimeError(f"{symbol}: forced metadata update failed")
+
 
 def main():
     parser = argparse.ArgumentParser(description="Update daily market data.")
@@ -493,30 +671,30 @@ def main():
     parser.add_argument("--force-period", action="store_true", help="Force download anew within lookback period range without incremental sync.")
     parser.add_argument("--pair-basis-evidence", action="store_true",
                         help="Record unverified Pair Trading basis provenance beside updated daily Parquet.")
+    parser.add_argument("--trim-latest-bars", type=int, default=0)
+    parser.add_argument("--force-metadata", action="store_true")
+    parser.add_argument("--impute-missing", action="store_true")
+    add_report_arguments(parser)
     args = parser.parse_args()
+    validate_stage_owner(parser, args, child=True)
+    if args.trim_latest_bars < 0:
+        parser.error("--trim-latest-bars must be non-negative")
+    try:
+        tickers = request_targets(args.ticker, load_tickers, args.targets_path, args.result_path, args.invocation_id)
+        kept, protected = split_sync_targets(tickers, DATA_ROOT, DEFAULT_METADATA_ROOT if args.force_metadata else None)
+        if args.force_metadata:
+            validate_forced_metadata_scope(args.ticker, kept)
+    except (ValueError, OSError) as e:
+        parser.error(str(e))
+    with claim_owned_stages(args.stage_reservation):
+        run_daily_update(args, tickers, kept, protected)
 
-    ensure_directories()
-    provider = StockDataProvider()
-    
-    if args.ticker:
-        # Support multiple comma separated tickers just in case, or just one
-        tickers = [t for t in args.ticker.split(",") if t.strip()]
-        # An imported user series is never a sync target (its file would be fetched into or replaced): skip it, and do nothing at all when nothing else was asked for.
-        tickers, protected = split_user_series(tickers, DATA_ROOT)
-        warn_protected("update_daily.py", protected)
-        if protected and not tickers:
-            return
-    else:
-        tickers = load_tickers()
 
-    canonical_tickers = []
-    seen_tickers = set()
-    for raw_t in tickers:
-        canonical_t = validate_and_canonicalize_ticker(raw_t, auto_suffix_japanese_code=True)
-        if canonical_t is not None and canonical_t not in seen_tickers:
-            seen_tickers.add(canonical_t)
-            canonical_tickers.append(canonical_t)
-    tickers = canonical_tickers
+def run_daily_update(args, tickers, kept, protected):
+    invocation = args.invocation_id if args.stage_reservation else None
+    provider = StockDataProvider() if kept else None
+    warn_protected("update_daily.py", protected)
+    outcomes = {t: result_entry(t, "Protected") for t in protected}
 
     logging.info(f"Starting daily update for {len(tickers)} tickers...")
     
@@ -524,7 +702,7 @@ def main():
     tickers_updated = 0
     total_invalid_bars = 0
     tickers_with_invalid_bars = 0
-    for symbol in tickers:
+    for symbol in kept:
         try:
             updated, invalid_bars = _update_ticker_impl(
                 provider,
@@ -534,12 +712,21 @@ def main():
                 full_history=args.full_history,
                 force_period=args.force_period,
                 pair_basis_evidence=args.pair_basis_evidence,
+                trim_latest_bars=args.trim_latest_bars,
+                invocation=invocation,
+                before_publish=(lambda: refresh_metadata(symbol, args.impute_missing, invocation)) if args.force_metadata else None,
             )
+            outcomes[symbol] = result_entry(symbol, "Published" if updated else "NoUpdate")
             if updated:
                 tickers_updated += 1
             if invalid_bars > 0:
                 total_invalid_bars += invalid_bars
                 tickers_with_invalid_bars += 1
+        except InvalidVendorDataError as e:
+            outcomes[symbol] = result_entry(symbol, "RejectedInvalidVendorData", e.invalid_count, e.reasons)
+            total_invalid_bars += e.invalid_count
+            tickers_with_invalid_bars += 1
+            logging.error("%s", e)
         except Exception as e:
             logging.error(f"Failed to update {symbol}: {e}")
             has_failed = True
@@ -552,10 +739,12 @@ def main():
     if total_invalid_bars > 0:
         logging.warning(
             f"Daily update OHLCV quality summary: {total_invalid_bars} invalid bar(s) across {tickers_with_invalid_bars} ticker(s) "
-            f"(tickers_updated={tickers_updated}); rows retained per CandleInvariant contract."
+            f"(tickers_updated={tickers_updated}); invalid candidates refused before publication."
         )
     logging.info("Daily update process completed.")
-    if has_failed:
+    if not has_failed and args.result_path:
+        write_report(args.result_path, args.invocation_id, tickers, [outcomes[t] for t in tickers])
+    if has_failed or any(r["status"] == "RejectedInvalidVendorData" for r in outcomes.values()):
         import sys
         sys.exit(1)
 

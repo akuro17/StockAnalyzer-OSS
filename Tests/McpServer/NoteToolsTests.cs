@@ -204,6 +204,26 @@ public sealed class NoteToolsTests : IDisposable
     }
 
     [Fact]
+    public async Task NDB06_RawTenAndFirstBodyOccurrenceDetermineSnippet()
+    {
+        string body = new string('x', 400) + " zulu " + new string('x', 430) +
+            " ａｌｐｈａ bravo charlie delta echo fox golf hotel india";
+        await AddAsync(body, 1);
+        McpMessageDispatcher dispatcher = await StartAsync();
+        using JsonDocument rawTen = await CallAsync(dispatcher, "sa_search_notes",
+            """{"query":"ａｌｐｈａ bravo charlie delta echo fox golf hotel india zulu","snippetOnly":true}""");
+        using JsonDocument reversed = await CallAsync(dispatcher, "sa_search_notes",
+            """{"query":"zulu ａｌｐｈａ","snippetOnly":true}""");
+        using JsonDocument normalizedOnly = await CallAsync(dispatcher, "sa_search_notes",
+            """{"query":"alpha","snippetOnly":true}""");
+        string snippet = Assert.Single(Bodies(rawTen));
+        Assert.Contains("zulu", snippet);
+        Assert.DoesNotContain("ａｌｐｈａ", snippet);
+        Assert.Equal(snippet, Assert.Single(Bodies(reversed)));
+        Assert.DoesNotContain("zulu", Assert.Single(Bodies(normalizedOnly)));
+    }
+
+    [Fact]
     public async Task Search_ParentContext_ShowsAPreviewOfTheRepliedToNoteAndOnlyTheFactForADeletedOrMissingOne()
     {
         Note parent = await AddAsync(new string('p', 250), 1);
@@ -232,6 +252,7 @@ public sealed class NoteToolsTests : IDisposable
 
     [Theory]
     [InlineData("""{"query":"a b c d e f g h i j k"}""", "LIMIT_EXCEEDED", "query")]
+    [InlineData("""{"query":"a b c d e f g h i j ａ"}""", "LIMIT_EXCEEDED", "query")]
     [InlineData("""{"createdFrom":"2024-03-10","createdTo":"2024-03-01"}""", "INVALID_ARGUMENT", "createdFrom")]
     [InlineData("""{"ticker":"bad/ticker"}""", "INVALID_ARGUMENT", "ticker")]
     [InlineData("""{"hashtag":"#"}""", "INVALID_ARGUMENT", "hashtag")]

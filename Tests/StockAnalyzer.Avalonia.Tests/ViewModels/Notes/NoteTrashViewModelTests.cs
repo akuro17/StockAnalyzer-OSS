@@ -1,9 +1,15 @@
 using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.IO;
 using System.Threading.Tasks;
+using CommunityToolkit.Mvvm.Messaging;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using StockAnalyzer.Avalonia.Services;
 using StockAnalyzer.Avalonia.Tests.TestHelpers;
 using StockAnalyzer.Avalonia.ViewModels.Notes;
+using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Notes;
 using StockAnalyzer.Core.Services;
@@ -11,6 +17,13 @@ using StockAnalyzer.Core.Services.Notes;
 using Xunit;
 
 namespace StockAnalyzer.Avalonia.Tests.ViewModels.Notes;
+
+internal sealed class Ndb02DelegateLogger<T>(Action<string> write) : ILogger<T>
+{
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+    public bool IsEnabled(LogLevel logLevel) => true;
+    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) => write(formatter(state, exception));
+}
 
 public class NoteTrashViewModelTests
 {
@@ -48,6 +61,233 @@ public class NoteTrashViewModelTests
 
     private static Note MakeNote(string body, DateTime createdAt, string? ticker = null) =>
         new(Guid.NewGuid(), body, createdAt, createdAt) { RelatedTicker = ticker };
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NDB02_AllForcedTrashMutations_PreserveRowsFilesAndCache(bool degraded)
+    {
+        string temp = CreateIsolatedTempDirectory();
+        try
+        {
+            var schema = new NoteSchemaState();
+            var manager = new NoteDatabaseConnectionManager(notesDirectoryOverride: temp, pooling: false, schemaState: schema);
+            var observer = new NoteDatabaseConnectionManager(notesDirectoryOverride: temp, pooling: false);
+            await new NoteSchemaInitializer(manager).InitializeAsync();
+            var repository = new NoteRepository(manager);
+            var metadata = new UserStrategyMetadataRepository();
+            int cacheUpdates = 0;
+            metadata.StrategyChanged += _ => cacheUpdates++;
+            string ticker = UniqueTicker();
+            var attachmentId = Guid.NewGuid();
+            string name = attachmentId + ".png";
+            var note = MakeNote("retained trash row", new DateTime(2026, 8, 12), ticker) with { AttachmentIds = ImmutableArray.Create(attachmentId) };
+            await repository.CreateAsync(note);
+            await repository.SoftDeleteAsync(note.Id);
+            string attachmentDir = Path.Combine(temp, PathDiscovery.AttachmentsFolderName);
+            Directory.CreateDirectory(attachmentDir);
+            string path = Path.Combine(attachmentDir, name);
+            byte[] bytes = [1, 2, 3];
+            await File.WriteAllBytesAsync(path, bytes);
+            using (var setup = await manager.OpenConnectionAsync())
+            using (var insert = setup.CreateCommand())
+            {
+                insert.CommandText = "INSERT INTO Attachments VALUES($id,$file,'source.png','image/png',1,1,3,'2026-08-12T00:00:00Z');";
+                insert.Parameters.AddWithValue("$id", attachmentId.ToString());
+                insert.Parameters.AddWithValue("$file", name);
+                await insert.ExecuteNonQueryAsync();
+            }
+            var storage = new DataStorageState(new(degraded, degraded ? DataStorageReadOnlyReason.None : DataStorageReadOnlyReason.DataRootNotWritable, temp, null));
+            var messenger = new WeakReferenceMessenger();
+            using var trash = new NoteTrashViewModel(repository, new TickerMetadataNotesCacheSynchronizer(repository, metadata),
+                new OrphanedAttachmentScanResultHolder(), new FakeNotesSettingsManager(), new StockAnalyzer.Avalonia.Tests.Services.SynchronousDispatcherService(),
+                messenger, storage, schema);
+            await trash.RefreshAsync();
+            var item = Assert.Single(trash.DeletedNotes);
+            if (degraded)
+            {
+                Assert.True(item.RestoreCommand.CanExecute(null));
+                schema.MarkDegradedReadOnly("first synthetic degradation");
+                NoteTimelineViewModel.PublishSchemaDegradation(schema, messenger);
+            }
+            foreach (var command in new[] { item.RestoreCommand, item.PermanentlyDeleteCommand, trash.EmptyTrashCommand })
+            {
+                Assert.False(command.CanExecute(null));
+                await command.ExecuteAsync(null);
+            }
+            Assert.Same(item, Assert.Single(trash.DeletedNotes));
+            Assert.Equal(0, cacheUpdates);
+            Assert.Equal(bytes, await File.ReadAllBytesAsync(path));
+            using var verify = await observer.OpenConnectionAsync();
+            using var query = verify.CreateCommand();
+            query.CommandText = "SELECT IsDeleted FROM Notes WHERE Id=$id;";
+            query.Parameters.AddWithValue("$id", note.Id.ToString());
+            Assert.Equal(1L, await query.ExecuteScalarAsync());
+            query.CommandText = "SELECT COUNT(*) FROM Attachments;";
+            Assert.Equal(1L, await query.ExecuteScalarAsync());
+        }
+        finally { Directory.Delete(temp, recursive: true); }
+    }
+
+    [Fact]
+    public async Task NDB02_SchemaNotification_IsScopedAndOnce_ThenRefreshFaultRetainsLastList()
+    {
+        string temp = CreateIsolatedTempDirectory();
+        try
+        {
+            var state = new NoteSchemaState();
+            var otherState = new NoteSchemaState();
+            var manager = new NoteDatabaseConnectionManager(notesDirectoryOverride: temp, pooling: false, schemaState: state);
+            await new NoteSchemaInitializer(manager, schemaState: state).InitializeAsync();
+            var repository = new NoteRepository(manager);
+            var note = MakeNote("last loaded", new DateTime(2026, 8, 12));
+            await repository.CreateAsync(note);
+            await repository.SoftDeleteAsync(note.Id);
+            var messenger = new WeakReferenceMessenger();
+            var dispatcher = new StockAnalyzer.Avalonia.Tests.Services.SynchronousDispatcherService();
+            var cache = new TickerMetadataNotesCacheSynchronizer(repository, new UserStrategyMetadataRepository());
+            NoteTrashViewModel OpenTrash() => new(repository, cache, new OrphanedAttachmentScanResultHolder(), new FakeNotesSettingsManager(), dispatcher, messenger, schemaState: state);
+            using var trash = OpenTrash();
+            using var disposed = OpenTrash();
+            await trash.RefreshAsync();
+            await disposed.RefreshAsync();
+            var card = Assert.Single(trash.DeletedNotes);
+            int restore = 0, delete = 0, empty = 0, disposedNotified = 0;
+            card.RestoreCommand.CanExecuteChanged += (_, _) => restore++;
+            card.PermanentlyDeleteCommand.CanExecuteChanged += (_, _) => delete++;
+            trash.EmptyTrashCommand.CanExecuteChanged += (_, _) => empty++;
+            disposed.EmptyTrashCommand.CanExecuteChanged += (_, _) => disposedNotified++;
+            disposed.Dispose();
+            Assert.False(messenger.IsRegistered<NoteTimelineViewModel.NotesSchemaDegradedMessage>(disposed));
+            otherState.MarkDegradedReadOnly("foreign");
+            NoteTimelineViewModel.PublishSchemaDegradation(otherState, messenger);
+            Assert.Equal((0, 0, 0), (restore, delete, empty));
+            Assert.True(trash.IsStorageWritable);
+            state.MarkDegradedReadOnly("first retained diagnostic");
+            NoteTimelineViewModel.PublishSchemaDegradation(state, messenger);
+            state.MarkDegradedReadOnly("second diagnostic ignored");
+            NoteTimelineViewModel.PublishSchemaDegradation(state, messenger);
+            Assert.Equal((1, 1, 1), (restore, delete, empty));
+            Assert.Equal(0, disposedNotified);
+            Assert.Equal("first retained diagnostic", state.DegradedReason);
+            Assert.False(trash.IsStorageWritable);
+            Assert.False(card.RestoreCommand.CanExecute(null));
+            Assert.False(card.PermanentlyDeleteCommand.CanExecute(null));
+            Assert.False(trash.EmptyTrashCommand.CanExecute(null));
+            await Assert.ThrowsAsync<NoteDatabaseDegradedReadOnlyException>(() => trash.RefreshAsync());
+            Assert.Same(card, Assert.Single(trash.DeletedNotes));
+            Assert.Equal(LocalizationManager.Instance["NoteTrash_LoadError"], trash.StorageStatusToolTip);
+        }
+        finally { Directory.Delete(temp, recursive: true); }
+    }
+
+    [Fact]
+    public async Task NDB02_WritableStaleRestore_StillReportsTheUnrelatedRepositoryFailure()
+    {
+        string temp = CreateIsolatedTempDirectory();
+        try
+        {
+            var (trash, repository) = await CreateTrashAsync(temp);
+            using (trash)
+            {
+                var note = MakeNote("stale", new DateTime(2026, 8, 12));
+                await repository.CreateAsync(note);
+                await repository.SoftDeleteAsync(note.Id);
+                await trash.RefreshAsync();
+                var item = Assert.Single(trash.DeletedNotes);
+                await repository.PermanentlyDeleteAsync(note.Id);
+                Assert.True(item.RestoreCommand.CanExecute(null));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => item.RestoreCommand.ExecuteAsync(null));
+            }
+        }
+        finally { try { Directory.Delete(temp, recursive: true); } catch { /* Pooled fixture */ } }
+    }
+
+    [Theory]
+    [InlineData("restore-before-cache")]
+    [InlineData("restore-after-cache")]
+    [InlineData("permanent-delete")]
+    [InlineData("empty")]
+    public async Task NDB02_PostCommitDegradation_DoesNotFaultTrashCommandOrLoseWrite(string action)
+    {
+        string temp = CreateIsolatedTempDirectory();
+        try
+        {
+            var state = new NoteSchemaState();
+            var manager = new NoteDatabaseConnectionManager(notesDirectoryOverride: temp, pooling: false, schemaState: state);
+            await new NoteSchemaInitializer(manager, schemaState: state).InitializeAsync();
+            var seeder = new NoteRepository(manager);
+            string ticker = UniqueTicker();
+            var note = MakeNote("committed restored note", new DateTime(2026, 8, 12), ticker);
+            await seeder.CreateAsync(note);
+            await seeder.SoftDeleteAsync(note.Id);
+
+            string? postCommitPrefix = action switch
+            {
+                "restore-before-cache" => "Set Note ",
+                "permanent-delete" => "Permanently deleted Note ",
+                "empty" => "Emptied trash:",
+                _ => null,
+            };
+            int commits = 0;
+            var repository = new NoteRepository(manager, new Ndb02DelegateLogger<NoteRepository>(message =>
+            {
+                // These repository diagnostics follow a successful SQLite mutation/commit.
+                if (postCommitPrefix is null || !message.StartsWith(postCommitPrefix, StringComparison.Ordinal)) return;
+                commits++;
+                state.MarkDegradedReadOnly("degraded after database commit");
+            }));
+            var metadata = new UserStrategyMetadataRepository();
+            int cacheWrites = 0;
+            metadata.StrategyChanged += _ =>
+            {
+                cacheWrites++;
+                if (action != "restore-after-cache") return;
+                commits++;
+                state.MarkDegradedReadOnly("degraded after restored cache update");
+            };
+            var cache = new TickerMetadataNotesCacheSynchronizer(repository, metadata);
+            var messages = new List<string>();
+            var messenger = new WeakReferenceMessenger();
+            using var trash = new NoteTrashViewModel(repository, cache, new OrphanedAttachmentScanResultHolder(), new FakeNotesSettingsManager(),
+                new StockAnalyzer.Avalonia.Tests.Services.SynchronousDispatcherService(), messenger, schemaState: state,
+                logger: new Ndb02DelegateLogger<NoteTrashViewModel>(messages.Add));
+            await trash.RefreshAsync();
+            var item = Assert.Single(trash.DeletedNotes);
+            var command = action switch
+            {
+                "permanent-delete" => item.PermanentlyDeleteCommand,
+                "empty" => trash.EmptyTrashCommand,
+                _ => item.RestoreCommand,
+            };
+            Assert.True(command.CanExecute(null));
+            await command.ExecuteAsync(null);
+            Assert.True(command.ExecutionTask!.IsCompletedSuccessfully);
+            Assert.Equal(1, commits);
+            Assert.False(trash.IsStorageWritable);
+            Assert.Same(item, Assert.Single(trash.DeletedNotes));
+            Assert.Equal(LocalizationManager.Instance["NoteTrash_LoadError"], trash.StorageStatusToolTip);
+            Assert.Contains(messages, message => message.Contains("change committed, but the list refresh", StringComparison.Ordinal));
+            Assert.Equal(action == "restore-before-cache", messages.Exists(message => message.Contains("change committed, but the cache refresh", StringComparison.Ordinal)));
+            await Assert.ThrowsAsync<NoteDatabaseDegradedReadOnlyException>(() => trash.RefreshAsync());
+            Assert.Same(item, Assert.Single(trash.DeletedNotes));
+
+            var observer = new NoteRepository(new NoteDatabaseConnectionManager(notesDirectoryOverride: temp, pooling: false));
+            var stored = await observer.GetByIdAsync(note.Id);
+            bool restored = action.StartsWith("restore-", StringComparison.Ordinal);
+            if (restored)
+            {
+                Assert.NotNull(stored);
+                Assert.False(stored.IsDeleted);
+                Assert.Equal(note.Body, stored.Body);
+            }
+            else Assert.Null(stored);
+            Assert.Equal(restored ? 1 : 0, cache.ActiveNoteReads);
+            Assert.Equal(action == "restore-after-cache" ? 1 : 0, cacheWrites);
+            Assert.Equal(action == "restore-after-cache" ? note.Body : null, metadata.GetStrategy(ticker)?.Notes);
+        }
+        finally { Directory.Delete(temp, recursive: true); }
+    }
 
     [Fact]
     public async Task RefreshAsync_ListsOnlyLogicallyDeletedNotes()

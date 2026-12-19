@@ -226,7 +226,12 @@
                 </Border>
 
                 <!-- VIEW C: Note Detail View -->
-                <views:NoteDetailView IsVisible="{Binding IsDetailVisible}"/>
+                <Grid RowDefinitions="Auto,*" IsVisible="{Binding IsDetailVisible}">
+                    <TextBlock x:Name="NoteDetailReadUnavailable" IsVisible="{Binding IsDetailThreadUnavailable}"
+                               Text="{l:Localize Note_DetailThreadUnavailable}" TextWrapping="Wrap" Margin="8,4,8,4"
+                               FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Semantic.Warning}"/>
+                    <views:NoteDetailView Grid.Row="1"/>
+                </Grid>
         </Panel>
 
         <!-- Splitter Right -->
@@ -239,6 +244,14 @@
             <!-- ROW 0: Unified Search & Filter Card -->
             <Border Grid.Row="0" Classes="PremiumCard" Margin="4,0,0,8" Padding="10">
                 <StackPanel Spacing="8">
+                    <Border x:Name="NotesReadOnlyBanner" IsVisible="{Binding !IsStorageWritable}"
+                            Background="{DynamicResource Brush.Background.Secondary}"
+                            BorderBrush="{DynamicResource Brush.Semantic.Warning}"
+                            BorderThickness="1" CornerRadius="4" Padding="8,6">
+                        <TextBlock Text="{l:Localize Note_ReadOnlyBanner}" TextWrapping="Wrap"
+                                   FontSize="{DynamicResource HelperFontSize}"
+                                   Foreground="{DynamicResource Brush.Semantic.Warning}"/>
+                    </Border>
                     <!-- Unified Scope / Ticker / Tag / Hashtag AutoCompleteBox -->
                     <AutoCompleteBox x:Name="SearchSuggestionBox" Height="30" HorizontalAlignment="Stretch"
                                      Watermark="{l:Localize Note_SearchSuggestion_Watermark}"
@@ -257,6 +270,12 @@
 
                     <TextBlock Text="{l:Localize Note_SearchTruncatedBanner}"
                                IsVisible="{Binding IsSearchTruncatedVisible}"
+                               TextWrapping="Wrap" FontSize="{DynamicResource HelperFontSize}"
+                               Foreground="{DynamicResource Brush.Semantic.Warning}"/>
+
+                    <TextBlock x:Name="NoteSearchTermsOmittedBanner"
+                               Text="{l:Localize Note_SearchTermsOmittedBanner}"
+                               IsVisible="{Binding IsSearchTermsOmittedVisible}"
                                TextWrapping="Wrap" FontSize="{DynamicResource HelperFontSize}"
                                Foreground="{DynamicResource Brush.Semantic.Warning}"/>
 

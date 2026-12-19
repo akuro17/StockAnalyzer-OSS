@@ -15,7 +15,13 @@ namespace StockAnalyzer.Core.Services
         int StartSyncPeriodYears,
         bool IsForcePeriodDownloadEnabled = false,
         bool IsImputeMissingMetadataEnabled = false
-    );
+    )
+    {
+        public int TrimLatestBarsCount { get; init; }
+
+        /// <summary>Rows actually removed by the caller's independent trim, not the requested trim count.</summary>
+        public int PublishedTrimBarsCount { get; init; }
+    }
 
     public enum PythonSetupDecision
     {

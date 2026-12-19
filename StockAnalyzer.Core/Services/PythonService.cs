@@ -645,7 +645,8 @@ namespace StockAnalyzer.Core.Services
         /// generation must reach the sync result). Returns null on success or when no generator is configured, otherwise the failure text.
         /// A cancellation is not a failure and propagates.
         /// </summary>
-        internal async Task<string?> GenerateTimeFramesAsync(string? symbol, IProgress<int>? progress, CancellationToken ct)
+        internal async Task<string?> GenerateTimeFramesAsync(string? symbol, IProgress<int>? progress, CancellationToken ct,
+            bool guardVendorOmnibus = false)
         {
             if (_timeframeGenerator == null)
             {
@@ -657,7 +658,19 @@ namespace StockAnalyzer.Core.Services
             {
                 LogSyncActivity($"Running TimeFrameParquetGenerator for {target}...");
                 progress?.Report(TimeFrameGenerationProgressPercent);
-                int failed = await _timeframeGenerator.GenerateAsync(symbol, ct).ConfigureAwait(false);
+                int failed;
+                if (guardVendorOmnibus && string.IsNullOrWhiteSpace(symbol) && _userSeriesGuard is not null)
+                {
+                    if (_timeframeGenerator is not TimeFrameParquetGenerator guardedGenerator)
+                    {
+                        return "Weekly and monthly file generation requires the guarded vendor sweep. The daily data were updated.";
+                    }
+                    failed = await guardedGenerator.GenerateAsync(symbol, _userSeriesGuard.IsUserSeriesAsync, ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    failed = await _timeframeGenerator.GenerateAsync(symbol, ct).ConfigureAwait(false);
+                }
                 if (failed > 0)
                 {
                     LogSyncActivity($"TimeFrameParquetGenerator reported {failed} failure(s).", LogLevel.Error);
@@ -675,6 +688,36 @@ namespace StockAnalyzer.Core.Services
                 LogSyncActivity($"TimeFrameParquetGenerator threw an exception: {tfEx.Message}", LogLevel.Error);
                 return $"Weekly and monthly file generation failed for {target}: {tfEx.Message} The daily data were updated.";
             }
+        }
+
+        internal async Task CompleteUpdateOutcomeAsync(PythonSyncReport terminal, string? symbol, IProgress<int>? progress, CancellationToken ct,
+            int publishedTrimBarsCount = 0)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (terminal.HasRejections)
+            {
+                var failures = new List<string>();
+                var rejected = new List<PythonSyncEntry>();
+                foreach (var result in terminal.Results)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (result.Status == PythonSyncOutcome.Rejected) rejected.Add(result);
+                    else if (result.Status == "Published")
+                    {
+                        string? failure = await GenerateTimeFramesAsync(result.Symbol, progress, ct).ConfigureAwait(false);
+                        if (failure != null) failures.Add(failure);
+                    }
+                }
+                throw new PythonSyncRejectedException(rejected, failures);
+            }
+            // Python did no work for an independent trim, but the caller already published this one Daily file.
+            bool publishedIndependentTrim = publishedTrimBarsCount > 0 && symbol != null && !symbol.Contains(',')
+                && terminal.Results.Count == 1 && terminal.Results[0].Status == "NothingToDo"
+                && string.Equals(terminal.Results[0].Symbol, PythonSyncOutcome.CanonicalSymbol(symbol), StringComparison.Ordinal);
+            if (!publishedIndependentTrim && (terminal.Results.Count == 0
+                || System.Linq.Enumerable.All(terminal.Results, r => r.Status is "Protected" or "NothingToDo"))) return;
+            string? generationFailure = await GenerateTimeFramesAsync(symbol, progress, ct, guardVendorOmnibus: true).ConfigureAwait(false);
+            if (generationFailure != null) throw new PythonSyncOutcomeException(generationFailure);
         }
 
         public async Task<PythonSyncEnvironmentStatus> CheckUpdatePipelineEnvironmentAsync(CancellationToken ct = default)
@@ -813,6 +856,8 @@ namespace StockAnalyzer.Core.Services
         {
             Common.DataStorageGuard.ThrowIfReadOnly(_dataStorageState, UpdatePipelineOperation);
 
+            if (config.TrimLatestBarsCount < 0)
+                throw new ArgumentOutOfRangeException(nameof(config.TrimLatestBarsCount));
             if (config.DelayMinSeconds < 1.0m || config.DelayMinSeconds > 60.0m)
                 throw new ArgumentOutOfRangeException(nameof(config.DelayMinSeconds), "DelayMinSeconds must be in range [1.0, 60.0].");
             if (config.DelayMaxSeconds < 1.0m || config.DelayMaxSeconds > 60.0m)
@@ -860,6 +905,11 @@ namespace StockAnalyzer.Core.Services
                         args.Add(config.StartSyncPeriodYears.ToString(System.Globalization.CultureInfo.InvariantCulture));
                     }
 
+                    if (config.IsTimeSeriesSyncEnabled && config.TrimLatestBarsCount > 0)
+                    {
+                        args.Add("--trim-latest-bars");
+                        args.Add(config.TrimLatestBarsCount.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    }
                     if (config.IsForcePeriodDownloadEnabled)
                     {
                         args.Add("--force-period");
@@ -867,7 +917,8 @@ namespace StockAnalyzer.Core.Services
                 },
                 "RunUpdatePipelineAsync (Config)",
                 progress,
-                ct).ConfigureAwait(false);
+                ct,
+                !config.IsTimeSeriesSyncEnabled && !config.IsMetadataSyncEnabled ? config.PublishedTrimBarsCount : 0).ConfigureAwait(false);
         }
 
         private async Task ExecuteUpdatePipelineCoreAsync(
@@ -875,7 +926,8 @@ namespace StockAnalyzer.Core.Services
             Action<System.Collections.Generic.IList<string>> appendArguments,
             string logLabel,
             IProgress<int>? progress,
-            CancellationToken ct)
+            CancellationToken ct,
+            int publishedTrimBarsCount = 0)
         {
             var timeoutMinutes = _settings.SyncTimeoutMinutes > 0 ? _settings.SyncTimeoutMinutes : 2;
             var timeout = TimeSpan.FromMinutes(timeoutMinutes);
@@ -948,9 +1000,46 @@ namespace StockAnalyzer.Core.Services
 
                     var combinedOutput = new RollingLogBuffer(500);
 
+                    string[] targets = PythonSyncOutcome.SnapshotTargets(symbol, startInfo.WorkingDirectory!);
+                    bool dailyEnabled = !startInfo.ArgumentList.Contains("--skip-daily");
+                    PythonSyncReport? terminal = null;
                     await _resiliencePipeline.ExecuteAsync(async innerCt =>
                     {
+                        // Each process attempt owns its input snapshot and result; retries cannot consume an earlier report.
+                        var privateDirectory = System.IO.Directory.CreateTempSubdirectory("StockAnalyzer-sync-");
+                        string invocation = Guid.NewGuid().ToString("N");
+                        string resultPath = System.IO.Path.Combine(privateDirectory.FullName, "result.json");
+                        string targetsPath = System.IO.Path.Combine(privateDirectory.FullName, "targets.json");
+                        int originalArgumentCount = startInfo.ArgumentList.Count;
+                        startInfo.ArgumentList.Add("--result-path");
+                        startInfo.ArgumentList.Add(resultPath);
+                        startInfo.ArgumentList.Add("--invocation-id");
+                        startInfo.ArgumentList.Add(invocation);
+                        startInfo.ArgumentList.Add("--targets-path");
+                        startInfo.ArgumentList.Add(targetsPath);
+                        string[] ownedStages = Array.Empty<string>();
+                        bool reservationCreated = false;
                         using var process = new System.Diagnostics.Process { StartInfo = startInfo };
+                        bool processStarted = false;
+                        try
+                        {
+                        if (dailyEnabled)
+                        {
+                            startInfo.Environment.TryGetValue("SA_DATA_ROOT", out string? dailyOverride);
+                            string[] stages = PythonSyncOutcome.OwnedStagePaths(startInfo.WorkingDirectory!, dailyOverride, invocation);
+                            foreach (string stage in stages)
+                            {
+                                if (System.IO.File.Exists(stage) || System.IO.Directory.Exists(stage))
+                                    throw new PythonSyncOutcomeException("An invocation stage name already exists; no writer was started.");
+                            }
+                            string reservation = System.IO.Path.Combine(privateDirectory.FullName, PythonSyncOutcome.StageReservation);
+                            using (System.IO.File.Open(reservation, System.IO.FileMode.CreateNew)) { }
+                            reservationCreated = true;
+                            ownedStages = stages;
+                            startInfo.ArgumentList.Add("--stage-reservation");
+                            startInfo.ArgumentList.Add(reservation);
+                        }
+                        await System.IO.File.WriteAllTextAsync(targetsPath, System.Text.Json.JsonSerializer.Serialize(targets), innerCt).ConfigureAwait(false);
 
                         process.OutputDataReceived += (s, e) =>
                         {
@@ -978,6 +1067,7 @@ namespace StockAnalyzer.Core.Services
                         };
 
                         process.Start();
+                        processStarted = true;
                         using var jobHandle = WindowsJobObject.TryAssign(process);
                         process.BeginOutputReadLine();
                         process.BeginErrorReadLine();
@@ -1019,18 +1109,60 @@ namespace StockAnalyzer.Core.Services
 
                         LogSyncActivity($"Process exited with code {process.ExitCode}");
 
-                        if (process.ExitCode != 0)
+                        innerCt.ThrowIfCancellationRequested();
+                        terminal = PythonSyncOutcome.Read(resultPath, invocation, targets, process.ExitCode, dailyEnabled);
+                        }
+                        catch (Exception e) when (processStarted && e is not OperationCanceledException && e is not PythonSyncOutcomeException)
                         {
-                            var errorLogs = combinedOutput.ToString();
-                            throw new Exception($"Update pipeline failed with exit code {process.ExitCode}.{Environment.NewLine}Logs:{Environment.NewLine}{errorLogs}");
+                            try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
+                            throw new PythonSyncOutcomeException("Update pipeline outcome is uncertain; the attempt will not be replayed.", e);
+                        }
+                        finally
+                        {
+                            while (startInfo.ArgumentList.Count > originalArgumentCount)
+                                startInfo.ArgumentList.RemoveAt(startInfo.ArgumentList.Count - 1);
+                            bool drained = !processStarted;
+                            if (processStarted)
+                            {
+                                try
+                                {
+                                    using var finalDrain = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                                    await process.WaitForExitAsync(finalDrain.Token).ConfigureAwait(false);
+                                    drained = true;
+                                }
+                                catch (Exception e) when (e is OperationCanceledException or InvalidOperationException or System.ComponentModel.Win32Exception)
+                                {
+                                    LogSyncActivity($"Private sync cleanup could not confirm process exit and drain: {e.Message}", LogLevel.Warning);
+                                }
+                            }
+                            if (drained)
+                            {
+                                try
+                                {
+                                    if (reservationCreated)
+                                        drained = await PythonSyncOutcome.TryCloseOwnedStagesAsync(privateDirectory.FullName, TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                                    if (drained)
+                                    {
+                                        PythonSyncOutcome.DeleteOwnedArtifacts(privateDirectory, ownedStages,
+                                            e => LogSyncActivity($"Private sync stage cleanup failed: {e.Message}", LogLevel.Warning));
+                                    }
+                                }
+                                catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
+                                {
+                                    drained = false;
+                                    LogSyncActivity($"Private sync artifact cleanup failed: {e.Message}", LogLevel.Warning);
+                                }
+                            }
+                            if (!drained)
+                            {
+                                const string message = "Private sync artifacts were retained because writer termination was not confirmed.";
+                                LogSyncActivity(message, LogLevel.Warning);
+                                if (terminal is not null) throw new PythonSyncOutcomeException(message);
+                            }
                         }
                     }, linkedToken).ConfigureAwait(false);
 
-                    string? timeframeFailure = await GenerateTimeFramesAsync(symbol, progress, linkedToken).ConfigureAwait(false);
-                    if (timeframeFailure != null)
-                    {
-                        throw new InvalidOperationException(timeframeFailure);
-                    }
+                    await CompleteUpdateOutcomeAsync(terminal!, symbol, progress, linkedToken, publishedTrimBarsCount).ConfigureAwait(false);
 
                     LogSyncActivity("Pipeline task completed Successfully.");
                     progress?.Report(100);

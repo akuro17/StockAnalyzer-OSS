@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json;
 using StockAnalyzer.Core.Models.Screener;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Services.Watchlist;
@@ -305,4 +306,54 @@ public class FilterRuleEvaluatorTests
             System.Globalization.CultureInfo.CurrentCulture = previous;
         }
     }
+
+    [Theory]
+    [InlineData("{\"Field\":\"Tag\",\"Value\":\"growth\"}")]
+    [InlineData("{\"Field\":\"Tag\",\"Operator\":null,\"Value\":\"growth\"}")]
+    [InlineData("{\"Field\":\"Tag\",\"Operator\":\"  \",\"Value\":\"growth\"}")]
+    [InlineData("{\"Field\":\"Tag\",\"Operator\":\"42\",\"Value\":\"growth\"}")]
+    [InlineData("{\"Field\":\"Tag\",\"Operator\":\"typo\",\"Value\":\"growth\"}")]
+    public void SavedAdmissionRejectsOperatorWhileLegacyTagFallbackRemains(string json)
+    {
+        var rule = JsonSerializer.Deserialize<FilterRule>(json)!;
+        Assert.True(FilterRuleEvaluator.EvaluateRule(new DummyFilterable { Tag = "Growth" }, rule));
+        var outcome = FilterRuleValidator.AdmitSaved(Guid.NewGuid(), "Saved", new[] { rule });
+        Assert.Null(outcome.Snapshot);
+        Assert.Equal(0, outcome.Refusal!.RuleIndex);
+        Assert.Equal(FilterRuleProblemReason.OperatorNotValid, outcome.Refusal.Reason);
+        Assert.Equal(FilterRuleProblemPart.Operator, outcome.Refusal.Part);
+        if (!json.Contains("Operator", StringComparison.Ordinal))
+            Assert.Equal("Contains", rule.Operator); // Observable default and serialization remain intact.
+    }
+
+    [Theory]
+    [InlineData("Tag", " cOnTaInStAg ", "growth")]
+    [InlineData("Sector", " CoNtAiNs ", "Tech")]
+    [InlineData("Close", " GreaterThanOrEqual ", "100")]
+    public void SavedAdmissionPreservesAllowedSpellingAndSnapshotsRules(string field, string op, string value)
+    {
+        var row = new DummyFilterable { Tag = "Growth" };
+        row.Properties["Close"] = 100m;
+        row.Properties["Sector"] = "Technology";
+        var rule = new FilterRule { Field = field, Operator = op, Value = value };
+        var outcome = FilterRuleValidator.AdmitSaved(Guid.NewGuid(), "Saved", new[] { rule });
+        Assert.Null(outcome.Refusal);
+        Assert.True(FilterRuleEvaluator.Evaluate(row, outcome.Snapshot));
+        rule.Operator = "now invalid";
+        rule.Value = "different";
+        Assert.Equal(op, Assert.Single(outcome.Snapshot!.Rules).Operator);
+        Assert.True(FilterRuleEvaluator.Evaluate(row, outcome.Snapshot));
+    }
+
+    [Fact]
+    public void SavedAdmissionReportsFirstRuleAndFieldBeforeOtherProblems()
+    {
+        var first = new FilterRule { Field = "Unknown", Operator = "bad", Value = "bad" };
+        var result = FilterRuleValidator.AdmitSaved(Guid.NewGuid(), "Saved", new[] { first, null! });
+        Assert.Equal((0, FilterRuleProblemPart.Field, FilterRuleProblemReason.UnknownField),
+            (result.Refusal!.RuleIndex, result.Refusal.Part, result.Refusal.Reason));
+        Assert.Equal(FilterRuleProblemReason.NullRule, FilterRuleValidator.AdmitSaved(Guid.NewGuid(), "Saved", new FilterRule[] { null! }).Refusal!.Reason);
+        Assert.Empty(FilterRuleValidator.AdmitSaved(Guid.NewGuid(), "Saved", null).Snapshot!.Rules);
+    }
+
 }

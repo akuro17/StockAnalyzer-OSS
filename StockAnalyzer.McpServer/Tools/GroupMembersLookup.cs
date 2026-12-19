@@ -22,8 +22,12 @@ internal static class GroupMembersLookup
 
         try
         {
-            GroupMembers members = await resolver.ResolveAsync(groupId, maxEvaluationSymbols, cancellationToken).ConfigureAwait(false);
+            GroupMembers members = await resolver.ResolveSavedAsync(groupId, maxEvaluationSymbols, cancellationToken).ConfigureAwait(false);
             return new ResolvedGroup(groupId, members);
+        }
+        catch (InvalidSavedTickerGroupException ex)
+        {
+            throw new ToolException(ToolErrorCodes.InvalidArgument, ex.Message, parameter);
         }
         catch (GroupNotFoundException)
         {

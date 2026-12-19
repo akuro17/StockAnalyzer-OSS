@@ -1009,49 +1009,47 @@ public sealed class NoteQueryService : INoteQueryService
                 ex.Message.Contains("NotesFts", StringComparison.OrdinalIgnoreCase));
     }
 
-    private static SearchTermsPartition PartitionSearchTerms(ImmutableArray<string> rawTerms)
+    /// <summary>Indicates whether the existing effective-term limit omits a distinct normalized
+    /// term. Uses the same ordered normalization as the query without changing its input.</summary>
+    public static bool HasOmittedEffectiveSearchTerms(ImmutableArray<string> terms)
+    {
+        int count = 0;
+        foreach (string _ in NoteRowCodec.EnumerateDistinctNormalizedSearchTerms(terms))
+        {
+            if (++count > MaxSearchTerms)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    internal static SearchTermsPartition PartitionSearchTerms(ImmutableArray<string> rawTerms)
     {
         if (rawTerms.IsDefaultOrEmpty)
         {
             return SearchTermsPartition.Empty;
         }
 
-        var seen = new HashSet<string>(StringComparer.Ordinal);
         var allTerms = new List<string>();
         var ftsTerms = new List<string>();
         var shortTerms = new List<string>();
 
-        for (int i = 0; i < rawTerms.Length; i++)
+        foreach (string token in NoteRowCodec.EnumerateDistinctNormalizedSearchTerms(rawTerms))
         {
-            string normalized = NoteRowCodec.NormalizeBody(rawTerms[i]);
-            if (string.IsNullOrWhiteSpace(normalized))
+            allTerms.Add(token);
+            if (CountRunes(token) >= 3)
             {
-                continue;
+                ftsTerms.Add(token);
+            }
+            else
+            {
+                shortTerms.Add(token);
             }
 
-            string[] splitTokens = normalized.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-            for (int j = 0; j < splitTokens.Length; j++)
+            if (allTerms.Count == MaxSearchTerms)
             {
-                string token = splitTokens[j];
-                if (!seen.Add(token))
-                {
-                    continue;
-                }
-
-                allTerms.Add(token);
-                if (CountRunes(token) >= 3)
-                {
-                    ftsTerms.Add(token);
-                }
-                else
-                {
-                    shortTerms.Add(token);
-                }
-
-                if (allTerms.Count >= MaxSearchTerms)
-                {
-                    return new SearchTermsPartition(allTerms, ftsTerms, shortTerms);
-                }
+                break;
             }
         }
 
@@ -1345,7 +1343,7 @@ public sealed class NoteQueryService : INoteQueryService
         return results;
     }
 
-    private sealed record SearchTermsPartition(
+    internal sealed record SearchTermsPartition(
         List<string> AllTerms,
         List<string> FtsTerms,
         List<string> ShortTerms)

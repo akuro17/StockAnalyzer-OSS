@@ -225,7 +225,12 @@ def test_failed_resync_fetch_leaves_the_file_unchanged_and_warns(root, caplog):
     for failure in (RuntimeError("network down"), None, pd.DataFrame()):
         caplog.clear()
         with caplog.at_level(logging.WARNING):
-            update_daily.update_ticker(ScriptedProvider(_provider_rows(SPLIT_DAY), failure), SYMBOL)
+            fn = lambda: update_daily.update_ticker(ScriptedProvider(_provider_rows(SPLIT_DAY), failure), SYMBOL)
+            if failure is None or isinstance(failure, Exception):
+                with pytest.raises(RuntimeError):
+                    fn()
+            else:
+                fn()
         assert "Split resync failed" in caplog.text
         _assert_unchanged(root, before)
 
@@ -233,7 +238,7 @@ def test_failed_resync_fetch_leaves_the_file_unchanged_and_warns(root, caplog):
 def test_written_file_failing_validation_is_not_swapped_in(root, caplog, monkeypatch):
     _store(root, OLD)
     before = (root / f"{SYMBOL}.parquet").read_bytes()
-    monkeypatch.setattr(update_daily, "validate_resync_file", lambda path, oldest: ["forced problem"])
+    monkeypatch.setattr(update_daily, "validate_resync_file", lambda path, oldest, symbol=None: ["forced problem"])
     with caplog.at_level(logging.WARNING):
         update_daily.update_ticker(ScriptedProvider(_provider_rows(SPLIT_DAY), _provider_rows(FULL_NEW_SCALE)), SYMBOL)
     assert "failed validation (forced problem)" in caplog.text
