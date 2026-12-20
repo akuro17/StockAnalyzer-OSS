@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using StockAnalyzer.Core.Models;
@@ -24,6 +25,7 @@ namespace StockAnalyzer.McpServer.Tools;
 internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
 {
     public const string ToolName = "sa_query_knowledge";
+    private const string ResolveUnregisteredSymbolsArgument = "resolveUnregisteredSymbols";
     private const int DefaultLimit = 20;
     private const int MaxLimit = 100;
     private const int McpMaxHops = 3;
@@ -71,7 +73,7 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
 
     public string? ExampleArgumentsJson => "{\"mode\":\"saved_queries\",\"includePresets\":true}";
 
-    public string InputSchemaJson => ToolSchema.Object()
+    public string InputSchemaJson => OmitOptInDescription(ToolSchema.Object()
         .String("mode", "Mode.", required: true, allowedValues: new[] { "relations", "tags", "entities", "saved_queries" })
         .Integer("offset", "Offset.", defaultValue: 0, minimum: 0, maximum: int.MaxValue)
         .Integer("limit", "Limit.", defaultValue: DefaultLimit, minimum: 1, maximum: MaxLimit)
@@ -81,6 +83,7 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
         .String(McpResultHandleStore.SymbolsFromResultIdArgument, "Restrict relation traversal seeds to this handle.")
         .Integer(McpResultHandleStore.ResultOffsetArgument, "Handle offset.", defaultValue: 0, minimum: 0)
         .Integer(McpResultHandleStore.ResultLimitArgument, "Handle limit.", minimum: 1, maximum: _limits.MaxFilterEvaluationSymbols)
+        .Boolean(ResolveUnregisteredSymbolsArgument, string.Empty)
         .String("symbol", "Symbol.")
         .String("entityId", "Entity ID.")
         .StringArray("relationTypes", "Rel types.", minItems: 1)
@@ -97,7 +100,16 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
         .Boolean("isRegistered", "Registered.")
         .String("id", "Query ID.")
         .Boolean("includePresets", "Presets.")
-        .Build();
+        .Build());
+
+    private static string OmitOptInDescription(string inputSchema)
+    {
+        // The optional field is documented in the tool resource. Do not spend catalog bytes on a
+        // redundant description, or shorten legacy discovery text (which is used for keyword matching).
+        JsonNode schema = JsonNode.Parse(inputSchema)!;
+        schema["properties"]![ResolveUnregisteredSymbolsArgument]!.AsObject().Remove("description");
+        return schema.ToJsonString();
+    }
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)
         => (await PrepareResultAsync(arguments, cancellationToken).ConfigureAwait(false)).CompleteDirectCall(cancellationToken);
@@ -121,6 +133,17 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
         if (mode is not ("relations" or "tags" or "entities" or "saved_queries"))
         {
             throw new ToolException(ToolErrorCodes.InvalidArgument, $"Unsupported mode '{mode}'.", "mode");
+        }
+
+        bool resolveUnregisteredSymbols = ToolArgs.Boolean(arguments, ResolveUnregisteredSymbolsArgument) ?? false;
+        if (resolveUnregisteredSymbols && (mode != "relations"
+            || ToolArgs.String(arguments, "symbol") is null
+            || ToolArgs.String(arguments, "entityId") is not null
+            || ToolArgs.String(arguments, McpResultHandleStore.SymbolsFromResultIdArgument) is not null))
+        {
+            throw new ToolException(ToolErrorCodes.InvalidArgument,
+                "Unregistered resolution requires a direct relation symbol, without an entity ID or input handle.",
+                ResolveUnregisteredSymbolsArgument);
         }
 
         long rawOffset = ReadInt64(arguments, "offset", 0);
@@ -168,7 +191,7 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
         }
 
         return await HandleRelationsAsync(arguments, offset, limit, asOf, layerScope, storeResult, inputHandle,
-            seedOffset, seedLimit, cancellationToken).ConfigureAwait(false);
+            seedOffset, seedLimit, resolveUnregisteredSymbols, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<string> HandleSavedQueriesAsync(JsonElement arguments, int offset, int limit, CancellationToken cancellationToken)
@@ -376,6 +399,7 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
         string? inputHandle,
         int seedOffset,
         int? seedLimit,
+        bool resolveUnregisteredSymbols,
         CancellationToken cancellationToken)
     {
         string? symbol = ToolArgs.String(arguments, "symbol");
@@ -493,6 +517,7 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
             {
                 AllowedSeedSymbols = seedSymbols,
                 StartIsCanonicalSymbol = symbol is not null,
+                ResolveUnregisteredSymbols = resolveUnregisteredSymbols,
                 RegisteredSymbols = storeResult ? registered : null,
             },
             cancellationToken).ConfigureAwait(false);

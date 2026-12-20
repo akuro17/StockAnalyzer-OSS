@@ -57,6 +57,7 @@ public sealed class SankeyPlotControl : Control, IDisposable
     private readonly SankeyDrawOperation _drawOperation;
     private long _lastLayoutRevision = -1;
     private Size _lastLayoutSize;
+    private double _lastMinVisibleBandWidth = double.NaN;
 
     public SankeyPlotControl()
     {
@@ -157,7 +158,8 @@ public sealed class SankeyPlotControl : Control, IDisposable
             return;
         }
 
-        if (_lastLayoutRevision == snapshot.Revision && _lastLayoutSize == size)
+        double minWidth = MinVisibleBandWidth;
+        if (_lastLayoutRevision == snapshot.Revision && _lastLayoutSize == size && _lastMinVisibleBandWidth.Equals(minWidth))
         {
             return;
         }
@@ -177,8 +179,6 @@ public sealed class SankeyPlotControl : Control, IDisposable
         {
             _cachedNodeCount = layoutResult.NodeCount;
             _cachedBandCount = layoutResult.BandCount;
-
-            double minWidth = MinVisibleBandWidth;
 
             // Pre-cache node label strings with InvariantCulture to avoid allocations in RenderSkia
             for (int i = 0; i < _cachedNodeCount; i++)
@@ -227,6 +227,7 @@ public sealed class SankeyPlotControl : Control, IDisposable
 
         _lastLayoutRevision = snapshot.Revision;
         _lastLayoutSize = size;
+        _lastMinVisibleBandWidth = minWidth;
     }
 
     public override void Render(DrawingContext context)

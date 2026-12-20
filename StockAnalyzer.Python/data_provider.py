@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from enum import Enum
 
 from symbol_validator import canonicalize_ticker
+from yahoo_cooldown import (WORKER_YAHOO_COOLDOWN, exception_429_responses,
+                            OBSERVED_MESSAGE, LIFETIME_MESSAGE)
 
 # Conditional Import for yfinance (Local/Desktop only)
 try:
@@ -50,7 +52,14 @@ SA_WARN_MAX_MESSAGE_CHARS = 256
 WARN_CODE_YAHOO_RATE_LIMIT = "YAHOO_RATE_LIMIT"
 WARN_CODE_YAHOO_TIMEOUT = "YAHOO_TIMEOUT"
 WARN_CODE_YAHOO_EMPTY_AFTER_RETRY = "YAHOO_EMPTY_AFTER_RETRY"
-_RATE_LIMIT_TOKENS = ("429", "too many requests", "rate limit", "ratelimit")
+# A bare number can be a duration, price or identifier, not an HTTP status.
+_RATE_LIMIT_TEXT = re.compile(
+    r"\b(?:HTTP(?:/[0-9.]+)?\s+(?:Error\s+)?429|(?:status(?:[ _-]code)?|response[ _-]code)\s*[:=]?\s*429|"
+    r"429\s+(?:client error|too many requests|rate[ _-]?limit(?:ed|ing)?)|"
+    r"too many requests|rate[ _-]?limit(?:ed|ing)?|YFRateLimitError)\b",
+    re.IGNORECASE,
+)
+_SANITIZED_VENDOR_RATE_LIMIT = "Yahoo Finance rate limit (HTTP 429); vendor log details suppressed."
 _TIMEOUT_TOKENS = ("timed out", "timeout")
 
 
@@ -65,8 +74,7 @@ def _emit_sa_warn(code: str, symbol: str, message: str) -> None:
 
 
 def _text_indicates_rate_limit(text: str) -> bool:
-    lowered = text.lower()
-    return any(tok in lowered for tok in _RATE_LIMIT_TOKENS)
+    return _RATE_LIMIT_TEXT.search(text) is not None
 
 
 def _text_indicates_timeout(text: str) -> bool:
@@ -83,16 +91,28 @@ def _iter_exception_chain(exc: BaseException):
         cur = cur.__cause__ if cur.__cause__ is not None else cur.__context__
 
 
-def _is_rate_limit_exception(exc: BaseException) -> bool:
-    for err in _iter_exception_chain(exc):
-        if type(err).__name__ == "YFRateLimitError":
-            return True
-        resp = getattr(err, "response", None)
-        if getattr(resp, "status_code", None) == 429:
-            return True
-        if _text_indicates_rate_limit(str(err)):
-            return True
-    return False
+class _YahooRateLimitFailure(Exception):
+    """Sanitized observed rate limit or refused admission (never observe twice)."""
+
+
+def _rate_limit_detail(error=None):
+    if isinstance(error, _YahooRateLimitFailure):
+        return str(error)
+    return WORKER_YAHOO_COOLDOWN.observe_rate_limit(error)
+
+
+def _require_yahoo_admission():
+    reason = WORKER_YAHOO_COOLDOWN.blocked_reason()
+    if reason is not None:
+        raise _YahooRateLimitFailure(reason)
+
+
+def _is_rate_limit_exception(exc: BaseException, responses=None) -> bool:
+    if responses is None:
+        responses = exception_429_responses(exc)
+    return (isinstance(exc, _YahooRateLimitFailure) or any(response is not None for response in responses) or
+            any(type(err).__name__ == "YFRateLimitError" or _text_indicates_rate_limit(str(err))
+                for err in _iter_exception_chain(exc)))
 
 
 def _is_timeout_exception(exc: BaseException) -> bool:
@@ -104,71 +124,366 @@ def _is_timeout_exception(exc: BaseException) -> bool:
     return False
 
 
-class _ThreadScopedLogHandler(logging.Handler):
-    """Captures log messages emitted on the owning thread only."""
+class _YahooObservation:
+    """Private retained identity; outcome is assigned once after out-of-lock parsing."""
 
-    def __init__(self, thread_id: int):
-        super().__init__(level=logging.DEBUG)
-        self._thread_id = thread_id
-        self.messages: list[str] = []
+    def __init__(self, response, gate):
+        self.response = response  # Keep id valid; never call vendor equality/hash.
+        self.gate = gate
+        self.owners = set()
+        self.attributed = set()
+        self.pending = True
+        self.outcome = None
+        self.reason = OBSERVED_MESSAGE
 
-    def emit(self, record: logging.LogRecord) -> None:
-        if record.thread == self._thread_id:
-            try:
-                self.messages.append(record.getMessage())
-            except Exception:
-                self.messages.append(str(record.msg))
+
+class _YahooSharedObservation:
+    """Raw shared-slot provenance, not yet an actionable rate-limit observation."""
+
+    def __init__(self, source, value, participants, gate):
+        self.source, self.value = source, value
+        self.participants = tuple(participants)
+        self.owner = participants[0] if len(participants) == 1 else None
+        self.gate = gate
+        self.accepted = False
+
+    def finish_acceptance(self):
+        self.accepted = True
+        # The capture's receipt retains only the source/value, not other owners.
+        self.participants = ()
+        self.owner = None
 
 
 class _YfinanceFailureCapture:
-    """Context manager capturing thread-scoped yfinance log records and fresh yf.shared._ERRORS entries."""
+    """One admitted operation and the shared, bounded observation linearization boundary."""
 
-    def __init__(self, yf_module, symbols):
+    _lock = threading.Lock()
+    _active = set()
+    _observations = {}
+    _thread = threading.local()
+    _previous_factory = None
+    _factory = None
+
+    def __init__(self, yf_module, symbol):
         self._yf_module = yf_module
-        self._symbols = [s for s in symbols if s]
-        self._handler = None
-        self._yf_logger = logging.getLogger("yfinance")
+        self._symbol = symbol
+        self._messages = []
+        self._shared_messages = []
+        self._shared_samples = []
+        self._shared_faults = []
+        self._inherited_shared = None
+        self._records = {}
+        self._reason = None
+        self._finite_evidence = False
+
+    def _mark_failed(self, reason):
+        if self._reason != LIFETIME_MESSAGE:
+            self._reason = reason
+
+    @classmethod
+    def _release_record(cls, record):
+        if not record.pending and not record.owners:
+            cls._observations.pop(id(record.response), None)
+
+    @classmethod
+    def _accept(cls, responses, owner=None, *, factory=None, shared=None):
+        """Accept under one N/owner/evidence snapshot; parse concrete claims outside locks."""
+        claims = []
+        with cls._lock:
+            receipt, text = shared if shared is not None else (None, None)
+            if receipt is not None:
+                if receipt.accepted:
+                    return
+                # Collection retained provenance only. This is the acceptance
+                # point of a now recognized 429: use current N/live/evidence, not
+                # the cardinality or finite rights before slow formatting.
+                owner = receipt.owner if receipt.owner in cls._active else None
+                active = tuple(cls._active)
+                gate = receipt.gate
+            else:
+                if factory is not None and cls._factory is not factory:
+                    return
+                if not cls._active or (owner is not None and owner not in cls._active):
+                    return
+                active = tuple(cls._active)
+                gate = WORKER_YAHOO_COOLDOWN
+                if owner is None:
+                    stack = getattr(cls._thread, "stack", ())
+                    owner = stack[-1] if stack and stack[-1] in cls._active else None
+            if owner is None:
+                linked = set()
+                for response in responses:
+                    record = cls._observations.get(id(response))
+                    if record is not None and record.response is response:
+                        linked.update(record.attributed & cls._active)
+                if receipt is not None:
+                    linked.intersection_update(receipt.participants)
+                if len(linked) == 1:
+                    owner = next(iter(linked))
+                elif receipt is None and len(active) == 1:
+                    owner = active[0]
+            live_owner = owner if owner in cls._active else None
+            if receipt is not None and live_owner is not None:
+                live_owner._shared_messages.append((receipt.source, receipt.value, text))
+            # An inaccessible component is never eligible response-less text.
+            if not responses or any(response is None for response in responses):
+                eligible = (not responses and live_owner is not None and
+                            len(active) == 1 and live_owner._finite_evidence)
+                reason = OBSERVED_MESSAGE if eligible else gate._block_for_worker_lifetime()
+                if live_owner is not None:
+                    live_owner._mark_failed(reason)
+            for response in responses:
+                if response is None:
+                    continue
+                record = cls._observations.get(id(response))
+                first_claim = record is None or record.response is not response
+                if first_claim:
+                    record = _YahooObservation(response, gate)
+                    cls._observations[id(response)] = record
+                    record.gate._begin_observation()
+                    claims.append(record)
+                    # Eligibility/retention is frozen at first acceptance. A
+                    # later replay cannot graft a new capture onto this record.
+                    retained = ((owner,) if owner is not None else
+                                (receipt.participants if receipt is not None else active))
+                    for capture in retained:
+                        if capture in cls._active:
+                            record.owners.add(capture)
+                            capture._records[id(response)] = record
+                if live_owner is not None:
+                    # Actual linkage fails this operation even if it was admitted
+                    # later, but cannot confer old evidence/A/retention rights.
+                    live_owner._mark_failed(record.reason)
+                    if live_owner in record.owners:
+                        record.attributed.add(live_owner)
+                        if record.outcome is not None and record.outcome[2] is not None:
+                            live_owner._finite_evidence = True
+            if receipt is not None:
+                # Only recognized concrete claims reserve admission. Raw shared
+                # data and ordinary formatting never create a cooldown barrier.
+                receipt.finish_acceptance()
+        try:
+            for record in claims:
+                outcome = None
+                try:
+                    outcome = record.gate._read_observation((record.response,))
+                finally:
+                    with cls._lock:
+                        cls._publish(record, outcome)
+        finally:
+            with cls._lock:
+                for record in claims:
+                    if record.pending:
+                        cls._publish(record, None)
+
+    @classmethod
+    def _publish(cls, record, outcome):
+        record.outcome = outcome
+        record.reason = record.gate._finish_observation(outcome)
+        record.pending = False
+        for capture in record.attributed & cls._active:
+            capture._mark_failed(record.reason)
+            if outcome is not None and outcome[2] is not None:
+                capture._finite_evidence = True
+        cls._release_record(record)
+
+    @classmethod
+    def _install_log_factory(cls):
+        previous = logging.getLogRecordFactory()
+
+        def factory(*args, **kwargs):
+            # A callback already entered in this generation must still redact
+            # its record if formatting finishes after cleanup. New stale calls
+            # stay inert and cannot acquire a newer generation's policy rights.
+            with cls._lock:
+                entered_current = cls._factory is factory and bool(cls._active)
+            record = previous(*args, **kwargs)
+            if not entered_current or not (record.name == "yfinance" or record.name.startswith("yfinance.")):
+                return record
+            try:
+                message = record.getMessage()
+            except Exception:
+                message = str(record.msg)
+            error = record.exc_info[1] if record.exc_info else None
+            responses = exception_429_responses(error)
+            rate_limit = _text_indicates_rate_limit(message) or _is_rate_limit_exception(error, responses)
+            if not rate_limit:
+                with cls._lock:
+                    stack = getattr(cls._thread, "stack", ())
+                    if cls._factory is factory and stack and stack[-1] in cls._active:
+                        stack[-1]._messages.append(message)
+                return record
+            # No handlers/header getters run while capture state is locked.
+            # A delegated obsolete factory remains inert for later generations.
+            record.msg, record.args = _SANITIZED_VENDOR_RATE_LIMIT, ()
+            record.exc_info = record.exc_text = record.stack_info = None
+            cls._accept(responses, factory=factory)
+            return record
+
+        cls._previous_factory, cls._factory = previous, factory
+        logging.setLogRecordFactory(factory)
+
+    def complete_rate_limit(self, error, responses, shared_rate_limit):
+        prior_failure = str(error) if isinstance(error, _YahooRateLimitFailure) else None
+        if prior_failure is None and _is_rate_limit_exception(error, responses):
+            self._accept(responses, self)
+        with self._lock:
+            # Terminal decision and loss of attribution rights are one atomic
+            # boundary. No child can fail a still-live owner after we chose success.
+            reason = self._reason or prior_failure
+            fault = self._shared_faults[0] if reason is None and self._shared_faults else None
+            self._close_locked()
+        if fault is not None:
+            raise fault
+        return reason
+
+    def _shared_errors(self):
+        errors = getattr(getattr(self._yf_module, "shared", None), "_ERRORS", None)
+        return errors if isinstance(errors, dict) else None
+
+    @classmethod
+    def _collect_shared_locked(cls, source, captures):
+        """Retain raw slots/provenance before unlocking; classification stays outside."""
+        if source is None:
+            return []
+        groups = {}
+        for capture in captures:
+            value = source.get(capture._symbol)
+            prior = capture._inherited_shared
+            if value is not None and not (prior is not None and prior[0] is source and prior[1] is value):
+                if capture._symbol not in groups:
+                    groups[capture._symbol] = (value, [])
+                groups[capture._symbol][1].append(capture)
+        tasks = []
+        for value, participants in groups.values():
+            receipt = next((sample for capture in participants for sample in capture._shared_samples
+                            if sample.source is source and sample.value is value), None)
+            if receipt is None:
+                receipt = _YahooSharedObservation(source, value, participants, WORKER_YAHOO_COOLDOWN)
+                for capture in participants:
+                    capture._shared_samples.append(receipt)
+            if not receipt.accepted:
+                tasks.append((participants[0], receipt))
+        return tasks
+
+    def _sample_shared(self, receipt):
+        with self._lock:
+            if receipt.accepted:
+                return
+        # Keep the canonical detector's cause/context semantics. If formatting
+        # one member fails, a genuine signal on another member still counts.
+        value = receipt.value
+        responses = exception_429_responses(value) if isinstance(value, BaseException) else ()
+        explicit_rate_limit = False
+        if isinstance(value, BaseException):
+            for error in _iter_exception_chain(value):
+                try:
+                    explicit_rate_limit = _is_rate_limit_exception(error, responses)
+                    break  # A completed canonical scan already covered the remaining chain.
+                except Exception:
+                    continue  # Only unsafe formatting failed; examine the next real member.
+        try:
+            text = _SANITIZED_VENDOR_RATE_LIMIT if explicit_rate_limit else str(value)
+        except Exception as fault:
+            with self._lock:
+                if not receipt.accepted:
+                    # The sampler may be a different operation. Keep an ordinary
+                    # formatting failure with the original slot participants only,
+                    # never abort that unrelated sampler or invent a rate limit.
+                    for capture in receipt.participants:
+                        if capture in self._active:
+                            capture._shared_faults.append(fault)
+                    receipt.finish_acceptance()
+            return
+        is_rate_limit = explicit_rate_limit or _text_indicates_rate_limit(text)
+        if is_rate_limit:
+            self._accept(responses, shared=(receipt, text))
+        else:
+            with self._lock:
+                if not receipt.accepted:
+                    for capture in receipt.participants:
+                        if capture in self._active:
+                            capture._shared_messages.append((receipt.source, receipt.value, text))
+                    receipt.finish_acceptance()
 
     def __enter__(self):
-        shared = getattr(self._yf_module, "shared", None)
-        shared_errors = getattr(shared, "_ERRORS", None)
-        if isinstance(shared_errors, dict):
-            for sym in self._symbols:
-                shared_errors.pop(sym, None)
-
-        self._handler = _ThreadScopedLogHandler(threading.get_ident())
-        self._yf_logger.addHandler(self._handler)
+        with self._lock:
+            _require_yahoo_admission()
+            errors = self._shared_errors()
+            earlier = [capture for capture in self._active if capture._yf_module is self._yf_module]
+            overlapping = any(capture._symbol == self._symbol for capture in earlier)
+            if errors is not None and overlapping:
+                self._inherited_shared = (errors, errors.get(self._symbol))
+            if errors is not None and not overlapping:
+                errors.pop(self._symbol, None)
+            if not self._active:
+                self._install_log_factory()
+            self._active.add(self)  # Start linearization; admitted work may finish.
+            stack = getattr(self._thread, "stack", None)
+            if stack is None:
+                stack = self._thread.stack = []
+            stack.append(self)
+            # Evidence already visible for earlier captures is not made ambiguous
+            # by this new same-symbol admission, nor lost on later map reset.
+            samples = self._collect_shared_locked(errors, earlier)
+        try:
+            for capture, receipt in samples:
+                capture._sample_shared(receipt)
+        except BaseException:
+            self.__exit__(*sys.exc_info())
+            raise
         return self
 
+    def _close_locked(self):
+        cls = type(self)
+        if self not in self._active:
+            return
+        self._thread.stack.pop()
+        self._active.remove(self)
+        for record in self._records.values():
+            record.owners.discard(self)
+            record.attributed.discard(self)
+            cls._release_record(record)
+        self._records.clear()
+        self._shared_messages.clear()
+        self._shared_samples.clear()
+        self._shared_faults.clear()
+        self._inherited_shared = None
+        self._messages.clear()
+        self._finite_evidence = False
+        if not self._active:
+            if logging.getLogRecordFactory() is cls._factory:
+                logging.setLogRecordFactory(cls._previous_factory)
+            cls._previous_factory = cls._factory = None
+
     def __exit__(self, exc_type, exc_val, exc_tb):
-        if self._handler is not None:
-            self._yf_logger.removeHandler(self._handler)
+        with self._lock:
+            self._close_locked()
         return False
 
-    def has_provider_error(self) -> bool:
-        shared = getattr(self._yf_module, "shared", None)
-        errors = getattr(shared, "_ERRORS", None)
-        return isinstance(errors, dict) and any(errors.get(symbol) is not None for symbol in self._symbols)
-
-    def inspect(self) -> tuple[bool, bool, str]:
-        candidates: list[str] = []
-        if self._handler is not None:
-            candidates.extend(self._handler.messages)
-
-        shared = getattr(self._yf_module, "shared", None)
-        shared_errors = getattr(shared, "_ERRORS", None)
-        if isinstance(shared_errors, dict):
-            for sym in self._symbols:
-                if sym in shared_errors and shared_errors[sym] is not None:
-                    candidates.append(str(shared_errors[sym]))
-
-        for text in candidates:
-            if _text_indicates_rate_limit(text):
-                return True, False, text
+    def inspect(self):
+        with self._lock:
+            errors = self._shared_errors()
+            captures = [capture for capture in self._active if capture._yf_module is self._yf_module]
+            samples = self._collect_shared_locked(errors, captures)
+            seen = {id(receipt) for _, receipt in samples}
+            samples.extend((self, receipt) for receipt in self._shared_samples
+                           if not receipt.accepted and id(receipt) not in seen)
+        for capture, receipt in samples:
+            capture._sample_shared(receipt)
+        with self._lock:
+            shared_messages = tuple(text for _, _, text in self._shared_messages)
+            candidates = self._messages + list(shared_messages)
+            hit_rate_limit = self._reason is not None
+            fault = self._shared_faults[0] if not hit_rate_limit and self._shared_faults else None
+        if fault is not None:
+            raise fault
+        if hit_rate_limit:
+            return True, False, _SANITIZED_VENDOR_RATE_LIMIT, bool(shared_messages)
         for text in candidates:
             if _text_indicates_timeout(text):
-                return False, True, text
-        return False, False, (candidates[0] if candidates else "")
+                return False, True, text, bool(shared_messages)
+        return False, False, (candidates[0] if candidates else ""), bool(shared_messages)
 
 
 def prepare_provider_symbols(symbol: str) -> tuple[str, str]:
@@ -231,34 +546,37 @@ class StockDataProvider:
         return self._get_from_yfinance(symbol, start_ts, end_ts, delay, is_latest, vendor_write=True)
 
 
+    def _yahoo_operation(self, request_symbol, operation, *, details=False):
+        """Admit and capture exactly one app-level vendor operation."""
+        with _YfinanceFailureCapture(self.yf, request_symbol) as capture:
+            result = error = None
+            try:
+                result = operation()
+            except Exception as exc:
+                error = exc
+            hit_rate_limit, logged_timeout, detail, provider_error = capture.inspect()
+            responses = exception_429_responses(error)
+            reason = capture.complete_rate_limit(error, responses, hit_rate_limit)
+            if reason is not None:
+                raise _YahooRateLimitFailure(reason) from None
+            if details:
+                hit_timeout = logged_timeout or (error is not None and _is_timeout_exception(error))
+                return result, error, hit_timeout, detail, provider_error
+            if error is not None:
+                raise error
+            return result
+
     def _download(self, request_symbol, start_ts, start_date, end_date, is_latest, auto_adjust):
-        """One yfinance download in the request shape of the caller (full history, from a date, or a date window)."""
+        """One admitted yfinance call in the request shape of the caller."""
         if start_ts == WHOLE_HISTORY_START_TS:
-            return self.yf.download(
-                request_symbol,
-                period="max",
-                progress=False,
-                auto_adjust=auto_adjust,
-                actions=True,
-                timeout=DEFAULT_REQUEST_TIMEOUT_SECONDS,
-            )
-        if is_latest:
-            return self.yf.download(
-                request_symbol,
-                start=start_date,
-                progress=False,
-                auto_adjust=auto_adjust,
-                actions=True,
-                timeout=DEFAULT_REQUEST_TIMEOUT_SECONDS,
-            )
+            date_args = {"period": "max"}
+        elif is_latest:
+            date_args = {"start": start_date}
+        else:
+            date_args = {"start": start_date, "end": end_date}
         return self.yf.download(
-            request_symbol,
-            start=start_date,
-            end=end_date,
-            progress=False,
-            auto_adjust=auto_adjust,
-            actions=True,
-            timeout=DEFAULT_REQUEST_TIMEOUT_SECONDS,
+            request_symbol, progress=False, auto_adjust=auto_adjust, actions=True,
+            timeout=DEFAULT_REQUEST_TIMEOUT_SECONDS, **date_args,
         )
 
     @staticmethod
@@ -281,28 +599,21 @@ class StockDataProvider:
             return MAX_DELAY_SECONDS
         return delay_val
 
-    def _run_download_attempt(self, symbol, request_symbol, start_ts, start_date, end_date, is_latest, auto_adjust):
-        """Execute one _download under _YfinanceFailureCapture, returning (df, is_rate_limit, is_timeout, detail, structured_provider_error)."""
-        with _YfinanceFailureCapture(self.yf, (request_symbol,)) as capture:
-            try:
-                df = self._download(request_symbol, start_ts, start_date, end_date, is_latest, auto_adjust)
-            except Exception as e:
-                cap_rl, cap_to, cap_detail = capture.inspect()
-                if _is_rate_limit_exception(e) or cap_rl:
-                    detail = str(e) or cap_detail or "HTTP 429 Too Many Requests"
-                    return None, True, False, detail, True
-                if _is_timeout_exception(e) or cap_to:
-                    detail = str(e) or cap_detail or "Request timed out"
-                    return None, False, True, detail, True
-                raise
-
-            cap_rl, cap_to, cap_detail = capture.inspect()
-            if df is None or df.empty:
-                if cap_rl:
-                    return df, True, False, cap_detail or "HTTP 429 Too Many Requests", True
-                if cap_to:
-                    return df, False, True, cap_detail or "Request timed out", True
-            return df, False, False, cap_detail, capture.has_provider_error()
+    def _run_download_attempt(self, request_symbol, start_ts, start_date, end_date, is_latest, auto_adjust):
+        """Return (frame, is_rate_limit, is_timeout, detail, structured_provider_error)."""
+        try:
+            frame, error, hit_timeout, detail, provider_error = self._yahoo_operation(
+                request_symbol,
+                lambda: self._download(request_symbol, start_ts, start_date, end_date, is_latest, auto_adjust),
+                details=True,
+            )
+        except _YahooRateLimitFailure as exc:
+            return None, True, False, str(exc), True
+        if hit_timeout and (error is not None or frame is None or frame.empty):
+            return frame, False, True, str(error or "") or detail or "Request timed out", True
+        if error is not None:
+            raise error
+        return frame, False, False, detail, provider_error
 
     def _get_from_yfinance(self, symbol, start_ts, end_ts, delay=None, is_latest=False, auto_adjust=False, *, vendor_write=False):
         if not self.yf:
@@ -327,6 +638,11 @@ class StockDataProvider:
         end_date = datetime.datetime.fromtimestamp(end_ts, tz=datetime.timezone.utc).astimezone(tz).strftime('%Y-%m-%d')
         
         logging.info(f"Fetching data for {symbol} (Yahoo: {yf_symbol}) from {start_date} to {end_date} (TZ: {market_tz})...")
+
+        blocked = WORKER_YAHOO_COOLDOWN.blocked_reason()
+        if blocked is not None:
+            _emit_sa_warn(WARN_CODE_YAHOO_RATE_LIMIT, symbol, blocked)
+            return DailyVendorFetchResult(DailyVendorFetchStatus.INCOMPLETE, reason="RateLimit") if vendor_write else None
 
         # Validate caller delay before sleeping (0.0 or invalid skips sleep).
         sleep_time = self._validate_request_delay(symbol, delay)
@@ -366,7 +682,7 @@ class StockDataProvider:
         for attempt in range(3):
             try:
                 df_raw, hit_rate_limit, hit_timeout, detail, provider_error = self._run_download_attempt(
-                    symbol, yf_symbol, start_ts, start_date, end_date, is_latest, auto_adjust
+                    yf_symbol, start_ts, start_date, end_date, is_latest, auto_adjust
                 )
                 record_attempt(df_raw, hit_rate_limit, hit_timeout, provider_error)
                 if hit_rate_limit:
@@ -383,6 +699,10 @@ class StockDataProvider:
                 logging.warning(f"yfinance download attempt {attempt + 1} failed for {symbol}: {e}")
             
             if attempt < 2:
+                blocked = WORKER_YAHOO_COOLDOWN.blocked_reason()
+                if blocked is not None:
+                    _emit_sa_warn(WARN_CODE_YAHOO_RATE_LIMIT, symbol, blocked)
+                    return incomplete("RateLimit")
                 backoff_seconds = min(10.0, 2.0 * (2 ** attempt) * random.uniform(0.8, 1.2))
                 time.sleep(backoff_seconds)
         
@@ -393,7 +713,7 @@ class StockDataProvider:
             logging.info(f"Empty data for {yf_symbol}, retrying once with the original spelling: {symbol}")
             try:
                 df_raw, hit_rate_limit, hit_timeout, detail, provider_error = self._run_download_attempt(
-                    symbol, symbol, start_ts, start_date, end_date, is_latest, auto_adjust
+                    symbol, start_ts, start_date, end_date, is_latest, auto_adjust
                 )
                 record_attempt(df_raw, hit_rate_limit, hit_timeout, provider_error)
                 if hit_rate_limit:
@@ -414,7 +734,7 @@ class StockDataProvider:
                 logging.info(f"Empty data for {symbol}, retrying as index: {index_symbol}")
                 try:
                     df_raw, hit_rate_limit, hit_timeout, detail, provider_error = self._run_download_attempt(
-                        symbol, index_symbol, start_ts, start_date, end_date, is_latest, auto_adjust
+                        index_symbol, start_ts, start_date, end_date, is_latest, auto_adjust
                     )
                     record_attempt(df_raw, hit_rate_limit, hit_timeout, provider_error)
                     if hit_rate_limit:
@@ -550,150 +870,90 @@ class StockDataProvider:
             # Normalize symbol
             symbol, yf_symbol = prepare_provider_symbols(symbol)
             res["providerSymbol"] = yf_symbol
-            ticker = self.yf.Ticker(yf_symbol)
+            ticker = self._yahoo_operation(yf_symbol, lambda: self.yf.Ticker(yf_symbol))
 
-            # 1. Fetch info first (single round-trip).
-            # If info is empty/missing shortName, retry original hyphen spelling once (D-08-8d = C), then ^ index fallback.
-            # On HTTP 429 rate-limit anywhere in metadata lookup, block all fallbacks and return immediately.
-            info = {}
-            with _YfinanceFailureCapture(self.yf, (yf_symbol,)) as cap:
-                try:
-                    info = ticker.info or {}
-                except Exception as e:
-                    cap_rl, cap_to, cap_detail = cap.inspect()
-                    if _is_rate_limit_exception(e) or cap_rl:
-                        detail = str(e) or cap_detail or "HTTP 429"
-                        logging.warning(f"Ticker info rate limited for {symbol}: {detail}")
-                        _emit_sa_warn(WARN_CODE_YAHOO_RATE_LIMIT, symbol, f"Yahoo Finance rate limit (HTTP 429): {detail}")
-                        res["message"] = "Rate limited (HTTP 429)"
-                        return res
-                    if _is_timeout_exception(e) or cap_to:
-                        _emit_sa_warn(WARN_CODE_YAHOO_TIMEOUT, symbol, str(e) or cap_detail or "Metadata info timed out")
-                    logging.warning(f"Ticker info fetch failed for {symbol}: {e}")
-                else:
-                    cap_rl, cap_to, cap_detail = cap.inspect()
-                    if cap_rl:
-                        logging.warning(f"Ticker info rate limited for {symbol}: {cap_detail}")
-                        _emit_sa_warn(WARN_CODE_YAHOO_RATE_LIMIT, symbol, f"Yahoo Finance rate limit (HTTP 429): {cap_detail}")
-                        res["message"] = "Rate limited (HTTP 429)"
-                        return res
-                    if cap_to and not info:
-                        _emit_sa_warn(WARN_CODE_YAHOO_TIMEOUT, symbol, cap_detail or "Metadata info timed out")
+            # Fetch info first, then preserve the original spelling and index fallbacks.
+            info, error, hit_timeout, detail, _ = self._yahoo_operation(yf_symbol, lambda: ticker.info, details=True)
+            if hit_timeout and (error is not None or not info):
+                _emit_sa_warn(WARN_CODE_YAHOO_TIMEOUT, symbol, str(error or "") or detail or "Metadata info timed out")
+            if error is not None:
+                logging.warning(f"Ticker info fetch failed for {symbol}: {error}")
+            info = info or {}
 
             if not info.get("shortName") and should_retry_original_spelling(symbol, yf_symbol):
                 logging.info(f"No shortName for {yf_symbol}, retrying once with the original spelling: {symbol}")
-                _orig_ticker = self.yf.Ticker(symbol)
-                _orig_info = {}
-                with _YfinanceFailureCapture(self.yf, (symbol,)) as cap:
-                    try:
-                        _orig_info = _orig_ticker.info or {}
-                    except Exception as e:
-                        cap_rl, _, cap_detail = cap.inspect()
-                        if _is_rate_limit_exception(e) or cap_rl:
-                            detail = str(e) or cap_detail or "HTTP 429"
-                            logging.warning(f"Original-spelling metadata rate limited for {symbol}: {detail}")
-                            _emit_sa_warn(WARN_CODE_YAHOO_RATE_LIMIT, symbol, f"Yahoo Finance rate limit (HTTP 429): {detail}")
-                            res["message"] = "Rate limited (HTTP 429)"
-                            return res
-                        logging.warning(f"Original-spelling retry info fetch failed for {symbol}: {e}")
-                    else:
-                        cap_rl, _, cap_detail = cap.inspect()
-                        if cap_rl:
-                            logging.warning(f"Original-spelling metadata rate limited for {symbol}: {cap_detail}")
-                            _emit_sa_warn(WARN_CODE_YAHOO_RATE_LIMIT, symbol, f"Yahoo Finance rate limit (HTTP 429): {cap_detail}")
-                            res["message"] = "Rate limited (HTTP 429)"
-                            return res
-                if _orig_info.get("shortName"):
-                    ticker = _orig_ticker
-                    info = _orig_info
+                orig_ticker = self._yahoo_operation(symbol, lambda: self.yf.Ticker(symbol))
+                try:
+                    orig_info = self._yahoo_operation(symbol, lambda: orig_ticker.info) or {}
+                except _YahooRateLimitFailure:
+                    raise
+                except Exception as exc:
+                    logging.warning(f"Original-spelling retry info fetch failed for {symbol}: {exc}")
+                    orig_info = {}
+                if orig_info.get("shortName"):
+                    ticker = orig_ticker
+                    info = orig_info
                     res["providerSymbol"] = symbol
 
             if not info.get("shortName") and not yf_symbol.startswith("^"):
-                _index_sym = "^" + yf_symbol
-                logging.info(f"No shortName for {symbol}, retrying as index: {_index_sym}")
-                _index_ticker = self.yf.Ticker(_index_sym)
-                _index_info = {}
-                with _YfinanceFailureCapture(self.yf, (_index_sym,)) as cap:
-                    try:
-                        _index_info = _index_ticker.info or {}
-                    except Exception as e:
-                        cap_rl, _, cap_detail = cap.inspect()
-                        if _is_rate_limit_exception(e) or cap_rl:
-                            detail = str(e) or cap_detail or "HTTP 429"
-                            logging.warning(f"Index metadata rate limited for {_index_sym}: {detail}")
-                            _emit_sa_warn(WARN_CODE_YAHOO_RATE_LIMIT, symbol, f"Yahoo Finance rate limit (HTTP 429): {detail}")
-                            res["message"] = "Rate limited (HTTP 429)"
-                            return res
-                        logging.warning(f"Index retry info fetch failed for {_index_sym}: {e}")
-                    else:
-                        cap_rl, _, cap_detail = cap.inspect()
-                        if cap_rl:
-                            logging.warning(f"Index metadata rate limited for {_index_sym}: {cap_detail}")
-                            _emit_sa_warn(WARN_CODE_YAHOO_RATE_LIMIT, symbol, f"Yahoo Finance rate limit (HTTP 429): {cap_detail}")
-                            res["message"] = "Rate limited (HTTP 429)"
-                            return res
-                if _index_info.get("shortName"):
-                    ticker = _index_ticker
-                    info = _index_info
-                    res["resolvedAsIndex"] = True
-                    res["providerSymbol"] = _index_sym
-                    logging.warning(f"Resolved {symbol} metadata via index fallback: using {_index_sym}")
-
-            # 2. Fetch Price Snapshot (Priority: fast_info > info)
-            active_sym = res["providerSymbol"] or yf_symbol
-            with _YfinanceFailureCapture(self.yf, (active_sym,)) as cap:
+                index_symbol = "^" + yf_symbol
+                logging.info(f"No shortName for {symbol}, retrying as index: {index_symbol}")
+                index_ticker = self._yahoo_operation(index_symbol, lambda: self.yf.Ticker(index_symbol))
                 try:
-                    res["currentPrice"] = ticker.fast_info.get("last_price") or ticker.fast_info.get("lastPrice")
-                    res["lastClose"] = ticker.fast_info.get("regularMarketPreviousClose") or getattr(ticker.fast_info, "regular_market_previous_close", None)
-                except Exception as e:
-                    cap_rl, _, cap_detail = cap.inspect()
-                    if _is_rate_limit_exception(e) or cap_rl:
-                        detail = str(e) or cap_detail or "HTTP 429"
-                        logging.warning(f"fast_info rate limited for {symbol}: {detail}")
-                        _emit_sa_warn(WARN_CODE_YAHOO_RATE_LIMIT, symbol, f"Yahoo Finance rate limit (HTTP 429): {detail}")
-                        res["message"] = "Rate limited (HTTP 429)"
-                        return res
-                    logging.debug(f"fast_info fetch failed for {symbol}: {e}")
-                else:
-                    cap_rl, _, cap_detail = cap.inspect()
-                    if cap_rl:
-                        logging.warning(f"fast_info rate limited for {symbol}: {cap_detail}")
-                        _emit_sa_warn(WARN_CODE_YAHOO_RATE_LIMIT, symbol, f"Yahoo Finance rate limit (HTTP 429): {cap_detail}")
-                        res["message"] = "Rate limited (HTTP 429)"
-                        return res
+                    index_info = self._yahoo_operation(index_symbol, lambda: index_ticker.info) or {}
+                except _YahooRateLimitFailure:
+                    raise
+                except Exception as exc:
+                    logging.warning(f"Index retry info fetch failed for {index_symbol}: {exc}")
+                    index_info = {}
+                if index_info.get("shortName"):
+                    ticker = index_ticker
+                    info = index_info
+                    res["resolvedAsIndex"] = True
+                    res["providerSymbol"] = index_symbol
+                    logging.warning(f"Resolved {symbol} metadata via index fallback: using {index_symbol}")
 
-            # Fallback to history if fast_info fails or returns None
+            # Price snapshot: each lazy access can make its own vendor request.
+            active_sym = res["providerSymbol"] or yf_symbol
+            try:
+                res["currentPrice"] = (
+                    self._yahoo_operation(active_sym, lambda: ticker.fast_info.get("last_price"))
+                    or self._yahoo_operation(active_sym, lambda: ticker.fast_info.get("lastPrice"))
+                )
+                res["lastClose"] = (
+                    self._yahoo_operation(active_sym, lambda: ticker.fast_info.get("regularMarketPreviousClose"))
+                    or self._yahoo_operation(active_sym, lambda: getattr(ticker.fast_info, "regular_market_previous_close", None))
+                )
+            except _YahooRateLimitFailure:
+                raise
+            except Exception as exc:
+                logging.debug(f"fast_info fetch failed for {symbol}: {exc}")
+
             if res["currentPrice"] is None or res["lastClose"] is None:
-                with _YfinanceFailureCapture(self.yf, (active_sym,)) as cap:
-                    try:
-                        hist = ticker.history(period="5d", auto_adjust=False, timeout=DEFAULT_REQUEST_TIMEOUT_SECONDS)
-                        cap_rl, cap_to, cap_detail = cap.inspect()
-                        if cap_rl:
-                            logging.warning(f"History fallback rate limited for {symbol}: {cap_detail}")
-                            _emit_sa_warn(WARN_CODE_YAHOO_RATE_LIMIT, symbol, f"Yahoo Finance rate limit (HTTP 429): {cap_detail}")
-                            res["message"] = "Rate limited (HTTP 429)"
-                            return res
-                        if hist is not None and not hist.empty:
-                            if isinstance(hist.columns, pd.MultiIndex):
-                                hist.columns = hist.columns.droplevel(1)
-                            if res["currentPrice"] is None:
-                                res["currentPrice"] = float(hist["Close"].iloc[-1])
-                            if res["lastClose"] is None:
-                                res["lastClose"] = float(hist["Close"].iloc[-2] if len(hist) > 1 else hist["Close"].iloc[-1])
-                        elif cap_to:
-                            _emit_sa_warn(WARN_CODE_YAHOO_TIMEOUT, symbol, cap_detail or "Metadata history timed out")
-                    except Exception as e:
-                        cap_rl, cap_to, cap_detail = cap.inspect()
-                        if _is_rate_limit_exception(e) or cap_rl:
-                            detail = str(e) or cap_detail or "HTTP 429"
-                            logging.warning(f"History fallback rate limited for {symbol}: {detail}")
-                            _emit_sa_warn(WARN_CODE_YAHOO_RATE_LIMIT, symbol, f"Yahoo Finance rate limit (HTTP 429): {detail}")
-                            res["message"] = "Rate limited (HTTP 429)"
-                            return res
-                        if _is_timeout_exception(e) or cap_to:
-                            _emit_sa_warn(WARN_CODE_YAHOO_TIMEOUT, symbol, str(e) or cap_detail or "Metadata history timed out")
-                        logging.warning(f"History fallback failed for {symbol}: {e}")
-
+                hit_timeout, detail = False, ""
+                try:
+                    hist, error, hit_timeout, detail, _ = self._yahoo_operation(
+                        active_sym,
+                        lambda: ticker.history(period="5d", auto_adjust=False, timeout=DEFAULT_REQUEST_TIMEOUT_SECONDS),
+                        details=True,
+                    )
+                    if error is not None:
+                        raise error
+                    if hist is not None and not hist.empty:
+                        if isinstance(hist.columns, pd.MultiIndex):
+                            hist.columns = hist.columns.droplevel(1)
+                        if res["currentPrice"] is None:
+                            res["currentPrice"] = float(hist["Close"].iloc[-1])
+                        if res["lastClose"] is None:
+                            res["lastClose"] = float(hist["Close"].iloc[-2] if len(hist) > 1 else hist["Close"].iloc[-1])
+                    elif hit_timeout:
+                        _emit_sa_warn(WARN_CODE_YAHOO_TIMEOUT, symbol, detail or "Metadata history timed out")
+                except _YahooRateLimitFailure:
+                    raise
+                except Exception as exc:
+                    if _is_timeout_exception(exc) or hit_timeout:
+                        _emit_sa_warn(WARN_CODE_YAHOO_TIMEOUT, symbol, str(exc) or detail or "Metadata history timed out")
+                    logging.warning(f"History fallback failed for {symbol}: {exc}")
 
             # Map fields with fallback
             res["shortName"] = info.get("shortName") or info.get("longName") or symbol
@@ -778,8 +1038,9 @@ class StockDataProvider:
 
         except Exception as e:
             if _is_rate_limit_exception(e):
-                logging.warning(f"yfinance metadata rate limited for {symbol}: {e}")
-                _emit_sa_warn(WARN_CODE_YAHOO_RATE_LIMIT, symbol, f"Yahoo Finance rate limit (HTTP 429): {e}")
+                detail = _rate_limit_detail(e)
+                logging.warning(f"yfinance metadata rate limited for {symbol}: {detail}")
+                _emit_sa_warn(WARN_CODE_YAHOO_RATE_LIMIT, symbol, detail)
                 res["message"] = "Rate limited (HTTP 429)"
                 return res
             msg = f"yfinance metadata fetch failed for {symbol}: {str(e)}"

@@ -5,10 +5,12 @@ using StockAnalyzer.McpServer.Tools;
 
 namespace StockAnalyzer.McpServer.Catalog;
 
+/// <summary>Admission metadata only: it does not guarantee available values, history, membership, or an observation date.</summary>
+internal sealed record ScreenerColumnTemporalCapability(string TemporalKind, bool SupportsAsOfDate);
+
 /// <summary>
-/// Owner decision D-02a (plan 02): with an as-of date a Column side must be one that is read from the bars (<see cref="ScreenerCatalog.ReadsFromBars"/>). Every other
-/// column (market cap, P/E, dividend yield, sector, ...) is the stored snapshot of today: evaluated "as of" a past date it would use information that did not
-/// exist then, which is the look-ahead the as-of date exists to remove. Such a side is refused instead of evaluated or warned about.
+/// An as-of Column side must read bar series or point-in-time filed fundamentals. Other columns use a stored snapshot or the current scan context
+/// (including RS Rating and cross-sectional values), and are refused rather than treated as historical observations.
 /// </summary>
 internal sealed class ScreenerAsOfColumnGuard
 {
@@ -25,11 +27,20 @@ internal sealed class ScreenerAsOfColumnGuard
         .Select(column => column.Name)
         .ToList();
 
+    private static readonly ScreenerColumnTemporalCapability BarSeries = new("barSeries", true);
+    private static readonly ScreenerColumnTemporalCapability FiledPointInTime = new("filedPointInTime", true);
+    private static readonly ScreenerColumnTemporalCapability CurrentContext = new("currentContext", false);
+
+    /// <summary>The single ordered classification used by both admission and catalog disclosure; delegates aliases to the actual extractors.</summary>
+    public static ScreenerColumnTemporalCapability Classify(ScreenerIndicatorSideConfig side)
+        => ScreenerCatalog.ReadsFromBars(side) ? BarSeries
+            : ScreenerValueExtractor.IsFiledColumn(side) ? FiledPointInTime : CurrentContext;
+
     private static bool IsAsOfAllowed(ScreenerIndicatorSideConfig side)
-        => ScreenerCatalog.ReadsFromBars(side) || ScreenerValueExtractor.IsFiledColumn(side);
+        => Classify(side).SupportsAsOfDate;
 
     /// <summary>
-    /// Refuses the first comparison side that reads a snapshot column. <paramref name="sidePaths"/> maps a leaf to the argument paths of its left and right side
+    /// Refuses the first comparison side that reads a current-context column. <paramref name="sidePaths"/> maps a leaf to the argument paths of its left and right side
     /// (a condition tree names them <c>left</c>/<c>right</c> and appends <c>.column</c>, a saved template names them <c>leftHand</c>/<c>rightHand</c>).
     /// </summary>
     public void Require(IReadOnlyList<ScreenerLeaf> leaves, Func<ScreenerLeaf, (string Left, string Right)> sidePaths, string asOfArgument)
@@ -55,8 +66,8 @@ internal sealed class ScreenerAsOfColumnGuard
         string name = side.OutputName ?? side.CustomDisplayName ?? side.DisplayName ?? "(unnamed)";
         throw new ToolException(
             ToolErrorCodes.InvalidArgument,
-            $"Column '{name}' is the stored snapshot of today, not its value on a past date, so it cannot be combined with {asOfArgument}.",
+            $"Column '{name}' uses a stored snapshot or current-scan context, not a value admitted on a past date, so it cannot be combined with {asOfArgument}.",
             path,
-            $"With {asOfArgument} only these columns can be used (they are read from the bars): {string.Join(", ", AllowedColumns)}. Use an indicator or price side for other conditions, or omit {asOfArgument}.");
+            $"With {asOfArgument} these bar-series or point-in-time Filed columns can be used: {string.Join(", ", AllowedColumns)}. Admission does not guarantee available values or historical universe membership. Use an indicator or price side for other conditions, or omit {asOfArgument}.");
     }
 }

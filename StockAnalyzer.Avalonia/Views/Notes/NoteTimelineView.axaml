@@ -305,7 +305,7 @@
 
             <!-- ROW 1: Upcoming Catalysts Stream Card -->
             <Border Grid.Row="1" Classes="PremiumCard" Margin="4,0,0,0" Padding="10">
-            <Grid RowDefinitions="Auto,*">
+            <Grid RowDefinitions="Auto,Auto,*">
                 <!-- Sidebar Header -->
                 <Grid Grid.Row="0" ColumnDefinitions="Auto,*" Margin="0,0,0,8">
                     <PathIcon Grid.Column="0" Data="{x:Static c:SharedIconGeometries.Calendar}" Width="16" Height="16"
@@ -314,8 +314,28 @@
                                FontWeight="Bold" FontSize="{DynamicResource SubtitleFontSize}" VerticalAlignment="Center"/>
                 </Grid>
 
+                <StackPanel Grid.Row="1" Spacing="4" Margin="0,0,0,8">
+                    <TextBlock x:Name="CatalystsPageCount" Text="{Binding UpcomingCatalystsPageCount}"
+                               IsVisible="{Binding HasConfirmedCatalystSnapshot}"
+                               FontSize="{DynamicResource HelperFontSize}" TextWrapping="Wrap"
+                               Foreground="{DynamicResource Brush.Text.Secondary}"
+                               ToolTip.Tip="{l:Localize Note_CatalystsPage_Help}"/>
+                    <Grid ColumnDefinitions="*,*">
+                        <Button x:Name="PreviousCatalystsPageButton" Grid.Column="0" Margin="0,0,4,0"
+                                Content="{l:Localize Note_CatalystsPage_Previous}"
+                                ToolTip.Tip="{l:Localize Note_CatalystsPage_Previous}"
+                                AutomationProperties.Name="{l:Localize Note_CatalystsPage_Previous}"
+                                HorizontalAlignment="Stretch" Command="{Binding PreviousCatalystsPageCommand}"/>
+                        <Button x:Name="NextCatalystsPageButton" Grid.Column="1"
+                                Content="{l:Localize Note_CatalystsPage_Next}"
+                                ToolTip.Tip="{l:Localize Note_CatalystsPage_Next}"
+                                AutomationProperties.Name="{l:Localize Note_CatalystsPage_Next}"
+                                HorizontalAlignment="Stretch" Command="{Binding NextCatalystsPageCommand}"/>
+                    </Grid>
+                </StackPanel>
+
                 <!-- Catalyst Items Stream -->
-                <ScrollViewer Grid.Row="1" Theme="{StaticResource SidebarScrollViewerTheme}" AllowAutoHide="False"
+                <ScrollViewer Grid.Row="2" Theme="{StaticResource SidebarScrollViewerTheme}" AllowAutoHide="False"
                               VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <ItemsControl ItemsSource="{Binding UpcomingCatalysts}">
                         <ItemsControl.ItemTemplate>

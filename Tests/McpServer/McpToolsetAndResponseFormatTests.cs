@@ -53,7 +53,7 @@ public sealed class McpToolsetAndResponseFormatTests : IDisposable
         return runtime;
     }
 
-    private const int DefaultReadOnlyToolCount = 62;
+    private const int DefaultReadOnlyToolCount = 63;
     private const int CoreProfileToolCount = 19;
 
     // ---- Partition completeness invariant -----------------------------------------------------------------------------
@@ -69,7 +69,7 @@ public sealed class McpToolsetAndResponseFormatTests : IDisposable
         Assert.Contains("sa_query_knowledge", McpToolsetCatalog.Profiles["core"]);
         Assert.Equal(6, McpToolsetCatalog.Profiles["backtest"].Count);
         Assert.Equal(6, McpToolsetCatalog.Profiles["technical"].Count);
-        Assert.Equal(10, McpToolsetCatalog.Profiles["technical-extended"].Count);
+        Assert.Equal(11, McpToolsetCatalog.Profiles["technical-extended"].Count);
         Assert.Equal(5, McpToolsetCatalog.Profiles["pair-trading"].Count);
 
         var seen = new HashSet<string>(StringComparer.Ordinal);

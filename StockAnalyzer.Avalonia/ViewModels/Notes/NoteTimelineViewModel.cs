@@ -945,7 +945,8 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     private CancellationTokenSource? _refreshCts;
     private readonly object _refreshStateLock = new();
     private long _refreshGeneration;
-    private int _needsMetadataRefresh = 1;
+    private long _metadataRequestedRevision = 1;
+    private long _metadataAppliedRevision;
     private bool _debounceNextFilterRefresh;
 
     // Infinite-scroll pagination state (sa_implement, Notes メインタイムライン インフィニットスクロール
@@ -1079,6 +1080,85 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
 
     /// <summary>Active notes scheduled for upcoming dates, sorted by nearest deadline first.</summary>
     public BulkObservableCollection<UpcomingCatalystItemViewModel> UpcomingCatalysts { get; } = new();
+
+    private sealed record CatalystSnapshot(IReadOnlyList<Note> Notes, DateTime Today, long Generation);
+    private CatalystSnapshot? _catalystSnapshot;
+    private int _upcomingCatalystsOffset;
+    private int _appliedCatalystPageSize;
+    public bool HasConfirmedCatalystSnapshot => _catalystSnapshot is not null;
+    public int UpcomingCatalystsTotalCount => _catalystSnapshot?.Notes.Count ?? 0;
+    public int UpcomingCatalystsOffset => _upcomingCatalystsOffset;
+    private int ReadCatalystPageSize() => Math.Clamp(_notesSettingsManager.UpcomingCatalystsLimit,
+        NotesSettingsConstants.MinUpcomingCatalystsLimit, NotesSettingsConstants.MaxUpcomingCatalystsLimit);
+    public bool HasPreviousCatalystsPage => !_isDisposed && _upcomingCatalystsOffset > 0;
+    public bool HasNextCatalystsPage => !_isDisposed && (long)_upcomingCatalystsOffset + UpcomingCatalysts.Count < UpcomingCatalystsTotalCount;
+    public string UpcomingCatalystsPageCount => _catalystSnapshot switch
+    {
+        null => string.Empty,
+        { Notes.Count: 0 } => LocalizationManager.Instance["Note_CatalystsPage_EmptyCount"],
+        _ => string.Format(LocalizationManager.Instance["Note_CatalystsPage_Count"],
+            _upcomingCatalystsOffset + 1, (long)_upcomingCatalystsOffset + UpcomingCatalysts.Count, UpcomingCatalystsTotalCount),
+    };
+
+    [RelayCommand(CanExecute = nameof(HasPreviousCatalystsPage))]
+    private void PreviousCatalystsPage()
+    {
+        if (!HasPreviousCatalystsPage) return;
+        int pageSize = _appliedCatalystPageSize;
+        _upcomingCatalystsOffset = Math.Max(0, _upcomingCatalystsOffset - pageSize);
+        RenderCatalystsPage(pageSize);
+    }
+
+    [RelayCommand(CanExecute = nameof(HasNextCatalystsPage))]
+    private void NextCatalystsPage()
+    {
+        if (!HasNextCatalystsPage) return;
+        int pageSize = _appliedCatalystPageSize;
+        _upcomingCatalystsOffset = (int)Math.Min((long)_upcomingCatalystsOffset + pageSize, UpcomingCatalystsTotalCount - 1L);
+        RenderCatalystsPage(pageSize);
+    }
+
+    private void RenderCatalystsPage(int pageSize)
+    {
+        var snapshot = _catalystSnapshot;
+        if (snapshot is null) return;
+        UpcomingCatalysts.ReplaceRange(snapshot.Notes.Skip(_upcomingCatalystsOffset).Take(pageSize)
+            .Select(note => new UpcomingCatalystItemViewModel(note, snapshot.Today, HandleOpenDetailForNote)));
+        OnPropertyChanged(nameof(HasConfirmedCatalystSnapshot));
+        OnPropertyChanged(nameof(UpcomingCatalystsTotalCount));
+        OnPropertyChanged(nameof(UpcomingCatalystsOffset));
+        OnPropertyChanged(nameof(UpcomingCatalystsPageCount));
+        OnPropertyChanged(nameof(HasPreviousCatalystsPage));
+        OnPropertyChanged(nameof(HasNextCatalystsPage));
+        PreviousCatalystsPageCommand.NotifyCanExecuteChanged();
+        NextCatalystsPageCommand.NotifyCanExecuteChanged();
+    }
+
+    // Called on the UI dispatcher after other refresh notifications, which may synchronously
+    // start a newer refresh. Claim only this revision; never hold the lock while notifying UI.
+    private void TryCommitCatalystSnapshot(CatalystSnapshot snapshot, long metadataRevision, CancellationToken token)
+    {
+        lock (_refreshStateLock)
+        {
+            if (_isDisposed || token.IsCancellationRequested || snapshot.Generation != _refreshGeneration ||
+                metadataRevision != _metadataRequestedRevision)
+                return;
+
+            _catalystSnapshot = snapshot;
+            _upcomingCatalystsOffset = 0;
+            Interlocked.Exchange(ref _metadataAppliedRevision, metadataRevision);
+        }
+
+        RenderCatalystsPage(_appliedCatalystPageSize);
+    }
+
+    private static CatalystSnapshot CaptureCatalysts(IEnumerable<Note> notes, DateTime today, long generation)
+    {
+        var ordered = notes.ToList();
+        ordered.Sort(CatalystNoteOrdering.Compare);
+        return new(ordered.ToImmutableArray(), today, generation);
+    }
+
 
     /// <summary>The detail page's thread ancestors (spec section 6: Reply Chain), root-first (oldest
     /// ancestor first, immediate parent last) so the View can render them above <see cref="SelectedDetailItem"/>
@@ -1243,6 +1323,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         _tickerStateStore = tickerStateStore;
         _orphanedAttachmentHolder = orphanedAttachmentHolder;
         _notesSettingsManager = notesSettingsManager;
+        _appliedCatalystPageSize = ReadCatalystPageSize();
         _fileOpener = fileOpener ?? new ExternalFileOpener();
         _logger = logger ?? NullLogger<NoteTimelineViewModel>.Instance;
 
@@ -1620,8 +1701,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     private async Task OpenTrashAsync()
     {
         await _dialogService.ShowNoteTrashDialogAsync(NoteTrashInitialTab.Deleted);
-        Interlocked.Exchange(ref _needsMetadataRefresh, 1);
-        await RefreshAsync();
+        await RefreshAsync(refreshMetadata: true);
     }
 
     // Read-only mode (the Data folder is not writable): the notes database is off, so the trash dialog would only open empty. The two buttons
@@ -1634,6 +1714,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     {
         OnPropertyChanged(nameof(TrashButtonToolTip));
         OnPropertyChanged(nameof(OrphanedButtonToolTip));
+        OnPropertyChanged(nameof(UpcomingCatalystsPageCount));
     }
 
     /// <summary>Opens the trash dialog to its "Orphaned Files" tab (fix request).</summary>
@@ -1641,8 +1722,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     private async Task OpenOrphanedFilesAsync()
     {
         await _dialogService.ShowNoteTrashDialogAsync(NoteTrashInitialTab.Orphaned);
-        Interlocked.Exchange(ref _needsMetadataRefresh, 1);
-        await RefreshAsync();
+        await RefreshAsync(refreshMetadata: true);
     }
 
     partial void OnFilterCriteriaChanged(NoteFilterCriteria value)
@@ -1801,22 +1881,24 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     /// <see cref="DisplayedNotes"/> on the UI thread with deterministic disposal of old cards.
     /// Previous in-flight refreshes are cancelled and guarded by a monotonic generation counter.
     /// </summary>
-    public Task RefreshAsync(CancellationToken ct = default)
-    {
-        if (_isDisposed)
-        {
-            return Task.CompletedTask;
-        }
+    public Task RefreshAsync(CancellationToken ct = default) => RefreshAsync(refreshMetadata: false, ct);
 
+    private Task RefreshAsync(bool refreshMetadata, CancellationToken ct = default)
+    {
         CancellationTokenSource linkedCts;
         CancellationTokenSource? previousCts;
         long generation;
+        long metadataRevision;
         lock (_refreshStateLock)
         {
+            if (_isDisposed) return Task.CompletedTask;
+
             previousCts = _refreshCts;
             linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             _refreshCts = linkedCts;
             generation = ++_refreshGeneration;
+            if (refreshMetadata) ++_metadataRequestedRevision;
+            metadataRevision = _metadataRequestedRevision;
         }
 
         if (previousCts is not null)
@@ -1825,14 +1907,14 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
             try { previousCts.Cancel(); } catch (ObjectDisposedException) { }
         }
 
-        return Task.Run(() => RefreshCoreWithCleanupAsync(generation, linkedCts), CancellationToken.None);
+        return Task.Run(() => RefreshCoreWithCleanupAsync(generation, metadataRevision, linkedCts), CancellationToken.None);
     }
 
-    private async Task RefreshCoreWithCleanupAsync(long generation, CancellationTokenSource cts)
+    private async Task RefreshCoreWithCleanupAsync(long generation, long metadataRevision, CancellationTokenSource cts)
     {
         try
         {
-            await RefreshCoreAsync(generation, cts.Token).ConfigureAwait(false);
+            await RefreshCoreAsync(generation, metadataRevision, cts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -1908,7 +1990,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         }
     }
 
-    private async Task RefreshCoreAsync(long generation, CancellationToken ct)
+    private async Task RefreshCoreAsync(long generation, long metadataRevision, CancellationToken ct)
     {
         if (ct.IsCancellationRequested || _isDisposed)
         {
@@ -1921,7 +2003,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
             _schemaInitialized = true;
         }
 
-        var shouldRefreshMetadata = Volatile.Read(ref _needsMetadataRefresh) != 0;
+        var shouldRefreshMetadata = metadataRevision != Interlocked.Read(ref _metadataAppliedRevision);
         var orphanedFilesCount = _orphanedAttachmentHolder.LatestReport?.OrphanedFileNames.Count ?? 0;
 
         List<Note> visible;
@@ -1930,7 +2012,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         HashSet<Guid> leafIds;
         int? deletedNotesCount = null;
         List<string>? availableHashtags = null;
-        List<UpcomingCatalystItemViewModel>? upcomingCatalysts = null;
+        CatalystSnapshot? upcomingCatalysts = null;
 
         NoteQueryCriteria? activeQueryCriteria = null;
         NoteQueryCursor? nextQueryCursor = null;
@@ -1970,10 +2052,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
                 var catalystNotes = await _noteQueryService.GetUpcomingCatalystsAsync(
                     new CatalystQueryCriteria(null, fromDate, DateOnly.MaxValue, NoteDeletionScope.ActiveOnly),
                     ct).ConfigureAwait(false);
-                upcomingCatalysts = catalystNotes
-                    .Take(_notesSettingsManager.UpcomingCatalystsLimit)
-                    .Select(note => new UpcomingCatalystItemViewModel(note, today, HandleOpenDetailForNote))
-                    .ToList();
+                upcomingCatalysts = CaptureCatalysts(catalystNotes, today, generation);
             }
         }
         else
@@ -2001,15 +2080,12 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
                 .OrderBy(tag => tag, StringComparer.Ordinal)
                 .ToList();
 
-            var today = DateTime.Today;
-            upcomingCatalysts = activeNotes
-                .Where(note => !note.IsDeleted && note.CatalystDate.HasValue && (note.CatalystDate.Value.Date - today).Days >= _notesSettingsManager.UpcomingCatalystsPastDaysRetention)
-                .OrderBy(note => note.CatalystDate!.Value.Date)
-                .ThenByDescending(note => note.CreatedAt)
-                .ThenBy(note => note.Id)
-                .Take(_notesSettingsManager.UpcomingCatalystsLimit)
-                .Select(note => new UpcomingCatalystItemViewModel(note, today, HandleOpenDetailForNote))
-                .ToList();
+            if (shouldRefreshMetadata)
+            {
+                var today = DateTime.Today;
+                upcomingCatalysts = CaptureCatalysts(activeNotes.Where(note => !note.IsDeleted && note.CatalystDate.HasValue &&
+                    (note.CatalystDate.Value.Date - today).Days >= _notesSettingsManager.UpcomingCatalystsPastDaysRetention), today, generation);
+            }
         }
 
         if (ct.IsCancellationRequested || _isDisposed || generation != Interlocked.Read(ref _refreshGeneration))
@@ -2026,7 +2102,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
 
         await _dispatcherService.PostAsync(static state =>
         {
-            var (self, gen, token, notes, hashtags, deletedCount, orphanedCount, quotedNotes, collapsed, tombstones, leaves, upcoming, metadataApplied, qCriteria, qCursor, qHasMore, truncated, termsOmitted, threadInputs) = state;
+            var (self, gen, token, notes, hashtags, deletedCount, orphanedCount, quotedNotes, collapsed, tombstones, leaves, upcoming, revision, qCriteria, qCursor, qHasMore, truncated, termsOmitted, threadInputs) = state;
             if (self._isDisposed || token.IsCancellationRequested || gen != Interlocked.Read(ref self._refreshGeneration))
             {
                 return Task.CompletedTask;
@@ -2059,24 +2135,17 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
             self.IsSearchTruncated = truncated;
             self.IsSearchTermsOmitted = termsOmitted;
 
-            if (upcoming is not null)
-            {
-                self.UpcomingCatalysts.ReplaceRange(upcoming);
-            }
-
             if (hashtags is not null && !self.AvailableHashtags.SequenceEqual(hashtags, StringComparer.Ordinal))
             {
                 self.AvailableHashtags.ReplaceRange(hashtags);
                 self.RebuildAvailableSearchSuggestions();
             }
 
-            if (metadataApplied)
-            {
-                Interlocked.Exchange(ref self._needsMetadataRefresh, 0);
-            }
+            if (upcoming is not null)
+                self.TryCommitCatalystSnapshot(upcoming, revision, token);
 
             return Task.CompletedTask;
-        }, (Self: this, Gen: generation, Token: ct, Notes: visible, Hashtags: availableHashtags, DeletedCount: deletedNotesCount, OrphanedCount: orphanedFilesCount, QuotedNotes: quotedNotesById, Collapsed: collapsedCounts, Tombstones: tombstoneIds, Leaves: leafIds, Upcoming: upcomingCatalysts, MetadataApplied: shouldRefreshMetadata, QCriteria: activeQueryCriteria, QCursor: nextQueryCursor, QHasMore: hasMoreFromQuery, Truncated: isSearchTruncated, TermsOmitted: isSearchTermsOmitted, ThreadInputs: queryThreadInputs)).ConfigureAwait(false);
+        }, (Self: this, Gen: generation, Token: ct, Notes: visible, Hashtags: availableHashtags, DeletedCount: deletedNotesCount, OrphanedCount: orphanedFilesCount, QuotedNotes: quotedNotesById, Collapsed: collapsedCounts, Tombstones: tombstoneIds, Leaves: leafIds, Upcoming: upcomingCatalysts, MetadataRevision: metadataRevision, QCriteria: activeQueryCriteria, QCursor: nextQueryCursor, QHasMore: hasMoreFromQuery, Truncated: isSearchTruncated, TermsOmitted: isSearchTermsOmitted, ThreadInputs: queryThreadInputs)).ConfigureAwait(false);
     }
 
     /// <summary>Reveals the next <see cref="INotesSettingsManager.TimelinePageSize"/> notes of the most
@@ -2513,8 +2582,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
                 previousDetail.Dispose();
             }
 
-            Interlocked.Exchange(ref _needsMetadataRefresh, 1);
-            await RefreshAsync();
+            await RefreshAsync(refreshMetadata: true);
         }
         finally
         {
@@ -2542,8 +2610,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
             PublishObservedSchemaDegradation();
             return;
         }
-        Interlocked.Exchange(ref _needsMetadataRefresh, 1);
-        await RefreshAsync().ConfigureAwait(false);
+        await RefreshAsync(refreshMetadata: true).ConfigureAwait(false);
         _messenger.Send(new NotesChangedInAppMessage(_tabInstanceId, NoteInAppChangeKind.PinnedChanged, item.Note.Id));
     }
 
@@ -2564,8 +2631,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
             await _cacheSynchronizer.RecalculateNotesCacheAsync(item.Note.RelatedTicker).ConfigureAwait(false);
         }
 
-        Interlocked.Exchange(ref _needsMetadataRefresh, 1);
-        await RefreshAsync().ConfigureAwait(false);
+        await RefreshAsync(refreshMetadata: true).ConfigureAwait(false);
         _messenger.Send(new NotesChangedInAppMessage(_tabInstanceId, NoteInAppChangeKind.Deleted, item.Note.Id));
     }
 
@@ -2803,7 +2869,20 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     private void OnNotesSettingsManagerPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (_isDisposed) return;
-        _ = RefreshAsync();
+        if (e.PropertyName == nameof(INotesSettingsManager.UpcomingCatalystsLimit))
+        {
+            _dispatcherService.Post(static self =>
+            {
+                if (self._isDisposed) return;
+                int pageSize = self.ReadCatalystPageSize();
+                if (pageSize == self._appliedCatalystPageSize) return;
+                self._appliedCatalystPageSize = pageSize;
+                self._upcomingCatalystsOffset = 0;
+                self.RenderCatalystsPage(pageSize);
+            }, this);
+            return;
+        }
+        _ = RefreshAsync(refreshMetadata: e.PropertyName == nameof(INotesSettingsManager.UpcomingCatalystsPastDaysRetention));
     }
 
     private readonly IMessenger _messenger;
@@ -2812,8 +2891,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     private void OnNotesChangedExternally()
     {
         if (_isDisposed) return;
-        Interlocked.Exchange(ref _needsMetadataRefresh, 1);
-        _ = RefreshAsync();
+        _ = RefreshAsync(refreshMetadata: true);
         if (SelectedDetailItem is not null)
         {
             DetailThreadLoadTask = LoadDetailThreadAsync(SelectedDetailItem.Note);
@@ -2823,8 +2901,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     private void OnNotesChangedInApp(NotesChangedInAppMessage message)
     {
         if (_isDisposed || message.SourceTabToken == _tabInstanceId) return;
-        Interlocked.Exchange(ref _needsMetadataRefresh, 1);
-        _ = RefreshAsync();
+        _ = RefreshAsync(refreshMetadata: true);
         if (SelectedDetailItem is not null)
         {
             DetailThreadLoadTask = LoadDetailThreadAsync(SelectedDetailItem.Note);
@@ -2855,18 +2932,18 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
 
     public void Dispose()
     {
-        if (_isDisposed) return;
-        _isDisposed = true;
-        EditingNote = null;
-        ResetDetailThreadStatus();
-        _queryThreadInputs = Array.Empty<Note>();
-
-        CancelPendingDebounce();
         CancellationTokenSource? activeRefreshCts;
         lock (_refreshStateLock)
         {
+            if (_isDisposed) return;
+            _isDisposed = true;
             activeRefreshCts = _refreshCts;
         }
+
+        EditingNote = null;
+        ResetDetailThreadStatus();
+        _queryThreadInputs = Array.Empty<Note>();
+        CancelPendingDebounce();
         if (activeRefreshCts is not null)
         {
             try { activeRefreshCts.Cancel(); } catch (ObjectDisposedException) { }

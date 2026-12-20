@@ -12,7 +12,10 @@ using StockAnalyzer.Core.Services.Screener;
 namespace StockAnalyzer.McpServer.Catalog;
 
 /// <summary>One name a Screener condition can read besides an indicator: a price, a column of the ticker table, or a pattern.</summary>
-internal sealed record ScreenerCatalogName(string Name, string Group, string Description, bool IsText, string? SuggestedIndicator = null);
+internal sealed record ScreenerCatalogName(string Name, string Group, string Description, bool IsText, string? SuggestedIndicator = null)
+{
+    public ScreenerColumnTemporalCapability? TemporalCapability { get; init; }
+}
 
 /// <summary>
 /// The Columns, Criteria (patterns) and price sources a Screener condition can use, taken from the application's own
@@ -37,7 +40,10 @@ internal sealed class ScreenerCatalog
     /// <summary>Columns a condition can use, in catalogue order. A text column (Sector, Industry, Region, Name, Short Name, Business Summary, Notes, Reminder, Tag) is compared with text, every other one with a number.</summary>
     public IReadOnlyList<ScreenerCatalogName> Columns => _items.Value.ColumnItems
         .Where(item => _items.Value.Evaluable.Contains(item.ShortName))
-        .Select(item => ToName(item, IsTextColumn(item.ShortName))).ToList();
+        .Select(item => ToName(item, IsTextColumn(item.ShortName)) with
+        {
+            TemporalCapability = ScreenerAsOfColumnGuard.Classify(ColumnSide(item, 0)),
+        }).ToList();
 
     /// <summary>Columns of the ticker table that no numeric or text condition can read reliably (descriptive text, timestamps, or a name the extractor resolves to another metric).</summary>
     public IReadOnlyList<string> UnavailableColumns => _items.Value.ColumnItems
@@ -88,7 +94,8 @@ internal sealed class ScreenerCatalog
 
     /// <summary>
     /// True when the Column <paramref name="side"/> is read from the bars of its own time frame (Open, High, Low, Close, Volume, Change, Change %): the value of a bar is
-    /// then the value on that bar's date. Every other column is read from the stored metadata, a snapshot that holds today's value whatever date is evaluated.
+    /// then the value on that bar's date. Other columns read point-in-time filed fundamentals, stored metadata, or the current scan context.
+    /// <see cref="ScreenerAsOfColumnGuard.Classify"/> derives their as-of admission separately from this bar-only predicate.
     /// The one definition is <see cref="ScreenerValueExtractor.IsCandleValueColumn"/> (the same that gives a side its time frame), so a side stored under any of the column's names is
     /// classified as it is evaluated; <c>ScreenerBarColumnDefinitionTests</c> pins the seven bar columns among the catalog's columns.
     /// </summary>

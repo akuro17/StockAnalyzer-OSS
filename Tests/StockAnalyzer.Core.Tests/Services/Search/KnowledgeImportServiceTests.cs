@@ -257,4 +257,264 @@ public sealed class KnowledgeImportServiceTests : IDisposable
         Assert.Equal(KnowledgeStoreStatus.Ok, snapshot.Relations.EffectiveStatus);
         Assert.Empty(snapshot.Relations.BaseRows);
     }
+
+    [Theory]
+    [InlineData(false, false, 0, false, false)]
+    [InlineData(true, false, 0, false, false)]
+    [InlineData(false, false, 1, true, false)]
+    [InlineData(true, false, 1, true, false)]
+    [InlineData(false, false, 0, true, true)]
+    [InlineData(true, false, 0, true, true)]
+    [InlineData(false, true, 0, false, true)]
+    [InlineData(true, true, 0, false, true)]
+    [InlineData(false, true, 1, false, true)]
+    [InlineData(true, true, 1, false, true)]
+    [InlineData(false, true, 2, true, false)]
+    [InlineData(true, true, 2, true, false)]
+    public async Task SafeImport_AcknowledgementMinimumAndDryRun(bool existing, bool nonempty, int minimum, bool acknowledge, bool success)
+    {
+        string input = Path.Combine(_tempDir, "relations.CSV");
+        string search = SearchStoreWriteLease.GetSearchRoot(_tempDir);
+        string target = Path.Combine(search, ParquetKnowledgeSnapshotProvider.RelationsFileName);
+        var importer = new KnowledgeImportService();
+        if (existing)
+        {
+            await File.WriteAllTextAsync(input, CsvHeader + ValidCsvRow);
+            Assert.True((await importer.ImportAsync(new(search, "relations", input))).IsSuccess);
+        }
+
+        byte[]? original = existing ? await File.ReadAllBytesAsync(target) : null;
+        string[] names = existing ? Directory.GetFileSystemEntries(search).OrderBy(s => s, StringComparer.Ordinal).ToArray() : [];
+        await File.WriteAllTextAsync(input, CsvHeader + (nonempty ? ValidCsvRow : ""));
+        var request = new KnowledgeSafeImportRequest(search, "relations", input, MinRows: minimum, AllowEmptyReplacement: acknowledge);
+
+        void AssertInventoryUnchanged()
+        {
+            if (existing)
+            {
+                Assert.Equal(original, File.ReadAllBytes(target));
+                Assert.Equal(names, Directory.GetFileSystemEntries(search).OrderBy(s => s, StringComparer.Ordinal));
+            }
+            else Assert.False(Directory.Exists(search));
+        }
+
+        var dry = await importer.ImportSafelyAsync(request with { DryRun = true });
+        Assert.Equal(success, dry.IsSuccess);
+        Assert.True(dry.DryRun);
+        Assert.Null(dry.BackupFileName);
+        if (success) Assert.Equal(nonempty ? 1 : 0, dry.ImportedRowCounts["relations"]);
+        AssertInventoryUnchanged();
+
+        var write = await importer.ImportSafelyAsync(request);
+        Assert.Equal(success, write.IsSuccess);
+        if (!success)
+        {
+            Assert.Null(write.BackupFileName);
+            AssertInventoryUnchanged();
+            return;
+        }
+
+        Assert.Equal(nonempty ? 1 : 0, write.ImportedRowCounts["relations"]);
+        if (existing) Assert.Equal(original, await File.ReadAllBytesAsync(Path.Combine(search, write.BackupFileName!)));
+        else Assert.Null(write.BackupFileName);
+        Assert.Empty(Directory.EnumerateFiles(search, "*.tmp.*"));
+        var (status, rows) = ParquetKnowledgeSnapshotProvider.ReadRelationsFile(target, false, CancellationToken.None);
+        Assert.Equal(KnowledgeStoreStatus.Ok, status);
+        if (nonempty) Assert.Equal(0.255m, Assert.Single(rows).Value);
+        else Assert.Empty(rows);
+    }
+
+    [Fact]
+    public async Task SafeImport_ExplicitCsvProducesTwoExactPriorOverrideBackups()
+    {
+        string input = Path.Combine(_tempDir, "input.jsonl");
+        string search = SearchStoreWriteLease.GetSearchRoot(_tempDir);
+        string target = Path.Combine(search, ParquetKnowledgeSnapshotProvider.RelationsOverrideFileName);
+        Directory.CreateDirectory(search);
+        string marker = Path.Combine(search, "unrelated.marker");
+        byte[] markerContents = [1, 7, 9];
+        await File.WriteAllBytesAsync(marker, markerContents);
+        byte[]? prior = null;
+        string? firstBackup = null;
+        var importer = new KnowledgeImportService();
+        for (int i = 0; i < 3; i++)
+        {
+            string percent = i switch { 0 => "25.5", 1 => "35.5", _ => "45.5" };
+            await File.WriteAllTextAsync(input, CsvHeader + ValidCsvRow.Replace("25.5", percent, StringComparison.Ordinal),
+                new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+            var request = new KnowledgeSafeImportRequest(search, "relations", input, Layer: KnowledgeLayerScope.Override, InputFormat: "csv");
+
+            if (i == 0)
+            {
+                Assert.False((await importer.ImportSafelyAsync(request with { InputFormat = "jsonl", AllowEmptyReplacement = true })).IsSuccess);
+                Assert.False((await importer.ImportSafelyAsync(request with { InputFormat = "unknown" })).IsSuccess);
+                Assert.Equal(new[] { marker }, Directory.EnumerateFileSystemEntries(search));
+            }
+
+            var result = await importer.ImportSafelyAsync(request);
+            Assert.True(result.IsSuccess, result.ErrorMessage);
+            if (prior is null) Assert.Null(result.BackupFileName);
+            else
+            {
+                string name = Assert.IsType<string>(result.BackupFileName);
+                Assert.Matches(@"^relations_override[.]parquet[.]bak[.][0-9]{8}T[0-9]{13}Z[.][a-f0-9]{32}$", name);
+                Assert.Equal(prior, await File.ReadAllBytesAsync(Path.Combine(search, name)));
+                if (i == 1) firstBackup = name;
+                else Assert.NotEqual(firstBackup, name);
+            }
+
+            var (status, rows) = ParquetKnowledgeSnapshotProvider.ReadRelationsFile(target, true, CancellationToken.None);
+            Assert.Equal(KnowledgeStoreStatus.Ok, status);
+            var row = Assert.Single(rows);
+            Assert.Equal(0.255m + i * 0.1m, row.Value);
+            Assert.Equal(0.9m, row.Confidence);
+            Assert.Equal("a, \"quoted\" line\nnext", row.EvidenceSnippet);
+            prior = await File.ReadAllBytesAsync(target);
+        }
+
+        Assert.Equal(markerContents, await File.ReadAllBytesAsync(marker));
+        Assert.Equal(2, Directory.GetFiles(search, "*.bak.*").Length);
+        Assert.False(File.Exists(Path.Combine(search, ParquetKnowledgeSnapshotProvider.RelationsFileName)));
+        Assert.Empty(Directory.EnumerateFiles(search, "*.tmp.*"));
+    }
+
+    [Fact]
+    public async Task SafeImport_BusyStagedMismatchAndBackupCollisionPreserveFiles()
+    {
+        string input = Path.Combine(_tempDir, "input.csv");
+        string search = SearchStoreWriteLease.GetSearchRoot(_tempDir);
+        string target = Path.Combine(search, ParquetKnowledgeSnapshotProvider.RelationsFileName);
+        var request = new KnowledgeSafeImportRequest(search, "relations", input);
+        var service = new KnowledgeImportService();
+        await File.WriteAllTextAsync(input, CsvHeader + ValidCsvRow);
+        Assert.True((await service.ImportSafelyAsync(request)).IsSuccess);
+        byte[] original = await File.ReadAllBytesAsync(target);
+        await File.WriteAllTextAsync(input, CsvHeader + ValidCsvRow.Replace("25.5", "45.5", StringComparison.Ordinal));
+        string otherStage = Path.Combine(search, "not-this-import.tmp.parquet");
+        string backupName = "relations.parquet.bak.existing";
+        string priorBackup = Path.Combine(search, backupName);
+        byte[] marker = [3, 4, 5];
+        await File.WriteAllBytesAsync(otherStage, marker);
+        await File.WriteAllBytesAsync(priorBackup, marker);
+
+        using (var lease = SearchStoreWriteLease.TryAcquire(search, CancellationToken.None))
+        {
+            Assert.NotNull(lease);
+            var busy = await service.ImportSafelyAsync(request);
+            Assert.True(busy.IsBusy);
+            Assert.False(busy.IsSuccess);
+        }
+
+        // A readable but different Parquet requires full equality, not only readability.
+        var mismatch = await new KnowledgeImportService(stage => File.Copy(target, stage, overwrite: true)).ImportSafelyAsync(request);
+        Assert.False(mismatch.IsSuccess);
+        Assert.Contains("Staged relation Parquet verification failed", mismatch.ErrorMessage!);
+        var collision = await new KnowledgeImportService(null, _ => backupName).ImportSafelyAsync(request);
+        Assert.False(collision.IsSuccess);
+        Assert.Contains("backup destination already exists", collision.ErrorMessage!);
+        Assert.Null(collision.BackupFileName);
+
+        if (OperatingSystem.IsWindows())
+        {
+            using var held = new FileStream(target, FileMode.Open, FileAccess.Read, FileShare.Read);
+            Assert.False((await service.ImportSafelyAsync(request)).IsSuccess);
+        }
+
+        Assert.Equal(original, await File.ReadAllBytesAsync(target));
+        Assert.Equal(marker, await File.ReadAllBytesAsync(otherStage));
+        Assert.Equal(marker, await File.ReadAllBytesAsync(priorBackup));
+        Assert.Equal(new[] { otherStage }, Directory.EnumerateFiles(search, "*.tmp.*"));
+        Assert.Equal(new[] { priorBackup }, Directory.EnumerateFiles(search, "*.bak.*"));
+    }
+
+    [Fact]
+    public async Task SafeImport_CancellationBoundaries()
+    {
+        string input = Path.Combine(_tempDir, "input.csv");
+        string search = SearchStoreWriteLease.GetSearchRoot(_tempDir);
+        string target = Path.Combine(search, ParquetKnowledgeSnapshotProvider.RelationsFileName);
+        var request = new KnowledgeSafeImportRequest(search, "relations", input);
+        await File.WriteAllTextAsync(input, CsvHeader + ValidCsvRow);
+        Assert.True((await new KnowledgeImportService().ImportSafelyAsync(request)).IsSuccess);
+        byte[] original = await File.ReadAllBytesAsync(target);
+        await File.WriteAllTextAsync(input, CsvHeader + ValidCsvRow.Replace("25.5", "45.5", StringComparison.Ordinal));
+
+        using var before = new CancellationTokenSource();
+        var cancellable = new KnowledgeImportService(null, _ =>
+        {
+            before.Cancel();
+            return "relations.parquet.bak.canceled";
+        });
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancellable.ImportSafelyAsync(request, before.Token));
+        Assert.Equal(original, await File.ReadAllBytesAsync(target));
+        Assert.Empty(Directory.EnumerateFiles(search, "*.bak.*"));
+        Assert.Empty(Directory.EnumerateFiles(search, "*.tmp.*"));
+
+        using var after = new CancellationTokenSource();
+        var committed = new KnowledgeImportService(null, observePublication: committed => { if (committed) after.Cancel(); });
+        var result = await committed.ImportSafelyAsync(request, after.Token);
+        Assert.True(after.IsCancellationRequested);
+        Assert.True(result.IsSuccess, result.ErrorMessage);
+        Assert.Equal(original, await File.ReadAllBytesAsync(Path.Combine(search, result.BackupFileName!)));
+        var (status, rows) = ParquetKnowledgeSnapshotProvider.ReadRelationsFile(target, false, CancellationToken.None);
+        Assert.Equal(KnowledgeStoreStatus.Ok, status);
+        Assert.Equal(0.455m, Assert.Single(rows).Value);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task FinalPublicationCancellationAppliesOnlyToSafeImport(bool safe, bool existing)
+    {
+        string input = Path.Combine(_tempDir, "input.csv");
+        string search = SearchStoreWriteLease.GetSearchRoot(_tempDir);
+        string target = Path.Combine(search, ParquetKnowledgeSnapshotProvider.RelationsFileName);
+        var request = new KnowledgeImportRequest(search, "relations", input);
+        byte[]? prior = null;
+        await File.WriteAllTextAsync(input, CsvHeader + ValidCsvRow);
+        if (existing)
+        {
+            Assert.True((await new KnowledgeImportService().ImportAsync(request)).IsSuccess);
+            prior = await File.ReadAllBytesAsync(target);
+        }
+        await File.WriteAllTextAsync(input, CsvHeader + ValidCsvRow.Replace("25.5", "45.5", StringComparison.Ordinal));
+
+        using var cancellation = new CancellationTokenSource();
+        var importer = new KnowledgeImportService(null, observePublication: _ => cancellation.Cancel());
+        if (safe)
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => importer.ImportSafelyAsync(
+                new(search, "relations", input), cancellation.Token));
+            if (prior is null) Assert.False(File.Exists(target));
+            else Assert.Equal(prior, await File.ReadAllBytesAsync(target));
+        }
+        else
+        {
+            var result = await importer.ImportAsync(request, cancellation.Token);
+            Assert.True(result.IsSuccess, result.ErrorMessage);
+            var (status, rows) = ParquetKnowledgeSnapshotProvider.ReadRelationsFile(target, false, CancellationToken.None);
+            Assert.Equal(KnowledgeStoreStatus.Ok, status);
+            Assert.Equal(0.455m, Assert.Single(rows).Value);
+        }
+
+        Assert.True(cancellation.IsCancellationRequested);
+        Assert.Empty(Directory.EnumerateFiles(search, "*.bak.*"));
+        Assert.Empty(Directory.EnumerateFiles(search, "*.tmp.*"));
+    }
+
+    [Fact]
+    public async Task LegacyReplacementStillUsesNoBackups()
+    {
+        string input = Path.Combine(_tempDir, "input.csv");
+        string search = SearchStoreWriteLease.GetSearchRoot(_tempDir);
+        var request = new KnowledgeImportRequest(search, "relations", input);
+        var importer = new KnowledgeImportService();
+        await File.WriteAllTextAsync(input, CsvHeader + ValidCsvRow);
+        Assert.True((await importer.ImportAsync(request)).IsSuccess);
+        await File.WriteAllTextAsync(input, CsvHeader);
+        Assert.True((await importer.ImportAsync(request with { MinRows = 0 })).IsSuccess);
+        Assert.Empty(Directory.EnumerateFiles(search, "*.bak.*"));
+    }
 }

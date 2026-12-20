@@ -1,4 +1,9 @@
 {
+  "Note_CatalystsPage_Count": "{2}件中 {0}〜{1}件",
+  "Note_CatalystsPage_EmptyCount": "0件中 0件",
+  "Note_CatalystsPage_Previous": "前へ",
+  "Note_CatalystsPage_Next": "次へ",
+  "Note_CatalystsPage_Help": "最後に取得できた一覧の件数です。「直近のカタリスト」の表示上限は1ページの件数です。",
   "Settings_Python_Path_CancelledAfterBothCommits": "Pythonパスと更新確認の設定を保存した後に中止されました。両方とも保存済みです。Pythonパスに変更があれば再起動で適用されます。{0}",
   "Settings_Python_Path_CancelledAfterPreferenceCommit": "更新確認の設定を保存した後に中止されました。この設定は保存済みです。{0}",
   "Settings_Python_Path_SavedWithoutRestart": "設定を保存しました。",

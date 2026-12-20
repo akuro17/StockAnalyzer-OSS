@@ -64,7 +64,8 @@ internal static class McpToolsetCatalog
                 "sa_detect_chart_patterns",
                 "sa_analyze_cycles",
                 "sa_project_price_path",
-                "sa_get_seasonality"),
+                "sa_get_seasonality",
+                "sa_render_sankey_image"),
             [ScreenerProfile] = Set(
                 "sa_run_screener",
                 "sa_list_templates",

@@ -1,3 +1,4 @@
+using StockAnalyzer.Core.Services.Search.Indexing;
 using System.Globalization;
 using StockAnalyzer.Core.Models.Export;
 using StockAnalyzer.Core.Models.Settings;
@@ -98,7 +99,9 @@ internal sealed record ImportSearchKnowledgeCliOptions(
     string Layer,
     bool SeedCompanyMaster,
     int MinRows,
-    bool DryRun);
+    bool DryRun,
+    bool AllowEmptyReplacement = false,
+    string? InputFormat = null);
 
 internal sealed record RebuildSearchIndexCliOptions(
     bool Force,
@@ -1081,14 +1084,17 @@ internal static class McpCommandLine
         bool seedCompanyMaster = false;
         int? minRows = null;
         bool dryRun = false;
+        bool allowEmptyReplacement = false;
+        string? inputFormat = null;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
 
         for (int index = 1; index < args.Length; index++)
         {
             string token = args[index];
+            if (!seen.Add(token)) return InvalidMessage(DuplicateArgumentMessage(token));
             switch (token)
             {
                 case "--kind":
-                    if (kind is not null) return InvalidMessage(DuplicateArgumentMessage(token));
                     if (!TryReadValue(args, ref index, token, out kind, out string? kErr)) return InvalidMessage(kErr!);
                     if (kind is not ("relations" or "entities" or "structured_tags" or "summary_provenance" or "all"))
                     {
@@ -1096,22 +1102,34 @@ internal static class McpCommandLine
                     }
                     break;
                 case "--input":
-                    if (inputPath is not null) return InvalidMessage(DuplicateArgumentMessage(token));
                     if (!TryReadValue(args, ref index, token, out inputPath, out string? iErr)) return InvalidMessage(iErr!);
+                    // Option-like text is not a path value; use a qualified path for dash-prefixed names.
+                    if (inputPath!.StartsWith('-') || HelpTokens.Contains(inputPath, StringComparer.Ordinal))
+                    {
+                        return InvalidMessage($"Missing value for '{token}'. Run with {HelpToken}.");
+                    }
                     break;
                 case "--layer":
-                    if (layer is not null) return InvalidMessage(DuplicateArgumentMessage(token));
                     if (!TryReadValue(args, ref index, token, out layer, out string? lErr)) return InvalidMessage(lErr!);
                     if (layer is not ("base" or "override"))
                     {
                         return InvalidMessage($"Invalid {token} value '{TruncateForEcho(layer!)}'. Allowed: base, override. Run with {HelpToken}.");
                     }
                     break;
+                case "--allow-empty-replacement":
+                    allowEmptyReplacement = true;
+                    break;
+                case "--format":
+                    if (!TryReadValue(args, ref index, token, out inputFormat, out string? fErr)) return InvalidMessage(fErr!);
+                    if (inputFormat is not (KnowledgeSafeImportRequest.CsvFormat or KnowledgeSafeImportRequest.JsonlFormat))
+                    {
+                        return InvalidMessage($"Invalid {token} value. Allowed: csv, jsonl. Run with {HelpToken}.");
+                    }
+                    break;
                 case "--seed-company-master":
                     seedCompanyMaster = true;
                     break;
                 case "--min-rows":
-                    if (minRows is not null) return InvalidMessage(DuplicateArgumentMessage(token));
                     if (!TryReadInt(args, ref index, token, minValue: 0, out int parsedMin, out string? mErr)) return InvalidMessage(mErr!);
                     minRows = parsedMin;
                     break;
@@ -1140,7 +1158,9 @@ internal static class McpCommandLine
                 Layer: layer ?? "base",
                 SeedCompanyMaster: seedCompanyMaster,
                 MinRows: minRows ?? 1,
-                DryRun: dryRun)),
+                DryRun: dryRun,
+                AllowEmptyReplacement: allowEmptyReplacement,
+                InputFormat: inputFormat)),
             EnableExecution: false);
     }
 

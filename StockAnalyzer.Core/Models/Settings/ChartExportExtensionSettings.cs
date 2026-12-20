@@ -27,9 +27,9 @@ public sealed record ChartExportExtensionSettings
     public string? IndicatorYAxisScaleMode { get; init; } = null;
 
     /// <summary>
-    /// Reserved user-settings default bar count for normalized series rendering.
+    /// Deprecated, reserved user-settings bar count retained only for serialized compatibility.
     /// Values below 2 reset to <c>null</c>; values above 5000 clamp to <c>5000</c>.
-    /// MCP tools and CLI export ignore this reserved property in favor of <c>McpLimits.DefaultNormalizationBars</c>.
+    /// MCP tools and CLI export ignore it. Configure <c>AiIntegration:DefaultNormalizationBars</c> or pass explicit <c>barCount</c> instead.
     /// </summary>
     public int? DefaultNormalizationBars { get; init; } = null;
 

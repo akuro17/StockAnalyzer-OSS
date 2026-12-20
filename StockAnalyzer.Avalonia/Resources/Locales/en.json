@@ -1,4 +1,9 @@
 {
+  "Note_CatalystsPage_Count": "{0}-{1} of {2}",
+  "Note_CatalystsPage_EmptyCount": "0 of 0",
+  "Note_CatalystsPage_Previous": "Previous",
+  "Note_CatalystsPage_Next": "Next",
+  "Note_CatalystsPage_Help": "Counts refer to the last successful snapshot. Upcoming Catalysts limit controls the visible page size.",
   "Settings_Python_Path_CancelledAfterBothCommits": "Save cancelled after both the Python path and update-confirmation preference were committed. Both remain saved; restart to apply a changed Python path. {0}",
   "Settings_Python_Path_CancelledAfterPreferenceCommit": "Save cancelled after the update-confirmation preference was committed. That preference remains saved. {0}",
   "Settings_Python_Path_SavedWithoutRestart": "Settings saved.",

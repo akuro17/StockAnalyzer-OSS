@@ -8,6 +8,8 @@ Unified read-only query tool for local search knowledge stores (`Data/Search/*.p
 
 - Modes: `relations` (bounded BFS), `tags` (theme/value_chain/sensitivity), `entities` (entity alias dictionary), or `saved_queries` (user templates and built-in presets).
 - Relation traversal: `direction: out` follows outgoing edges and reaches their destinations, `in` follows incoming edges and reaches their sources, `both` follows each traversal direction. `symbol` and `entityId` are mutually exclusive. `maxHops` is 1..3 and requires a nonempty `relationTypes` list at hops 2 or 3. Offset and hop validation occurs before narrowing to Int32.
+- `resolveUnregisteredSymbols: true` is a read-only opt-in for `relations` with a direct `symbol` only (no `entityId` or `symbolsFromResultId`). It resolves valid non-synthetic canonical symbol mappings regardless of dictionary `isRegistered`, never aliases or raw entity IDs. Omitted/false preserves the legacy registered map and literal-symbol fallback. Opt-in requires a healthy entity dictionary: missing/corrupt/unsupported evidence or conflicting canonical mappings (including valid/null duplicates) for a selected entity fail with `DATA_UNAVAILABLE`; unrelated conflicts do not block the query. A valid symbol with no mapping returns empty, without literal fallback. Multiple unambiguous entity IDs sharing the symbol are ordinally ordered starts; exact duplicate mappings deduplicate.
+- Resolution does not register a ticker or expand result-handle eligibility. Reached symbols still require both the existing dictionary registered mapping and verified live registration, before result paging. Registration failure remains fail-closed. No registration, dictionary, ingestion or result-handle storage format is changed.
 - Relation `minValue` and `maxValue` are inclusive decimal bounds, require `valueUnit`, and must satisfy `minValue <= maxValue` if both are set. `valueUnit` matches the stored unit exactly: `ratio`, `jpy`, `usd` or `count`; ratio bounds and `minConfidence` lie in [0,1]. Percent input is normalized only at ingestion; queries never reinterpret percent as ratio and never convert units.
 - `symbolsFromResultId` is `relations`-only and restricts registered traversal seeds, not output endpoints. A handle can supply the seed set alone; an explicit symbol/entity selector can only narrow it. An empty slice returns a successful zero without reading knowledge stores or searching other seeds (`storeStatus: "not_checked"`). `resultOffset` and `resultLimit` require an input handle.
 - `storeResult: true` stores all pre-page matching canonical registered symbols; for relations these are the actual counterpart symbols reached in the selected direction, never unregistered aliases or raw entity identifiers. Relation item IDs are opaque edge identifiers, not ticker symbols. Empty results can produce an empty handle. `saved_queries` cannot store a handle.
@@ -29,6 +31,7 @@ Unified read-only query tool for local search knowledge stores (`Data/Search/*.p
 | `symbolsFromResultId` | `string` | No | `relations` only | Prior handle restricting registered traversal seeds. |
 | `resultOffset` | `integer` | No | default 0, min 0; requires `symbolsFromResultId` | Offset within the seed handle. |
 | `resultLimit` | `integer` | No | 1..`MaxFilterEvaluationSymbols`; requires `symbolsFromResultId` | Number of seed-handle symbols to read. |
+| `resolveUnregisteredSymbols` | `boolean` | No | default: `false`; `relations` with direct `symbol` only | Resolve start mappings independently of registration; no handle eligibility expansion. |
 | `symbol` | `string` | No | Canonical symbol | Target ticker symbol. |
 | `entityId` | `string` | No | Entity ID | Target entity ID. |
 | `relationTypes` | `array` | No | minItems: `1` | Relation types filter (required when `maxHops >= 2`). |
@@ -57,7 +60,7 @@ Unified read-only query tool for local search knowledge stores (`Data/Search/*.p
 
 ## Common Errors
 
-- `INVALID_ARGUMENT`: Invalid mode/selector arguments, invalid Int32 offset, incompatible handle arguments, unsupported units (including percent), absent unit with value bounds, reversed bounds, out-of-range ratio or confidence, or `maxHops >= 2` without `relationTypes`. Schema validation can reject out-of-range inputs before dispatch.
+- `INVALID_ARGUMENT`: Invalid mode/selector arguments, true `resolveUnregisteredSymbols` without a direct relation symbol or with an input handle, invalid Int32 offset, incompatible handle arguments, unsupported units (including percent), absent unit with value bounds, reversed bounds, out-of-range ratio or confidence, or `maxHops >= 2` without `relationTypes`. Schema validation can reject out-of-range inputs before dispatch.
 - `LIMIT_EXCEEDED`: Knowledge snapshot admission, handle slice, or BFS budget exceeded; a hop value above 3 that reaches the tool is also rejected as a limit.
-- `DATA_UNAVAILABLE`: Target Parquet store is corrupt or unsupported version.
+- `DATA_UNAVAILABLE`: Target Parquet store is corrupt or unsupported version; opt-in symbol resolution also rejects missing entity evidence or ambiguity for a selected entity. A required verified ticker universe that cannot be read also fails closed.
 - `TEMPLATE_NOT_FOUND`: Requested saved query `id` does not exist.

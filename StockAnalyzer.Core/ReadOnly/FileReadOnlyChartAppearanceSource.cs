@@ -14,6 +14,7 @@ using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Serialization;
+using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Theme;
 using StockAnalyzer.Core.Utilities;
 
@@ -68,6 +69,7 @@ public sealed class FileReadOnlyChartAppearanceSource : IReadOnlyChartAppearance
     private readonly string _indicatorDefaultsPath;
     private readonly string? _trustedRootDirectory;
     private readonly ILogger<FileReadOnlyChartAppearanceSource> _logger;
+    private int _reservedNormalizationWarningEmitted;
 
     public FileReadOnlyChartAppearanceSource(ILogger<FileReadOnlyChartAppearanceSource>? logger = null)
         : this(
@@ -132,6 +134,7 @@ public sealed class FileReadOnlyChartAppearanceSource : IReadOnlyChartAppearance
                 throw new DataUnavailableException($"Configuration file '{ChartSettingsFileName}' contains null JSON.");
             }
 
+            ChartExportSettingsDiagnostics.WarnIfReservedNormalizationIsPersisted(parsed, _logger, ref _reservedNormalizationWarningEmitted);
             return parsed.Validate();
         }
         catch (Exception ex) when (ex is JsonException or NotSupportedException)

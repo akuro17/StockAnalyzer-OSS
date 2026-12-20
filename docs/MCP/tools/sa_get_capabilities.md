@@ -8,6 +8,18 @@ Describes what this server can calculate: every indicator type with its display 
 
 `includeLimits: true` adds a root `limits` object keyed by numeric setting name. Each entry reports `effectiveValue`, `default`, `min`, `max`, `unit`, `scope` and logical `source` (`default`, `appsettings`, `userSettings`, or `override`). The inclusive `min` and `max` accept a change to this key at startup while all other settings keep their current values. `default` is the built-in value and can be outside that interval when another setting changes. Per-call clamping is separate. Omission, null and false leave the field absent; `includeIndicators: false` may be combined with it. These are validated configured values, not an admission estimate or machine-memory guarantee. The administrator-only `HostMemoryShareRatio` band is 0.1 through 1.0, standard 0.5. An absent numeric setting can use the next provider or the default; an invalid empty value is still a startup error. The .NET 8 JSON provider represents a numeric key explicitly set to null as an empty leaf. Paths, arbitrary style values and the indicator resource are not exported by this option.
 
+## Screener column temporal capability
+
+With `includeScreenerCatalog: true`, every evaluable `screener.columns[]` item appends `temporalKind` and `supportsAsOfDate`. The existing screener catalog resource returns the same column fields. Names, order and existing fields are unchanged; `prices[]` and `criteria[]` do not receive these fields. Omitted, null or false `includeScreenerCatalog` keeps the section absent and the default response unchanged.
+
+| `temporalKind` | `supportsAsOfDate` | Meaning |
+|---|---|---|
+| `barSeries` | `true` | Reads the side's bar series through the existing bar-column predicate. |
+| `filedPointInTime` | `true` | Reads point-in-time Filed fundamentals through the existing Filed-column predicate. |
+| `currentContext` | `false` | Stored snapshot or current-scan context, including text, RS Rating and cross-sectional values; not admitted with `asOfDate`. |
+
+Classification is derived once in the same policy used for condition, template and rank as-of admission, with bar series taking precedence over Filed, then current context. Other existing input restrictions still apply (for example, text and cross-sectional columns cannot be ranking sides). `true` means the date argument is admissible, not that facts or sufficient history exist, that a value is non-null, or that historical universe membership is established. It supplies no actual observation date or `effectiveDate`; [historical universe precautions](sa_run_screener.md#historical-universe) still apply.
+
 ## Execution contract disclosure
 
 `includeExecutionContracts: true` adds `executionContracts` independently of `includeLimits`. Omitted, null and false leave it absent and do not resolve the new disclosure source. `includeIndicators: false` is supported. Discovery never evaluates expressions, reserves capacity, enables execution tools or registers `IDslExecutionService`. A host without the disclosure source returns `DATA_UNAVAILABLE`, not assumed defaults.

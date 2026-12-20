@@ -67,15 +67,17 @@ internal static class SearchMaintenanceCliRunner
             : KnowledgeLayerScope.Base;
 
         var service = new KnowledgeImportService();
-        KnowledgeImportResult result = await service.ImportAsync(
-            new KnowledgeImportRequest(
+        KnowledgeSafeImportResult result = await service.ImportSafelyAsync(
+            new KnowledgeSafeImportRequest(
                 SearchDirectory: searchDir,
                 Kind: options.Kind,
                 InputPath: options.InputPath,
                 Layer: layer,
                 SeedCompanyMaster: options.SeedCompanyMaster,
                 MinRows: options.MinRows,
-                DryRun: options.DryRun),
+                DryRun: options.DryRun,
+                AllowEmptyReplacement: options.AllowEmptyReplacement,
+                InputFormat: options.InputFormat),
             cancellationToken).ConfigureAwait(false);
 
         if (!result.IsSuccess)
@@ -84,12 +86,14 @@ internal static class SearchMaintenanceCliRunner
             return McpCommandLine.ExitInitializationFailed;
         }
 
-        string json = JsonSerializer.Serialize(new
+        var summary = new Dictionary<string, object>
         {
-            status = "ok",
-            dryRun = result.DryRun,
-            importedRowCounts = result.ImportedRowCounts
-        });
+            ["status"] = "ok",
+            ["dryRun"] = result.DryRun,
+            ["importedRowCounts"] = result.ImportedRowCounts,
+        };
+        if (result.BackupFileName is not null) summary["backupFileName"] = result.BackupFileName;
+        string json = JsonSerializer.Serialize(summary);
         await stdout.WriteLineAsync(json).ConfigureAwait(false);
         return McpCommandLine.ExitOk;
     }

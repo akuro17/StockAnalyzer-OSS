@@ -550,5 +550,24 @@ public class GlobalChartSettingsTests
         var validated = new ChartExportExtensionSettings { DefaultNormalizationBars = input }.Validate();
         Assert.Equal(expected, validated.DefaultNormalizationBars);
     }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(2)]
+    [InlineData(60)]
+    [InlineData(5000)]
+    public void ReservedNormalization_RoundTripsWithLegacySerializedName(int? value)
+    {
+        var original = new GlobalChartSettings
+        {
+            ExportExtension = new ChartExportExtensionSettings { DefaultNormalizationBars = value }
+        };
+        string json = JsonSerializer.Serialize(original, GlobalChartSettingsJsonContext.Default.GlobalChartSettings);
+        using var document = JsonDocument.Parse(json);
+        Assert.True(document.RootElement.GetProperty("exportExtension").TryGetProperty("defaultNormalizationBars", out _));
+        var loaded = JsonSerializer.Deserialize(json, GlobalChartSettingsJsonContext.Default.GlobalChartSettings);
+        Assert.Equal(value, loaded!.ExportExtension!.DefaultNormalizationBars);
+        Assert.Equal(json, JsonSerializer.Serialize(loaded, GlobalChartSettingsJsonContext.Default.GlobalChartSettings));
+    }
 }
 

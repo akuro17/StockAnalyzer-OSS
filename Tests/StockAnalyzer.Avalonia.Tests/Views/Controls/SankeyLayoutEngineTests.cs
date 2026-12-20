@@ -1,6 +1,13 @@
 using System;
 using StockAnalyzer.Avalonia.Views.Controls;
 using StockAnalyzer.Core.Analysis.Sankey;
+using SankeyBandGeometry = StockAnalyzer.Avalonia.Views.Controls.SankeyBandGeometry;
+using SankeyLayoutEngine = StockAnalyzer.Avalonia.Views.Controls.SankeyLayoutEngine;
+using SankeyLayoutError = StockAnalyzer.Avalonia.Views.Controls.SankeyLayoutError;
+using SankeyLayoutStatus = StockAnalyzer.Avalonia.Views.Controls.SankeyLayoutStatus;
+using SankeyLayoutWorkspace = StockAnalyzer.Avalonia.Views.Controls.SankeyLayoutWorkspace;
+using SankeyNodeGeometry = StockAnalyzer.Avalonia.Views.Controls.SankeyNodeGeometry;
+using SankeyViewport = StockAnalyzer.Avalonia.Views.Controls.SankeyViewport;
 using Xunit;
 
 namespace StockAnalyzer.Avalonia.Tests.Views.Controls;

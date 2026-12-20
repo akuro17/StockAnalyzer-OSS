@@ -507,4 +507,106 @@ public class ChartSettingsManagerTests
             }
         }
     }
+
+    [Theory]
+    [InlineData("{}", null, 0)]
+    [InlineData("{\"exportExtension\":{\"defaultNormalizationBars\":null}}", null, 0)]
+    [InlineData("{\"exportExtension\":{\"defaultNormalizationBars\":0}}", null, 1)]
+    [InlineData("{\"exportExtension\":{\"defaultNormalizationBars\":-7}}", null, 1)]
+    [InlineData("{\"exportExtension\":{\"defaultNormalizationBars\":1}}", null, 1)]
+    [InlineData("{\"exportExtension\":{\"defaultNormalizationBars\":2}}", 2, 1)]
+    [InlineData("{\"exportExtension\":{\"defaultNormalizationBars\":60}}", 60, 1)]
+    [InlineData("{\"exportExtension\":{\"defaultNormalizationBars\":5000}}", 5000, 1)]
+    [InlineData("{\"exportExtension\":{\"defaultNormalizationBars\":6000}}", 5000, 1)]
+    public async Task ReservedNormalization_PersistedLoadWarnsOnceBeforeValidation(string json, int? expected, int warnings)
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "chart_diagnostic_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, "private-settings.json");
+        try
+        {
+            await File.WriteAllTextAsync(path, json);
+            byte[] original = await File.ReadAllBytesAsync(path);
+            var logger = new ReservedNormalizationTestLogger<ChartSettingsManager>();
+            var manager = new ChartSettingsManager(path, logger);
+            await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => manager.LoadAsync()));
+            await manager.EnsureLoadedAsync();
+            Assert.Equal(expected, manager.Current.ExportExtension?.DefaultNormalizationBars);
+            Assert.Equal(warnings, logger.Messages.Count);
+            Assert.All(logger.Messages, message => Assert.Equal(ReservedNormalizationTestLogger<ChartSettingsManager>.Expected, message));
+            Assert.Equal(original, await File.ReadAllBytesAsync(path));
+            Assert.Equal(new[] { path }, Directory.GetFileSystemEntries(directory, "*", SearchOption.AllDirectories));
+            var second = new ChartSettingsManager(path, logger);
+            await second.LoadAsync();
+            Assert.Equal(2 * warnings, logger.Messages.Count);
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [Fact]
+    public async Task ReservedNormalization_ThrowingWarningLoggerDoesNotRecoverValidFileAsCorrupt()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "chart_warning_failure_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, "user_chart_settings.json");
+        try
+        {
+            await File.WriteAllTextAsync(path, "{\"defaultStrokeThickness\":3.5,\"exportExtension\":{\"defaultNormalizationBars\":60}}");
+            byte[] original = await File.ReadAllBytesAsync(path);
+            var logger = new ReservedNormalizationTestLogger<ChartSettingsManager> { ThrowOnReservedWarning = true };
+            var manager = new ChartSettingsManager(path, logger);
+
+            await manager.LoadAsync();
+            Assert.Equal((60, 1), (manager.Current.ExportExtension?.DefaultNormalizationBars ?? -1,
+                Directory.GetFileSystemEntries(directory, "*", SearchOption.AllDirectories).Length));
+            Assert.Equal(3.5, manager.Current.DefaultStrokeThickness);
+            await manager.LoadAsync();
+            Assert.Equal(60, manager.Current.ExportExtension?.DefaultNormalizationBars);
+            Assert.Equal(ReservedNormalizationTestLogger<ChartSettingsManager>.Expected, Assert.Single(logger.Messages));
+            Assert.Equal(new[] { path }, Directory.GetFileSystemEntries(directory, "*", SearchOption.AllDirectories));
+            Assert.Equal(original, await File.ReadAllBytesAsync(path));
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [Fact]
+    public async Task ReservedNormalization_NullLoadDoesNotConsumeGuardAndUpdatesDoNotWarn()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "chart_diagnostic_" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            await File.WriteAllTextAsync(path, "{}");
+            var logger = new ReservedNormalizationTestLogger<ChartSettingsManager>();
+            var manager = new ChartSettingsManager(path, logger);
+            await manager.LoadAsync();
+            var value = new GlobalChartSettings { ExportExtension = new() { DefaultNormalizationBars = 60 } };
+            manager.UpdatePreview(value);
+            await manager.UpdateAsync(value);
+            Assert.Empty(logger.Messages);
+            await manager.LoadAsync();
+            Assert.Equal(ReservedNormalizationTestLogger<ChartSettingsManager>.Expected, Assert.Single(logger.Messages));
+            await manager.LoadAsync();
+            Assert.Single(logger.Messages);
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+}
+
+
+internal sealed class ReservedNormalizationTestLogger<T> : Microsoft.Extensions.Logging.ILogger<T>
+{
+    internal const string Expected = "exportExtension.defaultNormalizationBars is deprecated/reserved and ignored by MCP/CLI. Use AiIntegration:DefaultNormalizationBars or explicit per-call barCount instead.";
+    internal System.Collections.Concurrent.ConcurrentQueue<string> Messages { get; } = new();
+    internal bool ThrowOnReservedWarning { get; init; }
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+    public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel level) => true;
+    public void Log<TState>(Microsoft.Extensions.Logging.LogLevel level, Microsoft.Extensions.Logging.EventId id,
+        TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+    {
+        if (level != Microsoft.Extensions.Logging.LogLevel.Warning) return;
+        string message = formatter(state, exception);
+        Messages.Enqueue(message);
+        if (ThrowOnReservedWarning && string.Equals(message, Expected, StringComparison.Ordinal))
+            throw new IOException("Synthetic failure writing the reserved normalization warning.");
+    }
 }

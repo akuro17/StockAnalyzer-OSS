@@ -116,6 +116,9 @@ internal static class McpToolSearchAliases
             ["sa_query_knowledge"] = Aliases(
                 "knowledge", "relations", "graph", "supply_chain", "structured_tags",
                 "entities", "aliases", "saved_queries", "presets"),
+            ["sa_render_sankey_image"] = Aliases(
+                "sankey", "flow_diagram", "cash_flow_diagram", "allocation_flow",
+                "diagram", "png"),
         };
 
         return map.ToFrozenDictionary(StringComparer.Ordinal);

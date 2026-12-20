@@ -686,6 +686,53 @@ public sealed class NoteQueryServiceTests : IDisposable
         Assert.Empty(selfAncestors);
     }
 
+    [Fact]
+    public async Task CatalystPagination_V4V5OrderMatchesExactUtcOrdinalContract()
+    {
+        await InitializeV5DatabaseAsync();
+        var time = new DateTime(2026, 9, 1, 1, 0, 0, DateTimeKind.Utc);
+        var day = new DateTime(2026, 9, 15);
+        Guid Id(int i) => Guid.Parse($"00000000-0000-0000-0000-{i:D12}");
+        Note[] notes = [
+            CreateNote("lower ID UTC", time, catalystDate: day, id: Id(1)),
+            CreateNote("higher ID same instant local", time.ToLocalTime(), catalystDate: day, id: Id(2)),
+            CreateNote("newer created", time.AddMinutes(1), catalystDate: day, id: Id(3)),
+            CreateNote("earlier catalyst", time.AddDays(-1), catalystDate: day.AddDays(-1), id: Id(4)),
+            CreateNote("null catalyst", time, id: Id(5)),
+            CreateNote("deleted", time, catalystDate: day, isDeleted: true, id: Id(6)),
+            CreateNote("later catalyst", time.AddDays(1), catalystDate: day.AddDays(1), id: Id(7))];
+        await InsertV5NotesAsync(notes);
+        using var v4 = new NoteQueryServiceTests(_output);
+        await v4.CreateV4DatabaseWithSampleNotesAsync();
+        await v4.ExecuteNonQueryOnNewConnectionAsync("DELETE FROM Notes;");
+        await using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = v4._dbPath, Pooling = false }.ToString()))
+        {
+            await connection.OpenAsync();
+            foreach (var note in notes)
+            {
+                await using var cmd = connection.CreateCommand();
+                cmd.CommandText = "INSERT INTO Notes(Id,Body,CreatedAt,UpdatedAt,CatalystDate,IsDeleted) VALUES($id,$body,$created,$created,$date,$deleted);";
+                cmd.Parameters.AddWithValue("$id", note.Id.ToString("D"));
+                cmd.Parameters.AddWithValue("$body", note.Body);
+                cmd.Parameters.AddWithValue("$created", note.CreatedAt.ToString("o", CultureInfo.InvariantCulture));
+                cmd.Parameters.AddWithValue("$date", (object?)note.CatalystDate?.ToString("o", CultureInfo.InvariantCulture) ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$deleted", note.IsDeleted ? 1 : 0);
+                await cmd.ExecuteNonQueryAsync();
+            }
+        }
+        var criteria = new CatalystQueryCriteria(null, DateOnly.FromDateTime(day.AddDays(-1)), DateOnly.MaxValue);
+        var expected = new[] { Id(4), Id(3), Id(2), Id(1), Id(7) };
+        foreach (var fixture in new[] { v4, this })
+        {
+            var factory = new ReadOnlyNoteConnectionFactory(fixture._dbPath);
+            await using var lease = await factory.AcquireAsync();
+            Assert.Equal(ReferenceEquals(fixture, v4) ? 4 : 5, lease.SchemaVersion);
+            var actual = await new NoteQueryService(factory).GetUpcomingCatalystsAsync(criteria);
+            Assert.Equal(expected, actual.Select(n => n.Id));
+            _output.WriteLine($"schema={lease.SchemaVersion}; expected/actual={string.Join(",", expected)}; tolerance=0; runtime={Environment.Version}");
+        }
+    }
+
     private NoteQueryService CreateReadOnlyQueryService() =>
         new(new ReadOnlyNoteConnectionFactory(_dbPath), new NoteSchemaState(), NullLogger<NoteQueryService>.Instance);
 

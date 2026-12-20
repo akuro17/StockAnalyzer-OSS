@@ -36,6 +36,15 @@ public sealed class RelationGraphQueryService : IRelationGraphQueryService
             return new RelationGraphQueryResult(RelationGraphQueryError.InvalidArgument, "StartEntityIds must contain at least one entity.", KnowledgeStoreStatus.Ok, Array.Empty<RelationGraphHit>(), emptyStats);
         }
 
+        if (request.ResolveUnregisteredSymbols &&
+            (!request.StartIsCanonicalSymbol || request.AllowedSeedSymbols is not null || request.StartEntityIds.Count != 1
+                || !TickerSymbol.TryCanonicalizeNonSynthetic(request.StartEntityIds[0], out _)))
+        {
+            return new RelationGraphQueryResult(RelationGraphQueryError.InvalidArgument,
+                "Unregistered resolution requires one direct non-synthetic symbol selector.", KnowledgeStoreStatus.Ok,
+                Array.Empty<RelationGraphHit>(), emptyStats);
+        }
+
         if (request.MaxHops < 1)
         {
             return new RelationGraphQueryResult(RelationGraphQueryError.InvalidArgument, "MaxHops must be at least 1.", KnowledgeStoreStatus.Ok, Array.Empty<RelationGraphHit>(), emptyStats);
@@ -86,6 +95,22 @@ public sealed class RelationGraphQueryService : IRelationGraphQueryService
         }
 
         KnowledgeSnapshot snapshot = await _snapshotProvider.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        IReadOnlyCollection<string>? resolvedStarts = null;
+        if (request.ResolveUnregisteredSymbols)
+        {
+            if (snapshot.EntitiesStatus != KnowledgeStoreStatus.Ok)
+            {
+                return EntityEvidenceUnavailable(snapshot.EntitiesStatus, emptyStats);
+            }
+
+            if (!TryResolveExplicitSymbol(snapshot, request.StartEntityIds[0], cancellationToken, out resolvedStarts))
+            {
+                return new RelationGraphQueryResult(RelationGraphQueryError.DataUnavailable,
+                    "Selected relation entity mappings disagree.", KnowledgeStoreStatus.Corrupt,
+                    Array.Empty<RelationGraphHit>(), emptyStats);
+            }
+        }
+
         KnowledgeStorePairSnapshot<RelationEdge> pair = snapshot.Relations;
         if (pair.EffectiveStatus is KnowledgeStoreStatus.Corrupt or KnowledgeStoreStatus.UnsupportedVersion)
         {
@@ -112,7 +137,7 @@ public sealed class RelationGraphQueryService : IRelationGraphQueryService
             && (request.AllowedSeedSymbols is not null || request.StartIsCanonicalSymbol || request.RegisteredSymbols is not null)
                 ? BuildCanonicalEntityMap(snapshot, cancellationToken)
                 : null;
-        IReadOnlyCollection<string> starts = ResolveStarts(request, canonicalByEntity);
+        IReadOnlyCollection<string> starts = resolvedStarts ?? ResolveStarts(request, canonicalByEntity);
         if (starts.Count == 0)
         {
             return empty;
@@ -351,6 +376,34 @@ public sealed class RelationGraphQueryService : IRelationGraphQueryService
         }
 
         return map;
+    }
+
+    // This map resolves only starts. Never use it for reached symbols or handle publication.
+    private static bool TryResolveExplicitSymbol(KnowledgeSnapshot snapshot, string requested,
+        CancellationToken cancellationToken, out IReadOnlyCollection<string> starts)
+    {
+        TickerSymbol.TryCanonicalizeNonSynthetic(requested, out string selected);
+        var map = new Dictionary<string, string?>(StringComparer.Ordinal);
+        var ambiguous = new HashSet<string>(StringComparer.Ordinal);
+        var resolved = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (EntityDictionaryEntry entry in snapshot.Entities)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            string? symbol = TickerSymbol.TryCanonicalizeNonSynthetic(entry.CanonicalSymbol, out string canonical)
+                ? canonical : null;
+            if (!map.TryAdd(entry.EntityId, symbol) && !string.Equals(map[entry.EntityId], symbol, StringComparison.Ordinal))
+            {
+                ambiguous.Add(entry.EntityId);
+            }
+
+            if (string.Equals(symbol, selected, StringComparison.Ordinal))
+            {
+                resolved.Add(entry.EntityId);
+            }
+        }
+
+        starts = resolved;
+        return !resolved.Overlaps(ambiguous);
     }
 
     private static IReadOnlyCollection<string> ResolveStarts(RelationGraphQueryRequest request, Dictionary<string, string?>? canonicalByEntity)

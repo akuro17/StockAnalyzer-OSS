@@ -58,7 +58,7 @@ internal sealed class FakeTool : IMcpTool
 
 internal static class McpTestSupport
 {
-    public const int DefaultToolsListByteBudget = 135_000;
+    public const int DefaultToolsListByteBudget = 140_000;
     public const int DefaultToolDescriptionsByteBudget = 18_000;
 
     /// <summary>A configuration whose data folders do not exist (the server then reports an incomplete data folder and serves no data), with optional <c>AiIntegration</c> limit overrides.</summary>

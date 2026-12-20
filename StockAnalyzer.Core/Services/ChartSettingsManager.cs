@@ -30,6 +30,7 @@ public sealed class ChartSettingsManager : IChartSettingsManager
     private readonly object _loadGate = new();
     private Task? _loadTask;
     private volatile bool _isLoaded;
+    private int _reservedNormalizationWarningEmitted;
 
     // GS-8-2: Volatile immutable snapshot
     private volatile GlobalChartSettings _current = new();
@@ -172,6 +173,7 @@ public sealed class ChartSettingsManager : IChartSettingsManager
                 try
                 {
                     var settings = await AtomicJsonFile.LoadAsync<GlobalChartSettings>(_settingsFilePath, SerializerOptions).ConfigureAwait(false);
+                    ChartExportSettingsDiagnostics.WarnIfReservedNormalizationIsPersisted(settings, _logger, ref _reservedNormalizationWarningEmitted);
                     _current = (settings ?? new GlobalChartSettings()).Validate();
                 }
                 catch (FileNotFoundException)

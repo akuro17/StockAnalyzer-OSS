@@ -309,7 +309,7 @@ public sealed class PairScreeningReplayMcpTests
         using McpServerRuntime direct = CreateRuntime();
         await direct.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
         JsonElement directTools = await ListTools(direct);
-        Assert.Equal(62, directTools.GetArrayLength());
+        Assert.Equal(63, directTools.GetArrayLength());
         var replay = Assert.Single(directTools.EnumerateArray(), x => x.GetProperty("name").GetString() == GetPairScreeningResultsTool.ToolName);
         Assert.True(replay.GetProperty("annotations").GetProperty("readOnlyHint").GetBoolean());
         Assert.False(replay.GetProperty("annotations").GetProperty("destructiveHint").GetBoolean());

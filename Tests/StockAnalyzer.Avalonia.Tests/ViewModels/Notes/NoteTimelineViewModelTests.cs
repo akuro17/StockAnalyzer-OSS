@@ -3411,7 +3411,8 @@ public class NoteTimelineViewModelTests
                 await noteRepository.CreateAsync(futureNote);
             }
 
-            await timeline.RefreshAsync();
+            // Repository writes bypass GUI notifications; explicitly refresh metadata after seeding.
+            await timeline.OpenTrashCommand.ExecuteAsync(null);
 
             // Default: retention = -1 (past 1 day included, past 2 excluded), limit = 7
             Assert.Equal(7, timeline.UpcomingCatalysts.Count);
@@ -4301,14 +4302,26 @@ public class NoteTimelineViewModelTests
         Assert.Equal(accepted.Id, Assert.Single(f.Timeline.DisplayedNotes).Note.Id);
     }
 
-    private sealed class Nt02PublicationDispatcher : IDispatcherService
+    internal sealed class Nt02PublicationDispatcher : IDispatcherService
     {
         private readonly SynchronousDispatcherService _inner = new();
         public bool HoldNextPublication { get; set; }
         public TaskCompletionSource Queued { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public void Post(Action action) => _inner.Post(action);
-        public void Post<T>(Action<T> action, T state) => _inner.Post(action, state);
+        public bool HoldNextStatefulPost { get; set; }
+        private Action? _heldPost;
+        public void Post<T>(Action<T> action, T state)
+        {
+            if (HoldNextStatefulPost)
+            {
+                HoldNextStatefulPost = false;
+                _heldPost = () => _inner.Post(action, state);
+                return;
+            }
+            _inner.Post(action, state);
+        }
+        public void ReleaseHeldPost() => System.Threading.Interlocked.Exchange(ref _heldPost, null)!();
         public Task PostAsync(Func<Task> action) => _inner.PostAsync(action);
         public async Task PostAsync<T>(Func<T, Task> action, T state)
         {
@@ -4336,7 +4349,7 @@ public class NoteTimelineViewModelTests
     }
 
     // Controlled page completion only; every other operation retains the real query/factory path.
-    private sealed class Nt02PageQuery(INoteQueryService inner) : INoteQueryService
+    internal sealed class Nt02PageQuery(INoteQueryService inner) : INoteQueryService
     {
         public Func<NoteQueryCriteria, System.Threading.CancellationToken, Task<NotePageResult>> Page { get; set; } = inner.QueryPageAsync;
         public Func<string, System.Threading.CancellationToken, Task<NoteLatestBodyProjection?>> LatestBody { get; set; } = inner.GetLatestBodyForTickerAsync;
@@ -4349,12 +4362,18 @@ public class NoteTimelineViewModelTests
         public Task<IReadOnlyList<Note>> GetAncestorChainAsync(Guid id, System.Threading.CancellationToken ct = default) => inner.GetAncestorChainAsync(id, ct);
         public Task<IReadOnlyList<Note>> GetDeletedNotesReferencedAsParentAsync(System.Threading.CancellationToken ct = default) => DeletedParents(ct);
         public Task<IReadOnlyList<string>> GetAllUsedHashtagsAsync(System.Threading.CancellationToken ct = default) => inner.GetAllUsedHashtagsAsync(ct);
-        public Task<IReadOnlyList<Note>> GetUpcomingCatalystsAsync(CatalystQueryCriteria c, System.Threading.CancellationToken ct = default) => inner.GetUpcomingCatalystsAsync(c, ct);
+        public Func<CatalystQueryCriteria, System.Threading.CancellationToken, Task<IReadOnlyList<Note>>> Catalysts { get; set; } = inner.GetUpcomingCatalystsAsync;
+        public int CatalystReads { get; private set; }
+        public Task<IReadOnlyList<Note>> GetUpcomingCatalystsAsync(CatalystQueryCriteria c, System.Threading.CancellationToken ct = default)
+        {
+            CatalystReads++;
+            return Catalysts(c, ct);
+        }
         public Task<NoteLatestBodyProjection?> GetLatestBodyForTickerAsync(string ticker, System.Threading.CancellationToken ct = default) => LatestBody(ticker, ct);
         public Task<IReadOnlyDictionary<string, NoteLatestBodyProjection>> GetLatestBodiesByTickerAsync(IReadOnlyCollection<string> tickers, System.Threading.CancellationToken ct = default) => inner.GetLatestBodiesByTickerAsync(tickers, ct);
     }
 
-    private sealed class Nt02Fixture : IDisposable
+    internal sealed class Nt02Fixture : IDisposable
     {
         public string Root { get; } = CreateIsolatedTempDirectory();
         public NoteDatabaseConnectionManager Manager { get; private set; } = null!;
@@ -4370,7 +4389,9 @@ public class NoteTimelineViewModelTests
         public FakeNotesSettingsManager Settings { get; } = new();
 
         public static async Task<Nt02Fixture> CreateAsync(bool readOnly = false, IDispatcherService? dispatcher = null, IMessenger? messenger = null,
-            int pageSize = 1, int collapseThreshold = 3, bool useQueryService = true, bool managerChecksSchema = false, ILogger<NoteTimelineViewModel>? timelineLogger = null)
+            int pageSize = 1, int collapseThreshold = 3, bool useQueryService = true, bool managerChecksSchema = false,
+            ILogger<NoteTimelineViewModel>? timelineLogger = null, Action<Nt02PageQuery>? configureQuery = null,
+            bool awaitInitialRefresh = true)
         {
             var f = new Nt02Fixture();
             f.Manager = new NoteDatabaseConnectionManager(notesDirectoryOverride: f.Root, pooling: false, schemaState: managerChecksSchema ? f.Schema : null);
@@ -4390,6 +4411,7 @@ public class NoteTimelineViewModelTests
                 !readOnly, readOnly ? StockAnalyzer.Core.Common.DataStorageReadOnlyReason.DataRootNotWritable : StockAnalyzer.Core.Common.DataStorageReadOnlyReason.None, f.Root, null));
             var query = new NoteQueryService(new StorageAwareNoteReadConnectionFactory(f.Manager, f.Schema, storage), f.Schema);
             f.Query = new Nt02PageQuery(query);
+            configureQuery?.Invoke(f.Query);
             var cache = new TickerMetadataNotesCacheSynchronizer(f.Repository, metadata, noteQueryService: f.Query);
             f.NewEditor = () => new NoteEditorViewModel(f.Repository, attachments, cache, market, dispatcher, settings, dataStorageState: storage, schemaState: f.Schema);
             f.Editor = f.NewEditor();
@@ -4398,7 +4420,7 @@ public class NoteTimelineViewModelTests
                 FakeTickerStateStore.FromProfiles(Array.Empty<WatchlistProfile>()), new OrphanedAttachmentScanResultHolder(), settings,
                 logger: timelineLogger, dataStorageState: storage, messenger: messenger, noteQueryService: useQueryService ? f.Query : null, schemaState: f.Schema);
             f.Timeline = f.NewTimeline();
-            await f.Timeline.RefreshAsync();
+            if (awaitInitialRefresh) await f.Timeline.RefreshAsync();
             return f;
         }
 

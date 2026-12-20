@@ -1,7 +1,14 @@
 using System.IO;
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json.Nodes;
+using Xunit.Abstractions;
+using StockAnalyzer.McpServer.Tools;
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Interfaces;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Services;
@@ -27,6 +34,54 @@ public sealed class PortfolioWriteToolsTests : IDisposable
     private readonly ReadOnlyDataTreeFixture _fixture = ReadOnlyDataTreeFixture.Create(5, "msft", "7203.T");
     private readonly List<McpServerRuntime> _runtimes = new();
     private int _requestId = 100;
+    private readonly ITestOutputHelper _output;
+
+    public PortfolioWriteToolsTests(ITestOutputHelper output) => _output = output;
+
+    private const string LegacyGetDescription =
+        "Returns one portfolio transaction by id with the revision required by update and delete, and whether MCP created it. " +
+        "Turning on AllowModifyAppTransactions lets the client read the notes, target and stop loss of manually entered rows. " +
+        "Rows entered in the application with a calendar date may carry local midnight of that date and then sort before timed rows of the same day. " +
+        "Read-only. ";
+
+    private sealed class CountingPortfolioReader(Func<Guid, CancellationToken, Task<PortfolioGetResult>> read) : IPortfolioExternalWriteService
+    {
+        public int Reads { get; private set; }
+        public Task<PortfolioGetResult> GetAsync(Guid id, CancellationToken ct = default)
+        {
+            Reads++;
+            return read(id, ct);
+        }
+        public Task<PortfolioWriteResult> AddAsync(PortfolioAddRequest request, string? clientName, CancellationToken ct = default)
+            => throw new InvalidOperationException("The get tool must not write.");
+        public Task<PortfolioWriteResult> UpdateAsync(PortfolioUpdateRequest request, string? clientName, CancellationToken ct = default)
+            => throw new InvalidOperationException("The get tool must not write.");
+        public Task<PortfolioWriteResult> DeleteAsync(Guid id, string expectedRevision, string? clientName, CancellationToken ct = default)
+            => throw new InvalidOperationException("The get tool must not write.");
+    }
+
+    private void RecordAnnotationEvidence(string name, string text)
+    {
+        _output.WriteLine(name + ": " + text);
+        string? directory = Environment.GetEnvironmentVariable("SA_IP06_EVIDENCE_DIR");
+        if (!string.IsNullOrEmpty(directory))
+        {
+            string caseDirectory = Path.Combine(directory, Path.GetFileName(_fixture.Root));
+            Directory.CreateDirectory(caseDirectory);
+            string destination = Path.Combine(caseDirectory, name);
+            string staging = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            using var stream = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            try
+            {
+                using (var writer = new StreamWriter(stream)) writer.Write(text);
+                File.Move(staging, destination, overwrite: false);
+            }
+            finally
+            {
+                File.Delete(staging);
+            }
+        }
+    }
 
     private string PortfoliosDirectory => Path.Combine(_fixture.Root, "Portfolios");
     private string CustomRepoPath => Path.Combine(_fixture.Root, "portfolio.json");
@@ -401,6 +456,231 @@ public sealed class PortfolioWriteToolsTests : IDisposable
             notes = "Updated with permission",
         });
         Assert.Equal("updated", Text(updated, "status"));
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
+    public async Task AnnotationStatus_RealStoreAndStdio_PreserveLegacyBytesAndPrivateValues(
+        bool createdByMcp, bool allowApp, bool populated)
+    {
+        const decimal price = 123.456789m, target = 500.123456789m, stop = 100.987654321m;
+        Guid id = Guid.NewGuid();
+        if (!createdByMcp)
+        {
+            await SaveAppPortfolioAsync(
+                new Transaction(new DateTimeOffset(2026, 12, 1, 8, 0, 0, TimeSpan.Zero), TransactionType.Deposit,
+                    null, 0m, 0m, 1000m, price: new Money(1000m, CurrencyCode.USD), commission: new Money(0m, CurrencyCode.USD)),
+                new Transaction(new DateTimeOffset(2026, 12, 1, 9, 0, 0, TimeSpan.Zero), TransactionType.Long,
+                    "MSFT", 1m, price, 0m, notes: populated ? "Synthetic private memo" : null,
+                    targetPrice: populated ? target : null, stopLoss: populated ? stop : null, id: id,
+                    price: new Money(price, CurrencyCode.USD), commission: new Money(0m, CurrencyCode.USD)));
+        }
+        else
+        {
+            await InitializeProtocolAsync();
+        }
+
+        McpServerRuntime runtime = await StartAsync(settings:
+            (PortfolioWriteSettings.SectionName + ":AllowModifyAppTransactions", allowApp ? "true" : "false"));
+        if (createdByMcp)
+        {
+            await SucceedAsync(runtime, "sa_add_portfolio_transaction", new
+            {
+                type = "Deposit", executedAt = "2026-12-01T08:00:00Z", currency = "USD", cashAmount = 1000m,
+            });
+            await SucceedAsync(runtime, "sa_add_portfolio_transaction", new
+            {
+                transactionId = id, type = "Long", executedAt = "2026-12-01T09:00:00Z", currency = "USD",
+                ticker = "MSFT", quantity = 1m, pricePerUnit = price, notes = populated ? "Synthetic private memo" : null,
+                targetPrice = populated ? (decimal?)target : null, stopLoss = populated ? (decimal?)stop : null,
+            });
+        }
+
+        var reader = new CountingPortfolioReader(runtime.Services.GetRequiredService<IPortfolioExternalWriteService>().GetAsync);
+        var tool = new GetPortfolioTransactionTool(reader, new PortfolioWriteSettings(allowApp));
+        string[] arguments =
+        {
+            JsonSerializer.Serialize(new { transactionId = id }),
+            JsonSerializer.Serialize(new { transactionId = id, includeAnnotationStatus = false }),
+            JsonSerializer.Serialize(new { transactionId = id, includeAnnotationStatus = true }),
+            JsonSerializer.Serialize(new { transactionId = id, includeAnnotationStatus = (bool?)null }),
+        };
+        var direct = new List<string>();
+        var before = SnapshotPortfolioFiles();
+        foreach (string argument in arguments)
+        {
+            using JsonDocument args = JsonDocument.Parse(argument);
+            int previousReads = reader.Reads;
+            direct.Add(await tool.InvokeAsync(args.RootElement, CancellationToken.None));
+            Assert.Equal(previousReads + 1, reader.Reads);
+        }
+        Assert.Equal(direct[0], direct[1]);
+        Assert.Equal(direct[0], direct[3]);
+        using JsonDocument legacy = JsonDocument.Parse(direct[0]);
+        using JsonDocument optIn = JsonDocument.Parse(direct[2]);
+        Assert.Equal(new[] { "revision", "createdByMcp", "transaction" }, legacy.RootElement.EnumerateObject().Select(p => p.Name));
+        Assert.Equal(new[] { "revision", "createdByMcp", "transaction", "annotationStatus" }, optIn.RootElement.EnumerateObject().Select(p => p.Name));
+        JsonObject projected = JsonNode.Parse(direct[2])!.AsObject();
+        Assert.True(projected.Remove("annotationStatus"));
+        Assert.Equal(direct[0], projected.ToJsonString());
+        JsonElement status = optIn.RootElement.GetProperty("annotationStatus");
+        Assert.Equal(new[] { "included", "reason" }, status.EnumerateObject().Select(p => p.Name));
+        Assert.Equal(createdByMcp || allowApp, status.GetProperty("included").GetBoolean());
+        Assert.Equal(createdByMcp ? "mcpOwned" : allowApp ? "appPermission" : "withheldByPolicy", Text(status, "reason"));
+        Assert.Equal(createdByMcp, legacy.RootElement.GetProperty("createdByMcp").GetBoolean());
+        JsonElement transaction = optIn.RootElement.GetProperty("transaction");
+        Assert.Equal(price, transaction.GetProperty("pricePerUnit").GetDecimal());
+        Assert.Equal(1m, transaction.GetProperty("quantity").GetDecimal());
+        foreach (string name in new[] { "notes", "targetPrice", "stopLoss" })
+            Assert.Equal(populated && (createdByMcp || allowApp), transaction.TryGetProperty(name, out _));
+        if (populated && (createdByMcp || allowApp))
+        {
+            Assert.Equal("Synthetic private memo", Text(transaction, "notes"));
+            Assert.Equal(target, transaction.GetProperty("targetPrice").GetDecimal());
+            Assert.Equal(stop, transaction.GetProperty("stopLoss").GetDecimal());
+        }
+        else
+        {
+            Assert.DoesNotContain("Synthetic private memo", direct[2], StringComparison.Ordinal);
+        }
+
+        string configDirectory = Path.Combine(_fixture.Root, PathDiscovery.ConfigFolderName);
+        Directory.CreateDirectory(configDirectory);
+        await File.WriteAllTextAsync(Path.Combine(configDirectory, StockAnalyzer.Core.Models.Settings.McpServerSettings.UserConfigFileName),
+            JsonSerializer.Serialize(new { AiIntegration = new { PortfolioWrite = new { AllowModifyAppTransactions = allowApp } } }));
+        var requests = new List<string> { McpTestSupport.InitializeMessage };
+        requests.AddRange(arguments.Select((argument, index) => McpTestSupport.CallMessage(index + 1, tool.Name, argument)));
+        requests.Add(McpTestSupport.CallMessage(5, tool.Name, JsonSerializer.Serialize(new { transactionId = Guid.NewGuid(), includeAnnotationStatus = true })));
+        var responses = new List<string>();
+        using Process process = McpServerHostTests.StartIsolatedServer(_fixture.Root, McpCommandLine.EnablePortfolioWriteToken);
+        string stderr;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            foreach (string request in requests)
+            {
+                await process.StandardInput.WriteLineAsync(request);
+                responses.Add((await process.StandardOutput.ReadLineAsync(timeout.Token))!);
+                using JsonDocument sent = JsonDocument.Parse(request);
+                using JsonDocument received = JsonDocument.Parse(responses[^1]);
+                Assert.Equal(sent.RootElement.GetProperty("id").GetInt32(), received.RootElement.GetProperty("id").GetInt32());
+            }
+            process.StandardInput.Close();
+            await process.WaitForExitAsync(timeout.Token);
+            Assert.Equal(0, process.ExitCode);
+            stderr = await McpServerHostTests.ErrorOutputAsync(process);
+        }
+        finally
+        {
+            if (!process.HasExited) process.Kill(entireProcessTree: true);
+        }
+        string namePrefix = $"annotations-{createdByMcp}-{allowApp}-{populated}";
+        RecordAnnotationEvidence(namePrefix + "-requests.jsonl", string.Join('\n', requests));
+        RecordAnnotationEvidence(namePrefix + "-responses.jsonl", string.Join('\n', responses));
+        RecordAnnotationEvidence(namePrefix + "-stderr.txt", stderr);
+        string assembly = McpServerHostTests.LocateServerAssembly();
+        RecordAnnotationEvidence(namePrefix + "-runtime.json", JsonSerializer.Serialize(new
+        {
+            runtime = Environment.Version.ToString(), assembly,
+            sha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(assembly))), exitCode = process.ExitCode,
+        }));
+        Assert.Equal(8, Environment.Version.Major);
+        for (int index = 0; index < direct.Count; index++)
+        {
+            using JsonDocument response = JsonDocument.Parse(responses[index + 1]);
+            Assert.False(McpTestSupport.IsError(response), responses[index + 1]);
+            Assert.Equal(direct[index], McpTestSupport.Structured(response).GetRawText());
+            Assert.Equal(direct[index], McpTestSupport.Result(response).GetProperty("content")[0].GetProperty("text").GetString());
+        }
+        using JsonDocument notFound = JsonDocument.Parse(responses[^1]);
+        Assert.True(McpTestSupport.IsError(notFound));
+        Assert.Equal("TRANSACTION_NOT_FOUND", McpTestSupport.ErrorCodeOf(notFound));
+        Assert.False(McpTestSupport.Structured(notFound).TryGetProperty("annotationStatus", out _));
+        Dictionary<string, byte[]> after = SnapshotPortfolioFiles();
+        Assert.Equal(before.Keys.OrderBy(p => p), after.Keys.OrderBy(p => p));
+        foreach (string path in before.Keys) Assert.Equal(before[path], after[path]);
+    }
+
+    [Theory]
+    [InlineData(PortfolioWriteStatus.NotFound, "TRANSACTION_NOT_FOUND")]
+    [InlineData(PortfolioWriteStatus.Busy, "SERVER_BUSY")]
+    [InlineData(PortfolioWriteStatus.Unavailable, "DATA_UNAVAILABLE")]
+    [InlineData(PortfolioWriteStatus.NotReady, "DATA_UNAVAILABLE")]
+    [InlineData(PortfolioWriteStatus.InvalidArgument, "INVALID_ARGUMENT")]
+    [InlineData(PortfolioWriteStatus.Found, "INTERNAL_ERROR")]
+    public async Task AnnotationStatus_FailureResultsAreUnchangedAndContainNoMetadata(PortfolioWriteStatus status, string code)
+    {
+        var reader = new CountingPortfolioReader((_, _) => Task.FromResult(new PortfolioGetResult(status, null)));
+        var tool = new GetPortfolioTransactionTool(reader, new PortfolioWriteSettings(true));
+        var dispatcher = McpTestSupport.CreateDispatcher(new[] { tool });
+        await dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+        string? first = null;
+        foreach (bool? option in new bool?[] { null, false, true })
+        {
+            var args = new Dictionary<string, object?> { ["transactionId"] = "3f2b8c1e-5d4a-4e7f-9b6c-1a2d3e4f5a6b" };
+            if (option.HasValue) args["includeAnnotationStatus"] = option.Value;
+            int previousReads = reader.Reads;
+            using JsonDocument response = (await McpTestSupport.CallAsync(dispatcher, tool.Name, JsonSerializer.Serialize(args)))!;
+            Assert.Equal(previousReads + 1, reader.Reads);
+            Assert.True(McpTestSupport.IsError(response));
+            Assert.Equal(code, McpTestSupport.ErrorCodeOf(response));
+            string result = McpTestSupport.Result(response).GetRawText();
+            Assert.DoesNotContain("annotationStatus", result, StringComparison.Ordinal);
+            first ??= result;
+            Assert.Equal(first, result);
+        }
+        RecordAnnotationEvidence("failure-" + status + ".json", first!);
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"transactionId\":\"\",\"includeAnnotationStatus\":true}")]
+    [InlineData("{\"transactionId\":\"00000000-0000-0000-0000-000000000000\",\"includeAnnotationStatus\":true}")]
+    [InlineData("{\"transactionId\":\"3f2b8c1e-5d4a-4e7f-9b6c-1a2d3e4f5a6b\",\"includeAnnotationStatus\":\"true\"}")]
+    [InlineData("{\"transactionId\":\"3f2b8c1e-5d4a-4e7f-9b6c-1a2d3e4f5a6b\",\"includeAnnotationStatus\":1}")]
+    public async Task AnnotationStatus_InvalidArgumentsFailBeforeRead(string arguments)
+    {
+        var reader = new CountingPortfolioReader((_, _) => throw new InvalidOperationException("Must not read."));
+        var tool = new GetPortfolioTransactionTool(reader, new PortfolioWriteSettings());
+        var dispatcher = McpTestSupport.CreateDispatcher(new[] { tool });
+        await dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+        using JsonDocument response = (await McpTestSupport.CallAsync(dispatcher, tool.Name, arguments))!;
+        Assert.True(McpTestSupport.IsError(response));
+        Assert.Equal("INVALID_ARGUMENT", McpTestSupport.ErrorCodeOf(response));
+        Assert.False(McpTestSupport.Structured(response).TryGetProperty("annotationStatus", out _));
+        Assert.Equal(0, reader.Reads);
+    }
+
+    [Fact]
+    public async Task AnnotationStatus_SchemaIsOptionalAndLegacyDiscoveryDescriptionRemainsIntact()
+    {
+        McpServerRuntime runtime = await StartAsync(progressiveDiscovery: true);
+        IMcpTool tool = Assert.Single(runtime.Tools.CallableTools.Where(entry => entry.Tool.Name == "sa_get_portfolio_transaction")).Tool;
+        Assert.Equal(LegacyGetDescription + ToolJson.DocLink(tool.Name), tool.Description);
+        Assert.Null(tool.OutputSchemaJson);
+        string oldSchema = ToolSchema.Object().String(PortfolioWriteToolSupport.TransactionIdArgument,
+            "Id of the transaction (UUID), for example from sa_get_portfolio_summary.", required: true).Build();
+        JsonObject projected = JsonNode.Parse(tool.InputSchemaJson)!.AsObject();
+        JsonObject properties = projected["properties"]!.AsObject();
+        Assert.Equal("boolean", properties["includeAnnotationStatus"]!["type"]!.GetValue<string>());
+        Assert.True(properties.Remove("includeAnnotationStatus"));
+        Assert.Equal(oldSchema, projected.ToJsonString());
+        Assert.Equal(114, Encoding.UTF8.GetByteCount(tool.InputSchemaJson) - Encoding.UTF8.GetByteCount(oldSchema));
+        foreach (string word in new[] { "manually", "notes", "midnight", "local", "revision", "calendar", "stop" })
+        {
+            JsonElement result = await SucceedAsync(runtime, "sa_search_tools", new
+            {
+                query = word, toolNames = new[] { tool.Name }, includeSchema = false,
+            });
+            Assert.Equal(tool.Name, Text(Assert.Single(result.GetProperty("tools").EnumerateArray()), "name"));
+        }
     }
 
     [Fact]

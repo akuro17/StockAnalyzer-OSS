@@ -928,22 +928,7 @@ public sealed class NoteQueryService : INoteQueryService
                 .ToList();
         }
 
-        notes.Sort(static (a, b) =>
-        {
-            int dateCompare = Nullable.Compare(a.CatalystDate?.Date, b.CatalystDate?.Date);
-            if (dateCompare != 0)
-            {
-                return dateCompare;
-            }
-
-            int ticksCompare = NoteRowCodec.ToUtcTicks(b.CreatedAt).CompareTo(NoteRowCodec.ToUtcTicks(a.CreatedAt));
-            if (ticksCompare != 0)
-            {
-                return ticksCompare;
-            }
-
-            return string.CompareOrdinal(b.Id.ToString("D"), a.Id.ToString("D"));
-        });
+        notes.Sort(CatalystNoteOrdering.Compare);
 
         return notes;
     }

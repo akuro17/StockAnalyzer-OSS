@@ -39,9 +39,46 @@ class _FakeHttpError(Exception):
 
 
 class DataProviderRateLimitTests(unittest.TestCase):
+    def setUp(self):
+        from yahoo_cooldown import YahooCooldown
+        self.cooldown = YahooCooldown()
+        self.coordinator_patch = mock.patch.object(data_provider, "WORKER_YAHOO_COOLDOWN", self.cooldown)
+        self.coordinator_patch.start()
+        self.addCleanup(self.coordinator_patch.stop)
+
     def _make_provider(self, yf_stub):
         with mock.patch.object(data_provider, "yf", yf_stub):
             return data_provider.StockDataProvider()
+
+    def test_shared_cooldown_blocks_second_instance_before_delay_and_metadata(self):
+        calls = []
+
+        class FakeYf:
+            class shared:
+                _ERRORS = {}
+
+            @staticmethod
+            def download(symbol, **kwargs):
+                calls.append(symbol)
+                raise _FakeRateLimitError("429 secret-cookie must not be logged")
+
+            @staticmethod
+            def Ticker(symbol):
+                calls.append("metadata:" + symbol)
+                raise _FakeRateLimitError("429")
+
+        first = self._make_provider(FakeYf())
+        second = self._make_provider(FakeYf())
+        with mock.patch("time.sleep") as sleeper, contextlib.redirect_stderr(io.StringIO()):
+            first.get_daily_data("AAPL", end_ts=1735862400)
+            result = second.get_daily_data_for_vendor_write("MSFT", end_ts=1735862400, delay=5)
+            metadata = second.get_ticker_metadata("NVDA")
+        self.assertEqual(calls, ["AAPL"])
+        sleeper.assert_not_called()
+        self.assertEqual(result.status, data_provider.DailyVendorFetchStatus.INCOMPLETE)
+        self.assertEqual(result.reason, "RateLimit")
+        self.assertEqual(metadata["status"], "error")
+        self.assertEqual(metadata["message"], "Rate limited (HTTP 429)")
 
     def test_download_passes_explicit_timeout_for_all_request_shapes(self):
         calls = []
@@ -243,6 +280,9 @@ class DataProviderRateLimitTests(unittest.TestCase):
             def Ticker(sym):
                 return FakeOkTicker()
 
+        # This independent healthy-call scenario represents a fresh worker.
+        from yahoo_cooldown import YahooCooldown
+        data_provider.WORKER_YAHOO_COOLDOWN = YahooCooldown()
         provider_ok = self._make_provider(FakeYfOk())
         ok_res = provider_ok.get_ticker_metadata("TEST")
         self.assertEqual(ok_res["status"], "ok")

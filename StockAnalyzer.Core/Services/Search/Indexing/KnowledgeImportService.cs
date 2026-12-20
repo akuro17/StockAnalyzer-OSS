@@ -36,44 +36,86 @@ public sealed record KnowledgeImportResult(
 /// </summary>
 public sealed partial class KnowledgeImportService
 {
+    // Per-instance seams exercise filesystem failure boundaries deterministically, never global state.
+    private readonly Action<string>? _stagedForVerification;
+    private readonly Func<string, string>? _backupFileName;
+    private readonly Action<bool>? _observePublication;
+
+    public KnowledgeImportService() { }
+
+    internal KnowledgeImportService(Action<string>? stagedForVerification,
+        Func<string, string>? backupFileName = null, Action<bool>? observePublication = null)
+    {
+        _stagedForVerification = stagedForVerification;
+        _backupFileName = backupFileName;
+        _observePublication = observePublication;
+    }
+
     public Task<KnowledgeImportResult> ImportAsync(KnowledgeImportRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        return Task.FromResult(ImportCore(request, safe: false, allowEmptyReplacement: false, inputFormat: null,
+            cancellationToken, out _));
+    }
+
+    public Task<KnowledgeSafeImportResult> ImportSafelyAsync(KnowledgeSafeImportRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        KnowledgeImportResult result = ImportCore(new(request.SearchDirectory, request.Kind, request.InputPath, request.Layer,
+            request.SeedCompanyMaster, request.MinRows, request.DryRun), safe: true,
+            request.AllowEmptyReplacement, request.InputFormat, cancellationToken, out string? backupFileName);
+        if (result.IsSuccess && !result.DryRun) _observePublication?.Invoke(true);
+        return Task.FromResult(new KnowledgeSafeImportResult(result)
+        {
+            BackupFileName = backupFileName,
+        });
+    }
+
+    private KnowledgeImportResult ImportCore(KnowledgeImportRequest request, bool safe,
+        bool allowEmptyReplacement, string? inputFormat, CancellationToken cancellationToken, out string? backupFileName)
+    {
+        backupFileName = null;
         cancellationToken.ThrowIfCancellationRequested();
+        if (inputFormat is not (null or KnowledgeSafeImportRequest.CsvFormat or KnowledgeSafeImportRequest.JsonlFormat))
+        {
+            return Fail("InputFormat must be csv or jsonl.", request.DryRun);
+        }
 
         if (!string.Equals(request.Kind, "relations", StringComparison.Ordinal))
         {
-            return Task.FromResult(Fail($"Import kind '{request.Kind}' is not supported. Only relation CSV or JSONL can be imported.", request.DryRun));
+            return Fail($"Import kind '{request.Kind}' is not supported. Only relation CSV or JSONL can be imported.", request.DryRun);
         }
 
         if (request.SeedCompanyMaster)
         {
-            return Task.FromResult(Fail("Company-master seeding is not supported.", request.DryRun));
+            return Fail("Company-master seeding is not supported.", request.DryRun);
         }
 
         if (request.MinRows < 0)
         {
-            return Task.FromResult(Fail("MinRows must be >= 0.", request.DryRun));
+            return Fail("MinRows must be >= 0.", request.DryRun);
         }
 
         if (string.IsNullOrWhiteSpace(request.InputPath))
         {
-            return Task.FromResult(Fail("InputPath is required.", request.DryRun));
+            return Fail("InputPath is required.", request.DryRun);
         }
 
         if (!Enum.IsDefined(request.Layer))
         {
-            return Task.FromResult(Fail("Invalid relation import layer.", request.DryRun));
+            return Fail("Invalid relation import layer.", request.DryRun);
         }
 
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);
-        var stagedCommits = new List<(string TempPath, string TargetPath)>();
+        string? ownedStage = null;
+        IDisposable? lease = null;
+        string? backupPath = null;
 
         try
         {
             if (!File.Exists(request.InputPath))
             {
-                return Task.FromResult(Fail($"Input file not found: {request.InputPath}", request.DryRun));
+                return Fail($"Input file not found: {request.InputPath}", request.DryRun);
             }
 
             bool isOverride = request.Layer == KnowledgeLayerScope.Override;
@@ -83,67 +125,120 @@ public sealed partial class KnowledgeImportService
             long budget = SearchMemoryBudgetCoordinator.TotalHardCapBytes;
             if (stream.Length > budget / validationCopies)
             {
-                return Task.FromResult(Fail("Relation input exceeds the search import byte budget.", request.DryRun));
+                return Fail("Relation input exceeds the search import byte budget.", request.DryRun);
             }
 
             long maxRows = (budget - stream.Length * validationCopies) / (2 * ParquetKnowledgeSnapshotProvider.RelationRowBytes);
             using var reader = new StreamReader(stream, new UTF8Encoding(false, throwOnInvalidBytes: true), detectEncodingFromByteOrderMarks: false);
             if (reader.Peek() == '\uFEFF') reader.Read(); // UTF-8 BOM only.
             List<RelationEdge> rows = ReadValidatedRelations(reader,
-                string.Equals(Path.GetExtension(request.InputPath), ".csv", StringComparison.OrdinalIgnoreCase),
+                inputFormat == KnowledgeSafeImportRequest.CsvFormat
+                    || (inputFormat is null && string.Equals(Path.GetExtension(request.InputPath), ".csv", StringComparison.OrdinalIgnoreCase)),
                 isOverride, maxRows, cancellationToken);
             if (rows.Count < request.MinRows)
             {
-                return Task.FromResult(Fail($"Relations row count ({rows.Count}) is below min-rows ({request.MinRows}).", request.DryRun));
+                return Fail($"Relations row count ({rows.Count}) is below min-rows ({request.MinRows}).", request.DryRun);
+            }
+
+            if (safe && rows.Count == 0 && !(request.MinRows == 0 && allowEmptyReplacement))
+            {
+                return Fail("Empty relations require both --min-rows 0 and --allow-empty-replacement.", request.DryRun);
             }
 
             counts["relations"] = rows.Count;
             cancellationToken.ThrowIfCancellationRequested();
             if (request.DryRun)
             {
-                return Task.FromResult(new KnowledgeImportResult(true, null, counts, true));
+                return new KnowledgeImportResult(true, null, counts, true);
             }
 
             string searchRoot = Path.GetFullPath(request.SearchDirectory);
-            using IDisposable? lease = SearchStoreWriteLease.TryAcquire(searchRoot, cancellationToken);
+            lease = SearchStoreWriteLease.TryAcquire(searchRoot, cancellationToken);
             if (lease is null)
             {
-                return Task.FromResult(Fail(SearchStoreWriteLease.BusyMessage, false) with { IsBusy = true });
+                return Fail(SearchStoreWriteLease.BusyMessage, false) with { IsBusy = true };
             }
 
             string target = SearchStoreWriteLease.GetContainedPath(searchRoot,
                 isOverride ? ParquetKnowledgeSnapshotProvider.RelationsOverrideFileName : ParquetKnowledgeSnapshotProvider.RelationsFileName);
             string tmp = SearchStoreWriteLease.GetContainedPath(searchRoot,
                 Path.GetFileName(target) + ".tmp." + Guid.NewGuid().ToString("N") + ".parquet");
-            stagedCommits.Add((tmp, target));
+            if (safe)
+            {
+                // Claim the stage without overwriting any existing file. DuckDB writes to our own file.
+                using var claim = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                ownedStage = tmp;
+            }
+            else
+            {
+                ownedStage = tmp;
+            }
             WriteRelationsParquet(tmp, rows, isOverride, cancellationToken);
+            if (safe) _stagedForVerification?.Invoke(tmp);
             var (status, staged) = ParquetKnowledgeSnapshotProvider.ReadRelationsFile(tmp, isOverride, cancellationToken);
             if (status != KnowledgeStoreStatus.Ok || staged.Length != rows.Count || !new HashSet<RelationEdge>(rows).SetEquals(staged))
             {
-                return Task.FromResult(Fail("Staged relation Parquet verification failed.", false));
+                return Fail("Staged relation Parquet verification failed.", false);
             }
 
             cancellationToken.ThrowIfCancellationRequested();
             SearchStoreWriteLease.GetContainedPath(searchRoot, Path.GetFileName(target));
+            // Test observer: false before publication, true after a successful safe commit.
+            _observePublication?.Invoke(false);
             if (File.Exists(target))
             {
-                File.Replace(tmp, target, null);
+                if (safe)
+                {
+                    string backupName = _backupFileName?.Invoke(Path.GetFileName(target))
+                        ?? Path.GetFileName(target) + ".bak."
+                            + DateTime.UtcNow.ToString("yyyyMMdd'T'HHmmssfffffff'Z'", CultureInfo.InvariantCulture)
+                            + "." + Guid.NewGuid().ToString("N");
+                    backupPath = SearchStoreWriteLease.GetContainedPath(searchRoot, backupName);
+                    // Never overwrite a previously retained backup, including directory collisions.
+                    if (PathExists(backupPath))
+                    {
+                        backupPath = null;
+                        return Fail("The import backup destination already exists.", false);
+                    }
+                }
+
+                if (safe) cancellationToken.ThrowIfCancellationRequested();
+                File.Replace(tmp, target, backupPath);
             }
             else
             {
+                if (safe) cancellationToken.ThrowIfCancellationRequested();
                 File.Move(tmp, target, overwrite: false);
             }
 
-            return Task.FromResult(new KnowledgeImportResult(true, null, counts, false));
+            // The atomic commit is the success boundary. Cancellation afterward is not rollback.
+            backupFileName = backupPath is null ? null : Path.GetFileName(backupPath);
+            ownedStage = null;
+            return new KnowledgeImportResult(true, null, counts, false);
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException
             or ArgumentException or JsonException or DuckDBException or FormatException or OverflowException)
         {
-            return Task.FromResult(Fail(ex.Message, request.DryRun));
+            string message = ex.Message;
+            if (backupPath is not null)
+            {
+                // An ambiguous failure can leave a recovery copy. Never remove or restore it here.
+                backupFileName = File.Exists(backupPath) ? Path.GetFileName(backupPath) : null;
+                message += backupFileName is null
+                    ? $" Check backup candidate {Path.GetFileName(backupPath)} before retrying."
+                    : $" Retained import backup: {backupFileName}. Manual verification required.";
+            }
+
+            return Fail(message, request.DryRun);
         }
         finally
         {
-            CleanupTempFiles(stagedCommits);
+            if (ownedStage is not null)
+            {
+                try { File.Delete(ownedStage); } catch { /* best-effort; never touch backups */ }
+            }
+
+            lease?.Dispose();
         }
     }
 
@@ -204,12 +299,15 @@ public sealed partial class KnowledgeImportService
         }
     }
 
-    private static void CleanupTempFiles(List<(string TempPath, string TargetPath)> staged)
+    private static bool PathExists(string path)
     {
-        foreach ((string tmp, _) in staged)
+        try
         {
-            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { /* best-effort */ }
+            _ = File.GetAttributes(path);
+            return true;
         }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
     }
 
     private static KnowledgeImportResult Fail(string msg, bool dryRun) =>

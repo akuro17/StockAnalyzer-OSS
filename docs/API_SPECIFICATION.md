@@ -8162,15 +8162,14 @@ definition:
   - subject: Class
     value: '`StockAnalyzer.Core.Analysis.Sankey.SankeyDecompositionEngine` (Static Class)'
   - subject: Purpose
-    value: Deterministic topological layering, flow aggregation, and Kirchhoff conservation validation for financial flow decomposition graphs.
+    value: Deterministic topological layering, flow aggregation, and strict validation for Sankey DAGs (`MaxNodes = 512`, `MaxEdges = 4096`, `MaxWeight = 1_000_000_000_000m`, `WeightQuantum = 0.000001m`).
   - subject: API Methods
     items:
-    - subject: 'Decompose(ReadOnlySpan<SankeyFlow> flows, SankeyWorkspace workspace) -> SankeyDecompositionResult'
+    - subject: 'Analyze(ReadOnlySpan<SankeyNode> nodes, ReadOnlySpan<SankeyEdge> edges, in SankeyMeasure measure, Span<SankeyNodeValue> nodeOutput, Span<SankeyEdgeValue> edgeOutput, SankeyWorkspace workspace, out SankeyRunResult result)'
       clauses:
-      - fact: Executes Kahn topological sort to assign node layers (sources at Layer 0, intermediate layers, sinks at Layer N).
-      - fact: Strict Kirchhoff flow conservation (\sum \text{In} = \sum \text{Out}) validated in decimal arithmetic with tolerance \epsilon \le 0.0001m.
-      - fact: Detects circular cycles and returns SankeyError.CycleDetected without thrown exceptions.
-      - fact: Zero heap allocation via caller-supplied SankeyWorkspace ArrayPool rental buffers.
+      - fact: Performs deterministic topological layering and computes exact `decimal` `Incoming`, `Outgoing`, `Capacity` (`max(Incoming, Outgoing)`), and `Balance` (`Incoming - Outgoing`) per node.
+      - fact: Validates `measure`, node/edge IDs, duplicates, missing endpoints, self-loops, weights (`<= MaxWeight`, multiple of `WeightQuantum`), non-adjacent layers (`SankeyError.NonAdjacentLayer`), cycles (`SankeyError.Cycle`), and numeric overflow (`SankeyError.NumericOverflow`) via `SankeyStatus`/`SankeyError` without throwing.
+      - fact: Zero heap allocation on the hot path via caller-supplied `SankeyWorkspace` (`ArrayPool` buffers).
 ```
 
 ### SankeySkipLinkRouter
@@ -8184,15 +8183,36 @@ definition:
   - subject: Class
     value: '`StockAnalyzer.Core.Analysis.Sankey.SankeySkipLinkRouter` (Static Class)'
   - subject: Purpose
-    value: Non-adjacent layer skip-link subdivision (Extension E06) subdividing long-span edges via zero-width virtual dummy nodes to maintain uniform single-layer spans.
+    value: Non-adjacent layer skip-link subdivision (Extension E06) inserting zero-width virtual dummy nodes so every edge spans exactly one layer.
   - subject: API Methods
     items:
-    - subject: 'Route(in SankeyDecompositionResult input, SankeyWorkspace workspace) -> SankeyDecompositionResult'
+    - subject: 'Route(ReadOnlySpan<SankeyNode> nodes, ReadOnlySpan<SankeyEdge> edges, Span<SankeyNode> routedNodesOutput, Span<SankeyEdge> routedEdgesOutput, out SankeyRoutingResult result)'
       clauses:
-      - fact: Detects edges where TargetLayer - SourceLayer > 1.
-      - fact: Generates synthetic zero-width intermediate dummy nodes (node.IsVirtual = true) across each intermediate layer.
-      - fact: Encodes virtual node IDs using bitwise masks (SankeyConstants.VirtualNodeMask) and decodes original logical source/target edge pairs.
-      - fact: Allocates from rented scratchpad buffers in SankeyWorkspace with deterministic return on completion.
+      - fact: Returns `SankeyRoutingStatus` (`Success`, `NoSkipLinks`, `BufferTooSmall`, `Cycle`, `InvalidGraph`).
+      - fact: Assigns dummy node/edge IDs from offset bases `SankeyConstants.DummyNodeIdBase` / `SankeyConstants.DummyEdgeIdBase` (`1_000_000_000`); helpers `IsDummyNode`, `IsDummyEdge`, and `GetOriginalEdgeId` identify and decode virtual IDs.
+      - fact: Guards dummy edge ID generation (`(long)DummyEdgeIdBase + (long)origEdgeId * MaxNodes + (span - 1) <= int.MaxValue`) before writing outputs, returning `SankeyRoutingStatus.InvalidGraph` on overflow (SK-1 fixed 2026-12-20).
+      - fact: Uses `ArrayPool` scratchpad buffers returned deterministically in `finally`.
+```
+
+### SankeyPathDecomposer
+
+```yaml
+id: api_specification_0241
+kind: api
+scope: 26. Sankey Flow Decomposition & Rendering Engine / SankeyPathDecomposer
+definition:
+  items:
+  - subject: Class
+    value: '`StockAnalyzer.Core.Analysis.Sankey.SankeyPathDecomposer` (Static Class)'
+  - subject: Purpose
+    value: Deterministic residual DFS path decomposition (Extension E01) breaking a flow-conserving DAG into weighted source-to-sink paths.
+  - subject: API Methods
+    items:
+    - subject: 'Decompose(ReadOnlySpan<SankeyNodeValue> nodes, ReadOnlySpan<SankeyEdgeValue> edges, Span<SankeyPathHeader> pathHeadersOutput, Span<int> edgeIdsOutput, out SankeyPathDecompositionResult result)'
+      clauses:
+      - fact: Verifies interior flow conservation (`Incoming == Outgoing`) and total source-to-sink equality in exact `decimal` (returns `SankeyPathDecompositionStatus.UnbalancedInterior` otherwise).
+      - fact: Deterministic order: source nodes by ascending `NodeId`, outgoing residual branches by ascending `EdgeId`.
+      - fact: Returns `SankeyPathDecompositionStatus` (`Success`, `UnbalancedInterior`, `BufferTooSmall`, `InvariantViolation`, `InvalidGraph`) with `PathCount` and `TotalEdgeReferencesCount`.
 ```
 
 ### SankeyLayoutEngine
@@ -8204,18 +8224,44 @@ scope: 26. Sankey Flow Decomposition & Rendering Engine / SankeyLayoutEngine
 definition:
   items:
   - subject: Class
-    value: '`StockAnalyzer.Avalonia.Views.Controls.SankeyLayoutEngine` (Static Class)'
+    value: '`StockAnalyzer.Core.Analysis.Sankey.SankeyLayoutEngine` (Static Class; canonical Core SSoT; `StockAnalyzer.Avalonia.Views.Controls.SankeyLayoutEngine` / `SankeyLayoutTypes` / `SankeyLayoutWorkspace` / `SankeyPalette` remain as thin compatibility forwarding wrappers)'
   - subject: Purpose
-    value: Framework-neutral DIP layout engine computing node rectangles, vertical flow packing, and cubic Bézier ribbon bands with minimum visible band width guarantees.
+    value: Framework-neutral DIP layout engine computing node rectangles and cubic Bézier ribbon bands without Avalonia or SkiaSharp dependencies.
   - subject: API Methods
     items:
-    - subject: 'ComputeLayout(in SankeySnapshot snapshot, in SankeyViewport viewport, SankeyLayoutWorkspace workspace) -> (ReadOnlySpan<SankeyNodeGeometry> Nodes, ReadOnlySpan<SankeyBandGeometry> Bands)'
+    - subject: 'Layout(ReadOnlySpan<SankeyNodeValue> nodes, ReadOnlySpan<SankeyEdgeValue> edges, in SankeyViewport viewport, Span<SankeyNodeGeometry> nodeOutput, Span<SankeyBandGeometry> bandOutput, SankeyLayoutWorkspace workspace, out SankeyLayoutResult result)'
       clauses:
-      - fact: Calculates column X positions and node Y bounds using viewport dimensions, node width, and layer spacing.
-      - fact: Guaranteed minimum visible band width (W_{\min} = 1.0 DIP) via Extension E07 to prevent rendering clipping of micro-flows.
-      - fact: Evaluates cubic Bézier control points (C_1 = (X_0 + \Delta X / 2, Y_0), C_2 = (X_1 - \Delta X / 2, Y_1)) for smooth S-curve ribbon transitions.
-      - fact: Operates entirely in double precision DIP coordinates without modifying underlying decimal flow models.
-      - fact: Rents pre-allocated arrays from SankeyLayoutWorkspace without heap allocations.
+      - fact: Preserved 7-argument signature delegating to the 8-argument overload with `options: null` (defaults from `SankeyConstants`).
+    - subject: 'Layout(..., out SankeyLayoutResult result, in SankeyLayoutOptions? options = null)'
+      clauses:
+      - fact: Accepts optional `SankeyLayoutOptions` (`NodeWidthDip`, `LayerNodeSpacingDip`, `MarginLeftDip`, `MarginRightDip`, `MarginTopDip`, `MarginBottomDip`, `MinColumnSpacingDip`).
+      - fact: Computes node heights and nominal band widths in `double` DIP from exact `decimal` capacities/weights without modifying the underlying flow snapshot; dummy nodes get width `0.0`.
+      - fact: Emits `SankeyBandGeometry` with closed-ribbon `Upper` and `LowerReverse` cubic Bézier control points; visual minimum band width (`MinVisibleBandWidthDip = 1.0`) is applied at render time rather than inside layout geometry.
+      - fact: Returns `SankeyLayoutResult` (`Status`, `NodeCount`, `BandCount`, `Error`) using caller-owned `SankeyLayoutWorkspace` buffers.
+```
+
+### SankeyImageRenderer
+
+```yaml
+id: api_specification_0242
+kind: api
+scope: 26. Sankey Flow Decomposition & Rendering Engine / SankeyImageRenderer
+definition:
+  items:
+  - subject: Class
+    value: '`StockAnalyzer.Core.Rendering.SankeyImageRenderer` (Static Class) with DTOs in `SankeyImageModels.cs`'
+  - subject: Purpose
+    value: Stateless headless SkiaSharp PNG renderer producing deterministic lossless RGBA8888 Sankey diagram images for `sa_render_sankey_image` (`technical-extended` MCP profile, `IMcpImageTool`, `OutputSchemaJson => null`, `includeCoordinates` default `false`).
+  - subject: API Methods
+    items:
+    - subject: 'Render(in SankeyImageRequest request, ChartRenderProfile profile, CancellationToken cancellationToken = default) -> SankeyImageResult'
+      clauses:
+      - fact: Always instantiates and disposes a Sankey-local `UnicodeChartTextPolicy(new SkiaSystemFontResolver(), options.PreferredFontFamily, ownsResolver: true)` for both `AiRecognitionV1` and `UserSettings` styles so CJK labels render intact without modifying `ChartRenderProfile.CreateAiRecognitionV1`.
+      - fact: Applies clamped micro-band expansion (`desired = min(max(w, minVisibleBandWidthPx), h(src), h(tgt))`, downward first then upward) strictly inside endpoint `[y0, y1]` bounds, emitting `CLAMPED_MICRO_BANDS` when expanded.
+      - fact: Renders 5 Z-Order layers (background, optional header, ribbons alpha `0x66` sorted by `EdgeId`, pixel-snapped real nodes + 1px border, real node labels with `< 12px` omission warning `LABELS_OMITTED_SMALL_HEIGHT`).
+      - fact: Uses a separate internal WCAG 2.1 linearized sRGB luminance/contrast helper (does not modify `IndicatorColor.Luma()`).
+      - fact: Preserves exact `decimal` flows in `SankeyRenderedNode`, `SankeyRenderedLink`, `TotalSourceFlow`, and `TotalSinkFlow`; hides dummy nodes while preserving logical links.
+      - fact: Throws `SankeyRenderException` (`Status`, `Error`) on invalid/insufficient viewport or layout failure.
 ```
 
 ### ISankeyDataSource
@@ -8229,16 +8275,19 @@ definition:
   - subject: Interface
     value: '`StockAnalyzer.Avalonia.Services.ISankeyDataSource`'
   - subject: Implementation
-    value: '`StockAnalyzer.Avalonia.Services.SankeyDataSource` (Singleton DI)'
+    value: '`StockAnalyzer.Avalonia.Services.SankeyDataSource` (Singleton DI in `ServiceCollectionExtensions.cs`)'
   - subject: Purpose
-    value: Asynchronous data provider resolving cash flow, revenue/expense breakdowns, and financial time-series into immutable Sankey flow snapshots.
-  - subject: API Methods
+    value: Synchronous decomposition state holder publishing immutable `SankeySnapshot` instances to the Avalonia UI presentation layer.
+  - subject: API Members
     items:
-    - subject: 'GetSnapshotAsync(string ticker, CancellationToken ct) -> Task<SankeySnapshot>'
-      clauses:
-      - fact: Resolves financial breakdown flows for the specified ticker.
-      - fact: Invokes SankeyDecompositionEngine and SankeySkipLinkRouter using thread-safe pooled workspaces.
-      - fact: Returns an immutable SankeySnapshot isolating background calculation state from UI rendering.
+    - subject: 'Current -> SankeySnapshot?'
+      value: Current published decomposition snapshot, or null when cleared/empty.
+    - subject: 'Changed -> event EventHandler?'
+      value: Raised whenever the active snapshot is updated or cleared.
+    - subject: 'SetGraph(ReadOnlySpan<SankeyNode> nodes, ReadOnlySpan<SankeyEdge> edges, in SankeyMeasure measure)'
+      value: Runs `SankeyDecompositionEngine.Analyze` using a pooled workspace and publishes a new immutable `SankeySnapshot` on success (or `SankeySnapshot.Empty` otherwise).
+    - subject: 'Clear()'
+      value: Clears the active snapshot and raises `Changed`.
 ```
 
 ### SankeyPlotControl
@@ -8250,19 +8299,19 @@ scope: 26. Sankey Flow Decomposition & Rendering Engine / SankeyPlotControl
 definition:
   items:
   - subject: Class
-    value: '`StockAnalyzer.Avalonia.Views.Controls.SankeyPlotControl` (Avalonia Control)'
+    value: '`StockAnalyzer.Avalonia.Views.Controls.SankeyPlotControl` (Avalonia Control, `IDisposable`)'
   - subject: Purpose
-    value: High-performance SkiaSharp rendering canvas for interactive Sankey flow visualization with hit-testing, keyboard accessibility, and theme palette adaptation.
+    value: Interactive SkiaSharp canvas for Sankey diagram visualization with hit-testing, keyboard accessibility, and theme palette adaptation.
   - subject: Key Features
     items:
-    - subject: SkiaSharp Render Loop
-      value: Direct SKCanvas drawing with cached SKPaint resources and lazy SKPath allocation for ribbon bands.
+    - subject: SkiaSharp Render Loop & Cache Guard
+      value: Direct `SKCanvas` drawing with cached `SKPaint` resources and lazy `SKPath` allocation; `UpdateLayoutGeometry` invalidates and rebuilds cached band paths whenever `Snapshot.Revision`, viewport `Size`, or `MinVisibleBandWidth` changes (SK-2 fixed 2026-12-20).
     - subject: Hit-Testing & Hover
-      value: Tolerant point-in-polygon ribbon band testing and node rectangle selection. Virtual dummy nodes strictly excluded.
+      value: Public `HitTestNode(Point)` and `HitTestBand(Point)` (expanded by `SankeyConstants.MinHitTestRadiusDip = 3.0`, decoding dummy edges via `SankeyConstants.GetOriginalEdgeId`). Virtual dummy nodes excluded.
     - subject: Keyboard Navigation
-      value: Focus traversal (Tab, Arrow keys) automatically skipping virtual dummy nodes (node.IsVirtual) and focusing only actionable financial nodes.
-    - subject: SSoT Label Cache
-      value: Centralized formatted text cache using CultureInfo.InvariantCulture and SankeyConstants.NodeLabelPadding layout metrics.
+      value: Focus traversal (`Tab`, Arrow keys) skips dummy nodes (`SankeyConstants.IsDummyNode`) and focuses real nodes only.
+    - subject: Label Cache
+      value: Pre-caches node ID label strings using `CultureInfo.InvariantCulture`.
 ```
 
 ---
@@ -9499,6 +9548,34 @@ definition:
       value: '`IReadOnlyFundamentalsSource` (`ParquetFundamentalsSource`) and `ISplitDividendSource` (`ParquetSplitDividendSource`) read `Data/Fundamentals/` and daily price Parquet stores via `DuckDbParquetReadHelper`; `ParquetFundamentalsSource.ReadFactsAsync` fails closed (`FundamentalsReadResult.Unreadable`) if any row has `schema_version != FundamentalItemsCatalog.ExpectedSchemaVersion`, and corporate-action null fields MUST remain `null` and MUST NOT be coerced to `0`.'
     - subject: Offline Python Pipeline & Mapping v2
       value: '`sync_fundamentals_pipeline.py` orchestrates offline Path B extraction (`extract_fundamentals.py`, `mappingVersion: 2`, controlled ASR pattern `^jpcrp030000-asr_E\d{5}-\d{3}$`, `jpcrp_cor:RevenueIFRSSummaryOfBusinessResults` ordered before `jpigp_cor:NetSalesIFRS`, construction `...CNS` 3 tags, and `jpcrp_cor:OperatingRevenue1SummaryOfBusinessResults` fallback) and Path A import (`import_fundamentals.py`) under ordered locks (`Data/Fundamentals/_state/.pipeline.lock` outer -> `.writer.lock` inner), checkpointing accepted filings in `_state/ingested_docs.json`, honoring strict `--dry-run` no-write isolation, and supporting `--ticker` scoping across EDINET and SEC `CIK<digits>` fast pre-filtering.'
+  offline_delta_and_rollback:
+    current_mapping_version: 2
+    predicates:
+      edinet: 'After canonical out-of-scope ticker filtering: not force_reextract AND checkpoint is dict AND mappingVersion is int but not bool AND previousVersion >= currentVersion. ZIP filename/size/mtime are not compared.'
+      edgar: 'After ticker filtering: not force_reextract AND checkpoint is dict AND previousVersion == currentVersion AND previous.sizeBytes == file.size AND previous.mtimeNs == file.mtime_ns. Preserve Python equality exactly, without an EDINET-style type check. Legacy 2.0 equals current 2; True does not. This is characterization, not validation policy.'
+    structural_reason: 'EDINET tracks accepted document identity/version; EDGAR additionally tracks mutable companyfacts file size/mtime. Neither source is asserted officially immutable; equal stats are not proof of equal content bytes.'
+    outcome_terms:
+      reextracted: 'The eligible source was selected for extraction; this alone does not imply accepted or stored rows.'
+      stored: 'Importer appends new distinct keys, deduplicates identical same-key content, and rejects conflicting same-key content per symbol. Existing higher versions are not deleted.'
+      skipped: 'No extraction/import work for that source; a skip checkpoint does not independently validate that its store exists.'
+      effective: 'Importer effective selection retains highest mapping_version per doc_id, not the newest checkpoint version. A lower-version re-extraction does not constitute successful rollback of the effective numerical dataset.'
+    rollback_table:
+    - {condition: 'force=false; previous integer version < current; EDGAR stats unchanged or changed', edinet: reextract, edgar: reextract}
+    - {condition: 'force=false; previous integer version == current; EDGAR stats unchanged', edinet: skip, edgar: skip}
+    - {condition: 'force=false; previous integer version == current; EDGAR size only, mtime only, or both changed', edinet: 'skip (ZIP stats ignored)', edgar: reextract}
+    - {condition: 'force=false; previous integer version > current; EDGAR stats unchanged or changed', edinet: skip, edgar: 'reextract; higher stored version remains effective'}
+    - {condition: 'force=true; lower/equal/higher previous version; any stats', edinet: reextract, edgar: 'reextract; no deletion/replacement implied'}
+    - {condition: 'force=false; individual checkpoint missing/null/non-dict or missing/null/string version', edinet: reextract, edgar: reextract}
+    - {condition: 'force=false; legacy mappingVersion=2.0 at current=2; EDGAR stats match', edinet: 'reextract (not int)', edgar: 'skip (Python equality)'}
+    - {condition: 'force=false; legacy bool version at current=2', edinet: 'reextract (bool excluded)', edgar: 'reextract (not equal to 2)'}
+    - {condition: 'force=false; current integer version; EDGAR size or mtime missing', edinet: 'skip (stats not required)', edgar: reextract}
+    - {condition: 'accepted extraction and successful import', checkpoint: 'advance only accepted source not associated with failed symbol', stored: 'append new rows or deduplicate', effective: 'highest mapping_version per doc_id'}
+    - {condition: 'corrupt/rejected source extraction', checkpoint: 'prior checkpoint retained', stored: 'no rows from rejected source', effective: unchanged}
+    - {condition: 'accepted extraction but same-key import conflict', checkpoint: 'prior checkpoint retained for failed symbol', stored: 'symbol rejected atomically', effective: unchanged}
+    - {condition: 'canonical ticker excluded before skip, even force=true', checkpoint: unchanged, stored: unchanged, effective: 'unchanged; source not counted/processed'}
+    - {condition: 'invalid state JSON/root/schema/section shape', checkpoint: 'input error; never reset', stored: unchanged, effective: unchanged}
+    - {condition: 'valid dry-run with fresh or existing store, force=false/true', checkpoint: 'unchanged bytes/inventory', stored: 'planned import counts only; no persisted row changes', effective: 'persisted dataset unchanged; source bytes/inventory unchanged'}
+    verification_boundary: 'Synthetic local EDINET ZIP/manifest and EDGAR JSON only; real extraction/import/Parquet and explicit checkpoint/count/effective-version assertions. Decimal/count/version equality tolerance 0. Existing lock order and import conflict/dedup semantics unchanged. No real EDINET/EDGAR network requests or production store mutations.'
   resolution_and_metrics:
     - subject: Point-in-Time Resolution & Derived Metrics
       value: '`PointInTimeResolver` selects the latest filing snapshot on or before `asOfDate` and adjusts share/per-share figures using uncoerced split factors; `FiledMetricsCalculator` computes derived fundamentals strictly in `decimal` (`FiledShareholderYield` unified across all markets; financial-sector rules respected; price-based derived metrics fail closed with `FiledReason.MissingMetadataCurrency` when metadata or `Currency` is absent while pure financial metrics require consistent fact currencies without false `CurrencyMismatch`; `EvaluateMetric` bounds `fiscalOffset` by `MaxFiscalOffset = 100`; `ComputeConsecutiveDividendYears` returns `FiledReason.DividendHistoryIncomplete` at `count == 0` truncation and marks truncated positive dividend/profit counts with `FiledValue.IsLowerBound = true`, compared symmetrically via `ScreenerComparison` and emitted conditionally as `"isLowerBound": true` in `GetFundamentalsTool`).'

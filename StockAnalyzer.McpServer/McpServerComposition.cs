@@ -317,6 +317,7 @@ internal static class McpServerComposition
         var collection = new ServiceCollection().AddStockAnalyzerReadOnlyCore(configuration);
         collection.TryAddSingleton<ILogger<StockAnalyzerSettings>>(new LogSinkLogger<StockAnalyzerSettings>(log));
         collection.TryAddSingleton<ILogger<TimeFrameManager>>(new LogSinkLogger<TimeFrameManager>(log));
+        collection.TryAddSingleton<ILogger<FileReadOnlyChartAppearanceSource>>(new LogSinkLogger<FileReadOnlyChartAppearanceSource>(log));
         // The portfolio preflight and the portfolio training run of the execution gateway use the settings the GUI reads from the same section.
         collection.AddSingleton(portfolioSettings);
         if (enableExecution)
@@ -593,6 +594,7 @@ internal static class McpServerComposition
                 new CalculateReverseWatchTool(gateway, symbols, limits),
                 new CalculateChartSeriesTool(gateway, symbols, limits, compactDefaults),
                 new RenderChartImageTool(gateway, symbols, catalog, indicatorBinder, new IndicatorChainPlan(factory), limits, services.GetRequiredService<IReadOnlyDrawingDocumentSource>(), compactDefaults, services.GetRequiredService<IReadOnlyChartAppearanceSource>()),
+                new RenderSankeyImageTool(limits, services.GetRequiredService<IReadOnlyChartAppearanceSource>()),
                 new CalculateVolumeProfileTool(gateway, symbols, limits, compactDefaults),
                 new AnalyzeMarketStructureTool(gateway, symbols, limits),
                 new FindSupportResistanceTool(gateway, symbols, limits),

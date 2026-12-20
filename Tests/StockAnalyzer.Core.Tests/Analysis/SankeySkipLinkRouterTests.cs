@@ -202,4 +202,40 @@ public sealed class SankeySkipLinkRouterTests
 
         Assert.Equal(SankeyRoutingStatus.BufferTooSmall, result.Status);
     }
+
+    [Fact]
+    public void LargeEdgeId_SkipLinkOverflow_ReturnsInvalidGraph()
+    {
+        // span = 2 -> maxDummyEdgeId = 1_000_000_000 + origEdgeId * 512 + 1.
+        // Threshold where maxDummyEdgeId <= int.MaxValue (2_147_483_647) is origEdgeId = 2_241_178.
+        var nodes = new[]
+        {
+            new SankeyNode(1),
+            new SankeyNode(2),
+            new SankeyNode(3)
+        };
+        var overflowEdges = new[]
+        {
+            new SankeyEdge(10, 1, 2, 60m),
+            new SankeyEdge(20, 2, 3, 60m),
+            new SankeyEdge(2_241_179, 1, 3, 40m)
+        };
+        var boundaryEdges = new[]
+        {
+            new SankeyEdge(10, 1, 2, 60m),
+            new SankeyEdge(20, 2, 3, 60m),
+            new SankeyEdge(2_241_178, 1, 3, 40m)
+        };
+
+        var routedNodes = new SankeyNode[10];
+        var routedEdges = new SankeyEdge[10];
+
+        SankeySkipLinkRouter.Route(nodes, overflowEdges, routedNodes, routedEdges, out var overflowResult);
+        Assert.Equal(SankeyRoutingStatus.InvalidGraph, overflowResult.Status);
+
+        SankeySkipLinkRouter.Route(nodes, boundaryEdges, routedNodes, routedEdges, out var boundaryResult);
+        Assert.Equal(SankeyRoutingStatus.Success, boundaryResult.Status);
+        Assert.True(SankeyConstants.IsDummyEdge(routedEdges[2].Id));
+        Assert.Equal(2_241_178, SankeyConstants.GetOriginalEdgeId(routedEdges[2].Id));
+    }
 }

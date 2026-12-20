@@ -42,7 +42,7 @@ internal static class McpHelpText
         options.Add((McpCommandLine.VersionToken, "Print the version and the supported MCP protocol versions, and exit. Cannot be combined with another argument."));
         options.Add((McpCommandLine.InitPortfolioToken, "Create the portfolio protocol marker for a data folder that has no saved portfolio, and exit. Cannot be combined with another argument. Do not use while an older StockAnalyzer application may be running on the same data folder."));
         options.Add(($"{McpCommandLine.ExportChartsToken} [export-options]", "Run headless non-MCP batch chart export (--symbols or --group-id; supports sparklines, --start-date, --skip-unchanged, --export-indicators-separately, --file-name-suffix), print summary JSON to stdout, and exit. Cannot be combined with MCP server options."));
-        options.Add(($"{McpCommandLine.ImportSearchKnowledgeToken} [import-options]", "Run headless non-MCP knowledge store Parquet import (--kind, --input, --layer, --min-rows, --dry-run) and exit. Cannot be combined with MCP server options."));
+        options.Add(($"{McpCommandLine.ImportSearchKnowledgeToken} [import-options]", "Run headless non-MCP knowledge store Parquet import (--kind, --input, --layer, --min-rows, --allow-empty-replacement, --format, --dry-run) and exit. Cannot be combined with MCP server options."));
         options.Add(($"{McpCommandLine.RebuildSearchIndexToken} [--force] [--json]", "Run headless non-MCP search index rebuild and exit. Cannot be combined with MCP server options."));
         options.Add((McpCommandLine.EnableExecutionToken, "Offer the opt-in execution tools: they train a model and run it in a temporary folder under current user privileges without OS/network sandboxing (nothing is saved under Data); listed below when this option is given."));
         options.Add((McpCommandLine.EnableDiscussionToken, "Offer the opt-in discussion tools: a volatile board in memory on which several AI agents talk about an analysis (nothing is saved under Data); listed below when this option is given."));
@@ -54,6 +54,15 @@ internal static class McpHelpText
         options.Add((McpCommandLine.CompactDefaultsToken, "Apply compact and rounded defaults on allowlisted tools when callers omit formatting parameters (excludes sa_evaluate_expressions); with --enable-discussion it also makes the discussion read tool compact with a minimal session header."));
         options.Add((McpCommandLine.ProgressiveDiscoveryToken, $"Expose only {SearchToolsTool.ToolName}, {InvokeToolProxyTool.ToolName} (and {InvokeToolProxyTool.ActionToolName} when non-read-only tools are active) in tools/list; discover and invoke active tools on demand."));
         AppendTable(text, options);
+
+        text.Append($"{NewLine}Search knowledge import:{NewLine}");
+        text.Append($"  --format csv|jsonl selects the parser; omitted: .csv (case-insensitive) selects CSV, otherwise JSONL.{NewLine}");
+        text.Append($"  Zero valid rows: exit 0 only with both --min-rows 0 and --allow-empty-replacement; otherwise exit 1.{NewLine}");
+        text.Append($"  One or more valid rows: exit 0 if count >= minimum (default 1, 0 allowed) and operation succeeds; otherwise exit 1. No empty acknowledgement needed.{NewLine}");
+        text.Append($"  Dry run applies the same checks without writes. Invalid contents or operational failure: exit 1.{NewLine}");
+        text.Append($"  Repeated, missing or unknown arguments, negative --min-rows or invalid --format: exit 64.{NewLine}");
+        text.Append($"  Replacements retain a unique backup; new targets have no backup. Backup disk usage grows without automatic purge.{NewLine}");
+        text.Append($"  For safe manual restore or cleanup, see docs/MCP_SERVER_COMMAND_REFERENCE.md, Human-Run Search Maintenance.{NewLine}");
 
         text.Append($"{NewLine}Configuration:{NewLine}");
         text.Append($"  {McpServerComposition.ConfigurationFileName} next to the executable, section {Limits.McpLimits.SectionName}; every value is optional.{NewLine}");

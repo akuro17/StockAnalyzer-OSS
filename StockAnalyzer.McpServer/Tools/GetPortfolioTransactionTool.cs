@@ -6,6 +6,8 @@ namespace StockAnalyzer.McpServer.Tools;
 /// <summary>sa_get_portfolio_transaction (offered with <c>--enable-portfolio-write</c>): returns one portfolio transaction with its revision and MCP ownership flag.</summary>
 internal sealed class GetPortfolioTransactionTool : IPortfolioWriteTool
 {
+    private const string IncludeAnnotationStatusArgument = "includeAnnotationStatus";
+
     private readonly IPortfolioExternalWriteService _writer;
     private readonly PortfolioWriteSettings _settings;
 
@@ -32,11 +34,13 @@ internal sealed class GetPortfolioTransactionTool : IPortfolioWriteTool
 
     public string InputSchemaJson => ToolSchema.Object()
         .String(PortfolioWriteToolSupport.TransactionIdArgument, "Id of the transaction (UUID), for example from sa_get_portfolio_summary.", required: true)
+        .Boolean(IncludeAnnotationStatusArgument, "Include annotation visibility status. Default false.")
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)
     {
         Guid id = PortfolioWriteToolSupport.RequiredTransactionId(arguments);
+        bool includeAnnotationStatus = ToolArgs.Boolean(arguments, IncludeAnnotationStatusArgument) ?? false;
         PortfolioGetResult result = await _writer.GetAsync(id, cancellationToken).ConfigureAwait(false);
         if (result.Status != PortfolioWriteStatus.Found || result.Item is null)
         {
@@ -52,6 +56,16 @@ internal sealed class GetPortfolioTransactionTool : IPortfolioWriteTool
             writer.WriteBoolean("createdByMcp", item.CreatedExternally);
             writer.WritePropertyName("transaction");
             PortfolioWriteToolSupport.WriteTransaction(writer, item.Row, includeAnnotations);
+            if (includeAnnotationStatus)
+            {
+                writer.WriteStartObject("annotationStatus");
+                writer.WriteBoolean("included", includeAnnotations);
+                writer.WriteString("reason", item.CreatedExternally
+                    ? "mcpOwned"
+                    : includeAnnotations ? "appPermission" : "withheldByPolicy");
+                writer.WriteEndObject();
+            }
+
             writer.WriteEndObject();
         });
     }

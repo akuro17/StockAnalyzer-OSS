@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import ast
 import datetime
+from decimal import Decimal
 import gzip
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -21,6 +23,7 @@ if str(PYTHON_DIR) not in sys.path:
 
 import extract_fundamentals  # noqa: E402
 import fundamentals_store  # noqa: E402
+import import_fundamentals  # noqa: E402
 import sync_fundamentals_pipeline  # noqa: E402
 
 
@@ -493,3 +496,368 @@ def test_phase1_noncanonical_error_attribution_and_fresh_edgar_ticker_prefilter(
     assert rep_edg["edgar"]["filesTotal"] == 1
     assert rep_edg["edgar"]["filesProcessed"] == 1
     assert (fundamentals_store.get_store_dir(data_edgar) / "AAPL.facts.parquet").exists()
+
+# IP08: characterize the existing offline contracts; do not unify source predicates.
+
+
+def _ip08_source(tmp_path, source):
+    """Hand-built offline sources with a known one- or two-row expected result."""
+    if source == "EDINET":
+        source_path = _make_edinet_csv_zip(
+            tmp_path / "raw" / "ip08.zip",
+            [("jpdei_cor:AccountingStandardsDEI", "FilingDateInstant", "－", "IFRS"),
+             ("jpigp_cor:AssetsIFRS", "CurrentYearInstant", "JPY", "1000.1250")],
+        )
+        manifest = _write_manifest(tmp_path / "manifest.jsonl", [
+            _manifest_entry(path="raw/ip08.zip", docId="IP08_DOC")])
+        return ({"edinet_manifest": manifest}, source_path, "edinetDocs", "IP08_DOC",
+                "7203-T", "IP08_DOC", {"TotalAssets": Decimal("1000.1250")})
+    edgar_dir = tmp_path / "edgar"
+    edgar_dir.mkdir()
+    ticker_path = tmp_path / "company_tickers.json"
+    ticker_path.write_text(json.dumps({"0": {"cik_str": 320193, "ticker": "AAPL"}}), encoding="utf-8")
+    companyfacts = {"cik": 320193, "facts": {"us-gaap": {
+        "Assets": {"units": {"USD": [
+            {"end": "2025-12-31", "val": 5000.125, "accn": "IP08_ACCESSION",
+             "form": "10-K", "filed": "2026-02-20"}]}},
+        "Revenues": {"units": {"USD": [
+            {"start": "2025-01-01", "end": "2025-12-31", "val": 3000.25,
+             "accn": "IP08_ACCESSION", "form": "10-K", "filed": "2026-02-20"}]}}
+    }}}
+    source_path = edgar_dir / "CIK0000320193.json"
+    source_path.write_text(json.dumps(companyfacts), encoding="utf-8")
+    return ({"edgar_dir": edgar_dir, "edgar_tickers": ticker_path}, source_path,
+            "edgarFiles", source_path.name, "AAPL", "IP08_ACCESSION",
+            {"TotalAssets": Decimal("5000.1250"), "Revenue": Decimal("3000.2500")})
+
+
+def _ip08_checkpoint(data_root, section, key, previous):
+    state = {"schemaVersion": 1, "edinetDocs": {}, "edgarFiles": {}, "jsonlFiles": {}}
+    if previous != "missing":
+        state[section][key] = previous
+    path = fundamentals_store.get_state_dir(data_root) / sync_fundamentals_pipeline.STATE_FILE_NAME
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(state), encoding="utf-8")
+    return path
+
+
+def _ip08_inventory(root):
+    """Include directory names and file bytes, not just the files that still exist."""
+    return {p.relative_to(root).as_posix(): None if p.is_dir() else p.read_bytes()
+            for p in root.rglob("*")}
+
+
+def _ip08_run(inputs, data_root, **options):
+    code, report = sync_fundamentals_pipeline.run_pipeline(
+        **inputs, data_root=data_root, emit_progress=False, **options)
+    print("IP08_RAW " + json.dumps({"exit": code, "report": report}, sort_keys=True))
+    return code, report
+
+
+def _ip08_assert_rows(data_root, symbol, expected, mapping_version=2):
+    rows = fundamentals_store.read_symbol_facts(
+        fundamentals_store.resolve_symbol_facts_path(fundamentals_store.get_store_dir(data_root), symbol))
+    actual = sorted((r.item, r.mapping_version, r.value) for r in rows)
+    wanted = sorted((item, mapping_version, value) for item, value in expected.items())
+    assert actual == wanted
+    assert all(r.value.as_tuple().exponent == -4 for r in rows)
+    print("IP08_EXACT " + json.dumps({"symbol": symbol, "expected": wanted,
+                                       "actual": actual, "tolerance": 0}, default=str))
+    return rows
+
+
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize("previous,skip_without_force", [
+    pytest.param("missing", False, id="missing"),
+    pytest.param(None, False, id="null"),
+    pytest.param([], False, id="not-dict"),
+    pytest.param({}, False, id="missing-version"),
+    pytest.param({"mappingVersion": None}, False, id="null-version"),
+    pytest.param({"mappingVersion": "2"}, False, id="string-version"),
+    pytest.param({"mappingVersion": True}, False, id="bool-true"),
+    pytest.param({"mappingVersion": False}, False, id="bool-false"),
+    pytest.param({"mappingVersion": 2.0}, False, id="float-equal"),
+    pytest.param({"mappingVersion": 1}, False, id="lower"),
+    pytest.param({"mappingVersion": 2}, True, id="equal"),
+    pytest.param({"mappingVersion": 3}, True, id="higher"),
+])
+def test_ip08_edinet_skip_truth_table(tmp_path, force, previous, skip_without_force):
+    inputs, _, section, key, symbol, _, expected = _ip08_source(tmp_path, "EDINET")
+    data_root = tmp_path / "data"
+    state_path = _ip08_checkpoint(data_root, section, key, previous)
+    original_state = json.loads(state_path.read_text(encoding="utf-8"))
+    code, report = _ip08_run(inputs, data_root, force_reextract=force)
+    skip = skip_without_force and not force
+    assert code == 0
+    assert report["mappingVersion"] == 2
+    assert report["edinet"] == {"documentsTotal": 1, "documentsSkipped": int(skip),
+        "documentsProcessed": int(not skip), "documentsAccepted": int(not skip), "documentsRejected": 0}
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    if skip:
+        assert report["importResult"] is None
+        assert state == original_state
+        assert not (fundamentals_store.get_store_dir(data_root) / f"{symbol}.facts.parquet").exists()
+    else:
+        assert report["importResult"]["summary"]["rowsAdded"] == 1
+        _ip08_assert_rows(data_root, symbol, expected)
+        assert state[section][key] == {"symbol": symbol, "mappingVersion": 2,
+            "filedDate": "2026-06-25", "updatedAt": report["completedAt"]}
+
+
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize("version", [1, 2, 3], ids=["lower", "equal", "higher"])
+@pytest.mark.parametrize("changed", ["none", "size", "mtime", "both"])
+def test_ip08_edgar_version_and_actual_file_stat_truth_table(tmp_path, force, version, changed):
+    inputs, source_path, section, key, symbol, _, expected = _ip08_source(tmp_path, "EDGAR")
+    original_stat = source_path.stat()
+    previous = {"mappingVersion": version, "sizeBytes": original_stat.st_size,
+                "mtimeNs": original_stat.st_mtime_ns, "symbol": symbol}
+    data_root = tmp_path / "data"
+    state_path = _ip08_checkpoint(data_root, section, key, previous)
+    if changed in ("size", "both"):
+        source_path.write_bytes(source_path.read_bytes() + b"\n")
+    # Explicit ns timestamps avoid filesystem-clock resolution/sleep assumptions.
+    new_mtime = original_stat.st_mtime_ns + (2_000_000_000 if changed in ("mtime", "both") else 0)
+    os.utime(source_path, ns=(original_stat.st_atime_ns, new_mtime))
+    stat = source_path.stat()
+    assert (stat.st_size != original_stat.st_size) == (changed in ("size", "both"))
+    assert (stat.st_mtime_ns != original_stat.st_mtime_ns) == (changed in ("mtime", "both"))
+    code, report = _ip08_run(inputs, data_root, force_reextract=force)
+    skip = version == 2 and changed == "none" and not force
+    assert code == 0
+    assert report["edgar"] == {"filesTotal": 1, "filesSkipped": int(skip),
+        "filesProcessed": int(not skip), "documentsAccepted": int(not skip), "documentsRejected": 0}
+    checkpoint = json.loads(state_path.read_text(encoding="utf-8"))[section][key]
+    if skip:
+        assert report["importResult"] is None
+        assert checkpoint == previous
+        assert not (fundamentals_store.get_store_dir(data_root) / f"{symbol}.facts.parquet").exists()
+    else:
+        assert report["importResult"]["summary"]["rowsAdded"] == 2
+        _ip08_assert_rows(data_root, symbol, expected)
+        assert checkpoint == {"symbol": symbol, "cik": 320193, "mappingVersion": 2,
+            "sizeBytes": stat.st_size, "mtimeNs": stat.st_mtime_ns, "updatedAt": report["completedAt"]}
+
+
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize("case,skip_without_force", [
+    ("missing", False), ("null", False), ("list", False), ("empty", False),
+    ("no-version", False), ("null-version", False), ("string-version", False),
+    ("bool-true", False), ("bool-false", False), ("float-equal", True),
+    ("no-size", False), ("no-mtime", False),
+])
+def test_ip08_edgar_checkpoint_python_equality_is_not_edinet_type_check(tmp_path, force, case, skip_without_force):
+    inputs, source_path, section, key, symbol, _, expected = _ip08_source(tmp_path, "EDGAR")
+    stat = source_path.stat()
+    previous = {"mappingVersion": 2, "sizeBytes": stat.st_size, "mtimeNs": stat.st_mtime_ns}
+    if case in ("missing", "null", "list", "empty"):
+        previous = {"missing": "missing", "null": None, "list": [], "empty": {}}[case]
+    elif case in ("no-version", "no-size", "no-mtime"):
+        previous.pop({"no-version": "mappingVersion", "no-size": "sizeBytes", "no-mtime": "mtimeNs"}[case])
+    else:
+        previous["mappingVersion"] = {"null-version": None, "string-version": "2",
+            "bool-true": True, "bool-false": False, "float-equal": 2.0}[case]
+    data_root = tmp_path / "data"
+    state_path = _ip08_checkpoint(data_root, section, key, previous)
+    code, report = _ip08_run(inputs, data_root, force_reextract=force)
+    skip = skip_without_force and not force
+    assert code == 0
+    assert report["mappingVersion"] == 2  # True != current 2; this is not a new accepted-input policy.
+    assert report["edgar"]["filesSkipped"] == int(skip)
+    assert report["edgar"]["filesProcessed"] == int(not skip)
+    checkpoint = json.loads(state_path.read_text(encoding="utf-8"))[section][key]
+    if skip:
+        assert report["importResult"] is None
+        assert checkpoint == previous
+        assert type(checkpoint["mappingVersion"]) is float
+    else:
+        _ip08_assert_rows(data_root, symbol, expected)
+        assert type(checkpoint["mappingVersion"]) is int
+        assert checkpoint["mappingVersion"] == 2
+
+
+@pytest.mark.parametrize("source", ["EDINET", "EDGAR"])
+@pytest.mark.parametrize("force", [False, True])
+def test_ip08_ticker_filter_precedes_skip_and_bad_source_read(tmp_path, source, force):
+    inputs, source_path, section, key, symbol, _, _ = _ip08_source(tmp_path, source)
+    source_path.write_bytes(b"INVALID SOURCE MUST NOT BE READ")
+    stat = source_path.stat()
+    previous = {"symbol": symbol, "mappingVersion": 2,
+                "sizeBytes": stat.st_size, "mtimeNs": stat.st_mtime_ns}
+    data_root = tmp_path / "data"
+    state_path = _ip08_checkpoint(data_root, section, key, previous)
+    original_state = json.loads(state_path.read_text(encoding="utf-8"))
+    code, report = _ip08_run(inputs, data_root, force_reextract=force, tickers=["MSFT"])
+    assert code == 0
+    assert all(value == 0 for value in report[source.lower()].values())
+    assert report["importResult"] is None
+    assert json.loads(state_path.read_text(encoding="utf-8")) == original_state
+    assert not list(fundamentals_store.get_store_dir(data_root).glob("*.facts.parquet"))
+
+
+@pytest.mark.parametrize("source", ["EDINET", "EDGAR"])
+@pytest.mark.parametrize("force", [False, True])
+def test_ip08_downgrade_reextraction_append_and_effective_highest_version(tmp_path, source, force):
+    inputs, source_path, section, key, symbol, doc_id, expected = _ip08_source(tmp_path, source)
+    data_root = tmp_path / "data"
+    higher = _path_a_fact(mappingVersion=3, symbol=symbol, docId=doc_id,
+        periodEnd="2026-03-31" if source == "EDINET" else "2025-12-31",
+        splitBasisDate="2026-03-31" if source == "EDINET" else "2025-12-31",
+        filedDate="2026-06-25" if source == "EDINET" else "2026-02-20",
+        value="9000.7500", source=source, standard="IFRS" if source == "EDINET" else "USGAAP",
+        unit="JPY" if source == "EDINET" else "USD", form="120" if source == "EDINET" else "10-K")
+    seed = tmp_path / "seed_v3.jsonl"
+    seed.write_text(json.dumps(higher) + "\n", encoding="utf-8")
+    seed_code, seed_report = import_fundamentals.run_import([seed], data_root=data_root, emit_progress=False)
+    assert seed_code == 0 and seed_report["summary"]["rowsAdded"] == 1
+    stat = source_path.stat()
+    previous = {"symbol": symbol, "mappingVersion": 3, "sizeBytes": stat.st_size, "mtimeNs": stat.st_mtime_ns}
+    state_path = _ip08_checkpoint(data_root, section, key, previous)
+    code, report = _ip08_run(inputs, data_root, force_reextract=force)
+    reextracted = source == "EDGAR" or force
+    assert code == 0
+    count_key = "documentsProcessed" if source == "EDINET" else "filesProcessed"
+    assert report[source.lower()][count_key] == int(reextracted)
+    rows = fundamentals_store.read_symbol_facts(
+        fundamentals_store.resolve_symbol_facts_path(fundamentals_store.get_store_dir(data_root), symbol))
+    expected_rows = [("TotalAssets", 3, Decimal("9000.7500"))]
+    if reextracted:
+        expected_rows += [(item, 2, value) for item, value in expected.items()]
+        assert report["importResult"]["summary"]["rowsAdded"] == len(expected)
+    else:
+        assert report["importResult"] is None
+    actual_rows = [(r.item, r.mapping_version, r.value) for r in rows]
+    assert sorted(actual_rows) == sorted(expected_rows)
+    effective = import_fundamentals._select_effective_rows(rows)
+    actual_effective = [(r.item, r.mapping_version, r.value) for r in effective]
+    assert actual_effective == [("TotalAssets", 3, Decimal("9000.7500"))]
+    checkpoint = json.loads(state_path.read_text(encoding="utf-8"))[section][key]
+    assert checkpoint["mappingVersion"] == (2 if reextracted else 3)
+    print("IP08_ROLLBACK_EXACT " + json.dumps({"source": source, "force": force,
+        "stored_expected": sorted(expected_rows), "stored_actual": sorted(actual_rows),
+        "effective_expected": [("TotalAssets", 3, "9000.7500")], "effective_actual": actual_effective,
+        "checkpoint": checkpoint, "tolerance": 0}, default=str))
+    # Force again: extraction is not a replacement; same lower-version rows deduplicate.
+    code2, report2 = _ip08_run(inputs, data_root, force_reextract=True)
+    assert code2 == 0
+    assert report2["importResult"]["summary"]["rowsAdded"] == (0 if reextracted else len(expected))
+    assert report2["importResult"]["summary"]["rowsSkipped"] == (len(expected) if reextracted else 0)
+
+
+@pytest.mark.parametrize("source", ["EDINET", "EDGAR"])
+@pytest.mark.parametrize("failure", ["corrupt-source", "rejected-document", "import-conflict"])
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_ip08_failed_or_rejected_work_does_not_advance_checkpoint(tmp_path, source, failure, dry_run):
+    inputs, source_path, section, key, symbol, _, _ = _ip08_source(tmp_path, source)
+    data_root = tmp_path / "data"
+    code, report = _ip08_run(inputs, data_root)
+    assert code == 0
+    state_path = fundamentals_store.get_state_dir(data_root) / sync_fundamentals_pipeline.STATE_FILE_NAME
+    before_state = state_path.read_bytes()
+    store_path = fundamentals_store.resolve_symbol_facts_path(fundamentals_store.get_store_dir(data_root), symbol)
+    before_store = store_path.read_bytes()
+    if failure == "corrupt-source":
+        source_path.write_bytes(b"NOT A ZIP OR JSON")
+    elif source == "EDINET":
+        if failure == "rejected-document":
+            _write_manifest(inputs["edinet_manifest"], [_manifest_entry(path="raw/ip08.zip", docId="IP08_DOC", ordinanceCode="999")])
+        else:
+            _make_edinet_csv_zip(source_path, [
+                ("jpdei_cor:AccountingStandardsDEI", "FilingDateInstant", "－", "IFRS"),
+                ("jpigp_cor:AssetsIFRS", "CurrentYearInstant", "JPY", "1001.1250")])
+    else:
+        payload = json.loads(source_path.read_text(encoding="utf-8"))
+        if failure == "rejected-document":
+            payload.pop("facts")
+        else:
+            payload["facts"]["us-gaap"]["Assets"]["units"]["USD"][0]["val"] = 5001.125
+        source_path.write_text(json.dumps(payload), encoding="utf-8")
+    before = _ip08_inventory(tmp_path)
+    code, report = _ip08_run(inputs, data_root, force_reextract=True, dry_run=dry_run)
+    assert code == 1 and report["status"] == "partial_failure"
+    assert state_path.read_bytes() == before_state
+    assert store_path.read_bytes() == before_store
+    if failure == "import-conflict":
+        assert report[source.lower()]["documentsAccepted"] == 1
+        assert report["importResult"]["summary"]["rowsAdded"] == 0
+        assert report["importResult"]["summary"]["symbolsRejected"] == 1
+        assert any(e.get("code") == "Conflict" for e in report["errors"])
+    else:
+        assert report[source.lower()]["documentsRejected"] == 1
+        assert report["importResult"] is None
+    if dry_run:
+        assert _ip08_inventory(tmp_path) == before
+
+
+@pytest.mark.parametrize("source", ["EDINET", "EDGAR"])
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize("force", [False, True])
+def test_ip08_valid_dry_run_preserves_input_store_state_bytes_and_inventory(tmp_path, source, existing, force):
+    inputs, _, _, _, symbol, _, expected = _ip08_source(tmp_path, source)
+    data_root = tmp_path / "data"
+    if existing:
+        code, _ = _ip08_run(inputs, data_root)
+        assert code == 0
+    before = _ip08_inventory(tmp_path)
+    code, report = _ip08_run(inputs, data_root, force_reextract=force, dry_run=True)
+    assert code == 0 and report["dryRun"] is True
+    assert _ip08_inventory(tmp_path) == before
+    if not existing:
+        assert report["importResult"]["summary"]["rowsAdded"] == len(expected)
+        assert not data_root.exists()
+    elif force:
+        assert report["importResult"]["summary"]["rowsAdded"] == 0
+        assert report["importResult"]["summary"]["rowsSkipped"] == len(expected)
+        _ip08_assert_rows(data_root, symbol, expected)
+    else:
+        assert report["importResult"] is None
+
+
+@pytest.mark.parametrize("previous,skip", [(1, True), (True, False), (False, False), (1.0, False)])
+@pytest.mark.parametrize("force", [False, True])
+def test_ip08_edinet_bool_exclusion_at_legacy_version_one(tmp_path, previous, skip, force):
+    # Explicit helper argument, not a production catalog edit. At current 2, True >= 2
+    # is already false, so only this legacy boundary detects removal of the bool guard.
+    manifest = _write_manifest(tmp_path / "manifest.jsonl", [_manifest_entry()])
+    delta = tmp_path / "delta.jsonl"
+    before = manifest.read_bytes()
+    actual = sync_fundamentals_pipeline._prepare_edinet_delta_manifest(
+        manifest, delta, {"S100TEST": {"mappingVersion": previous}}, 1, None, force)
+    expected_skip = skip and not force
+    assert actual == (1, int(expected_skip), int(not expected_skip), not expected_skip)
+    assert delta.exists() == (not expected_skip)
+    assert manifest.read_bytes() == before
+
+
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize("changed", ["path", "bytes", "mtime"])
+def test_ip08_edinet_document_identity_does_not_compare_zip_path_or_stats(tmp_path, force, changed):
+    inputs, source_path, section, key, symbol, _, expected = _ip08_source(tmp_path, "EDINET")
+    data_root = tmp_path / "data"
+    _ip08_checkpoint(data_root, section, key, {"mappingVersion": 2})
+    if changed == "path":
+        moved = source_path.with_name("other.zip")
+        moved.write_bytes(source_path.read_bytes())
+        _write_manifest(inputs["edinet_manifest"], [_manifest_entry(path="raw/other.zip", docId=key)])
+    elif changed == "bytes":
+        _make_edinet_csv_zip(source_path, [
+            ("jpdei_cor:AccountingStandardsDEI", "FilingDateInstant", "－", "IFRS"),
+            ("jpigp_cor:AssetsIFRS", "CurrentYearInstant", "JPY", "1001.1250")])
+        expected = {"TotalAssets": Decimal("1001.1250")}
+    else:
+        stat = source_path.stat()
+        os.utime(source_path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
+    code, report = _ip08_run(inputs, data_root, force_reextract=force)
+    assert code == 0
+    assert report["edinet"]["documentsSkipped"] == int(not force)
+    assert report["edinet"]["documentsProcessed"] == int(force)
+    if force:
+        _ip08_assert_rows(data_root, symbol, expected)
+    else:
+        assert report["importResult"] is None
+        assert not (fundamentals_store.get_store_dir(data_root) / f"{symbol}.facts.parquet").exists()
+
+
+def test_ip08_assertions_are_active():
+    assert sys.flags.optimize == 0
+    assert __debug__

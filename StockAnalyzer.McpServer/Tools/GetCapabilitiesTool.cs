@@ -449,6 +449,12 @@ internal sealed class GetCapabilitiesTool : IMcpTool
                 writer.WriteString("suggestedIndicator", item.SuggestedIndicator);
             }
 
+            if (item.TemporalCapability is { } temporal)
+            {
+                writer.WriteString("temporalKind", temporal.TemporalKind);
+                writer.WriteBoolean("supportsAsOfDate", temporal.SupportsAsOfDate);
+            }
+
             writer.WriteEndObject();
         }
 

@@ -100,6 +100,7 @@ For AI agents determining whether a task belongs in MCP or requires the GUI, see
 | `sa_query_company_master` | Read-Only | [tools/sa_query_company_master.md](tools/sa_query_company_master.md) | Queries local company master CSV with AND filters. |
 | `sa_query_knowledge` | Read-Only | [tools/sa_query_knowledge.md](tools/sa_query_knowledge.md) | Queries local relations, structured tags, entities, or saved queries. |
 | `sa_render_chart_image` | Read-Only | [tools/sa_render_chart_image.md](tools/sa_render_chart_image.md) | Renders the stored bars of one symbol as a PNG chart for an AI that reads images: candles, an optional volume panel, overlay indicator lines on the price panel, up to 2 oscillat... |
+| `sa_render_sankey_image` | Read-Only | [tools/sa_render_sankey_image.md](tools/sa_render_sankey_image.md) | Renders a Sankey flow diagram as a lossless inline PNG (`AiRecognitionV1` or `UserSettings`) with full Unicode/CJK labels, strict DAG/flow validation, and optional coordinates. |
 | `sa_run_backtest` | Read-Only | [tools/sa_run_backtest.md](tools/sa_run_backtest.md) | Runs one backtest on the stored bars of one symbol (daily D1, weekly W1 or monthly MN1) with the application's own backtest engine (the Backtest window's Legacy execution model)... |
 | `sa_run_onnx_prediction` | Execution (`--enable-execution`) | [tools/sa_run_onnx_prediction.md](tools/sa_run_onnx_prediction.md) | Runs a model trained with sa_start_training or a registered production model (modelId) over the stored daily bars of one symbol. |
 | `sa_run_portfolio_backtest` | Read-Only | [tools/sa_run_portfolio_backtest.md](tools/sa_run_portfolio_backtest.md) | Runs an independent-sleeves portfolio backtest across multiple symbols with equal capital allocation, reporting individual sleeve results and composite portfolio performance. |
@@ -137,7 +138,7 @@ The portfolio write tools need `Data/portfolio.protocol.json`, which the StockAn
 
 ## Role-Based Toolset Profiles (`--toolset`)
 
-- **Default direct listing:** 62 domain tools, all read-only; no meta tools are listed. **Read-only progressive listing:** 2 meta tools, while selected domain tools remain callable. Both list counts were observed in an existing executable-dispatch regression.
+- **Default direct listing:** 63 domain tools, all read-only; no meta tools are listed. **Read-only progressive listing:** 2 meta tools, while selected domain tools remain callable. Both list counts were observed in an existing executable-dispatch regression.
 - **Profile counts (registration-catalog evidence):** `core` 19, `technical` 6, `technical-extended` 10, `screener` 5, `backtest` 6, `portfolio` 7, `ml` 4 and `pair-trading` 5. Pass a comma-separated selection or `all` (default). These sets partition the 62 built-in domain tools, not opt-in or meta tools.
 - **Opt-in and callable counts:** see the [registration and listing matrix](../MCP_SERVER_COMMAND_REFERENCE.md#221---toolset-profiles--role-based-launch-templates). The complete reference index above is not one `tools/list` response.
 

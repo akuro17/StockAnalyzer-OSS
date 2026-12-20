@@ -255,7 +255,7 @@ public sealed class InitialImportCliAcceptanceTests
             Assert.Empty(Directory.EnumerateFileSystemEntries(dataRoot));
             stderr.GetStringBuilder().Clear();
 
-            Assert.Equal(0, await SearchMaintenanceCliRunner.RunImportAsync(options with { DryRun = true }, stdout, stderr, CancellationToken.None, root));
+            Assert.Equal(0, await SearchMaintenanceCliRunner.RunImportAsync(options with { DryRun = true, AllowEmptyReplacement = true }, stdout, stderr, CancellationToken.None, root));
             using var json = JsonDocument.Parse(stdout.ToString());
             Assert.Equal("ok", json.RootElement.GetProperty("status").GetString());
             Assert.True(json.RootElement.GetProperty("dryRun").GetBoolean());

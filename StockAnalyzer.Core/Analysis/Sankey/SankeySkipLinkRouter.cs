@@ -207,6 +207,16 @@ public static class SankeySkipLinkRouter
                 }
                 else
                 {
+                    // Guard against int overflow in DummyEdgeIdBase + (origEdgeId * MaxNodes) + (span - 1)
+                    long maxDummyEdgeId = (long)SankeyConstants.DummyEdgeIdBase
+                        + ((long)edges[i].Id * SankeyConstants.MaxNodes)
+                        + (span - 1);
+                    if (maxDummyEdgeId > int.MaxValue)
+                    {
+                        result = new SankeyRoutingResult(SankeyRoutingStatus.InvalidGraph, 0, 0, 0, 0);
+                        return;
+                    }
+
                     dummyNodeCount += span - 1;
                     segmentedEdgeCount += span;
                 }

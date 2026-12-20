@@ -80,6 +80,7 @@ internal static class ChartExportCliRunner
         var collection = new ServiceCollection().AddStockAnalyzerReadOnlyCore(configuration);
         collection.TryAddSingleton<ILogger<StockAnalyzerSettings>>(new LogSinkLogger<StockAnalyzerSettings>(log));
         collection.TryAddSingleton<ILogger<TimeFrameManager>>(new LogSinkLogger<TimeFrameManager>(log));
+        collection.TryAddSingleton<ILogger<FileReadOnlyChartAppearanceSource>>(new LogSinkLogger<FileReadOnlyChartAppearanceSource>(log));
 
         if (workspaceSourceOverride is not null)
         {

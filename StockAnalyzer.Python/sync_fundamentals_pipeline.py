@@ -173,6 +173,9 @@ def _prepare_edinet_delta_manifest(
         total += 1
         doc_id = entry.get("docId")
         prev = edinet_docs_state.get(doc_id) if isinstance(doc_id, str) and doc_id.strip() else None
+        # EDINET checkpoints identify accepted documents/versions, not ZIP bytes or stats.
+        # A higher recorded integer version also skips after a mapping downgrade.
+        # Keep the bool exclusion: EDGAR below deliberately uses different equality.
         if (
             not force_reextract
             and isinstance(prev, dict)
@@ -409,6 +412,9 @@ def run_pipeline(
                                     if cik_int in cik_map and cik_int not in target_ciks:
                                         continue
                         edgar_stats["filesTotal"] += 1
+                        # Companyfacts files are mutable; compare version AND size/mtime.
+                        # Preserve Python equality (e.g. 2.0 == 2), without EDINET type guards.
+                        # Equal stats are not proof of byte identity. Force bypasses only skip.
                         if (
                             not force_reextract
                             and isinstance(prev, dict)
@@ -490,6 +496,8 @@ def run_pipeline(
 
                 _emit_progress(80, emit_progress)
 
+                # Re-extraction appends/deduplicates through the importer; it does not remove
+                # higher mapping versions. Effective rows remain highest-version per doc_id.
                 # 5. Collect extraction/import failures & advance checkpoints safely
                 failed_symbols: set[str] = set()
                 error_files: set[str] = set()

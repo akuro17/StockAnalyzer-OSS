@@ -18,8 +18,8 @@ public sealed class RegisteredResultPageTests(ITestOutputHelper output)
     private const string List = "sa_list_result_handles";
 
     [Theory]
-    [InlineData("default", 62)]
-    [InlineData("execution", 71)]
+    [InlineData("default", 63)]
+    [InlineData("execution", 72)]
     [InlineData("core", 19)]
     [InlineData("progressive", 2)]
     public async Task PageHasExactlyOneNewReadOnlyRegistrationAndDefaultWireRemainsBelowBothBudgets(string mode, int expectedCount)
@@ -38,7 +38,7 @@ public sealed class RegisteredResultPageTests(ITestOutputHelper output)
         {
             Assert.DoesNotContain(rows, row => row.GetProperty("name").GetString() == Page);
             Assert.True(runtime.Tools.TryGetCallable(Page, out _));
-            Assert.Equal(62, runtime.Tools.CallableTools.Count - rows.Length);
+            Assert.Equal(63, runtime.Tools.CallableTools.Count - rows.Length);
             using JsonDocument viaAlias = (await McpTestSupport.CallAsync(runtime.Dispatcher, "sa_search_tools",
                 """{"query":"rank_paging"}"""))!;
             Assert.Contains(Page, ToolBody(viaAlias).GetRawText(), StringComparison.Ordinal);

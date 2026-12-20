@@ -3,6 +3,8 @@ using Avalonia.Headless.XUnit;
 using Avalonia.Input;
 using StockAnalyzer.Avalonia.Views.Controls;
 using StockAnalyzer.Core.Analysis.Sankey;
+using SankeyLayoutStatus = StockAnalyzer.Avalonia.Views.Controls.SankeyLayoutStatus;
+using SankeyPalette = StockAnalyzer.Avalonia.Views.Controls.SankeyPalette;
 using Xunit;
 
 namespace StockAnalyzer.Avalonia.Tests.Views.Controls;
@@ -256,5 +258,42 @@ public sealed class SankeyPlotControlTests
         });
 
         Assert.Equal(1, control.FocusedNodeId);
+    }
+
+    [AvaloniaFact]
+    public void MinVisibleBandWidth_Change_RebuildsCachedBandPaths()
+    {
+        var control = new SankeyPlotControl
+        {
+            MinVisibleBandWidth = 0.0
+        };
+
+        // Layer 0: node 1 (100.001m). Layer 1: node 2 (order 0, micro 0.001m), node 3 (order 1, 100m).
+        // Edge 10 (1->3, 100m) is stored before edge 20 (1->2, 0.001m), so HitTestBand checks edge 20 first.
+        var nodes = new[]
+        {
+            new SankeyNodeValue(1, 0m, 100.001m, 100.001m, -100.001m, 0, 0),
+            new SankeyNodeValue(2, 0.001m, 0m, 0.001m, 0.001m, 1, 0),
+            new SankeyNodeValue(3, 100m, 0m, 100m, 100m, 1, 1)
+        };
+        var edges = new[]
+        {
+            new SankeyEdgeValue(10, 1, 3, 100m),
+            new SankeyEdgeValue(20, 1, 2, 0.001m)
+        };
+
+        control.Snapshot = new SankeySnapshot(nodes, edges, TestMeasure, 1);
+        control.UpdateLayoutGeometry(new Size(600, 400));
+
+        // Probe slightly below the top edge (y = 16): nominal micro-band ends near y = 16.004,
+        // so with MinVisibleBandWidth = 0 it misses edge 20 and hits edge 10 (the thick band).
+        var probe = new Point(300, 26);
+        Assert.Equal(10, control.HitTestBand(probe));
+
+        // Increasing MinVisibleBandWidth on the SAME snapshot revision & size must rebuild cached paths.
+        control.MinVisibleBandWidth = 25.0;
+        control.UpdateLayoutGeometry(new Size(600, 400));
+
+        Assert.Equal(20, control.HitTestBand(probe));
     }
 }

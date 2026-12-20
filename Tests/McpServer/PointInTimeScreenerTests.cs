@@ -283,6 +283,9 @@ public sealed class PointInTimeScreenerTests : IDisposable
         JsonElement error = McpTestSupport.Structured(response);
         Assert.Equal(parameter, error.GetProperty("param").GetString());
         string hint = error.GetProperty("hint").GetString()!;
+        Assert.Contains("point-in-time Filed", hint, StringComparison.Ordinal);
+        Assert.Contains("Admission does not guarantee", hint, StringComparison.Ordinal);
+        Assert.Contains("Filed Revenue", hint, StringComparison.Ordinal);
         foreach (string name in new[] { "Open", "High", "Low", "Close", "Volume", "Change", "Change %" })
         {
             Assert.Contains(name, hint, StringComparison.Ordinal);
@@ -420,6 +423,17 @@ public sealed class PointInTimeScreenerTests : IDisposable
         Assert.Equal(61, all.Count); // 2024-01-01 .. 2024-03-01
         Assert.Empty(none);
         Assert.Equal(new[] { "LATE" }, service.SymbolsWithoutBars);
+    }
+
+    [Fact]
+    public async Task AFiledColumnAdmitsTheDateWithoutPromisingAnAvailableFact()
+    {
+        World world = TrendWorld();
+        string condition = """{"left":{"column":"Filed Revenue"},"comparison":"GreaterThan","right":0}""";
+        using JsonDocument response = JsonDocument.Parse(await world.CallAsync("sa_run_screener", Tree(condition, $",\"asOfDate\":\"{EarlyDate}\",\"includeMatchedValues\":true")));
+        Assert.Equal(EarlyDate, response.RootElement.GetProperty("asOfDate").GetString());
+        Assert.Empty(Matched(response.RootElement));
+        Assert.Equal(0, response.RootElement.GetProperty("matchedSymbolCount").GetInt32());
     }
 
     // ---- hosting -----------------------------------------------------------------------------------------------------------------------

@@ -30,6 +30,9 @@ public sealed record RelationGraphQueryRequest(
     /// <summary>True when StartEntityIds contains a canonical ticker selector, not a literal graph entity ID.</summary>
     public bool StartIsCanonicalSymbol { get; init; }
 
+    /// <summary>Opt in to direct symbol resolution independent of dictionary registration; never expands reached-symbol eligibility.</summary>
+    public bool ResolveUnregisteredSymbols { get; init; }
+
     /// <summary>Optional authoritative canonical registration set for outgoing reached symbols.</summary>
     public IReadOnlySet<string>? RegisteredSymbols { get; init; }
 
