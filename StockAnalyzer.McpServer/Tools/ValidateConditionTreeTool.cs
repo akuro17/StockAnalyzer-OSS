@@ -38,15 +38,13 @@ internal sealed class ValidateConditionTreeTool : IMcpTool
     public string Name => "sa_validate_condition_tree";
 
     public string Description =>
-        "Validates a screener conditionTree or backtest conditions without reading market data. " +
-        "Returns valid:true with structural metrics (node count, depth, rendered comparisons) on success, " +
-        "or valid:false with the first binding error (code, message, path, hint) on invalid input. Read-only.";
+        "Validates screener conditionTree/backtest conditions without market data reads. Returns valid:true with node count/depth/rendered comparisons, or valid:false with first binding error (code/message/path/hint). Read-only. " + ToolJson.DocLink(Name);
 
     public string InputSchemaJson => ToolSchema.Object()
-        .String("kind", "The kind of condition to validate ('screener' or 'backtest').", required: true, allowedValues: AllowedKinds)
-        .FreeObject("conditionTree", "The condition tree to validate when kind is 'screener'.", required: false)
-        .FreeObject("conditions", "The conditions object to validate when kind is 'backtest'.", required: false)
-        .String("timeFrame", "The evaluated timeframe for backtest conditions (D1, W1, MN1). Default is D1.", required: false, allowedValues: Enum.GetNames<TimeFrame>())
+        .String("kind", "Kind of condition to validate ('screener' or 'backtest').", required: true, allowedValues: AllowedKinds)
+        .FreeObject("conditionTree", "Condition tree to validate when kind is 'screener'.", required: false)
+        .FreeObject("conditions", "Conditions object to validate when kind is 'backtest'.", required: false)
+        .String("timeFrame", "Evaluated timeframe for backtest conditions (D1, W1, MN1). Default is D1.", required: false, allowedValues: Enum.GetNames<TimeFrame>())
         .Build();
 
     public bool IsHeavy => false;

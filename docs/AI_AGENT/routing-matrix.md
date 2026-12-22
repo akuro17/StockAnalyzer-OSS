@@ -4,6 +4,8 @@
 
 Use this table to route every StockAnalyzer capability to the correct execution surface without guessing. Never attempt to invoke GUI operations through `sa_invoke_action` or default MCP tools.
 
+In the default progressive mode, invoke an established active target through `sa_invoke_tool` when `isReadOnly: true`, or through `sa_invoke_action` when `isReadOnly: false` and the user has authorized the concrete action. Use `sa_search_tools` only when its name, availability, classification or arguments are unknown. See the [Local AI quick reference](../MCP/README.md#local-ai-quick-reference) for the direct-call and discovery contracts.
+
 ## Route Vocabulary
 
 | Route | Meaning |
@@ -44,7 +46,7 @@ Use this table to route every StockAnalyzer capability to the correct execution 
 | Portfolio viewing & historical risk | `MCP_DEFAULT` | `sa_get_portfolio_summary`, `sa_analyze_portfolio_risk` | No | Includes closed positions and transactions via opt-in flags. |
 | Portfolio transaction CRUD | `MCP_OPT_IN` | `--enable-portfolio-write` (`sa_get_portfolio_transaction`, `sa_add_portfolio_transaction`, `sa_update_portfolio_transaction`, `sa_delete_portfolio_transaction`) | Yes (`Data/Portfolios/*`, `Data/portfolio.lock`, `Data/PortfolioBackups/*`) | Requires `Data/portfolio.protocol.json` (run app once or human-run `--init-portfolio`). |
 | Ticker Notes read & catalysts | `MCP_DEFAULT` | `sa_search_notes`, `sa_list_upcoming_catalysts` | No | Supports `offset` and `updatedAfter`. |
-| Ticker Notes create, edit, bulk upsert, trash, diagnostics | `MCP_OPT_IN` | `--enable-notes-write` (`sa_get_note`, `sa_create_note`, `sa_update_note`, `sa_delete_note`, `sa_get_notes_status`, `sa_list_note_changes`, `sa_list_trashed_notes`, `sa_upsert_notes_bulk`) | Yes (`Data/Notes/notes.db`) | Requires `AllowModifyAppNotes: true`. |
+| Ticker Notes create, edit, bulk upsert, trash, diagnostics | `MCP_OPT_IN` | `--enable-notes-write` (`sa_get_note`, `sa_create_note`, `sa_update_note`, `sa_delete_note`, `sa_get_notes_status`, `sa_list_note_changes`, `sa_list_trashed_notes`, `sa_upsert_notes_bulk`) | Yes for successful writes (`Data/Notes/notes.db` and its WAL/SHM) | Existing compatible database, ownership and revision guards apply. `AllowModifyAppNotes: true` is required for modifications to application-owned notes. |
 | Ticker Notes: pin, attachments, reply, quote, restore from trash, permanent delete | `GUI_REQUIRED` | App UI (Notes view) | Yes | Intentionally excluded from v1 MCP note writing. |
 | Registered models list, offline explanation, RL preflights | `MCP_DEFAULT` | `sa_list_models`, `sa_get_model_explanation`, `sa_check_rl_playback_preflight`, `sa_check_portfolio_rl_preflight` | No | Zero absolute paths exposed. |
 | Ephemeral ML training, ONNX prediction, RL smoke run, RL playback, model attention | `MCP_OPT_IN` | `--enable-execution` (9 tools) | No (OS temp sandbox only) | Artifacts discarded on exit; RL supports smoke runs only. |

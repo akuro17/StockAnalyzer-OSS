@@ -54,3 +54,10 @@ Calculates technical indicators on the stored bars of one symbol with the applic
 - `LIMIT_EXCEEDED`: Requested count, window, symbol list, or estimated response tokens exceeded server bounds.
 - `SYMBOL_NOT_FOUND`: Symbol has no stored market data (or is unregistered when allowUnregistered is false).
 - `UNSUPPORTED_TIMEFRAME`: Requested timeFrame is not supported for stored bars or this tool.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/outputTailCount/description`: Trailing bars returned per series (1..5000). Default 200.
+- `/inputSchema/properties/decimalPlaces/description`: Round output decimals (0..10, output only). Default: unrounded.

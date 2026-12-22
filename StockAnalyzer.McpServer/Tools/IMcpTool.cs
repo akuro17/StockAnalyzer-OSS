@@ -116,6 +116,13 @@ internal interface IChartExportWriteTool : IUserDataWriteTool
 }
 
 /// <summary>
+/// The AI-owned drawing tools offered only with <c>--enable-drawings-write</c>.
+/// </summary>
+internal interface IDrawingsWriteTool : IUserDataWriteTool
+{
+}
+
+/// <summary>
 /// Implemented by proxy/composite tools whose heavy vs. light concurrency profile depends on call arguments (for example,
 /// the delegated tool name in <c>sa_discussion_attach_analysis</c>).
 /// </summary>

@@ -264,4 +264,118 @@ public sealed class PythonSyncOutcomeTests
         Assert.Equal("other", File.ReadAllText(unrelated));
     }
 
+
+    private static JsonObject ReceiptDocument()
+    {
+        var document = Document();
+        document["version"] = PythonSyncOutcome.ReceiptVersion;
+        foreach (var item in document["results"]!.AsArray()) item!["rateLimit"] = null;
+        return document;
+    }
+
+    private static PythonSyncReport ReceiptRead(JsonObject document, int exit = 1, bool daily = true)
+    {
+        using var directory = new TemporaryDirectory();
+        string path = Path.Combine(directory.Path, "terminal.json");
+        File.WriteAllText(path, document.ToJsonString());
+        return PythonSyncOutcome.Read(path, "test", Targets, exit, daily, PythonSyncOutcome.ReceiptVersion);
+    }
+
+    [Fact]
+    public async Task V2ObservedAcquisitionFailureKeepsExactRowsAndDoesNotDeriveOrReplay()
+    {
+        var document = ReceiptDocument();
+        var failure = document["results"]![1]!;
+        failure["status"] = "AcquisitionIncomplete";
+        failure["invalidCount"] = 0;
+        failure["reasons"] = new JsonArray();
+        failure["rateLimit"] = JsonNode.Parse("""{"kind":"until","notBeforeUtc":"2026-12-20T00:00:02Z"}""");
+        document["results"]![3]!["status"] = "Protected";
+        var generator = new Generator();
+        await using var service = new PythonService(new PythonIpcTestSettingsBase(), timeframeGenerator: generator);
+        var error = await Assert.ThrowsAsync<PythonSyncOutcomeException>(() =>
+            service.CompleteUpdateOutcomeAsync(ReceiptRead(document), null, null, CancellationToken.None));
+        var receipt = Assert.IsType<PythonSyncReceipt>(error.Receipt);
+        Assert.Empty(generator.Symbols);
+        Assert.True(receipt.TerminalReportVerified);
+        Assert.Equal(Targets, receipt.Symbols.Select(t => t.Symbol));
+        Assert.Equal(new[] { PythonSyncSymbolState.Published, PythonSyncSymbolState.AcquisitionIncomplete,
+            PythonSyncSymbolState.NoUpdate, PythonSyncSymbolState.Protected }, receipt.Symbols.Select(t => t.State));
+        Assert.Equal(PythonSyncGenerationState.NotPerformed, receipt.DerivedTimeFrames);
+        Assert.Equal(new PythonSyncRateLimit(PythonSyncRateLimitKind.Until,
+            new DateTimeOffset(2026, 12, 20, 0, 0, 2, TimeSpan.Zero)), receipt.Symbols[1].RateLimit);
+    }
+
+    [Fact]
+    public async Task V2VerifiedRejectionRetainsPublicationAndGenerationFailureSeparately()
+    {
+        var generator = new Generator { Run = (symbol, _) => symbol == "AAA" ? 1 : 0 };
+        await using var service = new PythonService(new PythonIpcTestSettingsBase(), timeframeGenerator: generator);
+        var error = await Assert.ThrowsAsync<PythonSyncRejectedException>(() =>
+            service.CompleteUpdateOutcomeAsync(ReceiptRead(ReceiptDocument()), null, null, CancellationToken.None));
+        var receipt = Assert.IsType<PythonSyncReceipt>(error.Receipt);
+        Assert.Equal(new[] { "AAA", "BBB" }, generator.Symbols);
+        Assert.Equal(PythonSyncSymbolState.Published, receipt.Symbols[0].State);
+        Assert.Equal(PythonSyncGenerationState.Failed, receipt.DerivedTimeFrames);
+        Assert.Equal(new[] { "NegativeVolume" }, receipt.Symbols[1].RejectionReasons);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("owner")]
+    [InlineData("short")]
+    [InlineData("duplicate")]
+    [InlineData("too-large")]
+    [InlineData("unknown-version")]
+    [InlineData("missing-time")]
+    [InlineData("timestamp-on-lifetime")]
+    public void V2UnconfirmedTransferReturnsOnlyUnknown(string failure)
+    {
+        using var directory = new TemporaryDirectory();
+        string path = Path.Combine(directory.Path, "terminal.json");
+        var document = ReceiptDocument();
+        var row = document["results"]![1]!;
+        row["status"] = "AcquisitionIncomplete";
+        row["invalidCount"] = 0;
+        row["reasons"] = new JsonArray();
+        if (failure == "owner") document["invocation"] = "old";
+        if (failure == "short") document["results"]!.AsArray().RemoveAt(3);
+        if (failure == "duplicate") document["results"]![3] = document["results"]![0]!.DeepClone();
+        if (failure == "unknown-version") document["version"] = 3;
+        if (failure == "missing-time") row["rateLimit"] = JsonNode.Parse("""{"kind":"until","notBeforeUtc":null}""");
+        if (failure == "timestamp-on-lifetime") row["rateLimit"] = JsonNode.Parse("""{"kind":"workerLifetime","notBeforeUtc":"2026-12-20T00:00:02Z"}""");
+        if (failure != "missing")
+        {
+            string serialized = document.ToJsonString();
+            if (failure == "too-large") serialized += new string(' ', (int)PythonSyncOutcome.ReportBound(Targets.Length, 2));
+            File.WriteAllText(path, serialized);
+        }
+        var error = Assert.Throws<PythonSyncOutcomeException>(() => PythonSyncOutcome.Read(path, "test", Targets, 1, true, 2));
+        var receipt = Assert.IsType<PythonSyncReceipt>(error.Receipt);
+        Assert.False(receipt.TerminalReportVerified);
+        Assert.Equal(Targets, receipt.Symbols.Select(t => t.Symbol));
+        Assert.All(receipt.Symbols, t => Assert.Equal(PythonSyncSymbolState.Unknown, t.State));
+        Assert.Equal(PythonSyncGenerationState.NotPerformed, receipt.DerivedTimeFrames);
+    }
+
+    [Fact]
+    public void V1ReaderRemainsClosedAndV2DoesNotAcceptAnOlderProducer()
+    {
+        var oldError = Assert.Throws<PythonSyncOutcomeException>(() => Read(ReceiptDocument()));
+        Assert.Null(oldError.Receipt);
+        var newError = Assert.Throws<PythonSyncOutcomeException>(() => ReceiptRead(Document()));
+        Assert.False(newError.Receipt!.TerminalReportVerified);
+    }
+
+    [Fact]
+    public async Task V2WithoutAGeneratorDoesNotRepresentGenerationAsCompleted()
+    {
+        var document = ReceiptDocument();
+        document["results"]![1]!["status"] = "NoUpdate";
+        document["results"]![1]!["invalidCount"] = 0;
+        document["results"]![1]!["reasons"] = new JsonArray();
+        await using var service = new PythonService(new PythonIpcTestSettingsBase());
+        var receipt = await service.CompleteUpdateOutcomeAsync(ReceiptRead(document, exit: 0), null, null, CancellationToken.None);
+        Assert.Equal(PythonSyncGenerationState.NotPerformed, receipt!.DerivedTimeFrames);
+    }
 }

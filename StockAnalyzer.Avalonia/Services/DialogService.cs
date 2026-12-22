@@ -1599,6 +1599,20 @@ public partial class DialogService : IDialogService
                 var templateService = _serviceProvider?.GetService<StockAnalyzer.Core.Interfaces.ITemplateService>();
                 var chartSettingsManager = _serviceProvider?.GetService<StockAnalyzer.Core.Services.IChartSettingsManager>();
                 var dataStorageState = _serviceProvider?.GetService<StockAnalyzer.Core.Common.IDataStorageState>();
+                var marketDataOptions = _serviceProvider?.GetService<Microsoft.Extensions.Options.IOptions<StockAnalyzer.Core.Models.MarketDataSettings>>();
+                var batchExportVm = new ViewModels.Dialogs.ChartBatchExportViewModel(
+                    gateway: _serviceProvider?.GetService<StockAnalyzer.Core.ReadOnly.IReadOnlyStockAnalyzerGateway>(),
+                    groupResolver: _serviceProvider?.GetService<StockAnalyzer.Core.ReadOnly.ITickerGroupResolver>(),
+                    resourceBudget: _serviceProvider?.GetService<StockAnalyzer.Core.Services.IResourceBudgetCoordinator>(),
+                    appearanceSource: _serviceProvider?.GetService<StockAnalyzer.Core.ReadOnly.IReadOnlyChartAppearanceSource>(),
+                    workspaceSource: _serviceProvider?.GetService<StockAnalyzer.Core.ReadOnly.IReadOnlyWorkspaceSource>(),
+                    dialogService: this,
+                    marketDataSettings: marketDataOptions?.Value,
+                    serviceFactory: _serviceProvider?.GetService<Func<StockAnalyzer.Core.Services.Export.IChartExportWriteGateway, StockAnalyzer.Core.Services.Export.ChartBatchExportService>>(),
+                    initialSymbol: chartViewModel.Symbol,
+                    initialSaveDirectory: chartSettingsManager?.Current?.ExportImageDirectory
+                        ?? StockAnalyzer.Core.Services.Export.ChartExportFileNameGenerator.GetDefaultExportDirectory(),
+                    dispatcherService: _serviceProvider?.GetService<StockAnalyzer.Core.Services.IDispatcherService>());
 
                 // Single snapshot at dialog creation (modal dialog; snapshot/transform are frozen too).
                 // Unregistered drawings => null scene => legacy path, without mutating the layer document.
@@ -1641,7 +1655,8 @@ public partial class DialogService : IDialogService
                     chartViewModel.LastCrosshairAnchor,
                     chartSettingsManager,
                     dataStorageState,
-                    indicatorExportService);
+                    indicatorExportService,
+                    batchExportViewModel: batchExportVm);
 
                 using (vm)
                 {

@@ -108,8 +108,8 @@ public class CoreStochasticIndicator : CoreIndicatorBase
             { IndicatorResult.MainSeriesName, slowK },
             { SlowKSeriesName, slowK },
             { SlowDSeriesName, slowD },
-            { "PercentK", slowK },
-            { "PercentD", slowD }
+            { nameof(PercentK), slowK },
+            { nameof(PercentD), slowD }
         };
 
         PercentK = slowK;

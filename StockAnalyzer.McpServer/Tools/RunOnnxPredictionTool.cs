@@ -46,7 +46,7 @@ internal sealed class RunOnnxPredictionTool : IMcpTool
     public string Name => "sa_run_onnx_prediction";
 
     public string Description =>
-        $"Runs a trained or registered ONNX model (exactly one of artifactId or modelId) over daily bars up to asOfDate. {McpDisclaimerConstants.ResearchNotAdvice} " +
+        $"Runs a trained or registered ONNX model (artifactId or modelId) on daily bars up to asOfDate. {McpDisclaimerConstants.ResearchNotAdvice} " +
         ToolJson.DocLink(Name);
 
     public bool IsHeavy => false;
@@ -58,11 +58,11 @@ internal sealed class RunOnnxPredictionTool : IMcpTool
     public string? ExampleArgumentsJson => "{\"modelId\":\"active\",\"symbol\":\"7203-T\",\"count\":10}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .String(ExecutionToolSupport.ArtifactIdArgument, $"The artifactId of a succeeded job, or '{LatestAlias}' for the newest model.")
-        .String(ModelIdArgument, "The identifier of a registered model generation, or 'active' for the current active model.")
-        .String(SymbolArgument, "Ticker symbol; '.' and '-' are interchangeable.", required: true)
-        .String(AsOfDateArgument, $"Last bar to predict ({ToolJson.DateFormat}). Default: the latest stored daily bar.")
-        .Integer(CountArgument, $"Number of consecutive bars to predict. Default 1, at most {_maxPredictionBars}.", defaultValue: 1, minimum: 1, maximum: _maxPredictionBars)
+        .String(ExecutionToolSupport.ArtifactIdArgument, $"Job artifactId or '{LatestAlias}'.")
+        .String(ModelIdArgument, "Registered modelId or 'active'.")
+        .String(SymbolArgument, "Ticker symbol.", required: true)
+        .String(AsOfDateArgument, $"End date ({ToolJson.DateFormat}). Default: latest bar.")
+        .Integer(CountArgument, "Bars to predict.", defaultValue: 1, minimum: 1, maximum: _maxPredictionBars)
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

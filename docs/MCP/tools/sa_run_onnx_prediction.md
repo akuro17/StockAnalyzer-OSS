@@ -34,3 +34,12 @@ Runs a model trained with sa_start_training or a registered production model (mo
 - `INTERNAL_ERROR`: Unexpected internal tool execution error (see server log).
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
 - `LIMIT_EXCEEDED`: Requested count, window, symbol list, or estimated response tokens exceeded server bounds.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/artifactId/description`: The artifactId of a succeeded job, or 'latest' for the newest model.
+- `/inputSchema/properties/modelId/description`: The identifier of a registered model generation, or 'active' for the current active model.
+- `/inputSchema/properties/symbol/description`: Ticker symbol; '.' and '-' are interchangeable.
+- `/inputSchema/properties/count/description`: Number of consecutive bars to predict. Default 1, at most 64.

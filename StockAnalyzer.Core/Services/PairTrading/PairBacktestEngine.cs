@@ -592,6 +592,56 @@ public static class PairBacktestEngine
             }
         }
 
+        HonestValue<decimal?>? breakEvenBps = null;
+        if (request.IncludeBreakEvenCost)
+        {
+            bool costDependentThreshold = request.OptimalThreshold is { Method: not OptimalThresholdMethod.None, ApplyCausallyToBacktest: true };
+            decimal totalBorrowCost = primarySim.TotalBorrowCost;
+            decimal grossTotalPnl = primarySim.Metrics.GrossTotalPnl.Value ?? 0m;
+            breakEvenBps = PairBacktestMetricsCalculator.ComputeBreakEvenOneWayCostBps(
+                grossTotalPnl,
+                totalBorrowCost,
+                primarySim.TotalTradedNotional,
+                costDependentThreshold);
+        }
+
+        BertramThresholdResult? optimalThreshold = null;
+        if (request.OptimalThreshold is { Method: not OptimalThresholdMethod.None } opt)
+        {
+            double[] formationResiduals = new double[formationEndIndex + 1];
+            bool allFiniteResiduals = true;
+            for (int i = 0; i <= formationEndIndex; i++)
+            {
+                double val = simConfig.SpreadFormula.ComputeSpread(
+                    barsY[i].ForwardAdjustedClose,
+                    barsX[i].ForwardAdjustedClose,
+                    intercept,
+                    hedgeRatio);
+                if (!double.IsFinite(val))
+                {
+                    allFiniteResiduals = false;
+                    break;
+                }
+
+                formationResiduals[i] = val;
+            }
+
+            if (allFiniteResiduals)
+            {
+                OuHalfLifeResult ouResult = OuHalfLifeKernel.Estimate(formationResiduals);
+                optimalThreshold = BertramThresholdKernel.ComputeOptimalThreshold(
+                    opt.Method,
+                    simConfig.SpreadFormula.FormulaType,
+                    ouResult,
+                    hedgeRatio,
+                    opt.OneWayCostBpsOverride ?? oneWayCostBps,
+                    opt.RiskFreeRateAnnualPercentOverride ?? request.RiskFreeRateAnnualPercent,
+                    simConfig.TradingDaysPerYear,
+                    request.BiasZ,
+                    request.StopZ);
+            }
+        }
+
         PairBacktestResponse response = new(
             Pair: alignedData.Pair,
             SymbolY: alignedData.SymbolY,
@@ -618,7 +668,11 @@ public static class PairBacktestEngine
             DelayedCloseNetReturnRatio: delayedCloseReturn,
             Trades: primarySim.Trades,
             CostSensitivityGrid: gridBuilder.MoveToImmutable(),
-            Warnings: warnings.ToImmutableArray());
+            Warnings: warnings.ToImmutableArray())
+        {
+            BreakEvenOneWayCostBps = breakEvenBps,
+            OptimalThreshold = optimalThreshold,
+        };
 
         return new PairBacktestTraceResult(response, primarySim.Traces);
     }
@@ -1583,6 +1637,12 @@ public static class PairBacktestEngine
                 simConfig.TradingDaysPerYear);
         }
 
+        decimal totalBorrowCost = state.CumulativeBorrowCost;
+        for (int i = 0; i < trades.Count; i++)
+        {
+            totalBorrowCost = checked(totalBorrowCost + trades[i].BorrowCosts);
+        }
+
         return new SimulationOutput(
             LegacyMetrics: metrics,
             Trades: trades.ToImmutableArray(),
@@ -1592,7 +1652,9 @@ public static class PairBacktestEngine
             ForcedCloseApplied: forcedCloseApplied,
             Warnings: simWarnings is not null
                 ? simWarnings.ToImmutableArray()
-                : ImmutableArray<string>.Empty);
+                : ImmutableArray<string>.Empty,
+            TotalBorrowCost: totalBorrowCost,
+            TotalTradedNotional: totalTradedNotional);
     }
 
     private static bool TryApplyProvenTerminalExit(
@@ -2619,7 +2681,9 @@ public static class PairBacktestEngine
         ImmutableArray<PairBacktestBarTrace> Traces,
         bool ForcedCloseApplied,
         ImmutableArray<string> Warnings,
-        PairTerminalRunResult? TerminalResult = null)
+        PairTerminalRunResult? TerminalResult = null,
+        decimal TotalBorrowCost = 0m,
+        decimal TotalTradedNotional = 0m)
     {
         public BacktestMetrics Metrics => LegacyMetrics
             ?? throw new InvalidOperationException("A terminal prefix has no full legacy metrics.");

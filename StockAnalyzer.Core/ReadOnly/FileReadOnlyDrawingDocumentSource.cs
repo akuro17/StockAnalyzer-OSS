@@ -25,26 +25,46 @@ public sealed class FileReadOnlyDrawingDocumentSource : IReadOnlyDrawingDocument
 
     private readonly string _drawingsDirectory;
     private readonly int _maxFileBytes;
+    private readonly ISymbolLookupSnapshotProvider? _snapshotProvider;
 
-    public FileReadOnlyDrawingDocumentSource(string drawingsDirectory, int maxFileBytes = DefaultMaxFileBytes)
+    public FileReadOnlyDrawingDocumentSource(
+        string drawingsDirectory,
+        int maxFileBytes = DefaultMaxFileBytes,
+        ISymbolLookupSnapshotProvider? snapshotProvider = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxFileBytes);
         _drawingsDirectory = drawingsDirectory ?? throw new ArgumentNullException(nameof(drawingsDirectory));
         _maxFileBytes = maxFileBytes;
+        _snapshotProvider = snapshotProvider;
     }
 
     /// <summary>The source of the application's own drawing folder (resolved without creating it), with the given byte limit.</summary>
-    public static FileReadOnlyDrawingDocumentSource ForApplicationData(int maxFileBytes = DefaultMaxFileBytes)
-        => new(PathDiscovery.ResolveDataPathWithoutCreating(null, DrawingFileNames.FolderName), maxFileBytes);
+    public static FileReadOnlyDrawingDocumentSource ForApplicationData(
+        int maxFileBytes = DefaultMaxFileBytes,
+        ISymbolLookupSnapshotProvider? snapshotProvider = null)
+        => new(PathDiscovery.ResolveDataPathWithoutCreating(null, DrawingFileNames.FolderName), maxFileBytes, snapshotProvider);
 
-    public async Task<DrawingDocumentReadResult> ReadAsync(string symbol, TimeFrame timeFrame, CancellationToken cancellationToken = default)
+    public Task<DrawingDocumentReadResult> ReadAsync(string symbol, TimeFrame timeFrame, CancellationToken cancellationToken = default)
+        => ReadCoreAsync(symbol, timeFrame, validateSavedStylesArrays: false, cancellationToken);
+
+    internal Task<DrawingDocumentReadResult> ReadSavedStylesV2Async(string symbol, TimeFrame timeFrame, CancellationToken cancellationToken = default)
+        => ReadCoreAsync(symbol, timeFrame, validateSavedStylesArrays: true, cancellationToken);
+
+    private async Task<DrawingDocumentReadResult> ReadCoreAsync(
+        string symbol, TimeFrame timeFrame, bool validateSavedStylesArrays, CancellationToken cancellationToken)
     {
         if (!MonitoringTimeframes.TryFrom(timeFrame, out TimeframeType timeframeType))
         {
             throw new ArgumentOutOfRangeException(nameof(timeFrame), timeFrame, "Drawings are stored per daily, weekly and monthly chart only.");
         }
 
-        if (DrawingFileNames.TryCreate(symbol, timeframeType, out string normalizedTicker, out string fileName) != DrawingFileNameRefusal.None)
+        SymbolLookupSnapshot? snapshot = SymbolLookupSnapshotScope.Current;
+        if (snapshot is null && _snapshotProvider is not null && SymbolLookupSnapshot.IsAmbiguousHyphenatedCandidate(symbol))
+        {
+            snapshot = await _snapshotProvider.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        if (DrawingFileNames.TryCreate(symbol, timeframeType, snapshot, out string normalizedTicker, out string fileName) != DrawingFileNameRefusal.None)
         {
             return new DrawingDocumentReadResult(DrawingDocumentReadStatus.NotFound);
         }
@@ -88,6 +108,11 @@ public sealed class FileReadOnlyDrawingDocumentSource : IReadOnlyDrawingDocument
                 {
                     throw new DataUnavailableException($"The drawing file has schema version {version}; this reader supports version {DrawingDocumentState.CurrentSchemaVersion}.");
                 }
+
+                if (validateSavedStylesArrays)
+                {
+                    ValidateSavedStylesArrays(root);
+                }
             }
 
             DrawingDocumentState state = JsonSerializer.Deserialize<DrawingDocumentState>(json, DrawingDocumentJsonOptions.Create());
@@ -110,5 +135,76 @@ public sealed class FileReadOnlyDrawingDocumentSource : IReadOnlyDrawingDocument
         {
             throw new DataUnavailableException("The drawing file cannot be read.", error);
         }
+    }
+
+    private static void ValidateSavedStylesArrays(JsonElement root)
+    {
+        JsonElement contexts = GetRequiredArray(root, "contexts");
+        bool foundStandard = false;
+        foreach (JsonElement context in contexts.EnumerateArray())
+        {
+            if (context.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            // Do not let JsonElement's last-member choice hide an ambiguous
+            // Standard selection before the DTO normalizes its collections.
+            bool foundName = false;
+            bool duplicateName = false;
+            bool isStandard = false;
+            foreach (JsonProperty property in context.EnumerateObject())
+            {
+                if (!property.NameEquals("contextName"))
+                {
+                    continue;
+                }
+
+                duplicateName |= foundName;
+                foundName = true;
+                isStandard |= property.Value.ValueKind == JsonValueKind.String
+                    && property.Value.ValueEquals(DrawingContextNames.Standard);
+            }
+
+            if (!isStandard)
+            {
+                continue;
+            }
+
+            if (duplicateName || foundStandard)
+            {
+                throw new DataUnavailableException("The drawing file contains an ambiguous Standard context.");
+            }
+
+            foundStandard = true;
+            _ = GetRequiredArray(context, "layers");
+            _ = GetRequiredArray(context, "objects");
+        }
+    }
+
+    private static JsonElement GetRequiredArray(JsonElement parent, string propertyName)
+    {
+        JsonElement array = default;
+        foreach (JsonProperty property in parent.EnumerateObject())
+        {
+            if (!property.NameEquals(propertyName))
+            {
+                continue;
+            }
+
+            if (property.Value.ValueKind != JsonValueKind.Array || array.ValueKind != JsonValueKind.Undefined)
+            {
+                throw new DataUnavailableException($"The drawing file requires exactly one array named '{propertyName}'.");
+            }
+
+            array = property.Value;
+        }
+
+        if (array.ValueKind == JsonValueKind.Undefined)
+        {
+            throw new DataUnavailableException($"The drawing file requires exactly one array named '{propertyName}'.");
+        }
+
+        return array;
     }
 }

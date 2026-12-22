@@ -1,7 +1,10 @@
 #nullable enable
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
+using System.Collections.Immutable;
+using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Models.PairTrading;
 
 namespace StockAnalyzer.Core.Services.PairTrading;
@@ -30,6 +33,10 @@ internal static class PairBacktestMetricsCalculator
 {
     private const double TradingDaysPerYear = 252.0;
     private const double ZeroTolerance = 1e-12;
+    private const int VolatilityRegimeWindow = 20;
+    private const int MinVolatilityRegimeObservations = 3;
+    private const decimal BasisPointsScale = 10_000m;
+    private const string VolatilityRegimesCalculatedStatus = "OK";
 
     // Every caller seeds this peak with its validated positive initial capital.
     internal static decimal AdvanceSignedDrawdown(decimal totalEquity, ref decimal peakEquity)
@@ -258,4 +265,186 @@ internal static class PairBacktestMetricsCalculator
             ? HonestValue<double?>.Calculated(sortino)
             : HonestValue<double?>.Unassessed(PairBacktestEngine.ZeroDownsideDeviationReason);
     }
+
+    /// <summary>
+    /// Computes the closed-form O(1) break-even one-way transaction cost in basis points using checked decimal arithmetic:
+    /// <c>((grossTotalPnlIncludingDividends - totalBorrowCost) / totalOneWayNotional) * 10_000m</c>.
+    /// <paramref name="totalOneWayNotional"/> must be the sum of all executed one-way notionals across both legs
+    /// and both entries and exits (plus any rebalances).
+    /// </summary>
+    internal static HonestValue<decimal?> ComputeBreakEvenOneWayCostBps(
+        decimal grossTotalPnlIncludingDividends,
+        decimal totalBorrowCost,
+        decimal totalOneWayNotional,
+        bool costDependentThresholdActive = false)
+    {
+        if (costDependentThresholdActive)
+        {
+            return HonestValue<decimal?>.NotApplicable(PairTradingReasonCodes.CostDependentThresholdNonMonotonic);
+        }
+
+        if (totalOneWayNotional <= 0m)
+        {
+            return HonestValue<decimal?>.Unassessed(PairTradingReasonCodes.NoCompletedTrades);
+        }
+
+        try
+        {
+            checked
+            {
+                decimal preCostPnl = grossTotalPnlIncludingDividends - totalBorrowCost;
+                if (preCostPnl <= 0m)
+                {
+                    return HonestValue<decimal?>.Unassessed(PairTradingReasonCodes.NonPositivePreTransactionPnl);
+                }
+
+                decimal breakEvenBps = (preCostPnl / totalOneWayNotional) * BasisPointsScale;
+                return HonestValue<decimal?>.Calculated(breakEvenBps);
+            }
+        }
+        catch (OverflowException)
+        {
+            return HonestValue<decimal?>.Unassessed(PairTradingReasonCodes.NumericOverflow);
+        }
+    }
+
+    /// <summary>
+    /// Computes ex-post 3-regime volatility attribution thresholds using inclusive 20-bar sample standard deviations
+    /// and Hyndman-Fan type-7 (R-7) tertile quantiles via <see cref="OrderStatisticsMath.QuantileType7{T}"/>.
+    /// </summary>
+    internal static VolatilityRegimeDiagnostics ComputeVolatilityRegimesR7(
+        ReadOnlySpan<double> dailyNetReturns,
+        RegimeSplitMode mode = RegimeSplitMode.RealizedVolatilityTertiles)
+    {
+        if (mode != RegimeSplitMode.RealizedVolatilityTertiles)
+        {
+            return new VolatilityRegimeDiagnostics(
+                Mode: mode,
+                LowerTertileThreshold: HonestValue<double?>.NotApplicable(PairTradingReasonCodes.MultivariateNotRequested),
+                UpperTertileThreshold: HonestValue<double?>.NotApplicable(PairTradingReasonCodes.MultivariateNotRequested),
+                Buckets: ImmutableArray<VolatilityRegimeBucket>.Empty,
+                StatusReason: HonestValue<string?>.NotApplicable(PairTradingReasonCodes.MultivariateNotRequested));
+        }
+
+        int n = dailyNetReturns.Length;
+        int obsCount = n - (VolatilityRegimeWindow - 1);
+        if (obsCount < MinVolatilityRegimeObservations)
+        {
+            return CreateUnassessedVolatilityRegimes(mode, PairTradingReasonCodes.InsufficientObservationsForRegimeSplit);
+        }
+
+        double[] volsBuffer = ArrayPool<double>.Shared.Rent(obsCount);
+        double[] sortBuffer = ArrayPool<double>.Shared.Rent(obsCount);
+        try
+        {
+            Span<double> vols = volsBuffer.AsSpan(0, obsCount);
+            Span<double> sorted = sortBuffer.AsSpan(0, obsCount);
+
+            for (int t = VolatilityRegimeWindow - 1; t < n; t++)
+            {
+                int start = t - (VolatilityRegimeWindow - 1);
+                double sum = 0.0;
+                for (int i = start; i <= t; i++)
+                {
+                    double r = dailyNetReturns[i];
+                    if (!double.IsFinite(r))
+                    {
+                        return CreateUnassessedVolatilityRegimes(mode, PairTradingReasonCodes.NonFiniteInput);
+                    }
+
+                    sum += r;
+                }
+
+                double mean = sum / VolatilityRegimeWindow;
+                double sumSq = 0.0;
+                for (int i = start; i <= t; i++)
+                {
+                    double d = dailyNetReturns[i] - mean;
+                    sumSq += d * d;
+                }
+
+                double std = Math.Sqrt(sumSq / (VolatilityRegimeWindow - 1));
+                if (!double.IsFinite(std))
+                {
+                    return CreateUnassessedVolatilityRegimes(mode, PairTradingReasonCodes.NonFiniteInput);
+                }
+
+                int idx = t - (VolatilityRegimeWindow - 1);
+                vols[idx] = std;
+                sorted[idx] = std;
+            }
+
+            double? qLow = OrderStatisticsMath.QuantileType7(sorted, 1.0 / 3.0);
+            double? qHigh = OrderStatisticsMath.QuantileType7(sorted, 2.0 / 3.0);
+            if (!qLow.HasValue || !qHigh.HasValue
+                || !double.IsFinite(qLow.Value) || !double.IsFinite(qHigh.Value)
+                || qLow.Value >= qHigh.Value)
+            {
+                return CreateUnassessedVolatilityRegimes(mode, PairTradingReasonCodes.DegenerateVolatilityRegimes);
+            }
+
+            int lowCount = 0;
+            int midCount = 0;
+            int highCount = 0;
+            for (int i = 0; i < obsCount; i++)
+            {
+                double v = vols[i];
+                if (v <= qLow.Value)
+                {
+                    lowCount++;
+                }
+                else if (v <= qHigh.Value)
+                {
+                    midCount++;
+                }
+                else
+                {
+                    highCount++;
+                }
+            }
+
+            ImmutableArray<VolatilityRegimeBucket> buckets = ImmutableArray.Create(
+                new VolatilityRegimeBucket(
+                    "LOW",
+                    lowCount,
+                    0,
+                    HonestValue<decimal?>.Unassessed(PairTradingReasonCodes.NoCompletedTrades),
+                    HonestValue<double?>.Unassessed(PairTradingReasonCodes.NoCompletedTrades),
+                    HonestValue<double?>.Unassessed(PairTradingReasonCodes.InsufficientObservationsForRegimeSplit)),
+                new VolatilityRegimeBucket(
+                    "MID",
+                    midCount,
+                    0,
+                    HonestValue<decimal?>.Unassessed(PairTradingReasonCodes.NoCompletedTrades),
+                    HonestValue<double?>.Unassessed(PairTradingReasonCodes.NoCompletedTrades),
+                    HonestValue<double?>.Unassessed(PairTradingReasonCodes.InsufficientObservationsForRegimeSplit)),
+                new VolatilityRegimeBucket(
+                    "HIGH",
+                    highCount,
+                    0,
+                    HonestValue<decimal?>.Unassessed(PairTradingReasonCodes.NoCompletedTrades),
+                    HonestValue<double?>.Unassessed(PairTradingReasonCodes.NoCompletedTrades),
+                    HonestValue<double?>.Unassessed(PairTradingReasonCodes.InsufficientObservationsForRegimeSplit)));
+
+            return new VolatilityRegimeDiagnostics(
+                Mode: mode,
+                LowerTertileThreshold: HonestValue<double?>.Calculated(qLow.Value),
+                UpperTertileThreshold: HonestValue<double?>.Calculated(qHigh.Value),
+                Buckets: buckets,
+                StatusReason: HonestValue<string?>.Calculated(VolatilityRegimesCalculatedStatus));
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(volsBuffer);
+            ArrayPool<double>.Shared.Return(sortBuffer);
+        }
+    }
+
+    private static VolatilityRegimeDiagnostics CreateUnassessedVolatilityRegimes(RegimeSplitMode mode, string reason) =>
+        new(
+            Mode: mode,
+            LowerTertileThreshold: HonestValue<double?>.Unassessed(reason),
+            UpperTertileThreshold: HonestValue<double?>.Unassessed(reason),
+            Buckets: ImmutableArray<VolatilityRegimeBucket>.Empty,
+            StatusReason: HonestValue<string?>.Unassessed(reason));
 }

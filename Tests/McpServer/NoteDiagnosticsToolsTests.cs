@@ -245,6 +245,188 @@ public sealed class NoteDiagnosticsToolsTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("ready", "ready")]
+    [InlineData("ready", "missing")]
+    [InlineData("ready", "incompatible")]
+    [InlineData("missing", "ready")]
+    [InlineData("missing", "missing")]
+    [InlineData("missing", "incompatible")]
+    [InlineData("incompatible", "ready")]
+    [InlineData("incompatible", "missing")]
+    [InlineData("incompatible", "incompatible")]
+    public async Task IndexDiagnostics_ReportsEachDefinitionAndDoesNotWrite(string active, string ticker)
+    {
+        await CreateDatabaseAsync();
+        await UseRollbackJournalAsync();
+        await using (var setup = OpenFixture())
+        {
+            await setup.OpenAsync();
+            await ApplyIndexFixtureAsync(setup, NoteChronologicalIndexContract.ActiveNewest, active);
+            await ApplyIndexFixtureAsync(setup, NoteChronologicalIndexContract.TickerNewest, ticker);
+        }
+
+        byte[] database = await File.ReadAllBytesAsync(DatabasePath);
+        string[] files = Directory.GetFiles(NotesDirectory).OrderBy(name => name, StringComparer.Ordinal).ToArray();
+        McpServerRuntime runtime = await StartAsync();
+        const string tool = "sa_get_notes_status";
+        JsonElement omitted = await SucceedAsync(runtime, tool, new { });
+        JsonElement disabled = await SucceedAsync(runtime, tool, new { includeIndexDiagnostics = false });
+        JsonElement enabled = await SucceedAsync(runtime, tool, new { includeIndexDiagnostics = true });
+        Assert.Equal(omitted.GetRawText(), disabled.GetRawText());
+        Assert.False(omitted.TryGetProperty("indexDiagnostics", out _));
+        Assert.Equal(active == "ready" && ticker == "ready", omitted.GetProperty("chronologicalIndexesReady").GetBoolean());
+        AssertIndexDiagnostics(enabled, active, ticker);
+        Assert.Equal(omitted.EnumerateObject().Select(p => p.ToString()),
+            enabled.EnumerateObject().Where(p => p.Name != "indexDiagnostics").Select(p => p.ToString()));
+        Assert.Equal(database, await File.ReadAllBytesAsync(DatabasePath));
+        Assert.Equal(files, Directory.GetFiles(NotesDirectory).OrderBy(name => name, StringComparer.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(null, "databaseMissing")]
+    [InlineData(4, "unsupportedSchema")]
+    [InlineData(6, "unsupportedSchema")]
+    public async Task IndexDiagnostics_DoesNotInspectUnsupportedOrCreateMissing(int? version, string reason)
+    {
+        byte[]? bytes = null;
+        if (version.HasValue)
+        {
+            if (version == 6)
+            {
+                await CreateDatabaseAsync();
+                await UseRollbackJournalAsync();
+            }
+            else
+            {
+                Directory.CreateDirectory(NotesDirectory);
+            }
+            await using (var setup = OpenFixture())
+            {
+                await setup.OpenAsync();
+                await using var command = setup.CreateCommand();
+                command.CommandText = version == 4
+                    ? "CREATE TABLE Notes(IsDeleted INTEGER); CREATE TABLE NoteExternalChanges(Seq INTEGER, IsApplied INTEGER); PRAGMA user_version = 4;"
+                    : "PRAGMA user_version = 6;";
+                await command.ExecuteNonQueryAsync();
+            }
+            bytes = await File.ReadAllBytesAsync(DatabasePath);
+        }
+
+        McpServerRuntime runtime = await StartAsync();
+        JsonElement result = await SucceedAsync(runtime, "sa_get_notes_status", new { includeIndexDiagnostics = true });
+        Assert.Equal(version ?? 0, result.GetProperty("schemaVersion").GetInt32());
+        Assert.False(result.GetProperty("chronologicalIndexesReady").GetBoolean());
+        AssertIndexDiagnostics(result, reason, reason);
+        if (bytes is null)
+            Assert.False(Directory.Exists(NotesDirectory));
+        else
+        {
+            Assert.Equal(bytes, await File.ReadAllBytesAsync(DatabasePath));
+            Assert.Equal(DatabasePath, Assert.Single(Directory.GetFiles(NotesDirectory)));
+        }
+    }
+
+    [Fact]
+    public async Task IndexDiagnostics_UsesExistingErrorAndCancellationPaths()
+    {
+        await CreateDatabaseAsync();
+        await UseRollbackJournalAsync();
+        McpServerRuntime runtime = await StartAsync();
+        var source = new StockAnalyzer.Core.ReadOnly.SqliteNoteStatusSource(DatabasePath);
+        using var canceled = new CancellationTokenSource();
+        canceled.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => source.GetStatusAsync(canceled.Token));
+        var args = new { includeIndexDiagnostics = true };
+
+        await using (var holder = OpenFixture())
+        {
+            await holder.OpenAsync();
+            await using var command = holder.CreateCommand();
+            command.CommandText = "BEGIN EXCLUSIVE;";
+            await command.ExecuteNonQueryAsync();
+            await FailAsync(runtime, "SERVER_BUSY", "sa_get_notes_status", args);
+            command.CommandText = "ROLLBACK;";
+            await command.ExecuteNonQueryAsync();
+        }
+        AssertIndexDiagnostics(await SucceedAsync(runtime, "sa_get_notes_status", args), "ready", "ready");
+
+        await File.WriteAllTextAsync(DatabasePath, new string('x', 4096));
+        await FailAsync(runtime, "DATA_UNAVAILABLE", "sa_get_notes_status", args);
+    }
+
+    [Fact]
+    public async Task IndexDiagnostics_CancellationDuringIndexInspectionDisposesSnapshot()
+    {
+        await CreateDatabaseAsync();
+        await UseRollbackJournalAsync();
+        byte[] bytes = await File.ReadAllBytesAsync(DatabasePath);
+        using var cancellation = new CancellationTokenSource();
+        await using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = DatabasePath, Mode = SqliteOpenMode.ReadOnly, Pooling = false,
+        }.ToString()))
+        {
+            await connection.OpenAsync();
+            bool inspected = false;
+            SQLitePCL.raw.sqlite3_trace(connection.Handle!, (SQLitePCL.strdelegate_trace)((_, sql) =>
+            {
+                if (!sql.Contains("pragma_index_xinfo", StringComparison.Ordinal)) return;
+                inspected = true;
+                cancellation.Cancel();
+            }), null);
+            try
+            {
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                    StockAnalyzer.Core.ReadOnly.SqliteNoteStatusSource.ReadChronologicalIndexDiagnosticsAsync(connection, cancellation.Token));
+                Assert.True(inspected);
+                // The same handle can immediately start another transaction because the cancelled one was disposed.
+                await using var next = connection.BeginTransaction(deferred: true);
+            }
+            finally
+            {
+                SQLitePCL.raw.sqlite3_trace(connection.Handle!, (SQLitePCL.strdelegate_trace?)null!, null);
+            }
+        }
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(DatabasePath));
+    }
+
+    private SqliteConnection OpenFixture()
+        => new(new SqliteConnectionStringBuilder { DataSource = DatabasePath, Pooling = false }.ToString());
+
+    private async Task UseRollbackJournalAsync()
+    {
+        // Match the supported read-only contract without counting the optional SQLite WAL sidecars as app writes.
+        await using var connection = OpenFixture();
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA journal_mode=DELETE;";
+        Assert.Equal("delete", await command.ExecuteScalarAsync());
+    }
+
+    private static async Task ApplyIndexFixtureAsync(SqliteConnection connection, NoteChronologicalIndexContract.Definition index, string state)
+    {
+        if (state == "ready") return;
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"DROP INDEX {index.Name};";
+        await command.ExecuteNonQueryAsync();
+        if (state == "incompatible")
+        {
+            // Same name and key columns, wrong BINARY sort direction. The definition matcher must look beyond the name.
+            command.CommandText = index.CreateSql.Replace("CreatedAtUtcTicks DESC", "CreatedAtUtcTicks ASC", StringComparison.Ordinal);
+            await command.ExecuteNonQueryAsync();
+        }
+    }
+
+    private static void AssertIndexDiagnostics(JsonElement result, string active, string ticker)
+    {
+        var indexes = result.GetProperty("indexDiagnostics");
+        Assert.Equal(JsonValueKind.Array, indexes.ValueKind);
+        Assert.Equal(new[] { NoteChronologicalIndexContract.ActiveNewest.Name, NoteChronologicalIndexContract.TickerNewest.Name },
+            indexes.EnumerateArray().Select(index => index.GetProperty("name").GetString()));
+        Assert.Equal(new[] { active, ticker }, indexes.EnumerateArray().Select(index => index.GetProperty("reason").GetString()));
+    }
+
     [Fact]
     public async Task ListNoteChanges_PaginatesFiltersAndNeverExposesBodyOrRowBeforeJson()
     {

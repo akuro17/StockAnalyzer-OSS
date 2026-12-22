@@ -29,3 +29,12 @@ Historical risk of the user's saved portfolio over the last lookbackBars daily b
 ## Common Errors
 
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/baseCurrency/description`: ISO 4217 code of the currency the exposures are measured in. Default JPY.
+- `/inputSchema/properties/lookbackBars/description`: Daily bars the returns are taken from, newest last. Default 200, maximum 10000.
+- `/inputSchema/properties/benchmark/description`: Optional benchmark symbol; adds the portfolio beta.
+- `/inputSchema/properties/decimalPlaces/description`: Round every exposure, risk figure, weight and volatility (confidenceLevel is echoed as sent) (0..10, output only). Default: unrounded.

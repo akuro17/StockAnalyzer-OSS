@@ -19,7 +19,7 @@ internal sealed class DeletePortfolioTransactionTool : IPortfolioWriteTool
     public string Name => "sa_delete_portfolio_transaction";
 
     public string Description =>
-        "Deletes one portfolio transaction when expectedRevision matches (previous row state stays in the change journal; ledger validity is re-checked). " +
+        "Deletes one portfolio transaction when expectedRevision matches (previous state kept in journal; ledger re-validated). " +
         ToolJson.DocLink(Name);
 
     public bool IsHeavy => false;
@@ -34,10 +34,7 @@ internal sealed class DeletePortfolioTransactionTool : IPortfolioWriteTool
     public string? ExampleArgumentsJson =>
         "{\"transactionId\":\"3f2b8c1e-5d4a-4e7f-9b6c-1a2d3e4f5a6b\",\"expectedRevision\":\"0123456789abcdef\"}";
 
-    public string InputSchemaJson => ToolSchema.Object()
-        .String(PortfolioWriteToolSupport.TransactionIdArgument, "Id of the transaction (UUID).", required: true)
-        .String(PortfolioWriteToolSupport.ExpectedRevisionArgument, "The revision from sa_get_portfolio_transaction or from the last write, unchanged.", required: true)
-        .Build();
+    public string InputSchemaJson => PortfolioWriteToolSupport.AddTransactionRevisionIdentity(ToolSchema.Object()).Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)
     {

@@ -12,7 +12,7 @@ namespace StockAnalyzer.Core.Services;
 /// Thread-safe singleton implementation of <see cref="IResourceBudgetCoordinator"/> enforcing
 /// <c>sum(ActiveReservations) &lt;= 0.80 * MaxWorkingMemoryBudgetBytes</c>.
 /// </summary>
-public sealed class ResourceBudgetCoordinator : IResourceBudgetCoordinator, IDisposable
+public sealed class ResourceBudgetCoordinator : IResourceBudgetCoordinator, IResourceBudgetObservationSource, IDisposable
 {
     public const double BudgetUtilizationRatio = 0.80;
 
@@ -63,6 +63,25 @@ public sealed class ResourceBudgetCoordinator : IResourceBudgetCoordinator, IDis
             {
                 return _reservedBytes;
             }
+        }
+    }
+
+    public bool TryObserve(ReadOnlyPerformanceProfileService host, out ResourceBudgetObservation observation)
+    {
+        lock (_sync)
+        {
+            observation = default;
+            if (_disposed || host is null || !ReferenceEquals(_performanceProfileService, host))
+                return false;
+
+            // Match the existing coordinator -> profile lock order. Profile change events run after its lock is released.
+            var resources = host.ResolveEffectiveResources();
+            long budget = resources.MaxWorkingMemoryBudgetBytes.Value;
+            int parallelism = resources.EffectiveParallelism.Value;
+            if (budget < DynamicResourceBoundsCalculator.MinWorkingMemoryHardBytes || parallelism <= 0)
+                return false;
+            observation = new(budget, _explicitCeilingBytes ?? CeilingFor(budget), parallelism, host.HostMemoryShareRatio);
+            return true;
         }
     }
 

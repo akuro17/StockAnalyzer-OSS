@@ -1,11 +1,13 @@
 using System.Text.Json;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.ChartSpec;
 using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Parameters;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Analysis;
+using StockAnalyzer.Core.Services.ChartSpec;
 using StockAnalyzer.McpServer.Catalog;
 using StockAnalyzer.McpServer.Limits;
 
@@ -18,6 +20,8 @@ namespace StockAnalyzer.McpServer.Tools;
 /// </summary>
 internal sealed class GetActiveWorkspaceTool : IMcpTool
 {
+    private static readonly JsonSerializerOptions ChartSpecSerializerOptions = ChartSpecJsonOptions.Create();
+
     private readonly IReadOnlyWorkspaceSource _workspace;
     private readonly IReadOnlyRegisteredIndicatorSource _registered;
     private readonly IndicatorCatalog _catalog;
@@ -142,6 +146,21 @@ internal sealed class GetActiveWorkspaceTool : IMcpTool
             else
             {
                 writer.WriteNullValue();
+            }
+
+            if (timeFrame is not null && !string.IsNullOrWhiteSpace(workspace.SelectedTicker))
+            {
+                ChartSpecProjectionResult<ChartSpecV1> chartSpecResult = WorkspaceChartSpecAdapter.FromWorkspace(
+                    workspace,
+                    appearance: null,
+                    drawings: null,
+                    options: null,
+                    mode: ChartSpecProjectionMode.PreviewOmit);
+                if (chartSpecResult.IsSuccess && chartSpecResult.Value is { } chartSpec)
+                {
+                    writer.WritePropertyName("chartSpec");
+                    JsonSerializer.SerializeToElement(chartSpec, ChartSpecSerializerOptions).WriteTo(writer);
+                }
             }
 
             WriteStrings(writer, "notes", notes);

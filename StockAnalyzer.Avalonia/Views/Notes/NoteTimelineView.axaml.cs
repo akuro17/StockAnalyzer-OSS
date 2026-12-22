@@ -1,16 +1,22 @@
 using System;
 using System.ComponentModel;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Markup.Xaml;
+using Avalonia.Media;
+using Avalonia.Layout;
+using Avalonia.VisualTree;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using StockAnalyzer.Avalonia.Services;
 using StockAnalyzer.Avalonia.ViewModels.Notes;
+using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Services.Notes;
 
 namespace StockAnalyzer.Avalonia.Views.Notes;
@@ -28,9 +34,249 @@ public partial class NoteTimelineView : UserControl
     private Vector _savedListScrollOffset;
     private bool _scrollRestorePending;
 
+    // A visible, localized phrase sets the minimum readable horizontal span; this is not a fixed pixel breakpoint.
+    private const int BodyWidthSampleLength = 20;
+
+    private readonly Grid _paneGrid;
+    private readonly Control[] _panes;
+    private readonly GridSplitter[] _paneSplitters;
+    private readonly ToggleButton[] _paneButtons;
+    private readonly Control _paneSwitcher;
+    private readonly ScrollViewer _searchPane;
+    private readonly Button _newNoteButton;
+    private readonly Button[] _composeActions;
+    private readonly Button[] _pageActions;
+    private TopLevel? _metricsHost;
+    private bool _paneCheckQueued;
+    private double _renderedBodyChrome;
+    private GridLength _wideActionsWidth;
+    private GridLength _wideSearchWidth;
+    private bool _isNarrow;
+    private int _narrowPane = BodyPane;
+
+    private const int ActionsPane = 0;
+    private const int BodyPane = 1;
+    private const int SearchPane = 2;
+
+    protected override void OnSizeChanged(SizeChangedEventArgs e)
+    {
+        base.OnSizeChanged(e);
+        if (e.WidthChanged && IsLoaded)
+            UpdatePaneLayout(e.NewSize.Width);
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        LocalizationManager.Instance.LocaleChanged += OnPaneMetricChanged;
+        if (_viewModel is not null)
+        {
+            // Initial DataContext may already be present; remove/add also restores it after a tab move.
+            _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
+            _viewModel.PropertyChanged += OnViewModelPropertyChanged;
+            _viewModel.DisplayedNotes.CollectionChanged -= OnPaneMetricChanged;
+            _viewModel.DisplayedNotes.CollectionChanged += OnPaneMetricChanged;
+        }
+        _metricsHost = TopLevel.GetTopLevel(this);
+        if (_metricsHost is not null) _metricsHost.ScalingChanged += OnPaneMetricChanged;
+        LayoutUpdated += OnPaneLayoutUpdated;
+        QueuePaneCheck();
+    }
+
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        if (change.Property == FontFamilyProperty || change.Property == FontSizeProperty ||
+            change.Property == FontStyleProperty || change.Property == FontWeightProperty ||
+            change.Property == FontStretchProperty)
+            QueuePaneCheck();
+    }
+
+    private void OnPaneMetricChanged(object? sender, EventArgs e) => QueuePaneCheck();
+
+    private void OnPaneLayoutUpdated(object? sender, EventArgs e)
+    {
+        if (!IsLoaded || !_panes[BodyPane].IsEffectivelyVisible) return;
+        var timeline = this.FindControl<ScrollViewer>("TimelineScrollViewer")!;
+        if (!timeline.IsEffectivelyVisible) return;
+        var card = timeline.GetVisualDescendants().OfType<NoteCardView>().FirstOrDefault();
+        if (card?.FindControl<SelectableTextBlock>("BodyTextBlock") is not { Bounds.Width: > 0 } text) return;
+        var columns = _paneGrid.ColumnDefinitions;
+
+        // Read the rendered width ultimately available to the text. This also includes template
+        // and host chrome. Add the wide splitters when the observation was made with them hidden.
+        double measured = Bounds.Width - columns[0].ActualWidth - columns[4].ActualWidth - text.Bounds.Width;
+        if (_isNarrow) measured += _paneSplitters[0].Width + _paneSplitters[1].Width;
+        if (measured <= _renderedBodyChrome) return;
+        _renderedBodyChrome = measured;
+        QueuePaneCheck();
+    }
+
+    private void QueuePaneCheck()
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(QueuePaneCheck);
+            return;
+        }
+        if (_paneCheckQueued || _metricsHost is null) return;
+        _paneCheckQueued = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            _paneCheckQueued = false;
+            if (IsLoaded && _metricsHost is not null) UpdatePaneLayout(Bounds.Width);
+        }, DispatcherPriority.Loaded);
+    }
+
+    private double BodyPaneWidth(double splitterWidth)
+    {
+        var timeline = this.FindControl<ScrollViewer>("TimelineScrollViewer")!;
+        var card = timeline.GetVisualDescendants().OfType<NoteCardView>().FirstOrDefault();
+        var text = card?.FindControl<SelectableTextBlock>("BodyTextBlock");
+        var firstNote = _viewModel?.DisplayedNotes.FirstOrDefault();
+        string sample = LocalizationManager.Instance["Note_ComposeBody_Watermark"];
+        sample = sample[..Math.Min(sample.Length, BodyWidthSampleLength)];
+        double fontSize = firstNote?.BodyFontSize ?? NotesSettingsConstants.DefaultBodyFontSize;
+        var typeface = new Typeface(text?.FontFamily ?? FontFamily, text?.FontStyle ?? FontStyle,
+            text?.FontWeight ?? FontWeight, text?.FontStretch ?? FontStretch);
+        var sampleText = new FormattedText(sample, CultureInfo.CurrentUICulture, FlowDirection, typeface, fontSize, Brushes.Black);
+
+        // Prefer rendered card chrome. While the old center is too narrow to lay out text, read
+        // the same fixed thread gutter and insets from the actual view, not duplicated constants.
+        double cardChrome = 0;
+        if (card?.Content is Grid content && card.FindControl<Border>("PremiumCardBorder") is { } frame)
+        {
+            double structural = content.ColumnDefinitions.Take(content.ColumnDefinitions.Count - 1)
+                .Sum(c => c.Width.IsAbsolute ? c.Width.Value : c.ActualWidth)
+                + Horizontal(content.Margin) + Horizontal(frame.Margin)
+                + Horizontal(frame.Padding) + Horizontal(frame.BorderThickness);
+            cardChrome = Math.Max(structural, text is { Bounds.Width: > 0 }
+                ? card.Bounds.Width - text.Bounds.Width : 0);
+        }
+
+        double scrollChrome = timeline.Viewport.Width > 0 ? Math.Max(0, timeline.Bounds.Width - timeline.Viewport.Width) : 0;
+        var scrollBar = timeline.GetVisualDescendants().OfType<ScrollBar>().FirstOrDefault(s =>
+            ReferenceEquals(s.TemplatedParent, timeline) && s.Orientation == Orientation.Vertical);
+        if (scrollBar is not null)
+        {
+            double styledWidth = double.IsNaN(scrollBar.Width) ? scrollBar.MinWidth : scrollBar.Width;
+            scrollChrome = Math.Max(scrollChrome, Math.Max(styledWidth, scrollBar.Bounds.Width)
+                + Horizontal(scrollBar.Margin) + Horizontal(timeline.Padding));
+        }
+        double layoutChrome = cardChrome + scrollChrome + Horizontal(_panes[BodyPane].Margin) + splitterWidth;
+        return sampleText.Width + Math.Max(layoutChrome, _renderedBodyChrome);
+    }
+
+    private static double Horizontal(Thickness thickness) => thickness.Left + thickness.Right;
+
+    private static double ButtonRowWidth(Button[] buttons)
+    {
+        // These are equal-width Grid cells. The widest localized label with its own insets
+        // sets the minimum cell width. Use the containing card's actual chrome once.
+        double cellWidth = 0;
+        foreach (var button in buttons)
+        {
+            string text = button.Content as string ?? string.Empty;
+            if (text.StartsWith('[') && text.EndsWith(']')) text = string.Empty; // Not a loaded locale label.
+            var typeface = new Typeface(button.FontFamily, button.FontStyle, button.FontWeight, button.FontStretch);
+            var width = new FormattedText(text, CultureInfo.CurrentUICulture, button.FlowDirection, typeface, button.FontSize, Brushes.Black).Width;
+            cellWidth = Math.Max(cellWidth, Math.Max(button.MinWidth, width + Horizontal(button.Padding) + Horizontal(button.BorderThickness))
+                + Horizontal(button.Margin));
+        }
+        var frame = buttons[0].GetVisualAncestors().OfType<Border>().FirstOrDefault();
+        return buttons.Length * cellWidth + (frame is null ? 0
+            : Horizontal(frame.Margin) + Horizontal(frame.Padding) + Horizontal(frame.BorderThickness));
+    }
+
+    private void UpdatePaneLayout(double availableWidth)
+    {
+        var columns = _paneGrid.ColumnDefinitions;
+        if (!_isNarrow)
+        {
+            _wideActionsWidth = columns[0].Width;
+            _wideSearchWidth = columns[4].Width;
+        }
+
+        double minActions = Math.Max(ButtonRowWidth([_newNoteButton]), ButtonRowWidth(_composeActions))
+            + Horizontal(_panes[ActionsPane].Margin);
+        double minSearch = ButtonRowWidth(_pageActions) + Horizontal(_searchPane.Margin);
+        double paneWidth = Math.Max(_wideActionsWidth.Value, minActions) + Math.Max(_wideSearchWidth.Value, minSearch);
+        double splitterWidth = _paneSplitters[0].Width + _paneSplitters[1].Width;
+        bool narrow = availableWidth < Math.Ceiling(paneWidth + BodyPaneWidth(splitterWidth));
+        columns[0].MinWidth = narrow ? 0 : minActions;
+        columns[4].MinWidth = narrow ? 0 : minSearch;
+        if (_isNarrow == narrow) return;
+
+        var focus = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() as Control;
+        int focusedPane = focus is null ? -1
+            : Array.FindIndex(_panes, pane => ReferenceEquals(focus, pane) || pane.IsVisualAncestorOf(focus));
+        bool selectorFocused = focus is not null && _paneSwitcher.IsVisualAncestorOf(focus);
+        bool splitterFocused = focus is GridSplitter splitterFocus && Array.IndexOf(_paneSplitters, splitterFocus) >= 0;
+        _isNarrow = narrow;
+        if (narrow && focusedPane >= 0)
+            _narrowPane = focusedPane;
+
+        columns[0].Width = narrow ? new GridLength(0) : _wideActionsWidth;
+        columns[4].Width = narrow ? new GridLength(0) : _wideSearchWidth;
+        foreach (var splitter in _paneSplitters)
+            splitter.IsVisible = !narrow;
+        for (int i = 0; i < _panes.Length; i++)
+            Grid.SetColumn(_panes[i], narrow ? 2 : i * 2);
+        _paneSwitcher.IsVisible = narrow;
+        _searchPane.VerticalScrollBarVisibility = narrow ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
+        UpdateVisiblePane();
+
+        if (narrow && splitterFocused)
+            _paneButtons[_narrowPane].Focus(NavigationMethod.Tab);
+
+        if (!narrow && selectorFocused)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_isNarrow) return;
+                var current = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() as Control;
+                if (current is { IsEffectivelyVisible: true } && !ReferenceEquals(current, focus)) return;
+                _panes[_narrowPane].GetVisualDescendants().OfType<Control>()
+                    .FirstOrDefault(c => c is { IsTabStop: true, Focusable: true, IsEffectivelyEnabled: true, IsEffectivelyVisible: true })
+                    ?.Focus(NavigationMethod.Tab);
+            }, DispatcherPriority.Loaded);
+        }
+    }
+
+    private void SelectNarrowPane(object? sender, RoutedEventArgs e)
+    {
+        if (!_isNarrow || sender is not ToggleButton selected) return;
+        int pane = Array.IndexOf(_paneButtons, selected);
+        if (pane < 0) return;
+        _narrowPane = pane;
+        UpdateVisiblePane();
+    }
+
+    private void UpdateVisiblePane()
+    {
+        for (int i = 0; i < _panes.Length; i++)
+        {
+            _panes[i].IsVisible = !_isNarrow || i == _narrowPane;
+            _paneButtons[i].IsChecked = i == _narrowPane;
+        }
+    }
+
     public NoteTimelineView()
     {
         InitializeComponent();
+
+        _paneGrid = this.FindControl<Grid>("NotesPaneGrid")!;
+        _searchPane = this.FindControl<ScrollViewer>("NotesSearchPane")!;
+        _paneSwitcher = this.FindControl<Control>("PaneSwitcher")!;
+        _panes = [this.FindControl<Grid>("NotesActionsPane")!, this.FindControl<Panel>("NotesBodyPane")!, _searchPane];
+        _paneSplitters = [this.FindControl<GridSplitter>("LeftNotesSplitter")!, this.FindControl<GridSplitter>("RightNotesSplitter")!];
+        _paneButtons = [this.FindControl<ToggleButton>("ActionsPaneButton")!, this.FindControl<ToggleButton>("BodyPaneButton")!,
+            this.FindControl<ToggleButton>("SearchPaneButton")!];
+        _newNoteButton = this.FindControl<Button>("NewTimelineNoteButton")!;
+        _composeActions = [this.FindControl<Button>("SaveTimelineNoteButton")!, this.FindControl<Button>("CancelTimelineNoteButton")!,
+            this.FindControl<Button>("AttachTimelineNoteButton")!];
+        _pageActions = [this.FindControl<Button>("PreviousCatalystsPageButton")!, this.FindControl<Button>("NextCatalystsPageButton")!];
+        Loaded += (_, _) => UpdatePaneLayout(Bounds.Width);
 
         // AutoCompleteBox.ItemFilter/ItemSelector are delegate-typed CLR properties, not simple
         // Avalonia styled properties - there is no XAML markup for them, so the unified search box's
@@ -61,6 +307,7 @@ public partial class NoteTimelineView : UserControl
         if (_viewModel is not null)
         {
             _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
+            _viewModel.DisplayedNotes.CollectionChanged -= OnPaneMetricChanged;
         }
 
         _viewModel = DataContext as NoteTimelineViewModel;
@@ -68,7 +315,9 @@ public partial class NoteTimelineView : UserControl
         if (_viewModel is not null)
         {
             _viewModel.PropertyChanged += OnViewModelPropertyChanged;
+            _viewModel.DisplayedNotes.CollectionChanged += OnPaneMetricChanged;
         }
+        QueuePaneCheck();
     }
 
     /// <summary>
@@ -80,11 +329,16 @@ public partial class NoteTimelineView : UserControl
     /// </summary>
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
+        LayoutUpdated -= OnPaneLayoutUpdated;
+        LocalizationManager.Instance.LocaleChanged -= OnPaneMetricChanged;
+        if (_metricsHost is not null) _metricsHost.ScalingChanged -= OnPaneMetricChanged;
+        _metricsHost = null;
         base.OnDetachedFromVisualTree(e);
 
         if (_viewModel is not null)
         {
             _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
+            _viewModel.DisplayedNotes.CollectionChanged -= OnPaneMetricChanged;
         }
     }
 
@@ -121,6 +375,14 @@ public partial class NoteTimelineView : UserControl
             {
                 _savedListScrollOffset = scrollViewer.Offset;
             }
+
+            // Opening a Catalyst must show its detail even if the search pane currently owns the narrow viewport.
+            if (_isNarrow && _narrowPane != BodyPane)
+            {
+                _narrowPane = BodyPane;
+                UpdateVisiblePane();
+                _paneButtons[BodyPane].Focus(NavigationMethod.Tab);
+            }
         }
         else
         {
@@ -155,7 +417,7 @@ public partial class NoteTimelineView : UserControl
             return;
         }
 
-        if (sender is not ScrollViewer scrollViewer)
+        if (sender is not ScrollViewer { IsEffectivelyVisible: true } scrollViewer)
         {
             return;
         }

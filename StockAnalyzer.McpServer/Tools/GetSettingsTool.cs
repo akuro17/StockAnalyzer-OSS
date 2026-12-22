@@ -21,9 +21,7 @@ internal sealed class GetSettingsTool : IMcpTool
     public string Name => "sa_get_settings";
 
     public string Description =>
-        "Returns selected StockAnalyzer settings that shape what the tools accept: the default symbol, screener and backtest condition limits, " +
-        "the zigzag threshold (percent) and the prediction window, plus dataSetId, tickerCount, and latestBarDate for the active market-data folder. " +
-        "File locations, credentials and interface settings are never returned. Without section, all sections are returned.";
+        "Returns selected StockAnalyzer settings: default symbol, screener/backtest condition limits, zigzag threshold (percent), prediction window; dataSetId/tickerCount/latestBarDate identify market data. Never returns paths/credentials/interface settings. Omitted section returns all. " + ToolJson.DocLink(Name);
 
     public bool IsHeavy => false;
 

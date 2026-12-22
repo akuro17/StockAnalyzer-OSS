@@ -19,7 +19,6 @@ internal sealed class GetCapabilitiesTool : IMcpTool
     private const string RegisteredOnlyArgument = "registeredOnly";
     private const string IndicatorsArgument = "includeIndicators";
     private const string LimitsArgument = "includeLimits";
-    private const string ExecutionContractsArgument = "includeExecutionContracts";
 
     /// <summary>The unit of every period parameter and result length the tools use, whatever the time frame.</summary>
     public const string PeriodUnit = "bars";
@@ -74,7 +73,10 @@ internal sealed class GetCapabilitiesTool : IMcpTool
         .Boolean(RegisteredOnlyArgument, "Only return indicators that are registered for calculation (isRegistered true). Default false.")
         .Boolean(IndicatorsArgument, "Include indicators/unitUndefined (false emits []). Default true.")
         .Boolean(LimitsArgument, "Include validated numeric limits and their logical configuration source. Default false.")
-        .Boolean(ExecutionContractsArgument, "Execution contracts; default false.")
+        .Boolean(McpExecutionContractSnapshot.IncludeArgument, "Execution contracts; default false.")
+        .Integer(McpExecutionContractSnapshot.VersionArgument,
+            "Execution contracts version; defaults to 1 when opted in. Explicit only with includeExecutionContracts:true.",
+            minimum: McpExecutionContractSnapshot.LegacyVersion, maximum: McpExecutionContractSnapshot.TypedVersion)
         .Build();
 
     public string? OutputSchemaJson => OutputSchema;
@@ -122,6 +124,8 @@ internal sealed class GetCapabilitiesTool : IMcpTool
             .NestedObject("backtestOptimization", "Backtest optimization settings.", backtestOptSchema, required: true)
             .FreeObject("limits", "Opt-in numeric configuration limits keyed by setting name.")
             .FreeObject("executionContracts", McpExecutionContractSnapshot.SchemaDescription)
+            .NestedObject(McpExecutionContractSnapshot.V2Property, "Opt-in typed execution contracts.",
+                McpExecutionContractSnapshot.BuildTypedSchema())
             .Build();
     }
 
@@ -135,7 +139,7 @@ internal sealed class GetCapabilitiesTool : IMcpTool
         bool registeredOnly = ToolArgs.Boolean(arguments, RegisteredOnlyArgument) ?? false;
         bool includeIndicators = ToolArgs.Boolean(arguments, IndicatorsArgument) ?? true;
         bool includeLimits = ToolArgs.Boolean(arguments, LimitsArgument) ?? false;
-        bool includeExecutionContracts = ToolArgs.Boolean(arguments, ExecutionContractsArgument) ?? false;
+        int? executionContractVersion = McpExecutionContractSnapshot.SelectVersion(arguments);
 
         if (!includeIndicators)
         {
@@ -175,7 +179,7 @@ internal sealed class GetCapabilitiesTool : IMcpTool
                     $"Set {IndicatorsArgument} to true, or omit {RegisteredOnlyArgument}.");
             }
 
-            return Task.FromResult(BuildJson(new List<IndicatorCatalogEntry>(), details: false, screener, includeExecution: true, includeLimits: includeLimits, includeExecutionContracts: includeExecutionContracts));
+            return Task.FromResult(BuildJson(new List<IndicatorCatalogEntry>(), details: false, screener, includeExecution: true, includeLimits: includeLimits, executionContractVersion: executionContractVersion));
         }
 
         IEnumerable<IndicatorCatalogEntry> selected = _catalog.Entries;
@@ -200,7 +204,7 @@ internal sealed class GetCapabilitiesTool : IMcpTool
             selected = selected.Where(entry => entry.IsRegistered);
         }
 
-        return Task.FromResult(BuildJson(selected.ToList(), details, screener, includeExecution: true, includeLimits: includeLimits, includeExecutionContracts: includeExecutionContracts));
+        return Task.FromResult(BuildJson(selected.ToList(), details, screener, includeExecution: true, includeLimits: includeLimits, executionContractVersion: executionContractVersion));
     }
 
     /// <summary>The whole indicator catalogue with details (the content of the indicator catalogue resource).</summary>
@@ -214,8 +218,9 @@ internal sealed class GetCapabilitiesTool : IMcpTool
         writer.WriteEndObject();
     });
 
-    private string BuildJson(List<IndicatorCatalogEntry> entries, bool details, bool screener, bool includeExecution = false, bool includeLimits = false, bool includeExecutionContracts = false)
+    private string BuildJson(List<IndicatorCatalogEntry> entries, bool details, bool screener, bool includeExecution = false, bool includeLimits = false, int? executionContractVersion = null)
     {
+        var writeExecutionContracts = McpExecutionContractSnapshot.PrepareWriter(executionContractVersion, _executionContractSource);
         return ToolJson.Build(writer =>
         {
             writer.WriteStartObject();
@@ -267,11 +272,7 @@ internal sealed class GetCapabilitiesTool : IMcpTool
                 WriteExecution(writer);
             }
 
-            if (includeExecutionContracts)
-            {
-                (_executionContractSource?.Invoke() ?? throw new ToolException(
-                    ToolErrorCodes.DataUnavailable, "The host did not supply execution-contract disclosure.", ExecutionContractsArgument)).WriteJson(writer);
-            }
+            writeExecutionContracts?.Invoke(writer);
 
             writer.WriteEndObject();
         });

@@ -130,7 +130,7 @@
             <Border Classes="GroupCard">
                 <StackPanel>
                     <TextBlock Classes="GroupTitle" Text="{l:Localize Backtest_GroupB_Title}"/>
-                    <Grid ColumnDefinitions="1*,1*" ColumnSpacing="24" RowSpacing="12" RowDefinitions="Auto,Auto,Auto">
+                    <Grid ColumnDefinitions="1*,1*" ColumnSpacing="24" RowSpacing="12" RowDefinitions="Auto,Auto,Auto,Auto">
                         <!-- Row 0: Initial Capital | Slippage Ratio -->
                         <StackPanel Grid.Row="0" Grid.Column="0" Classes="FieldUnit">
                             <TextBlock Classes="FieldLabel" Text="{l:Localize Backtest_Field_InitialCapital}"/>
@@ -139,18 +139,18 @@
 
                         <StackPanel Grid.Row="0" Grid.Column="1" Classes="FieldUnit">
                             <TextBlock Classes="FieldLabel" Text="{l:Localize Backtest_Field_SlippageRatio}"/>
-                            <NumericUpDown Value="{Binding SlippageRatio}" Minimum="{Binding SlippageRatioMinimum}" Maximum="{Binding SlippageRatioMaximum}" Increment="0.001" FormatString="0.####"/>
+                            <NumericUpDown ToolTip.Tip="{l:Localize Settings_Backtest_Desc_SlippageRatio}" Value="{Binding SlippageRatio}" Minimum="{Binding SlippageRatioMinimum}" Maximum="{Binding SlippageRatioMaximum}" Increment="0.001" FormatString="0.####"/>
                         </StackPanel>
 
                         <!-- Row 1: Commission Flat | Commission Per Unit -->
                         <StackPanel Grid.Row="1" Grid.Column="0" Classes="FieldUnit">
                             <TextBlock Classes="FieldLabel" Text="{l:Localize Backtest_Field_CommissionFlat}"/>
-                            <NumericUpDown Value="{Binding CommissionFlat}" Minimum="0" Increment="1" FormatString="0.####"/>
+                            <NumericUpDown ToolTip.Tip="{l:Localize Settings_Backtest_Desc_CommissionFlat}" Value="{Binding CommissionFlat}" Minimum="0" Increment="1" FormatString="0.####"/>
                         </StackPanel>
 
                         <StackPanel Grid.Row="1" Grid.Column="1" Classes="FieldUnit">
                             <TextBlock Classes="FieldLabel" Text="{l:Localize Backtest_Field_CommissionPerUnit}"/>
-                            <NumericUpDown Value="{Binding CommissionPerUnit}" Minimum="0" Increment="0.01" FormatString="0.####"/>
+                            <NumericUpDown ToolTip.Tip="{l:Localize Settings_Backtest_Desc_CommissionPerUnit}" Value="{Binding CommissionPerUnit}" Minimum="0" Increment="0.01" FormatString="0.####"/>
                         </StackPanel>
 
                         <!-- Row 2: Sizing Model | Sizing Parameter -->
@@ -168,6 +168,20 @@
                         <StackPanel Grid.Row="2" Grid.Column="1" Classes="FieldUnit">
                             <TextBlock Classes="FieldLabel" Text="{l:Localize Backtest_Field_SizingParameter}"/>
                             <NumericUpDown Value="{Binding SizingParameter}" Minimum="0" Increment="1" FormatString="0.####"/>
+                        </StackPanel>
+
+                        <StackPanel Grid.Row="3" Grid.Column="0" Classes="FieldUnit">
+                            <TextBlock Classes="FieldLabel" Text="{l:Localize Backtest_Field_RunPriceLimitFillMode}"/>
+                            <ComboBox AutomationProperties.AutomationId="Backtest_RunPriceLimitFillMode"
+                                      ItemsSource="{Binding AvailableRunPriceLimitFillModes}"
+                                      SelectedItem="{Binding RunPriceLimitFillMode, Mode=TwoWay}">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding Converter={StaticResource EnumToLocalizedDisplayNameConverter}}"/>
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                            <TextBlock Classes="HelperText" TextWrapping="Wrap" Text="{l:Localize Backtest_Help_RunPriceLimitFillMode}"/>
                         </StackPanel>
                     </Grid>
                 </StackPanel>

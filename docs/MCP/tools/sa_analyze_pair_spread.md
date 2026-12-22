@@ -24,6 +24,7 @@ Analyzes two distinct non-synthetic stocks (`symbolY` as dependent leg, `symbolX
 | `lotSizeYOverride` | `integer` | No | min: `1`, max: `100000` | Optional lot-size override for `symbolY` (`1..100000`). |
 | `lotSizeXOverride` | `integer` | No | min: `1`, max: `100000` | Optional lot-size override for `symbolX` (`1..100000`). |
 | `strictPriceBasis` | `boolean` | No | default: `false` | Require verified signal and accounting price bases without fallback. If unavailable, the basis fields and dependent analysis are `Unassessed` with reason `STRICT_PRICE_BASIS_UNAVAILABLE`. |
+| `optimalThreshold` | `object` | No | `{ method, oneWayCostBpsOverride?, riskFreeRateAnnualPercentOverride? }` | Optional Bertram (2010) optimal threshold diagnostic (`None`, `BertramExpectedReturn`, `BertramSharpe`; requires strictly positive `oneWayCostBpsOverride` when set). Omitted from JSON when unrequested. |
 | `decimalPlaces` | `integer` | No | min: `0`, max: `10` | Round output numbers (`0..10`, output only). Default: unrounded (4 under `--compact-defaults`). |
 
 ## Example Call
@@ -43,3 +44,11 @@ Analyzes two distinct non-synthetic stocks (`symbolY` as dependent leg, `symbolX
 - `INVALID_ARGUMENT`: Missing `symbolY`/`symbolX`, identical pair symbols, wrong JSON type, control characters, invalid `asOfDate`, non-positive `allocatedGrossCapital`, or invalid Z-score threshold ordering.
 - `LIMIT_EXCEEDED`: `formationLookbackDays > 1500`, `zScoreWindow > 252`, or `lotSizeYOverride`/`lotSizeXOverride > 100000`.
 - `SYMBOL_NOT_FOUND`: One or both requested symbols have no stored market data.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/asOfDate/description`: Optional point-in-time cutoff date (yyyy-MM-dd). Default: latest available common date.
+- `/inputSchema/properties/optimalThreshold/description`: Optional Bertram (2010) optimal threshold config.
+- `/inputSchema/properties/decimalPlaces/description`: Round output numbers (0..10, output only). Default: unrounded.

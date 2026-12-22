@@ -2,6 +2,7 @@ using System.Text.Json;
 using StockAnalyzer.Core.Helpers;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.ReadOnly;
+using StockAnalyzer.Core.Services;
 using StockAnalyzer.McpServer.Catalog;
 using StockAnalyzer.McpServer.Limits;
 
@@ -53,10 +54,10 @@ internal sealed class GetTickerMetadataTool : IMcpTool
     public string? ExampleArgumentsJson => "{\"symbols\":[\"7203-T\",\"6758-T\"]}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .StringArray(SymbolsArgument, $"Ticker symbols (1 to {_limits.MaxSymbolsPerMetadataCall}); '.' and '-' are interchangeable. Mutually exclusive with {McpResultHandleStore.SymbolsFromResultIdArgument}; one of the two is required.", minItems: 1)
-        .String(McpResultHandleStore.SymbolsFromResultIdArgument, $"Handle id from sa_run_screener or sa_filter_tickers ({McpResultHandleStore.StoreResultArgument} true). Mutually exclusive with {SymbolsArgument}.")
-        .Integer(McpResultHandleStore.ResultOffsetArgument, $"0-based start index within {McpResultHandleStore.SymbolsFromResultIdArgument}. Default 0.", defaultValue: 0, minimum: 0)
-        .Integer(McpResultHandleStore.ResultLimitArgument, $"Maximum symbols to read from {McpResultHandleStore.SymbolsFromResultIdArgument} (1..{_limits.MaxSymbolsPerMetadataCall}).", minimum: 1, maximum: _limits.MaxSymbolsPerMetadataCall)
+        .StringArray(SymbolsArgument, $"Ticker symbols (1 to {_limits.MaxSymbolsPerMetadataCall}); '.' and '-' are interchangeable. Excludes {McpResultHandleStore.SymbolsFromResultIdArgument}; one of the two is required.", minItems: 1)
+        .String(McpResultHandleStore.SymbolsFromResultIdArgument, $"sa_run_screener/sa_filter_tickers handle ({McpResultHandleStore.StoreResultArgument}:true); excludes {SymbolsArgument}.")
+        .Integer(McpResultHandleStore.ResultOffsetArgument, $"0-based index within {McpResultHandleStore.SymbolsFromResultIdArgument}.", defaultValue: 0, minimum: 0)
+        .Integer(McpResultHandleStore.ResultLimitArgument, $"Max symbols from {McpResultHandleStore.SymbolsFromResultIdArgument}.", minimum: 1, maximum: _limits.MaxSymbolsPerMetadataCall)
         .StringArray(FieldsArgument, $"Metadata properties to return (camelCase names, for example sector or marketCap); {string.Join(", ", AlwaysWrittenNames)} are always written. Default: every stored property.", minItems: 1)
         .Build();
 
@@ -135,16 +136,39 @@ internal sealed class GetTickerMetadataTool : IMcpTool
 
         IReadOnlySet<string>? onlyFields = ReadFields(arguments);
 
-        var symbols = new List<string>();
+        var validatedInputs = new List<string>(sourceSymbols.Count);
+        bool hasAmbiguous = false;
         for (int index = 0; index < sourceSymbols.Count; index++)
         {
-            string canonical = SymbolResolver.Canonical(sourceSymbols[index], $"{SymbolsArgument}[{index}]");
+            string raw = sourceSymbols[index];
+            string canonical = SymbolResolver.ValidateShapePreservingAmbiguous(raw, $"{SymbolsArgument}[{index}]");
+            validatedInputs.Add(canonical);
+            if (!hasAmbiguous && SymbolLookupSnapshot.IsAmbiguousHyphenatedCandidate(raw))
+            {
+                hasAmbiguous = true;
+            }
+        }
+
+        SymbolLookupSnapshot? preloadedSnapshot = null;
+        if (hasAmbiguous)
+        {
+            preloadedSnapshot = SymbolLookupSnapshotScope.Current
+                ?? new SymbolLookupSnapshot(await _gateway.GetAvailableTickersAsync(cancellationToken).ConfigureAwait(false));
+        }
+
+        var symbols = new List<string>(validatedInputs.Count);
+        for (int index = 0; index < validatedInputs.Count; index++)
+        {
+            string canonical = preloadedSnapshot is not null
+                ? preloadedSnapshot.Classify(sourceSymbols[index]).CanonicalSymbol
+                : validatedInputs[index];
             if (!symbols.Contains(canonical, StringComparer.Ordinal))
             {
                 symbols.Add(canonical);
             }
         }
 
+        using IDisposable? scopeGuard = preloadedSnapshot is not null ? SymbolLookupSnapshotScope.Enter(preloadedSnapshot) : null;
         var results = new List<(string Symbol, TickerMetadata? Metadata, DateTimeOffset? LastUpdated)>();
         foreach (string symbol in symbols)
         {
@@ -162,9 +186,9 @@ internal sealed class GetTickerMetadataTool : IMcpTool
             results.Add((symbol, metadata, lastUpdated));
         }
 
-        // Lazy ticker-list lookup: 0 calls when all items are found or synthetic; at most 1 call otherwise.
-        HashSet<string>? availableSet = null;
-        if (results.Any(r => r.Metadata is null && !SyntheticSymbolParser.TryParse(r.Symbol, out _)))
+        // Lazy ticker-list lookup: 0 calls when all items are found or unambiguous synthetic; at most 1 call otherwise.
+        IReadOnlySet<string>? availableSet = preloadedSnapshot?.RegisteredCanonicalSymbols;
+        if (availableSet is null && results.Any(r => r.Metadata is null && !SyntheticSymbolParser.TryParse(r.Symbol, out _)))
         {
             IReadOnlyList<string> available = await _gateway.GetAvailableTickersAsync(cancellationToken).ConfigureAwait(false);
             availableSet = new HashSet<string>(available, StringComparer.OrdinalIgnoreCase);
@@ -212,19 +236,19 @@ internal sealed class GetTickerMetadataTool : IMcpTool
     private static MetadataNotFoundReason ClassifyNotFoundReason(
         string symbol,
         DateTimeOffset? lastUpdated,
-        HashSet<string>? availableSet)
+        IReadOnlySet<string>? availableSet)
     {
-        if (SyntheticSymbolParser.TryParse(symbol, out _))
-        {
-            return MetadataNotFoundReason.SyntheticSymbol;
-        }
-
         bool inAvailableList = availableSet is not null && availableSet.Contains(symbol);
         if (inAvailableList)
         {
             return lastUpdated is not null
                 ? MetadataNotFoundReason.MetadataMissing
                 : MetadataNotFoundReason.ListedWithoutData;
+        }
+
+        if (SyntheticSymbolParser.TryParse(symbol, out _))
+        {
+            return MetadataNotFoundReason.SyntheticSymbol;
         }
 
         return lastUpdated is not null

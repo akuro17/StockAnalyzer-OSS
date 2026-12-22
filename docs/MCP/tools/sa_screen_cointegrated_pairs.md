@@ -50,3 +50,10 @@ A numerical result uses the [Benjamini-Yekutieli adjustment, Theorem 1.3](https:
 - `INVALID_ARGUMENT`: Missing `symbols`, fewer than 2 distinct symbols after deduplication, wrong JSON type, control characters, invalid `asOfDate`, or `bhFdrAlpha` outside `(0, 1)`.
 - `LIMIT_EXCEEDED`: Distinct symbol count exceeded `MaxPairScreenSymbols`, raw array length exceeded the raw cap, unordered pair count exceeded `MaxPairScreenPairs`, `formationLookbackDays > 1500`, or `maxReturnedPairs > MaxPairScreenReturnedCandidates`.
 - `SYMBOL_NOT_FOUND`: One or more requested symbols could not be resolved in the market data store.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/asOfDate/description`: Optional point-in-time cutoff date (yyyy-MM-dd). Default: latest available common date.
+- `/inputSchema/properties/decimalPlaces/description`: Round output numbers (0..10, output only). Default: unrounded.

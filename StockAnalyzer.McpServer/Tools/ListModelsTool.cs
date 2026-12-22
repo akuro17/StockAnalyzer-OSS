@@ -42,10 +42,7 @@ internal sealed class ListModelsTool : IMcpTool
     public string Name => "sa_list_models";
 
     public string Description =>
-        "Lists registered supervised and reinforcement learning model generations, sorted by creation date descending. " +
-        "kind filters by 'All', 'Supervised', or 'ReinforcementLearning'. " +
-        "symbol optionally filters to models applicable to or trained on a specific canonical symbol. " +
-        "Contains zero file paths.";
+        "Lists registered supervised and reinforcement learning model generations by creation date descending. kind filters All/Supervised/ReinforcementLearning; symbol filters applicable/trained canonical symbol. No file paths. " + ToolJson.DocLink(Name);
 
     public bool IsHeavy => false;
 
@@ -54,10 +51,10 @@ internal sealed class ListModelsTool : IMcpTool
     public string? ExampleArgumentsJson => "{\"kind\":\"All\",\"limit\":20}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .String(KindArgument, "Filter by model kind: 'All', 'Supervised', or 'ReinforcementLearning'. Default 'All'.", allowedValues: new[] { KindAll, KindSupervised, KindRl })
-        .String(SymbolArgument, "Optional canonical ticker symbol (e.g. 7203-T) to filter models by.")
-        .Integer(OffsetArgument, "Number of models to skip. Default 0.", defaultValue: 0, minimum: 0)
-        .Integer(LimitArgument, $"Page size. Default {_limits.MaxListedModels}, at most {_limits.MaxListedModels}.", defaultValue: _limits.MaxListedModels, minimum: 1, maximum: _limits.MaxListedModels)
+        .String(KindArgument, "Model kind filter. Default All.", allowedValues: new[] { KindAll, KindSupervised, KindRl })
+        .String(SymbolArgument, "Canonical ticker filter.")
+        .Integer(OffsetArgument, "Count of models to skip.", defaultValue: 0, minimum: 0)
+        .Integer(LimitArgument, $"Page size.", defaultValue: _limits.MaxListedModels, minimum: 1, maximum: _limits.MaxListedModels)
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

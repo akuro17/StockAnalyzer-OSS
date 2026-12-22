@@ -71,12 +71,12 @@ internal sealed class CalculateRelativePerformanceTool : IMcpTool
     public string InputSchemaJson => ToolSchema.Object()
         .String(SymbolArgument, "Primary ticker symbol; '.' and '-' are interchangeable (7203.T and 7203-T are the same).", required: true)
         .String(TimeFrameArgument, $"Time frame of the bars. Supported: {ToolArgs.SupportedTimeFrameNames}.", required: true, allowedValues: Enum.GetNames<TimeFrame>())
-        .StringArray(ComparisonSymbolsArgument, $"Comparison symbols (stored tickers). The primary symbol and repeats are ignored and listed in ignoredSymbols. At most {_limits.MaxComparisonTargets} different ones; default none.")
+        .StringArray(ComparisonSymbolsArgument, $"Comparison symbols (stored tickers). The primary symbol and repeats are ignored and listed in ignoredSymbols. Max {_limits.MaxComparisonTargets} different ones; default none.")
         .String(ModeArgument, $"Comparison mode. Supported: {string.Join(", ", Enum.GetNames<ComparisonMode>())}. Default {ComparisonMode.Performance}.", allowedValues: Enum.GetNames<ComparisonMode>())
         .Integer(ZScorePeriodArgument, $"Z-Score window in bars, {ComparisonSeriesDefaults.MinZScorePeriod} to {ComparisonSeriesDefaults.MaxZScorePeriod}. Default {ComparisonSeriesDefaults.DefaultZScorePeriod}. Used by mode ZScore only.", defaultValue: ComparisonSeriesDefaults.DefaultZScorePeriod, minimum: ComparisonSeriesDefaults.MinZScorePeriod, maximum: ComparisonSeriesDefaults.MaxZScorePeriod)
         .String(EndDateArgument, ToolJson.InclusiveEndDateDescription)
-        .Integer(LookbackArgument, $"Stored bars the alignment runs over, newest last. Default and maximum {_limits.MaxCandlesPerRequest}.", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
-        .Integer(TailArgument, $"Number of trailing bars returned; the first of them is the Performance base. Default {_limits.DefaultOutputTailBars}, at most {_limits.MaxOutputTailBars}.", defaultValue: _limits.DefaultOutputTailBars, minimum: 1, maximum: _limits.MaxOutputTailBars)
+        .Integer(LookbackArgument, $"Stored bars the alignment runs over, newest last.", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
+        .Integer(TailArgument, $"Trailing bars returned; the first of them is the Performance base.", defaultValue: _limits.DefaultOutputTailBars, minimum: 1, maximum: _limits.MaxOutputTailBars)
         .Integer(SeriesOutputOptions.DecimalPlacesArgument, SeriesOutputOptions.DecimalPlacesDescription("the series values and basePrice", _compactDefaults), defaultValue: _compactDefaults ? SeriesOutputOptions.DefaultCompactDecimalPlaces : null, minimum: 0, maximum: SeriesOutputOptions.MaxDecimalPlaces)
         .Build();
 
@@ -195,7 +195,15 @@ internal sealed class CalculateRelativePerformanceTool : IMcpTool
         IReadOnlyList<string> requested = ToolArgs.StringArray(arguments, ComparisonSymbolsArgument) ?? Array.Empty<string>();
         for (int i = 0; i < requested.Count; i++)
         {
-            string canonical = SymbolResolver.Canonical(requested[i], ComparisonParameter(i));
+            _ = SymbolResolver.ValidateShapePreservingAmbiguous(requested[i], ComparisonParameter(i));
+        }
+
+        SymbolLookupSnapshot snapshot = await _symbols.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        using IDisposable snapshotScope = SymbolLookupSnapshotScope.Enter(snapshot);
+
+        for (int i = 0; i < requested.Count; i++)
+        {
+            string canonical = snapshot.Classify(requested[i]).CanonicalSymbol;
             if (SymbolHelper.IsSameSymbol(canonical, primary))
             {
                 ignored.Add((canonical, SamePrimaryReason));

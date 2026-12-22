@@ -77,18 +77,18 @@ internal sealed class OptimizeBacktestTool : IMcpTool
 
     public string InputSchemaJson => BacktestSweep.WithRangesAndObjective(ToolSchema.Object()
         .String(SymbolArgument, "Test ticker (sa_list_tickers).", required: true)
-        .FreeObject(ConditionsArgument, "The conditions of sa_run_backtest with {\"$param\": name} placeholders where numbers go.", required: true))
-        .Integer(TopKArgument, $"How many ranked combinations to return. Default and maximum {_limits.MaxOptimizationTopK}.", defaultValue: _limits.MaxOptimizationTopK, minimum: 1, maximum: _limits.MaxOptimizationTopK)
+        .FreeObject(ConditionsArgument, "Conditions of sa_run_backtest with {\"$param\": name} placeholders where numbers go.", required: true))
+        .Integer(TopKArgument, $"How many ranked combinations to return.", defaultValue: _limits.MaxOptimizationTopK, minimum: 1, maximum: _limits.MaxOptimizationTopK)
         .Integer(MinTradesArgument, $"Min trades in ranked period for eligibility. Default {_limits.DefaultMinInSampleTrades}; 0 also ranks a combination that never traded.", defaultValue: _limits.DefaultMinInSampleTrades, minimum: 0)
         .String(StartArgument, "First evaluated day, yyyy-MM-dd. Default: the start of the stored history.")
         .String(EndArgument, "Last evaluated day, yyyy-MM-dd. Default: the latest stored bar.")
-        .String(OutOfSampleArgument, "Optional yyyy-MM-dd: rank on the days before it and also run the returned combinations from it to the end.")
+        .String(OutOfSampleArgument, "Yyyy-MM-dd: rank on the days before it and also run the returned combinations from it to the end.")
         .String(TimeFrameArgument, $"Time frame of the bars ({string.Join(", ", ReadOnlyGatewayContract.SupportedBacktestTimeFrames)}). Default {ReadOnlyGatewayContract.BacktestTimeFrame}.", allowedValues: ReadOnlyGatewayContract.SupportedBacktestTimeFrames.Select(t => t.ToString()).ToArray())
         .FreeObject(BacktestSettingsBinder.AccountArgument, "Capital, cost, sizing and margin settings, as for sa_run_backtest; numbers may be placeholders.")
         .FreeObject(BacktestSettingsBinder.RiskArgument, "{stopLossRatio, takeProfitRatio, dynamicExits}, as for sa_run_backtest; numbers may be placeholders.")
         .FreeObject(BacktestSettingsBinder.ReportArgument, "Report settings, as for sa_run_backtest; numbers may be placeholders.")
         .Boolean(SymbolResolver.AllowUnregisteredArgument, SymbolResolver.AllowUnregisteredStoredBarsDescription)
-        .Boolean(BacktestReportJson.CompactReportArgument, $"Write every metric in ranking[].metrics as its bare number (null when its status is not Valid) and list non-Valid ones in unavailableMetrics [{{name, status}}] (only when any exist). Default {(_compactDefaults ? "true" : "false")}.")
+        .Boolean(BacktestReportJson.CompactReportArgument, $"ranking[].metrics: bare numbers, null if non-Valid; non-Valid entries only in unavailableMetrics [{{name,status}}]. Default {(_compactDefaults ? "true" : "false")}.")
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

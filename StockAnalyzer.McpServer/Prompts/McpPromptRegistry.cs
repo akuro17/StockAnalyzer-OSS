@@ -68,7 +68,7 @@ internal sealed class McpPromptRegistry
     private const string ClosingLine = "This is an analysis of stored data, not a recommendation to trade.";
 
     private const string ProgressiveDiscoveryLine =
-        $"Progressive discovery is enabled: inspect each tool's inputSchema with {SearchToolsTool.ToolName} (pass toolNames and includeSchema: true) and run each step through {InvokeToolProxyTool.ToolName} (pass toolName and arguments) instead of calling hidden tool names directly.";
+        $"Progressive discovery is enabled: when an active read-only tool's exact name and valid arguments are known, run the step through {InvokeToolProxyTool.ToolName} (pass toolName and arguments) without searching first. If its name, availability, or arguments are unknown, use {SearchToolsTool.ToolName} (pass toolNames and includeSchema: true for an exact name; search by query if the name is unknown), then run the step through {InvokeToolProxyTool.ToolName}.";
 
     private readonly Dictionary<string, McpPrompt> _byName;
     private readonly int _maxLookbackBars;
@@ -201,11 +201,11 @@ internal sealed class McpPromptRegistry
         switch (name)
         {
             case SymbolArgument:
-                // The one rule of every tool (TickerSymbol.IsWellFormed through SymbolResolver.Canonical): at most 32 characters, no whitespace, path or drive separators or control characters;
-                // a formula of two symbols is allowed. The text gets the canonical form, as the tools use it. Whether the symbol is stored is the tools' answer, not the prompt's.
+                // The one rule of every tool (TickerSymbol.IsWellFormed / ValidateShapePreservingAmbiguous): at most 32 characters, no whitespace, path or drive separators or control characters;
+                // ambiguous unspaced multi-hyphen inputs keep literal shape so the receiving tool resolves registered literals before formulas.
                 try
                 {
-                    return SymbolResolver.Canonical(value, SymbolArgument);
+                    return SymbolResolver.ValidateShapePreservingAmbiguous(value, SymbolArgument);
                 }
                 catch (ToolException error)
                 {

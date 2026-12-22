@@ -1,4 +1,5 @@
 using System;
+using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Markup.Xaml;
@@ -8,6 +9,9 @@ namespace StockAnalyzer.Avalonia.Views.Dialogs;
 
 public partial class ExportChartImageView : Window
 {
+    private bool _isClosingAfterBatchDrain;
+    private bool _isDrainingBatchOnClose;
+
     public ExportChartImageView()
     {
         InitializeComponent();
@@ -33,6 +37,39 @@ public partial class ExportChartImageView : Window
         if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
         {
             BeginMoveDrag(e);
+        }
+    }
+
+    protected override void OnClosing(WindowClosingEventArgs e)
+    {
+        if (!_isClosingAfterBatchDrain && DataContext is ExportChartImageDialogViewModel vm && vm.BatchExport.IsRunning)
+        {
+            e.Cancel = true;
+            if (!_isDrainingBatchOnClose)
+            {
+                _isDrainingBatchOnClose = true;
+                vm.BatchExport.CancelBatch();
+                _ = DrainBatchAndCloseAsync(vm);
+            }
+            return;
+        }
+        base.OnClosing(e);
+    }
+
+    private async Task DrainBatchAndCloseAsync(ExportChartImageDialogViewModel vm)
+    {
+        try
+        {
+            await vm.BatchExport.WaitForIdleAsync();
+        }
+        catch
+        {
+            // Ignore cancellation/export failures during window shutdown drain.
+        }
+        finally
+        {
+            _isClosingAfterBatchDrain = true;
+            Close(false);
         }
     }
 

@@ -46,9 +46,7 @@ internal sealed class AnalyzeMarketStructureTool : IMcpTool
     public string Name => "sa_analyze_market_structure";
 
     public string Description =>
-        "Analyzes market structure swings and causal trend continuation/reversal shifts (BOS/CHoCH) " +
-        "based on confirmed pivot points. Strictly causal and prefix-invariant: historical shifts never depend on future bars. " +
-        "Pivots are zigzag swings of at least zigzagThresholdPercent; leftStrength and rightStrength are accepted but ignored.";
+        "Analyzes market structure swings and causal trend continuation/reversal shifts (BOS/CHoCH) from confirmed pivots. Prefix-invariant: historical shifts never use future bars. Zigzag pivots use zigzagThresholdPercent; leftStrength/rightStrength ignored. " + ToolJson.DocLink(Name);
 
     /// <summary>The warning returned when a call names leftStrength or rightStrength: the detector does not read them.</summary>
     internal const string IgnoredStrengthWarning =
@@ -65,13 +63,13 @@ internal sealed class AnalyzeMarketStructureTool : IMcpTool
 
     public string InputSchemaJson => ToolSchema.Object()
         .String(SymbolArgument, SymbolResolver.TickerDescription, required: true)
-        .String(TimeFrameArgument, $"Time frame of the bars ({ToolArgs.SupportedTimeFrameNames}).", required: true, allowedValues: Enum.GetNames<TimeFrame>())
+        .String(TimeFrameArgument, $"{ToolArgs.SupportedTimeFrameNames} only.", required: true, allowedValues: Enum.GetNames<TimeFrame>())
         .String(EndDateArgument, ToolJson.InclusiveEndDateDescription)
-        .Integer(LookbackArgument, $"Stored bars through endDate, newest last. Default/max {_limits.MaxCandlesPerRequest}.", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
+        .Integer(LookbackArgument, $"Stored bars through endDate, chronological.", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
         .Number(ZigZagThresholdArgument, $"Minimum price change percentage to confirm a swing pivot (0.1..50.0). Default {DefaultZigZagThreshold}%.")
-        .Integer(LeftStrengthArgument, $"Compatibility only; IGNORED with warning (pivots use zigzagThresholdPercent). Min 1. Default {DefaultStrength}.", defaultValue: DefaultStrength, minimum: 1)
-        .Integer(RightStrengthArgument, $"Compatibility only; IGNORED with warning (pivots use zigzagThresholdPercent). Min 1. Default {DefaultStrength}.", defaultValue: DefaultStrength, minimum: 1)
-        .Integer(TailArgument, $"Maximum number of trailing pivots and shifts to return (1..{_limits.MaxOutputTailBars}). Default {_limits.DefaultOutputTailBars}.", defaultValue: _limits.DefaultOutputTailBars, minimum: 1, maximum: _limits.MaxOutputTailBars)
+        .Integer(LeftStrengthArgument, $"Compatibility only; IGNORED with warning (pivots use zigzagThresholdPercent). Min 1.", defaultValue: DefaultStrength, minimum: 1)
+        .Integer(RightStrengthArgument, $"Compatibility only; IGNORED with warning (pivots use zigzagThresholdPercent). Min 1.", defaultValue: DefaultStrength, minimum: 1)
+        .Integer(TailArgument, $"Maximum trailing pivots and shifts to return.", defaultValue: _limits.DefaultOutputTailBars, minimum: 1, maximum: _limits.MaxOutputTailBars)
         .Boolean(SymbolResolver.AllowUnregisteredArgument, SymbolResolver.AllowUnregisteredStoredBarsDescription)
         .Build();
 

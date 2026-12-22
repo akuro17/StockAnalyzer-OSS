@@ -188,7 +188,6 @@ public partial class DynamicPeriodDriverRegistrationViewModel : ViewModelBase, I
                 RegisteredIndicators.Clear();
                 foreach (var item in items)
                 {
-                    item.DisplayName = item.GetFormattedDisplayName();
                     RegisteredIndicators.Add(item);
                 }
 
@@ -625,7 +624,10 @@ public partial class DynamicPeriodDriverRegistrationViewModel : ViewModelBase, I
                 EditingSettings.ParameterObject.PropertyChanged += OnParameterChanged;
             }
 
-            UpdatePreviewName();
+            if (IsSelectedMode && SelectedRegisteredIndicator is { } registered && registered.Id == settings.Id)
+                PreviewName = IndicatorReferenceHelper.FormatRegisteredLabel(registered);
+            else
+                UpdatePreviewName();
             EditingSettings.DisplayName = PreviewName;
         }
         finally

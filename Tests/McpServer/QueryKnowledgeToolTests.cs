@@ -12,10 +12,12 @@ using System.Threading;
 using System.Threading.Tasks;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Models.Search;
+using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services.Search.Knowledge;
 using StockAnalyzer.Core.Services.Search.Query;
 using StockAnalyzer.McpServer.Catalog;
+using StockAnalyzer.McpServer.CommandLine;
 using StockAnalyzer.McpServer.Limits;
 using StockAnalyzer.McpServer.Tools;
 using StockAnalyzer.TestSupport;
@@ -383,7 +385,11 @@ public sealed class QueryKnowledgeToolTests : IDisposable
             McpTestSupport.CallMessage(9, "sa_query_knowledge", """{"mode":"relations","symbol":"AAA","direction":"out","resolveUnregisteredSymbols":false}"""),
         };
         var responses = new List<string>();
-        using Process process = McpServerHostTests.StartIsolatedServer(dataRoot);
+        using Process process = McpServerHostTests.StartIsolatedServer(
+            dataRoot,
+            McpCommandLine.NoProgressiveDiscoveryToken,
+            McpCommandLine.ToolsetToken,
+            McpToolsetProfiles.All);
         string errors;
         try
         {
@@ -427,8 +433,13 @@ public sealed class QueryKnowledgeToolTests : IDisposable
             .ToDictionary(path => Path.GetRelativePath(dataRoot, path), path => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))));
         Assert.Equal(before.OrderBy(p => p.Key), after.OrderBy(p => p.Key));
         using JsonDocument list = JsonDocument.Parse(responses[1]);
-        Assert.True(Encoding.UTF8.GetByteCount(responses[1]) < McpTestSupport.DefaultToolsListByteBudget);
-        Assert.Equal(63, list.RootElement.GetProperty("result").GetProperty("tools").GetArrayLength());
+        JsonElement tools = list.RootElement.GetProperty("result").GetProperty("tools");
+        McpTestSupport.AssertDirectCatalogWithinBudget(responses[1], tools, "QueryKnowledgeToolTests direct all-profile catalog");
+        int expectedReadOnlyCount = McpToolsetCatalog.Profiles.Values.Sum(profile => profile.Count);
+        Assert.Equal(expectedReadOnlyCount, tools.GetArrayLength());
+        string[] toolNames = tools.EnumerateArray().Select(t => t.GetProperty("name").GetString()!).ToArray();
+        Assert.Contains("sa_query_knowledge", toolNames);
+        Assert.Contains("sa_list_result_handles", toolNames);
         using JsonDocument defaults = JsonDocument.Parse(responses[2]);
         using JsonDocument explicitFalse = JsonDocument.Parse(responses[9]);
         Assert.Equal(McpTestSupport.Result(defaults).GetRawText(), McpTestSupport.Result(explicitFalse).GetRawText());

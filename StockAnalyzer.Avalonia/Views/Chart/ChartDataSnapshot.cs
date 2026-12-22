@@ -15,6 +15,22 @@ using StockAnalyzer.Avalonia.Views.Chart.Renderers;
 
 namespace StockAnalyzer.Avalonia.Views.Chart;
 
+public sealed record TypedChartExportGeneration(
+    StockAnalyzer.Core.Rendering.ResolvedChartRenderSpec Spec,
+    IReadOnlyList<CoreCandleData> Source)
+{
+    internal int SourceCount { get; } = Source.Count;
+    public int? Generation { get; init; }
+    public decimal? EffectiveSize { get; init; }
+    internal StockAnalyzer.Core.Strategies.ChartStrategyParameters? StrategyParameters { get; init; }
+    internal StockAnalyzer.ZeroAllocation.ChartSegmentAdapter? Adapter { get; init; }
+    internal IReadOnlyList<CoreCandleData>? SourceIdentity { get; init; }
+    // The inputs above never change. The guard only invalidates publication if their live owner advances.
+    internal Func<bool>? CanPublish { get; init; }
+    internal System.ComponentModel.INotifyPropertyChanged? SourceOwner { get; init; }
+    internal System.Threading.CancellationToken Lifetime { get; init; }
+}
+
 /// <summary>
 /// Thread-safe data snapshot for chart rendering.
 /// Immutable DTO for safely transferring data from UI thread to rendering thread.
@@ -27,6 +43,9 @@ namespace StockAnalyzer.Avalonia.Views.Chart;
 public sealed class ChartDataSnapshot
 {
     public ModelAnalysisSnapshot? ModelAnalysis { get; }
+
+    /// <summary>Opt-in normalized multi-symbol same-axis comparison payload, or null when inactive.</summary>
+    internal StockAnalyzer.Core.Rendering.PreparedNormalizedComparison? SameAxisComparison { get; init; }
 
     /// <summary>The attention of the newest prediction (T24), or null; immutable, never computed while rendering.</summary>
     public StockAnalyzer.Core.Models.Training.AttentionSnapshot? Attention { get; }
@@ -149,6 +168,9 @@ public sealed class ChartDataSnapshot
     /// </summary>
     public int? ThreeLineBreakCount { get; }
 
+    /// <summary>Same-generation raw inputs for opt-in typed image export. Never a trend-run count.</summary>
+    public TypedChartExportGeneration? TypedExportGeneration { get; }
+
     /// <summary>
     /// The chart type (e.g., Candlestick, PointAndFigure, HeikinAshi, etc.).
     /// </summary>
@@ -263,8 +285,10 @@ public sealed class ChartDataSnapshot
         PriceScaleType priceScale = PriceScaleType.Linear, ModelAnalysisSnapshot? modelAnalysis = null,
         StockAnalyzer.Core.Models.Training.AttentionSnapshot? attention = null,
         IReadOnlyList<ElementDates>? elementDates = null,
-        ImmutableDictionary<PanelKey, (decimal Min, decimal Max)>? manualPanelRanges = null)
+        ImmutableDictionary<PanelKey, (decimal Min, decimal Max)>? manualPanelRanges = null,
+        TypedChartExportGeneration? typedExportGeneration = null)
     {
+        TypedExportGeneration = typedExportGeneration;
         PriceScale = priceScale;
         ModelAnalysis = modelAnalysis;
         Attention = attention;
@@ -604,8 +628,10 @@ public sealed class ChartDataSnapshot
         PriceScaleType priceScale = PriceScaleType.Linear, ModelAnalysisSnapshot? modelAnalysis = null,
         StockAnalyzer.Core.Models.Training.AttentionSnapshot? attention = null,
         IReadOnlyList<ElementDates>? elementDates = null,
-        ImmutableDictionary<PanelKey, (decimal Min, decimal Max)>? manualPanelRanges = null)
+        ImmutableDictionary<PanelKey, (decimal Min, decimal Max)>? manualPanelRanges = null,
+        TypedChartExportGeneration? typedExportGeneration = null)
     {
+        TypedExportGeneration = typedExportGeneration;
         PriceScale = priceScale;
         ModelAnalysis = modelAnalysis;
         Attention = attention;

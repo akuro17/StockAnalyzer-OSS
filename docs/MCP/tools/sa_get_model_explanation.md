@@ -26,3 +26,11 @@ Loads offline explanation (Shapley values, partial dependence) and temperature c
 ## Common Errors
 
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/modelId/description`: The identifier of a registered model generation, or 'active' for the current active model.
+- `/inputSchema/properties/symbol/description`: Optional canonical ticker symbol (e.g. 7203-T) to compute regime assignment for.
+- `/inputSchema/properties/asOfDate/description`: Optional evaluation date (yyyy-MM-dd); defaults to the latest stored bar.

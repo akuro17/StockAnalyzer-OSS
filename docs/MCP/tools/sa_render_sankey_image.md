@@ -342,3 +342,15 @@ Returned **only when `includeCoordinates: true`** (omitted by default):
 | Truncated labels on outer edges | Label + value exceeded side margin (`min(160, max(64, 0.16 * width))` px). | Increase `width`, shorten `label`, or pass `"showValues": false`. |
 | `LIMIT_EXCEEDED` on response size | Large PNG + `includeCoordinates: true` exceeded `MaxResponseBytes` / `maxResponseTokens`. | Pass `"includeCoordinates": false` (default) or smaller `width`/`height`. |
 | Unknown parameter `edges` or `weight` | Schema uses `links` and `value`. | Rename to `links` / `value`. |
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/nodes/items/properties/label/description`: Optional display label (Unicode/CJK allowed, <=128 chars; defaults to id).
+- `/inputSchema/properties/nodes/items/properties/color/description`: Optional hex color (#RRGGBB or #AARRGGBB, alpha != 0). Ignored with warning in AiRecognitionV1.
+- `/inputSchema/properties/links/items/properties/color/description`: Optional hex color (#RRGGBB or #AARRGGBB, alpha != 0). Ignored with warning in AiRecognitionV1.
+- `/inputSchema/properties/measure/description`: Optional flow unit and provenance metadata.
+- `/inputSchema/properties/title/description`: Optional header title (<=128 chars; allowed only when effective includeHeader is true).
+- `/inputSchema/properties/aspectRatioPer100/description`: Optional Width 100 : Height R aspect ratio (specify exactly one of width or height).
+- `/inputSchema/properties/minVisibleBandWidthPx/description`: Minimum visual thickness for micro-flow bands clamped inside node bounds (default 1, range 0..8).

@@ -66,4 +66,10 @@ internal static class DiscussionToolCalls
 
     /// <summary>A refusal raised by Core code that runs in the tool layer (the canonical form of the arguments) as a tool failure.</summary>
     public static ToolException ToToolException(DiscussionException error) => new(error.Code, error.Message, error.Parameter, error.Hint);
+
+    /// <summary>Shared schema prefix for discussion tools requiring <c>sessionId</c> and <c>participantToken</c>.</summary>
+    public static ToolSchema SessionSchema(string sessionDescription = "Discussion id.", string tokenDescription = "Participant token from sa_discussion_join.")
+        => ToolSchema.Object()
+            .String(DiscussionArgumentNames.SessionId, sessionDescription, required: true)
+            .String(DiscussionArgumentNames.ParticipantToken, tokenDescription, required: true);
 }

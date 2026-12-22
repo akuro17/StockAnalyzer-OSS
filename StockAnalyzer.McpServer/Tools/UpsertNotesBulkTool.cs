@@ -16,15 +16,12 @@ internal sealed class UpsertNotesBulkTool : INotesWriteTool
 
     private static readonly string[] Modes = { NoteBulkWire.ModeAtomic, NoteBulkWire.ModeBestEffort };
 
-    private static readonly ToolSchema ItemSchema = ToolSchema.Object()
-        .String(NoteWriteToolSupport.NoteIdArgument, "Caller-supplied note UUID (non-empty). Required for idempotency.", required: true)
-        .String(NoteWriteToolSupport.BodyArgument, "Full note text (whitespace-only disallowed). Add no new [[note-image:...]] tokens.", required: true)
-        .String(NoteWriteToolSupport.RelatedTickerArgument, "Related symbol of the ticker list.")
-        .String(NoteWriteToolSupport.CatalystDateArgument, $"Expected event date ({ToolJson.DateFormat}).")
-        .String(NoteWriteToolSupport.ChartAnchorDateArgument, $"Chart date the note is about ({ToolJson.DateFormat}).")
-        .String(NoteWriteToolSupport.ChartTimeFrameArgument, "Chart time frame the note is about.", allowedValues: NoteWriteToolSupport.TimeFrameNames)
-        .StringArray(NoteWriteToolSupport.ClearFieldsArgument, $"Fields to empty: {string.Join(", ", NoteWriteToolSupport.ClearableFields)}. A field cannot be set and emptied in one call.")
-        .String(NoteWriteToolSupport.ExpectedRevisionArgument, "Revision from sa_get_note or prior write; required for updates unless allowOverwriteWithoutRevision is true.");
+    private static readonly ToolSchema ItemSchema = NoteWriteToolSupport.AddNoteMetadataFields(
+        ToolSchema.Object()
+            .String(NoteWriteToolSupport.NoteIdArgument, "Note UUID (required for idempotency).", required: true)
+            .String(NoteWriteToolSupport.BodyArgument, "Full note text (no new [[note-image:...]] tokens).", required: true))
+        .StringArray(NoteWriteToolSupport.ClearFieldsArgument, $"Fields to clear: {string.Join(", ", NoteWriteToolSupport.ClearableFields)} (exclusive with setting).")
+        .String(NoteWriteToolSupport.ExpectedRevisionArgument, "Prior revision (required for updates unless allowOverwriteWithoutRevision is true).");
 
     private readonly INoteBulkWriteService _bulkWriter;
     private readonly IReadOnlyStockAnalyzerGateway _gateway;
@@ -62,10 +59,10 @@ internal sealed class UpsertNotesBulkTool : INotesWriteTool
         "{\"items\":[{\"noteId\":\"3f2b8c1e-5d4a-4e7f-9b6c-1a2d3e4f5a6b\",\"body\":\"Earnings note #earnings\",\"relatedTicker\":\"7203-T\"}],\"mode\":\"atomic\",\"dryRun\":true}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .ObjectArray(ItemsArgument, $"Notes to create or update (1 to {_limits.MaxBulkNoteItems} items).", ItemSchema, required: true, minItems: 1)
-        .String(ModeArgument, "Transaction mode: atomic (default, rolls back all writes on any rejected item) or bestEffort (commits valid items).", allowedValues: Modes)
-        .Boolean(DryRunArgument, "True to evaluate decisions without modifying notes.db or taking the write lock (default false).")
-        .Boolean(AllowOverwriteArgument, "True to allow updating notes without expectedRevision (default false).")
+        .ObjectArray(ItemsArgument, $"Notes to upsert (1..{_limits.MaxBulkNoteItems}).", ItemSchema, required: true, minItems: 1)
+        .String(ModeArgument, "atomic (default, all-or-nothing) or bestEffort (commits valid items).", allowedValues: Modes)
+        .Boolean(DryRunArgument, "Evaluate without writing notes.db. Default false.")
+        .Boolean(AllowOverwriteArgument, "Allow update without expectedRevision. Default false.")
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

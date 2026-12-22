@@ -128,7 +128,7 @@ internal sealed class SearchTickersTool : IMcpTool, IPreparedResultHandleTool
         .String(GroupIdArgument, "Group guid.")
         .String(McpResultHandleStore.SymbolsFromResultIdArgument, "Prior resultId.")
         .Integer(McpResultHandleStore.ResultOffsetArgument, "Handle offset.", defaultValue: 0, minimum: 0)
-        .Integer(McpResultHandleStore.ResultLimitArgument, $"Handle limit (1..{_limits.MaxFilterEvaluationSymbols}).", minimum: 1, maximum: _limits.MaxFilterEvaluationSymbols)
+        .Integer(McpResultHandleStore.ResultLimitArgument, $"Handle limit.", minimum: 1, maximum: _limits.MaxFilterEvaluationSymbols)
         .Boolean(CheckOutOfScopeArgument, "Check all tickers on 0 hits.")
         .Boolean(IncludeUnregisteredCandidatesArgument, "Include unregistered hits.")
         .Integer(UnregisteredCandidateLimitArgument, "Unregistered diagnostic page limit.", defaultValue: UnregisteredCandidateOptions.DefaultLimit,

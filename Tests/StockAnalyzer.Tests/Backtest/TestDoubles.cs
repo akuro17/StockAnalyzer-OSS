@@ -106,6 +106,7 @@ internal sealed class ScriptableBacktestEngine : IBacktestEngine
 
     /// <summary>The <see cref="BacktestInput"/> passed to the most recent <see cref="Run"/> call, so a test can inspect the evaluation-window boundaries <see cref="StockAnalyzer.Avalonia.ViewModels.Backtest.BacktestWindowViewModel"/> actually computed.</summary>
     public BacktestInput? LastInput { get; private set; }
+    public BacktestConfiguration? LastConfiguration { get; private set; }
 
     /// <summary>The <see cref="IBacktestStrategy"/> passed to the most recent <see cref="Run"/> call (Task 5 of sa_implementation_plan_BacktestComparisonSignals.md), so a test can assert which strategy RunBacktestAsync selected (NoOp vs ConditionBased) without the engine actually executing it.</summary>
     public IBacktestStrategy? LastStrategy { get; private set; }
@@ -117,6 +118,7 @@ internal sealed class ScriptableBacktestEngine : IBacktestEngine
     {
         Interlocked.Increment(ref _runCallCount);
         LastInput = input;
+        LastConfiguration = configuration;
         LastStrategy = strategy;
         Entered.Set();
         // P3 Hardening Task 5: waiting with the token (instead of the parameterless overload) lets a test

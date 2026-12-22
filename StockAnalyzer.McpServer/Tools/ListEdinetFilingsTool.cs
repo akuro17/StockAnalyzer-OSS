@@ -35,8 +35,8 @@ internal sealed class ListEdinetFilingsTool : IMcpTool
         .String(SymbolArgument, "Ticker or 4/5-digit TSE code (e.g. 7203, 72030, 7203.T, 7203-T).")
         .String(BundleArgument, "Manifest bundle: constituent, interim, or all (default all).", allowedValues: AllowedBundles)
         .String(DocTypeCodeArgument, "EDINET docTypeCode filter: 120, 130, or 160.", allowedValues: AllowedDocTypes)
-        .Integer(LimitArgument, $"Maximum filings to return (1..{EdinetManifestSource.MaxLimit}). Default {EdinetManifestSource.DefaultLimit}.", defaultValue: EdinetManifestSource.DefaultLimit, minimum: 1, maximum: EdinetManifestSource.MaxLimit)
-        .Integer(OffsetArgument, "0-based paging offset. Default 0.", defaultValue: 0, minimum: 0)
+        .Integer(LimitArgument, $"Maximum filings to return.", defaultValue: EdinetManifestSource.DefaultLimit, minimum: 1, maximum: EdinetManifestSource.MaxLimit)
+        .Integer(OffsetArgument, "0-based paging offset.", defaultValue: 0, minimum: 0)
         .Build();
 
     public Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

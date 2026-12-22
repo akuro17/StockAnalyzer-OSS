@@ -168,4 +168,94 @@ public sealed record AiChartLayoutOptions(
             Minimal: minimal ?? AiChartMinimalOptions.SparklineDefault,
             IncludeHeader: false);
     }
+
+    /// <summary>
+    /// Shared builder for <see cref="AiChartLayoutOptions"/> across Core batch export and MCP single/batch renderers.
+    /// Returns <see langword="null"/> when legacy standard candlestick rendering applies.
+    /// </summary>
+    public static AiChartLayoutOptions? BuildResolved(
+        AiChartPreset? preset,
+        AiChartPrimarySeriesType baseSeriesType,
+        ChartNormalizationMode normalization,
+        int minBarsToRender,
+        AiChartBaselineOptions? baseline,
+        bool explicitBaseline,
+        AiChartMinimalOptions? minimal,
+        AiChartYAxisScaleMode? yAxisScaleMode,
+        decimal? compactVerticalPaddingPercent,
+        bool hasNonLegacyExtension,
+        bool isUserSettings,
+        bool isCompact,
+        Models.Settings.ChartExportExtensionSettings? userExt,
+        string defaultBaselineAboveColor,
+        string defaultBaselineBelowColor,
+        string defaultBaselineLineColor,
+        decimal defaultCompactVerticalPaddingPercent,
+        decimal minLineBarSpacingPx,
+        int minCompactImageWidthPx,
+        int minCompactImageHeightPx,
+        int compactChartMaxPixels,
+        int? requestedBarCount,
+        bool effectiveIncludeHeader,
+        AiChartPrimarySeriesType? seriesTypeOverride = null,
+        AiChartYAxisScaleMode? yAxisScaleModeOverride = null)
+    {
+        AiChartPrimarySeriesType effectiveSeriesType = seriesTypeOverride ?? baseSeriesType;
+        bool useExtended = isCompact
+            || hasNonLegacyExtension
+            || effectiveSeriesType != AiChartPrimarySeriesType.Candlestick
+            || yAxisScaleModeOverride.HasValue;
+
+        if (!useExtended)
+        {
+            return null;
+        }
+
+        AiChartBaselineOptions? resolvedBaseline = null;
+        if (effectiveSeriesType != AiChartPrimarySeriesType.None && baseline is { } b && b.Mode != AiChartBaselineMode.Off)
+        {
+            string aboveColor = b.AboveColorHex ?? userExt?.BaselineAboveColor ?? defaultBaselineAboveColor;
+            string belowColor = b.BelowColorHex ?? userExt?.BaselineBelowColor ?? defaultBaselineBelowColor;
+            string lineColor = b.LineColorHex ?? userExt?.BaselineLineColor ?? defaultBaselineLineColor;
+
+            AiChartBaselineLineStyle lineStyle = b.LineStyle;
+            if (!explicitBaseline && userExt?.BaselineLineStyle is { } savedStyle && Enum.TryParse(savedStyle, ignoreCase: true, out AiChartBaselineLineStyle parsedStyle))
+            {
+                lineStyle = parsedStyle;
+            }
+
+            resolvedBaseline = b with
+            {
+                AboveColorHex = aboveColor,
+                BelowColorHex = belowColor,
+                LineColorHex = lineColor,
+                LineStyle = lineStyle,
+            };
+        }
+
+        AiChartYAxisScaleMode? effectiveYAxis = yAxisScaleModeOverride ?? yAxisScaleMode;
+        if (effectiveSeriesType == AiChartPrimarySeriesType.None && effectiveYAxis is null)
+        {
+            effectiveYAxis = userExt?.IndicatorYAxisScaleMode is { } savedMode
+                && Enum.TryParse(savedMode, ignoreCase: true, out AiChartYAxisScaleMode parsedMode)
+                ? parsedMode
+                : AiChartYAxisScaleMode.IndicatorAuto;
+        }
+
+        return new AiChartLayoutOptions(
+            Preset: effectiveSeriesType == AiChartPrimarySeriesType.None ? null : preset,
+            SeriesType: effectiveSeriesType,
+            Normalization: effectiveSeriesType == AiChartPrimarySeriesType.None ? ChartNormalizationMode.None : normalization,
+            MinBarsToRender: minBarsToRender,
+            RequestedBarCount: requestedBarCount,
+            Baseline: resolvedBaseline,
+            Minimal: minimal,
+            YAxisScaleMode: effectiveYAxis,
+            CompactVerticalPaddingPercent: compactVerticalPaddingPercent ?? defaultCompactVerticalPaddingPercent,
+            MinLineBarSpacingPx: minLineBarSpacingPx,
+            MinCompactImageWidthPx: minCompactImageWidthPx,
+            MinCompactImageHeightPx: minCompactImageHeightPx,
+            CompactChartMaxPixels: compactChartMaxPixels,
+            IncludeHeader: effectiveIncludeHeader);
+    }
 }

@@ -42,9 +42,7 @@ internal sealed class DetectCandlePatternsTool : IMcpTool
     public string Name => "sa_detect_candle_patterns";
 
     public string Description =>
-        "Detects classical single and multi-candle price action patterns (e.g. Doji, Hammer, Engulfing, Morning/Evening Star, " +
-        "Three Soldiers/Crows, Tasuki Gap, Three-Line Strike, Rising/Falling Three Methods) using CandlePatternDetector. " +
-        "Evaluates the latest bar or a trailing bar window. Strictly causal and read-only.";
+        "Detects classical single/multi-candle price action patterns using CandlePatternDetector: Doji, Hammer, Engulfing, Morning/Evening Star, Three Soldiers/Crows, Tasuki Gap, Three-Line Strike, Rising/Falling Three Methods. Latest/trailing window; causal, read-only. " + ToolJson.DocLink(Name);
 
     public bool IsHeavy => false;
 
@@ -55,10 +53,10 @@ internal sealed class DetectCandlePatternsTool : IMcpTool
 
     public string InputSchemaJson => ToolSchema.Object()
         .String(SymbolArgument, SymbolResolver.TickerDescription, required: true)
-        .String(TimeFrameArgument, $"Time frame of the bars ({ToolArgs.SupportedTimeFrameNames}).", required: true, allowedValues: Enum.GetNames<TimeFrame>())
+        .String(TimeFrameArgument, $"{ToolArgs.SupportedTimeFrameNames} only.", required: true, allowedValues: Enum.GetNames<TimeFrame>())
         .String(EndDateArgument, ToolJson.InclusiveEndDateDescription)
-        .Integer(LookbackArgument, $"Stored bars through endDate, newest last. Default/max {_limits.MaxCandlesPerRequest}.", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
-        .Integer(WindowBarsArgument, $"Number of trailing bars to scan for candlestick patterns (1..{_limits.MaxOutputTailBars}). Default 1 (evaluates latest bar only).", defaultValue: 1, minimum: 1, maximum: _limits.MaxOutputTailBars)
+        .Integer(LookbackArgument, $"Stored bars through endDate, chronological.", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
+        .Integer(WindowBarsArgument, $"Trailing bars to scan for candlestick patterns. Default 1 (evaluates latest bar only).", defaultValue: 1, minimum: 1, maximum: _limits.MaxOutputTailBars)
         .Boolean(ExcludePatternBarsArgument, "Exclude pattern bars from local ATR/average-body volatility context. Default false.")
         .Boolean(RequireTrendContextArgument, "Require confirmed prior trend for reversal candlestick patterns to trigger. Default false.")
         .Boolean(SymbolResolver.AllowUnregisteredArgument, SymbolResolver.AllowUnregisteredStoredBarsDescription)

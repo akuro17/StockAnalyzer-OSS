@@ -27,8 +27,7 @@ internal sealed class CreateNoteTool : INotesWriteTool
     public string Name => "sa_create_note";
 
     public string Description =>
-        "Creates one Ticker Note. Hashtags and links come from the text (#tag). Pass your own noteId so a retry cannot create a duplicate. " +
-        "Writes notes.db only. " +
+        "Creates one Ticker Note. Hashtags and links come from the text (#tag). Pass your own noteId so a retry cannot create a duplicate. Writes notes.db only. " +
         ToolJson.DocLink(Name);
 
     public bool IsHeavy => false;
@@ -41,13 +40,10 @@ internal sealed class CreateNoteTool : INotesWriteTool
     public string? ExampleArgumentsJson =>
         "{\"noteId\":\"3f2b8c1e-5d4a-4e7f-9b6c-1a2d3e4f5a6b\",\"body\":\"Earnings preview #earnings\",\"relatedTicker\":\"7203-T\",\"catalystDate\":\"2026-12-18\"}";
 
-    public string InputSchemaJson => ToolSchema.Object()
-        .String(NoteWriteToolSupport.BodyArgument, "Note text, stored as given. #tag words become its hashtags.", required: true)
-        .String(NoteWriteToolSupport.NoteIdArgument, "Id for the new note (UUID). Recommended: repeating the same call then answers alreadyExists.")
-        .String(NoteWriteToolSupport.RelatedTickerArgument, "Related symbol of the ticker list.")
-        .String(NoteWriteToolSupport.CatalystDateArgument, $"Expected event date ({ToolJson.DateFormat}).")
-        .String(NoteWriteToolSupport.ChartAnchorDateArgument, $"Chart date the note is about ({ToolJson.DateFormat}).")
-        .String(NoteWriteToolSupport.ChartTimeFrameArgument, "Chart time frame the note is about.", allowedValues: NoteWriteToolSupport.TimeFrameNames)
+    public string InputSchemaJson => NoteWriteToolSupport.AddNoteMetadataFields(
+        ToolSchema.Object()
+            .String(NoteWriteToolSupport.BodyArgument, "Note text (#tag becomes hashtag).", required: true)
+            .String(NoteWriteToolSupport.NoteIdArgument, "Caller UUID for idempotent retry (alreadyExists)."))
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

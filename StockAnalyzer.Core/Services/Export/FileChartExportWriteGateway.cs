@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
@@ -74,6 +76,14 @@ public sealed class FileChartExportWriteGateway : IChartExportWriteGateway
             fileName,
             isManifest: false);
 
+        relativeKey = resolved.RelativeKey;
+        return File.Exists(resolved.FullPath);
+    }
+
+    /// <inheritdoc />
+    public bool TryPrecheckExistingImage(string? subdir, string fileName, ImageExportFormat format, out string relativeKey)
+    {
+        ChartExportResolvedPath resolved = ChartExportPathValidator.ResolveAndValidateTargetPath(_exportRootDir, subdir, fileName, format);
         relativeKey = resolved.RelativeKey;
         return File.Exists(resolved.FullPath);
     }
@@ -167,7 +177,21 @@ public sealed class FileChartExportWriteGateway : IChartExportWriteGateway
             fileName,
             isManifest: false);
 
-        // Phase 1 lock: acquire only the PNG target path gate (strictly non-nested with manifest gate).
+        return await VerifyExistingImageCoreAsync(resolved, ct).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<ChartExportImageVerificationResult> VerifyExistingImageAsync(
+        string? subdir, string fileName, ImageExportFormat format, CancellationToken ct = default)
+    {
+        ChartExportResolvedPath resolved = ChartExportPathValidator.ResolveAndValidateTargetPath(_exportRootDir, subdir, fileName, format);
+        return await VerifyExistingImageCoreAsync(resolved, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<ChartExportImageVerificationResult> VerifyExistingImageCoreAsync(
+        ChartExportResolvedPath resolved, CancellationToken ct)
+    {
+        // Phase 1 lock: acquire only the image target path gate (strictly non-nested with the manifest gate).
         using (await SerializedPathGate.AcquireAsync(resolved.FullPath, ct).ConfigureAwait(false))
         {
             ChartExportPathValidator.ValidateExistingPathBeforeWrite(
@@ -213,7 +237,119 @@ public sealed class FileChartExportWriteGateway : IChartExportWriteGateway
             request.FileName,
             isManifest: false);
 
-        // Phase 1 lock: acquire only the PNG target path gate (never nested with manifest gate).
+        return await WriteImageCoreAsync(resolved, request.PngBytes, request.Metadata, request.Overwrite, ct)
+            .ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<ChartExportImageWriteResult> WriteEncodedImageAsync(
+        string? subdir, string fileName, ChartEncodedImage image, bool overwrite, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        ct.ThrowIfCancellationRequested();
+        ChartExportResolvedPath resolved = ChartExportPathValidator.ResolveAndValidateTargetPath(
+            _exportRootDir, subdir, fileName, image.Format);
+        return await WriteImageCoreAsync(resolved, image.Bytes, null, overwrite, ct).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<ChartExportImageWriteResult> WriteEncodedImageWithMetadataAsync(
+        string? subdir, string fileName, ChartEncodedImage image, ChartImageMetadata metadata,
+        bool writeSidecar, bool overwrite, long maxEncodedBytes, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        ArgumentNullException.ThrowIfNull(metadata);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxEncodedBytes);
+        ct.ThrowIfCancellationRequested();
+        if (writeSidecar && image.Format != ImageExportFormat.Webp)
+        {
+            throw new ArgumentException("A chart image metadata sidecar is only available for WebP.", nameof(writeSidecar));
+        }
+
+        ChartExportResolvedPath resolved = ChartExportPathValidator.ResolveAndValidateTargetPath(
+            _exportRootDir, subdir, fileName, image.Format);
+        ReadOnlyMemory<byte> payload = PrepareEncodedMetadata(image, metadata);
+        if (payload.Length > maxEncodedBytes)
+        {
+            throw new InvalidOperationException("Chart image with embedded metadata exceeds its admitted output size.");
+        }
+
+        byte[]? sidecarBytes = null;
+        ChartExportResolvedPath? sidecar = null;
+        if (writeSidecar)
+        {
+            string imageSha256 = Convert.ToHexString(SHA256.HashData(image.Bytes.Span)).ToLowerInvariant();
+            string json = JsonSerializer.Serialize(new
+            {
+                imageKey = resolved.RelativeKey,
+                imageSha256,
+                metadata,
+            }, ManifestJsonOptions);
+            if (Encoding.UTF8.GetByteCount(json) > _maxManifestBytes)
+            {
+                throw new InvalidOperationException("Chart image metadata sidecar exceeds the existing JSON size limit.");
+            }
+
+            sidecarBytes = Encoding.UTF8.GetBytes(json);
+            // The name binds the sidecar to both actual image bytes and metadata, so a later overwrite
+            // or independent writer can never relabel an older sidecar.
+            string sidecarName = string.Concat(fileName, ".", ContentHash.OfText(json), ChartExportPathValidator.JsonExtension);
+            sidecar = ChartExportPathValidator.ResolveAndValidateTargetPath(_exportRootDir, subdir, sidecarName, isManifest: true);
+        }
+
+        ChartExportImageWriteResult result = await WriteImageCoreAsync(resolved, payload, null, overwrite, ct).ConfigureAwait(false);
+        if (result.Status != ChartExportWriteStatus.Succeeded || sidecar is not { } target || sidecarBytes is null)
+        {
+            return result;
+        }
+
+        // The image has already committed. Its result remains truthful even if the independent
+        // sidecar write fails or is cancelled; never try to roll back another writer's file.
+        try
+        {
+            using (await SerializedPathGate.AcquireAsync(target.FullPath, ct).ConfigureAwait(false))
+            {
+                ChartExportPathValidator.ValidateExistingPathBeforeWrite(
+                    target.NormalizedRoot, target.SubdirSegments, target.FullPath, target.RelativeKey);
+                bool created = await AtomicFileWriter.WriteAllBytesIfNotExistsAsync(target.FullPath, sidecarBytes, ct).ConfigureAwait(false);
+                if (!created)
+                {
+                    ChartExportPathValidator.ValidateTargetFilePath(target.FullPath, target.RelativeKey);
+                    var info = new FileInfo(target.FullPath);
+                    if (!info.Exists || info.Length != sidecarBytes.LongLength
+                        || !string.Equals(ContentHash.OfFile(target.FullPath),
+                            Convert.ToHexString(SHA256.HashData(sidecarBytes)).ToLowerInvariant(), StringComparison.Ordinal))
+                    {
+                        throw new IOException("Existing chart image metadata sidecar does not match its expected content.");
+                    }
+                }
+            }
+
+            return result with { MetadataSidecarRelativeKey = target.RelativeKey };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return result with { Reason = "Chart image was saved, but its metadata sidecar write was cancelled." };
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            return result with { Reason = "Chart image was saved, but its metadata sidecar could not be written." };
+        }
+    }
+
+    private static ReadOnlyMemory<byte> PrepareEncodedMetadata(ChartEncodedImage image, ChartImageMetadata metadata)
+        => image.Format switch
+        {
+            ImageExportFormat.Png => PngMetadataEncoder.InjectMetadata(image.Bytes.Span, metadata),
+            ImageExportFormat.Jpeg => JpegMetadataEncoder.InjectMetadata(image.Bytes.Span, metadata),
+            _ => image.Bytes,
+        };
+
+    private async Task<ChartExportImageWriteResult> WriteImageCoreAsync(
+        ChartExportResolvedPath resolved, ReadOnlyMemory<byte> payload, ChartImageMetadata? legacyPngMetadata,
+        bool overwrite, CancellationToken ct)
+    {
+        // Phase 1 lock: acquire only the image target path gate (never nested with the manifest gate).
         using (await SerializedPathGate.AcquireAsync(resolved.FullPath, ct).ConfigureAwait(false))
         {
             try
@@ -224,7 +360,7 @@ public sealed class FileChartExportWriteGateway : IChartExportWriteGateway
                     resolved.FullPath,
                     resolved.RelativeKey);
 
-                if (!request.Overwrite && File.Exists(resolved.FullPath))
+                if (!overwrite && File.Exists(resolved.FullPath))
                 {
                     return new ChartExportImageWriteResult
                     {
@@ -237,9 +373,9 @@ public sealed class FileChartExportWriteGateway : IChartExportWriteGateway
 
                 EnsureValidatedDirectoryHierarchy(resolved.NormalizedRoot, resolved.SubdirSegments);
 
-                ReadOnlyMemory<byte> finalPayload = PreparePngPayload(request.PngBytes, request.Metadata);
+                ReadOnlyMemory<byte> finalPayload = PreparePngPayload(payload, legacyPngMetadata);
 
-                if (request.Overwrite)
+                if (overwrite)
                 {
                     await AtomicFileWriter.WriteAllBytesAsync(resolved.FullPath, finalPayload, ct).ConfigureAwait(false);
                     return new ChartExportImageWriteResult

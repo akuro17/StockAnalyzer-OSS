@@ -55,18 +55,25 @@ public sealed class ToolsListBaselineTests
         using McpServerRuntime runtime = McpServerComposition.Create(McpTestSupport.EmptyDataConfiguration(_emptyRoot), new LogSink(new StringWriter()), enableExecution: enableExecution);
         await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
         string response = (await runtime.Dispatcher.DispatchAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""", CancellationToken.None))!;
+        // CMT06 authorizes exactly two typed properties on the named chart tools in this test-only copy.
+        response = McpCatalogContractTests.ProjectLegacyChartCatalog(response, expectRender: true, expectExport: false);
         // CPS02 authorizes exactly these two optional capability properties, not a blanket baseline regeneration.
         // Project them out to prove the original wire contract for every remaining byte/tool is still intact.
         JsonNode projection = JsonNode.Parse(response)!;
         JsonNode capability = projection["result"]!["tools"]!.AsArray()
             .Single(t => t!["name"]!.GetValue<string>() == "sa_get_capabilities")!;
         JsonObject input = capability["inputSchema"]!["properties"]!.AsObject();
-        Assert.Equal("boolean", input["includeExecutionContracts"]!["type"]!.GetValue<string>());
-        Assert.Equal("Execution contracts; default false.", input["includeExecutionContracts"]!["description"]!.GetValue<string>());
+        Assert.True(JsonNode.DeepEquals(
+            JsonNode.Parse("""{"type":"boolean","description":"Execution contracts; default false."}"""),
+            input["includeExecutionContracts"]));
+        Assert.DoesNotContain("includeExecutionContracts",
+            (capability["inputSchema"]!["required"]?.AsArray() ?? []).Select(node => node!.GetValue<string>()));
         Assert.True(input.Remove("includeExecutionContracts"));
         JsonObject output = capability["outputSchema"]!["properties"]!.AsObject();
-        Assert.Equal("object", output["executionContracts"]!["type"]!.GetValue<string>());
-        Assert.True(output["executionContracts"]!["additionalProperties"]!.GetValue<bool>());
+        Assert.True(JsonNode.DeepEquals(
+            JsonNode.Parse("""{"type":"object","additionalProperties":true}"""), output["executionContracts"]));
+        Assert.DoesNotContain("executionContracts",
+            (capability["outputSchema"]!["required"]?.AsArray() ?? []).Select(node => node!.GetValue<string>()));
         Assert.True(output.Remove("executionContracts"));
         response = projection.ToJsonString();
         using JsonDocument document = JsonDocument.Parse(response);

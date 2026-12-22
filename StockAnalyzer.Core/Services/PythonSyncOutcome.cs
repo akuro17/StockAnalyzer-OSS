@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.IO;
 using System.Diagnostics;
 using System.Globalization;
@@ -16,6 +17,7 @@ public sealed class PythonSyncRejectedException : Exception
 {
     public IReadOnlyList<string> RejectedSymbols { get; }
     public IReadOnlyList<string> GenerationFailures { get; }
+    public PythonSyncReceipt? Receipt { get; internal set; }
 
     internal PythonSyncRejectedException(IReadOnlyList<PythonSyncEntry> rejected, IReadOnlyList<string> generationFailures)
         : base("Invalid vendor data refused: " + string.Join("; ", rejected.Select(r =>
@@ -31,19 +33,70 @@ public sealed class PythonSyncRejectedException : Exception
 public sealed class PythonSyncOutcomeException : Exception
 {
     public PythonSyncOutcomeException(string message, Exception? inner = null) : base(message, inner) { }
+    public PythonSyncReceipt? Receipt { get; internal set; }
 }
 
-internal sealed record PythonSyncEntry(string Symbol, string Status, long InvalidCount, IReadOnlyList<string> Reasons);
+public enum PythonSyncSymbolState
+{
+    Published,
+    NoUpdate,
+    Protected,
+    RejectedInvalidVendorData,
+    MetadataOnly,
+    NothingToDo,
+    AcquisitionIncomplete,
+    Unknown,
+}
+
+public enum PythonSyncRateLimitKind { Until, WorkerLifetime, Unknown }
+public enum PythonSyncGenerationState { NotPerformed, Completed, Failed }
+
+/// <summary>A reference from the detecting worker; neither permission nor a guarantee of success.</summary>
+public sealed record PythonSyncRateLimit(PythonSyncRateLimitKind Kind, DateTimeOffset? NotBeforeUtc);
+
+public sealed record PythonSyncSymbolReceipt(string Symbol, PythonSyncSymbolState State, long InvalidCount,
+    ImmutableArray<string> RejectionReasons, PythonSyncRateLimit? RateLimit);
+
+/// <summary>Only this invocation. An unobserved outcome never certifies absence of a Daily file change.</summary>
+public sealed record PythonSyncReceipt(bool TerminalReportVerified, ImmutableArray<PythonSyncSymbolReceipt> Symbols,
+    PythonSyncGenerationState DerivedTimeFrames)
+{
+    internal static PythonSyncReceipt Unknown(IReadOnlyList<string> targets) => new(false,
+        targets.Select(t => new PythonSyncSymbolReceipt(t, PythonSyncSymbolState.Unknown, 0, [], null)).ToImmutableArray(),
+        PythonSyncGenerationState.NotPerformed);
+}
+
+internal sealed record PythonSyncEntry(string Symbol, string Status, long InvalidCount, IReadOnlyList<string> Reasons)
+{
+    internal PythonSyncRateLimit? RateLimit { get; init; }
+}
 
 internal sealed record PythonSyncReport(IReadOnlyList<PythonSyncEntry> Results)
 {
+    internal int Version { get; init; } = PythonSyncOutcome.LegacyVersion;
     internal bool HasRejections => Results.Any(r => r.Status == PythonSyncOutcome.Rejected);
+    internal bool HasUnfinished => Results.Any(r => r.Status is PythonSyncOutcome.Incomplete or PythonSyncOutcome.Unknown);
+
+    internal PythonSyncReceipt? ToReceipt(PythonSyncGenerationState generation) =>
+        Version != PythonSyncOutcome.ReceiptVersion ? null : new(true, Results.Select(entry =>
+            new PythonSyncSymbolReceipt(entry.Symbol, Enum.Parse<PythonSyncSymbolState>(entry.Status),
+                entry.InvalidCount, entry.Reasons.ToImmutableArray(), entry.RateLimit)).ToImmutableArray(), generation);
 }
 
 /// <summary>Strict consumer of the invocation-owned Python terminal report, never of stdout/logs.</summary>
 internal static class PythonSyncOutcome
 {
     internal const string Rejected = "RejectedInvalidVendorData";
+    internal const string Incomplete = "AcquisitionIncomplete";
+    internal const string Unknown = "Unknown";
+    internal const int LegacyVersion = 1;
+    internal const int ReceiptVersion = 2;
+    private const string UtcWireSample = "2000-01-01T00:00:00Z";
+    private const string UtcWireFormat = "yyyy-MM-dd'T'HH:mm:ss'Z'";
+    private static readonly string[] RateLimitKinds = { "until", "workerLifetime", "unknown" };
+    // Mirror sync_outcome: one fixed resume object per target, or the shorter null.
+    private static readonly long V2ResumeBytes = ""","rateLimit":{"kind":"","notBeforeUtc":""}""".Length
+        + RateLimitKinds.Max(kind => kind.Length) + UtcWireSample.Length;
     private const string Schema = "stockanalyzer.daily-sync";
     private static readonly string[] Statuses = { "Published", "NoUpdate", Rejected, "Protected", "MetadataOnly", "NothingToDo" };
     private static readonly string[] Reasons = { "HighBelowLow", "HighBelowOpen", "HighBelowClose", "LowAboveOpen", "LowAboveClose",
@@ -149,20 +202,28 @@ internal static class PythonSyncOutcome
         invocationDirectory.Delete(recursive: true);
     }
 
-    internal static PythonSyncReport Read(string path, string invocation, IReadOnlyList<string> targets, int exitCode, bool dailyEnabled)
+    internal static long ReportBound(int targetCount, int version) => checked(256L + targetCount
+        * (512L + 12L * TickerSymbolLimits.FileSafetyMaxLength + Reasons.Sum(r => r.Length + 3)
+            + (version == ReceiptVersion ? V2ResumeBytes : 0)));
+
+    internal static PythonSyncReport Read(string path, string invocation, IReadOnlyList<string> targets, int exitCode, bool dailyEnabled,
+        int version = LegacyVersion)
     {
         try
         {
             // Same grammar bound as sync_outcome.py; scales with the actual validated target cardinality.
-            long bound = checked(256L + targets.Count * (512L + 12L * TickerSymbolLimits.FileSafetyMaxLength + Reasons.Sum(r => r.Length + 3)));
+            long bound = ReportBound(targets.Count, version);
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             if (stream.Length > bound) throw new FormatException("Oversized report");
             using var document = JsonDocument.Parse(stream);
-            return Validate(document.RootElement, invocation, targets, exitCode, dailyEnabled);
+            return Validate(document.RootElement, invocation, targets, exitCode, dailyEnabled, version);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or FormatException or InvalidOperationException or KeyNotFoundException or OverflowException)
         {
-            throw new PythonSyncOutcomeException("Update pipeline terminal result is missing or invalid; no derived files were generated and the attempt will not be replayed.", e);
+            throw new PythonSyncOutcomeException("Update pipeline terminal result is missing or invalid; no derived files were generated and the attempt will not be replayed.", e)
+            {
+                Receipt = version == ReceiptVersion ? PythonSyncReceipt.Unknown(targets) : null,
+            };
         }
     }
 
@@ -181,10 +242,12 @@ internal static class PythonSyncOutcome
         return value.EnumerateArray().Select(v => v.GetString() ?? throw new FormatException("Null string")).ToArray();
     }
 
-    internal static PythonSyncReport Validate(JsonElement root, string invocation, IReadOnlyList<string> targets, int exitCode, bool dailyEnabled)
+    internal static PythonSyncReport Validate(JsonElement root, string invocation, IReadOnlyList<string> targets, int exitCode, bool dailyEnabled,
+        int version = LegacyVersion)
     {
         Properties(root, "schema", "version", "invocation", "complete", "targets", "results");
-        if (root.GetProperty("schema").GetString() != Schema || root.GetProperty("version").GetInt32() != 1
+        if (version is not (LegacyVersion or ReceiptVersion) || root.GetProperty("schema").GetString() != Schema
+            || root.GetProperty("version").GetInt32() != version
             || string.IsNullOrEmpty(invocation) || root.GetProperty("invocation").GetString() != invocation
             || root.GetProperty("complete").ValueKind != JsonValueKind.True
             || !Strings(root.GetProperty("targets")).SequenceEqual(targets, StringComparer.Ordinal)
@@ -196,21 +259,43 @@ internal static class PythonSyncOutcome
         int index = 0;
         foreach (var item in array.EnumerateArray())
         {
-            Properties(item, "symbol", "status", "invalidCount", "reasons");
+            if (version == ReceiptVersion) Properties(item, "symbol", "status", "invalidCount", "reasons", "rateLimit");
+            else Properties(item, "symbol", "status", "invalidCount", "reasons");
             string symbol = item.GetProperty("symbol").GetString() ?? string.Empty;
             string status = item.GetProperty("status").GetString() ?? string.Empty;
             long count = item.GetProperty("invalidCount").GetInt64();
             string[] reasons = Strings(item.GetProperty("reasons"));
             bool rejected = status == Rejected;
-            if (symbol != targets[index++] || !Statuses.Contains(status, StringComparer.Ordinal) || count < 0
+            bool known = Statuses.Contains(status, StringComparer.Ordinal) || (version == ReceiptVersion && status is Incomplete or Unknown);
+            if (symbol != targets[index++] || !known || count < 0
                 || rejected != (count > 0) || rejected != (reasons.Length > 0)
                 || reasons.Any(r => !Reasons.Contains(r, StringComparer.Ordinal)) || reasons.Distinct(StringComparer.Ordinal).Count() != reasons.Length
-                || (dailyEnabled ? status is "MetadataOnly" or "NothingToDo" : status is "Published" or "NoUpdate" || rejected))
+                || (dailyEnabled ? status is "MetadataOnly" or "NothingToDo" : status is "Published" or "NoUpdate" or Incomplete || rejected))
                 throw new FormatException("Impossible symbol outcome");
-            results.Add(new PythonSyncEntry(symbol, status, count, reasons));
+            PythonSyncRateLimit? rateLimit = version == ReceiptVersion ? ReadRateLimit(item.GetProperty("rateLimit"), status) : null;
+            results.Add(new PythonSyncEntry(symbol, status, count, reasons) { RateLimit = rateLimit });
         }
-        var report = new PythonSyncReport(results);
-        if (exitCode != (report.HasRejections ? 1 : 0)) throw new FormatException("Exit/outcome mismatch");
+        var report = new PythonSyncReport(results) { Version = version };
+        if (exitCode != (report.HasRejections || report.HasUnfinished ? 1 : 0)) throw new FormatException("Exit/outcome mismatch");
         return report;
+    }
+
+    private static PythonSyncRateLimit? ReadRateLimit(JsonElement value, string status)
+    {
+        if (value.ValueKind == JsonValueKind.Null) return null;
+        if (status != Incomplete) throw new FormatException("Rate-limit diagnostics require confirmed incomplete acquisition");
+        Properties(value, "kind", "notBeforeUtc");
+        string? kind = value.GetProperty("kind").GetString();
+        JsonElement date = value.GetProperty("notBeforeUtc");
+        if (kind == RateLimitKinds[0] && date.ValueKind == JsonValueKind.String && date.GetString() is { } timestamp
+            && timestamp.Length == UtcWireSample.Length && DateTimeOffset.TryParseExact(timestamp, UtcWireFormat,
+                CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var utc))
+            return new(PythonSyncRateLimitKind.Until, utc);
+        if (date.ValueKind == JsonValueKind.Null)
+        {
+            if (kind == RateLimitKinds[1]) return new(PythonSyncRateLimitKind.WorkerLifetime, null);
+            if (kind == RateLimitKinds[2]) return new(PythonSyncRateLimitKind.Unknown, null);
+        }
+        throw new FormatException("Invalid rate-limit diagnostic");
     }
 }

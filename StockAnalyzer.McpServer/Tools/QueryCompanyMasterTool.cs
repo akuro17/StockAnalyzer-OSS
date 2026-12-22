@@ -37,11 +37,11 @@ internal sealed class QueryCompanyMasterTool : IMcpTool
         .String(MarketArgument, "Market segment filter (e.g. Prime).")
         .String(Sector33Argument, "33-sector filter.")
         .String(Sector17Argument, "17-sector filter.")
-        .Integer(FiscalMonthArgument, "Fiscal year-end month (1..12).", minimum: 1, maximum: 12)
+        .Integer(FiscalMonthArgument, "Fiscal year-end month.", minimum: 1, maximum: 12)
         .String(AccountingStandardArgument, "Accounting standard filter (e.g. JGAAP, IFRS, USGAAP).")
         .Boolean(IsStockArgument, "Domestic stock flag.")
-        .Integer(LimitArgument, $"Maximum rows to return (1..{CompanyMasterSource.MaxLimit}). Default {CompanyMasterSource.DefaultLimit}.", defaultValue: CompanyMasterSource.DefaultLimit, minimum: 1, maximum: CompanyMasterSource.MaxLimit)
-        .Integer(OffsetArgument, "0-based paging offset. Default 0.", defaultValue: 0, minimum: 0)
+        .Integer(LimitArgument, $"Maximum rows to return.", defaultValue: CompanyMasterSource.DefaultLimit, minimum: 1, maximum: CompanyMasterSource.MaxLimit)
+        .Integer(OffsetArgument, "0-based paging offset.", defaultValue: 0, minimum: 0)
         .Build();
 
     public Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

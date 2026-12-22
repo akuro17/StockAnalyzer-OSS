@@ -280,7 +280,7 @@ public class UserStrategyMetadataRepository
             _ => new UserStrategyItem { Notes = notes },
             (_, current) => current with { Notes = notes });
         // Persist before notifying: a subscriber that throws must not leave the in-memory value ahead of the disk.
-        SchedulePersist(key, updated);
+        SchedulePersist(key, updated, notesOnly: true);
         StrategyChanged?.Invoke(fileStem);
     }
 
@@ -288,6 +288,7 @@ public class UserStrategyMetadataRepository
     private sealed class PersistSlot
     {
         public UserStrategyItem? Pending;
+        public bool NotesOnly;
         public bool Running;
     }
 
@@ -298,12 +299,14 @@ public class UserStrategyMetadataRepository
     /// write runs, newer items replace the pending one, so the file always ends with the newest item. Independent
     /// fire-and-forget writes used to race for the DuckDB lock, so an older item could land after a newer one.
     /// </summary>
-    private void SchedulePersist(string ticker, UserStrategyItem item)
+    private void SchedulePersist(string ticker, UserStrategyItem item, bool notesOnly = false)
     {
         var slot = _persistSlots.GetOrAdd(ticker, _ => new PersistSlot());
         bool startDrain;
         lock (slot)
         {
+            // A Notes write that coalesces with a waiting strategy edit must carry both intents.
+            slot.NotesOnly = notesOnly && (slot.Pending is null || slot.NotesOnly);
             slot.Pending = item;
             startDrain = !slot.Running;
             slot.Running = true;
@@ -320,9 +323,11 @@ public class UserStrategyMetadataRepository
         while (true)
         {
             UserStrategyItem? item;
+            bool notesOnly;
             lock (slot)
             {
                 item = slot.Pending;
+                notesOnly = slot.NotesOnly;
                 slot.Pending = null;
                 if (item is null)
                 {
@@ -334,7 +339,11 @@ public class UserStrategyMetadataRepository
             try
             {
                 var provider = MarketDataProvider;
-                if (provider != null)
+                if (provider != null && notesOnly)
+                {
+                    await provider.SaveNotesOnlyAsync(ticker, item.Notes);
+                }
+                else if (provider != null)
                 {
                     await provider.SaveStrategyMetadataAsync(ticker, item.Long, item.ExitLong, item.StopLossLong, item.Short, item.ExitShort, item.StopLossShort, item.Notes,
                         item.IsLong, item.IsTPLong, item.IsSLLong, item.IsShort, item.IsTPShort, item.IsSLShort, item.Reminder);

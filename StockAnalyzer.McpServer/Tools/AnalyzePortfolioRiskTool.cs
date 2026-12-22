@@ -52,10 +52,10 @@ internal sealed class AnalyzePortfolioRiskTool : IMcpTool
     public string? ExampleArgumentsJson => "{\"baseCurrency\":\"JPY\",\"lookbackBars\":250,\"confidenceLevel\":0.95}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .String(BaseCurrencyArgument, "ISO 4217 code of the currency the exposures are measured in. Default JPY.")
-        .Integer(LookbackArgument, $"Daily bars the returns are taken from, newest last. Default {_limits.DefaultCandleCount}, maximum {_limits.MaxCandlesPerRequest}.", defaultValue: _limits.DefaultCandleCount, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
+        .String(BaseCurrencyArgument, "ISO 4217 currency for exposures. Default JPY.")
+        .Integer(LookbackArgument, $"Daily bars the returns are taken from, newest last.", defaultValue: _limits.DefaultCandleCount, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
         .Number(ConfidenceArgument, $"Confidence level of the value at risk, from {PortfolioRiskCalculator.MinConfidenceLevel} to {PortfolioRiskCalculator.MaxConfidenceLevel}. Default {DefaultConfidenceLevel}.")
-        .String(BenchmarkArgument, "Optional benchmark symbol; adds the portfolio beta.")
+        .String(BenchmarkArgument, "Benchmark symbol; adds the portfolio beta.")
         .Integer(SeriesOutputOptions.DecimalPlacesArgument, SeriesOutputOptions.DecimalPlacesDescription("every exposure, risk figure, weight and volatility (confidenceLevel is echoed as sent)", _compactDefaults), defaultValue: _compactDefaults ? SeriesOutputOptions.DefaultCompactDecimalPlaces : null, minimum: 0, maximum: SeriesOutputOptions.MaxDecimalPlaces)
         .Build();
 

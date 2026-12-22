@@ -8,6 +8,12 @@ Finds the symbols whose latest bar meets a condition, with the application's own
 
 `storeResult: true` publishes the complete matched symbol order on successful response acceptance; inline limits do not truncate it. Same-run rank detail may be retained separately. Check `rowsAvailable` via [`sa_list_result_handles`](sa_list_result_handles.md) and replay saved pages with [`sa_get_result_page`](sa_get_result_page.md).
 
+## Filed relative filters
+
+The 39 Filed relative columns are available in the explicit Screener catalog and the inline conditionTree on this tool only. They are not admitted in stored templates, template building, standalone condition validation or ticker filtering. Use the Percentile, Quartile, or Sector Z of a supported Filed ratio or rate, for example `{"column":"Filed Current Ratio Percentile","fiscalOffset":1}`. `fiscalOffset` is an integer 0..19 (default 0). Populations are separate per metric and fiscal year; matching and output limits do not change a rank. The score uses the original Filed value available on the current local evaluation day. An unavailable Filed value is not a zero.
+
+These filters require bar `offset` 0 and reject an explicit `asOfDate`. Do not use them as `sortBy`; sort by the underlying numeric Filed column if needed. `includeMatchedValues` shows the same scores used to filter. Original Filed columns still accept their existing date and sort options.
+
 ## Historical universe
 
 - For current discovery, call [`sa_search_tickers`](sa_search_tickers.md) with `storeResult: true` and pass its `resultId` as `symbolsFromResultId`.
@@ -80,3 +86,12 @@ Minimal `Rising` leaf example (`bars` replaces `right`):
 - `LIMIT_EXCEEDED`: Requested count, window, symbol list, or estimated response tokens exceeded server bounds.
 - `SYMBOL_NOT_FOUND`: Symbol has no stored market data (or is unregistered when allowUnregistered is false).
 - `TEMPLATE_NOT_FOUND`: No saved template matches the given templateType and templateId.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/resultOffset/description`: 0-based offset in symbolsFromResultId. Default 0.
+- `/inputSchema/properties/resultLimit/description`: Max symbols from symbolsFromResultId (1..500).
+- `/inputSchema/properties/asOfDate/description`: Evaluation date (yyyy-MM-dd, inclusive): each symbol is evaluated on its last bar on or before it. Default: the latest stored bar. Columns other than those read from the bars are refused with it.
+- `/inputSchema/properties/maxReturnedMatches/description`: Matched symbols returned. Default/max 200.

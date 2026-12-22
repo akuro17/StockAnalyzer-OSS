@@ -25,8 +25,13 @@ internal static class BacktestAdvisory
 
     public const string OpenPositionUnresolvedCode = "OPEN_POSITION_UNRESOLVED";
 
-    public static string ForOpenPositionUnresolved()
-        => $"{OpenPositionUnresolvedCode}: The run ends with a position in the market, but its fills do not show exactly one unmatched entry fill, so openPosition is omitted; report.totalPnL still includes the position's mark-to-market.";
+    public static string ForOpenPositionUnresolved(string reason)
+        => reason switch
+        {
+            BacktestOpenPosition.UnmatchedEntryCount => $"{OpenPositionUnresolvedCode}: The run ends with a position in the market, but its fills do not show exactly one unmatched entry fill, so openPosition is omitted; report.totalPnL still includes the position's mark-to-market.",
+            BacktestOpenPosition.EntrySideMarketValueMismatch => $"{OpenPositionUnresolvedCode}: The run ends with a position in the market, but the side of the final entry fill does not match the sign of the final market value, so openPosition is omitted; report.totalPnL still includes the position's mark-to-market.",
+            _ => throw new ArgumentOutOfRangeException(nameof(reason)),
+        };
 
     public const string LowTradeCountCode = "LOW_TRADE_COUNT";
     public const string StopLossNeverExitedCode = "STOP_LOSS_NEVER_EXITED";

@@ -1,5 +1,8 @@
 using StockAnalyzer.Core.ReadOnly.SharedData;
 using System.Text;
+using System.Text.Json;
+using StockAnalyzer.Core.Models.Portfolio;
+using StockAnalyzer.Core.Models.Settings;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -10,10 +13,12 @@ using StockAnalyzer.Core.Discussion;
 using StockAnalyzer.Core.Execution;
 using StockAnalyzer.Core.Interfaces;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.Drawing;
 using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Templates;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services;
+using StockAnalyzer.Core.Services.Drawing;
 using StockAnalyzer.Core.Services.Export;
 using StockAnalyzer.Core.Services.Notes;
 using StockAnalyzer.Core.Services.ReinforcementLearning;
@@ -95,15 +100,13 @@ internal static class McpServerComposition
     {
         var builder = new ConfigurationBuilder()
             .SetBasePath(baseDirectory)
-            .Add(new McpLimitsSnapshot.AppSettingsConfigurationSource { Path = ConfigurationFileName, Optional = true, ReloadOnChange = false });
+            .Add(MarketRateJsonSource(ConfigurationFileName));
 
         string userSettingsPath = userSettingsPathOverride
             ?? PathDiscovery.ResolveConfigPathWithoutCreating(Core.Models.Settings.McpServerSettings.UserConfigFileName);
         if (File.Exists(userSettingsPath))
         {
-            IConfigurationRoot userConfig = new ConfigurationBuilder()
-                .AddJsonFile(userSettingsPath, optional: true, reloadOnChange: false)
-                .Build();
+            IConfigurationRoot userConfig = BuildSettings(new ConfigurationBuilder().Add(MarketRateJsonSource(userSettingsPath)));
 
             var allowedEntries = userConfig.AsEnumerable()
                 .Where(entry => entry.Value is not null && IsAllowedUserMcpSettingKey(entry.Key))
@@ -115,7 +118,126 @@ internal static class McpServerComposition
             }
         }
 
-        return builder.Build();
+        return BuildSettings(builder);
+    }
+
+    private static IConfigurationRoot BuildSettings(IConfigurationBuilder builder)
+    {
+        try
+        {
+            return builder.Build();
+        }
+        catch (InvalidDataException error) when (error.InnerException is PortfolioMarketRateSettingsException marketRates)
+        {
+            // FileConfigurationProvider wraps errors raised while loading its stream.
+            throw marketRates;
+        }
+    }
+
+    private static McpLimitsSnapshot.AppSettingsConfigurationSource MarketRateJsonSource(string path)
+    {
+        var source = new McpLimitsSnapshot.AppSettingsConfigurationSource
+        {
+            Path = path,
+            Optional = true,
+            ReloadOnChange = false,
+            ValidateJson = stream => ValidateAdditionalMarketRateKeys(stream, Path.GetFileName(path)),
+        };
+        // Preserve AddJsonFile's resolution of absolute user-settings paths outside the executable directory.
+        source.ResolveFileProvider();
+        return source;
+    }
+
+    private const string AdditionalMarketRatesPath =
+        $"{PortfolioMarketRateSettings.SectionName}:{nameof(PortfolioMarketRateSettings.AdditionalPairs)}";
+
+    private static void ValidateAdditionalMarketRateKeys(Stream stream, string provider)
+    {
+        // Inspect each provider's original names before JsonConfigurationProvider flattens them.
+        // Compare separately per file; overlaying a key from another file is allowed.
+        JsonDocument document;
+        try
+        {
+            using var reader = new StreamReader(stream, leaveOpen: true);
+            document = JsonDocument.Parse(reader.ReadToEnd(), new JsonDocumentOptions
+            {
+                AllowTrailingCommas = true,
+                CommentHandling = JsonCommentHandling.Skip,
+            });
+        }
+        catch (JsonException)
+        {
+            return; // The existing provider owns general JSON syntax diagnostics.
+        }
+
+        using (document)
+        {
+            var spellings = new Dictionary<CurrencyCode, string>();
+            var declarations = new HashSet<CurrencyCode>();
+            var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            Walk(document.RootElement, string.Empty);
+
+            void Walk(JsonElement parent, string prefix)
+            {
+                if (parent.ValueKind != JsonValueKind.Object)
+                    return;
+
+                foreach (JsonProperty property in parent.EnumerateObject())
+                {
+                    string path = prefix.Length == 0 ? property.Name : $"{prefix}:{property.Name}";
+                    if (path.StartsWith($"{AdditionalMarketRatesPath}:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (AdditionalMarketRatesPath.Equals(prefix, StringComparison.OrdinalIgnoreCase))
+                            ReadAdditionalCurrency(property.Name, provider);
+                        ReadOnlySpan<char> tail = path.AsSpan(AdditionalMarketRatesPath.Length + 1);
+                        int separator = tail.IndexOf(':');
+                        string raw = (separator < 0 ? tail : tail[..separator]).ToString();
+                        CurrencyCode currency = ReadAdditionalCurrency(raw, provider);
+                        if ((spellings.TryGetValue(currency, out string? first) && !string.Equals(first, raw, StringComparison.Ordinal))
+                            || (separator < 0 && !declarations.Add(currency))
+                            || !paths.Add(path))
+                        {
+                            throw new PortfolioMarketRateSettingsException(
+                                $"{AdditionalMarketRatesPath}:{raw} is duplicated in {provider} (at {path}).");
+                        }
+
+                        spellings.TryAdd(currency, raw);
+                    }
+                    else if (!AdditionalMarketRatesPath.Equals(path, StringComparison.OrdinalIgnoreCase)
+                             && !AdditionalMarketRatesPath.StartsWith($"{path}:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (AdditionalMarketRatesPath.Equals(path, StringComparison.OrdinalIgnoreCase)
+                        && property.Value.ValueKind is not JsonValueKind.Object)
+                    {
+                        throw new PortfolioMarketRateSettingsException($"{AdditionalMarketRatesPath} in {provider} must be a currency-keyed object.");
+                    }
+
+                    Walk(property.Value, path);
+                }
+            }
+        }
+    }
+
+    private static CurrencyCode ReadAdditionalCurrency(string raw, string? provider = null)
+    {
+        string where = provider is null ? string.Empty : $" in {provider}";
+        if (raw.Length != 3 || raw.Any(c => !char.IsAsciiLetter(c)))
+        {
+            throw new PortfolioMarketRateSettingsException(
+                $"{AdditionalMarketRatesPath}:{raw}{where} must be an unpadded three-letter ASCII currency code.");
+        }
+
+        var currency = new CurrencyCode(raw);
+        if (currency == CurrencyCode.USD || currency == CurrencyCode.JPY || currency == CurrencyCode.EUR)
+        {
+            throw new PortfolioMarketRateSettingsException(
+                $"{AdditionalMarketRatesPath}:{raw}{where} is not allowed; USD requires no pair and JPY/EUR already have built-in entries.");
+        }
+
+        return currency;
     }
 
     internal static bool IsAllowedUserMcpSettingKey(string key)
@@ -174,22 +296,35 @@ internal static class McpServerComposition
     private static Core.Models.Settings.PortfolioMarketRateSettings ReadMarketRateSettings(IConfiguration configuration)
     {
         var defaults = new Core.Models.Settings.PortfolioMarketRateSettings();
-        IConfigurationSection section = configuration.GetSection(Core.Models.Settings.PortfolioMarketRateSettings.SectionName);
+        IConfigurationSection section = configuration.GetSection(PortfolioMarketRateSettings.SectionName);
+        IConfigurationSection additions = section.GetSection(nameof(PortfolioMarketRateSettings.AdditionalPairs));
+        var additionalPairs = new Dictionary<CurrencyCode, PortfolioMarketRatePairSettings>();
+        foreach (IConfigurationSection pair in additions.GetChildren())
+        {
+            CurrencyCode currency = ReadAdditionalCurrency(pair.Key);
+            if (additionalPairs.ContainsKey(currency))
+            {
+                throw new PortfolioMarketRateSettingsException($"{pair.Path} is duplicated after currency normalization.");
+            }
+            additionalPairs.Add(currency, ReadMarketRatePair(additions, pair.Key, defaults: null));
+        }
+
         return new Core.Models.Settings.PortfolioMarketRateSettings
         {
             Jpy = ReadMarketRatePair(section, nameof(Core.Models.Settings.PortfolioMarketRateSettings.Jpy), defaults.Jpy),
             Eur = ReadMarketRatePair(section, nameof(Core.Models.Settings.PortfolioMarketRateSettings.Eur), defaults.Eur),
+            AdditionalPairs = additionalPairs,
         };
     }
 
     private static Core.Models.Settings.PortfolioMarketRatePairSettings ReadMarketRatePair(
         IConfigurationSection parent,
         string pairName,
-        Core.Models.Settings.PortfolioMarketRatePairSettings defaults)
+        Core.Models.Settings.PortfolioMarketRatePairSettings? defaults)
     {
-        string pairPrefix = $"{Core.Models.Settings.PortfolioMarketRateSettings.SectionName}:{pairName}";
         IConfigurationSection pairSection = parent.GetSection(pairName);
-        if (!pairSection.Exists())
+        string pairPrefix = pairSection.Path;
+        if (!pairSection.Exists() && defaults is not null)
         {
             return new Core.Models.Settings.PortfolioMarketRatePairSettings
             {
@@ -199,18 +334,21 @@ internal static class McpServerComposition
         }
 
         IConfigurationSection symbolSection = pairSection.GetSection(nameof(Core.Models.Settings.PortfolioMarketRatePairSettings.Symbol));
-        string rawSymbol = symbolSection.Exists() ? (symbolSection.Value ?? string.Empty) : defaults.Symbol;
+        string rawSymbol = (symbolSection.Exists() ? symbolSection.Value : defaults?.Symbol) ?? string.Empty;
         if (!TickerSymbol.TryCanonicalizeNonSynthetic(rawSymbol, out string canonicalSymbol))
         {
             throw new PortfolioMarketRateSettingsException(
                 $"{pairPrefix}:{nameof(Core.Models.Settings.PortfolioMarketRatePairSettings.Symbol)} must be a well-formed non-synthetic ticker symbol.");
         }
 
-        Core.Models.Settings.PortfolioFxQuoteDirection direction = defaults.Direction;
+        Core.Models.Settings.PortfolioFxQuoteDirection direction = defaults?.Direction ?? default;
         IConfigurationSection directionSection = pairSection.GetSection(nameof(Core.Models.Settings.PortfolioMarketRatePairSettings.Direction));
-        if (directionSection.Exists())
+        if (directionSection.Exists() || defaults is null)
         {
-            if (string.IsNullOrWhiteSpace(directionSection.Value))
+            string? rawDirection = directionSection.Value;
+            // Enum binding also accepts comma-separated enum names and combines their bits.
+            // Additional pairs require one explicit value; keep the legacy Jpy/Eur binder unchanged.
+            if (string.IsNullOrWhiteSpace(rawDirection) || (defaults is null && rawDirection.Contains(',')))
             {
                 throw new PortfolioMarketRateSettingsException(
                     $"{pairPrefix}:{nameof(Core.Models.Settings.PortfolioMarketRatePairSettings.Direction)} must be {nameof(Core.Models.Settings.PortfolioFxQuoteDirection.CurrencyPerUsd)} or {nameof(Core.Models.Settings.PortfolioFxQuoteDirection.UsdPerCurrency)}.");
@@ -307,7 +445,10 @@ internal static class McpServerComposition
         bool enableChartExport = false,
         IChartExportWriteGateway? chartExportWriteGateway = null,
         string? chartExportsDirectory = null,
-        INoteQueryService? noteQueryService = null)
+        INoteQueryService? noteQueryService = null,
+        bool enableDrawingsWrite = false,
+        IAiDrawingWriteService? aiDrawingWriteService = null,
+        string? aiDrawingsDirectory = null)
     {
         McpLimits limits = configuration.GetSection(McpLimits.SectionName).Get<McpLimits>() ?? new McpLimits();
         McpLimitsSnapshot limitSnapshot = McpLimitsSnapshot.Create(limits, configuration);
@@ -437,7 +578,9 @@ internal static class McpServerComposition
 
         // The saved drawing file is read under the byte limit of the contract (the registration of the Core library has the library default).
         // A factory, as the library registration is: the folder is resolved when the source is first needed, not while the composition is built.
-        collection.Replace(ServiceDescriptor.Singleton<IReadOnlyDrawingDocumentSource>(_ => drawingSource ?? FileReadOnlyDrawingDocumentSource.ForApplicationData(limits.MaxDrawingFileBytes)));
+        collection.Replace(ServiceDescriptor.Singleton<IReadOnlyDrawingDocumentSource>(sp => drawingSource ?? FileReadOnlyDrawingDocumentSource.ForApplicationData(
+            limits.MaxDrawingFileBytes,
+            sp.GetRequiredService<ISymbolLookupSnapshotProvider>())));
 
         if (noteSource is not null)
         {
@@ -517,8 +660,10 @@ internal static class McpServerComposition
 
             var capabilitiesTool = new GetCapabilitiesTool(catalog, screenerCatalog, executionSettings, compactDefaults, limitSnapshot,
                 () => new McpExecutionContractSnapshot(limits,
-                    services.GetRequiredService<IPerformanceProfileService>(),
-                    services.GetRequiredService<IResourceBudgetCoordinator>()));
+                    () => services.GetRequiredService<IPerformanceProfileService>(),
+                    () => services.GetRequiredService<IResourceBudgetCoordinator>(),
+                    () => McpExecutionContractSnapshot.ObserveHost(
+                        services.GetService<IPerformanceProfileService>(), services.GetService<IResourceBudgetCoordinator>())));
             var dataIdentity = new InstanceDataIdentity(gateway, marketData.DailyDataPath);
             var settingsTool = new GetSettingsTool(settings, dataIdentity);
             var modelRegistry = services.GetService<IRlModelGenerationRegistry>() as ReadOnlyModelGenerationRegistry ?? new ReadOnlyModelGenerationRegistry();
@@ -593,7 +738,7 @@ internal static class McpServerComposition
                     resultHandles),
                 new CalculateReverseWatchTool(gateway, symbols, limits),
                 new CalculateChartSeriesTool(gateway, symbols, limits, compactDefaults),
-                new RenderChartImageTool(gateway, symbols, catalog, indicatorBinder, new IndicatorChainPlan(factory), limits, services.GetRequiredService<IReadOnlyDrawingDocumentSource>(), compactDefaults, services.GetRequiredService<IReadOnlyChartAppearanceSource>()),
+                new RenderChartImageTool(gateway, symbols, catalog, indicatorBinder, new IndicatorChainPlan(factory), limits, services.GetRequiredService<IReadOnlyDrawingDocumentSource>(), compactDefaults, services.GetRequiredService<IReadOnlyChartAppearanceSource>(), services.GetRequiredService<IResourceBudgetCoordinator>()),
                 new RenderSankeyImageTool(limits, services.GetRequiredService<IReadOnlyChartAppearanceSource>()),
                 new CalculateVolumeProfileTool(gateway, symbols, limits, compactDefaults),
                 new AnalyzeMarketStructureTool(gateway, symbols, limits),
@@ -624,6 +769,7 @@ internal static class McpServerComposition
                 new AnalyzePairSpreadTool(gateway, limits, compactDefaults),
                 new BacktestPairStrategyTool(gateway, limits, compactDefaults),
                 new EvaluatePairRisksTool(gateway, limits, compactDefaults),
+                new AnalyzeMultivariateStatArbTool(gateway, limits, compactDefaults),
                 new ListEdinetFilingsTool(services.GetRequiredService<EdinetManifestSource>()),
                 new QueryCompanyMasterTool(services.GetRequiredService<CompanyMasterSource>()),
                 new ListIndexConstituentsTool(new IndexConstituentsSource(sharedDataResolver)),
@@ -659,7 +805,7 @@ internal static class McpServerComposition
             }
 
             ClientIdentity? identity = null;
-            IToolCallObserver? observer = null;
+            IToolCallObserver? observer = commandLog is not null ? new CommandLogObserver(commandLog) : null;
             McpToolRegistry? registryOfTools = null; // the analysis snapshot tool looks tools up by name, and is itself one of them
             if (discussionSettings is not null)
             {
@@ -721,7 +867,19 @@ internal static class McpServerComposition
                     exportGateway,
                     sanitizer,
                     services.GetRequiredService<IReadOnlyDrawingDocumentSource>(),
-                    services.GetRequiredService<IReadOnlyChartAppearanceSource>()));
+                    services.GetRequiredService<IReadOnlyChartAppearanceSource>(),
+                    services.GetRequiredService<IResourceBudgetCoordinator>()));
+            }
+
+            if (enableDrawingsWrite)
+            {
+                identity ??= new ClientIdentity();
+                AiDrawingWriteSettings drawingsWriteSettings = configuration.GetSection(AiDrawingWriteSettings.SectionName).Get<AiDrawingWriteSettings>()
+                    ?? new AiDrawingWriteSettings();
+                IAiDrawingWriteService drawingsWriter = aiDrawingWriteService
+                    ?? new AiDrawingWriteService(aiDrawingsDirectory, drawingsWriteSettings);
+                tools.Add(new GetAiDrawingsTool(drawingsWriter, gateway, symbols));
+                tools.Add(new MutateAiDrawingsTool(drawingsWriter, gateway, symbols, identity, limits));
             }
 
             List<IMcpTool> activeTools = McpToolsetCatalog.Filter(tools, toolsets);
@@ -748,6 +906,15 @@ internal static class McpServerComposition
             }
 
             registryOfTools = registry;
+            var catalogStatus = McpCatalogRuntimeStatus.FromConfiguration(
+                toolsets,
+                progressiveDiscovery,
+                executionSettings is not null,
+                discussionSettings is not null,
+                enableNotesWrite,
+                enablePortfolioWrite,
+                enableChartExport,
+                enableDrawingsWrite);
             var degradedShutdown = new CancellationTokenSource();
             ToolExecutor? executor = null;
             try
@@ -769,7 +936,8 @@ internal static class McpServerComposition
                         catch (ObjectDisposedException)
                         {
                         }
-                    });
+                    },
+                    catalogStatus: catalogStatus);
                 string toolDocPrefix = ToolJson.ToolDocPrefix;
                 var resources = new McpResourceRegistry(
                     new[]
@@ -801,7 +969,7 @@ internal static class McpServerComposition
                         new McpResource(
                             $"{McpResourceRegistry.UriScheme}diagnostics/runtime",
                             "Runtime diagnostics",
-                            "Read-only snapshot of executor turn health, abandoned call counts, and degraded-draining state.",
+                            "Read-only snapshot of executor turn health, abandoned call counts, degraded-draining state, and active catalog profiles/opt-in flags.",
                             McpResourceRegistry.JsonMimeType,
                             executor.GetRuntimeDiagnosticsJson),
                     },

@@ -90,7 +90,11 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<Core.Interfaces.IIndicatorUserDefaultService, Core.Services.IndicatorUserDefaultService>();
         services.AddSingleton<Core.Interfaces.ISourceIndicatorService, Core.Services.SourceIndicatorService>();
         services.AddSingleton<Core.Interfaces.IDynamicPeriodDriverService, Core.Services.DynamicPeriodDriverService>();
-        services.AddSingleton<Services.Drawing.ChartDrawingRepository>();
+        services.AddSingleton<Core.Services.ISymbolLookupSnapshotProvider>(sp => new AvaloniaMarketDataSymbolLookupSnapshotProvider(
+            sp.GetRequiredService<Core.Services.IMarketDataProvider>()));
+        services.AddSingleton<Services.Drawing.ChartDrawingRepository>(sp => new Services.Drawing.ChartDrawingRepository(
+            sp.GetService<ILogger<Services.Drawing.ChartDrawingRepository>>(),
+            sp.GetRequiredService<Core.Services.ISymbolLookupSnapshotProvider>()));
         services.AddSingleton<Services.Drawing.IChartDrawingRepository>(sp => sp.GetRequiredService<Services.Drawing.ChartDrawingRepository>());
         services.AddSingleton<Services.Drawing.IDrawingDocumentRepository, Services.Drawing.DrawingDocumentRepository>();
         services.AddSingleton<Services.Drawing.DrawingDocumentSessionStore>();
@@ -124,6 +128,16 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<Services.Export.IChartImageExportService>(sp => sp.GetRequiredService<Services.Export.ChartImageExportService>());
         services.AddSingleton<Services.Export.ILayeredChartImageExportService>(sp => sp.GetRequiredService<Services.Export.ChartImageExportService>());
         services.AddSingleton<Services.Export.IIndicatorImageExportService>(sp => sp.GetRequiredService<Services.Export.ChartImageExportService>());
+        services.TryAddSingleton<Core.ReadOnly.IReadOnlyChartAppearanceSource>(sp =>
+            new Core.ReadOnly.FileReadOnlyChartAppearanceSource(
+                sp.GetService<ILogger<Core.ReadOnly.FileReadOnlyChartAppearanceSource>>()));
+        services.TryAddSingleton<Func<Core.Services.Export.IChartExportWriteGateway, Core.Services.Export.ChartBatchExportService>>(sp =>
+            writeGateway => new Core.Services.Export.ChartBatchExportService(
+                sp.GetRequiredService<Core.ReadOnly.IReadOnlyStockAnalyzerGateway>(),
+                writeGateway,
+                sp.GetRequiredService<Core.Services.IResourceBudgetCoordinator>(),
+                sp.GetService<Core.ReadOnly.IReadOnlyChartAppearanceSource>(),
+                sp.GetService<Core.ReadOnly.ITickerGroupResolver>()));
         services.AddSingleton<ITickerSyncService, Services.TickerSyncService>();
         services.AddSingleton<Core.Services.IReadOnlyParquetConnectionPool, Core.Services.ReadOnlyDuckDbConnectionPool>();
         services.TryAddSingleton(sp =>
@@ -170,11 +184,13 @@ public static class ServiceCollectionExtensions
             Core.Services.ComparisonDataAligner.CreateStrict(
                 sp.GetRequiredService<Core.Services.ParquetDataService>(),
                 sp.GetService<Microsoft.Extensions.Logging.ILogger<Core.Services.ComparisonDataAligner>>()),
-            sp.GetService<Microsoft.Extensions.Logging.ILogger<Core.Services.SyntheticSymbolDataService>>()));
+            sp.GetService<Microsoft.Extensions.Logging.ILogger<Core.Services.SyntheticSymbolDataService>>(),
+            sp.GetRequiredService<Core.Services.ISymbolLookupSnapshotProvider>()));
         services.AddSingleton<Core.Services.ITimeFrameManager>(sp => Core.Services.TimeFrameManager.CreateConfigured(
             sp.GetRequiredService<Core.Services.IDataService>(),
             sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<Core.Models.MarketDataSettings>>().Value.TimeFrameCacheMaxEntries,
-            sp.GetService<ILogger<Core.Services.TimeFrameManager>>()));
+            sp.GetService<ILogger<Core.Services.TimeFrameManager>>(),
+            sp.GetRequiredService<Core.Services.ISymbolLookupSnapshotProvider>()));
         services.AddSingleton<Services.Drawing.IMagnetSnapService, Services.Drawing.MagnetSnapService>();
         services.AddSingleton<Services.Drawing.ISmartGuideService, Services.Drawing.SmartGuideService>();
         services.AddSingleton<Services.IDrawingToolPresetService>(Services.DrawingToolPresetService.Shared);
@@ -719,6 +735,27 @@ public static class ServiceCollectionExtensions
 
         // Register PanelTabFactory (DI will automatically inject ITabRegistry and ILogger<PanelTabFactory>)
         services.AddSingleton<IPanelTabFactory, PanelTabFactory>();
+    }
+
+    private sealed class AvaloniaMarketDataSymbolLookupSnapshotProvider : Core.Services.ISymbolLookupSnapshotProvider
+    {
+        private readonly Core.Services.IMarketDataProvider _marketDataProvider;
+
+        public AvaloniaMarketDataSymbolLookupSnapshotProvider(Core.Services.IMarketDataProvider marketDataProvider)
+            => _marketDataProvider = marketDataProvider;
+
+        public async System.Threading.Tasks.Task<Core.Services.SymbolLookupSnapshot> GetSnapshotAsync(
+            System.Threading.CancellationToken cancellationToken = default)
+        {
+            if (Core.Services.SymbolLookupSnapshotScope.Current is { } scoped)
+            {
+                return scoped;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            System.Collections.Generic.IReadOnlyList<string> tickers = await _marketDataProvider.GetAvailableTickersAsync().ConfigureAwait(false);
+            return new Core.Services.SymbolLookupSnapshot(tickers);
+        }
     }
 }
 

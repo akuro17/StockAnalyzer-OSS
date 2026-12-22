@@ -426,7 +426,11 @@ internal static partial class CalculatorArrayFunctions
         "graph_shortest_path" or
         "graph_components" or
         "dm_ext_gcd" or
-        "dm_crt" ||
+        "dm_crt" or
+        "idx_cap_weights" or
+        "idx_weight_drift_return" or
+        "idx_total_return_points" or
+        "idx_total_return_yield" ||
         DslIndicatorBindingCatalog.IsIndicatorFunction(name);
 
     public static DslEvalOutcome EvaluateArrayLoweredVariadic(

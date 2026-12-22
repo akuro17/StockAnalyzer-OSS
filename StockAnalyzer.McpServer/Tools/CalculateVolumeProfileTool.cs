@@ -81,21 +81,21 @@ internal sealed class CalculateVolumeProfileTool : IMcpTool
 
     public string InputSchemaJson => ToolSchema.Object()
         .String(SymbolArgument, SymbolResolver.TickerDescription, required: true)
-        .String(TimeFrameArgument, $"Time frame of the bars ({ToolArgs.SupportedTimeFrameNames}).", required: true, allowedValues: Enum.GetNames<TimeFrame>())
+        .String(TimeFrameArgument, $"{ToolArgs.SupportedTimeFrameNames} only.", required: true, allowedValues: Enum.GetNames<TimeFrame>())
         .String(EndDateArgument, ToolJson.InclusiveEndDateDescription)
-        .Integer(LookbackArgument, $"Stored bars through endDate, newest last. Default/max {_limits.MaxCandlesPerRequest}.", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
+        .Integer(LookbackArgument, $"Stored bars through endDate, chronological.", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
         .String(BasisArgument, $"Calculation basis: '{VolumeBasis}' (distributes traded volume across touched bins) or '{TimeAtPriceBasis}' (distributes bar residence time). Default {VolumeBasis}.", allowedValues: SupportedBases)
         .Integer(RangeBarsArgument, $"Trailing loaded bars for profile. Default all loaded bars (max {_limits.MaxCandlesPerRequest}).", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
-        .Integer(BinCountArgument, $"Number of vertical price bins (2..{_limits.MaxVolumeProfileBins}). Default {ChartConstants.DefaultVolumeProfileRowSize}.", defaultValue: ChartConstants.DefaultVolumeProfileRowSize, minimum: 2, maximum: _limits.MaxVolumeProfileBins)
+        .Integer(BinCountArgument, $"Count of vertical price bins.", defaultValue: ChartConstants.DefaultVolumeProfileRowSize, minimum: 2, maximum: _limits.MaxVolumeProfileBins)
         .Number(ValueAreaPercentArgument, $"Target fraction of total profile volume inside the value area (0.0 < valueAreaPercent <= 1.0). Default {ChartConstants.DefaultValueAreaPercent}.")
         .Boolean(SymbolResolver.AllowUnregisteredArgument, SymbolResolver.AllowUnregisteredStoredBarsDescription)
         .Integer(SeriesOutputOptions.DecimalPlacesArgument, SeriesOutputOptions.DecimalPlacesDescription("priceMin, priceMax, the bin bounds, poc and the value area bounds (volumes are never rounded)", _compactDefaults), defaultValue: _compactDefaults ? SeriesOutputOptions.DefaultCompactDecimalPlaces : null, minimum: 0, maximum: SeriesOutputOptions.MaxDecimalPlaces)
-        .Boolean(IncludeBinsArgument, "false leaves out the bins array only (poc, valueArea and the volume totals stay). Default true.")
+        .Boolean(IncludeBinsArgument, "false omits bins only; keeps poc/valueArea/volume totals. Default true.")
         .Boolean(CompactRowsArgument, _compactDefaults
             ? $"true returns 'bins' as [] and writes '{BinColumnsKey}' plus '{BinRowsKey}' ([priceLow, priceHigh, volume] rows; cannot be combined with {IncludeBinsArgument} false). Default true (when {IncludeBinsArgument} is true)."
             : $"true returns 'bins' as [] and writes '{BinColumnsKey}' plus '{BinRowsKey}' ([priceLow, priceHigh, volume] rows; cannot be combined with {IncludeBinsArgument} false). Default false.")
-        .Boolean(IncludeRankingArgument, "true adds 'ranking': the bins ordered by volume, highest first (rank 1 is the POC). Default false.")
-        .Integer(RankingLimitArgument, $"Keep the first N ranked bins (1..{_limits.MaxVolumeProfileBins}). Needs {IncludeRankingArgument} true. Default all.", minimum: 1, maximum: _limits.MaxVolumeProfileBins)
+        .Boolean(IncludeRankingArgument, "Add ranking by volume descending (rank 1 = POC). Default false.")
+        .Integer(RankingLimitArgument, $"Keep the first N ranked bins. Needs {IncludeRankingArgument} true. Default all.", minimum: 1, maximum: _limits.MaxVolumeProfileBins)
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

@@ -33,3 +33,9 @@ Output: `{"status": "deleted" | "alreadyDeleted", "noteId": string, "revision": 
 - `CONFLICT`: the revision is not the stored one.
 - `FORBIDDEN_OPERATION`: the note was not created through MCP and changing application notes is not allowed.
 - `DATA_UNAVAILABLE`, `SERVER_BUSY`: as in sa_create_note. After a timeout, repeating the same call is safe; `sa_get_note` answers `NOTE_NOT_FOUND` when the note was moved to the trash.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/expectedRevision/description`: The revision from sa_get_note or from the last write, unchanged.

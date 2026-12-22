@@ -77,6 +77,13 @@ public interface IScreenerService
         CancellationToken ct)
         => Task.FromResult(baseContext);
 
+    /// <summary>Scores the computed Filed values across the full scan, independently for each fiscal year.</summary>
+    Task<Models.Screener.IScreenerEvaluationContext?> ScoreFiledCrossSectionalColumnsAsync(
+        IReadOnlyList<string> symbols,
+        IReadOnlyCollection<Models.Screener.FiledLookupKey> metrics,
+        Models.Screener.IScreenerEvaluationContext? baseContext,
+        CancellationToken ct) => Task.FromResult(baseContext);
+
     /// <summary>
     /// Precomputes point-in-time filed fundamental columns (<see cref="Models.Screener.ScreenerFiledColumns"/>) across <paramref name="symbols"/>
     /// (both with and without <paramref name="asOfDate"/>) and chains them onto <paramref name="baseContext"/>.

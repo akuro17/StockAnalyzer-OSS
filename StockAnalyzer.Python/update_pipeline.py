@@ -8,6 +8,7 @@ import tempfile
 import uuid
 import json
 from sync_outcome import (add_report_arguments, read_report, write_report, result_entry, load_config_tickers,
+                          VERSION, RECEIPT_VERSION, INCOMPLETE, UNKNOWN, report_exit_code,
                           market_roots, request_targets, split_sync_targets, validate_forced_metadata_scope, validate_stage_owner, STAGE_CHILD_PID)
 from user_series_guard import split_user_series, warn_protected
 
@@ -100,9 +101,13 @@ def run_script(script_name, start_progress, end_progress, ticker=None, extra_arg
             return False
 
         if terminal is not None:
-            path, invocation, targets = terminal
-            document = read_report(path, invocation, targets, process.returncode)
-            if any(r["status"] not in ("Published", "NoUpdate", "Protected", "RejectedInvalidVendorData") for r in document["results"]):
+            path, invocation, targets, *versions = terminal
+            version = versions[0] if versions else VERSION
+            document = read_report(path, invocation, targets, process.returncode, version)
+            cases = {"Published", "NoUpdate", "Protected", "RejectedInvalidVendorData"}
+            if version == RECEIPT_VERSION:
+                cases.update((INCOMPLETE, UNKNOWN))
+            if any(r["status"] not in cases for r in document["results"]):
                 raise ValueError("Non-daily outcome from the daily child")
             if process.returncode == 0:
                 print(f"PROGRESS:{end_progress}", flush=True)
@@ -158,6 +163,7 @@ def main():
     parser.add_argument("--trim-latest-bars", type=int, default=0)
     add_report_arguments(parser)
     args = parser.parse_args()
+    version = args.result_version
     validate_stage_owner(parser, args)
     if bool(args.result_path) != bool(args.invocation_id):
         parser.error("result path and invocation ID must be paired")
@@ -183,7 +189,7 @@ def main():
         warn_protected("update_pipeline.py", protected)
         if not kept:
             if args.result_path:
-                write_report(args.result_path, args.invocation_id, targets, [result_entry(t, "Protected") for t in targets])
+                write_report(args.result_path, args.invocation_id, targets, [result_entry(t, "Protected", version=version) for t in targets], version)
             print("PROGRESS:100", flush=True)
             return
         print("PROGRESS:0", flush=True)
@@ -198,6 +204,8 @@ def main():
             invocation = args.invocation_id if args.stage_reservation else uuid.uuid4().hex
             daily_args = ["--result-path", child_path, "--invocation-id", invocation, "--targets-path", child_targets,
                           "--start-period", str(args.start_period), "--trim-latest-bars", str(args.trim_latest_bars)]
+            if version == RECEIPT_VERSION:
+                daily_args.extend(["--result-version", str(version)])
             for flag, enabled in (("--full-history", args.full_history), ("--force-period", args.force_period),
                                   ("--force-metadata", args.force_metadata), ("--impute-missing", args.impute_missing)):
                 if enabled:
@@ -210,17 +218,20 @@ def main():
             child_ticker = ",".join(kept) if args.ticker is not None else None
             ownership = {} if args.stage_reservation is None else {
                 "child_pid_path": os.path.join(os.path.dirname(args.stage_reservation), STAGE_CHILD_PID)}
+            child_terminal = (child_path, invocation, child_scope)
+            if version == RECEIPT_VERSION:
+                child_terminal += (version,)
             document = run_script("update_daily.py", 15, 100, child_ticker, daily_args, timeout_seconds=args.timeout,
-                                  terminal=(child_path, invocation, child_scope), **ownership)
+                                  terminal=child_terminal, **ownership)
             if not isinstance(document, dict):
                 raise SystemExit(1)
             by_symbol = {r["symbol"]: r for r in document["results"]}
             if args.ticker is not None:
-                by_symbol.update((t, result_entry(t, "Protected")) for t in protected)
+                by_symbol.update((t, result_entry(t, "Protected", version=version)) for t in protected)
             results = [by_symbol[t] for t in targets]
             if args.result_path:
-                write_report(args.result_path, args.invocation_id, targets, results)
-            if any(r["status"] == "RejectedInvalidVendorData" for r in results):
+                write_report(args.result_path, args.invocation_id, targets, results, version)
+            if report_exit_code(results):
                 raise SystemExit(1)
             logging.info("Pipeline completed successfully.")
             print("PROGRESS:100", flush=True)
@@ -232,7 +243,7 @@ def main():
     warn_protected("update_pipeline.py", protected)
     if protected and not kept:
         if args.result_path:
-            write_report(args.result_path, args.invocation_id, targets, [result_entry(t, "Protected") for t in targets])
+            write_report(args.result_path, args.invocation_id, targets, [result_entry(t, "Protected", version=version) for t in targets], version)
         print("PROGRESS:100", flush=True)
         return
     if args.ticker:
@@ -248,13 +259,17 @@ def main():
             metadata_extra_args.append("--impute-missing")
         if not run_script("update_metadata.py", 5, 10, args.ticker, metadata_extra_args, timeout_seconds=args.timeout):
             logging.error("Pipeline failed at update_metadata.py")
+            if version == RECEIPT_VERSION and args.result_path and targets:
+                results = [result_entry(t, "Protected" if t in protected else UNKNOWN, version=version) for t in targets]
+                write_report(args.result_path, args.invocation_id, targets, results, version)
             sys.exit(1)
 
     logging.info("Skipping update_daily.py as requested by --skip-daily")
 
     if args.result_path:
         write_report(args.result_path, args.invocation_id, targets,
-                     [result_entry(t, "Protected" if t in protected else "MetadataOnly" if args.force_metadata else "NothingToDo") for t in targets])
+                     [result_entry(t, "Protected" if t in protected else "MetadataOnly" if args.force_metadata else "NothingToDo",
+                                   version=version) for t in targets], version)
     logging.info("Pipeline completed successfully.")
     print("PROGRESS:100")
     sys.stdout.flush()

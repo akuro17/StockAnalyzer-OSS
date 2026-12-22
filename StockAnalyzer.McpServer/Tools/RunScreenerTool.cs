@@ -114,16 +114,16 @@ internal sealed class RunScreenerTool : IMcpTool, IPreparedResultHandleTool
         .StringArray(SymbolsArgument, $"Symbols to screen (max {_limits.MaxScreenerSymbols}); omit to screen all. Excludes {GroupIdArgument}, {McpResultHandleStore.SymbolsFromResultIdArgument}.", minItems: 1)
         .String(GroupIdArgument, $"Workspace ticker group guid. Excludes {SymbolsArgument}, {McpResultHandleStore.SymbolsFromResultIdArgument}.")
         .String(McpResultHandleStore.SymbolsFromResultIdArgument, $"Handle from sa_run_screener/sa_filter_tickers ({McpResultHandleStore.StoreResultArgument}). Excludes {SymbolsArgument}, {GroupIdArgument}.")
-        .Integer(McpResultHandleStore.ResultOffsetArgument, $"0-based offset in {McpResultHandleStore.SymbolsFromResultIdArgument}. Default 0.", defaultValue: 0, minimum: 0)
-        .Integer(McpResultHandleStore.ResultLimitArgument, $"Max symbols from {McpResultHandleStore.SymbolsFromResultIdArgument} (1..{_limits.MaxScreenerSymbols}).", minimum: 1, maximum: _limits.MaxScreenerSymbols)
+        .Integer(McpResultHandleStore.ResultOffsetArgument, $"0-based offset in {McpResultHandleStore.SymbolsFromResultIdArgument}.", defaultValue: 0, minimum: 0)
+        .Integer(McpResultHandleStore.ResultLimitArgument, $"Max symbols from {McpResultHandleStore.SymbolsFromResultIdArgument}.", minimum: 1, maximum: _limits.MaxScreenerSymbols)
         .String(TimeFrameArgument, $"Time frame of the bars of every side that names no timeFrame of its own. Supported: {ToolArgs.SupportedTimeFrameNames}. Default {ScreenerTimeFrame}.", allowedValues: Enum.GetNames<TimeFrame>())
         .Boolean(PartialBarOutput.CompleteBarsOnlyArgument, "W1/MN1 only: true (default) excludes incomplete latest period; false includes it (partialLastBar). Ignored for D1.")
         .FreeObject(SortByArgument, "Rank matches by conditionTree side {indicator|price|column:name,parameters?,outputSeriesName?,offset?}; excludes criteria/text columns.")
         .String(SortDirectionArgument, $"{SortDescending} (default: larger value first) or {SortAscending}. Needs sortBy.", allowedValues: new[] { SortDescending, SortAscending })
-        .String(AsOfDateArgument, $"Evaluation date ({ToolJson.DateFormat}, inclusive): each symbol is evaluated on its last bar on or before it. Default: the latest stored bar. Columns other than those read from the bars are refused with it.")
+        .String(AsOfDateArgument, $"Inclusive {ToolJson.DateFormat}: last bar on/before date per symbol. Default latest stored bar. Non-bar columns refused.")
         .Boolean(ValuesArgument, "Add the values each comparison read, per returned symbol. Default false.")
         .Boolean(SymbolResolver.AllowUnregisteredArgument, "Allow off-list symbols with stored daily bars via symbols/symbolsFromResultId only; groupId/all use registered symbols. Default false.")
-        .Integer(MaxMatchesArgument, $"Matched symbols returned. Default/max {_limits.MaxReturnedMatches}.", defaultValue: _limits.MaxReturnedMatches, minimum: 1, maximum: _limits.MaxReturnedMatches)
+        .Integer(MaxMatchesArgument, $"Matched symbols returned.", defaultValue: _limits.MaxReturnedMatches, minimum: 1, maximum: _limits.MaxReturnedMatches)
         .Boolean(McpResultHandleStore.StoreResultArgument, $"Store all matched symbols in memory and return {McpResultHandleStore.ResultIdKey} for downstream tools. Default false.")
         .Boolean(IncludeMatchedSymbolsArgument, $"Include matchedSymbols (and ranking) in the response. Default true; false requires {McpResultHandleStore.StoreResultArgument} true and cannot be combined with {ValuesArgument}.")
         .Build();
@@ -215,7 +215,7 @@ internal sealed class RunScreenerTool : IMcpTool, IPreparedResultHandleTool
         int nodeCount = 0, depth = 0;
         if (hasTree)
         {
-            BoundScreenerCondition bound = _binder.Bind(tree, ConditionArgument);
+            BoundScreenerCondition bound = _binder.BindForRunScreener(tree, ConditionArgument);
             leaves = bound.Leaves;
             sizing = bound.Condition;
             nodeCount = bound.NodeCount;
@@ -259,6 +259,7 @@ internal sealed class RunScreenerTool : IMcpTool, IPreparedResultHandleTool
             sizing = new ScreenerConditionTreeCondition(new ScreenerConditionGroup(
                 LogicalOperator.And, leaves.Select(leaf => (IScreenerConditionNode)new ScreenerConditionLeaf(leaf.Entry)).ToImmutableArray()));
             ScreenerIndicatorTemplate loaded = template;
+            ScreenerConditionBinder.RejectFiledRelativeTemplateColumns(leaves);
             if (asOf is not null)
             {
                 _binder.RequireAsOfCompatible(leaves, isTemplate: true, AsOfDateArgument);
@@ -302,7 +303,7 @@ internal sealed class RunScreenerTool : IMcpTool, IPreparedResultHandleTool
         bool descending = true;
         if (arguments.TryGetProperty(SortByArgument, out JsonElement sortBy))
         {
-            sortSide = _binder.BindSortSide(sortBy, SortByArgument);
+            sortSide = _binder.BindSortSideForRunScreener(sortBy, SortByArgument);
             if (sideFrames)
             {
                 _binder.ApplyLiteralFrame(sortSide, timeFrame, SortByArgument);
@@ -362,7 +363,8 @@ internal sealed class RunScreenerTool : IMcpTool, IPreparedResultHandleTool
 
         IReadOnlyList<FiledLookupKey> filedColumns = ScreenerFiledInspector.ReferencedColumns(
             leaves.Select(static leaf => leaf.Entry),
-            sortSide?.Side);
+            sortSide?.Side,
+            includeRelative: asOf is null);
         if (universe.Count > 0 && filedColumns.Count > 0)
         {
             evaluationContext = await _gateway.EvaluateFiledContextAsync(
@@ -371,6 +373,17 @@ internal sealed class RunScreenerTool : IMcpTool, IPreparedResultHandleTool
                 asOf,
                 evaluationContext,
                 cancellationToken).ConfigureAwait(false);
+        }
+
+        // The Filed snapshot was evaluated once. Score each member/FY over this same population,
+        // before filtering, sorting, pagination or collecting the returned values.
+        if (asOf is null && universe.Count > 0)
+        {
+            IReadOnlyList<FiledLookupKey> relativeFiled = ScreenerCrossSectionalInspector.ReferencedFiledMetrics(
+                leaves.Select(static leaf => leaf.Entry));
+            evaluationContext = await ScreenerCrossSectionalInspector.ComputeFiledContextAsync(
+                universe, relativeFiled, symbol => _gateway.GetStoredTickerMetadataAsync(symbol, cancellationToken),
+                evaluationContext, cancellationToken).ConfigureAwait(false);
         }
 
         SortedDictionary<string, int>? filedDataGaps = filedColumns.Count > 0
@@ -666,14 +679,17 @@ internal sealed class RunScreenerTool : IMcpTool, IPreparedResultHandleTool
         List<string> warnings,
         CancellationToken cancellationToken)
     {
-        var known = new HashSet<string>(available, StringComparer.OrdinalIgnoreCase);
+        var snapshot = new SymbolLookupSnapshot(available);
         var universe = new SortedSet<string>(StringComparer.Ordinal);
         var offList = new SortedSet<string>(StringComparer.Ordinal);
+        using IDisposable snapshotScope = SymbolLookupSnapshotScope.Enter(snapshot);
         for (int index = 0; index < requested.Count; index++)
         {
             string path = isResultHandle ? McpResultHandleStore.SymbolsFromResultIdArgument : $"{SymbolsArgument}[{index}]";
-            string canonical = SymbolResolver.Canonical(requested[index], path);
-            if (!known.Contains(canonical))
+            _ = SymbolResolver.ValidateShapePreservingAmbiguous(requested[index], path);
+            SymbolClassification classified = snapshot.Classify(requested[index]);
+            string canonical = classified.CanonicalSymbol;
+            if (classified.Kind != SymbolClassificationKind.LiteralAvailable)
             {
                 if (!allowUnregistered)
                 {

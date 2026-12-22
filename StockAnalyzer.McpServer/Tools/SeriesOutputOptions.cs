@@ -93,8 +93,8 @@ internal sealed class SeriesOutputOptions
     /// <summary>The schema text of <c>decimalPlaces</c> for a tool that rounds the numbers named by <paramref name="what"/> (output only; no calculation uses a rounded number).</summary>
     public static string DecimalPlacesDescription(string what, bool compactDefaults = false)
         => compactDefaults
-            ? $"Round {what} (0..{MaxDecimalPlaces}, output only). Default {DefaultCompactDecimalPlaces}."
-            : $"Round {what} (0..{MaxDecimalPlaces}, output only). Default: unrounded.";
+            ? $"Round {what} (output only). Default {DefaultCompactDecimalPlaces}."
+            : $"Round {what} (output only). Default: unrounded.";
 
     /// <summary>
     /// The double counterpart of <see cref="Round(decimal, int)"/>, for a tool whose statistic is a double: a non-finite value is returned unchanged (the writer decides how it is shown),

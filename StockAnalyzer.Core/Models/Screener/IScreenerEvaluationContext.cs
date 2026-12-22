@@ -49,6 +49,12 @@ public interface IScreenerEvaluationContext
     /// </summary>
     bool HasCrossSectionalMetric(string metricMember) => false;
 
+    /// <summary>A Filed relative score, in the population for the specified member and fiscal year.</summary>
+    CrossSectionalScore? GetCrossSectionalScore(string? symbol, FiledLookupKey metric) => null;
+
+    /// <summary>True if the Filed population for this fiscal year was already evaluated; false in an as-of context.</summary>
+    bool HasCrossSectionalMetric(FiledLookupKey metric) => false;
+
     /// <summary>
     /// Precomputed point-in-time fundamental value for <paramref name="symbol"/>, <paramref name="member"/>, and <paramref name="fiscalOffset"/>;
     /// <c>null</c> when not precomputed. Not blocked by <see cref="AsOfDate"/>.
@@ -98,6 +104,7 @@ public sealed class ScreenerEvaluationContext : IScreenerEvaluationContext
     private readonly bool _blockCrossSectional;
     private readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, CrossSectionalScore>>? _crossSectional;
     private readonly IReadOnlyDictionary<FiledLookupKey, IReadOnlyDictionary<string, FiledValue>>? _filed;
+    private readonly IReadOnlyDictionary<FiledLookupKey, IReadOnlyDictionary<string, CrossSectionalScore>>? _filedRelative;
 
     public ScreenerEvaluationContext(IReadOnlyDictionary<string, int>? rsRatings)
         : this(rsRatings, universeBreadths: null, scanTimeFrame: null, asOfDate: null, blockRsRating: false, inner: null)
@@ -120,7 +127,8 @@ public sealed class ScreenerEvaluationContext : IScreenerEvaluationContext
         bool blockRsRating,
         IScreenerEvaluationContext? inner,
         IReadOnlyDictionary<string, IReadOnlyDictionary<string, CrossSectionalScore>>? crossSectional = null,
-        IReadOnlyDictionary<FiledLookupKey, IReadOnlyDictionary<string, FiledValue>>? filed = null)
+        IReadOnlyDictionary<FiledLookupKey, IReadOnlyDictionary<string, FiledValue>>? filed = null,
+        IReadOnlyDictionary<FiledLookupKey, IReadOnlyDictionary<string, CrossSectionalScore>>? filedRelative = null)
     {
         _rsRatings = rsRatings ?? new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         _universeBreadths = universeBreadths;
@@ -131,6 +139,7 @@ public sealed class ScreenerEvaluationContext : IScreenerEvaluationContext
         _inner = inner;
         _crossSectional = crossSectional;
         _filed = filed;
+        _filedRelative = filedRelative;
     }
 
     /// <inheritdoc />
@@ -184,6 +193,23 @@ public sealed class ScreenerEvaluationContext : IScreenerEvaluationContext
         => !_blockCrossSectional
            && !AsOfDate.HasValue
            && ((_crossSectional?.ContainsKey(metricMember) ?? false) || (_inner?.HasCrossSectionalMetric(metricMember) ?? false));
+
+    /// <inheritdoc />
+    public CrossSectionalScore? GetCrossSectionalScore(string? symbol, FiledLookupKey metric)
+    {
+        if (_blockCrossSectional || AsOfDate.HasValue || string.IsNullOrWhiteSpace(symbol) || string.IsNullOrWhiteSpace(metric.Member))
+            return null;
+
+        if (_filedRelative?.TryGetValue(metric, out var scores) == true)
+            return scores.TryGetValue(symbol.Trim(), out var score) ? score : null;
+
+        return _inner?.GetCrossSectionalScore(symbol, metric);
+    }
+
+    /// <inheritdoc />
+    public bool HasCrossSectionalMetric(FiledLookupKey metric)
+        => !_blockCrossSectional && !AsOfDate.HasValue && !string.IsNullOrWhiteSpace(metric.Member)
+           && ((_filedRelative?.ContainsKey(metric) ?? false) || (_inner?.HasCrossSectionalMetric(metric) ?? false));
 
     /// <inheritdoc />
     public FiledValue? GetFiled(string? symbol, string member, int fiscalOffset)
@@ -245,6 +271,17 @@ public sealed class ScreenerEvaluationContext : IScreenerEvaluationContext
             blockRsRating: false,
             inner,
             scores);
+    }
+
+    /// <summary>Adds complete Filed relative populations to the scan without replacing the raw Filed context or the metadata score table.</summary>
+    public static IScreenerEvaluationContext WithCrossSectional(
+        IScreenerEvaluationContext? inner,
+        IReadOnlyDictionary<FiledLookupKey, IReadOnlyDictionary<string, CrossSectionalScore>> scores)
+    {
+        ArgumentNullException.ThrowIfNull(scores);
+        return new ScreenerEvaluationContext(
+            rsRatings: null, universeBreadths: null, scanTimeFrame: null, asOfDate: null, blockRsRating: false,
+            inner, filedRelative: scores);
     }
 
     /// <inheritdoc />

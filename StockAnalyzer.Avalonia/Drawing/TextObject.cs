@@ -8,13 +8,14 @@ using SkiaSharp;
 using StockAnalyzer.Avalonia.Common;
 using StockAnalyzer.Core.Constants;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.Drawing;
+using StockAnalyzer.Core.Rendering;
 
 namespace StockAnalyzer.Avalonia.Drawing;
 
 /// <summary>
-/// 自由入力複数行テキスト描画オブジェクト (UserEditableText)。
-/// 60fps レンダリングホットパスにおける Zero-Allocation キャッシュ管理と
-/// 水平アライメント（Left / Center / Right）をサポートします。
+/// Free-form multiline editable text drawing object supporting font family fallback diagnostics,
+/// bold/italic, letter/line spacing, max-width wrapping, rotation transform, and ZeroAllocation caching.
 /// </summary>
 public class TextObject : IChartObject, IDisposable, ITextAnnotatedObject
 {
@@ -67,16 +68,19 @@ public class TextObject : IChartObject, IDisposable, ITextAnnotatedObject
 
     [Category("Typography")]
     [DisplayName("Font Size")]
-    [Range(8.0, 72.0)]
+    [Range(1.0, 120.0)]
     [ParameterTag(DrawingParameterTags.Typography)]
     public double FontSize
     {
         get => _fontSize;
         set
         {
-            if (Math.Abs(_fontSize - value) < 1e-6) return;
-            _fontSize = value;
-            _textPaint.TextSize = (float)value;
+            double clamped = double.IsFinite(value)
+                ? Math.Clamp(value, TextLayoutLimits.MinFontSizePx, TextLayoutLimits.MaxFontSizePx)
+                : DrawingThemeContext.DrawingFontSize;
+            if (Math.Abs(_fontSize - clamped) < 1e-6) return;
+            _fontSize = clamped;
+            _textPaint.TextSize = (float)clamped;
             InvalidateCache();
         }
     }
@@ -93,10 +97,126 @@ public class TextObject : IChartObject, IDisposable, ITextAnnotatedObject
         {
             if (_fontFamily == value) return;
             _fontFamily = value;
-            _textPaint.Typeface = DrawingFontHelper.ResolveTypeface(value);
+            ApplyTypefaceAndDiagnostics();
             InvalidateCache();
         }
     }
+
+    private bool _isBold;
+
+    [Category("Typography")]
+    [DisplayName("Bold")]
+    [ParameterTag(DrawingParameterTags.Typography)]
+    public bool IsBold
+    {
+        get => _isBold;
+        set
+        {
+            if (_isBold == value) return;
+            _isBold = value;
+            ApplyTypefaceAndDiagnostics();
+            InvalidateCache();
+        }
+    }
+
+    private bool _isItalic;
+
+    [Category("Typography")]
+    [DisplayName("Italic")]
+    [ParameterTag(DrawingParameterTags.Typography)]
+    public bool IsItalic
+    {
+        get => _isItalic;
+        set
+        {
+            if (_isItalic == value) return;
+            _isItalic = value;
+            ApplyTypefaceAndDiagnostics();
+            InvalidateCache();
+        }
+    }
+
+    private float _letterSpacingPx;
+
+    [Category("Typography")]
+    [DisplayName("Letter Spacing (px)")]
+    [ParameterTag(DrawingParameterTags.Typography)]
+    public float LetterSpacingPx
+    {
+        get => _letterSpacingPx;
+        set
+        {
+            float sanitized = float.IsFinite(value)
+                ? Math.Clamp(value, TextLayoutLimits.MinLetterSpacingPx, TextLayoutLimits.MaxLetterSpacingPx)
+                : 0f;
+            if (Math.Abs(_letterSpacingPx - sanitized) < 1e-6f) return;
+            _letterSpacingPx = sanitized;
+            InvalidateCache();
+        }
+    }
+
+    private float _lineSpacingFactor = TextLayoutLimits.DefaultLineSpacingFactor;
+
+    [Category("Typography")]
+    [DisplayName("Line Spacing")]
+    [Range(0.5, 3.0)]
+    [ParameterTag(DrawingParameterTags.Typography)]
+    public float LineSpacingFactor
+    {
+        get => _lineSpacingFactor;
+        set
+        {
+            float clamped = float.IsFinite(value)
+                ? Math.Clamp(value, TextLayoutLimits.MinLineSpacingFactor, TextLayoutLimits.MaxLineSpacingFactor)
+                : TextLayoutLimits.DefaultLineSpacingFactor;
+            if (Math.Abs(_lineSpacingFactor - clamped) < 1e-6f) return;
+            _lineSpacingFactor = clamped;
+            InvalidateCache();
+        }
+    }
+
+    private float? _maxWidthPx;
+
+    [Category("Typography")]
+    [DisplayName("Max Width (px)")]
+    [ParameterTag(DrawingParameterTags.Typography)]
+    public float? MaxWidthPx
+    {
+        get => _maxWidthPx;
+        set
+        {
+            float? normalized = value.HasValue && float.IsFinite(value.Value)
+                ? Math.Clamp(value.Value, TextLayoutLimits.MinMaxWidthPx, TextLayoutLimits.MaxMaxWidthPx)
+                : null;
+            if (_maxWidthPx == normalized) return;
+            _maxWidthPx = normalized;
+            InvalidateCache();
+        }
+    }
+
+    private float _rotationDegrees;
+
+    [Category("Typography")]
+    [DisplayName("Rotation (deg)")]
+    [Range(-360.0, 360.0)]
+    [ParameterTag(DrawingParameterTags.Typography)]
+    public float RotationDegrees
+    {
+        get => _rotationDegrees;
+        set
+        {
+            if (!float.IsFinite(value))
+            {
+                throw new ArgumentOutOfRangeException(nameof(RotationDegrees), value, "RotationDegrees must be finite.");
+            }
+            float normalized = Math.Clamp(value, TextLayoutLimits.MinRotationDegrees, TextLayoutLimits.MaxRotationDegrees);
+            if (Math.Abs(_rotationDegrees - normalized) < 1e-6f) return;
+            _rotationDegrees = normalized;
+        }
+    }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public FontResolutionReport? LastFontReport { get; private set; }
 
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsSelected { get; set; }
@@ -134,8 +254,10 @@ public class TextObject : IChartObject, IDisposable, ITextAnnotatedObject
         get => _text;
         set
         {
-            if (_text == value) return;
-            _text = value ?? string.Empty;
+            string capped = TextBlockLayoutEngine.SanitizeAndCap(value ?? string.Empty);
+            if (_text == capped) return;
+            _text = capped;
+            ApplyTypefaceAndDiagnostics();
             InvalidateCache();
         }
     }
@@ -204,20 +326,18 @@ public class TextObject : IChartObject, IDisposable, ITextAnnotatedObject
 
     public SKColor SkiaColor => new SKColor(Color.R, Color.G, Color.B, Color.A);
 
-    // Pre-allocated cached paints for Zero-Allocation 60fps rendering
+    private readonly NativeResourceGate _gate = new();
     private readonly SKPaint _textPaint;
     private readonly SKPaint _bgPaint;
     private readonly SKPaint _borderPaint;
-    private bool _disposed;
 
-    // Layout cache
     private string[]? _cachedLines;
     private SKSize? _cachedBlockSize;
 
     public TextObject(ChartPoint point, string text = "Text")
     {
         Points = new List<ChartPoint> { point };
-        _text = text ?? string.Empty;
+        _text = TextBlockLayoutEngine.SanitizeAndCap(text ?? string.Empty);
         _color = DrawingThemeContext.DefaultColor;
         _fontSize = DrawingThemeContext.DrawingFontSize;
 
@@ -242,11 +362,36 @@ public class TextObject : IChartObject, IDisposable, ITextAnnotatedObject
             StrokeWidth = (float)_thickness,
             IsAntialias = true
         };
+
+        ApplyTypefaceAndDiagnostics();
     }
 
-    private string[] GetLines() => _cachedLines ??= MultilineTextRenderer.SplitLines(_text);
+    private void ApplyTypefaceAndDiagnostics()
+    {
+        lock (_gate.SyncRoot)
+        {
+            if (_gate.IsDisposed || _textPaint is null)
+            {
+                return;
+            }
 
-    private SKSize GetBlockSize() => _cachedBlockSize ??= MultilineTextRenderer.MeasureBlock(_textPaint, GetLines());
+            (SKTypeface typeface, FontResolutionReport report) = DrawingFontHelper.ResolveTypefaceWithReport(
+                _fontFamily,
+                _text,
+                _isBold,
+                _isItalic);
+            _textPaint.Typeface = typeface;
+            _textPaint.FakeBoldText = _isBold && !typeface.IsBold;
+            _textPaint.TextSkewX = (_isItalic && !typeface.IsItalic) ? TextLayoutLimits.SyntheticItalicSkewX : 0f;
+            LastFontReport = report;
+        }
+    }
+
+    private string[] GetLines() =>
+        _cachedLines ??= MultilineTextRenderer.SplitAndWrapLines(_text, _textPaint, _maxWidthPx, _letterSpacingPx);
+
+    private SKSize GetBlockSize() =>
+        _cachedBlockSize ??= MultilineTextRenderer.MeasureBlock(_textPaint, GetLines(), _lineSpacingFactor, _letterSpacingPx);
 
     public void InvalidateCache()
     {
@@ -256,62 +401,98 @@ public class TextObject : IChartObject, IDisposable, ITextAnnotatedObject
 
     public void Render(SKCanvas canvas, ICoordinateTransform transform)
     {
-        if (canvas == null || transform == null || Points.Count == 0 || _disposed || IsEditing) return;
-
-        var pt = transform.ChartToScreen(Points[0]);
-        var lines = GetLines();
-        var blockSize = GetBlockSize();
-
-        float w = blockSize.Width + _backgroundPadding * 2;
-        float h = blockSize.Height + _backgroundPadding * 2;
-
-        float x = (float)pt.X;
-        float y = (float)pt.Y;
-
-        SKRect rect = new SKRect(x - w / 2f, y - h / 2f, x + w / 2f, y + h / 2f);
-
-        if (_showBackgroundBox)
+        lock (_gate.SyncRoot)
         {
-            canvas.DrawRoundRect(rect, _cornerRadius, _cornerRadius, _bgPaint);
+            if (_gate.IsDisposed || canvas == null || transform == null || Points.Count == 0 || IsEditing || !IsVisible) return;
+
+            var pt = transform.ChartToScreen(Points[0]);
+            var lines = GetLines();
+            var blockSize = GetBlockSize();
+
+            float w = blockSize.Width + (_backgroundPadding * 2f);
+            float h = blockSize.Height + (_backgroundPadding * 2f);
+
+            float x = (float)pt.X;
+            float y = (float)pt.Y;
+
+            bool hasRotation = Math.Abs(_rotationDegrees) > 1e-6f;
+            canvas.Save();
+            try
+            {
+                canvas.Translate(x, y);
+                if (hasRotation)
+                {
+                    canvas.RotateDegrees(_rotationDegrees);
+                }
+
+                SKRect localRect = new SKRect(-w / 2f, -h / 2f, w / 2f, h / 2f);
+
+                if (_showBackgroundBox)
+                {
+                    canvas.DrawRoundRect(localRect, _cornerRadius, _cornerRadius, _bgPaint);
+                }
+
+                canvas.DrawRoundRect(localRect, _cornerRadius, _cornerRadius, _borderPaint);
+
+                float textLeftX = localRect.Left + _backgroundPadding;
+                MultilineTextRenderer.DrawBlock(
+                    canvas,
+                    lines,
+                    textLeftX,
+                    0f,
+                    _textPaint,
+                    Alignment,
+                    blockSize.Width,
+                    _lineSpacingFactor,
+                    _letterSpacingPx);
+            }
+            finally
+            {
+                canvas.Restore();
+            }
         }
-
-        canvas.DrawRoundRect(rect, _cornerRadius, _cornerRadius, _borderPaint);
-
-        float textLeftX = rect.Left + _backgroundPadding;
-        MultilineTextRenderer.DrawBlock(canvas, lines, textLeftX, y, _textPaint, Alignment, blockSize.Width);
     }
 
     public bool HitTest(global::Avalonia.Point screenPoint, ICoordinateTransform transform, double tolerance = ChartConstants.DefaultHitTestTolerance)
     {
-        if (Points.Count == 0 || string.IsNullOrEmpty(Text) || _disposed) return false;
-        var pt = transform.ChartToScreen(Points[0]);
+        lock (_gate.SyncRoot)
+        {
+            if (_gate.IsDisposed || transform == null || Points.Count == 0 || string.IsNullOrEmpty(Text) || !IsVisible) return false;
+            var pt = transform.ChartToScreen(Points[0]);
 
-        var blockSize = GetBlockSize();
-        float w = blockSize.Width + _backgroundPadding * 2;
-        float h = blockSize.Height + _backgroundPadding * 2;
+            var blockSize = GetBlockSize();
+            float w = blockSize.Width + (_backgroundPadding * 2f);
+            float h = blockSize.Height + (_backgroundPadding * 2f);
 
-        float x = (float)pt.X;
-        float y = (float)pt.Y;
-
-        var rect = new global::Avalonia.Rect(x - w / 2f, y - h / 2f, w, h);
-        return rect.Contains(screenPoint);
+            return TextBlockLayoutEngine.ContainsRotatedBoxPoint(
+                screenPoint.X,
+                screenPoint.Y,
+                pt.X,
+                pt.Y,
+                w,
+                h,
+                _rotationDegrees);
+        }
     }
 
     public void Translate(TimeSpan timeDelta, decimal priceDelta)
     {
-        if (Points.Count > 0)
+        lock (_gate.SyncRoot)
         {
+            if (_gate.IsDisposed || Points.Count == 0) return;
             Points[0] = new ChartPoint(Points[0].Time.Add(timeDelta), Points[0].Price + priceDelta);
         }
     }
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        _textPaint.Dispose();
-        _bgPaint.Dispose();
-        _borderPaint.Dispose();
+        lock (_gate.SyncRoot)
+        {
+            if (!_gate.TryMarkDisposed()) return;
+            _textPaint.Dispose();
+            _bgPaint.Dispose();
+            _borderPaint.Dispose();
+        }
+        GC.SuppressFinalize(this);
     }
 }
-

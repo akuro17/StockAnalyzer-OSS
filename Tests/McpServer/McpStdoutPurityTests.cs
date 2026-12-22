@@ -51,6 +51,7 @@ public sealed class McpStdoutPurityTests
         "sa_analyze_pair_spread",
         "sa_backtest_pair_strategy",
         "sa_evaluate_pair_risks",
+        "sa_analyze_multivariate_stat_arb",
         "sa_list_edinet_filings",
         "sa_query_company_master",
         "sa_query_knowledge",
@@ -118,6 +119,7 @@ public sealed class McpStdoutPurityTests
             (74, McpTestSupport.CallMessage(74, "sa_analyze_pair_spread", """{"symbolY":"NOSUCH1","symbolX":"NOSUCH2"}""")),
             (75, McpTestSupport.CallMessage(75, "sa_backtest_pair_strategy", """{"symbolY":"NOSUCH1","symbolX":"NOSUCH2"}""")),
             (76, McpTestSupport.CallMessage(76, "sa_evaluate_pair_risks", """{"symbolY":"NOSUCH1","symbolX":"NOSUCH2"}""")),
+            (85, McpTestSupport.CallMessage(85, "sa_analyze_multivariate_stat_arb", """{"mode":"Johansen","symbols":["NOSUCH1","NOSUCH2","NOSUCH3"]}""")),
             (77, McpTestSupport.CallMessage(77, "sa_list_edinet_filings", """{"symbol":"NOSUCH"}""")),
             (78, McpTestSupport.CallMessage(78, "sa_query_company_master", """{"symbol":"NOSUCH"}""")),
             (79, McpTestSupport.CallMessage(79, "sa_list_index_constituents", """{"indexCode":"NOSUCH"}""")),
@@ -146,7 +148,11 @@ public sealed class McpStdoutPurityTests
 
         string dataRoot = TestDataIsolationBootstrap.NewTempDirectory("McpPurityData");
         Directory.CreateDirectory(dataRoot);
-        using Process process = McpServerHostTests.StartIsolatedServer(dataRoot);
+        using Process process = McpServerHostTests.StartIsolatedServer(
+            dataRoot,
+            McpCommandLine.NoProgressiveDiscoveryToken,
+            McpCommandLine.ToolsetToken,
+            StockAnalyzer.Core.Models.Settings.McpToolsetProfiles.All);
         try
         {
             using var cancellation = new CancellationTokenSource(SessionTimeout);

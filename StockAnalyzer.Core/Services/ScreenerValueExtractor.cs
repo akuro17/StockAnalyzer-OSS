@@ -298,7 +298,17 @@ public class ScreenerValueExtractor : IScreenerValueExtractor
 
     /// <summary>The value of a cross-sectional (relative) column from the scan's evaluation context; null at an Offset above 0, without a context, or without a score (see <see cref="ScreenerCrossSectionalColumns"/>).</summary>
     private static decimal? CrossSectionalValue(CrossSectionalColumnDefinition definition, ScreenerIndicatorSideConfig config, string? symbol, IScreenerEvaluationContext? evaluationContext)
-        => config.Offset == 0 ? definition.Select(evaluationContext?.GetCrossSectionalScore(symbol, definition.MetricMember)) : null;
+    {
+        if (config.Offset != 0 || evaluationContext is null)
+            return null;
+
+        if (definition.FiledMetric is null)
+            return definition.Select(evaluationContext.GetCrossSectionalScore(symbol, definition.MetricMember));
+
+        return ScreenerCrossSectionalColumns.TryGetFiledKey(config, out FiledLookupKey metric)
+            ? definition.Select(evaluationContext.GetCrossSectionalScore(symbol, metric))
+            : null;
+    }
 
     private static decimal? FiledValueOf(ScreenerFiledColumnDefinition definition, ScreenerIndicatorSideConfig config, string? symbol, IScreenerEvaluationContext? evaluationContext)
         => config.Offset == 0 ? evaluationContext?.GetFiled(symbol, definition.MemberName, config.FiscalOffset)?.Value : null;

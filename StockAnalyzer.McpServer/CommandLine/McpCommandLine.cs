@@ -1,11 +1,14 @@
-using StockAnalyzer.Core.Services.Search.Indexing;
 using System.Globalization;
+using System.Text.Json;
+using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Export;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Rendering;
 using StockAnalyzer.Core.Services;
+using StockAnalyzer.Core.Services.Search.Indexing;
 using StockAnalyzer.McpServer.Catalog;
 using StockAnalyzer.McpServer.Execution;
+using StockAnalyzer.McpServer.Tools;
 
 namespace StockAnalyzer.McpServer.CommandLine;
 
@@ -60,7 +63,10 @@ internal sealed record ChartExportCliOptions(
     bool SkipUnchanged = false,
     bool ExportIndicatorsSeparately = false,
     string? FileNameSuffix = null,
-    bool? ExplicitIncludeVolume = null);
+    bool? ExplicitIncludeVolume = null,
+    string? ChartType = null,
+    string? ChartParametersJson = null,
+    IReadOnlyList<ChartImageToolSupport.ComparisonSeriesRawItem>? ComparisonSeries = null);
 
 /// <summary>What the process was asked to do.</summary>
 internal abstract record McpCommand
@@ -88,6 +94,9 @@ internal abstract record McpCommand
 
     /// <summary>Run headless non-MCP search index rebuild and print summary to stdout.</summary>
     public sealed record RebuildSearchIndex(RebuildSearchIndexCliOptions Options) : McpCommand;
+
+    /// <summary>Validate MCP server launch options without touching disk or starting a server session.</summary>
+    public sealed record ValidateLaunchArgs(McpCommandLineResult Resolved) : McpCommand;
 
     /// <summary>The arguments are wrong; <paramref name="Message"/> is the one line for standard error.</summary>
     public sealed record Invalid(string Message) : McpCommand;
@@ -117,7 +126,8 @@ internal sealed record McpCommandLineResult(
     bool ProgressiveDiscovery = false,
     bool EnableNotesWrite = false,
     bool EnablePortfolioWrite = false,
-    bool EnableChartExport = false);
+    bool EnableChartExport = false,
+    bool EnableDrawingsWrite = false);
 
 /// <summary>
 /// Reads the command-line arguments. A pure function: it touches no stream and starts nothing, so it can run before the
@@ -131,17 +141,20 @@ internal static class McpCommandLine
     public const string ExportChartsToken = "--export-charts";
     public const string ImportSearchKnowledgeToken = "--import-search-knowledge";
     public const string RebuildSearchIndexToken = "--rebuild-search-index";
+    public const string ValidateLaunchArgsToken = "--validate-launch-args";
     public const string EnableExecutionToken = "--enable-execution";
     public const string EnableDiscussionToken = McpToolsetProfiles.EnableDiscussionToken;
     public const string EnableNotesWriteToken = "--enable-notes-write";
     public const string EnablePortfolioWriteToken = "--enable-portfolio-write";
     public const string EnableChartExportToken = "--enable-chart-export";
+    public const string EnableDrawingsWriteToken = "--enable-drawings-write";
     public const string ToolsetToken = McpToolsetProfiles.ToolsetToken;
     public const string ResponseFormatToken = McpToolsetProfiles.ResponseFormatToken;
     public const string DualFormat = McpToolsetProfiles.DualResponseFormat;
     public const string TextOnlyFormat = McpToolsetProfiles.TextOnlyResponseFormat;
     public const string CompactDefaultsToken = McpToolsetProfiles.CompactDefaultsToken;
     public const string ProgressiveDiscoveryToken = McpToolsetProfiles.ProgressiveDiscoveryToken;
+    public const string NoProgressiveDiscoveryToken = McpToolsetProfiles.NoProgressiveDiscoveryToken;
 
     /// <summary>Exit code of a normal end.</summary>
     public const int ExitOk = 0;
@@ -175,8 +188,9 @@ internal static class McpCommandLine
         bool enableNotesWrite = false;
         bool enablePortfolioWrite = false;
         bool enableChartExport = false;
+        bool enableDrawingsWrite = false;
         bool compactDefaults = false;
-        bool progressiveDiscovery = false;
+        bool? progressiveDiscovery = null;
         string? toolName = null;
         IReadOnlyList<string>? toolsets = null;
         McpResponseFormat? responseFormat = null;
@@ -218,6 +232,16 @@ internal static class McpCommandLine
                 }
 
                 return ParseRebuildSearchIndex(args);
+            }
+
+            if (string.Equals(token, ValidateLaunchArgsToken, StringComparison.Ordinal))
+            {
+                if (processed > 0)
+                {
+                    return Invalid(token);
+                }
+
+                return ParseValidateLaunchArgs(args);
             }
 
             if (HelpTokens.Contains(token, StringComparer.Ordinal))
@@ -272,6 +296,10 @@ internal static class McpCommandLine
             {
                 enableChartExport = true;
             }
+            else if (string.Equals(token, EnableDrawingsWriteToken, StringComparison.Ordinal))
+            {
+                enableDrawingsWrite = true;
+            }
             else if (string.Equals(token, CompactDefaultsToken, StringComparison.Ordinal))
             {
                 if (compactDefaults)
@@ -283,12 +311,31 @@ internal static class McpCommandLine
             }
             else if (string.Equals(token, ProgressiveDiscoveryToken, StringComparison.Ordinal))
             {
-                if (progressiveDiscovery)
+                if (progressiveDiscovery == true)
                 {
                     return InvalidMessage(DuplicateArgumentMessage(token));
                 }
 
+                if (progressiveDiscovery == false)
+                {
+                    return InvalidMessage(ConflictingProgressiveFlagsMessage());
+                }
+
                 progressiveDiscovery = true;
+            }
+            else if (string.Equals(token, NoProgressiveDiscoveryToken, StringComparison.Ordinal))
+            {
+                if (progressiveDiscovery == false)
+                {
+                    return InvalidMessage(DuplicateArgumentMessage(token));
+                }
+
+                if (progressiveDiscovery == true)
+                {
+                    return InvalidMessage(ConflictingProgressiveFlagsMessage());
+                }
+
+                progressiveDiscovery = false;
             }
             else if (string.Equals(token, ToolsetToken, StringComparison.Ordinal))
             {
@@ -346,24 +393,30 @@ internal static class McpCommandLine
             processed++;
         }
 
+        bool effectiveProgressiveDiscovery = progressiveDiscovery ?? true;
+        IReadOnlyList<string>? effectiveToolsets = toolsets ?? (effectiveProgressiveDiscovery ? null : McpToolsetProfiles.RecommendedPresetProfiles);
         McpCommand command = version ? new McpCommand.Version() : initPortfolio ? new McpCommand.InitPortfolio() : help ? new McpCommand.Help(toolName) : new McpCommand.Run();
         return new McpCommandLineResult(
             command,
             enableExecution,
             enableDiscussion,
-            toolsets,
+            effectiveToolsets,
             responseFormat ?? McpResponseFormat.Dual,
             compactDefaults,
-            progressiveDiscovery,
+            effectiveProgressiveDiscovery,
             enableNotesWrite,
             enablePortfolioWrite,
-            enableChartExport);
+            enableChartExport,
+            enableDrawingsWrite);
     }
 
     private static McpCommandLineResult ParseExportCharts(string[] args)
     {
         List<string>? symbols = null;
         string? groupId = null;
+        string? comparisonSeriesRaw = null;
+        string? comparisonSeriesJson = null;
+        IReadOnlyList<ChartImageToolSupport.ComparisonSeriesRawItem>? comparisonSeries = null;
         int? offset = null;
         int? limit = null;
         List<string>? timeFrames = null;
@@ -384,6 +437,8 @@ internal static class McpCommandLine
         bool completeBarsOnly = false;
         string? preset = null;
         string? seriesType = null;
+        string? chartType = null;
+        string? chartParametersJson = null;
         string? normalize = null;
         int? minBarsToRender = null;
         string? baselineMode = null;
@@ -445,6 +500,42 @@ internal static class McpCommandLine
                     if (!TryReadValue(args, ref index, token, out groupId, out string? grpErr))
                     {
                         return InvalidMessage(grpErr!);
+                    }
+
+                    break;
+
+                case "--comparison-series":
+                    if (comparisonSeriesRaw is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadValue(args, ref index, token, out comparisonSeriesRaw, out string? csErr))
+                    {
+                        return InvalidMessage(csErr!);
+                    }
+
+                    if (!TryParseComparisonSeriesShort(comparisonSeriesRaw!, out comparisonSeries, out string? csParseErr))
+                    {
+                        return InvalidMessage(csParseErr!);
+                    }
+
+                    break;
+
+                case "--comparison-series-json":
+                    if (comparisonSeriesJson is not null)
+                    {
+                        return InvalidMessage(DuplicateArgumentMessage(token));
+                    }
+
+                    if (!TryReadValue(args, ref index, token, out comparisonSeriesJson, out string? csjErr))
+                    {
+                        return InvalidMessage(csjErr!);
+                    }
+
+                    if (!TryParseComparisonSeriesJson(comparisonSeriesJson!, out comparisonSeries, out string? csjParseErr))
+                    {
+                        return InvalidMessage(csjParseErr!);
                     }
 
                     break;
@@ -690,6 +781,18 @@ internal static class McpCommandLine
                         return InvalidMessage(prErr!);
                     }
 
+                    break;
+
+                case "--chart-type":
+                    if (chartType is not null) return InvalidMessage(DuplicateArgumentMessage(token));
+                    if (!TryReadValue(args, ref index, token, out chartType, out string? chartTypeError)) return InvalidMessage(chartTypeError!);
+                    if (chartType!.StartsWith("--", StringComparison.Ordinal)) return InvalidMessage("--chart-type requires a value.");
+                    break;
+
+                case "--parameters":
+                    if (chartParametersJson is not null) return InvalidMessage(DuplicateArgumentMessage(token));
+                    if (!TryReadValue(args, ref index, token, out chartParametersJson, out string? chartParametersError)) return InvalidMessage(chartParametersError!);
+                    if (chartParametersJson!.StartsWith("--", StringComparison.Ordinal)) return InvalidMessage("--parameters requires a JSON object.");
                     break;
 
                 case "--series-type":
@@ -996,14 +1099,28 @@ internal static class McpCommandLine
             }
         }
 
-        if ((symbols is not null) == (groupId is not null))
+        int targetModeCount = (symbols is not null ? 1 : 0)
+            + (groupId is not null ? 1 : 0)
+            + (comparisonSeriesRaw is not null ? 1 : 0)
+            + (comparisonSeriesJson is not null ? 1 : 0);
+        if (targetModeCount != 1)
         {
-            return InvalidMessage($"{ExportChartsToken} requires exactly one of --symbols or --group-id. Run with {HelpToken}.");
+            return InvalidMessage($"{ExportChartsToken} requires exactly one of --symbols, --group-id, --comparison-series, or --comparison-series-json. Run with {HelpToken}.");
         }
 
-        if (symbols is not null && (offset is not null || limit is not null))
+        if (groupId is null && (offset is not null || limit is not null))
         {
             return InvalidMessage($"--offset and --limit can only be used with --group-id. Run with {HelpToken}.");
+        }
+
+        if (comparisonSeries is not null && skipUnchanged)
+        {
+            return InvalidMessage($"--skip-unchanged cannot be used with --comparison-series or --comparison-series-json. Run with {HelpToken}.");
+        }
+
+        if (comparisonSeries is not null && exportIndicatorsSeparately)
+        {
+            return InvalidMessage($"--export-indicators-separately cannot be used with --comparison-series or --comparison-series-json. Run with {HelpToken}.");
         }
 
         if (overlaysJson is not null && overlaysFile is not null)
@@ -1071,7 +1188,10 @@ internal static class McpCommandLine
             SkipUnchanged: skipUnchanged,
             ExportIndicatorsSeparately: exportIndicatorsSeparately,
             FileNameSuffix: fileNameSuffix,
-            ExplicitIncludeVolume: includeVolume);
+            ExplicitIncludeVolume: includeVolume,
+            ChartType: chartType,
+            ChartParametersJson: chartParametersJson,
+            ComparisonSeries: comparisonSeries);
 
         return new McpCommandLineResult(new McpCommand.ExportCharts(options), EnableExecution: false);
     }
@@ -1190,6 +1310,22 @@ internal static class McpCommandLine
             EnableExecution: false);
     }
 
+    private static McpCommandLineResult ParseValidateLaunchArgs(string[] args)
+    {
+        McpCommandLineResult inner = Parse(args[1..]);
+        if (inner.Command is McpCommand.Invalid)
+        {
+            return inner;
+        }
+
+        if (inner.Command is not McpCommand.Run)
+        {
+            return InvalidMessage($"Option {ValidateLaunchArgsToken} validates MCP server launch options only. Run with {HelpToken}.");
+        }
+
+        return inner with { Command = new McpCommand.ValidateLaunchArgs(inner) };
+    }
+
     private static bool TryReadValue(string[] args, ref int index, string optionToken, out string? value, out string? error)
     {
         if (index + 1 >= args.Length)
@@ -1249,6 +1385,88 @@ internal static class McpCommandLine
         return true;
     }
 
+    private static bool TryParseComparisonSeriesShort(
+        string raw,
+        out IReadOnlyList<ChartImageToolSupport.ComparisonSeriesRawItem>? items,
+        out string? error)
+    {
+        items = null;
+        string[] segments = raw.Split(',', StringSplitOptions.None);
+        var parsed = new List<ChartImageToolSupport.ComparisonSeriesRawItem>(segments.Length);
+        for (int i = 0; i < segments.Length; i++)
+        {
+            string entry = segments[i].Trim();
+            if (string.IsNullOrEmpty(entry))
+            {
+                error = $"Invalid --comparison-series element at position {i}: empty entry. Run with {HelpToken}.";
+                return false;
+            }
+
+            int firstColon = entry.IndexOf(':');
+            if (firstColon < 0)
+            {
+                parsed.Add(new ChartImageToolSupport.ComparisonSeriesRawItem(entry, ChartType.Candlestick));
+                continue;
+            }
+
+            if (entry.IndexOf(':', firstColon + 1) >= 0)
+            {
+                error = $"Invalid --comparison-series entry '{TruncateForEcho(entry)}': multiple ':' separators are not allowed. Run with {HelpToken}.";
+                return false;
+            }
+
+            string symbolPart = entry[..firstColon].Trim();
+            string typePart = entry[(firstColon + 1)..].Trim();
+            if (string.IsNullOrEmpty(symbolPart) || string.IsNullOrEmpty(typePart))
+            {
+                error = $"Invalid --comparison-series entry '{TruncateForEcho(entry)}': expected SYMBOL or SYMBOL:ChartType. Run with {HelpToken}.";
+                return false;
+            }
+
+            ChartType chartType;
+            try
+            {
+                chartType = ChartTypeRenderContract.ParseType(typePart);
+            }
+            catch (ArgumentException ex)
+            {
+                error = $"Invalid --comparison-series ChartType '{TruncateForEcho(typePart)}': {ex.Message} Run with {HelpToken}.";
+                return false;
+            }
+
+            parsed.Add(new ChartImageToolSupport.ComparisonSeriesRawItem(symbolPart, chartType));
+        }
+
+        items = parsed;
+        error = null;
+        return true;
+    }
+
+    private static bool TryParseComparisonSeriesJson(
+        string rawJson,
+        out IReadOnlyList<ChartImageToolSupport.ComparisonSeriesRawItem>? items,
+        out string? error)
+    {
+        items = null;
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(rawJson);
+            items = ChartImageToolSupport.ParseComparisonSeriesArray(doc.RootElement, int.MaxValue);
+            error = null;
+            return true;
+        }
+        catch (JsonException ex)
+        {
+            error = $"Invalid JSON in --comparison-series-json: {ex.Message} Run with {HelpToken}.";
+            return false;
+        }
+        catch (ToolException ex)
+        {
+            error = $"{ex.Message} Run with {HelpToken}.";
+            return false;
+        }
+    }
+
     private static List<string> SplitCommaList(string raw)
     {
         string[] parts = raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -1270,6 +1488,9 @@ internal static class McpCommandLine
 
     public static string DuplicateArgumentMessage(string token)
         => $"Duplicate argument '{TruncateForEcho(token)}'. Run with {HelpToken}.";
+
+    public static string ConflictingProgressiveFlagsMessage()
+        => $"Cannot combine {ProgressiveDiscoveryToken} with {NoProgressiveDiscoveryToken}. Run with {HelpToken}.";
 
     public static string UnknownToolMessage(string name)
         => $"Unknown tool '{TruncateForEcho(name)}'. Run with {HelpToken}.";

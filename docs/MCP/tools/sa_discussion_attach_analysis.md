@@ -38,3 +38,15 @@ If the attached tool used `storeResult: true` for a shared symbol result, its `r
 
 - `HUB_UNAVAILABLE`: Discussion hub is disabled or unavailable.
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+### Purpose and usage
+
+Runs one read-only analysis tool on this server and stores its exact result in the discussion as a numbered context, so every participant discusses identical, hashed data. Use it for numbers instead of typing them from memory; other participants fetch the context with sa_discussion_get_analysis, and a post can refer to it with contextIds. The same tool, arguments and result are stored once (reused true). Execution tools, image tools and discussion tools are refused, and a result larger than maxContextBytes is refused, never cut. The call takes the single tool turn like any analysis and may take as long as a heavy tool; other participants can still read and post meanwhile.
+
+- `/inputSchema/properties/sessionId/description`: The discussion.
+- `/inputSchema/properties/tool/description`: The analysis tool to run, for example sa_calculate_indicators.
+- `/inputSchema/properties/arguments/description`: The arguments of that tool, as described by the tool itself (default: none).

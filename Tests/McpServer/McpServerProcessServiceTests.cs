@@ -117,6 +117,32 @@ public sealed class McpServerProcessServiceTests : IDisposable
         Assert.False(service.IsRunning);
     }
 
+    [Fact]
+    public async Task ManagedLaunchArguments_DefaultToProgressiveDiscoveryWhenMissing_AndHonorSavedFullRollback()
+    {
+        var settingsManager = new McpServerSettingsManager(_testFilePath);
+        McpServerSettings newManaged = await settingsManager.LoadAsync();
+        Assert.False(File.Exists(_testFilePath));
+        Assert.True(newManaged.ProgressiveDiscovery);
+        IReadOnlyList<string> defaultArgs = newManaged.BuildLaunchArgumentList();
+        Assert.DoesNotContain(McpToolsetProfiles.NoProgressiveDiscoveryToken, defaultArgs);
+        Assert.DoesNotContain(McpToolsetProfiles.ProgressiveDiscoveryToken, defaultArgs);
+
+        await settingsManager.SaveAsync(new McpServerSettings { EnableDiscussion = true, Toolset = "core", ProgressiveDiscovery = false });
+        McpServerSettings savedFull = await new McpServerSettingsManager(_testFilePath).LoadAsync();
+        IReadOnlyList<string> fullArgs = savedFull.BuildLaunchArgumentList();
+        Assert.Contains(McpToolsetProfiles.NoProgressiveDiscoveryToken, fullArgs);
+        Assert.DoesNotContain(McpToolsetProfiles.ProgressiveDiscoveryToken, fullArgs);
+        Assert.Contains(McpToolsetProfiles.EnableDiscussionToken, fullArgs);
+        Assert.Contains("core", fullArgs);
+
+        await settingsManager.SaveAsync(new McpServerSettings { Toolset = string.Empty, ProgressiveDiscovery = false });
+        McpServerSettings savedAllFallback = await new McpServerSettingsManager(_testFilePath).LoadAsync();
+        Assert.Equal(
+            new[] { McpToolsetProfiles.ToolsetToken, McpToolsetProfiles.All, McpToolsetProfiles.NoProgressiveDiscoveryToken },
+            savedAllFallback.BuildLaunchArgumentList());
+    }
+
     private sealed class MissingExeProcessService : McpServerProcessService
     {
         public MissingExeProcessService(IMcpServerSettingsManager settingsManager)

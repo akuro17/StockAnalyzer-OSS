@@ -1,4 +1,5 @@
 using StockAnalyzer.Core.ReadOnly;
+using StockAnalyzer.Core.Services;
 using StockAnalyzer.McpServer.Catalog;
 using StockAnalyzer.McpServer.Limits;
 
@@ -34,14 +35,17 @@ internal sealed class ScreenerComparisonSymbolResolver
             return Array.Empty<string>();
         }
 
-        IReadOnlyList<string> available = await _gateway.GetAvailableTickersAsync(cancellationToken).ConfigureAwait(false);
-        var known = new HashSet<string>(available, StringComparer.OrdinalIgnoreCase);
+        SymbolLookupSnapshot snapshot = await _symbols.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        using IDisposable snapshotScope = SymbolLookupSnapshotScope.Enter(snapshot);
         var symbols = new List<string>();
         var offList = new List<string>();
         foreach (ScreenerComparisonSymbol item in named)
         {
-            string canonical = SymbolResolver.Canonical(item.Symbol, item.Path);
-            if (!known.Contains(canonical))
+            _ = SymbolResolver.ValidateShapePreservingAmbiguous(item.Symbol, item.Path);
+            SymbolClassification classified = snapshot.Classify(item.Symbol);
+            string canonical = classified.CanonicalSymbol;
+            item.ApplyResolved?.Invoke(canonical);
+            if (classified.Kind != SymbolClassificationKind.LiteralAvailable)
             {
                 if (!allowUnregistered)
                 {

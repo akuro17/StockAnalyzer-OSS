@@ -3,6 +3,7 @@ using System.Text.Json;
 using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.ReadOnly;
+using StockAnalyzer.Core.Services;
 using StockAnalyzer.McpServer.Catalog;
 using StockAnalyzer.McpServer.Limits;
 
@@ -66,20 +67,20 @@ internal sealed class CalculateCrossAssetStatsTool : IMcpTool
         "{\"symbols\":[\"MSFT\",\"7203-T\"],\"timeFrame\":\"D1\",\"benchmark\":\"MSFT\",\"returnBasis\":\"SimpleReturn\"}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .StringArray(SymbolsArgument, $"Universe ticker symbols to analyze (2 to {_limits.MaxCrossAssetSymbols}). Mutually exclusive with {GroupIdArgument} and {McpResultHandleStore.SymbolsFromResultIdArgument}.", minItems: 2)
-        .String(GroupIdArgument, $"Guid of a saved ticker group (from sa_list_ticker_groups) to analyze. Mutually exclusive with {SymbolsArgument} and {McpResultHandleStore.SymbolsFromResultIdArgument}.")
-        .String(McpResultHandleStore.SymbolsFromResultIdArgument, $"Handle id from sa_run_screener or sa_filter_tickers ({McpResultHandleStore.StoreResultArgument} true). Mutually exclusive with {SymbolsArgument} and {GroupIdArgument}.")
-        .Integer(McpResultHandleStore.ResultOffsetArgument, $"0-based start index within {McpResultHandleStore.SymbolsFromResultIdArgument}. Default 0.", defaultValue: 0, minimum: 0)
-        .Integer(McpResultHandleStore.ResultLimitArgument, $"Maximum symbols to read from {McpResultHandleStore.SymbolsFromResultIdArgument} (2..{_limits.MaxCrossAssetSymbols}).", minimum: 2, maximum: _limits.MaxCrossAssetSymbols)
-        .String(BenchmarkArgument, "Optional benchmark symbol to compute Beta, Alpha, and R2 against.")
-        .String(TimeFrameArgument, $"Time frame of the bars. Supported: {ToolArgs.SupportedTimeFrameNames}. Default {TimeFrame.D1}.", allowedValues: Enum.GetNames<TimeFrame>())
-        .Integer(LookbackArgument, $"Stored bars per symbol, newest last. Default {_limits.DefaultCandleCount}, maximum {_limits.MaxCandlesPerRequest}.", defaultValue: _limits.DefaultCandleCount, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
+        .StringArray(SymbolsArgument, $"Universe ticker symbols to analyze (2 to {_limits.MaxCrossAssetSymbols}). Excludes {GroupIdArgument} and {McpResultHandleStore.SymbolsFromResultIdArgument}.", minItems: 2)
+        .String(GroupIdArgument, $"Saved group GUID (sa_list_ticker_groups); excludes {SymbolsArgument}/{McpResultHandleStore.SymbolsFromResultIdArgument}.")
+        .String(McpResultHandleStore.SymbolsFromResultIdArgument, $"sa_run_screener/sa_filter_tickers handle ({McpResultHandleStore.StoreResultArgument}:true); excludes {SymbolsArgument}/{GroupIdArgument}.")
+        .Integer(McpResultHandleStore.ResultOffsetArgument, $"0-based index within {McpResultHandleStore.SymbolsFromResultIdArgument}.", defaultValue: 0, minimum: 0)
+        .Integer(McpResultHandleStore.ResultLimitArgument, $"Max symbols from {McpResultHandleStore.SymbolsFromResultIdArgument}.", minimum: 2, maximum: _limits.MaxCrossAssetSymbols)
+        .String(BenchmarkArgument, "Benchmark for Beta/Alpha/R2.")
+        .String(TimeFrameArgument, $"{ToolArgs.SupportedTimeFrameNames} only; default {TimeFrame.D1}.", allowedValues: Enum.GetNames<TimeFrame>())
+        .Integer(LookbackArgument, $"Stored bars per symbol, newest last.", defaultValue: _limits.DefaultCandleCount, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
         .String(EndDateArgument, ToolJson.InclusiveEndDateDescription)
         .String(ReturnBasisArgument, "Return calculation basis: 'SimpleReturn' (default) or 'LogReturn'.", allowedValues: new[] { ReturnStatistics.SimpleReturnBasis, ReturnStatistics.LogReturnBasis })
-        .String(HoldingPeriodModeArgument, $"Common return dates whose returns cover different holding periods (multiBarReturnCount): '{nameof(HoldingPeriodAlignmentMode.IncludeAll)}' (default) uses them unchanged, '{nameof(HoldingPeriodAlignmentMode.StrictEqualHoldingPeriod)}' leaves them out.", allowedValues: Enum.GetNames<HoldingPeriodAlignmentMode>())
-        .Boolean(IncludeCovarianceArgument, "Whether to include the sample covariance matrix in the result. Default false.")
+        .String(HoldingPeriodModeArgument, $"Unequal holding periods (multiBarReturnCount): {nameof(HoldingPeriodAlignmentMode.IncludeAll)} keeps (default); {nameof(HoldingPeriodAlignmentMode.StrictEqualHoldingPeriod)} excludes.", allowedValues: Enum.GetNames<HoldingPeriodAlignmentMode>())
+        .Boolean(IncludeCovarianceArgument, "Include sample covariance matrix. Default false.")
         .Integer(SeriesOutputOptions.DecimalPlacesArgument, SeriesOutputOptions.DecimalPlacesDescription("every correlation, covariance, beta, alpha, R2 and distribution statistic", _compactDefaults), defaultValue: _compactDefaults ? SeriesOutputOptions.DefaultCompactDecimalPlaces : null, minimum: 0, maximum: SeriesOutputOptions.MaxDecimalPlaces)
-        .Boolean(IncludeDistributionStatsArgument, "Add downsideBeta/upsideBeta to betaAlpha (needs benchmark), and symbolStats (mean,stdDev,downsideDeviation,skewness,excessKurtosis,jarqueBeraStat,jarqueBeraPValue,cornishFisherVar95; VaR is negative lower-tail return). Default false.")
+        .Boolean(IncludeDistributionStatsArgument, "Add distribution symbolStats and downsideBeta/upsideBeta (needs benchmark). cornishFisherVar95 is a negative lower-tail return. Default false.")
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)
@@ -102,22 +103,28 @@ internal sealed class CalculateCrossAssetStatsTool : IMcpTool
 
         HoldingPeriodAlignmentMode holdingPeriodMode = ReadHoldingPeriodMode(arguments);
 
-        // 1. Resolve Benchmark Symbol shape (if any) first per sa_ai_integration_0007
-        string? canonicalBenchmark = null;
+        // 1. Validate Benchmark Symbol shape (if any) preserving ambiguous hyphenated literals until snapshot lookup.
+        string? rawBenchmark = null;
         if (ToolArgs.HasNonNullProperty(arguments, BenchmarkArgument, out _))
         {
-            string benchmarkRaw = ToolArgs.String(arguments, BenchmarkArgument) ?? string.Empty;
-            canonicalBenchmark = SymbolResolver.Canonical(benchmarkRaw, BenchmarkArgument);
+            rawBenchmark = ToolArgs.String(arguments, BenchmarkArgument) ?? string.Empty;
+            _ = SymbolResolver.ValidateShapePreservingAmbiguous(rawBenchmark, BenchmarkArgument);
         }
 
         // 2. Resolve Universe Symbols (validates shape, limits, and stored availability)
-        List<string> universeSymbols = await ResolveUniverseSymbolsAsync(arguments, cancellationToken).ConfigureAwait(false);
+        (List<string> universeSymbols, SymbolLookupSnapshot? universeSnapshot) =
+            await ResolveUniverseSymbolsAsync(arguments, cancellationToken).ConfigureAwait(false);
 
         // 3. Resolve Benchmark Symbol availability (if any)
-        if (canonicalBenchmark != null)
+        string? canonicalBenchmark = null;
+        if (rawBenchmark != null)
         {
-            IReadOnlyList<string> available = await _gateway.GetAvailableTickersAsync(cancellationToken).ConfigureAwait(false);
-            if (!available.Contains(canonicalBenchmark, StringComparer.OrdinalIgnoreCase))
+            SymbolLookupSnapshot snapshot = universeSnapshot
+                ?? SymbolLookupSnapshotScope.Current
+                ?? new SymbolLookupSnapshot(await _gateway.GetAvailableTickersAsync(cancellationToken).ConfigureAwait(false));
+            SymbolClassification benchmarkClassified = snapshot.Classify(rawBenchmark);
+            canonicalBenchmark = benchmarkClassified.CanonicalSymbol;
+            if (benchmarkClassified.Kind != SymbolClassificationKind.LiteralAvailable)
             {
                 throw new ToolException(ToolErrorCodes.SymbolNotFound, $"Symbol '{canonicalBenchmark}' is not available.", BenchmarkArgument, "Call sa_list_tickers to see the available symbols.");
             }
@@ -328,7 +335,7 @@ internal sealed class CalculateCrossAssetStatsTool : IMcpTool
         return raw is null ? HoldingPeriodAlignmentMode.IncludeAll : Enum.Parse<HoldingPeriodAlignmentMode>(raw);
     }
 
-    private async Task<List<string>> ResolveUniverseSymbolsAsync(JsonElement arguments, CancellationToken cancellationToken)
+    private async Task<(List<string> Symbols, SymbolLookupSnapshot? Snapshot)> ResolveUniverseSymbolsAsync(JsonElement arguments, CancellationToken cancellationToken)
     {
         IReadOnlyList<string>? requested = ToolArgs.StringArray(arguments, SymbolsArgument);
         string? groupIdRaw = ToolArgs.String(arguments, GroupIdArgument)?.Trim();
@@ -345,7 +352,7 @@ internal sealed class CalculateCrossAssetStatsTool : IMcpTool
         if (resultId is not null)
         {
             IReadOnlyList<string> stored = _resultHandles.ResolveSymbolsSlice(resultId, 2, _limits.MaxCrossAssetSymbols, sliceOffset, sliceLimit);
-            return stored.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            return (stored.Distinct(StringComparer.OrdinalIgnoreCase).ToList(), null);
         }
 
         if (requested is not null)
@@ -358,14 +365,21 @@ internal sealed class CalculateCrossAssetStatsTool : IMcpTool
                     SymbolsArgument);
             }
 
+            for (int i = 0; i < requested.Count; i++)
+            {
+                _ = SymbolResolver.ValidateShapePreservingAmbiguous(requested[i], $"{SymbolsArgument}[{i}]");
+            }
+
+            SymbolLookupSnapshot snapshot = SymbolLookupSnapshotScope.Current
+                ?? new SymbolLookupSnapshot(await _gateway.GetAvailableTickersAsync(cancellationToken).ConfigureAwait(false));
+
             var canonicalList = new List<string>(requested.Count);
             var resolvedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var distinctList = new List<string>();
 
             for (int i = 0; i < requested.Count; i++)
             {
-                string raw = requested[i];
-                string canonical = SymbolResolver.Canonical(raw, $"{SymbolsArgument}[{i}]");
+                string canonical = snapshot.Classify(requested[i]).CanonicalSymbol;
                 canonicalList.Add(canonical);
                 if (resolvedSet.Add(canonical))
                 {
@@ -378,19 +392,16 @@ internal sealed class CalculateCrossAssetStatsTool : IMcpTool
                 throw new ToolException(ToolErrorCodes.InvalidArgument, "At least 2 distinct symbols are required for cross-asset statistics.", SymbolsArgument);
             }
 
-            IReadOnlyList<string> available = await _gateway.GetAvailableTickersAsync(cancellationToken).ConfigureAwait(false);
-            var availableSet = new HashSet<string>(available, StringComparer.OrdinalIgnoreCase);
-
             for (int i = 0; i < requested.Count; i++)
             {
                 string canonical = canonicalList[i];
-                if (!availableSet.Contains(canonical))
+                if (!snapshot.ContainsRegistered(canonical))
                 {
                     throw new ToolException(ToolErrorCodes.SymbolNotFound, $"Symbol '{canonical}' is not available.", $"{SymbolsArgument}[{i}]", "Call sa_list_tickers to see the available symbols.");
                 }
             }
 
-            return distinctList;
+            return (distinctList, snapshot);
         }
 
         if (groupIdRaw is not null)
@@ -411,11 +422,12 @@ internal sealed class CalculateCrossAssetStatsTool : IMcpTool
                 throw new ToolException(ToolErrorCodes.InvalidArgument, "The group contains fewer than 2 symbols.", GroupIdArgument);
             }
 
-            return group.Symbols.ToList();
+            return (group.Symbols.ToList(), null);
         }
 
         // Neither symbols nor groupId: take all available registered symbols
         IReadOnlyList<string> availableUniverse = await _gateway.GetAvailableTickersAsync(cancellationToken).ConfigureAwait(false);
+        var universeSnapshot = new SymbolLookupSnapshot(availableUniverse);
         List<string> all = availableUniverse
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .Where(TickerSymbol.IsWellFormed)
@@ -436,7 +448,7 @@ internal sealed class CalculateCrossAssetStatsTool : IMcpTool
             throw new ToolException(ToolErrorCodes.InvalidArgument, "Fewer than 2 symbols are available in the repository.", SymbolsArgument);
         }
 
-        return all;
+        return (all, universeSnapshot);
     }
 
     private static void WriteNullableDouble(Utf8JsonWriter writer, double? value, int? decimalPlaces)

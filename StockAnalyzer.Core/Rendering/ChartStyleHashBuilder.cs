@@ -4,6 +4,8 @@ using System.Globalization;
 using System.Text;
 using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.Indicators;
+using StockAnalyzer.Core.ReadOnly;
 
 namespace StockAnalyzer.Core.Rendering;
 
@@ -53,7 +55,9 @@ public sealed record ChartStyleHashSnapshot(
     string? YAxisScaleMode = null,
     decimal? CompactVerticalPaddingPercent = null,
     string? IndicatorId = null,
-    int? LookbackBars = null);
+    int? LookbackBars = null,
+    string? TypedChartKey = null,
+    string? ComparisonSeriesKey = null);
 
 /// <summary>
 /// Builds canonical <c>key=value\n</c> text from resolved logical chart settings and hashes it with <see cref="ContentHash.OfText"/>.
@@ -79,6 +83,192 @@ public static class ChartStyleHashBuilder
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         return ContentHash.OfText(BuildCanonicalText(snapshot));
+    }
+
+    /// <summary>Single canonical key formatter for same-axis normalized comparison style hashes.</summary>
+    public static string BuildComparisonSeriesStyleKey(
+        IReadOnlyList<(string CanonicalSymbol, ChartType ChartType)> items,
+        ChartNormalizationMode normalization)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        var sb = new StringBuilder(128);
+        sb.Append(normalization);
+        for (int i = 0; i < items.Count; i++)
+        {
+            sb.Append(i == 0 ? '|' : ',');
+            sb.Append(items[i].CanonicalSymbol).Append(':').Append(items[i].ChartType);
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>Formats horizontal baseline options for style hashing.</summary>
+    public static string? FormatBaselineForHash(AiChartBaselineOptions? baseline)
+    {
+        if (baseline is null || baseline.Mode == AiChartBaselineMode.Off)
+        {
+            return null;
+        }
+
+        var sb = new StringBuilder(96);
+        sb.Append(baseline.Mode);
+        if (baseline.Value.HasValue)
+        {
+            sb.Append('|').Append(baseline.Value.Value.ToString("G29", CultureInfo.InvariantCulture));
+        }
+
+        sb.Append('|').Append(baseline.AboveColorHex ?? AiChartBaselineOptions.DefaultAboveColorHex);
+        sb.Append('|').Append(baseline.BelowColorHex ?? AiChartBaselineOptions.DefaultBelowColorHex);
+        sb.Append('|').Append(baseline.LineColorHex ?? AiChartBaselineOptions.DefaultLineColorHex);
+        sb.Append('|').Append(baseline.LineStyle);
+        sb.Append('|').Append(baseline.FillAlpha);
+        sb.Append('|').Append(baseline.ShowLine ? '1' : '0');
+        return sb.ToString();
+    }
+
+    /// <summary>Formats minimal chrome/padding options for style hashing.</summary>
+    public static string? FormatMinimalForHash(AiChartMinimalOptions? minimal)
+    {
+        if (minimal is null)
+        {
+            return null;
+        }
+
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $"p={(minimal.IncludePriceAxis ? 1 : 0)},t={(minimal.IncludeTimeAxis ? 1 : 0)},l={(minimal.IncludeLegend ? 1 : 0)},g={(minimal.IncludeGrid ? 1 : 0)},pad={minimal.PaddingPx}");
+    }
+
+    /// <summary>Shared builder computing the canonical style hash from resolved Core rendering state.</summary>
+    public static string ComputeFromResolved(
+        ChartAppearanceSnapshot? snapshot,
+        ChartRenderPalette palette,
+        bool includeHeader,
+        bool includeVolume,
+        bool includeHistogram,
+        bool includeSavedDrawings,
+        int width,
+        int height,
+        int barCount,
+        IReadOnlyList<(string Id, string Type, string Panel, IReadOnlyList<KeyValuePair<string, string>> Parameters, IReadOnlyList<string> SeriesNames)> drawnIndicators,
+        IReadOnlyList<AiChartLegendEntry> legend,
+        DateOnly? startDate = null,
+        DateOnly? endDate = null,
+        bool completeBarsOnly = false,
+        AiChartLayoutOptions? layoutOptions = null,
+        AiChartBackground? effectiveBackground = null,
+        string? standaloneIndicatorId = null,
+        string styleName = ChartRenderProfile.UserSettingsStyleName,
+        string? themeModeOverride = null,
+        int? lookbackBars = null,
+        int defaultLookbackBars = 2000,
+        ChartBackgroundSpec? effectiveBackgroundSpec = null,
+        ChartImageSeriesMetadata? typedSeries = null,
+        string? comparisonSeriesKey = null)
+    {
+        bool isAiRecognitionV1 = string.Equals(styleName, AiChartImageStyle.Name, StringComparison.Ordinal);
+        if (snapshot is null && !isAiRecognitionV1)
+        {
+            throw new ArgumentNullException(nameof(snapshot), $"Appearance snapshot is required when styleName is '{styleName}'.");
+        }
+
+        string resolvedThemeMode = isAiRecognitionV1
+            ? (themeModeOverride ?? "Fixed")
+            : (themeModeOverride ?? snapshot!.EffectiveThemeMode.ToString());
+
+        var entries = new List<ChartStyleHashIndicatorEntry>(drawnIndicators.Count);
+        for (int i = 0; i < drawnIndicators.Count; i++)
+        {
+            (string id, string type, string panel, IReadOnlyList<KeyValuePair<string, string>> parameters, IReadOnlyList<string> seriesNames) = drawnIndicators[i];
+            var expectedLabels = new HashSet<string>(StringComparer.Ordinal);
+            for (int s = 0; s < seriesNames.Count; s++)
+            {
+                string seriesName = seriesNames[s];
+                string expectedLabel = seriesNames.Count == 1 || seriesName == IndicatorResult.MainSeriesName
+                    ? id
+                    : $"{id}.{seriesName}";
+                expectedLabels.Add(expectedLabel);
+            }
+
+            var resolvedColors = new List<IndicatorColor>();
+            for (int l = 0; l < legend.Count; l++)
+            {
+                if (expectedLabels.Contains(legend[l].Label)
+                    && ChartColorParser.TryParse(legend[l].ColorHex, out IndicatorColor parsed, out _))
+                {
+                    resolvedColors.Add(parsed);
+                }
+            }
+
+            entries.Add(new ChartStyleHashIndicatorEntry(id, type, panel, parameters, resolvedColors));
+        }
+
+        const string dateFmt = "yyyy-MM-dd";
+        string? startDateStr = startDate?.ToString(dateFmt, CultureInfo.InvariantCulture);
+        string? endDateStr = endDate?.ToString(dateFmt, CultureInfo.InvariantCulture);
+        string? presetStr = layoutOptions?.Preset?.ToString();
+        string? seriesTypeStr = layoutOptions is not null && layoutOptions.SeriesType != AiChartPrimarySeriesType.Candlestick
+            ? layoutOptions.SeriesType.ToString()
+            : null;
+        string? normalizeStr = layoutOptions is not null && layoutOptions.Normalization != ChartNormalizationMode.None
+            ? layoutOptions.Normalization.ToString()
+            : null;
+        int? minBars = layoutOptions is not null && layoutOptions.MinBarsToRender != AiChartLayoutOptions.DefaultMinBarsToRender
+            ? layoutOptions.MinBarsToRender
+            : null;
+        string? baselineStr = FormatBaselineForHash(layoutOptions?.Baseline);
+        string? minimalStr = FormatMinimalForHash(layoutOptions?.Minimal);
+        string? backgroundModeStr = effectiveBackgroundSpec is { } bgSpec
+            ? bgSpec.StyleHashBackgroundMode
+            : (effectiveBackground == AiChartBackground.Transparent ? "Transparent" : null);
+        string? yAxisStr = layoutOptions?.YAxisScaleMode is { } ym && ym != AiChartYAxisScaleMode.IndicatorAuto
+            ? ym.ToString()
+            : null;
+        decimal? compactPad = layoutOptions is not null
+            && layoutOptions.CompactVerticalPaddingPercent != AiChartLayoutOptions.DefaultCompactVerticalPaddingPercent
+            ? layoutOptions.CompactVerticalPaddingPercent
+            : null;
+        int? sparseLookbackBars = (drawnIndicators.Count > 0 || includeSavedDrawings)
+            && lookbackBars is { } lb
+            && lb != defaultLookbackBars
+            ? lb
+            : null;
+
+        return ComputeHash(new ChartStyleHashSnapshot(
+            StyleName: styleName,
+            ThemeMode: resolvedThemeMode,
+            IncludeHeader: includeHeader,
+            IncludeVolume: includeVolume,
+            IncludeHistogram: includeHistogram,
+            IncludeSavedDrawings: includeSavedDrawings,
+            Width: width,
+            Height: height,
+            BarCount: barCount,
+            Background: palette.Background,
+            Grid: palette.Grid,
+            AxisText: palette.Text,
+            Bullish: palette.Up,
+            Bearish: palette.Down,
+            Doji: palette.Doji,
+            VolumeUp: palette.VolumeUp,
+            VolumeDown: palette.VolumeDown,
+            Indicators: entries,
+            StartDate: startDateStr,
+            EndDate: endDateStr,
+            CompleteBarsOnly: completeBarsOnly,
+            Preset: presetStr,
+            SeriesType: seriesTypeStr,
+            Normalize: normalizeStr,
+            MinBarsToRender: minBars,
+            Baseline: baselineStr,
+            Minimal: minimalStr,
+            BackgroundMode: backgroundModeStr,
+            YAxisScaleMode: yAxisStr,
+            CompactVerticalPaddingPercent: compactPad,
+            IndicatorId: standaloneIndicatorId,
+            LookbackBars: sparseLookbackBars,
+            TypedChartKey: typedSeries?.EffectiveParameters.StyleKey,
+            ComparisonSeriesKey: comparisonSeriesKey));
     }
 
     /// <summary>Builds the canonical LF-delimited, invariant-culture key-value text (excluding physical font family).</summary>
@@ -160,7 +350,10 @@ public static class ChartStyleHashBuilder
             }
         }
 
-        // Sparse extension keys (14 keys): omitted when default/null so legacy styleHash remains bit-for-bit identical.
+        if (snapshot.TypedChartKey is { } typedChartKey)
+            AppendLine(sb, "typedChart", typedChartKey);
+
+        // Sparse extension keys: omitted when default/null so legacy styleHash remains bit-for-bit identical.
         if (!string.IsNullOrEmpty(snapshot.StartDate))
         {
             AppendLine(sb, "startDate", snapshot.StartDate);
@@ -234,6 +427,11 @@ public static class ChartStyleHashBuilder
         if (snapshot.LookbackBars is { } lookbackBars)
         {
             AppendIntLine(sb, "lookbackBars", lookbackBars);
+        }
+
+        if (!string.IsNullOrEmpty(snapshot.ComparisonSeriesKey))
+        {
+            AppendLine(sb, "comparisonSeries", snapshot.ComparisonSeriesKey);
         }
 
         return sb.ToString();

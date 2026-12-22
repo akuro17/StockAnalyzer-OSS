@@ -22,10 +22,12 @@ from pair_daily_basis_evidence import (
 )
 from update_metadata import DEFAULT_METADATA_ROOT, normalize_metadata_last_updated, update_ticker_metadata
 from sync_outcome import (write_report, result_entry, add_report_arguments, load_config_tickers,
+                          VERSION, RECEIPT_VERSION, INCOMPLETE, UNKNOWN, report_exit_code,
                           request_targets, split_sync_targets, validate_forced_metadata_scope,
                           validate_stage_owner, owned_stage_path, claim_owned_stages)
 from user_series_guard import warn_protected
 import argparse
+import data_provider
 import json
 
 # Setup Logging
@@ -323,6 +325,14 @@ def needs_split_resync(existing_df, df_new):
 
 
 
+def incomplete_acquisition(message, *, rate_limited):
+    # Preserve the existing RuntimeError type/message; only the receipt producer reads this marker.
+    error = RuntimeError(message)
+    error.sync_acquisition_incomplete = True
+    error.sync_rate_limited = rate_limited
+    return error
+
+
 def fetch_vendor_frame(provider, symbol, start_ts, delay=None):
     if isinstance(provider, TypedVendorProvider):
         result = provider.get_daily_data_for_vendor_write(symbol, start_ts=start_ts, delay=delay)
@@ -332,7 +342,8 @@ def fetch_vendor_frame(provider, symbol, start_ts, delay=None):
             return None
         if result.reason == "MalformedColumns" and result.frame is not None:
             raise InvalidVendorDataError(symbol, max(1, len(result.frame)), ["MalformedColumns"])
-        raise RuntimeError(f"{symbol}: daily vendor acquisition incomplete ({result.reason})")
+        raise incomplete_acquisition(f"{symbol}: daily vendor acquisition incomplete ({result.reason})",
+                                     rate_limited=result.reason == "RateLimit")
     # Synthetic/injected providers must return an explicit DataFrame, not ambiguous None.
     frame = provider.get_daily_data(symbol, start_ts=start_ts, delay=delay)
     if frame is None:
@@ -694,7 +705,9 @@ def run_daily_update(args, tickers, kept, protected):
     invocation = args.invocation_id if args.stage_reservation else None
     provider = StockDataProvider() if kept else None
     warn_protected("update_daily.py", protected)
-    outcomes = {t: result_entry(t, "Protected") for t in protected}
+    version = getattr(args, "result_version", VERSION)
+    outcomes = {t: result_entry(t, "Protected", version=version) for t in protected}
+    rate_limited = set()
 
     logging.info(f"Starting daily update for {len(tickers)} tickers...")
     
@@ -716,20 +729,25 @@ def run_daily_update(args, tickers, kept, protected):
                 invocation=invocation,
                 before_publish=(lambda: refresh_metadata(symbol, args.impute_missing, invocation)) if args.force_metadata else None,
             )
-            outcomes[symbol] = result_entry(symbol, "Published" if updated else "NoUpdate")
+            outcomes[symbol] = result_entry(symbol, "Published" if updated else "NoUpdate", version=version)
             if updated:
                 tickers_updated += 1
             if invalid_bars > 0:
                 total_invalid_bars += invalid_bars
                 tickers_with_invalid_bars += 1
         except InvalidVendorDataError as e:
-            outcomes[symbol] = result_entry(symbol, "RejectedInvalidVendorData", e.invalid_count, e.reasons)
+            outcomes[symbol] = result_entry(symbol, "RejectedInvalidVendorData", e.invalid_count, e.reasons, version=version)
             total_invalid_bars += e.invalid_count
             tickers_with_invalid_bars += 1
             logging.error("%s", e)
         except Exception as e:
             logging.error(f"Failed to update {symbol}: {e}")
             has_failed = True
+            if version == RECEIPT_VERSION:
+                confirmed = getattr(e, "sync_acquisition_incomplete", False) is True
+                outcomes[symbol] = result_entry(symbol, INCOMPLETE if confirmed else UNKNOWN, version=version)
+                if confirmed and getattr(e, "sync_rate_limited", False) is True:
+                    rate_limited.add(symbol)
     
     logging.info(
         f"Daily update summary: tickers_updated={tickers_updated}, "
@@ -742,9 +760,14 @@ def run_daily_update(args, tickers, kept, protected):
             f"(tickers_updated={tickers_updated}); invalid candidates refused before publication."
         )
     logging.info("Daily update process completed.")
-    if not has_failed and args.result_path:
-        write_report(args.result_path, args.invocation_id, tickers, [outcomes[t] for t in tickers])
-    if has_failed or any(r["status"] == "RejectedInvalidVendorData" for r in outcomes.values()):
+    if args.result_path and (not has_failed or version == RECEIPT_VERSION):
+        if rate_limited:
+            # Use the detecting worker's final gate, not stale per-symbol snapshots.
+            resume = data_provider.WORKER_YAHOO_COOLDOWN.resume_diagnostic()
+            for symbol in rate_limited:
+                outcomes[symbol] = result_entry(symbol, INCOMPLETE, version=version, resume=resume)
+        write_report(args.result_path, args.invocation_id, tickers, [outcomes[t] for t in tickers], version)
+    if has_failed or report_exit_code(outcomes.values()):
         import sys
         sys.exit(1)
 

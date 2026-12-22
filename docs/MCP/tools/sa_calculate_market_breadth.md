@@ -45,3 +45,22 @@ Calculates market breadth and internal market structure across a universe of up 
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
 - `LIMIT_EXCEEDED`: Requested count, window, symbol list, or estimated response tokens exceeded server bounds.
 - `SYMBOL_NOT_FOUND`: Symbol has no stored market data (or is unregistered when allowUnregistered is false).
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/symbols/description`: Universe ticker symbols to analyze (up to 500). Mutually exclusive with groupId and symbolsFromResultId.
+- `/inputSchema/properties/groupId/description`: Guid of a saved ticker group (from sa_list_ticker_groups) to analyze. Mutually exclusive with symbols and symbolsFromResultId.
+- `/inputSchema/properties/symbolsFromResultId/description`: Handle id from sa_run_screener or sa_filter_tickers (storeResult true). Mutually exclusive with symbols and groupId.
+- `/inputSchema/properties/resultOffset/description`: 0-based start index within symbolsFromResultId. Default 0.
+- `/inputSchema/properties/resultLimit/description`: Maximum symbols to read from symbolsFromResultId (1..500).
+- `/inputSchema/properties/timeFrame/description`: Time frame of the bars. Supported: D1, W1, MN1. Default D1.
+- `/inputSchema/properties/lookbackBars/description`: Stored bars per symbol, newest last. Default 200, maximum 10000.
+- `/inputSchema/properties/outputTailCount/description`: Number of trailing bars returned per series. Default 200, at most 5000.
+- `/inputSchema/properties/adRatioBars/description`: Lookback window in days for A/D Ratio. Default 20.
+- `/inputSchema/properties/mcClellanFast/description`: Fast EMA period for McClellan Oscillator. Default 19.
+- `/inputSchema/properties/mcClellanSlow/description`: Slow EMA period for McClellan Oscillator. Default 39.
+- `/inputSchema/properties/maBars/description`: Lookback period in bars for % Above SMA. Default 50.
+- `/inputSchema/properties/highLowBars/description`: Lookback window in bars for New Highs / New Lows. Default 20.
+- `/inputSchema/properties/include/description`: Optional array of series names to include in output. Allowed: advancers, decliners, unchanged, adLine, adRatio, mcClellan, summationIndex, pctAboveMa, newHighs, newLows, netNewHighs, trin, cvi. Omit for all series.

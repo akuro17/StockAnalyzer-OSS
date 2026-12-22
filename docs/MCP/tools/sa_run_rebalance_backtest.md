@@ -60,3 +60,14 @@ Runs a periodic rebalance backtest across a configurable universe (`1..MaxRebala
 - `INVALID_ARGUMENT`: Currency mix, snapshot column in `filter`/`rankBy`, empty/invalid universe or rank keys, or invalid date range.
 - `LIMIT_EXCEEDED`: Universe > `MaxRebalanceUniverseSymbols`, `holdings` > `MaxRebalanceHoldings`, evaluation dates > `MaxRebalanceDates`, or `rankBy` > 4.
 - `SYMBOL_NOT_FOUND`: An unknown symbol in `symbols`.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/resultOffset/description`: 0-based offset in symbolsFromResultId. Default 0.
+- `/inputSchema/properties/resultLimit/description`: Max symbols from symbolsFromResultId (1..500).
+- `/inputSchema/properties/filter/description`: Optional screener conditionTree evaluated point-in-time at each rebalance date (snapshot columns refused).
+- `/inputSchema/properties/holdings/description`: Target holdings N (1..50).
+- `/inputSchema/properties/month/description`: Anchor month (1..12) for Annual/Quarterly. Default 7.
+- `/inputSchema/properties/account/description`: Optional {initialCapital, commissionFlat, commissionPerUnit, slippageRatio}.

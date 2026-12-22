@@ -21,8 +21,7 @@ internal sealed class UpdateNoteTool : INotesWriteTool
     public string Name => "sa_update_note";
 
     public string Description =>
-        "Updates one Ticker Note: omitted fields keep their value, clearFields empties fields. Needs expectedRevision from sa_get_note; " +
-        "a note changed meanwhile is CONFLICT. " +
+        "Updates one Ticker Note: omitted fields keep their value, clearFields empties fields. Needs expectedRevision from sa_get_note; a note changed meanwhile is CONFLICT. " +
         ToolJson.DocLink(Name);
 
     public bool IsHeavy => false;
@@ -36,15 +35,10 @@ internal sealed class UpdateNoteTool : INotesWriteTool
     public string? ExampleArgumentsJson =>
         "{\"noteId\":\"3f2b8c1e-5d4a-4e7f-9b6c-1a2d3e4f5a6b\",\"expectedRevision\":\"2026-12-05T10:20:30.1234567+09:00\",\"body\":\"Revised view #earnings\"}";
 
-    public string InputSchemaJson => ToolSchema.Object()
-        .String(NoteWriteToolSupport.NoteIdArgument, "Id of the note (UUID).", required: true)
-        .String(NoteWriteToolSupport.ExpectedRevisionArgument, "The revision from sa_get_note or from the last write, unchanged.", required: true)
-        .String(NoteWriteToolSupport.BodyArgument, "New note text. Keep every [[note-image:...]] token and add none.")
-        .String(NoteWriteToolSupport.RelatedTickerArgument, "Related symbol of the ticker list.")
-        .String(NoteWriteToolSupport.CatalystDateArgument, $"Expected event date ({ToolJson.DateFormat}).")
-        .String(NoteWriteToolSupport.ChartAnchorDateArgument, $"Chart date the note is about ({ToolJson.DateFormat}).")
-        .String(NoteWriteToolSupport.ChartTimeFrameArgument, "Chart time frame the note is about.", allowedValues: NoteWriteToolSupport.TimeFrameNames)
-        .StringArray(NoteWriteToolSupport.ClearFieldsArgument, $"Fields to empty: {string.Join(", ", NoteWriteToolSupport.ClearableFields)}. A field cannot be set and emptied in one call.")
+    public string InputSchemaJson => NoteWriteToolSupport.AddNoteMetadataFields(
+        NoteWriteToolSupport.AddNoteRevisionIdentity(ToolSchema.Object())
+            .String(NoteWriteToolSupport.BodyArgument, "New note text (preserve existing [[note-image:...]] tokens)."))
+        .StringArray(NoteWriteToolSupport.ClearFieldsArgument, $"Fields to clear: {string.Join(", ", NoteWriteToolSupport.ClearableFields)} (exclusive with setting).")
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

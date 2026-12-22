@@ -45,3 +45,20 @@ Calculates cross-asset return statistics across 2 to 50 symbols: correlation mat
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
 - `LIMIT_EXCEEDED`: Requested count, window, symbol list, or estimated response tokens exceeded server bounds.
 - `SYMBOL_NOT_FOUND`: Symbol has no stored market data (or is unregistered when allowUnregistered is false).
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/symbols/description`: Universe ticker symbols to analyze (2 to 50). Mutually exclusive with groupId and symbolsFromResultId.
+- `/inputSchema/properties/groupId/description`: Guid of a saved ticker group (from sa_list_ticker_groups) to analyze. Mutually exclusive with symbols and symbolsFromResultId.
+- `/inputSchema/properties/symbolsFromResultId/description`: Handle id from sa_run_screener or sa_filter_tickers (storeResult true). Mutually exclusive with symbols and groupId.
+- `/inputSchema/properties/resultOffset/description`: 0-based start index within symbolsFromResultId. Default 0.
+- `/inputSchema/properties/resultLimit/description`: Maximum symbols to read from symbolsFromResultId (2..50).
+- `/inputSchema/properties/benchmark/description`: Optional benchmark symbol to compute Beta, Alpha, and R2 against.
+- `/inputSchema/properties/timeFrame/description`: Time frame of the bars. Supported: D1, W1, MN1. Default D1.
+- `/inputSchema/properties/lookbackBars/description`: Stored bars per symbol, newest last. Default 200, maximum 10000.
+- `/inputSchema/properties/holdingPeriodMode/description`: Common return dates whose returns cover different holding periods (multiBarReturnCount): 'IncludeAll' (default) uses them unchanged, 'StrictEqualHoldingPeriod' leaves them out.
+- `/inputSchema/properties/includeCovariance/description`: Whether to include the sample covariance matrix in the result. Default false.
+- `/inputSchema/properties/decimalPlaces/description`: Round every correlation, covariance, beta, alpha, R2 and distribution statistic (0..10, output only). Default: unrounded.
+- `/inputSchema/properties/includeDistributionStats/description`: Add downsideBeta/upsideBeta to betaAlpha (needs benchmark), and symbolStats (mean,stdDev,downsideDeviation,skewness,excessKurtosis,jarqueBeraStat,jarqueBeraPValue,cornishFisherVar95; VaR is negative lower-tail return). Default false.

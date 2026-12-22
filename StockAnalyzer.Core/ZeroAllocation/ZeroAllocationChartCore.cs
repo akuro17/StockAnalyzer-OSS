@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Models;
 
@@ -570,9 +571,24 @@ namespace StockAnalyzer.ZeroAllocation
     /// <summary>
     /// Renko calculator implementation.
     /// </summary>
+    internal sealed class ChartKernelLimitException(string message) : InvalidOperationException(message);
+
     public static class RenkoCalculator
     {
         public static ChartSegmentAdapter Calculate(ReadOnlyMemory<ZeroAllocCandleData> source, RenkoParameters parameters)
+            => CalculateCore(source, parameters, null, default);
+
+        // Only the typed image builder may invoke this overload, after obtaining its shared reservation.
+        internal static ChartSegmentAdapter CalculateStrict(ReadOnlyMemory<ZeroAllocCandleData> source,
+            RenkoParameters parameters, int maximumElements, CancellationToken cancellationToken)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumElements);
+            cancellationToken.ThrowIfCancellationRequested();
+            return CalculateCore(source, parameters, maximumElements, cancellationToken);
+        }
+
+        private static ChartSegmentAdapter CalculateCore(ReadOnlyMemory<ZeroAllocCandleData> source,
+            RenkoParameters parameters, int? maximumElements, CancellationToken cancellationToken)
         {
             if (source.Length == 0)
                 throw new ArgumentException("Source cannot be empty", nameof(source));
@@ -587,23 +603,38 @@ namespace StockAnalyzer.ZeroAllocation
 
             // Phase 2 Zero Allocation Fix: Use ArrayPool instead of List<T> for intermediate calculations
             // Estimate initial capacity (e.g. half of source length, min 64)
-            int capacity = Math.Max(64, span.Length / 2);
+            int capacity = maximumElements ?? Math.Max(64, span.Length / 2);
 
-            var timestamps = System.Buffers.ArrayPool<DateTime>.Shared.Rent(capacity);
-            var opens = System.Buffers.ArrayPool<decimal>.Shared.Rent(capacity);
-            var highs = System.Buffers.ArrayPool<decimal>.Shared.Rent(capacity);
-            var lows = System.Buffers.ArrayPool<decimal>.Shared.Rent(capacity);
-            var closes = System.Buffers.ArrayPool<decimal>.Shared.Rent(capacity);
-            var volumes = System.Buffers.ArrayPool<long>.Shared.Rent(capacity);
-            var ranges = System.Buffers.ArrayPool<OriginalIndexRange>.Shared.Rent(capacity);
+            var timestamps = Array.Empty<DateTime>();
+            var opens = Array.Empty<decimal>();
+            var highs = Array.Empty<decimal>();
+            var lows = Array.Empty<decimal>();
+            var closes = Array.Empty<decimal>();
+            var volumes = Array.Empty<long>();
+            var ranges = Array.Empty<OriginalIndexRange>();
 
             int count = 0;
+            int sourceEmitted = 0;
 
             try
             {
+                timestamps = ArrayPool<DateTime>.Shared.Rent(capacity);
+                opens = ArrayPool<decimal>.Shared.Rent(capacity);
+                highs = ArrayPool<decimal>.Shared.Rent(capacity);
+                lows = ArrayPool<decimal>.Shared.Rent(capacity);
+                closes = ArrayPool<decimal>.Shared.Rent(capacity);
+                volumes = ArrayPool<long>.Shared.Rent(capacity);
+                ranges = ArrayPool<OriginalIndexRange>.Shared.Rent(capacity);
                 // Local helper to add a brick and manage array resizing
                 void AddBrick(DateTime time, decimal open, decimal high, decimal low, decimal close, ref long vol, int startIdx, int endIdx)
                 {
+                    if (maximumElements is { } max)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (count >= max || sourceEmitted >= StockAnalyzer.Core.ChartConstants.MaxIteratedRenkoBricksPerBar)
+                            throw new ChartKernelLimitException("Renko conversion exceeds the permitted output size.");
+                        sourceEmitted++;
+                    }
                     if (count >= capacity)
                     {
                         int newCapacity = capacity * 2;
@@ -671,6 +702,8 @@ namespace StockAnalyzer.ZeroAllocation
                     var c = span[i];
                     decimal closePrice = c.Close;
                     currentVolume += c.Volume;
+                    sourceEmitted = 0;
+                    cancellationToken.ThrowIfCancellationRequested();
 
                     while (true)
                     {
@@ -765,6 +798,7 @@ namespace StockAnalyzer.ZeroAllocation
                     }
                 }
 
+                cancellationToken.ThrowIfCancellationRequested();
                 // ChartSegmentAdapter clones the arrays natively, so we must slice them to the actual 'count'
                 // so it clones only the populated portion.
                 return new ChartSegmentAdapter(
@@ -779,13 +813,13 @@ namespace StockAnalyzer.ZeroAllocation
             }
             finally
             {
-                System.Buffers.ArrayPool<DateTime>.Shared.Return(timestamps);
-                System.Buffers.ArrayPool<decimal>.Shared.Return(opens);
-                System.Buffers.ArrayPool<decimal>.Shared.Return(highs);
-                System.Buffers.ArrayPool<decimal>.Shared.Return(lows);
-                System.Buffers.ArrayPool<decimal>.Shared.Return(closes);
-                System.Buffers.ArrayPool<long>.Shared.Return(volumes);
-                System.Buffers.ArrayPool<OriginalIndexRange>.Shared.Return(ranges);
+                if (timestamps.Length != 0) ArrayPool<DateTime>.Shared.Return(timestamps);
+                if (opens.Length != 0) ArrayPool<decimal>.Shared.Return(opens);
+                if (highs.Length != 0) ArrayPool<decimal>.Shared.Return(highs);
+                if (lows.Length != 0) ArrayPool<decimal>.Shared.Return(lows);
+                if (closes.Length != 0) ArrayPool<decimal>.Shared.Return(closes);
+                if (volumes.Length != 0) ArrayPool<long>.Shared.Return(volumes);
+                if (ranges.Length != 0) ArrayPool<OriginalIndexRange>.Shared.Return(ranges);
             }
         }
 
@@ -1087,6 +1121,19 @@ namespace StockAnalyzer.ZeroAllocation
         }
 
         public static ChartSegmentAdapter Calculate(ReadOnlyMemory<ZeroAllocCandleData> source, KagiParameters parameters)
+            => CalculateCore(source, parameters, null, default);
+
+        // Only the typed image builder may invoke this overload, after obtaining its shared reservation.
+        internal static ChartSegmentAdapter CalculateStrict(ReadOnlyMemory<ZeroAllocCandleData> source,
+            KagiParameters parameters, int maximumElements, CancellationToken cancellationToken)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumElements);
+            cancellationToken.ThrowIfCancellationRequested();
+            return CalculateCore(source, parameters, maximumElements, cancellationToken);
+        }
+
+        private static ChartSegmentAdapter CalculateCore(ReadOnlyMemory<ZeroAllocCandleData> source,
+            KagiParameters parameters, int? maximumElements, CancellationToken cancellationToken)
         {
             if (source.Length == 0)
                 throw new ArgumentException("Source cannot be empty", nameof(source));
@@ -1095,20 +1142,28 @@ namespace StockAnalyzer.ZeroAllocation
             var reversalAmount = parameters.ReversalAmount;
 
             // Rent arrays that are guaranteed to be large enough (source.Length * 2 is extremely safe for splits)
-            int capacity = span.Length * 2 + 10;
-            var tsPool = ArrayPool<DateTime>.Shared.Rent(capacity);
-            var opPool = ArrayPool<decimal>.Shared.Rent(capacity);
-            var hiPool = ArrayPool<decimal>.Shared.Rent(capacity);
-            var loPool = ArrayPool<decimal>.Shared.Rent(capacity);
-            var clPool = ArrayPool<decimal>.Shared.Rent(capacity);
-            var volPool = ArrayPool<long>.Shared.Rent(capacity);
-            var rgPool = ArrayPool<OriginalIndexRange>.Shared.Rent(capacity);
-            var edPool = ArrayPool<ElementDates>.Shared.Rent(capacity);
+            int capacity = maximumElements ?? (span.Length * 2 + 10);
+            var tsPool = Array.Empty<DateTime>();
+            var opPool = Array.Empty<decimal>();
+            var hiPool = Array.Empty<decimal>();
+            var loPool = Array.Empty<decimal>();
+            var clPool = Array.Empty<decimal>();
+            var volPool = Array.Empty<long>();
+            var rgPool = Array.Empty<OriginalIndexRange>();
+            var edPool = Array.Empty<ElementDates>();
 
             int segmentCount = 0;
 
             try
             {
+                tsPool = ArrayPool<DateTime>.Shared.Rent(capacity);
+                opPool = ArrayPool<decimal>.Shared.Rent(capacity);
+                hiPool = ArrayPool<decimal>.Shared.Rent(capacity);
+                loPool = ArrayPool<decimal>.Shared.Rent(capacity);
+                clPool = ArrayPool<decimal>.Shared.Rent(capacity);
+                volPool = ArrayPool<long>.Shared.Rent(capacity);
+                rgPool = ArrayPool<OriginalIndexRange>.Shared.Rent(capacity);
+                edPool = ArrayPool<ElementDates>.Shared.Rent(capacity);
                 var startPrice = span[0].Close;
                 var state = new KagiState
                 {
@@ -1124,12 +1179,13 @@ namespace StockAnalyzer.ZeroAllocation
 
                 // Standard: Always insert the starting close price at index 0 as a horizontal anchor block
                 AddSegment(tsPool, opPool, hiPool, loPool, clPool, volPool, rgPool, edPool, ref segmentCount,
-                    span[0].Timestamp, startPrice, startPrice, false, 0, 1);
+                    span[0].Timestamp, startPrice, startPrice, false, 0, 1, maximumElements, cancellationToken);
 
                 for (int i = 1; i < span.Length; i++)
                 {
                     var c = span[i];
                     var price = c.Close;
+                    cancellationToken.ThrowIfCancellationRequested();
 
                     if (state.Direction == 0)
                     {
@@ -1140,7 +1196,7 @@ namespace StockAnalyzer.ZeroAllocation
 
                             // Add the first trend segment at index 1, originating from startPrice and ending at price
                             AddSegment(tsPool, opPool, hiPool, loPool, clPool, volPool, rgPool, edPool, ref segmentCount,
-                                c.Timestamp, startPrice, price, state.IsYang, 0, i + 1);
+                                c.Timestamp, startPrice, price, state.IsYang, 0, i + 1, maximumElements, cancellationToken);
 
                             state.CurrentPrice = price;
                             state.CurrentTime = c.Timestamp;
@@ -1153,7 +1209,7 @@ namespace StockAnalyzer.ZeroAllocation
                             (state.Direction == -1 && price < state.CurrentPrice))
                         {
                             HandleContinuationWithPotentialSplit(tsPool, opPool, hiPool, loPool, clPool, volPool, rgPool, edPool, ref segmentCount,
-                                ref state, price, c.Timestamp, startIndex, i - startIndex + 1);
+                                ref state, price, c.Timestamp, startIndex, i - startIndex + 1, maximumElements, cancellationToken);
                             startIndex = i;
                         }
                         else if ((state.Direction == 1 && price <= state.CurrentPrice - reversalAmount) ||
@@ -1175,12 +1231,13 @@ namespace StockAnalyzer.ZeroAllocation
                             // To ensure it ALWAYS starts a new segment rather than extending the prior trend, we bypass extension.
                             bool forceNewSegment = true;
                             HandleContinuationWithPotentialSplit(tsPool, opPool, hiPool, loPool, clPool, volPool, rgPool, edPool, ref segmentCount,
-                                ref state, price, c.Timestamp, startIndex, i - startIndex + 1, forceNewSegment);
+                                ref state, price, c.Timestamp, startIndex, i - startIndex + 1, maximumElements, cancellationToken, forceNewSegment);
                             startIndex = i;
                         }
                     }
                 }
 
+                cancellationToken.ThrowIfCancellationRequested();
                 // Copy to exactly sized arrays for ChartSegmentAdapter
                 var finalTimestamps = new DateTime[segmentCount];
                 var finalOpens = new decimal[segmentCount];
@@ -1214,21 +1271,22 @@ namespace StockAnalyzer.ZeroAllocation
             }
             finally
             {
-                ArrayPool<DateTime>.Shared.Return(tsPool);
-                ArrayPool<decimal>.Shared.Return(opPool);
-                ArrayPool<decimal>.Shared.Return(hiPool);
-                ArrayPool<decimal>.Shared.Return(loPool);
-                ArrayPool<decimal>.Shared.Return(clPool);
-                ArrayPool<long>.Shared.Return(volPool);
-                ArrayPool<OriginalIndexRange>.Shared.Return(rgPool);
-                ArrayPool<ElementDates>.Shared.Return(edPool);
+                if (tsPool.Length != 0) ArrayPool<DateTime>.Shared.Return(tsPool);
+                if (opPool.Length != 0) ArrayPool<decimal>.Shared.Return(opPool);
+                if (hiPool.Length != 0) ArrayPool<decimal>.Shared.Return(hiPool);
+                if (loPool.Length != 0) ArrayPool<decimal>.Shared.Return(loPool);
+                if (clPool.Length != 0) ArrayPool<decimal>.Shared.Return(clPool);
+                if (volPool.Length != 0) ArrayPool<long>.Shared.Return(volPool);
+                if (rgPool.Length != 0) ArrayPool<OriginalIndexRange>.Shared.Return(rgPool);
+                if (edPool.Length != 0) ArrayPool<ElementDates>.Shared.Return(edPool);
             }
         }
 
         private static void HandleContinuationWithPotentialSplit(
             DateTime[] ts, decimal[] op, decimal[] hi, decimal[] lo, decimal[] cl,
             long[] vol, OriginalIndexRange[] rg, ElementDates[] ed, ref int count,
-            ref KagiState state, decimal newPrice, DateTime time, int startIdx, int len, bool forceNewSegment = false)
+            ref KagiState state, decimal newPrice, DateTime time, int startIdx, int len,
+            int? maximumElements, CancellationToken cancellationToken, bool forceNewSegment = false)
         {
             decimal start = state.CurrentPrice;
             decimal end = newPrice;
@@ -1241,28 +1299,28 @@ namespace StockAnalyzer.ZeroAllocation
                 decimal boundary = state.LastLow;
 
                 // 1. Process first half: start -> boundary (with original IsYang = true)
-                AddSegmentInternal(ts, op, hi, lo, cl, vol, rg, ed, ref count, time, start, boundary, true, startIdx, len, forceNewSegment);
+                AddSegmentInternal(ts, op, hi, lo, cl, vol, rg, ed, ref count, time, start, boundary, true, startIdx, len, forceNewSegment, maximumElements, cancellationToken);
 
                 // 2. Process second half: boundary -> end (with new IsYang = false)
                 state.IsYang = false;
                 // Force a new segment for the second half to guarantee split structure
-                AddSegmentInternal(ts, op, hi, lo, cl, vol, rg, ed, ref count, time, boundary, end, false, startIdx, 0, true);
+                AddSegmentInternal(ts, op, hi, lo, cl, vol, rg, ed, ref count, time, boundary, end, false, startIdx, 0, true, maximumElements, cancellationToken);
             }
             else if (willTurnYang)
             {
                 decimal boundary = state.LastHigh;
 
                 // 1. Process first half: start -> boundary (with original IsYang = false)
-                AddSegmentInternal(ts, op, hi, lo, cl, vol, rg, ed, ref count, time, start, boundary, false, startIdx, len, forceNewSegment);
+                AddSegmentInternal(ts, op, hi, lo, cl, vol, rg, ed, ref count, time, start, boundary, false, startIdx, len, forceNewSegment, maximumElements, cancellationToken);
 
                 // 2. Process second half: boundary -> end (with new IsYang = true)
                 state.IsYang = true;
                 // Force a new segment for the second half to guarantee split structure
-                AddSegmentInternal(ts, op, hi, lo, cl, vol, rg, ed, ref count, time, boundary, end, true, startIdx, 0, true);
+                AddSegmentInternal(ts, op, hi, lo, cl, vol, rg, ed, ref count, time, boundary, end, true, startIdx, 0, true, maximumElements, cancellationToken);
             }
             else
             {
-                AddSegmentInternal(ts, op, hi, lo, cl, vol, rg, ed, ref count, time, start, end, state.IsYang, startIdx, len, forceNewSegment);
+                AddSegmentInternal(ts, op, hi, lo, cl, vol, rg, ed, ref count, time, start, end, state.IsYang, startIdx, len, forceNewSegment, maximumElements, cancellationToken);
             }
 
             state.CurrentPrice = end;
@@ -1271,7 +1329,8 @@ namespace StockAnalyzer.ZeroAllocation
         private static void AddSegmentInternal(
             DateTime[] ts, decimal[] op, decimal[] hi, decimal[] lo, decimal[] cl,
             long[] vol, OriginalIndexRange[] rg, ElementDates[] ed, ref int count,
-            DateTime time, decimal start, decimal end, bool stateIsYang, int startIdx, int len, bool forceNewSegment)
+            DateTime time, decimal start, decimal end, bool stateIsYang, int startIdx, int len, bool forceNewSegment,
+            int? maximumElements, CancellationToken cancellationToken)
         {
             bool isExtension = false;
             if (!forceNewSegment && count > 0)
@@ -1297,15 +1356,22 @@ namespace StockAnalyzer.ZeroAllocation
 
             if (!isExtension)
             {
-                AddSegment(ts, op, hi, lo, cl, vol, rg, ed, ref count, time, start, end, stateIsYang, startIdx, len);
+                AddSegment(ts, op, hi, lo, cl, vol, rg, ed, ref count, time, start, end, stateIsYang, startIdx, len, maximumElements, cancellationToken);
             }
         }
 
         private static void AddSegment(
             DateTime[] ts, decimal[] op, decimal[] hi, decimal[] lo, decimal[] cl,
             long[] vol, OriginalIndexRange[] rg, ElementDates[] ed, ref int count,
-            DateTime t, decimal o, decimal c, bool isYang, int start, int len)
+            DateTime t, decimal o, decimal c, bool isYang, int start, int len,
+            int? maximumElements, CancellationToken cancellationToken)
         {
+            if (maximumElements is { } max)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (count >= max)
+                    throw new ChartKernelLimitException("Kagi conversion exceeds the permitted output size.");
+            }
             int idx = count++;
             ts[idx] = t;
             op[idx] = o;

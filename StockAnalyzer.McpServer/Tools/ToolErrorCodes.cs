@@ -40,6 +40,10 @@ internal static class ToolErrorCodes
     // Codes of the portfolio write tools (offered only with --enable-portfolio-write).
     public const string TransactionNotFound = "TRANSACTION_NOT_FOUND";
 
+    // Codes of the chart comparison paths (sa_render_chart_image, sa_export_chart_images).
+    public const string NoComparableSeries = "NO_COMPARABLE_SERIES";
+    public const string IncompatibleAxisKind = "INCOMPATIBLE_AXIS_KIND";
+
     // Codes of the discussion board (offered only with --enable-discussion). The one definition of the spelling is Core's DiscussionErrorCodes.
     public const string DiscussionNotFound = DiscussionErrorCodes.DiscussionNotFound;
     public const string DiscussionClosed = DiscussionErrorCodes.DiscussionClosed;
@@ -58,6 +62,7 @@ internal static class ToolErrorCodes
         ConditionLimitExceeded, LimitExceeded, InsufficientMarketData, TemplateNotFound, TemplateMigrationPending, ExecutionTimeout,
         ServerBusy, ForbiddenOperation, DataUnavailable, GroupNotFound, InternalError, ExecutionBusy, JobNotFound, ArtifactNotFound, PythonEnvMissing,
         SandboxPathTooLong, BacktestArithmeticOverflow, NoteNotFound, Conflict, TransactionNotFound,
+        NoComparableSeries, IncompatibleAxisKind,
         DiscussionNotFound, DiscussionClosed, ParticipantNotJoined, NotYourTurn, RateLimited, HubReset, HubUnavailable,
     };
 }

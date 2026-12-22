@@ -66,9 +66,7 @@ internal sealed class GetModelAttentionTool : IMcpTool
     public string Name => "sa_get_model_attention";
 
     public string Description =>
-        "Computes attention weights of the prediction over historical bars for a registered model generation. " +
-        "The bars are read in the model's own time frame (D1, W1 or MN1) and, as on the chart, a running last week or month is included; " +
-        "a W1 or MN1 bar is dated by the start of its period (the Monday, the 1st). Requires --enable-execution. Zero-mutation; results are not persisted.";
+        "Computes prediction attention weights on historical bars of a registered model in its D1/W1/MN1 timeframe, including running last week/month. Reads W1/MN1 dated by period start (Monday/1st). Requires --enable-execution. Zero-mutation; results not persisted. " + ToolJson.DocLink(Name);
 
     public bool IsHeavy => false;
 
@@ -78,10 +76,13 @@ internal sealed class GetModelAttentionTool : IMcpTool
 
     public string? ExampleArgumentsJson => "{\"modelId\":\"active\",\"symbol\":\"7203-T\"}";
 
-    public string InputSchemaJson => ToolSchema.Object()
-        .String(ModelIdArgument, "The identifier of a registered model generation, or 'active' for the current active model.", required: true)
-        .String(SymbolArgument, "Canonical ticker symbol (e.g. 7203-T) whose bars feed the model.", required: true)
-        .String(AsOfDateArgument, $"Optional evaluation date ({ToolJson.DateFormat}); defaults to the latest stored bar.")
+    public string InputSchemaJson => ExecutionToolSupport.BuildRegisteredModelSymbolSchema(
+            ModelIdArgument,
+            SymbolArgument,
+            AsOfDateArgument,
+            "Registered modelId or 'active'.",
+            "Canonical ticker symbol.",
+            $"Evaluation date ({ToolJson.DateFormat}). Default: latest bar.")
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

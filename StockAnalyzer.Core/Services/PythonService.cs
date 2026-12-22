@@ -690,12 +690,19 @@ namespace StockAnalyzer.Core.Services
             }
         }
 
-        internal async Task CompleteUpdateOutcomeAsync(PythonSyncReport terminal, string? symbol, IProgress<int>? progress, CancellationToken ct,
+        internal async Task<PythonSyncReceipt?> CompleteUpdateOutcomeAsync(PythonSyncReport terminal, string? symbol, IProgress<int>? progress, CancellationToken ct,
             int publishedTrimBarsCount = 0)
         {
             ct.ThrowIfCancellationRequested();
+            if (terminal.HasUnfinished)
+                throw new PythonSyncOutcomeException("One or more sync outcomes were incomplete or unobserved; no derived files were generated and the attempt will not be replayed.")
+                {
+                    Receipt = terminal.ToReceipt(PythonSyncGenerationState.NotPerformed),
+                };
+
             if (terminal.HasRejections)
             {
+                bool generated = false;
                 var failures = new List<string>();
                 var rejected = new List<PythonSyncEntry>();
                 foreach (var result in terminal.Results)
@@ -704,20 +711,29 @@ namespace StockAnalyzer.Core.Services
                     if (result.Status == PythonSyncOutcome.Rejected) rejected.Add(result);
                     else if (result.Status == "Published")
                     {
+                        generated = _timeframeGenerator != null;
                         string? failure = await GenerateTimeFramesAsync(result.Symbol, progress, ct).ConfigureAwait(false);
                         if (failure != null) failures.Add(failure);
                     }
                 }
-                throw new PythonSyncRejectedException(rejected, failures);
+                throw new PythonSyncRejectedException(rejected, failures)
+                {
+                    Receipt = terminal.ToReceipt(failures.Count != 0 ? PythonSyncGenerationState.Failed
+                        : generated ? PythonSyncGenerationState.Completed : PythonSyncGenerationState.NotPerformed),
+                };
             }
             // Python did no work for an independent trim, but the caller already published this one Daily file.
             bool publishedIndependentTrim = publishedTrimBarsCount > 0 && symbol != null && !symbol.Contains(',')
                 && terminal.Results.Count == 1 && terminal.Results[0].Status == "NothingToDo"
                 && string.Equals(terminal.Results[0].Symbol, PythonSyncOutcome.CanonicalSymbol(symbol), StringComparison.Ordinal);
             if (!publishedIndependentTrim && (terminal.Results.Count == 0
-                || System.Linq.Enumerable.All(terminal.Results, r => r.Status is "Protected" or "NothingToDo"))) return;
+                || System.Linq.Enumerable.All(terminal.Results, r => r.Status is "Protected" or "NothingToDo")))
+                return terminal.ToReceipt(PythonSyncGenerationState.NotPerformed);
             string? generationFailure = await GenerateTimeFramesAsync(symbol, progress, ct, guardVendorOmnibus: true).ConfigureAwait(false);
-            if (generationFailure != null) throw new PythonSyncOutcomeException(generationFailure);
+            if (generationFailure != null)
+                throw new PythonSyncOutcomeException(generationFailure) { Receipt = terminal.ToReceipt(PythonSyncGenerationState.Failed) };
+            return terminal.ToReceipt(_timeframeGenerator is null
+                ? PythonSyncGenerationState.NotPerformed : PythonSyncGenerationState.Completed);
         }
 
         public async Task<PythonSyncEnvironmentStatus> CheckUpdatePipelineEnvironmentAsync(CancellationToken ct = default)
@@ -852,7 +868,15 @@ namespace StockAnalyzer.Core.Services
             return pythonExe;
         }
 
-        public async Task RunUpdatePipelineAsync(string? symbol, SyncSessionConfig config, IProgress<int>? progress = null, CancellationToken ct = default)
+        public Task RunUpdatePipelineAsync(string? symbol, SyncSessionConfig config, IProgress<int>? progress = null, CancellationToken ct = default)
+            => RunConfiguredPipelineAsync(symbol, config, progress, ct, requestReceipt: false);
+
+        public async Task<PythonSyncReceipt> RunUpdatePipelineWithReceiptAsync(string? symbol, SyncSessionConfig config,
+            IProgress<int>? progress = null, CancellationToken ct = default)
+            => (await RunConfiguredPipelineAsync(symbol, config, progress, ct, requestReceipt: true).ConfigureAwait(false))!;
+
+        private async Task<PythonSyncReceipt?> RunConfiguredPipelineAsync(string? symbol, SyncSessionConfig config,
+            IProgress<int>? progress, CancellationToken ct, bool requestReceipt)
         {
             Common.DataStorageGuard.ThrowIfReadOnly(_dataStorageState, UpdatePipelineOperation);
 
@@ -874,7 +898,7 @@ namespace StockAnalyzer.Core.Services
 
             LogSyncActivity($"RunUpdatePipelineAsync (Config) START for {symbol}");
 
-            await ExecuteUpdatePipelineCoreAsync(
+            return await ExecuteUpdatePipelineCoreAsync(
                 symbol,
                 args =>
                 {
@@ -918,17 +942,21 @@ namespace StockAnalyzer.Core.Services
                 "RunUpdatePipelineAsync (Config)",
                 progress,
                 ct,
-                !config.IsTimeSeriesSyncEnabled && !config.IsMetadataSyncEnabled ? config.PublishedTrimBarsCount : 0).ConfigureAwait(false);
+                !config.IsTimeSeriesSyncEnabled && !config.IsMetadataSyncEnabled ? config.PublishedTrimBarsCount : 0,
+                requestReceipt).ConfigureAwait(false);
         }
 
-        private async Task ExecuteUpdatePipelineCoreAsync(
+        private async Task<PythonSyncReceipt?> ExecuteUpdatePipelineCoreAsync(
             string? symbol,
             Action<System.Collections.Generic.IList<string>> appendArguments,
             string logLabel,
             IProgress<int>? progress,
             CancellationToken ct,
-            int publishedTrimBarsCount = 0)
+            int publishedTrimBarsCount = 0,
+            bool requestReceipt = false)
         {
+            int reportVersion = requestReceipt ? PythonSyncOutcome.ReceiptVersion : PythonSyncOutcome.LegacyVersion;
+            string[] knownTargets = Array.Empty<string>();
             var timeoutMinutes = _settings.SyncTimeoutMinutes > 0 ? _settings.SyncTimeoutMinutes : 2;
             var timeout = TimeSpan.FromMinutes(timeoutMinutes);
             var timeoutSeconds = checked(timeoutMinutes * 60);
@@ -1001,6 +1029,7 @@ namespace StockAnalyzer.Core.Services
                     var combinedOutput = new RollingLogBuffer(500);
 
                     string[] targets = PythonSyncOutcome.SnapshotTargets(symbol, startInfo.WorkingDirectory!);
+                    knownTargets = targets;
                     bool dailyEnabled = !startInfo.ArgumentList.Contains("--skip-daily");
                     PythonSyncReport? terminal = null;
                     await _resiliencePipeline.ExecuteAsync(async innerCt =>
@@ -1017,6 +1046,11 @@ namespace StockAnalyzer.Core.Services
                         startInfo.ArgumentList.Add(invocation);
                         startInfo.ArgumentList.Add("--targets-path");
                         startInfo.ArgumentList.Add(targetsPath);
+                        if (requestReceipt)
+                        {
+                            startInfo.ArgumentList.Add("--result-version");
+                            startInfo.ArgumentList.Add(reportVersion.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                        }
                         string[] ownedStages = Array.Empty<string>();
                         bool reservationCreated = false;
                         using var process = new System.Diagnostics.Process { StartInfo = startInfo };
@@ -1110,7 +1144,7 @@ namespace StockAnalyzer.Core.Services
                         LogSyncActivity($"Process exited with code {process.ExitCode}");
 
                         innerCt.ThrowIfCancellationRequested();
-                        terminal = PythonSyncOutcome.Read(resultPath, invocation, targets, process.ExitCode, dailyEnabled);
+                        terminal = PythonSyncOutcome.Read(resultPath, invocation, targets, process.ExitCode, dailyEnabled, reportVersion);
                         }
                         catch (Exception e) when (processStarted && e is not OperationCanceledException && e is not PythonSyncOutcomeException)
                         {
@@ -1162,10 +1196,18 @@ namespace StockAnalyzer.Core.Services
                         }
                     }, linkedToken).ConfigureAwait(false);
 
-                    await CompleteUpdateOutcomeAsync(terminal!, symbol, progress, linkedToken, publishedTrimBarsCount).ConfigureAwait(false);
+                    PythonSyncReceipt? receipt = await CompleteUpdateOutcomeAsync(terminal!, symbol, progress, linkedToken,
+                        publishedTrimBarsCount).ConfigureAwait(false);
 
                     LogSyncActivity("Pipeline task completed Successfully.");
                     progress?.Report(100);
+                    return receipt;
+                }
+                catch (PythonSyncOutcomeException error) when (requestReceipt && error.Receipt is null)
+                {
+                    error.Receipt = PythonSyncReceipt.Unknown(knownTargets);
+                    LogSyncActivity($"Pipeline task FAILED: {error.GetType().Name}: {error.Message}");
+                    throw;
                 }
                 catch (Exception ex)
                 {
@@ -1194,12 +1236,16 @@ namespace StockAnalyzer.Core.Services
                 {
                     // Observe cleanup fault/cancellation so TimeoutException remains the reported error.
                 }
-                throw new TimeoutException($"The update pipeline timed out after {timeoutMinutes} minutes. Please check the application logs for details.");
+                var timeoutError = new TimeoutException($"The update pipeline timed out after {timeoutMinutes} minutes. Please check the application logs for details.");
+                if (requestReceipt)
+                    throw new PythonSyncOutcomeException(timeoutError.Message, timeoutError) { Receipt = PythonSyncReceipt.Unknown(knownTargets) };
+                throw timeoutError;
             }
 
             delayCts.Cancel();
-            await executionTask.ConfigureAwait(false);
+            PythonSyncReceipt? result = await executionTask.ConfigureAwait(false);
             LogSyncActivity($"{logLabel} FINISH (Success)");
+            return result;
         }
 
         /// <summary>

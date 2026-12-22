@@ -64,9 +64,9 @@ internal sealed class SearchNotesTool : IMcpTool
         .String(CreatedFromArgument, $"First creation date to include ({ToolJson.DateFormat}).")
         .String(CreatedToArgument, $"Last creation date to include ({ToolJson.DateFormat}).")
         .String(UpdatedAfterArgument, "Notes with UpdatedAt > local yyyy-MM-dd[THH:mm:ss[.f]].")
-        .Integer(OffsetArgument, "Matches to skip. Default 0.", defaultValue: 0, minimum: 0)
-        .Integer(LimitArgument, $"Most notes returned. Default and maximum {_limits.MaxReturnedNotes}.", defaultValue: _limits.MaxReturnedNotes, minimum: 1, maximum: _limits.MaxReturnedNotes)
-        .Boolean(IncludeParentContextArgument, "true adds a preview of the replied-to and the quoted note. Default false.")
+        .Integer(OffsetArgument, "Matches to skip.", defaultValue: 0, minimum: 0)
+        .Integer(LimitArgument, $"Most notes returned.", defaultValue: _limits.MaxReturnedNotes, minimum: 1, maximum: _limits.MaxReturnedNotes)
+        .Boolean(IncludeParentContextArgument, "Add previews of replied-to/quoted notes. Default false.")
         .Boolean(SnippetOnlyArgument, $"true caps note body at {NoteToolSupport.BodySnippetMaxChars} characters and adds bodyTruncated. Default {(_compactDefaults ? "true" : "false")}.")
         .Build();
 

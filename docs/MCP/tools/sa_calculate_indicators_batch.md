@@ -58,3 +58,15 @@ Calculates the same technical indicators on many symbols in one call, with exact
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
 - `LIMIT_EXCEEDED`: Requested count, window, symbol list, or estimated response tokens exceeded server bounds.
 - `SYMBOL_NOT_FOUND`: Symbol has no stored market data (or is unregistered when allowUnregistered is false).
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/resultOffset/description`: 0-based handle slice offset. Default 0.
+- `/inputSchema/properties/resultLimit/description`: Max handle symbols to evaluate (1..50).
+- `/inputSchema/properties/lookbackBars/description`: Stored bars per symbol (1..10000). Default 500.
+- `/inputSchema/properties/outputTailCount/description`: Trailing bars returned when includeSeries is true (1..5). Default 1.
+- `/inputSchema/properties/includeSeries/description`: true adds series/projectedValues/timestamps. Default false (latestValues only).
+- `/inputSchema/properties/summary/description`: true adds per-series summary. Default false.
+- `/inputSchema/properties/decimalPlaces/description`: Round output decimals (0..10, output only). Default: unrounded.

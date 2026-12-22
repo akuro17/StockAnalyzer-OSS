@@ -36,3 +36,9 @@ Output: `{"status": "deleted" | "alreadyDeleted", "transactionId": string, "revi
 - `FORBIDDEN_OPERATION`: row was not created through MCP and `AllowModifyAppTransactions` is `false`.
 - `EXECUTION_TIMEOUT`: the transaction may or may not have been deleted. Read with `sa_get_portfolio_transaction` before retrying.
 - `DATA_UNAVAILABLE`, `SERVER_BUSY`: protocol marker missing/incompatible (start StockAnalyzer once or run `StockAnalyzer.McpServer --init-portfolio` on a data folder with no saved portfolio) or `portfolio.lock` held by another writer.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/expectedRevision/description`: The revision from sa_get_portfolio_transaction or from the last write, unchanged.

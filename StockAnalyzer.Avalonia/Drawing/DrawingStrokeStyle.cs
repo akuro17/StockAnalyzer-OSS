@@ -1,3 +1,5 @@
+using StockAnalyzer.Core.Models.Drawing;
+
 namespace StockAnalyzer.Avalonia.Drawing;
 
 /// <summary>
@@ -16,8 +18,8 @@ public enum DrawingStrokeStyle
 /// </summary>
 public static class DrawingStrokeStyleExtensions
 {
-    private static readonly SkiaSharp.SKPathEffect _dashEffect = SkiaSharp.SKPathEffect.CreateDash(new float[] { 6f, 4f }, 0f);
-    private static readonly SkiaSharp.SKPathEffect _dotEffect = SkiaSharp.SKPathEffect.CreateDash(new float[] { 2f, 3f }, 0f);
+    private static readonly SkiaSharp.SKPathEffect _dashEffect = SkiaSharp.SKPathEffect.CreateDash(VectorPathLimits.DashIntervals, 0f);
+    private static readonly SkiaSharp.SKPathEffect _dotEffect = SkiaSharp.SKPathEffect.CreateDash(VectorPathLimits.DotIntervals, 0f);
 
     public static SkiaSharp.SKPathEffect? ToSkPathEffect(this DrawingStrokeStyle style) => style switch
     {

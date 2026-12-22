@@ -34,10 +34,7 @@ internal sealed class DeleteNoteTool : INotesWriteTool
     public string? ExampleArgumentsJson =>
         "{\"noteId\":\"3f2b8c1e-5d4a-4e7f-9b6c-1a2d3e4f5a6b\",\"expectedRevision\":\"2026-12-05T10:20:30.1234567+09:00\"}";
 
-    public string InputSchemaJson => ToolSchema.Object()
-        .String(NoteWriteToolSupport.NoteIdArgument, "Id of the note (UUID).", required: true)
-        .String(NoteWriteToolSupport.ExpectedRevisionArgument, "The revision from sa_get_note or from the last write, unchanged.", required: true)
-        .Build();
+    public string InputSchemaJson => NoteWriteToolSupport.AddNoteRevisionIdentity(ToolSchema.Object()).Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)
     {

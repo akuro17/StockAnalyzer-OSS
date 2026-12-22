@@ -53,6 +53,7 @@ public static partial class DslLinearAlgebraMath
 
         for (int i = 0; i < n; i++)
         {
+            budget.ThrowIfCancellationRequested();
             for (int j = 0; j <= i; j++)
             {
                 double sum = j == i ? a[i * n + i] : 0.5 * (a[i * n + j] + a[j * n + i]);
@@ -83,6 +84,7 @@ public static partial class DslLinearAlgebraMath
             }
         }
 
+        budget.ThrowIfCancellationRequested();
         work.CopyTo(lower);
         return MathErrorCode.None;
     }
@@ -133,6 +135,7 @@ public static partial class DslLinearAlgebraMath
 
         for (int k = 0; k < cols; k++)
         {
+            budget.ThrowIfCancellationRequested();
             double normSq = 0.0;
             for (int i = k; i < rows; i++)
             {
@@ -182,6 +185,7 @@ public static partial class DslLinearAlgebraMath
                 // Accumulate Q <- Q * H_k across rows 0..rows-1.
                 for (int i = 0; i < rows; i++)
                 {
+                    budget.ThrowIfCancellationRequested();
                     int rowOff = i * rows;
                     double dot = qWork[rowOff + k] * head;
                     for (int l = k + 1; l < rows; l++)
@@ -207,6 +211,7 @@ public static partial class DslLinearAlgebraMath
 
         for (int i = 0; i < rows; i++)
         {
+            budget.ThrowIfCancellationRequested();
             for (int j = 0; j < qCols; j++)
             {
                 q[i * qCols + j] = qWork[i * rows + j];
@@ -293,6 +298,7 @@ public static partial class DslLinearAlgebraMath
             double offMax = 0.0;
             for (int p = 0; p < n - 1; p++)
             {
+                budget.ThrowIfCancellationRequested();
                 for (int q = p + 1; q < n; q++)
                 {
                     double apq = Math.Abs(d[p * n + q]);
@@ -311,6 +317,7 @@ public static partial class DslLinearAlgebraMath
 
             for (int p = 0; p < n - 1; p++)
             {
+                budget.ThrowIfCancellationRequested();
                 for (int q = p + 1; q < n; q++)
                 {
                     double g = d[p * n + q];
@@ -380,6 +387,7 @@ public static partial class DslLinearAlgebraMath
             double offMax = 0.0;
             for (int p = 0; p < n - 1; p++)
             {
+                budget.ThrowIfCancellationRequested();
                 for (int q = p + 1; q < n; q++)
                 {
                     double apq = Math.Abs(d[p * n + q]);
@@ -411,6 +419,7 @@ public static partial class DslLinearAlgebraMath
         // Sort eigenvalues descending and permute eigenvector columns to match.
         for (int i = 0; i < n - 1; i++)
         {
+            budget.ThrowIfCancellationRequested();
             int best = i;
             for (int j = i + 1; j < n; j++)
             {
@@ -504,6 +513,7 @@ public static partial class DslLinearAlgebraMath
             double maxOffDiag = 0.0;
             for (int p = 0; p < n - 1; p++)
             {
+                budget.ThrowIfCancellationRequested();
                 for (int q = p + 1; q < n; q++)
                 {
                     double alpha = 0.0;
@@ -571,6 +581,7 @@ public static partial class DslLinearAlgebraMath
         Span<bool> activeCol = stackalloc bool[n];
         for (int j = 0; j < n; j++)
         {
+            budget.ThrowIfCancellationRequested();
             double colNormSq = 0.0;
             for (int i = 0; i < m; i++)
             {
@@ -599,6 +610,7 @@ public static partial class DslLinearAlgebraMath
         // Complete zero-singular-value columns of U using modified Gram-Schmidt on standard basis vectors.
         for (int j = 0; j < n; j++)
         {
+            budget.ThrowIfCancellationRequested();
             if (activeCol[j])
             {
                 continue;
@@ -606,6 +618,7 @@ public static partial class DslLinearAlgebraMath
 
             for (int basis = 0; basis < m; basis++)
             {
+                budget.ThrowIfCancellationRequested();
                 for (int i = 0; i < m; i++)
                 {
                     w[i * n + j] = i == basis ? 1.0 : 0.0;
@@ -655,6 +668,7 @@ public static partial class DslLinearAlgebraMath
         // Sort singular values descending and permute columns of U (w) and V (v).
         for (int i = 0; i < n - 1; i++)
         {
+            budget.ThrowIfCancellationRequested();
             int best = i;
             for (int j = i + 1; j < n; j++)
             {
@@ -687,6 +701,7 @@ public static partial class DslLinearAlgebraMath
             {
                 for (int j = 0; j < n; j++)
                 {
+                    budget.ThrowIfCancellationRequested();
                     vt[i * n + j] = v[j * n + i];
                 }
             }
@@ -750,18 +765,18 @@ public static partial class DslLinearAlgebraMath
 
         if (n >= 2)
         {
-            BalanceRadix2(h, n);
+            BalanceRadix2(h, n, ref budget);
         }
 
         if (n >= 3)
         {
-            ReduceToUpperHessenberg(h, n);
+            ReduceToUpperHessenberg(h, n, ref budget);
         }
 
         return FrancisDoubleShiftQr(h, n, realEigenvalues, imagEigenvalues, ref budget);
     }
 
-    private static void BalanceRadix2(Span<double> a, int n)
+    private static void BalanceRadix2(scoped Span<double> a, int n, ref DslExecutionBudget budget)
     {
         const double radix = 2.0;
         const double radixSq = radix * radix;
@@ -773,6 +788,7 @@ public static partial class DslLinearAlgebraMath
             bool converged = true;
             for (int i = 0; i < n; i++)
             {
+                budget.ThrowIfCancellationRequested();
                 double c = 0.0;
                 double r = 0.0;
                 for (int j = 0; j < n; j++)
@@ -833,10 +849,11 @@ public static partial class DslLinearAlgebraMath
         }
     }
 
-    private static void ReduceToUpperHessenberg(Span<double> h, int n)
+    private static void ReduceToUpperHessenberg(scoped Span<double> h, int n, ref DslExecutionBudget budget)
     {
         for (int k = 0; k < n - 2; k++)
         {
+            budget.ThrowIfCancellationRequested();
             double scale = 0.0;
             for (int i = k + 1; i < n; i++)
             {
@@ -881,6 +898,7 @@ public static partial class DslLinearAlgebraMath
             // Right multiply: H <- H * (I - u u^T / denom)
             for (int i = 0; i < n; i++)
             {
+                budget.ThrowIfCancellationRequested();
                 double dot = 0.0;
                 for (int j = k + 1; j < n; j++)
                 {
@@ -918,6 +936,7 @@ public static partial class DslLinearAlgebraMath
 
         while (nn >= 0)
         {
+            budget.ThrowIfCancellationRequested();
             int l = nn;
             while (l > 0)
             {
@@ -1061,6 +1080,7 @@ public static partial class DslLinearAlgebraMath
 
             for (int k = m; k <= nn - 1; k++)
             {
+                budget.ThrowIfCancellationRequested();
                 bool notLast = k != nn - 1;
                 if (k != m)
                 {
@@ -1340,6 +1360,7 @@ public static partial class DslLinearAlgebraMath
         double norm1 = 0.0;
         for (int j = 0; j < n; j++)
         {
+            budget.ThrowIfCancellationRequested();
             double colSum = 0.0;
             for (int i = 0; i < n; i++)
             {
@@ -1379,9 +1400,9 @@ public static partial class DslLinearAlgebraMath
         Span<double> b2Mat = stackalloc double[nn];
         Span<double> b4Mat = stackalloc double[nn];
         Span<double> b6Mat = stackalloc double[nn];
-        MultiplySquareNoBudget(b, b, b2Mat, n);
-        MultiplySquareNoBudget(b2Mat, b2Mat, b4Mat, n);
-        MultiplySquareNoBudget(b4Mat, b2Mat, b6Mat, n);
+        MultiplySquareNoBudget(b, b, b2Mat, n, ref budget);
+        MultiplySquareNoBudget(b2Mat, b2Mat, b4Mat, n, ref budget);
+        MultiplySquareNoBudget(b4Mat, b2Mat, b6Mat, n, ref budget);
 
         Span<double> w1 = stackalloc double[nn];
         Span<double> w2 = stackalloc double[nn];
@@ -1394,7 +1415,7 @@ public static partial class DslLinearAlgebraMath
             w1[i] = (b13 * b6Mat[i]) + (b11 * b4Mat[i]) + (b9 * b2Mat[i]);
         }
 
-        MultiplySquareNoBudget(b6Mat, w1, w2, n);
+        MultiplySquareNoBudget(b6Mat, w1, w2, n, ref budget);
         for (int i = 0; i < nn; i++)
         {
             w2[i] += (b7 * b6Mat[i]) + (b5 * b4Mat[i]) + (b3 * b2Mat[i]);
@@ -1405,7 +1426,7 @@ public static partial class DslLinearAlgebraMath
             w2[i * n + i] += b1;
         }
 
-        MultiplySquareNoBudget(b, w2, uMat, n);
+        MultiplySquareNoBudget(b, w2, uMat, n, ref budget);
 
         // V = B6 * (b12 * B6 + b10 * B4 + b8 * B2) + b6 * B6 + b4 * B4 + b2 * B2 + b0 * I
         for (int i = 0; i < nn; i++)
@@ -1413,7 +1434,7 @@ public static partial class DslLinearAlgebraMath
             w1[i] = (b12 * b6Mat[i]) + (b10 * b4Mat[i]) + (b8 * b2Mat[i]);
         }
 
-        MultiplySquareNoBudget(b6Mat, w1, vMat, n);
+        MultiplySquareNoBudget(b6Mat, w1, vMat, n, ref budget);
         for (int i = 0; i < nn; i++)
         {
             vMat[i] += (b6 * b6Mat[i]) + (b4 * b4Mat[i]) + (b2 * b2Mat[i]);
@@ -1445,6 +1466,7 @@ public static partial class DslLinearAlgebraMath
         Span<double> colSol = stackalloc double[n];
         for (int j = 0; j < n; j++)
         {
+            budget.ThrowIfCancellationRequested();
             for (int i = 0; i < n; i++)
             {
                 colRhs[i] = rhs[i * n + j];
@@ -1465,7 +1487,8 @@ public static partial class DslLinearAlgebraMath
         Span<double> rNext = stackalloc double[nn];
         for (int sq = 0; sq < s; sq++)
         {
-            MultiplySquareNoBudget(rCur, rCur, rNext, n);
+            budget.ThrowIfCancellationRequested();
+            MultiplySquareNoBudget(rCur, rCur, rNext, n, ref budget);
             rNext.CopyTo(rCur);
         }
 
@@ -1482,20 +1505,25 @@ public static partial class DslLinearAlgebraMath
 
         if (maxAbsR == 0.0)
         {
+            budget.ThrowIfCancellationRequested();
             result.Slice(0, nn).Clear();
+            budget.ThrowIfCancellationRequested();
             return MathErrorCode.None;
         }
 
         double logMax = Math.Log(maxAbsR) + mu;
         if (logMax < -745.0)
         {
+            budget.ThrowIfCancellationRequested();
             result.Slice(0, nn).Clear();
+            budget.ThrowIfCancellationRequested();
             return MathErrorCode.None;
         }
 
         if (mu >= -709.0 && mu <= 709.0)
         {
             double expMu = Math.Exp(mu);
+            budget.ThrowIfCancellationRequested();
             for (int i = 0; i < nn; i++)
             {
                 double val = rCur[i] * expMu;
@@ -1507,6 +1535,7 @@ public static partial class DslLinearAlgebraMath
                 result[i] = val == 0.0 ? 0.0 : val;
             }
 
+            budget.ThrowIfCancellationRequested();
             return MathErrorCode.None;
         }
 
@@ -1516,6 +1545,7 @@ public static partial class DslLinearAlgebraMath
             return MathErrorCode.ArithmeticOverflow;
         }
 
+        budget.ThrowIfCancellationRequested();
         for (int i = 0; i < nn; i++)
         {
             double val = (rCur[i] * halfExp) * halfExp;
@@ -1527,13 +1557,15 @@ public static partial class DslLinearAlgebraMath
             result[i] = val == 0.0 ? 0.0 : val;
         }
 
+        budget.ThrowIfCancellationRequested();
         return MathErrorCode.None;
     }
 
-    private static void MultiplySquareNoBudget(ReadOnlySpan<double> a, ReadOnlySpan<double> b, Span<double> c, int n)
+    private static void MultiplySquareNoBudget(scoped ReadOnlySpan<double> a, scoped ReadOnlySpan<double> b, scoped Span<double> c, int n, ref DslExecutionBudget budget)
     {
         for (int i = 0; i < n; i++)
         {
+            budget.ThrowIfCancellationRequested();
             int rowA = i * n;
             for (int j = 0; j < n; j++)
             {

@@ -19,6 +19,15 @@ public static class SmallMatrixMath
     /// </summary>
     public static bool TryHouseholderQr(Span<double> matrix, int rows, int columns, Span<double> rightHandSide, out double residualSumOfSquares)
     {
+        DslExecutionBudget budget = default;
+        return TryHouseholderQr(matrix, rows, columns, rightHandSide, out residualSumOfSquares, ref budget, pollCancellation: false);
+    }
+
+    internal static bool TryHouseholderQr(scoped Span<double> matrix, int rows, int columns, scoped Span<double> rightHandSide,
+        out double residualSumOfSquares, ref DslExecutionBudget budget, bool pollCancellation = true)
+    {
+        int workSinceCancellationCheck = 0;
+        if (pollCancellation) budget.ThrowIfCancellationRequested();
         residualSumOfSquares = double.NaN;
         if (columns < 1 || rows < columns || matrix.Length < rows * columns || rightHandSide.Length < rows)
         {
@@ -28,6 +37,7 @@ public static class SmallMatrixMath
         double frobenius = 0.0;
         for (int i = 0; i < rows * columns; i++)
         {
+            if (pollCancellation) DslLargeLinearAlgebraMath.CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
             if (!double.IsFinite(matrix[i]))
             {
                 return false;
@@ -38,6 +48,7 @@ public static class SmallMatrixMath
 
         for (int i = 0; i < rows; i++)
         {
+            if (pollCancellation) DslLargeLinearAlgebraMath.CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
             if (!double.IsFinite(rightHandSide[i]))
             {
                 return false;
@@ -48,9 +59,11 @@ public static class SmallMatrixMath
         double pivotLimit = RankTolerance * frobenius;
         for (int k = 0; k < columns; k++)
         {
+            if (pollCancellation) DslLargeLinearAlgebraMath.CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
             double norm = 0.0;
             for (int i = k; i < rows; i++)
             {
+                if (pollCancellation) DslLargeLinearAlgebraMath.CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 double value = matrix[i * columns + k];
                 norm += value * value;
             }
@@ -67,6 +80,7 @@ public static class SmallMatrixMath
             double vNormSquared = head * head;
             for (int i = k + 1; i < rows; i++)
             {
+                if (pollCancellation) DslLargeLinearAlgebraMath.CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 double value = matrix[i * columns + k];
                 vNormSquared += value * value;
             }
@@ -76,9 +90,11 @@ public static class SmallMatrixMath
                 // Apply H = I - 2 v v^T / (v^T v) to the remaining columns and to the right-hand side.
                 for (int j = k + 1; j < columns; j++)
                 {
+                    if (pollCancellation) DslLargeLinearAlgebraMath.CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                     double dot = head * matrix[k * columns + j];
                     for (int i = k + 1; i < rows; i++)
                     {
+                        if (pollCancellation) DslLargeLinearAlgebraMath.CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                         dot += matrix[i * columns + k] * matrix[i * columns + j];
                     }
 
@@ -86,6 +102,7 @@ public static class SmallMatrixMath
                     matrix[k * columns + j] -= factor * head;
                     for (int i = k + 1; i < rows; i++)
                     {
+                        if (pollCancellation) DslLargeLinearAlgebraMath.CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                         matrix[i * columns + j] -= factor * matrix[i * columns + k];
                     }
                 }
@@ -93,6 +110,7 @@ public static class SmallMatrixMath
                 double rhsDot = head * rightHandSide[k];
                 for (int i = k + 1; i < rows; i++)
                 {
+                    if (pollCancellation) DslLargeLinearAlgebraMath.CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                     rhsDot += matrix[i * columns + k] * rightHandSide[i];
                 }
 
@@ -100,6 +118,7 @@ public static class SmallMatrixMath
                 rightHandSide[k] -= rhsFactor * head;
                 for (int i = k + 1; i < rows; i++)
                 {
+                    if (pollCancellation) DslLargeLinearAlgebraMath.CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                     rightHandSide[i] -= rhsFactor * matrix[i * columns + k];
                 }
             }
@@ -107,6 +126,7 @@ public static class SmallMatrixMath
             matrix[k * columns + k] = alpha;
             for (int i = k + 1; i < rows; i++)
             {
+                if (pollCancellation) DslLargeLinearAlgebraMath.CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 matrix[i * columns + k] = 0.0;
             }
         }
@@ -114,6 +134,7 @@ public static class SmallMatrixMath
         double ssr = 0.0;
         for (int i = columns; i < rows; i++)
         {
+            if (pollCancellation) DslLargeLinearAlgebraMath.CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
             ssr += rightHandSide[i] * rightHandSide[i];
         }
 
@@ -127,11 +148,22 @@ public static class SmallMatrixMath
     /// </summary>
     public static void SolveUpperTriangular(ReadOnlySpan<double> matrix, int columns, ReadOnlySpan<double> transformedRightHandSide, Span<double> solution)
     {
+        DslExecutionBudget budget = default;
+        SolveUpperTriangular(matrix, columns, transformedRightHandSide, solution, ref budget, pollCancellation: false);
+    }
+
+    internal static void SolveUpperTriangular(scoped ReadOnlySpan<double> matrix, int columns, scoped ReadOnlySpan<double> transformedRightHandSide,
+        scoped Span<double> solution, ref DslExecutionBudget budget, bool pollCancellation = true)
+    {
+        int workSinceCancellationCheck = 0;
+        if (pollCancellation) budget.ThrowIfCancellationRequested();
         for (int i = columns - 1; i >= 0; i--)
         {
+            if (pollCancellation) DslLargeLinearAlgebraMath.CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
             double sum = transformedRightHandSide[i];
             for (int j = i + 1; j < columns; j++)
             {
+                if (pollCancellation) DslLargeLinearAlgebraMath.CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 sum -= matrix[i * columns + j] * solution[j];
             }
 

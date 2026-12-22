@@ -20,9 +20,7 @@ internal sealed class AddPortfolioTransactionTool : IPortfolioWriteTool
     public string Name => "sa_add_portfolio_transaction";
 
     public string Description =>
-        "Adds one transaction to the portfolio ledger (pass transactionId so retries answer alreadyExists). " +
-        "A JPY purchase needs enough JPY cash, so record the Deposit first (the final JPY balance must not be negative). " +
-        "A transaction of a new ticker appears in the aggregate view of the application and is not added to the profiles of the Tickers tab. " +
+        "Adds one transaction to the portfolio ledger (pass transactionId so retries answer alreadyExists). A JPY purchase needs enough JPY cash, so record the Deposit first (the final JPY balance must not be negative). A transaction of a new ticker appears in the aggregate view of the application and is not added to the profiles of the Tickers tab. " +
         ToolJson.DocLink(Name);
 
     public bool IsHeavy => false;
@@ -37,20 +35,14 @@ internal sealed class AddPortfolioTransactionTool : IPortfolioWriteTool
     public string? ExampleArgumentsJson =>
         "{\"transactionId\":\"3f2b8c1e-5d4a-4e7f-9b6c-1a2d3e4f5a6b\",\"type\":\"Long\",\"executedAt\":\"2026-12-01T10:15:30+09:00\",\"ticker\":\"7203-T\",\"currency\":\"JPY\",\"quantity\":100,\"pricePerUnit\":2500,\"fee\":500,\"exchangeRateToUsd\":0.0065}";
 
-    public string InputSchemaJson => ToolSchema.Object()
-        .String(PortfolioWriteToolSupport.TypeArgument, "Transaction type.", required: true, allowedValues: PortfolioWriteToolSupport.SupportedTypeNames)
-        .String(PortfolioWriteToolSupport.ExecutedAtArgument, "Execution timestamp in ISO-8601 format with explicit timezone offset (Z or +/-hh:mm).", required: true)
-        .String(PortfolioWriteToolSupport.CurrencyArgument, "Transaction currency.", required: true, allowedValues: PortfolioWriteToolSupport.SupportedCurrencyNames)
-        .String(PortfolioWriteToolSupport.TransactionIdArgument, "Optional caller-chosen UUID so retries return alreadyExists.")
-        .String(PortfolioWriteToolSupport.TickerArgument, "Ticker symbol (required for trades; must not be set on Deposit/Withdrawal).")
-        .Number(PortfolioWriteToolSupport.QuantityArgument, "Trade share quantity (required for trades).")
-        .Number(PortfolioWriteToolSupport.PricePerUnitArgument, "Trade price per unit in transaction currency (required for trades).")
-        .Number(PortfolioWriteToolSupport.FeeArgument, "Optional non-negative commission/fee for trades.")
-        .Number(PortfolioWriteToolSupport.CashAmountArgument, "Cash flow amount (required for Deposit/Withdrawal; must not be set on trades).")
-        .Number(PortfolioWriteToolSupport.ExchangeRateToUsdArgument, "Rate from transaction currency to USD (required when currency is not USD; must be omitted for USD).")
-        .String(PortfolioWriteToolSupport.NotesArgument, "Optional non-empty note text.")
-        .Number(PortfolioWriteToolSupport.TargetPriceArgument, "Optional non-negative target price for trades.")
-        .Number(PortfolioWriteToolSupport.StopLossArgument, "Optional non-negative stop loss price for trades.")
+    public string InputSchemaJson => PortfolioWriteToolSupport.AddTransactionValueAndAnnotationFields(
+        ToolSchema.Object()
+            .String(PortfolioWriteToolSupport.TypeArgument, "Transaction type.", required: true, allowedValues: PortfolioWriteToolSupport.SupportedTypeNames)
+            .String(PortfolioWriteToolSupport.ExecutedAtArgument, "ISO-8601 timestamp with offset (Z or +/-hh:mm).", required: true)
+            .String(PortfolioWriteToolSupport.CurrencyArgument, "Transaction currency.", required: true, allowedValues: PortfolioWriteToolSupport.SupportedCurrencyNames)
+            .String(PortfolioWriteToolSupport.TransactionIdArgument, "Caller UUID for idempotent retry (alreadyExists).")
+            .String(PortfolioWriteToolSupport.TickerArgument, "Ticker symbol (trades only; omit for Deposit/Withdrawal)."),
+        isUpdate: false)
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

@@ -31,11 +31,7 @@ internal sealed class StartPortfolioRlTrainingTool : IMcpTool
     public string Name => "sa_start_portfolio_rl_training";
 
     public string Description =>
-        "Starts one sandboxed reinforcement-learning portfolio training run across 2 to 100 tickers in the temporary sandbox and returns at once with a jobId; " +
-        "poll sa_get_training_status until the state is final (sa_cancel_training stops it). " +
-        "Executes discrete allocation smoke training (1 seed, 1024 transitions, factory costs). " +
-        "No files are written to Data/; artifacts are held in the ephemeral sandbox and cleared upon completion. " +
-        "Returns jobId, state, and baseline comparisons (Cash, Equal-Weight Buy & Hold, Equal-Weight Daily Rebalanced returns) once succeeded.";
+        "Starts temporary sandboxed reinforcement-learning portfolio training across 2..100 tickers; returns jobId immediately. Poll sa_get_training_status; stop with sa_cancel_training. Discrete allocation smoke: 1 seed, 1024 transitions, factory costs. No Data writes; ephemeral artifacts cleared on completion. Success: Cash/Equal-Weight Buy & Hold/Daily Rebalanced baseline returns. " + ToolJson.DocLink(Name);
 
     public bool IsHeavy => true;
 
@@ -46,12 +42,12 @@ internal sealed class StartPortfolioRlTrainingTool : IMcpTool
     public string? ExampleArgumentsJson => "{\"symbols\":[\"7203-T\",\"6758-T\"]}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .StringArray(SymbolsArgument, "The list of tickers in the portfolio universe (2 to 100 symbols).", required: true, minItems: 2)
-        .String(StartDateArgument, $"First date of the period ({ToolJson.DateFormat}). Default: proposed from stored data.")
-        .String(EndDateExclusiveArgument, $"First day NOT in the period ({ToolJson.DateFormat}). Default: proposed from stored data.")
-        .Boolean(SymbolHoldoutArgument, "Whether symbol holdout is requested (default: true).")
-        .Integer(MaxAssetWeightPercentArgument, "Maximum asset weight percent between 1 and 100 (default: 100).", defaultValue: 100, minimum: 1, maximum: 100)
-        .String(ModeArgument, "Evaluation mode (Standard, ShortHistory). Default: Standard.", allowedValues: ["Standard", "ShortHistory"])
+        .StringArray(SymbolsArgument, "Portfolio tickers (2..100).", required: true, minItems: 2)
+        .String(StartDateArgument, $"Start date ({ToolJson.DateFormat}). Default: proposed from data.")
+        .String(EndDateExclusiveArgument, $"Exclusive end date ({ToolJson.DateFormat}). Default: proposed from data.")
+        .Boolean(SymbolHoldoutArgument, "Request symbol holdout. Default true.")
+        .Integer(MaxAssetWeightPercentArgument, "Max asset weight percent.", defaultValue: 100, minimum: 1, maximum: 100)
+        .String(ModeArgument, "Evaluation mode. Default Standard.", allowedValues: ["Standard", "ShortHistory"])
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

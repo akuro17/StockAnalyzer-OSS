@@ -1,5 +1,6 @@
 using StockAnalyzer.Core.Helpers;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Services;
 
 namespace StockAnalyzer.Core.Drawing;
 
@@ -41,6 +42,18 @@ public static class DrawingFileNames
 
     /// <summary>The normalized ticker and file name, or the reason there is none (then both are empty).</summary>
     public static DrawingFileNameRefusal TryCreate(string? ticker, TimeframeType timeframe, out string normalizedTicker, out string fileName)
+        => TryCreate(ticker, timeframe, SymbolLookupSnapshotScope.Current, out normalizedTicker, out fileName);
+
+    /// <summary>
+    /// The normalized ticker and file name using an explicit <see cref="SymbolLookupSnapshot"/> so registered
+    /// multi-hyphen tickers are resolved literally before synthetic expression refusal.
+    /// </summary>
+    public static DrawingFileNameRefusal TryCreate(
+        string? ticker,
+        TimeframeType timeframe,
+        SymbolLookupSnapshot? snapshot,
+        out string normalizedTicker,
+        out string fileName)
     {
         normalizedTicker = string.Empty;
         fileName = string.Empty;
@@ -49,7 +62,15 @@ public static class DrawingFileNames
             return DrawingFileNameRefusal.Empty;
         }
 
-        if (SyntheticSymbolParser.IsSyntheticExpression(ticker))
+        if (snapshot is not null)
+        {
+            SymbolClassification classification = snapshot.Classify(ticker);
+            if (classification.IsSynthetic)
+            {
+                return DrawingFileNameRefusal.SyntheticExpression;
+            }
+        }
+        else if (SyntheticSymbolParser.IsSyntheticExpression(ticker))
         {
             return DrawingFileNameRefusal.SyntheticExpression;
         }

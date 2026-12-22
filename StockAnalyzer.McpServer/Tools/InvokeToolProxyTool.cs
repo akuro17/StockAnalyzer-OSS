@@ -23,8 +23,8 @@ internal sealed class InvokeToolProxyTool : IMcpTool
     public string Name => _readOnlyOnly ? ToolName : ActionToolName;
 
     public string Description => _readOnlyOnly
-        ? "Invokes a read-only active StockAnalyzer tool discovered via sa_search_tools using the target tool's exact execution lock, timeout, and output contract."
-        : "Invokes a state-changing or execution active StockAnalyzer tool discovered via sa_search_tools using the target tool's exact execution lock, timeout, and output contract.";
+        ? "Invokes a read-only active StockAnalyzer tool (use sa_search_tools if unknown) using the target tool's exact execution lock, timeout, and output contract."
+        : "Invokes a state-changing or execution active StockAnalyzer tool (use sa_search_tools if unknown) using the target tool's exact execution lock, timeout, and output contract.";
 
     public bool IsHeavy => false;
 
@@ -39,8 +39,8 @@ internal sealed class InvokeToolProxyTool : IMcpTool
     public string InputSchemaJson => McpEnvelopeOptions.AddToSchema(
         ToolSchema.Object()
             .String("toolName", _readOnlyOnly
-                ? "Read-only tool name from sa_search_tools (e.g. sa_run_backtest)."
-                : "Action/execution tool name from sa_search_tools (e.g. sa_start_training).", required: true)
+                ? "Read-only active tool name (e.g. sa_run_backtest; use sa_search_tools if unknown)."
+                : "Action/execution active tool name (e.g. sa_start_training; use sa_search_tools if unknown).", required: true)
             .FreeObject("arguments", "Target tool arguments JSON object (default {})."))
         .Build();
 

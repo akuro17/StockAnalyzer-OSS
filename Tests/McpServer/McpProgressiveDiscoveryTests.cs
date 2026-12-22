@@ -99,7 +99,7 @@ public sealed class McpProgressiveDiscoveryTests : IDisposable
                 .ToArray();
             Assert.DoesNotContain(SearchToolsTool.ToolName, names);
             Assert.DoesNotContain(InvokeToolProxyTool.ToolName, names);
-            Assert.Equal(63, names.Length);
+            Assert.Equal(64, names.Length);
         }
 
         McpServerRuntime readOnlyProgressiveRuntime = CreateRuntime(progressiveDiscovery: true, enableExecution: false, enableDiscussion: false);
@@ -118,12 +118,21 @@ public sealed class McpProgressiveDiscoveryTests : IDisposable
                 .GetProperty("description").GetString()!;
             Assert.Contains(InvokeToolProxyTool.ToolName, readOnlySearchDesc, StringComparison.Ordinal);
             Assert.DoesNotContain(InvokeToolProxyTool.ActionToolName, readOnlySearchDesc, StringComparison.Ordinal);
+            Assert.All(readOnlySearchDesc, ch => Assert.True(ch < 128));
+            Assert.True(readOnlySearchDesc.Length <= 160, $"Expected summary-safe description <= 160 chars, got {readOnlySearchDesc.Length}.");
+            string readOnlyProxyDesc = readOnlyTools
+                .Single(t => t.GetProperty("name").GetString() == InvokeToolProxyTool.ToolName)
+                .GetProperty("description").GetString()!;
+            Assert.DoesNotContain("discovered via", readOnlyProxyDesc, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("if unknown", readOnlyProxyDesc, StringComparison.Ordinal);
         }
 
         McpServerRuntime progressiveRuntime = CreateRuntime(progressiveDiscovery: true, enableExecution: true, enableDiscussion: true);
         await progressiveRuntime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
         string raw = (await progressiveRuntime.Dispatcher.DispatchAsync("""{"jsonrpc":"2.0","id":3,"method":"tools/list"}""", CancellationToken.None))!;
-        Assert.True(Encoding.UTF8.GetByteCount(raw) < 4000, $"Expected compact tools/list (<4000 bytes), got {Encoding.UTF8.GetByteCount(raw)} bytes.");
+        Assert.True(
+            Encoding.UTF8.GetByteCount(raw) < McpTestSupport.ProgressiveToolsListByteBudget,
+            $"Expected compact tools/list (<{McpTestSupport.ProgressiveToolsListByteBudget} bytes), got {Encoding.UTF8.GetByteCount(raw)} bytes.");
 
         using JsonDocument progDoc = JsonDocument.Parse(raw);
         var progTools = progDoc.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray().ToArray();
@@ -179,19 +188,56 @@ public sealed class McpProgressiveDiscoveryTests : IDisposable
     }
 
     [Fact]
+    public async Task LocalQuickReferenceExamplesUseActiveReadOnlyTargetsAndValidArguments()
+    {
+        McpServerRuntime runtime = CreateRuntime();
+        string readmePath = Path.Combine(TestRepositoryRoot.Find(), "docs", "MCP", "README.md");
+        string[] exampleRows = File.ReadLines(readmePath)
+            .SkipWhile(line => line != "## Local AI quick reference")
+            .Skip(1)
+            .TakeWhile(line => !line.StartsWith("## ", StringComparison.Ordinal))
+            .Where(line => line.StartsWith('|') && line.Contains("`{", StringComparison.Ordinal))
+            .ToArray();
+        Assert.Equal(5, exampleRows.Length);
+
+        foreach (string row in exampleRows)
+        {
+            string[] cells = row.Split('|', StringSplitOptions.TrimEntries);
+            string toolName = cells[2].Trim('`');
+            using JsonDocument arguments = JsonDocument.Parse(cells[3].Trim('`'));
+            Assert.True(runtime.Tools.TryGet(toolName, out RegisteredTool outerTool));
+            ToolArgumentValidator.Validate(outerTool.Schema, arguments.RootElement);
+
+            if (toolName == SearchToolsTool.ToolName)
+            {
+                // Discovery only consults the active registry: no user market data is read.
+                (bool error, _, _) = await CallToolAsync(runtime, toolName, arguments.RootElement.GetRawText());
+                Assert.False(error);
+                continue;
+            }
+
+            Assert.Equal(InvokeToolProxyTool.ToolName, toolName);
+            string targetName = arguments.RootElement.GetProperty("toolName").GetString()!;
+            Assert.True(runtime.Tools.TryGetCallable(targetName, out RegisteredTool target));
+            Assert.True(target.Tool.IsReadOnly);
+            ToolArgumentValidator.Validate(target.Schema, arguments.RootElement.GetProperty("arguments"));
+        }
+    }
+
+    [Fact]
     public void HelpText_ReportsDiscoverableCountInOverview_AndResolvesHiddenToolInTryTool()
     {
         McpServerRuntime runtime = CreateRuntime(progressiveDiscovery: true, enableExecution: true);
 
         string overviewNoExec = McpHelpText.Overview(runtime.Tools, includeExecutionTools: false);
         Assert.Contains(McpCommandLine.ProgressiveDiscoveryToken, overviewNoExec, StringComparison.Ordinal);
-        Assert.Contains("63 additional active tools are discoverable", overviewNoExec, StringComparison.Ordinal);
+        Assert.Contains("64 additional active tools are discoverable", overviewNoExec, StringComparison.Ordinal);
         Assert.Contains($"  {InvokeToolProxyTool.ActionToolName}", overviewNoExec, StringComparison.Ordinal);
         Assert.Contains($"  {InvokeToolProxyTool.ToolName}", overviewNoExec, StringComparison.Ordinal);
         Assert.Contains($"  {SearchToolsTool.ToolName}", overviewNoExec, StringComparison.Ordinal);
 
         string overviewWithExec = McpHelpText.Overview(runtime.Tools, includeExecutionTools: true);
-        Assert.Contains("72 additional active tools are discoverable", overviewWithExec, StringComparison.Ordinal);
+        Assert.Contains("73 additional active tools are discoverable", overviewWithExec, StringComparison.Ordinal);
 
         Assert.True(McpHelpText.TryTool(runtime.Tools, includeExecutionTools: false, "sa_run_backtest", out string backtestHelp, out _));
         Assert.Contains("sa_run_backtest", backtestHelp, StringComparison.Ordinal);
@@ -246,12 +292,57 @@ public sealed class McpProgressiveDiscoveryTests : IDisposable
         Assert.True(allMatched >= 1 && allMatched < anySearch.GetProperty("matchedCount").GetInt32());
         Assert.Equal("sa_run_backtest", allSearch.GetProperty("tools")[0].GetProperty("name").GetString());
 
-        // Filtered out profile -> non-error with availableProfiles
+        // Filtered out profile -> non-error with availableProfiles and reconnectHint
         (bool errZero, _, JsonElement zero) = await CallToolAsync(runtime, SearchToolsTool.ToolName, """{"profile":"execution"}""");
         Assert.False(errZero);
         Assert.Equal(0, zero.GetProperty("matchedCount").GetInt32());
         string[] available = zero.GetProperty("availableProfiles").EnumerateArray().Select(e => e.GetString()!).ToArray();
         Assert.Equal(new[] { "backtest", "core", "technical-extended" }, available);
+        Assert.Contains("--enable-execution", zero.GetProperty("reconnectHint").GetString(), StringComparison.Ordinal);
+
+        // Unmatched known disabled opt-in tool by name -> reconnectHint
+        (bool errUnmatchedOptIn, _, JsonElement unmatchedOptIn) = await CallToolAsync(runtime, SearchToolsTool.ToolName, """{"toolNames":["sa_discussion_create"]}""");
+        Assert.False(errUnmatchedOptIn);
+        Assert.Equal(0, unmatchedOptIn.GetProperty("matchedCount").GetInt32());
+        Assert.Contains("--enable-discussion", unmatchedOptIn.GetProperty("reconnectHint").GetString(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("core", false, false, false)]
+    [InlineData("execution", true, false, false)]
+    [InlineData("discussion", false, true, false)]
+    [InlineData("technical", false, false, true)]
+    public async Task SearchTools_ActiveProfileWithNoMatches_DoesNotSuggestReactivation(
+        string profile, bool enableExecution, bool enableDiscussion, bool enableChartExport)
+    {
+        McpServerRuntime runtime = CreateRuntime(
+            progressiveDiscovery: true,
+            toolsets: new[] { "core" },
+            enableExecution: enableExecution,
+            enableDiscussion: enableDiscussion,
+            enableChartExport: enableChartExport);
+
+        (bool err, _, JsonElement empty) = await CallToolAsync(
+            runtime, SearchToolsTool.ToolName,
+            $$"""{"profile":"{{profile}}","query":"zzzxqnotatooltoken"}""");
+        Assert.False(err);
+        Assert.Equal(0, empty.GetProperty("matchedCount").GetInt32());
+        Assert.Contains(profile, empty.GetProperty("availableProfiles").EnumerateArray().Select(e => e.GetString()));
+        Assert.False(empty.TryGetProperty("reconnectHint", out _));
+
+        (bool errMissing, _, JsonElement missing) = await CallToolAsync(
+            runtime, SearchToolsTool.ToolName,
+            $$"""{"profile":"{{profile}}","toolNames":["sa_run_backtest"]}""");
+        Assert.False(errMissing);
+        Assert.Equal(0, missing.GetProperty("matchedCount").GetInt32());
+        Assert.Contains("sa_run_backtest", missing.GetProperty("reconnectHint").GetString(), StringComparison.Ordinal);
+        Assert.Contains("--toolset backtest", missing.GetProperty("reconnectHint").GetString(), StringComparison.Ordinal);
+
+        (bool errMatched, _, JsonElement matched) = await CallToolAsync(
+            runtime, SearchToolsTool.ToolName, $$"""{"profile":"{{profile}}","limit":1}""");
+        Assert.False(errMatched);
+        Assert.True(matched.GetProperty("matchedCount").GetInt32() > 0);
+        Assert.False(matched.TryGetProperty("reconnectHint", out _));
     }
 
     [Fact]
@@ -350,13 +441,25 @@ public sealed class McpProgressiveDiscoveryTests : IDisposable
             Assert.Contains(result.GetProperty("content").EnumerateArray(), c => c.GetProperty("type").GetString() == "image");
         }
 
-        // Disabled execution tool rejected
+        // Disabled execution tool rejected with non-path activation guidance
         (bool errExec, _, JsonElement execErr) = await CallToolAsync(
             runtime,
             InvokeToolProxyTool.ToolName,
             """{"toolName":"sa_start_training","arguments":{}}""");
         Assert.True(errExec);
         Assert.Equal(ToolErrorCodes.InvalidArgument, execErr.GetProperty("code").GetString());
+        Assert.Contains("--enable-execution", execErr.GetProperty("hint").GetString(), StringComparison.Ordinal);
+        Assert.Contains("stockanalyzer://diagnostics/runtime", execErr.GetProperty("hint").GetString(), StringComparison.Ordinal);
+
+        // Excluded profile tool rejected with --toolset activation guidance
+        McpServerRuntime coreOnlyRuntime = CreateRuntime(progressiveDiscovery: true, toolsets: new[] { "core" });
+        (bool errExcluded, _, JsonElement excludedErr) = await CallToolAsync(
+            coreOnlyRuntime,
+            InvokeToolProxyTool.ToolName,
+            """{"toolName":"sa_run_backtest","arguments":{}}""");
+        Assert.True(errExcluded);
+        Assert.Equal(ToolErrorCodes.InvalidArgument, excludedErr.GetProperty("code").GetString());
+        Assert.Contains("--toolset backtest", excludedErr.GetProperty("hint").GetString(), StringComparison.Ordinal);
 
         // Strict readOnly vs action proxy boundary enforcement
         (bool errActionOnReadOnlyProxy, _, JsonElement actionOnReadOnlyErr) = await CallToolAsync(
@@ -441,14 +544,13 @@ public sealed class McpProgressiveDiscoveryTests : IDisposable
         McpServerRuntime runtime = CreateRuntime(progressiveDiscovery: true, enableDiscussion: true);
         McpServerRuntime nonProgressiveRuntime = CreateRuntime(progressiveDiscovery: false);
 
-        // Prompts stay intact and guide callers through sa_search_tools + sa_invoke_tool in progressive mode only
+        // Progressive prompts guide known calls directly through sa_invoke_tool and reserve search for unknowns.
         using JsonDocument promptsDoc = await DispatchJsonAsync(runtime, """{"jsonrpc":"2.0","id":30,"method":"prompts/list"}""");
         Assert.Equal(3, promptsDoc.RootElement.GetProperty("result").GetProperty("prompts").GetArrayLength());
 
         using JsonDocument progPromptDoc = await DispatchJsonAsync(runtime, """{"jsonrpc":"2.0","id":31,"method":"prompts/get","params":{"name":"technical_diagnosis","arguments":{"symbol":"MSFT"}}}""");
         string progPromptText = progPromptDoc.RootElement.GetProperty("result").GetProperty("messages")[0].GetProperty("content").GetProperty("text").GetString()!;
-        Assert.Contains(SearchToolsTool.ToolName, progPromptText, StringComparison.Ordinal);
-        Assert.Contains(InvokeToolProxyTool.ToolName, progPromptText, StringComparison.Ordinal);
+        const string expectedGuidance = "Progressive discovery is enabled: when an active read-only tool's exact name and valid arguments are known, run the step through sa_invoke_tool (pass toolName and arguments) without searching first. If its name, availability, or arguments are unknown, use sa_search_tools (pass toolNames and includeSchema: true for an exact name; search by query if the name is unknown), then run the step through sa_invoke_tool.";
         string[] progLines = progPromptText.TrimEnd().Split('\n').Select(l => l.TrimEnd('\r')).ToArray();
         Assert.Equal("Write the report in the language of the user's request.", progLines[^1]);
         Assert.Equal("This is an analysis of stored data, not a recommendation to trade.", progLines[^2]);
@@ -457,6 +559,7 @@ public sealed class McpProgressiveDiscoveryTests : IDisposable
         string nonProgPromptText = nonProgPromptDoc.RootElement.GetProperty("result").GetProperty("messages")[0].GetProperty("content").GetProperty("text").GetString()!;
         Assert.DoesNotContain(SearchToolsTool.ToolName, nonProgPromptText, StringComparison.Ordinal);
         Assert.DoesNotContain(InvokeToolProxyTool.ToolName, nonProgPromptText, StringComparison.Ordinal);
+        Assert.Equal(expectedGuidance + Environment.NewLine + Environment.NewLine + nonProgPromptText, progPromptText);
 
         // Doc resource works for hidden active tool
         using JsonDocument resDoc = await DispatchJsonAsync(runtime, """{"jsonrpc":"2.0","id":33,"method":"resources/read","params":{"uri":"stockanalyzer://docs/tools/sa_get_candles"}}""");
@@ -560,18 +663,90 @@ public sealed class McpProgressiveDiscoveryTests : IDisposable
         Assert.Contains("includeSchema: false", capErr.GetProperty("hint").GetString(), StringComparison.Ordinal);
     }
 
-    private sealed class InMemoryCommandLog : ICommandLog
+    [Theory]
+    [InlineData("dema")]
+    [InlineData("DEMA")]
+    [InlineData("DeMa dema")]
+    public async Task SearchTools_DemaDoesNotPickUpTheInteriorArgumentBoundary(string query)
     {
-        private readonly List<CommandLogEntry> _entries = new();
+        McpServerRuntime runtime = CreateRuntime(toolsets: ["all"]);
+        string[] expected =
+        [
+            "sa_calculate_indicators", "sa_filter_tickers", "sa_run_screener",
+            "sa_search_tickers", "sa_calculate_local_market_cap"
+        ];
 
-        public void Record(string tool, IReadOnlyList<string> argumentKeys, int argumentBytes, string outcome, long milliseconds, string requestId)
-            => _entries.Add(new CommandLogEntry(_entries.Count + 1, DateTimeOffset.UtcNow, tool, argumentKeys, argumentBytes, outcome, milliseconds, requestId));
+        var seen = new List<string>();
+        for (int offset = 0; offset < expected.Length; offset += 2)
+        {
+            (bool error, _, JsonElement response) = await CallToolAsync(runtime, SearchToolsTool.ToolName,
+                JsonSerializer.Serialize(new { query, offset, limit = 2 }));
+            Assert.False(error);
+            Assert.Equal(expected.Length, response.GetProperty("matchedCount").GetInt32());
+            Assert.Equal(offset + 2 < expected.Length, response.GetProperty("hasMore").GetBoolean());
+            seen.AddRange(response.GetProperty("tools").EnumerateArray().Select(e => e.GetProperty("name").GetString()!));
+        }
+        Assert.Equal(expected, seen);
 
-        public IReadOnlyList<CommandLogEntry> Tail(int count) => _entries.TakeLast(count).ToList();
+        (bool explicitError, _, JsonElement definedArgument) = await CallToolAsync(runtime, SearchToolsTool.ToolName,
+            """{"query":"marketRateCoverage","toolNames":["sa_get_portfolio_summary"]}""");
+        Assert.False(explicitError);
+        var entry = Assert.Single(definedArgument.GetProperty("tools").EnumerateArray());
+        Assert.Equal("sa_get_portfolio_summary", entry.GetProperty("name").GetString());
+        Assert.Equal("boolean", entry.GetProperty("inputSchema").GetProperty("properties")
+            .GetProperty("includeMarketRateCoverage").GetProperty("type").GetString());
 
-        public IReadOnlyList<CommandLogEntry> Read() => _entries.ToList();
+        (bool limitedError, _, JsonElement scoped) = await CallToolAsync(runtime, SearchToolsTool.ToolName,
+            JsonSerializer.Serialize(new { query, toolNames = new[] { "sa_get_portfolio_summary" } }));
+        Assert.False(limitedError);
+        Assert.Empty(scoped.GetProperty("tools").EnumerateArray());
+    }
 
-        public void Dispose() { }
+    [Theory]
+    [InlineData("balanceCurrency", "anceCu", false)]
+    [InlineData("balanceCurrency", "ANCECU", false)]
+    [InlineData("balanceCurrency", "alance", true)]
+    [InlineData("balanceCurrency", "urre", true)]
+    [InlineData("balanceCurrency", "balanceCur", true)]
+    [InlineData("balanceCurrency", "anceCurrency", true)]
+    [InlineData("balanceCurrency", "balanceCurrency", true)]
+    [InlineData("balanceCurrency", "bal", false)]
+    [InlineData("rateUSDValue", "ateus", false)]
+    [InlineData("rateUSDValue", "sdva", false)]
+    [InlineData("rateUSDValue", "usd", true)]
+    [InlineData("rateUSDValue", "value", true)]
+    [InlineData("balanceCurrencyAnceCuBucket", "ancecu", true)]
+    [InlineData("balance_rate", "balance-rate", true)]
+    public async Task SearchTools_LongArgumentFragmentsRespectCamelCaseWithoutChangingOtherSearchFields(
+        string property, string query, bool match)
+    {
+        var bounded = new ComponentBoundedTestTool(property);
+        var ordinary = new FakeTool("sa_ordinary_argument", (_, _) => throw new InvalidOperationException("Discovery cannot invoke the target."),
+            schemaJson: bounded.InputSchemaJson);
+        var textControl = new FakeTool("sa_balanceCurrency_title", (_, _) => throw new InvalidOperationException("Discovery cannot invoke the target."));
+        var registry = new McpToolRegistry([bounded, ordinary, textControl]);
+        var search = new SearchToolsTool(() => registry, new Dictionary<string, string>());
+        using var args = JsonDocument.Parse(JsonSerializer.Serialize(new { query }));
+        using var response = JsonDocument.Parse(await search.InvokeAsync(args.RootElement, CancellationToken.None));
+        string[] names = response.RootElement.GetProperty("tools").EnumerateArray()
+            .Select(e => e.GetProperty("name").GetString()!).ToArray();
+        Assert.Equal(match, names.Contains(bounded.Name, StringComparer.Ordinal));
+        if (query.Equals("ancecu", StringComparison.OrdinalIgnoreCase))
+        {
+            Assert.Contains(ordinary.Name, names);
+            Assert.Contains(textControl.Name, names);
+        }
+    }
+
+    private sealed class ComponentBoundedTestTool(string argument) : IMcpTool, IComponentBoundedArgumentSearch
+    {
+        public string Name => "sa_component_argument";
+        public string Description => "Test tool.";
+        public bool IsHeavy => false;
+        public string InputSchemaJson => ToolSchema.Object().Boolean(argument, "Synthetic argument.").Build();
+        public bool RequiresComponentBoundary(string argumentName) => argumentName == argument;
+        public Task<string> InvokeAsync(JsonElement args, CancellationToken cancellationToken)
+            => throw new InvalidOperationException("Discovery cannot invoke the target.");
     }
 
     [Fact]
@@ -595,6 +770,36 @@ public sealed class McpProgressiveDiscoveryTests : IDisposable
         (bool invokeErr, _, JsonElement invokeRoot) = await CallToolAsync(runtime, InvokeToolProxyTool.ToolName, """{"toolName":"sa_export_chart_images","arguments":{"symbols":["MSFT"]}}""");
         Assert.True(invokeErr);
         Assert.Equal(ToolErrorCodes.InvalidArgument, invokeRoot.GetProperty("code").GetString());
+
+        // Q3-A: --toolset core still retains sa_export_chart_images (IUserDataWriteTool) in CallableTools and exposes sa_invoke_action,
+        // while sa_search_tools(profile: "core") excludes it and profile "technical" / "all" include it.
+        McpServerRuntime coreChartRuntime = CreateRuntime(progressiveDiscovery: true, toolsets: new[] { "core" }, enableChartExport: true);
+        using (JsonDocument coreListDoc = await DispatchJsonAsync(coreChartRuntime, """{"jsonrpc":"2.0","id":2,"method":"tools/list"}"""))
+        {
+            string[] names = coreListDoc.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray()
+                .Select(t => t.GetProperty("name").GetString()!)
+                .ToArray();
+            Assert.Equal(
+                new[] { InvokeToolProxyTool.ActionToolName, InvokeToolProxyTool.ToolName, SearchToolsTool.ToolName },
+                names);
+        }
+
+        (bool coreSearchErr, _, JsonElement coreSearchRoot) = await CallToolAsync(coreChartRuntime, SearchToolsTool.ToolName, """{"query":"sa_export_chart_images","profile":"core"}""");
+        Assert.False(coreSearchErr);
+        Assert.Equal(0, coreSearchRoot.GetProperty("matchedCount").GetInt32());
+
+        (bool techSearchErr, _, JsonElement techSearchRoot) = await CallToolAsync(coreChartRuntime, SearchToolsTool.ToolName, """{"query":"sa_export_chart_images","profile":"technical"}""");
+        Assert.False(techSearchErr);
+        Assert.Contains(techSearchRoot.GetProperty("tools").EnumerateArray(), t => t.GetProperty("name").GetString() == "sa_export_chart_images");
+
+        (bool allSearchErr, _, JsonElement allSearchRoot) = await CallToolAsync(coreChartRuntime, SearchToolsTool.ToolName, """{"query":"sa_export_chart_images","profile":"all"}""");
+        Assert.False(allSearchErr);
+        Assert.Contains(allSearchRoot.GetProperty("tools").EnumerateArray(), t => t.GetProperty("name").GetString() == "sa_export_chart_images");
+
+        (bool actionInvokeErr, _, JsonElement actionInvokeRoot) = await CallToolAsync(coreChartRuntime, InvokeToolProxyTool.ActionToolName, """{"toolName":"sa_export_chart_images","arguments":{"symbols":[]}}""");
+        Assert.True(actionInvokeErr);
+        Assert.Equal(ToolErrorCodes.InvalidArgument, actionInvokeRoot.GetProperty("code").GetString());
+        Assert.Equal("arguments.symbols", actionInvokeRoot.GetProperty("param").GetString());
     }
 
     private sealed class SyntheticCandleGateway : EmptyReadOnlyStockAnalyzerGateway

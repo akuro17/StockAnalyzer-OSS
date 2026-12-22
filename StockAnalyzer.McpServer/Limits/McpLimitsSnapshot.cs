@@ -162,6 +162,8 @@ internal sealed class McpLimitsSnapshot
 
     internal sealed class AppSettingsConfigurationSource : JsonConfigurationSource
     {
+        internal Action<Stream>? ValidateJson { get; init; }
+
         public override IConfigurationProvider Build(IConfigurationBuilder builder)
         {
             EnsureDefaults(builder);
@@ -169,7 +171,34 @@ internal sealed class McpLimitsSnapshot
         }
     }
 
-    private sealed class AppSettingsProvider(JsonConfigurationSource source) : JsonConfigurationProvider(source) { }
+    private sealed class AppSettingsProvider(AppSettingsConfigurationSource source) : JsonConfigurationProvider(source)
+    {
+        public override void Load(Stream stream)
+        {
+            if (source.ValidateJson is null)
+            {
+                base.Load(stream);
+                return;
+            }
+
+            // Reuse the opened file stream where possible, otherwise buffer only this provider.
+            if (stream.CanSeek)
+            {
+                long position = stream.Position;
+                source.ValidateJson(stream);
+                stream.Position = position;
+                base.Load(stream);
+                return;
+            }
+
+            using var json = new MemoryStream();
+            stream.CopyTo(json);
+            json.Position = 0;
+            source.ValidateJson(json);
+            json.Position = 0;
+            base.Load(json);
+        }
+    }
 
     internal sealed class UserOverlayConfigurationSource(IEnumerable<KeyValuePair<string, string?>> allowedEntries) : IConfigurationSource
     {

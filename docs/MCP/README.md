@@ -17,6 +17,39 @@ For server startup flags, client setup, and permission modes, see the [MCP Serve
 
 For AI agents determining whether a task belongs in MCP or requires the GUI, see the [AI Agent Playbook](https://akuro17.github.io/docs/AI_AGENT/) and [MCP vs. GUI Routing Matrix](https://akuro17.github.io/docs/AI_AGENT/routing-matrix/).
 
+## Local AI quick reference
+
+Load this section from the installation's `docs/MCP/README.md` into the local AI client's initial instructions. Use the client's supported instruction mechanism for new sessions. Start the configured stdio executable with these arguments for a compact read-only session:
+
+```text
+--progressive-discovery --response-format text-only --compact-defaults
+```
+
+After initialization and `tools/list`, use the two existing invocation windows and optional discovery helper:
+
+| Tool | When to use |
+|---|---|
+| [`sa_invoke_tool`](tools/sa_invoke_tool.md) | Active target with `isReadOnly: true`. |
+| [`sa_invoke_action`](tools/sa_invoke_action.md) | Active target with `isReadOnly: false`, authorized concrete inputs and applicable domain permissions. Listed only when such targets are active. |
+| [`sa_search_tools`](tools/sa_search_tools.md) | Metadata discovery when the exact target name, activation, classification or valid arguments are unknown. |
+
+1. When the exact name, activation, classification and valid arguments are established from the current session or a version-matched reference and known launch configuration, call the matching proxy immediately. Use zero search calls for that invocation. Required capability, coverage and revision checks remain part of the domain workflow.
+2. If the name is known but its schema or availability is uncertain, search for that exact name with `toolNames` and `includeSchema: true`. If the name is unknown, use a narrow keyword query, select the target, and inspect its schema. Read the linked tool documentation if its semantics are still unclear. If the target is unavailable, report the limitation and stop that operation. Re-evaluate activation and volatile state after a reconnect.
+3. For actions, establish the user's authorization for the concrete operation, inputs and effects before submission. An enabled flag establishes availability; target-specific permissions, revision checks and write boundaries still apply. If authorization is absent, submit no action call. After a failed or ambiguous action, reconcile state using the target's read-only status or revision lookup if available. Never automatically retry an action. For read-only validation or limit errors, correct a diagnosed error and retry at most once per operation.
+4. In direct mode (`--no-progressive-discovery`), use the listed domain tools directly with the same permissions and target contract. The progressive mode retains direct active-tool compatibility, while proxy calls are the preferred local AI route.
+
+The following examples show the tool name and its `arguments` object for `tools/call`:
+
+| Use case | Tool | Arguments |
+|---|---|---|
+| Known calculator | `sa_invoke_tool` | `{"toolName":"sa_evaluate_expressions","arguments":{"expressions":[{"name":"x","expression":"0.3 + 3.25"}]}}` |
+| Known coverage | `sa_invoke_tool` | `{"toolName":"sa_get_symbol_coverage","arguments":{"symbols":["7203-T"]}}` |
+| Known candles | `sa_invoke_tool` | `{"toolName":"sa_get_candles","arguments":{"symbol":"7203-T","timeFrame":"D1","count":20,"compactRows":true}}` |
+| Exact target schema | `sa_search_tools` | `{"toolNames":["sa_calculate_indicators"],"includeSchema":true,"limit":1}` |
+| Unknown tool name | `sa_search_tools` | `{"query":"walk forward backtest","includeSchema":false,"limit":20}` |
+
+Use the [action invocation reference](tools/sa_invoke_action.md) for the action request shape and recovery guidance. Current target schemas and [server settings](../MCP_SERVER_COMMAND_REFERENCE.md) govern validation, limits, timeouts, output formats and domain effects. Compact defaults affect the documented presentation options. Local stdio and the existing application write boundaries operate under the user's OS privileges. Execution artifacts use the existing temporary-directory policy. The AI client's instruction context and user approval are managed by the client.
+
 ## Tool Reference Index
 
 | Tool | Mode | File | Summary |
@@ -24,6 +57,7 @@ For AI agents determining whether a task belongs in MCP or requires the GUI, see
 | `sa_add_portfolio_transaction` | Write (`--enable-portfolio-write`) | [tools/sa_add_portfolio_transaction.md](tools/sa_add_portfolio_transaction.md) | Adds one transaction to the portfolio ledger; pass transactionId for idempotent retries. |
 | `sa_analyze_cycles` | Read-Only | [tools/sa_analyze_cycles.md](tools/sa_analyze_cycles.md) | Analyzes cyclical price components and dominant frequencies using pure Fast Fourier Transform (FFT) spectrum analysis. |
 | `sa_analyze_market_structure` | Read-Only | [tools/sa_analyze_market_structure.md](tools/sa_analyze_market_structure.md) | Analyzes market structure swings and causal trend continuation/reversal shifts (BOS/CHoCH) based on confirmed pivot points. |
+| `sa_analyze_multivariate_stat_arb` | Read-Only | [tools/sa_analyze_multivariate_stat_arb.md](tools/sa_analyze_multivariate_stat_arb.md) | Runs multivariate stat-arb (Johansen, PCA eigenportfolios, ETF factor residual regression) or post-hoc multi-pair portfolio netting diagnostics. |
 | `sa_analyze_pair_spread` | Read-Only | [tools/sa_analyze_pair_spread.md](tools/sa_analyze_pair_spread.md) | Analyzes two distinct stocks as a statistical arbitrage pair: I(1) prechecks, bidirectional Engle-Granger, KPSS, TLS, Johansen, OU half-life, lagged Z-score, OLS-CUSUM, lot sizing, and 9-state FSM status. |
 | `sa_analyze_portfolio_risk` | Read-Only | [tools/sa_analyze_portfolio_risk.md](tools/sa_analyze_portfolio_risk.md) | Historical risk of the user's saved portfolio over the last lookbackBars daily bars: value at risk and conditional value at risk of the portfolio's one-bar return at confidenceL... |
 | `sa_backtest_pair_strategy` | Read-Only | [tools/sa_backtest_pair_strategy.md](tools/sa_backtest_pair_strategy.md) | Runs a strictly causal two-leg pair-trading backtest with next-open execution, lot-rounded sizing, gross/net PnL separation, borrow/dividend accounting, and a 3x3 cost sensitivity grid. |
@@ -56,13 +90,14 @@ For AI agents determining whether a task belongs in MCP or requires the GUI, see
 | `sa_discussion_post` | Discussion (`--enable-discussion`) | [tools/sa_discussion_post.md](tools/sa_discussion_post.md) | Appends one message to a discussion; messages cannot be edited or deleted. |
 | `sa_discussion_read` | Discussion (`--enable-discussion`) | [tools/sa_discussion_read.md](tools/sa_discussion_read.md) | Reads the messages after afterSequence in order, at most limit of them; continue with nextAfterSequence while hasMore is true. |
 | `sa_discussion_status` | Discussion (`--enable-discussion`) | [tools/sa_discussion_status.md](tools/sa_discussion_status.md) | Lists the discussions on the board (or one) with their state and participants, the limits in effect, and optionally the newest audit entries (what happened, never the text) and ... |
-| `sa_evaluate_expressions` | Read-Only | [tools/sa_evaluate_expressions.md](tools/sa_evaluate_expressions.md) | Evaluates a batch of named DSL v12 expressions (1,080 built-in functions; `CalculatorVersion: 12`) sequentially with optional named scalar/array variables. |
+| `sa_evaluate_expressions` | Read-Only | [tools/sa_evaluate_expressions.md](tools/sa_evaluate_expressions.md) | Evaluates a batch of named DSL v13 expressions (1,092 built-in functions; `CalculatorVersion: 13`) sequentially with optional named scalar/array variables. |
 | `sa_evaluate_pair_risks` | Read-Only | [tools/sa_evaluate_pair_risks.md](tools/sa_evaluate_pair_risks.md) | Evaluates market-beta exposure, lot-rounding tracking error, short-borrow fee estimate, and Data Honesty unacquired/unassessed risk disclosures for a two-stock pair. |
 | `sa_export_chart_images` | Write (`--enable-chart-export`) | [tools/sa_export_chart_images.md](tools/sa_export_chart_images.md) | Exports batch PNG charts (UserSettings or AiRecognitionV1 style) with manifest to the chart exports directory. |
 | `sa_extract_signal_events` | Read-Only | [tools/sa_extract_signal_events.md](tools/sa_extract_signal_events.md) | Extracts bars where a user-defined condition evaluates to true (same syntax as sa_run_backtest conditions root). |
 | `sa_filter_tickers` | Read-Only | [tools/sa_filter_tickers.md](tools/sa_filter_tickers.md) | Filters tickers with rules sent in the call, the same rules and evaluator as a Tickers-tab filter (no saved filter, group or template needed), including empty checks (IsEmpty, IsNotEmpty), prefix/suffix matches (StartsWith, EndsWith), numeric ranges (Between, NotBetween) and value lists (In, NotIn), and optionally a Screener condition. |
 | `sa_find_support_resistance` | Read-Only | [tools/sa_find_support_resistance.md](tools/sa_find_support_resistance.md) | Extracts support and resistance price levels, hit counts, and strength scores using Singular Spectrum Analysis (SSA). |
 | `sa_get_active_workspace` | Read-Only | [tools/sa_get_active_workspace.md](tools/sa_get_active_workspace.md) | Returns the chart set-up the user last SAVED in StockAnalyzer: the symbol and time frame of the chart, the candle count, the chart type, and the active indicators with their par... |
+| `sa_get_ai_drawings` | Read-Only (`--enable-drawings-write`) | [tools/sa_get_ai_drawings.md](tools/sa_get_ai_drawings.md) | Reads isolated AI-owned chart drawings, adoption statuses, and optional audit log entries. |
 | `sa_get_candles` | Read-Only | [tools/sa_get_candles.md](tools/sa_get_candles.md) | Returns OHLCV bars of one symbol in chronological order (oldest first), exactly as stored. |
 | `sa_get_capabilities` | Read-Only | [tools/sa_get_capabilities.md](tools/sa_get_capabilities.md) | Describes what this server can calculate: every indicator type with its display name, category and backtest eligibility, and the supported time frames. |
 | `sa_get_chart_drawings` | Read-Only | [tools/sa_get_chart_drawings.md](tools/sa_get_chart_drawings.md) | Returns the drawings the user saved in StockAnalyzer for a symbol on a daily, weekly or monthly chart: the layers and every object (type, panel, control points, saved style and ... |
@@ -82,8 +117,8 @@ For AI agents determining whether a task belongs in MCP or requires the GUI, see
 | `sa_get_template_detail` | Read-Only | [tools/sa_get_template_detail.md](tools/sa_get_template_detail.md) | Returns the detail of one saved template: its identity fields (id, name, description, isFavorite, updatedAt) and its conditions in MCP JSON syntax, so that the client can inspec... |
 | `sa_get_ticker_metadata` | Read-Only | [tools/sa_get_ticker_metadata.md](tools/sa_get_ticker_metadata.md) | Returns the metadata stored locally for each symbol (company names, region, sector, industry, currency, prices, fundamentals) and the date of the newest stored bar. |
 | `sa_get_training_status` | Execution (`--enable-execution`) | [tools/sa_get_training_status.md](tools/sa_get_training_status.md) | Returns the state of a job started with sa_start_training, sa_start_rl_training, or sa_start_portfolio_rl_training (kind says which): Running, Cancelling, Validating, Succeeded,... |
-| `sa_invoke_action` | Meta-Tool (`--progressive-discovery`, non-read-only modes) | [tools/sa_invoke_action.md](tools/sa_invoke_action.md) | Invokes a state-changing or execution active StockAnalyzer tool discovered via sa_search_tools using the target tool's exact execution lock, timeout, and output contract. |
-| `sa_invoke_tool` | Meta-Tool (`--progressive-discovery`) | [tools/sa_invoke_tool.md](tools/sa_invoke_tool.md) | Invokes a read-only active StockAnalyzer tool discovered via sa_search_tools using the target tool's exact execution lock, timeout, and output contract. |
+| `sa_invoke_action` | Meta-Tool (`--progressive-discovery`, non-read-only modes) | [tools/sa_invoke_action.md](tools/sa_invoke_action.md) | Invokes a state-changing or execution active StockAnalyzer tool (use sa_search_tools if unknown) using the target tool's exact execution lock, timeout, and output contract. |
+| `sa_invoke_tool` | Meta-Tool (`--progressive-discovery`) | [tools/sa_invoke_tool.md](tools/sa_invoke_tool.md) | Invokes a read-only active StockAnalyzer tool (use sa_search_tools if unknown) using the target tool's exact execution lock, timeout, and output contract. |
 | `sa_list_edinet_filings` | Read-Only | [tools/sa_list_edinet_filings.md](tools/sa_list_edinet_filings.md) | Lists local EDINET annual (120/130) and interim (160) filing metadata. |
 | `sa_list_index_constituents` | Read-Only | [tools/sa_list_index_constituents.md](tools/sa_list_index_constituents.md) | Lists index constituent symbols from local snapshot CSV. |
 | `sa_list_models` | Read-Only | [tools/sa_list_models.md](tools/sa_list_models.md) | Lists registered supervised and reinforcement learning model generations, sorted by creation date descending. |
@@ -95,6 +130,7 @@ For AI agents determining whether a task belongs in MCP or requires the GUI, see
 | `sa_list_training_jobs` | Execution (`--enable-execution`) | [tools/sa_list_training_jobs.md](tools/sa_list_training_jobs.md) | Lists training jobs tracked in the current server session, sorted newest first. |
 | `sa_list_trashed_notes` | Read-Only (`--enable-notes-write`) | [tools/sa_list_trashed_notes.md](tools/sa_list_trashed_notes.md) | Lists metadata (no body) of Ticker Notes in the trash ordered newest first. |
 | `sa_list_upcoming_catalysts` | Read-Only | [tools/sa_list_upcoming_catalysts.md](tools/sa_list_upcoming_catalysts.md) | Lists the user's Ticker Notes that carry a catalyst date (an expected event such as earnings), from fromDate to fromDate + horizonDays inclusive, earliest first. |
+| `sa_mutate_ai_drawings` | Write (`--enable-drawings-write`) | [tools/sa_mutate_ai_drawings.md](tools/sa_mutate_ai_drawings.md) | Creates, updates, or deletes isolated AI-owned chart drawings with expected-revision CAS and audit logging. |
 | `sa_optimize_backtest` | Read-Only | [tools/sa_optimize_backtest.md](tools/sa_optimize_backtest.md) | Grid search over the numbers of one backtest: runs every combination of parameterRanges with the application's own backtest engine (the same one as sa_run_backtest) and returns ... |
 | `sa_project_price_path` | Read-Only | [tools/sa_project_price_path.md](tools/sa_project_price_path.md) | Generates multi-step mathematical price projection trajectories (ARIMA, FFT, SSA, HMM) with lower/upper bands (the projected value plus or minus confidenceMultiplier model stand... |
 | `sa_query_company_master` | Read-Only | [tools/sa_query_company_master.md](tools/sa_query_company_master.md) | Queries local company master CSV with AND filters. |
@@ -110,7 +146,7 @@ For AI agents determining whether a task belongs in MCP or requires the GUI, see
 | `sa_screen_cointegrated_pairs` | Read-Only | [tools/sa_screen_cointegrated_pairs.md](tools/sa_screen_cointegrated_pairs.md) | Screens unordered pairs with bidirectional Engle-Granger, KPSS, OU half-life and exploratory BH. Optional frozen-family BY adds I(1) prechecks and numerical labels, not a nominal FDR guarantee. |
 | `sa_search_notes` | Read-Only | [tools/sa_search_notes.md](tools/sa_search_notes.md) | Searches the user's Ticker Notes (investment journal entries): each note's text, related ticker, hashtags, catalyst date, creation time and thread links, newest first. |
 | `sa_search_tickers` | Read-Only | [tools/sa_search_tickers.md](tools/sa_search_tickers.md) | Full-text search across business summary, names, sector, industry, tag, reminder, and optional notes/hashtags with bounded context snippets. |
-| `sa_search_tools` | Meta-Tool (`--progressive-discovery`) | [tools/sa_search_tools.md](tools/sa_search_tools.md) | Searches active StockAnalyzer tools by keyword, profile, or exact names; use includeSchema: true (or toolNames) before calling sa_invoke_tool (or sa_invoke_action when non-read-only tools are active). |
+| `sa_search_tools` | Meta-Tool (`--progressive-discovery`) | [tools/sa_search_tools.md](tools/sa_search_tools.md) | Searches active tools by keyword/profile/names; inspect schemas via includeSchema: true (or toolNames) when needed before sa_invoke_tool / sa_invoke_action. |
 | `sa_start_portfolio_rl_training` | Execution (`--enable-execution`) | [tools/sa_start_portfolio_rl_training.md](tools/sa_start_portfolio_rl_training.md) | Starts one sandboxed reinforcement-learning portfolio training run across 2 to 100 tickers in the temporary sandbox and returns at once with a jobId; poll sa_get_training_status... |
 | `sa_start_rl_training` | Execution (`--enable-execution`) | [tools/sa_start_rl_training.md](tools/sa_start_rl_training.md) | Starts one reinforcement-learning smoke run (the trial run of the RL window: one seed, 1024 transitions, the Backtest window's factory costs) on the stored daily bars of one sym... |
 | `sa_start_training` | Execution (`--enable-execution`) | [tools/sa_start_training.md](tools/sa_start_training.md) | Starts one supervised training job (the Training Wizard's path) on stored daily bars and returns at once with a jobId; poll sa_get_training_status until the state is final. |
@@ -123,7 +159,7 @@ For AI agents determining whether a task belongs in MCP or requires the GUI, see
 
 To minimize both upfront `tools/list` schema overhead and per-call response payload tokens while keeping backward-compatible defaults (`McpResponseTokenLimits.Default = 1,048,576`) intact, combine these four settings as the standard AI client configuration (also available as a one-click preset in **Settings > McpServer**):
 
-- `--progressive-discovery`: reduces initial `tools/list` from ~35.7K tokens to ~620-800 tokens (<1K tokens) by exposing only `sa_search_tools` and `sa_invoke_tool` (plus `sa_invoke_action` when `--enable-execution`, `--enable-discussion`, `--enable-notes-write`, `--enable-portfolio-write`, or `--enable-chart-export` is active) while keeping all permitted tools callable on demand.
+- `--progressive-discovery` (default): exposes only `sa_search_tools` and `sa_invoke_tool` (plus `sa_invoke_action` when any active target is non-read-only), while keeping all permitted tools callable. The lean catalog regression requires fewer than 4,000 UTF-8 bytes. Use the matching proxy directly when the target and arguments are known.
 - `--response-format text-only`: omits `outputSchema` from `tools/list` and `structuredContent` from `tools/call` responses (~40-50% response token reduction).
 - `--compact-defaults`: enables compact/tabular defaults and `decimalPlaces: 4` on allowlisted analytical tools (such as `compactRows`, `compactReport`, `includeBarCoordinates: false`, `maxReturnedTrades: 20`, `includeSeries: false` + `summary: true`, `snippetOnly: true`; `sa_evaluate_expressions` and echoed arguments remain unrounded).
 - `AiIntegration:MaxResponseTokens = 24576` (`McpResponseTokenLimits.RecommendedStrict`): enforces a strict per-response token budget in `appsettings.json` or `Data/Config/user_mcpserver_settings.json` (configurable via **Settings > McpServer**).
@@ -138,16 +174,48 @@ The portfolio write tools need `Data/portfolio.protocol.json`, which the StockAn
 
 ## Role-Based Toolset Profiles (`--toolset`)
 
-- **Default direct listing:** 63 domain tools, all read-only; no meta tools are listed. **Read-only progressive listing:** 2 meta tools, while selected domain tools remain callable. Both list counts were observed in an existing executable-dispatch regression.
-- **Profile counts (registration-catalog evidence):** `core` 19, `technical` 6, `technical-extended` 10, `screener` 5, `backtest` 6, `portfolio` 7, `ml` 4 and `pair-trading` 5. Pass a comma-separated selection or `all` (default). These sets partition the 62 built-in domain tools, not opt-in or meta tools.
-- **Opt-in and callable counts:** see the [registration and listing matrix](../MCP_SERVER_COMMAND_REFERENCE.md#221---toolset-profiles--role-based-launch-templates). The complete reference index above is not one `tools/list` response.
+- `--no-progressive-discovery` without `--toolset` selects `core,technical`. In progressive mode, omitting `--toolset` selects all profiles; listing exposes discovery/proxy tools, not the full callable registry.
+- Pass a comma-separated profile selection or `all`. Opt-in families add domain tools independently of the selected profiles. See the [registration and listing matrix](../MCP_SERVER_COMMAND_REFERENCE.md#221---toolset-profiles--role-based-launch-templates). The complete reference index above is not one `tools/list` response.
+
+### Registration count matrix
+
+The eight profiles do not overlap. `all` is their union, excluding the opt-in families and progressive meta tools.
+
+| Registration group | Domain tools |
+|---|---:|
+| `core` | 19 |
+| `technical` | 6 |
+| `technical-extended` | 11 |
+| `screener` | 5 |
+| `backtest` | 6 |
+| `portfolio` | 7 |
+| `ml` | 4 |
+| `pair-trading` | 6 |
+| `all` | 64 |
+| `--enable-execution` | 9 |
+| `--enable-discussion` | 9 |
+| `--enable-notes-write` | 8 |
+| `--enable-portfolio-write` | 4 |
+| `--enable-chart-export` | 1 |
+| `--enable-drawings-write` | 2 |
+
+`Listed` counts what `tools/list` returns. `Callable` includes progressive meta tools as well as active domain tools. The historical 95-domain total uses the five earlier flags without `--enable-drawings-write`.
+
+| Launch arguments | Listed | Callable |
+|---|---:|---:|
+| `(none)` | 2 | 66 |
+| `--no-progressive-discovery` | 25 | 25 |
+| `--no-progressive-discovery --toolset all` | 64 | 64 |
+| `--no-progressive-discovery --toolset all --enable-chart-export --enable-discussion --enable-execution --enable-notes-write --enable-portfolio-write` | 95 | 95 |
+| `--no-progressive-discovery --toolset all --enable-chart-export --enable-discussion --enable-drawings-write --enable-execution --enable-notes-write --enable-portfolio-write` | 97 | 97 |
+| `--progressive-discovery --toolset all --enable-chart-export --enable-discussion --enable-drawings-write --enable-execution --enable-notes-write --enable-portfolio-write` | 3 | 100 |
 
 ### Example Profiles
 
-- **Direct Toolset Preset (~10K `tools/list` tokens, no discovery proxy)**: `StockAnalyzer.McpServer --toolset core,technical --response-format text-only --compact-defaults` (with `AiIntegration:MaxResponseTokens = 24576`; one-click direct preset also available in **Settings > McpServer**)
-- **Minimal Data & Calculator**: `StockAnalyzer.McpServer --toolset core` (18 tools)
-- **Core Technical Diagnosis**: `StockAnalyzer.McpServer --toolset core,technical` (24 tools; add `technical-extended` for batch, converted series, drawings, patterns, cycles, seasonality, and projections)
-- **Screener & Backtest Research**: `StockAnalyzer.McpServer --toolset core,screener,backtest` (29 tools)
+- **Direct Toolset Preset**: `StockAnalyzer.McpServer --no-progressive-discovery --toolset core,technical --response-format text-only --compact-defaults` (with `AiIntegration:MaxResponseTokens = 24576`; in **Settings > McpServer**, apply the recommended token preset and turn off progressive discovery)
+- **Minimal Data & Calculator**: `StockAnalyzer.McpServer --toolset core` (19 domain tools)
+- **Core Technical Diagnosis**: `StockAnalyzer.McpServer --toolset core,technical` (25 domain tools; add `technical-extended` for batch, converted series, drawings, patterns, cycles, seasonality, and projections)
+- **Screener & Backtest Research**: `StockAnalyzer.McpServer --toolset core,screener,backtest` (30 domain tools)
 - **Portfolio & Catalysts + Text-Only + Compact Defaults**: `StockAnalyzer.McpServer --toolset core,portfolio --response-format text-only --compact-defaults`
 - **ML/RL Inspection + Sandboxed Execution**: `StockAnalyzer.McpServer --toolset core,ml --enable-execution`
 - **Standard Progressive Discovery (<1K `tools/list` tokens across all permitted tools)**: `StockAnalyzer.McpServer --progressive-discovery --response-format text-only --compact-defaults` (combines with `--toolset`, `--enable-execution`, `--enable-discussion`, `--enable-notes-write`, `--enable-portfolio-write`, and `--enable-chart-export`)
@@ -166,3 +234,7 @@ For large or automated PNG chart exports outside MCP protocol batch caps (`MaxCh
 - [sa_query_company_master](tools/sa_query_company_master.md): Queries local shared-data company master CSV with AND filters.
 - [sa_list_index_constituents](tools/sa_list_index_constituents.md): Lists standard index constituents from local shared-data snapshot CSV.
 - [sa_calculate_local_market_cap](tools/sa_calculate_local_market_cap.md): Calculates on-demand local market capitalization in exact `System.Decimal` from Yahoo Finance daily closes and J-Quants FY shares (with post-FY split adjustment).
+
+## Catalog contract and size regression
+
+Catalog descriptions may be shortened, but names, registration gates, ordering, schema validation keywords and execution behavior remain unchanged. The default progressive `tools/list` response must stay strictly below 4000 bytes, and the explicit `--no-progressive-discovery` fallback (`core,technical`) strictly below 65000 bytes. For arbitrary profiles or explicit `--no-progressive-discovery --toolset all` direct listings (`id=2`, UTF-8, no transport newline, `N >= 1` tools), total wire bytes must remain strictly below `max(65000, 512 + 2300 * N)` and total top-level descriptions strictly below `max(4500, 285 * N)`, with every individual tool strictly within `<= 9000` serialized bytes and `<= 768` description bytes (the 2300-byte per-tool wire slope enforces schema compactness across tool additions rather than unlimited growth). Exact per-configuration byte snapshots are separately regression-locked. Full/lean catalogs and optional configurations are measured separately. Actual client token counts depend on the tokenizer. Runtime schemas remain the authority for configured limits; these pages retain longer explanations.

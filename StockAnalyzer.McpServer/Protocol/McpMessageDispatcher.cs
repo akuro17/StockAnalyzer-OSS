@@ -272,7 +272,10 @@ internal sealed class McpMessageDispatcher
                 writer.WriteString("name", registered.Tool.Name);
                 writer.WriteString("description", registered.Tool.Description);
                 writer.WritePropertyName("inputSchema");
-                registered.Schema.WriteTo(writer);
+                if (registered.Tool.Name is "sa_render_chart_image" or "sa_export_chart_images")
+                    WriteChartDiscoveryInput(writer, registered.Schema, ChartInputNode.Root);
+                else
+                    registered.Schema.WriteTo(writer);
                 if (_executor.ResponseFormat == McpResponseFormat.Dual && registered.OutputSchema is { } outputSchema)
                 {
                     writer.WritePropertyName("outputSchema");
@@ -292,6 +295,72 @@ internal sealed class McpMessageDispatcher
             writer.WriteEndArray();
             writer.WriteEndObject();
         };
+    }
+
+    // Direct discovery only. Copy unlisted nodes as a whole so future properties and literals keep their annotations.
+    private enum ChartInputNode
+    {
+        Root, Fields, Baseline, Minimal, Overlays, Oscillators, IndicatorsItem,
+        BaselineFields, MinimalFields, IndicatorFields, ExternalizedChild
+    }
+
+    private static void WriteChartDiscoveryInput(Utf8JsonWriter writer, JsonElement node, ChartInputNode location)
+    {
+        if (node.ValueKind != JsonValueKind.Object)
+        {
+            node.WriteTo(writer);
+            return;
+        }
+
+        writer.WriteStartObject();
+        foreach (JsonProperty member in node.EnumerateObject())
+        {
+            if (member.NameEquals("description") && member.Value.ValueKind == JsonValueKind.String)
+            {
+                if (location == ChartInputNode.ExternalizedChild) continue;
+                if (location == ChartInputNode.Baseline)
+                {
+                    writer.WriteString("description", "Hex colors (equality: above); Value mode: abs(value) at most 1e15; fillAlpha: CloseArea; showLine default true.");
+                    continue;
+                }
+                if (location == ChartInputNode.Overlays)
+                {
+                    writer.WriteString("description", member.Value.GetString() + " Both: unique id; types via sa_get_capabilities; named params; indicator-default price; colors #RRGGBB/#AARRGGBB.");
+                    continue;
+                }
+            }
+
+            ChartInputNode? next = (location, member.Name) switch
+            {
+                (ChartInputNode.Root, "properties") => ChartInputNode.Fields,
+                (ChartInputNode.Fields, "baseline") => ChartInputNode.Baseline,
+                (ChartInputNode.Fields, "minimal") => ChartInputNode.Minimal,
+                (ChartInputNode.Fields, "overlays") => ChartInputNode.Overlays,
+                (ChartInputNode.Fields, "oscillators") => ChartInputNode.Oscillators,
+                (ChartInputNode.Baseline, "properties") => ChartInputNode.BaselineFields,
+                (ChartInputNode.Minimal, "properties") => ChartInputNode.MinimalFields,
+                (ChartInputNode.Overlays or ChartInputNode.Oscillators, "items") => ChartInputNode.IndicatorsItem,
+                (ChartInputNode.IndicatorsItem, "properties") => ChartInputNode.IndicatorFields,
+                (ChartInputNode.BaselineFields, "mode" or "value" or "aboveColor" or "belowColor" or "lineColor"
+                    or "lineStyle" or "fillAlpha" or "showLine") => ChartInputNode.ExternalizedChild,
+                (ChartInputNode.MinimalFields, "includePriceAxis" or "includeTimeAxis" or "includeLegend"
+                    or "includeGrid" or "paddingPx") => ChartInputNode.ExternalizedChild,
+                (ChartInputNode.IndicatorFields, "id" or "type" or "parameters" or "priceSource"
+                    or "sourceIndicatorId" or "sourceOutputSeriesName" or "dynamicPeriodIndicatorId"
+                    or "dynamicPeriodOutputSeriesName" or "color" or "seriesColors") => ChartInputNode.ExternalizedChild,
+                _ => null
+            };
+            if (next is { } child)
+            {
+                writer.WritePropertyName(member.Name);
+                WriteChartDiscoveryInput(writer, member.Value, child);
+            }
+            else
+            {
+                member.WriteTo(writer);
+            }
+        }
+        writer.WriteEndObject();
     }
 
     // The full output schema, including descriptions, remains in the registry and tool docs.

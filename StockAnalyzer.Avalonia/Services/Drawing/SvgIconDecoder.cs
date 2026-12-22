@@ -3,6 +3,8 @@ using System.IO;
 using System.Linq;
 using System.Xml.Linq;
 using SkiaSharp;
+using StockAnalyzer.Core.Drawing;
+using StockAnalyzer.Core.Models.Drawing;
 
 namespace StockAnalyzer.Avalonia.Services.Drawing;
 
@@ -22,6 +24,13 @@ public static class SvgIconDecoder
 
         try
         {
+            var info = new FileInfo(filePath);
+            if ((info.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                info.Length > TransformedGroupLimits.MaxSvgBytes)
+            {
+                return null;
+            }
+
             var content = File.ReadAllText(filePath);
             return RenderToSkBitmapFromXml(content);
         }
@@ -33,7 +42,7 @@ public static class SvgIconDecoder
 
     public static SKBitmap? RenderToSkBitmapFromXml(string svgXml)
     {
-        if (string.IsNullOrWhiteSpace(svgXml)) return null;
+        if (!SafeSvgValidator.Validate(svgXml).IsValid) return null;
 
         try
         {

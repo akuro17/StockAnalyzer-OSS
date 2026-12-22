@@ -12,7 +12,7 @@ internal enum OpenPositionStatus
     /// <summary>The run ended with exactly one open position and <see cref="OpenPositionReading.Position"/> describes it.</summary>
     Resolved,
 
-    /// <summary>The run ended in the market but the fills do not show exactly one unmatched entry fill; nothing is guessed.</summary>
+    /// <summary>The run ended in the market but the entry could not be matched to the position; nothing is guessed.</summary>
     Unresolved,
 }
 
@@ -30,7 +30,7 @@ internal sealed record OpenPositionView(
     DateTime ValuationTime,
     decimal UnrealizedNet);
 
-internal readonly record struct OpenPositionReading(OpenPositionStatus Status, OpenPositionView? Position);
+internal readonly record struct OpenPositionReading(OpenPositionStatus Status, OpenPositionView? Position, string? UnresolvedReason = null);
 
 /// <summary>
 /// Derives the open position of a finished run from the engine's own records (the equity curve, the fills and the closed trades); the engine is not
@@ -39,6 +39,9 @@ internal readonly record struct OpenPositionReading(OpenPositionStatus Status, O
 /// </summary>
 internal static class BacktestOpenPosition
 {
+    internal const string UnmatchedEntryCount = "UNMATCHED_ENTRY_COUNT";
+    internal const string EntrySideMarketValueMismatch = "ENTRY_SIDE_MARKET_VALUE_MISMATCH";
+
     /// <summary>True when the last equity point of the run shows a position (the single definition of "open at the end").</summary>
     public static bool IsOpenAtEnd(BacktestResult result)
         => !result.EquityPoints.IsEmpty && ExposureMetricsCalculator.IsInMarket(result.EquityPoints[^1]);
@@ -57,7 +60,7 @@ internal static class BacktestOpenPosition
 
         if (result.Fills.Length - (2 * result.Trades.Length) != 1)
         {
-            return new OpenPositionReading(OpenPositionStatus.Unresolved, null);
+            return new OpenPositionReading(OpenPositionStatus.Unresolved, null, UnmatchedEntryCount);
         }
 
         EquityPoint last = result.EquityPoints[^1];
@@ -66,7 +69,7 @@ internal static class BacktestOpenPosition
         bool sideMatchesBook = side == TradeSide.Long ? last.MarketValue > 0m : last.MarketValue < 0m;
         if (!sideMatchesBook)
         {
-            return new OpenPositionReading(OpenPositionStatus.Unresolved, null);
+            return new OpenPositionReading(OpenPositionStatus.Unresolved, null, EntrySideMarketValueMismatch);
         }
 
         decimal closedNet = 0m;

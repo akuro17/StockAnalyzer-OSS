@@ -6,6 +6,12 @@ using StockAnalyzer.McpServer.Execution;
 
 namespace StockAnalyzer.McpServer.Tools;
 
+/// <summary>Optional argument-discovery policy for structured names; never changes the public schema.</summary>
+internal interface IComponentBoundedArgumentSearch
+{
+    bool RequiresComponentBoundary(string argumentName);
+}
+
 /// <summary>
 /// Meta-tool for progressive discovery (<c>--progressive-discovery</c>): deterministically searches active callable tools by keyword,
 /// profile, or exact tool names and optionally returns full parameter schemas without dumping the entire tool catalog upfront.
@@ -61,8 +67,8 @@ internal sealed class SearchToolsTool : IMcpTool
     public string Name => ToolName;
 
     public string Description => _hasNonReadOnly
-        ? "Searches active tools by keyword/profile/names; use includeSchema: true (or toolNames) before sa_invoke_tool (read-only) / sa_invoke_action (state-changing)."
-        : "Searches active StockAnalyzer tools by keyword, profile, or exact names; use includeSchema: true (or toolNames) before calling sa_invoke_tool.";
+        ? "Searches active tools by keyword/profile/names; inspect schemas via includeSchema: true (or toolNames) when needed before sa_invoke_tool / sa_invoke_action."
+        : "Searches active StockAnalyzer tools by keyword, profile, or exact names; inspect schemas when unknown before calling sa_invoke_tool.";
 
     public bool IsHeavy => false;
 
@@ -130,6 +136,7 @@ internal sealed class SearchToolsTool : IMcpTool
         IReadOnlyList<string>? availableProfiles = matched.Count == 0 && !string.Equals(profile, McpToolsetCatalog.AllProfile, StringComparison.Ordinal)
             ? activeDomainTools.Select(t => ResolveProfile(t.Tool.Name)).Distinct(StringComparer.Ordinal).OrderBy(p => p, StringComparer.Ordinal).ToList()
             : null;
+        string? reconnectHint = ResolveReconnectHint(matched.Count, profile, availableProfiles, unmatchedToolNames);
 
         string json = BuildResponse(
             activeDomainTools.Count,
@@ -142,7 +149,8 @@ internal sealed class SearchToolsTool : IMcpTool
             includeExamples,
             effectiveFormat,
             unmatchedToolNames,
-            availableProfiles);
+            availableProfiles,
+            reconnectHint);
 
         return Task.FromResult(json);
     }
@@ -300,12 +308,13 @@ internal sealed class SearchToolsTool : IMcpTool
         string summary = McpHelpText.Summary(registered.Tool.Description);
         string description = registered.Tool.Description;
         IReadOnlyList<string> propertyNames = ExtractPropertyNames(registered.Schema);
+        var argumentSearch = registered.Tool as IComponentBoundedArgumentSearch;
 
         int sum = 0;
         matchedTokens = 0;
         foreach (string token in tokens)
         {
-            int tier = ScoreToken(name, profile, propertyNames, summary, description, token);
+            int tier = ScoreToken(name, profile, propertyNames, argumentSearch, summary, description, token);
             if (tier > 0)
             {
                 matchedTokens++;
@@ -333,6 +342,7 @@ internal sealed class SearchToolsTool : IMcpTool
         string toolName,
         string profile,
         IReadOnlyList<string> propertyNames,
+        IComponentBoundedArgumentSearch? argumentSearch,
         string summary,
         string description,
         string token)
@@ -359,7 +369,10 @@ internal sealed class SearchToolsTool : IMcpTool
 
         foreach (string property in propertyNames)
         {
-            if (ContainsTokenMatch(property, token))
+            bool matched = argumentSearch?.RequiresComponentBoundary(property) == true
+                ? ContainsArgumentTokenMatch(property, token)
+                : ContainsTokenMatch(property, token);
+            if (matched)
             {
                 return 15;
             }
@@ -383,6 +396,53 @@ internal sealed class SearchToolsTool : IMcpTool
         return aliases.Contains(token) || aliases.Contains(NormalizeSeparators(token));
     }
 
+    private static bool ContainsArgumentTokenMatch(string argument, string token)
+    {
+        // Keep short words and queries with explicit separators on the existing paths.
+        if (token.Length < 4)
+            return ContainsTokenMatch(argument, token);
+        foreach (char c in token)
+        {
+            if (!char.IsAsciiLetterOrDigit(c))
+                return ContainsTokenMatch(argument, token);
+        }
+
+        ReadOnlySpan<char> identifier = argument.AsSpan();
+        ReadOnlySpan<char> word = token.AsSpan();
+        for (int offset = 0; offset <= identifier.Length - word.Length;)
+        {
+            int match = identifier[offset..].IndexOf(word, StringComparison.OrdinalIgnoreCase);
+            if (match < 0)
+                return false;
+
+            int start = offset + match;
+            int end = start + word.Length;
+            // Keep within-word substrings and compounds anchored to either component edge.
+            // Joining only an interior suffix and an interior prefix is not an argument keyword.
+            if (start == 0 || end == identifier.Length ||
+                !char.IsAsciiLetterOrDigit(identifier[start - 1]) || !char.IsAsciiLetterOrDigit(identifier[end]) ||
+                IsCamelCaseBoundary(identifier, start) || IsCamelCaseBoundary(identifier, end))
+                return true;
+
+            bool crossesBoundary = false;
+            for (int i = start + 1; i < end && !crossesBoundary; i++)
+                crossesBoundary = IsCamelCaseBoundary(identifier, i);
+
+            if (!crossesBoundary)
+                return true;
+
+            offset = start + 1;
+        }
+
+        return false;
+    }
+
+    private static bool IsCamelCaseBoundary(ReadOnlySpan<char> text, int index)
+        => index > 0 && index < text.Length && char.IsAsciiLetterUpper(text[index])
+            && (char.IsAsciiLetterLower(text[index - 1])
+                || (char.IsAsciiLetterUpper(text[index - 1]) && index + 1 < text.Length
+                    && char.IsAsciiLetterLower(text[index + 1])));
+
     private static bool ContainsTokenMatch(string haystack, string needle)
     {
         if (needle.Length >= 4)
@@ -402,11 +462,7 @@ internal sealed class SearchToolsTool : IMcpTool
         {
             bool atEnd = i == span.Length;
             bool isWordChar = !atEnd && char.IsAsciiLetterOrDigit(span[i]);
-            bool isAcronymSplit = !atEnd && start >= 0 && i > start
-                && char.IsAsciiLetterUpper(span[i - 1]) && char.IsAsciiLetterUpper(span[i])
-                && i + 1 < span.Length && char.IsAsciiLetterLower(span[i + 1]);
-            bool isCamelSplit = !atEnd && start >= 0 && i > start
-                && ((char.IsAsciiLetterLower(span[i - 1]) && char.IsAsciiLetterUpper(span[i])) || isAcronymSplit);
+            bool isCamelSplit = start >= 0 && i > start && IsCamelCaseBoundary(span, i);
 
             if (start >= 0 && (atEnd || !isWordChar || isCamelSplit))
             {
@@ -439,6 +495,36 @@ internal sealed class SearchToolsTool : IMcpTool
     private string ResolveProfile(string toolName)
         => _profilesByName.TryGetValue(toolName, out string? profile) ? profile : McpToolsetCatalog.CoreProfile;
 
+    private static string? ResolveReconnectHint(
+        int matchedCount,
+        string profile,
+        IReadOnlyList<string>? availableProfiles,
+        IReadOnlyList<string> unmatchedToolNames)
+    {
+        if (matchedCount > 0)
+        {
+            return null;
+        }
+
+        if (availableProfiles is not null
+            && !availableProfiles.Contains(profile, StringComparer.Ordinal)
+            && McpToolsetCatalog.TryGetProfileActivationFlag(profile, out string profileFlag))
+        {
+            return $"Profile '{profile}' is inactive in this server session. Add {profileFlag} to launch config, restart/reconnect the MCP host, or inspect stockanalyzer://diagnostics/runtime.";
+        }
+
+        foreach (string missing in unmatchedToolNames)
+        {
+            string? hint = McpToolsetCatalog.FormatInactiveToolHint(missing);
+            if (!string.IsNullOrEmpty(hint))
+            {
+                return hint;
+            }
+        }
+
+        return null;
+    }
+
     private string BuildResponse(
         int totalAvailableTools,
         int matchedCount,
@@ -450,7 +536,8 @@ internal sealed class SearchToolsTool : IMcpTool
         bool includeExamples,
         McpResponseFormat effectiveFormat,
         IReadOnlyList<string> unmatchedToolNames,
-        IReadOnlyList<string>? availableProfiles)
+        IReadOnlyList<string>? availableProfiles,
+        string? reconnectHint)
     {
         return ToolJson.Build(writer =>
         {
@@ -482,6 +569,11 @@ internal sealed class SearchToolsTool : IMcpTool
                 }
 
                 writer.WriteEndArray();
+            }
+
+            if (!string.IsNullOrEmpty(reconnectHint))
+            {
+                writer.WriteString("reconnectHint", reconnectHint);
             }
 
             writer.WriteStartArray("tools");

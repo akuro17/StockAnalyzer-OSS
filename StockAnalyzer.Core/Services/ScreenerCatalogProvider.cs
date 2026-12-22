@@ -220,6 +220,21 @@ public class ScreenerCatalogProvider : IScreenerCatalogProvider
             }
         }
 
+        if (includeFiledColumns)
+        {
+            foreach (CrossSectionalColumnDefinition relative in ScreenerCrossSectionalColumns.Filed)
+            {
+                tempCols.Add(new ScreenerCatalogItem
+                {
+                    CategoryType = ScreenerItemCategoryType.Column,
+                    GroupName = relative.FiledMetric!.GroupName,
+                    ColumnMemberName = relative.MemberName,
+                    ShortName = relative.Name,
+                    DisplayName = relative.Description
+                });
+            }
+        }
+
         foreach (var col in WatchlistColumnRegistry.AllColumns)
         {
             if (col.MemberName == "IsChecked" || col.HeaderKey == "Col_Select") continue;

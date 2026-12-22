@@ -29,11 +29,7 @@ internal sealed class GetTemplateDetailTool : IMcpTool
     public string Name => "sa_get_template_detail";
 
     public string Description =>
-        "Returns the detail of one saved template: its identity fields (id, name, description, isFavorite, updatedAt) and its conditions in MCP JSON syntax, " +
-        "so that the client can inspect them or pass them directly to sa_run_screener (conditionTree) or sa_run_backtest (conditions and riskManagement). " +
-        "templateType selects screener (default) or backtestCondition. " +
-        "If any template entries cannot be converted to MCP syntax, unconvertibleEntries lists their indices and reasons. " +
-        "The tool only reads; it never creates, changes or migrates a template.";
+        "Returns the detail of one saved template: identity fields and conditions in MCP JSON syntax. Use sa_run_screener (conditionTree) or sa_run_backtest (conditions/riskManagement). templateType: screener default, or backtestCondition. unconvertibleEntries lists indices/reasons. Only reads; never creates, changes or migrates a template. " + ToolJson.DocLink(Name);
 
     public bool IsHeavy => false;
 
@@ -41,7 +37,7 @@ internal sealed class GetTemplateDetailTool : IMcpTool
 
     public string InputSchemaJson => ToolSchema.Object()
         .String(TemplateTypeArgument, "Which template kind to read. Default screener.", allowedValues: new[] { ScreenerKind, BacktestConditionKind })
-        .String(TemplateIdArgument, "Unique identifier (GUID) of the saved template from sa_list_templates.", required: true)
+        .String(TemplateIdArgument, "Saved template GUID from sa_list_templates.", required: true)
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

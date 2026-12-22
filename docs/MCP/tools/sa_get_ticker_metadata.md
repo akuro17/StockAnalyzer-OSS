@@ -32,3 +32,12 @@ Returns the metadata stored locally for each symbol (company names, region, sect
 - `DATA_UNAVAILABLE`: Required workspace, portfolio, notes, model, or drawing file is unavailable.
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
 - `LIMIT_EXCEEDED`: Requested count, window, symbol list, or estimated response tokens exceeded server bounds.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/symbols/description`: Ticker symbols (1 to 100); '.' and '-' are interchangeable. Mutually exclusive with symbolsFromResultId; one of the two is required.
+- `/inputSchema/properties/symbolsFromResultId/description`: Handle id from sa_run_screener or sa_filter_tickers (storeResult true). Mutually exclusive with symbols.
+- `/inputSchema/properties/resultOffset/description`: 0-based start index within symbolsFromResultId. Default 0.
+- `/inputSchema/properties/resultLimit/description`: Maximum symbols to read from symbolsFromResultId (1..100).

@@ -66,3 +66,14 @@ Filters tickers with rules sent in the call, the same rules and evaluator as a T
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
 - `LIMIT_EXCEEDED`: Requested count, window, symbol list, or estimated response tokens exceeded server bounds.
 - `SYMBOL_NOT_FOUND`: Symbol has no stored market data (or is unregistered when allowUnregistered is false).
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/resultOffset/description`: 0-based offset in symbolsFromResultId. Default 0.
+- `/inputSchema/properties/resultLimit/description`: Max symbols from symbolsFromResultId (1..5000).
+- `/inputSchema/properties/rules/items/properties/isCompareToField/description`: True when value names another field of the same kind. Default false.
+- `/inputSchema/properties/screener/properties/conditionTree/description`: The condition tree, in the grammar of sa_run_screener.
+- `/inputSchema/properties/offset/description`: Number of matches to skip. Default 0.
+- `/inputSchema/properties/limit/description`: Page size. Default 100, at most 1000.

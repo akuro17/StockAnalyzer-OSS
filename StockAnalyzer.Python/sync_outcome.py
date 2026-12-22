@@ -6,12 +6,18 @@ import os
 import tempfile
 import re
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from symbol_validator import validate_and_canonicalize_ticker, MAX_TICKER_LENGTH
 from user_series_guard import is_user_series, read_registry_symbols, registry_path
 
 SCHEMA = "stockanalyzer.daily-sync"
 VERSION = 1
+RECEIPT_VERSION = 2
+INCOMPLETE = "AcquisitionIncomplete"
+UNKNOWN = "Unknown"
+FAILED_STATUS = frozenset(("RejectedInvalidVendorData", INCOMPLETE, UNKNOWN))
+RESUME_KINDS = frozenset(("until", "workerLifetime", "unknown"))
 REJECTION = "RejectedInvalidVendorData"
 STATUSES = frozenset(("Published", "NoUpdate", REJECTION, "Protected", "MetadataOnly", "NothingToDo"))
 REASONS = frozenset(("HighBelowLow", "HighBelowOpen", "HighBelowClose", "LowAboveOpen", "LowAboveClose",
@@ -19,6 +25,9 @@ REASONS = frozenset(("HighBelowLow", "HighBelowOpen", "HighBelowClose", "LowAbov
 # JSON escaping worst case, status/keys/count and the finite rejection-code vocabulary; scales with actual targets.
 REPORT_HEADER_BYTES = 256
 REPORT_ENTRY_BYTES = 512 + 12 * MAX_TICKER_LENGTH + sum(len(r) + 3 for r in REASONS)
+UTC_WIRE_SAMPLE = "2000-01-01T00:00:00Z"
+# Match PythonSyncOutcome: v1 bound + one fixed resume object per target (or the shorter null).
+V2_RESUME_BYTES = len(',"rateLimit":{"kind":"","notBeforeUtc":""}') + max(map(len, RESUME_KINDS)) + len(UTC_WIRE_SAMPLE)
 
 
 def canonical_targets(raw):
@@ -29,6 +38,7 @@ def add_report_arguments(parser):
     parser.add_argument("--result-path")
     parser.add_argument("--invocation-id")
     parser.add_argument("--targets-path")
+    parser.add_argument("--result-version", type=int, choices=(VERSION, RECEIPT_VERSION), default=VERSION, help=argparse.SUPPRESS)
     parser.add_argument("--stage-reservation", help=argparse.SUPPRESS)
 
 
@@ -131,22 +141,50 @@ def read_targets(path):
     return targets
 
 
-def result_entry(symbol, status, invalid_count=0, reasons=None):
-    return {"symbol": symbol, "status": status, "invalidCount": invalid_count, "reasons": reasons or []}
+def result_entry(symbol, status, invalid_count=0, reasons=None, *, version=VERSION, resume=None):
+    entry = {"symbol": symbol, "status": status, "invalidCount": invalid_count, "reasons": reasons or []}
+    if version == RECEIPT_VERSION:
+        entry["rateLimit"] = None if resume is None else {"kind": resume[0], "notBeforeUtc": resume[1]}
+    return entry
 
 
-def validate_report(document, invocation, targets, exit_code):
+def _validate_rate_limit(value):
+    if value is None:
+        return
+    if not isinstance(value, dict) or set(value) != {"kind", "notBeforeUtc"} or value["kind"] not in RESUME_KINDS:
+        raise ValueError("Invalid rate-limit diagnostic")
+    stamp = value["notBeforeUtc"]
+    if value["kind"] == "until":
+        if not isinstance(stamp, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", stamp):
+            raise ValueError("Invalid not-before timestamp")
+        datetime.fromisoformat(stamp)
+    elif stamp is not None:
+        raise ValueError("Only a proven finite observation may include a timestamp")
+
+
+def report_exit_code(results):
+    return 1 if any(r["status"] in FAILED_STATUS for r in results) else 0
+
+
+def validate_report(document, invocation, targets, exit_code, version=VERSION):
+    if version not in (VERSION, RECEIPT_VERSION):
+        raise ValueError("Unsupported report version")
     if (not isinstance(document, dict) or set(document) != {"schema", "version", "invocation", "complete", "targets", "results"}
-            or document["schema"] != SCHEMA or type(document["version"]) is not int or document["version"] != VERSION
+            or document["schema"] != SCHEMA or type(document["version"]) is not int or document["version"] != version
             or document["invocation"] != invocation or not invocation or document["complete"] is not True
             or document["targets"] != targets or canonical_targets(targets) != targets):
         raise ValueError("Invalid terminal sync envelope")
     results = document["results"]
     if not isinstance(results, list) or len(results) != len(targets):
         raise ValueError("Incomplete sync results")
+    keys = {"symbol", "status", "invalidCount", "reasons"}
+    allowed = STATUSES
+    if version == RECEIPT_VERSION:
+        keys.add("rateLimit")
+        allowed = STATUSES | {INCOMPLETE, UNKNOWN}
     for target, result in zip(targets, results):
-        if (not isinstance(result, dict) or set(result) != {"symbol", "status", "invalidCount", "reasons"}
-                or result["symbol"] != target or result["status"] not in STATUSES
+        if (not isinstance(result, dict) or set(result) != keys
+                or result["symbol"] != target or result["status"] not in allowed
                 or type(result["invalidCount"]) is not int or not 0 <= result["invalidCount"] <= 9223372036854775807
                 or not isinstance(result["reasons"], list) or any(not isinstance(r, str) or r not in REASONS for r in result["reasons"])
                 or len(set(result["reasons"])) != len(result["reasons"])):
@@ -154,8 +192,12 @@ def validate_report(document, invocation, targets, exit_code):
         rejected = result["status"] == REJECTION
         if rejected != (result["invalidCount"] > 0) or rejected != bool(result["reasons"]):
             raise ValueError("Impossible rejection payload")
-    expected_exit = 1 if any(r["status"] == REJECTION for r in results) else 0
-    if exit_code != expected_exit:
+        if version == RECEIPT_VERSION:
+            resume = result["rateLimit"]
+            if resume is not None and result["status"] != INCOMPLETE:
+                raise ValueError("Rate-limit diagnostics require confirmed incomplete acquisition")
+            _validate_rate_limit(resume)
+    if exit_code != report_exit_code(results):
         raise ValueError("Sync exit/result mismatch")
     return document
 
@@ -169,26 +211,31 @@ def _no_duplicate_keys(pairs):
     return result
 
 
-def read_report(path, invocation, targets, exit_code):
-    bound = REPORT_HEADER_BYTES + len(targets) * REPORT_ENTRY_BYTES
+def report_bound(target_count, version):
+    return REPORT_HEADER_BYTES + target_count * (REPORT_ENTRY_BYTES + (V2_RESUME_BYTES if version == RECEIPT_VERSION else 0))
+
+
+def read_report(path, invocation, targets, exit_code, version=VERSION):
+    bound = report_bound(len(targets), version)
     with open(path, "rb") as stream:
         raw = stream.read(bound + 1)
     if len(raw) > bound:
         raise ValueError("Oversized sync result")
-    return validate_report(json.loads(raw, object_pairs_hook=_no_duplicate_keys), invocation, targets, exit_code)
+    return validate_report(json.loads(raw, object_pairs_hook=_no_duplicate_keys), invocation, targets, exit_code, version)
 
 
-def write_report(path, invocation, targets, results):
-    document = {"schema": SCHEMA, "version": VERSION, "invocation": invocation, "complete": True,
+def write_report(path, invocation, targets, results, version=VERSION):
+    document = {"schema": SCHEMA, "version": version, "invocation": invocation, "complete": True,
                 "targets": targets, "results": results}
-    expected_exit = 1 if any(r["status"] == REJECTION for r in results) else 0
-    validate_report(document, invocation, targets, expected_exit)
+    validate_report(document, invocation, targets, report_exit_code(results), version)
     # The caller owns a fresh private directory. No path in a producer result controls publication.
     parent = Path(path).parent
     fd, stage = tempfile.mkstemp(prefix="report-", suffix=".tmp", dir=parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             json.dump(document, stream, ensure_ascii=True, separators=(",", ":"))
+            if version == RECEIPT_VERSION and stream.tell() > report_bound(len(targets), version):
+                raise ValueError("Oversized sync result")
         os.replace(stage, path)
     finally:
         try:

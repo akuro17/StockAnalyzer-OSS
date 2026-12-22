@@ -1,4 +1,5 @@
 using System;
+using StockAnalyzer.Core.Models.Drawing;
 
 namespace StockAnalyzer.Avalonia.Drawing;
 
@@ -58,23 +59,22 @@ public readonly record struct TextTypographySettings(
     float LineSpacingFactor = TextTypographySettings.DefaultLineSpacingFactor,
     bool ShowBackgroundBox = true,
     float BackgroundPaddingPx = TextTypographySettings.DefaultBackgroundPaddingPx,
-    float CornerRadiusPx = TextTypographySettings.DefaultCornerRadiusPx
+    float CornerRadiusPx = TextTypographySettings.DefaultCornerRadiusPx,
+    bool IsBold = false,
+    bool IsItalic = false,
+    float RotationDegrees = 0f,
+    float? MaxWidthPx = null
 )
 {
-    // 既定値のSSoT。プライマリコンストラクタの既定引数・Default静的フィールド・
-    // パラメータなしコンストラクタの3箇所すべてがこの定数群を参照する（値の二重管理を防止）。
-    private const float DefaultFontSizePx = 12f;
+    private const float DefaultFontSizePx = TextLayoutLimits.DefaultFontSizePx;
     private const uint DefaultTextColorArgb = 0xFF000000;
     private const uint DefaultBackgroundColorArgb = 0xDCFFFFFF;
-    private const float DefaultLineSpacingFactor = 1.2f;
-    private const float DefaultBackgroundPaddingPx = 8f;
-    private const float DefaultCornerRadiusPx = 4f;
+    private const float DefaultLineSpacingFactor = TextLayoutLimits.DefaultLineSpacingFactor;
+    private const float DefaultBackgroundPaddingPx = TextLayoutLimits.DefaultBackgroundPaddingPx;
+    private const float DefaultCornerRadiusPx = TextLayoutLimits.DefaultCornerRadiusPx;
 
     public static readonly TextTypographySettings Default = new();
 
-    // record struct の暗黙のパラメータなしコンストラクタは既定引数を適用せず全フィールドを
-    // ゼロ初期化するため、new TextTypographySettings() / default(TextTypographySettings) でも
-    // 有効な既定値が使われるよう明示的に上書きする。
     public TextTypographySettings() : this(
         DefaultFontSizePx,
         DefaultTextColorArgb,
@@ -84,17 +84,25 @@ public readonly record struct TextTypographySettings(
         DefaultLineSpacingFactor,
         true,
         DefaultBackgroundPaddingPx,
-        DefaultCornerRadiusPx)
+        DefaultCornerRadiusPx,
+        false,
+        false,
+        0f,
+        null)
     {
     }
 
-    // 不変条件バリデーション
+    // Invariant validation
     public void Validate()
     {
-        if (FontSizePx < 1.0f || FontSizePx > 120.0f)
+        if (!float.IsFinite(FontSizePx) || FontSizePx < TextLayoutLimits.MinFontSizePx || FontSizePx > TextLayoutLimits.MaxFontSizePx)
             throw new ArgumentOutOfRangeException(nameof(FontSizePx), "FontSize must be in [1.0, 120.0] px.");
-        if (LineSpacingFactor < 0.5f || LineSpacingFactor > 3.0f)
+        if (!float.IsFinite(LineSpacingFactor) || LineSpacingFactor < TextLayoutLimits.MinLineSpacingFactor || LineSpacingFactor > TextLayoutLimits.MaxLineSpacingFactor)
             throw new ArgumentOutOfRangeException(nameof(LineSpacingFactor), "LineSpacingFactor must be in [0.5, 3.0].");
+        if (!float.IsFinite(RotationDegrees) || RotationDegrees < TextLayoutLimits.MinRotationDegrees || RotationDegrees > TextLayoutLimits.MaxRotationDegrees)
+            throw new ArgumentOutOfRangeException(nameof(RotationDegrees), "RotationDegrees must be in [-360.0, 360.0].");
+        if (MaxWidthPx.HasValue && (!float.IsFinite(MaxWidthPx.Value) || MaxWidthPx.Value < TextLayoutLimits.MinMaxWidthPx || MaxWidthPx.Value > TextLayoutLimits.MaxMaxWidthPx))
+            throw new ArgumentOutOfRangeException(nameof(MaxWidthPx), "MaxWidthPx must be in [16.0, 4096.0].");
     }
 }
 

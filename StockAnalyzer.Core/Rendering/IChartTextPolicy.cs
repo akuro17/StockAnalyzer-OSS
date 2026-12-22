@@ -2,6 +2,7 @@ using System;
 using System.Text;
 using System.Threading;
 using SkiaSharp;
+using StockAnalyzer.Core.Models.Drawing;
 
 namespace StockAnalyzer.Core.Rendering;
 
@@ -22,6 +23,27 @@ internal interface IChartTextPolicy : IDisposable
 
     /// <summary>Truncates <paramref name="text"/> to fit within <paramref name="maxWidthPx"/> using binary search, preserving UTF-16 surrogate pairs and appending "...".</summary>
     string TruncateWithEllipsis(string text, float fontSizePx, float maxWidthPx, bool bold = false);
+
+    /// <summary>Measures and wraps multiline text with optional max-width and letter/line spacing.</summary>
+    TextBlockLayoutResult MeasureAndWrapBlock(
+        string text,
+        float fontSizePx,
+        bool bold = false,
+        bool italic = false,
+        float lineSpacingFactor = TextLayoutLimits.DefaultLineSpacingFactor,
+        float? maxWidthPx = null,
+        float letterSpacingPx = 0f)
+    {
+        using var paint = new SKPaint
+        {
+            IsAntialias = true,
+            Typeface = SKTypeface.Default,
+            TextSize = fontSizePx,
+            FakeBoldText = bold,
+            TextSkewX = italic ? TextLayoutLimits.SyntheticItalicSkewX : 0f
+        };
+        return TextBlockLayoutEngine.MeasureAndWrap(text, paint, lineSpacingFactor, maxWidthPx, letterSpacingPx);
+    }
 }
 
 /// <summary>
@@ -254,6 +276,29 @@ internal sealed class UnicodeChartTextPolicy : IChartTextPolicy
         };
 
         return AsciiChartTextPolicy.TruncateCore(sanitized, paint, maxWidthPx);
+    }
+
+    public TextBlockLayoutResult MeasureAndWrapBlock(
+        string text,
+        float fontSizePx,
+        bool bold = false,
+        bool italic = false,
+        float lineSpacingFactor = TextLayoutLimits.DefaultLineSpacingFactor,
+        float? maxWidthPx = null,
+        float letterSpacingPx = 0f)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        string sanitized = TextBlockLayoutEngine.SanitizeAndCap(text);
+        using TypefaceLease lease = _fontResolver.AcquireForText(sanitized, _preferredFontFamily);
+        using var paint = new SKPaint
+        {
+            IsAntialias = true,
+            Typeface = lease.Typeface,
+            TextSize = fontSizePx,
+            FakeBoldText = bold,
+            TextSkewX = italic ? TextLayoutLimits.SyntheticItalicSkewX : 0f
+        };
+        return TextBlockLayoutEngine.MeasureAndWrap(sanitized, paint, lineSpacingFactor, maxWidthPx, letterSpacingPx);
     }
 
     public void Dispose()

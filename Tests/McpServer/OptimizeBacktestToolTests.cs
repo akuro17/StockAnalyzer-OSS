@@ -16,6 +16,10 @@ public sealed class OptimizeBacktestToolTests : IDisposable
 
     private readonly BacktestDiagnosticsTestHost _host = new();
 
+    private readonly Xunit.Abstractions.ITestOutputHelper _output;
+
+    public OptimizeBacktestToolTests(Xunit.Abstractions.ITestOutputHelper output) => _output = output;
+
     public void Dispose() => _host.Dispose();
 
     private static string Sma(string period) => $$$"""{"indicator":"SMA","parameters":{"Period":{{{period}}}}}""";
@@ -48,6 +52,90 @@ public sealed class OptimizeBacktestToolTests : IDisposable
     {
         McpMessageDispatcher dispatcher = await _host.StartAsync();
         return (dispatcher, Ok(await OptimizeAsync(dispatcher, arguments)));
+    }
+
+    [Fact]
+    public async Task PerRunCostAndPriceLimitOptionsAreAppliedWithoutChangingSweepOrWalkForwardContracts()
+    {
+        const string zero = ",\"account\":{\"commissionFlat\":0,\"commissionPerUnit\":0,\"slippageRatio\":0";
+        const string cost = ",\"account\":{\"commissionFlat\":0.5,\"commissionPerUnit\":0.125,\"slippageRatio\":0.001";
+        const string always = ",\"priceLimitFillMode\":\"AlwaysFill\"}";
+        const string reject = ",\"priceLimitFillMode\":\"RejectIfAtLimitPrice\"}";
+        string ranges = PeriodRanges("3", "4");
+        var dispatcher = await _host.StartAsync();
+        const string windows = """{"generator":{"mode":"Rolling","inSampleBars":100,"outOfSampleBars":40,"stepBars":40}}""";
+        string walkArgs = Args(Conditions(Param), ranges, extra: ",\"windows\":" + windows + zero + always);
+        async Task<string> Walk()
+        {
+            using var response = (await McpTestSupport.CallAsync(dispatcher, "sa_run_walk_forward_analysis", walkArgs))!;
+            return Ok(response).GetRawText();
+        }
+
+        string walkBefore = await Walk();
+        string? omissionFingerprint = null, omissionHash = null, omissionTrades = null, omissionWarnings = null;
+        foreach ((string account, bool charged, bool rejection) in new[]
+        {
+            ("", false, false), (zero + always, false, false), (cost + always, true, false),
+            (zero + reject, false, true), (cost + reject, true, true)
+        })
+        {
+            using var sweepResponse = await OptimizeAsync(dispatcher, Args(Conditions(Param), ranges, extra: ",\"topK\":2" + account));
+            var sweep = Ok(sweepResponse);
+            AssertWarnings(sweep, charged, rejection);
+            var ranking = sweep.GetProperty("ranking");
+            Assert.Equal(2, ranking.GetArrayLength());
+            foreach (var row in ranking.EnumerateArray())
+            {
+                var period = Period(row);
+                using var singleResponse = await RunAsync(dispatcher, Conditions(period.ToString(CultureInfo.InvariantCulture)),
+                    BacktestDiagnosticsTestHost.Period + ",\"maxReturnedTrades\":20,\"compactRows\":false" + account);
+                var single = Ok(singleResponse);
+                AssertWarnings(single, charged, rejection);
+                var actual = single.GetProperty("effectiveSettings").GetProperty("account");
+                Assert.Equal(charged ? 0.5m : 0m, actual.GetProperty("commissionFlat").GetDecimal());
+                Assert.Equal(charged ? 0.125m : 0m, actual.GetProperty("commissionPerUnit").GetDecimal());
+                Assert.Equal(charged ? 0.001m : 0m, actual.GetProperty("slippageRatio").GetDecimal());
+                if (account.Length > 0)
+                    Assert.Equal(rejection ? "RejectIfAtLimitPrice" : "AlwaysFill", actual.GetProperty("priceLimitFillMode").GetString());
+                var report = single.GetProperty("report");
+                Assert.Equal(Metric(report, "totalPnL"), row.GetProperty("objectiveValue").GetDecimal());
+                Assert.Equal(report.GetProperty("totalTrades").GetInt32(), row.GetProperty("totalTrades").GetInt32());
+                var trades = single.GetProperty("trades");
+                Assert.NotEmpty(trades.GetProperty("items").EnumerateArray());
+                foreach (var trade in trades.GetProperty("items").EnumerateArray())
+                {
+                    decimal quantity = trade.GetProperty("quantity").GetDecimal();
+                    decimal expected = charged ? 0.5m + 0.125m * quantity : 0m;
+                    Assert.Equal(expected, trade.GetProperty("entryFee").GetDecimal());
+                    Assert.Equal(expected, trade.GetProperty("exitFee").GetDecimal());
+                }
+
+                _output.WriteLine(FormattableString.Invariant($"SR03_PROOF|period={period}|fee={actual.GetProperty("commissionFlat").GetDecimal()}/{actual.GetProperty("commissionPerUnit").GetDecimal()}|slippage={actual.GetProperty("slippageRatio").GetDecimal()}|reject={rejection}|trades={trades.GetProperty("totalTrades").GetInt32()}|pnl={Metric(report, "totalPnL")}|single={Sha(single.GetRawText())}|sweep={Sha(sweep.GetRawText())}"));
+                if (period != 3m) continue;
+                string fp = single.GetProperty("runFingerprint").GetRawText();
+                string hash = single.GetProperty("reproducibilityHash").GetString()!;
+                string tradeBytes = trades.GetRawText(), warnings = single.GetProperty("warnings").GetRawText();
+                if (account.Length == 0)
+                    (omissionFingerprint, omissionHash, omissionTrades, omissionWarnings) = (fp, hash, tradeBytes, warnings);
+                else if (!charged && !rejection)
+                    Assert.Equal((omissionFingerprint, omissionHash, omissionTrades, omissionWarnings), (fp, hash, tradeBytes, warnings));
+                else
+                    Assert.NotEqual(omissionFingerprint, fp);
+            }
+        }
+
+        Assert.Equal(walkBefore, await Walk());
+        _output.WriteLine($"SR03_PROOF|walk-forward={Sha(walkBefore)}");
+
+        static string Sha(string json) => Convert.ToHexString(
+            System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(json)));
+
+        static void AssertWarnings(JsonElement output, bool charged, bool rejection)
+        {
+            var warnings = output.GetProperty("warnings").EnumerateArray().Select(w => w.GetString()!).ToArray();
+            Assert.Equal(!charged, warnings.Any(w => w.StartsWith("ZERO_FRICTION_ASSUMPTIONS:", StringComparison.Ordinal)));
+            Assert.Equal(!rejection, warnings.Any(w => w.StartsWith("PRICE_LIMIT_ALWAYS_FILL:", StringComparison.Ordinal)));
+        }
     }
 
     // ---- proof (a): every ranked combination is the individual run ------------------------------------------------------------------

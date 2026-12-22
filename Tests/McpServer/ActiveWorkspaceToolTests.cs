@@ -491,4 +491,22 @@ public sealed class ActiveWorkspaceToolTests : IDisposable
         Assert.Equal("Signal", entry.GetProperty("sourceOutputSeriesName").GetString());
         Assert.Equal("Histogram", entry.GetProperty("dynamicPeriodOutputSeriesName").GetString());
     }
+
+    [Fact]
+    public async Task ActiveWorkspace_IncludesDeclarativeChartSpecProjectionWhenSymbolAndTimeframeAreValid()
+    {
+        CoreIndicatorSettings sma = Indicator(IndicatorType.SMA, shape: p => Set(p, "Period", 14));
+        await SaveWorkspaceAsync("Daily", sma);
+        McpMessageDispatcher dispatcher = await StartAsync();
+
+        using JsonDocument response = await CallAsync(dispatcher, "sa_get_active_workspace");
+        JsonElement result = McpTestSupport.Structured(response);
+
+        Assert.True(result.TryGetProperty("chartSpec", out JsonElement chartSpec));
+        Assert.Equal(1, chartSpec.GetProperty("schemaVersion").GetInt32());
+        Assert.Equal("7203-T", chartSpec.GetProperty("symbol").GetString());
+        Assert.Equal("D1", chartSpec.GetProperty("timeFrame").GetString());
+        Assert.Equal(250, chartSpec.GetProperty("range").GetProperty("causalWindow").GetProperty("barCount").GetInt32());
+        Assert.Single(chartSpec.GetProperty("indicators").EnumerateArray());
+    }
 }

@@ -6,6 +6,7 @@ using Avalonia;
 using SkiaSharp;
 using StockAnalyzer.Avalonia.Drawing;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Rendering;
 
 namespace StockAnalyzer.Avalonia.Views.Chart.Renderers;
 
@@ -19,17 +20,17 @@ internal static class ChartPrimitiveMath
     /// Spacing margin factor to avoid adjacent dot collision: (1 - 0.10) / 2 = 0.45.
     /// Shared with <see cref="DotChartRenderer"/>.
     /// </summary>
-    internal const float DotSpacingMarginFactor = 0.45f;
+    internal const float DotSpacingMarginFactor = DotPrimaryGeometry.SpacingMarginFactor;
 
     /// <summary>
     /// Minimum effective dot rendering radius (0.5 px). Shared with <see cref="DotChartRenderer"/>.
     /// </summary>
-    internal const float DotMinEffectiveRadius = 0.5f;
+    internal const float DotMinEffectiveRadius = DotPrimaryGeometry.MinimumEffectiveRadius;
 
     /// <summary>
     /// Equal-area diamond scaling factor sqrt(pi / 2) ~ 1.2533. Shared with <see cref="DotChartRenderer"/>.
     /// </summary>
-    internal const float DotDiamondScaleFactor = 1.2533f;
+    internal const float DotDiamondScaleFactor = DotPrimaryGeometry.DiamondScaleFactor;
 
     /// <summary>
     /// Cosine of 30 degrees (sqrt(3) / 2 ~ 0.8660254), shared by equilateral triangles and arrow trims.

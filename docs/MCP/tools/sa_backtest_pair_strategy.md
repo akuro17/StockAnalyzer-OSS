@@ -35,6 +35,8 @@ The [isolated strict terminal, rolling multi-window and OOS PSR paths](../../API
 | `includeDelayedCloseRobustnessTest` | `boolean` | No | default: `false` | When `true`, compute delayed-close execution robustness net return. Default `false`. |
 | `marketProfileId` | `string` | No | - | Optional market profile override (e.g. `JPX_TSE`, `US_EQUITIES`). |
 | `strictPriceBasis` | `boolean` | No | default: `false` | Require verified signal and accounting price bases without fallback. If unavailable, metrics such as `netTotalPnl` are `Unassessed` with reason `STRICT_PRICE_BASIS_UNAVAILABLE`; no trades are simulated. |
+| `optimalThreshold` | `object` | No | `{ method, applyCausallyToBacktest?, oneWayCostBpsOverride?, riskFreeRateAnnualPercentOverride? }` | Optional Bertram (2010) optimal threshold diagnostic (`None`, `BertramExpectedReturn`, `BertramSharpe`; requires strictly positive `oneWayCostBpsOverride` when set). Omitted from JSON when unrequested. |
+| `includeBreakEvenCost` | `boolean` | No | default: `false` | When `true`, emit `breakEvenOneWayCostBps` computed as `((grossTotalPnl - totalBorrowCost) / totalOneWayNotional) * 10000` using checked decimal arithmetic across both legs and both entries and exits. Omitted from JSON when `false`. |
 | `maxReturnedTrades` | `integer` | No | min: `0`, max and default: `MaxPairBacktestTrades` (standard `200`) | Maximum closed trade records returned inline. |
 | `decimalPlaces` | `integer` | No | min: `0`, max: `10` | Round output numbers (`0..10`, output only). Default: unrounded (4 under `--compact-defaults`). |
 
@@ -56,3 +58,14 @@ The [isolated strict terminal, rolling multi-window and OOS PSR paths](../../API
 - `INVALID_ARGUMENT`: Missing `symbolY`/`symbolX`, identical pair symbols, `startDate > endDate`, invalid `capitalBaseMode`, negative or excessive (`> 1000000`) cost/borrow parameters, invalid Z-score ordering, numeric overflow, or wrong JSON type.
 - `LIMIT_EXCEEDED`: `maxReturnedTrades > MaxPairBacktestTrades`, `formationLookbackDays > 1500`, `tradingPeriodDays > 2520`, `zScoreWindow > 252`, `cooldownTradingDays > 60`, `maxHoldingTradingDays > 2520`, or lot-size overrides `> 100000`.
 - `SYMBOL_NOT_FOUND`: One or both requested symbols have no stored market data.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/startDate/description`: Optional inclusive start date (yyyy-MM-dd). Must be on or before endDate when both are set.
+- `/inputSchema/properties/endDate/description`: Optional inclusive end date (yyyy-MM-dd). Default: latest available common date.
+- `/inputSchema/properties/oneWayCostBps/description`: Optional one-way transaction cost in basis points (>= 0). Default: market profile setting.
+- `/inputSchema/properties/annualBorrowRatePercent/description`: Optional annualized short-borrow rate in percent (>= 0). Default: market profile setting.
+- `/inputSchema/properties/optimalThreshold/description`: Optional Bertram (2010) optimal threshold config.
+- `/inputSchema/properties/decimalPlaces/description`: Round output numbers (0..10, output only). Default: unrounded.

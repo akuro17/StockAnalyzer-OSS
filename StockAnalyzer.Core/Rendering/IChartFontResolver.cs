@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Text;
 using System.Threading;
 using SkiaSharp;
+using StockAnalyzer.Core.Models.Drawing;
 
 namespace StockAnalyzer.Core.Rendering;
 
@@ -38,6 +39,17 @@ internal interface IChartFontResolver : IDisposable
 {
     /// <summary>Acquires a typeface lease capable of rendering <paramref name="text"/>.</summary>
     TypefaceLease AcquireForText(string text, string? preferredFontFamily = null);
+
+    /// <summary>Resolves typeface for <paramref name="text"/> and reports truthful family fallback and missing glyph diagnostics.</summary>
+    (TypefaceLease Lease, FontResolutionReport Report) ResolveWithDiagnostics(string text, string? preferredFontFamily = null)
+    {
+        TypefaceLease lease = AcquireForText(text, preferredFontFamily);
+        string? normalized = TextBlockLayoutEngine.NormalizeRequestedFamily(preferredFontFamily);
+        bool exactMatch = normalized is not null &&
+            string.Equals(lease.Typeface.FamilyName, normalized, StringComparison.OrdinalIgnoreCase);
+        FontResolutionReport report = TextBlockLayoutEngine.EvaluateFontResolution(preferredFontFamily, lease.Typeface, exactMatch, text);
+        return (lease, report);
+    }
 }
 
 /// <summary>
@@ -120,6 +132,16 @@ internal sealed class SkiaSystemFontResolver : IChartFontResolver
             // Cache is full: hand ownership to the caller lease for immediate disposal (never disposes Default).
             return new TypefaceLease(resolved, ownsTypeface: !ReferenceEquals(resolved, SKTypeface.Default));
         }
+    }
+
+    public (TypefaceLease Lease, FontResolutionReport Report) ResolveWithDiagnostics(string text, string? preferredFontFamily = null)
+    {
+        TypefaceLease lease = AcquireForText(text, preferredFontFamily);
+        string? normalized = TextBlockLayoutEngine.NormalizeRequestedFamily(preferredFontFamily);
+        bool exactMatch = normalized is not null &&
+            string.Equals(lease.Typeface.FamilyName, normalized, StringComparison.OrdinalIgnoreCase);
+        FontResolutionReport report = TextBlockLayoutEngine.EvaluateFontResolution(preferredFontFamily, lease.Typeface, exactMatch, text);
+        return (lease, report);
     }
 
     public void Dispose()

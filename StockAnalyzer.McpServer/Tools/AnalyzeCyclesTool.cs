@@ -43,8 +43,7 @@ internal sealed class AnalyzeCyclesTool : IMcpTool
     public string Name => "sa_analyze_cycles";
 
     public string Description =>
-        "Analyzes cyclical price components and dominant frequencies using pure Fast Fourier Transform (FFT) spectrum analysis. " +
-        "Output periods are in bars. Causal as of endDate: the spectrum is computed only from bars dated on or before endDate, so later bars never change it.";
+        "Analyzes cyclical price components and dominant frequencies by pure Fast Fourier Transform (FFT) spectrum analysis. Periods in bars; causal through endDate, unchanged by later bars. " + ToolJson.DocLink(Name);
 
     public bool IsHeavy => false;
 
@@ -55,11 +54,11 @@ internal sealed class AnalyzeCyclesTool : IMcpTool
 
     public string InputSchemaJson => ToolSchema.Object()
         .String(SymbolArgument, SymbolResolver.TickerDescription, required: true)
-        .String(TimeFrameArgument, $"Time frame of the bars ({ToolArgs.SupportedTimeFrameNames}).", required: true, allowedValues: Enum.GetNames<TimeFrame>())
+        .String(TimeFrameArgument, $"{ToolArgs.SupportedTimeFrameNames} only.", required: true, allowedValues: Enum.GetNames<TimeFrame>())
         .String(EndDateArgument, ToolJson.InclusiveEndDateDescription)
-        .Integer(LookbackArgument, $"Stored bars through endDate, newest last. Default/max {_limits.MaxCandlesPerRequest}.", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
-        .Integer(TopBinsArgument, $"Number of dominant frequency bins to return (1..{_limits.MaxCycleBins}). Default {DefaultTopBins}.", defaultValue: DefaultTopBins, minimum: 1, maximum: _limits.MaxCycleBins)
-        .Integer(RangeBarsArgument, $"Number of trailing bars to analyze from the loaded window (2..{_limits.MaxCandlesPerRequest}). Default: all loaded bars.", defaultValue: _limits.MaxCandlesPerRequest, minimum: 2, maximum: _limits.MaxCandlesPerRequest)
+        .Integer(LookbackArgument, $"Stored bars through endDate, chronological.", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
+        .Integer(TopBinsArgument, $"Dominant frequency bin count.", defaultValue: DefaultTopBins, minimum: 1, maximum: _limits.MaxCycleBins)
+        .Integer(RangeBarsArgument, $"Trailing analysis bars. Default all loaded bars.", defaultValue: _limits.MaxCandlesPerRequest, minimum: 2, maximum: _limits.MaxCandlesPerRequest)
         .Boolean(SymbolResolver.AllowUnregisteredArgument, SymbolResolver.AllowUnregisteredStoredBarsDescription)
         .Build();
 

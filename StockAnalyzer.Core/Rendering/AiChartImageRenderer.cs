@@ -9,6 +9,13 @@ using SkiaSharp;
 using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.Drawing;
+using StockAnalyzer.Core.Models.Export;
+using StockAnalyzer.Core.Models.Indicators;
+using StockAnalyzer.Core.Models.Settings;
+using StockAnalyzer.Core.Services;
+using StockAnalyzer.Core.Services.Export;
+using StockAnalyzer.Core.Theme;
 
 namespace StockAnalyzer.Core.Rendering;
 
@@ -41,6 +48,15 @@ public static class AiChartImageRenderer
     private static readonly float[] DotIntervals = [2f, 3f];
     private static readonly int[] SingleDateIndex = [0];
 
+    /// <summary>Applies pixel margins to an already resolved natural-log range, without converting to decimal prices or choosing a fallback.</summary>
+    /// <remarks>The caller owns the source bounds and may supply its existing substitute span for a collapsed range.</remarks>
+    public static (double Min, double Max) ApplyLogSpacePadding(
+        double logMin, double logMax, double logSpan, decimal plotHeightPx, decimal paddingTopPx, decimal paddingBottomPx)
+    {
+        double logPerPixel = logSpan / (double)Math.Max(1m, plotHeightPx);
+        return (logMin - (double)paddingBottomPx * logPerPixel, logMax + (double)paddingTopPx * logPerPixel);
+    }
+
     /// <summary>Renders using the fixed "AiRecognitionV1" profile.</summary>
     public static AiChartImageResult Render(AiChartImageRequest request, CancellationToken cancellationToken = default)
     {
@@ -56,6 +72,1120 @@ public static class AiChartImageRenderer
 
     /// <summary>Renders using an injected immutable 4-axis <see cref="ChartRenderProfile"/>.</summary>
     public static AiChartImageResult Render(AiChartImageRequest request, ChartRenderProfile profile, CancellationToken cancellationToken = default)
+        => RenderCore(request, profile, presentation: null, cancellationToken);
+
+    /// <summary>Connects isolated explicit raw-price time-chart presentation without changing any public request contract.</summary>
+    internal static AiChartImageResult RenderPresentation(
+        AiChartImageRequest request, ChartRenderProfile profile, ChartPresentationOptions options, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(profile);
+        ArgumentNullException.ThrowIfNull(options);
+        if (options.PriceScale is null)
+        {
+            if (request.TypedSeries?.Metadata.EffectiveParameters.ChartType == ChartType.Area && options.Baseline is not null)
+                throw new NotSupportedException("An explicit Area presentation baseline requires an explicit price scale in this isolated path.");
+            return Render(request, profile, cancellationToken);
+        }
+
+        if (profile.IsAiRecognitionV1)
+            throw new ArgumentException("Explicit chart presentation requires the UserSettings profile.", nameof(profile));
+        if (request.TypedSeries?.Metadata.EffectiveParameters is not
+            { ChartType: ChartType.Candlestick or ChartType.HeikinAshi or ChartType.Line or ChartType.Area or ChartType.Dot or ChartType.OHLCBar or ChartType.Invisible } chart)
+            throw new NotSupportedException("This isolated presentation path does not connect the selected typed chart.");
+        ChartPresentationContract presentation = ChartPresentationContract.Resolve(chart, options);
+        bool supportedBaseline = chart.ChartType == ChartType.Area
+            ? options.Baseline is null or { Mode: AiChartBaselineMode.Off or AiChartBaselineMode.Value }
+            : options.Baseline is null;
+        if (presentation.ExplicitPriceScale is not (PriceScaleType.Linear or PriceScaleType.Log or PriceScaleType.Inverted)
+            || (chart.ChartType == ChartType.HeikinAshi && presentation.ExplicitPriceScale == PriceScaleType.Inverted)
+            || options.Normalization != ChartNormalizationMode.None
+            || !supportedBaseline || options.Minimal is not null
+            || request.PriceScale != PriceScaleType.Linear
+            || request.LayoutOptions is { Normalization: not ChartNormalizationMode.None }
+            || request.LayoutOptions?.Baseline is { Mode: not AiChartBaselineMode.Off }
+            || request.Overlays is { Count: > 0 } || request.Markers is { Count: > 0 } || request.Drawings is { Count: > 0 })
+            throw new NotSupportedException("This isolated presentation path connects raw Candlestick, HeikinAshi (Linear or Log), Line, Area, Dot, OHLCBar and Invisible price axes, with Off or Value baseline on Area; other combinations are not connected.");
+
+        return RenderCore(request, profile, presentation, cancellationToken);
+    }
+
+    /// <summary>Limited positive-base raw Percent, using the first displayed typed Line date and close, without a public option.</summary>
+    internal static (AiChartImageResult Image, ChartPresentationReference Reference) RenderRawPercentLine(
+        AiChartImageRequest request, ChartRenderProfile profile, ChartPresentationOptions options, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(profile);
+        ArgumentNullException.ThrowIfNull(options);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!string.Equals(profile.StyleName, ChartRenderProfile.UserSettingsStyleName, StringComparison.Ordinal)
+            || request.TypedSeries is not { Metadata.EffectiveParameters.ChartType: ChartType.Line } typed
+            || options.PriceScale != PriceScaleType.Percent || options.Baseline is not null || options.Minimal is not null
+            || request.PriceScale != PriceScaleType.Linear || request.IncludeVolume
+            || request.LayoutOptions is { Normalization: not ChartNormalizationMode.None }
+            || request.LayoutOptions?.Baseline is { Mode: not AiChartBaselineMode.Off }
+            || request.Overlays is { Count: > 0 } || request.Oscillators is { Count: > 0 }
+            || request.Markers is { Count: > 0 } || request.Drawings is { Count: > 0 })
+            throw new NotSupportedException("The raw Percent binding supports only the isolated main UserSettings typed Line.");
+        ChartPresentationContract presentation = ChartPresentationContract.Resolve(typed.Metadata.EffectiveParameters, options);
+        if (typed.Candles.Count == 0)
+            throw new NotSupportedException("This raw Percent path requires a displayed Line close.");
+        presentation = presentation.WithPositiveRawPercentReference(typed.Candles[0]);
+        return (RenderCore(request, profile, presentation, cancellationToken), presentation.RawPercentReference!.Value);
+    }
+
+    // Both the rendering inputs and the saved-style inputs are snapshots supplied by the caller.
+    // No public request, result, IO or profile defaults are changed by this internal connection.
+    internal static (AiChartImageResult Image, SavedObjectRenderResult Objects) RenderWithSavedStyles(
+        AiChartImageRequest request, ChartRenderProfile profile, DrawingDocumentKey chartOwner,
+        SavedObjectRenderRequest savedObjects, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(profile);
+        ArgumentNullException.ThrowIfNull(savedObjects);
+        ArgumentNullException.ThrowIfNull(savedObjects.BarTimes);
+        ArgumentNullException.ThrowIfNull(savedObjects.VisiblePanels);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        AiChartLayoutOptions layout = request.LayoutOptions ?? new();
+        if (!string.Equals(profile.StyleName, ChartRenderProfile.UserSettingsStyleName, StringComparison.Ordinal)
+            || request.TypedSeries is not { Metadata: { AxisKind: ChartRenderAxisKind.Time, EffectiveParameters.ChartType: ChartType.Line } } typed
+            || request.PriceScale != PriceScaleType.Linear || layout.Normalization != ChartNormalizationMode.None
+            || layout.Preset is not null || layout.IsCompact(request.WidthPx, request.HeightPx)
+            || request.IncludeVolume || request.Overlays is { Count: > 0 } || request.Oscillators is { Count: > 0 }
+            || request.Drawings is { Count: > 0 } || request.Markers is { Count: > 0 }
+            || savedObjects.AxisKind != ChartRenderAxisKind.Time
+            || !string.Equals(savedObjects.ContextName, DrawingContextNames.Standard, StringComparison.Ordinal)
+            || savedObjects.VisiblePanels.Count != 1 || !savedObjects.VisiblePanels.Contains(PanelKey.Main))
+        {
+            throw new ArgumentException("SavedStyles image binding requires the standard UserSettings typed Line with a raw Linear Main panel.", nameof(request));
+        }
+
+        if (savedObjects.Owner != chartOwner || savedObjects.Document.Key != chartOwner)
+            throw new ArgumentException("The saved drawing document does not belong to the chart owner.", nameof(savedObjects));
+
+        int first = savedObjects.FirstDrawnBar;
+        IReadOnlyList<DateTime> times = savedObjects.BarTimes;
+        if (times.Count != typed.Metadata.SourceBarCount || first != typed.Metadata.VisibleStart || first < 0
+            || first > times.Count || typed.Candles.Count > times.Count - first
+            || typed.Metadata.VisibleCount != typed.Candles.Count || typed.Metadata.Sources.Count != typed.Candles.Count)
+        {
+            throw new ArgumentException("The saved drawing time map does not match the rendered chart window.", nameof(savedObjects));
+        }
+
+        for (int i = 0; i < times.Count; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (times[i].Kind != DateTimeKind.Utc)
+                throw new ArgumentException("The saved drawing time map requires UTC dates.", nameof(savedObjects));
+        }
+
+        for (int i = 0; i < typed.Candles.Count; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            DateTime visibleDate = typed.Candles[i].Timestamp;
+            ChartImageElementSource source = typed.Metadata.Sources[i];
+            if (visibleDate.Kind != DateTimeKind.Utc || source.SourceDate.Kind != DateTimeKind.Utc
+                || visibleDate.Ticks != times[first + i].Ticks || source.SourceIndex != first + i
+                || source.SourceDate.Ticks != times[first + i].Ticks)
+                throw new ArgumentException("The saved drawing time map does not match the rendered chart dates.", nameof(savedObjects));
+        }
+
+        // The inner contract keeps its full structural check. Refuse the existing admitted count
+        // here as well, before creating a chart surface or running the price renderer.
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(savedObjects.MaxObjects);
+        if (savedObjects.Document.Contexts is { } contexts)
+        {
+            foreach (DrawingContextState documentContext in contexts)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (string.Equals(documentContext.ContextName, savedObjects.ContextName, StringComparison.Ordinal)
+                    && documentContext.Objects is { } objects && objects.Count > savedObjects.MaxObjects)
+                {
+                    throw new ArgumentException("The saved drawing snapshot exceeds the admitted object limit.", nameof(savedObjects));
+                }
+            }
+        }
+
+        var context = new SavedObjectImageContext(savedObjects);
+        AiChartImageResult image = RenderCore(request, profile, presentation: null, cancellationToken, savedObjects: context);
+        cancellationToken.ThrowIfCancellationRequested();
+        return (image, context.Report ?? throw new InvalidOperationException("The SavedStyles image path did not produce an object report."));
+    }
+
+    private sealed class SavedObjectImageContext(SavedObjectRenderRequest request)
+    {
+        public SavedObjectRenderRequest Request { get; } = request;
+        public SavedObjectRenderResult? Report { get; set; }
+    }
+
+
+    internal sealed record ComparisonLineDrawing(
+        string PrimarySymbol, ChartNormalizationMode Unit, AiChartPlotTransform Transform,
+        IReadOnlyList<AiChartLegendEntry> Legend, int DrawnLegendCount);
+
+    /// <summary>Paints the validated two-Line comparison; caller owns the canvas and must discard it on failure.</summary>
+    internal static ComparisonLineDrawing DrawPreparedComparisonLines(
+        SKCanvas canvas, PreparedNormalizedComparison comparison, ChartRenderProfile profile,
+        int width, int height, IResourceBudgetCoordinator budget, CancellationToken cancellationToken = default)
+        => DrawPreparedCloseComparison(canvas, comparison, profile, width, height, budget, allowOtherTimeShapes: false, cancellationToken);
+
+    /// <summary>Paints the validated two-member Line, Area, or Invisible comparison on a caller-owned canvas.</summary>
+    internal static ComparisonLineDrawing DrawPreparedComparisonAreas(
+        SKCanvas canvas, PreparedNormalizedComparison comparison, ChartRenderProfile profile,
+        int width, int height, IResourceBudgetCoordinator budget, CancellationToken cancellationToken = default)
+        => DrawPreparedCloseComparison(canvas, comparison, profile, width, height, budget, allowOtherTimeShapes: true, cancellationToken);
+
+    private static ComparisonLineDrawing DrawPreparedCloseComparison(
+        SKCanvas canvas, PreparedNormalizedComparison comparison, ChartRenderProfile profile,
+        int width, int height, IResourceBudgetCoordinator budget, bool allowOtherTimeShapes, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(canvas);
+        ArgumentNullException.ThrowIfNull(comparison);
+        ArgumentNullException.ThrowIfNull(profile);
+        ArgumentNullException.ThrowIfNull(budget);
+        cancellationToken.ThrowIfCancellationRequested();
+        profile.ThrowIfDisposed();
+        if (comparison.ErrorCode is { } code)
+            throw new AiChartRenderException(code, "Comparison preparation did not produce drawable observations.");
+
+        if (!string.Equals(profile.StyleName, ChartRenderProfile.UserSettingsStyleName, StringComparison.Ordinal)
+            || comparison.Series.Count != 2
+            || !AllowsTimeComparisonMember(comparison.Series[0].Chart.ChartType, allowOtherTimeShapes)
+            || !AllowsTimeComparisonMember(comparison.Series[1].Chart.ChartType, allowOtherTimeShapes))
+            throw new NotSupportedException("This internal comparison image binding only accepts verified two-member UserSettings time-domain combinations.");
+
+        bool hasArea = comparison.Series[0].Chart.ChartType == ChartType.Area
+            || comparison.Series[1].Chart.ChartType == ChartType.Area;
+
+        int count = comparison.Dates.Count;
+        long pixelBytes = (long)width * height * 4L;
+        if (width > MaxImageDimensionPx || height > MaxImageDimensionPx || pixelBytes > MaxPixelBufferBytes
+            || !AiChartLayout.CheckSize(width, height, count, false, 0, 0).IsValid)
+            throw new ArgumentOutOfRangeException(nameof(width), "Comparison dates do not fit within the existing image layout limits.");
+
+        // Charge the candidate points and verbs before touching the supplied canvas. The enclosing
+        // surface is caller-owned; this does not establish a native encoder/workspace bound.
+        int pathElementBytes = System.Runtime.CompilerServices.Unsafe.SizeOf<SKPoint>() + sizeof(byte);
+        // Area owns stroke and fill paths; budget also includes the two bottom/close operations
+        // per run and one shared exact-size decimal buffer. Reserve before creating any paths.
+        long shapeBytes = checked(count * (long)comparison.Series.Count
+            * (hasArea ? 4L : 1L) * pathElementBytes + (hasArea ? (long)count * sizeof(decimal) : 0L));
+        if (!budget.TryAcquire(shapeBytes, out IDisposable? lease) || lease is null)
+            throw new AiChartRenderException(ChartTypeSeriesBuilder.LimitExceededCode, "Shared budget refused comparison line shapes.");
+
+        using (lease)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            AiChartLayout layout = AiChartLayout.Create(width, height, false, 0, 0);
+            ChartRenderPalette palette = profile.Palette;
+            var lines = new List<AiChartStyledLine>(comparison.Series.Count);
+            List<(ChartType Type, IndicatorColor Color)>? styles = hasArea ? new(comparison.Series.Count) : null;
+            var legend = new List<AiChartLegendEntry>(comparison.Series.Count);
+            decimal minClose = decimal.MaxValue, maxClose = decimal.MinValue;
+            for (int i = 0; i < comparison.Series.Count; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var owner = comparison.Series[i];
+                if (owner.Omission is not null || owner.VisibleObservationCount == 0)
+                    continue;
+
+                var swatch = ChartColorPalette.Get(i, palette.IsDark);
+                string color = FormattableString.Invariant($"#{swatch.R:X2}{swatch.G:X2}{swatch.B:X2}");
+                var basis = owner.Basis!.Value;
+                string label = FormattableString.Invariant($"{owner.CanonicalSymbol} {basis.SessionDate:yyyy-MM-dd} {basis.Close:G29} {owner.NativeCurrency} ({comparison.Unit})");
+                legend.Add(new(label, color, AiChartLineStyle.Solid, AiChartImageStyle.AuxiliaryWidthPx));
+                if (owner.Chart.ChartType == ChartType.Invisible)
+                    continue;
+
+                var values = new PreparedComparisonCloseValues(comparison.Dates, owner, cancellationToken);
+                foreach (decimal? close in values)
+                {
+                    if (close is { } price)
+                    {
+                        minClose = Math.Min(minClose, price);
+                        maxClose = Math.Max(maxClose, price);
+                    }
+                }
+
+                lines.Add(new(owner.CanonicalSymbol, IndicatorResult.MainSeriesName, label, values, color,
+                    AiChartLineStyle.Solid, AiChartImageStyle.AuxiliaryWidthPx));
+                styles?.Add((owner.Chart.ChartType, swatch));
+            }
+
+            AiChartPanelRect panel = layout.PricePanel;
+            // An Invisible primary still supplies candle highs and lows to the price axis. The
+            // shared comparison applies this to real, visible normalized bars only, not union gaps.
+            var first = VisibleInvisibleMember(comparison.Series[0]);
+            var second = VisibleInvisibleMember(comparison.Series[1]);
+            var (min, max) = first.VisibleObservationCount != 0 || second.VisibleObservationCount != 0
+                ? AiChartPriceRange.Compute(new InvisibleComparisonRangeCandles(first, second, cancellationToken),
+                    lines.Select(static line => line.Values), panel.HeightPx)
+                : AiChartPriceRange.ComputeSeriesRange([minClose, maxClose], null, false, 0m, panel.HeightPx);
+            var transform = new AiChartPlotTransform(layout.PlotLeftPx, panel.TopPx, layout.PlotWidthPx, panel.HeightPx, min, max, count);
+            var labels = DateLabelIndices(layout.PlotWidthPx, count);
+
+            cancellationToken.ThrowIfCancellationRequested();
+            canvas.Clear(palette.IsTransparentBackground ? SKColors.Transparent : palette.Background.ToSKColor());
+            using var fill = new SKPaint { Style = SKPaintStyle.Fill, IsAntialias = false };
+            DrawGridAndBorders(canvas, fill, palette, layout, Array.Empty<AiChartBarPosition>(), labels, transform);
+            if (styles is null)
+            {
+                DrawLines(canvas, panel, transform, lines, Array.Empty<AiChartBarPosition>(), useSubpixel: true);
+            }
+            else
+            {
+                var buffer = new decimal[count];
+                for (int i = 0; i < lines.Count; i++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (styles[i].Type == ChartType.Area)
+                    {
+                        DrawComparisonAreaRuns(canvas, panel, transform, lines[i].Values, buffer,
+                            palette with { Signal = styles[i].Color }, cancellationToken);
+                    }
+                    else
+                    {
+                        DrawLines(canvas, panel, transform, new[] { lines[i] }, Array.Empty<AiChartBarPosition>(), useSubpixel: true);
+                    }
+                }
+            }
+
+            DrawAxisLabels(canvas, palette, profile.TextPolicy, layout, transform, null, 0m, Array.Empty<OscillatorPanel>(),
+                Array.Empty<AiChartBarPosition>(), labels, standaloneKind: null, rawPercent: comparison.Unit == ChartNormalizationMode.PercentChange,
+                comparisonSessions: comparison.Dates);
+            int drawnLegend = DrawLegend(canvas, palette, profile.TextPolicy, layout, legend);
+            cancellationToken.ThrowIfCancellationRequested();
+            return new(comparison.PrimarySymbol, comparison.Unit, transform, legend.AsReadOnly(), drawnLegend);
+        }
+    }
+
+    /// <summary>
+    /// Renders a prepared multi-symbol normalized comparison (1..N members across all seven time-domain chart types)
+    /// into a complete <see cref="AiChartImageResult"/> with axes, panels, legend, overlays, oscillators, markers, and drawings.
+    /// </summary>
+    internal static AiChartImageResult RenderComparison(
+        PreparedNormalizedComparison comparison,
+        ChartRenderProfile profile,
+        int widthPx,
+        int heightPx,
+        IResourceBudgetCoordinator budget,
+        AiChartBackground background = AiChartBackground.White,
+        bool includeVolume = false,
+        IReadOnlyList<AiChartOverlay>? overlays = null,
+        IReadOnlyList<AiChartOscillator>? oscillators = null,
+        IReadOnlyList<AiChartMarker>? markers = null,
+        IReadOnlyList<AiChartDrawing>? drawings = null,
+        AiChartHeaderMetadata? headerMetadata = null,
+        AiChartLayoutOptions? layoutOptions = null,
+        IReadOnlyList<CandleData>? unionVolumeBars = null,
+        CancellationToken cancellationToken = default)
+        => RenderComparisonCore(
+            comparison,
+            profile,
+            widthPx,
+            heightPx,
+            budget,
+            background,
+            includeVolume,
+            overlays,
+            oscillators,
+            markers,
+            drawings,
+            headerMetadata,
+            layoutOptions,
+            unionVolumeBars,
+            cancellationToken,
+            encoder: null);
+
+    internal static AiChartImageResult RenderComparison(
+        PreparedNormalizedComparison comparison,
+        ChartRenderProfile profile,
+        int widthPx,
+        int heightPx,
+        IResourceBudgetCoordinator budget,
+        AiChartBackground background,
+        bool includeVolume,
+        IReadOnlyList<AiChartOverlay>? overlays,
+        IReadOnlyList<AiChartOscillator>? oscillators,
+        IReadOnlyList<AiChartMarker>? markers,
+        IReadOnlyList<AiChartDrawing>? drawings,
+        AiChartHeaderMetadata? headerMetadata,
+        AiChartLayoutOptions? layoutOptions,
+        IReadOnlyList<CandleData>? unionVolumeBars,
+        CancellationToken cancellationToken,
+        Func<SKSurface, byte[]>? encoder)
+        => RenderComparisonCore(
+            comparison,
+            profile,
+            widthPx,
+            heightPx,
+            budget,
+            background,
+            includeVolume,
+            overlays,
+            oscillators,
+            markers,
+            drawings,
+            headerMetadata,
+            layoutOptions,
+            unionVolumeBars,
+            cancellationToken,
+            encoder);
+
+    private static AiChartImageResult RenderComparisonCore(
+        PreparedNormalizedComparison comparison,
+        ChartRenderProfile profile,
+        int widthPx,
+        int heightPx,
+        IResourceBudgetCoordinator budget,
+        AiChartBackground background,
+        bool includeVolume,
+        IReadOnlyList<AiChartOverlay>? overlays,
+        IReadOnlyList<AiChartOscillator>? oscillators,
+        IReadOnlyList<AiChartMarker>? markers,
+        IReadOnlyList<AiChartDrawing>? drawings,
+        AiChartHeaderMetadata? headerMetadata,
+        AiChartLayoutOptions? layoutOptions,
+        IReadOnlyList<CandleData>? unionVolumeBars,
+        CancellationToken cancellationToken,
+        Func<SKSurface, byte[]>? encoder)
+    {
+        ArgumentNullException.ThrowIfNull(comparison);
+        ArgumentNullException.ThrowIfNull(profile);
+        ArgumentNullException.ThrowIfNull(budget);
+        cancellationToken.ThrowIfCancellationRequested();
+        profile.ThrowIfDisposed();
+
+        if (comparison.ErrorCode is { } errorCode)
+        {
+            throw new AiChartRenderException(errorCode, "Comparison preparation did not produce drawable observations.");
+        }
+
+        if (!string.Equals(profile.StyleName, ChartRenderProfile.UserSettingsStyleName, StringComparison.Ordinal))
+        {
+            throw new ArgumentException("Multi-symbol comparison rendering requires the UserSettings profile.", nameof(profile));
+        }
+
+        for (int i = 0; i < comparison.Series.Count; i++)
+        {
+            ResolvedChartRenderSpec chartSpec = comparison.Series[i].Chart;
+            if (chartSpec.AxisKind != ChartRenderAxisKind.Time
+                || chartSpec.ChartType is not (ChartType.Candlestick or ChartType.OHLCBar or ChartType.HeikinAshi
+                    or ChartType.Line or ChartType.Area or ChartType.Dot or ChartType.Invisible))
+            {
+                throw new AiChartRenderException(ComparisonRenderContract.IncompatibleAxisCode, "Comparison requires a supported time-domain chart type.");
+            }
+        }
+
+        IReadOnlyList<AiChartOverlay> safeOverlays = overlays ?? Array.Empty<AiChartOverlay>();
+        IReadOnlyList<AiChartOscillator> safeOscillators = oscillators ?? Array.Empty<AiChartOscillator>();
+        IReadOnlyList<AiChartMarker> safeMarkers = markers ?? Array.Empty<AiChartMarker>();
+        IReadOnlyList<AiChartDrawing> safeDrawings = drawings ?? Array.Empty<AiChartDrawing>();
+        int count = comparison.Dates.Count;
+        bool effectiveIncludeHeader = layoutOptions?.IncludeHeader ?? (profile.HeaderRenderer.HeaderHeightPx > 0);
+        int effectiveHeaderHeightPx = effectiveIncludeHeader ? profile.HeaderRenderer.HeaderHeightPx : 0;
+
+        long pixelBytes = (long)widthPx * heightPx * 4L;
+        if (widthPx > MaxImageDimensionPx || heightPx > MaxImageDimensionPx || pixelBytes > MaxPixelBufferBytes)
+        {
+            throw new AiChartRenderException(ChartTypeSeriesBuilder.LimitExceededCode, "Comparison image dimensions exceed server buffer bounds.");
+        }
+
+        AiChartSizeCheck sizeCheck = layoutOptions is null
+            ? AiChartLayout.CheckSize(widthPx, heightPx, count, includeVolume, safeOscillators.Count, effectiveHeaderHeightPx)
+            : AiChartLayout.CheckSize(widthPx, heightPx, count, includeVolume, safeOscillators.Count, effectiveHeaderHeightPx, layoutOptions);
+        if (!sizeCheck.IsValid)
+        {
+            throw new ArgumentOutOfRangeException(sizeCheck.WidthTooNarrow ? nameof(widthPx) : nameof(heightPx),
+                "Comparison dates do not fit within the image layout limits.");
+        }
+
+        bool hasArea = false;
+        bool hasOhlcBarType = false;
+        for (int i = 0; i < comparison.Series.Count; i++)
+        {
+            NormalizedComparisonSeries m = comparison.Series[i];
+            if (m.Omission is not null || m.VisibleObservationCount == 0) continue;
+            if (m.Chart.ChartType == ChartType.Area) hasArea = true;
+            if (m.Chart.ChartType is ChartType.Candlestick or ChartType.HeikinAshi or ChartType.OHLCBar) hasOhlcBarType = true;
+        }
+
+        int pathElementBytes = System.Runtime.CompilerServices.Unsafe.SizeOf<SKPoint>() + sizeof(byte);
+        long shapeBytes = checked(count * (long)comparison.Series.Count
+            * (hasArea ? 4L : 1L) * pathElementBytes + (hasArea ? (long)count * sizeof(decimal) : 0L));
+        long totalBudgetBytes = checked(pixelBytes + shapeBytes);
+        if (!budget.TryAcquire(totalBudgetBytes, out IDisposable? lease) || lease is null)
+        {
+            throw new AiChartRenderException(ChartTypeSeriesBuilder.LimitExceededCode, "Shared budget refused comparison rendering.");
+        }
+
+        using (lease)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            AiChartLayout layout = AiChartLayout.Create(widthPx, heightPx, includeVolume, safeOscillators.Count, effectiveHeaderHeightPx, layoutOptions);
+            ChartRenderPalette palette = ResolvePalette(background, profile.Palette);
+            AiChartPanelRect pricePanel = layout.PricePanel;
+
+            // Materialize Heikin-Ashi raw-before-rebase authorities where requested without touching non-HA series.
+            var effectiveSeries = new NormalizedComparisonSeries[comparison.Series.Count];
+            for (int i = 0; i < comparison.Series.Count; i++)
+            {
+                NormalizedComparisonSeries member = comparison.Series[i];
+                if (member.Omission is null && member.Chart.ChartType == ChartType.HeikinAshi)
+                {
+                    effectiveSeries[i] = member with { Authority = NormalizedComparisonSeries.BuildHeikinAshiAuthority(member.Authority) };
+                }
+                else
+                {
+                    effectiveSeries[i] = member;
+                }
+            }
+
+            IReadOnlyList<AiChartStyledLine> overlayLines = profile.SeriesAssigner.AssignOverlays(safeOverlays);
+            var overlayValueSeries = new List<IReadOnlyList<decimal?>>(overlayLines.Count);
+            for (int i = 0; i < overlayLines.Count; i++)
+            {
+                overlayValueSeries.Add(overlayLines[i].Values);
+            }
+
+            var legend = new List<AiChartLegendEntry>(effectiveSeries.Length + overlayLines.Count);
+            var rangeCandles = new List<CandleData>();
+            var closeMinMax = new List<decimal>(2);
+            decimal minClose = decimal.MaxValue;
+            decimal maxClose = decimal.MinValue;
+
+            for (int i = 0; i < effectiveSeries.Length; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                NormalizedComparisonSeries owner = effectiveSeries[i];
+                if (owner.Omission is not null || owner.VisibleObservationCount == 0)
+                {
+                    continue;
+                }
+
+                IndicatorColor swatch = ChartColorPalette.Get(i, palette.IsDark);
+                string colorHex = FormattableString.Invariant($"#{swatch.R:X2}{swatch.G:X2}{swatch.B:X2}");
+                PriorObservationComparisonBasis basis = owner.Basis!.Value;
+                string label = hasOhlcBarType
+                    ? FormattableString.Invariant($"{owner.CanonicalSymbol} [{owner.Chart.ChartType}] {basis.SessionDate:yyyy-MM-dd} {basis.Close:G29} {owner.NativeCurrency} ({comparison.Unit})")
+                    : FormattableString.Invariant($"{owner.CanonicalSymbol} {basis.SessionDate:yyyy-MM-dd} {basis.Close:G29} {owner.NativeCurrency} ({comparison.Unit})");
+                AiChartLineShape shape = owner.Chart.ChartType == ChartType.Dot ? AiChartLineShape.Dots : AiChartLineShape.Line;
+                legend.Add(new AiChartLegendEntry(label, colorHex, AiChartLineStyle.Solid, AiChartImageStyle.AuxiliaryWidthPx, shape));
+
+                ChartType memberType = owner.Chart.ChartType;
+                if (memberType is ChartType.Candlestick or ChartType.HeikinAshi or ChartType.OHLCBar or ChartType.Invisible)
+                {
+                    for (int j = owner.WindowStart; j < owner.WindowEnd; j++)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        CandleData rebased = NormalizedComparisonSeries.Rebase(owner.Authority[j].Candle, basis.Close, owner.CommonUnit);
+                        rangeCandles.Add(rebased);
+                    }
+                }
+                else
+                {
+                    for (int j = owner.WindowStart; j < owner.WindowEnd; j++)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        decimal c = NormalizedComparisonSeries.Rebase(owner.Authority[j].Candle, basis.Close, owner.CommonUnit).Close;
+                        if (c < minClose) minClose = c;
+                        if (c > maxClose) maxClose = c;
+                    }
+                }
+            }
+
+            if (minClose != decimal.MaxValue)
+            {
+                closeMinMax.Add(minClose);
+                closeMinMax.Add(maxClose);
+            }
+
+            (decimal priceMin, decimal priceMax) = rangeCandles.Count > 0
+                ? AiChartPriceRange.Compute(
+                    rangeCandles,
+                    closeMinMax.Count > 0
+                        ? overlayValueSeries.Concat(new IReadOnlyList<decimal?>[] { new decimal?[] { minClose, maxClose } })
+                        : overlayValueSeries,
+                    pricePanel.HeightPx)
+                : AiChartPriceRange.ComputeSeriesRange(
+                    closeMinMax.Count > 0 ? closeMinMax.ToArray() : new[] { comparison.Unit == ChartNormalizationMode.Index100 ? 100m : 0m },
+                    null,
+                    false,
+                    0m,
+                    pricePanel.HeightPx,
+                    overlaySeries: overlayValueSeries);
+
+            var priceTransform = new AiChartPlotTransform(layout.PlotLeftPx, pricePanel.TopPx, layout.PlotWidthPx, pricePanel.HeightPx, priceMin, priceMax, count);
+            bool isCompact = layoutOptions?.IsCompact(widthPx, heightPx) ?? false;
+            bool useSubpixel = layoutOptions?.UsesSubpixelX(widthPx, heightPx) ?? true;
+            int bodyWidth = BodyWidthPx(priceTransform.RawBodyWidthPx);
+
+            // Build bar positions aligned to the union session dates (finite coordinates for every date slot).
+            var bars = new List<AiChartBarPosition>(count);
+            var unionCandlesForHeader = new List<CandleData>(count);
+            decimal fallbackPrice = comparison.Unit == ChartNormalizationMode.Index100 ? 100m : 0m;
+            for (int t = 0; t < count; t++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                DateOnly sessionDate = comparison.Dates[t];
+                CandleData? slotCandle = effectiveSeries[0].At(sessionDate);
+                if (slotCandle is null)
+                {
+                    for (int m = 1; m < effectiveSeries.Length; m++)
+                    {
+                        slotCandle = effectiveSeries[m].At(sessionDate);
+                        if (slotCandle is not null) break;
+                    }
+                }
+
+                CandleData effective = slotCandle ?? new CandleData(
+                    sessionDate.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc),
+                    fallbackPrice, fallbackPrice, fallbackPrice, fallbackPrice, 0L);
+                CandleData volEffective = unionVolumeBars is not null && t < unionVolumeBars.Count
+                    ? unionVolumeBars[t]
+                    : effective;
+                unionCandlesForHeader.Add(volEffective);
+                bars.Add(new AiChartBarPosition(
+                    t,
+                    sessionDate.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc),
+                    AiChartPlotTransform.Snap(priceTransform.CenterXPx(t)),
+                    AiChartPlotTransform.Snap(priceTransform.YPx(effective.Open)),
+                    AiChartPlotTransform.Snap(priceTransform.YPx(effective.High)),
+                    AiChartPlotTransform.Snap(priceTransform.YPx(effective.Low)),
+                    AiChartPlotTransform.Snap(priceTransform.YPx(effective.Close))));
+            }
+
+            AiChartPanelRect? volumePanel = includeVolume ? layout.Panels[1] : null;
+            (decimal volumeMin, decimal volumeMax) = includeVolume
+                ? AiChartPriceRange.ComputeVolume(unionCandlesForHeader)
+                : (0m, 1m);
+            AiChartPlotTransform? volumeTransform = volumePanel is { } vp
+                ? new AiChartPlotTransform(layout.PlotLeftPx, vp.TopPx, layout.PlotWidthPx, vp.HeightPx, volumeMin, volumeMax, count)
+                : null;
+
+            int firstOscillatorPanel = includeVolume ? 2 : 1;
+            var oscillatorPanels = new List<OscillatorPanel>(safeOscillators.Count);
+            for (int i = 0; i < safeOscillators.Count; i++)
+            {
+                AiChartPanelRect rect = layout.Panels[firstOscillatorPanel + i];
+                IReadOnlyList<AiChartStyledLine> lines = profile.SeriesAssigner.AssignOscillator(safeOscillators[i]);
+                var oscValueSeries = new List<IReadOnlyList<decimal?>>(lines.Count);
+                for (int j = 0; j < lines.Count; j++)
+                {
+                    oscValueSeries.Add(lines[j].Values);
+                }
+
+                (decimal min, decimal max) = AiChartPriceRange.ComputeOscillator(
+                    oscValueSeries,
+                    safeOscillators[i].FixedMin,
+                    safeOscillators[i].FixedMax,
+                    safeOscillators[i].IncludeZeroBaseline,
+                    safeOscillators[i].HistogramValues);
+                var transform = new AiChartPlotTransform(layout.PlotLeftPx, rect.TopPx, layout.PlotWidthPx, rect.HeightPx, min, max, count);
+                oscillatorPanels.Add(new OscillatorPanel(safeOscillators[i], rect, transform, lines, min, max));
+            }
+
+            IReadOnlyList<int> dateIndices = DateLabelIndices(layout.PlotWidthPx, count);
+            List<string>? warnings = null;
+            if (layout.PlotWidthPx < count)
+            {
+                AddWarning(ref warnings, OverplottedSeriesWarning);
+            }
+
+            using SKSurface surface = SKSurface.Create(new SKImageInfo(widthPx, heightPx, SKColorType.Rgba8888, SKAlphaType.Premul))
+                ?? throw new InvalidOperationException("SkiaSharp could not create a drawing surface for the comparison image.");
+            SKCanvas canvas = surface.Canvas;
+            canvas.Clear(palette.IsTransparentBackground ? SKColors.Transparent : palette.Background.ToSKColor());
+
+            cancellationToken.ThrowIfCancellationRequested();
+            if (effectiveHeaderHeightPx > 0)
+            {
+                profile.HeaderRenderer.Draw(canvas, layout, palette, profile.TextPolicy, headerMetadata, unionCandlesForHeader);
+            }
+
+            using var fill = new SKPaint { Style = SKPaintStyle.Fill, IsAntialias = false };
+            bool includeGrid = layoutOptions?.Minimal?.IncludeGrid ?? true;
+            if (includeGrid)
+            {
+                DrawGridAndBorders(canvas, fill, palette, layout, bars, dateIndices, priceTransform);
+            }
+
+            for (int i = 0; i < oscillatorPanels.Count; i++)
+            {
+                DrawZeroLine(canvas, palette, oscillatorPanels[i], layout);
+            }
+
+            if (volumeTransform is not null && volumePanel is { } volPanel)
+            {
+                DrawVolume(canvas, fill, palette, unionCandlesForHeader, volumeTransform, volPanel, bars, bodyWidth);
+            }
+
+            for (int i = 0; i < safeOverlays.Count; i++)
+            {
+                if (safeOverlays[i].Cloud is { } cloud)
+                {
+                    DrawCloud(canvas, palette, pricePanel, priceTransform, cloud, bars, useSubpixel);
+                }
+            }
+
+            // Paint every non-omitted member in input order 0..n-1 with its palette hue.
+            decimal[]? areaBuffer = hasArea ? new decimal[count] : null;
+            for (int i = 0; i < effectiveSeries.Length; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                NormalizedComparisonSeries owner = effectiveSeries[i];
+                if (owner.Omission is not null || owner.VisibleObservationCount == 0 || owner.Chart.ChartType == ChartType.Invisible)
+                {
+                    continue;
+                }
+
+                IndicatorColor swatch = ChartColorPalette.Get(i, palette.IsDark);
+                string colorHex = FormattableString.Invariant($"#{swatch.R:X2}{swatch.G:X2}{swatch.B:X2}");
+                SKColor memberColor = swatch.ToSKColor();
+                ChartType memberType = owner.Chart.ChartType;
+
+                if (memberType == ChartType.Line)
+                {
+                    var values = new PreparedComparisonCloseValues(comparison.Dates, owner, cancellationToken);
+                    var styled = new AiChartStyledLine(owner.CanonicalSymbol, IndicatorResult.MainSeriesName, owner.CanonicalSymbol,
+                        values, colorHex, AiChartLineStyle.Solid, AiChartImageStyle.AuxiliaryWidthPx);
+                    DrawLines(canvas, pricePanel, priceTransform, new[] { styled }, bars, useSubpixel: true);
+                }
+                else if (memberType == ChartType.Area)
+                {
+                    var values = new PreparedComparisonCloseValues(comparison.Dates, owner, cancellationToken);
+                    DrawComparisonAreaRuns(canvas, pricePanel, priceTransform, values, areaBuffer!,
+                        palette with { Signal = swatch }, cancellationToken);
+                }
+                else if (memberType == ChartType.Dot)
+                {
+                    DrawComparisonDots(canvas, pricePanel, priceTransform, comparison.Dates, owner, memberColor, cancellationToken);
+                }
+                else if (memberType is ChartType.Candlestick or ChartType.HeikinAshi)
+                {
+                    DrawComparisonCandles(canvas, fill, pricePanel, priceTransform, comparison.Dates, owner, bars, bodyWidth, memberColor, cancellationToken);
+                }
+                else if (memberType == ChartType.OHLCBar)
+                {
+                    DrawComparisonOhlcBars(canvas, pricePanel, priceTransform, comparison.Dates, owner, bars, bodyWidth, memberColor, cancellationToken);
+                }
+            }
+
+            DrawLines(canvas, pricePanel, priceTransform, overlayLines, bars, useSubpixel);
+            IReadOnlyList<AiChartDrawingPlacement> placements = AiChartSavedDrawingRenderer.Draw(
+                canvas,
+                pricePanel,
+                priceTransform,
+                safeDrawings,
+                palette.SavedDrawing.ToSKColor(),
+                cancellationToken);
+            DrawMarkers(canvas, palette, pricePanel, bars, safeMarkers);
+
+            for (int i = 0; i < oscillatorPanels.Count; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                OscillatorPanel oscPanel = oscillatorPanels[i];
+                if (oscPanel.Oscillator.HistogramValues is { } histogram)
+                {
+                    DrawHistogram(canvas, fill, palette, oscPanel, histogram, bars, bodyWidth);
+                }
+
+                DrawLines(canvas, oscPanel.Rect, oscPanel.Transform, oscPanel.Lines, bars, useSubpixel);
+            }
+
+            legend.AddRange(BuildLegendEntries(overlayLines, oscillatorPanels));
+            int drawnLegend = layout.IncludeLegend
+                ? DrawLegend(canvas, palette, profile.TextPolicy, layout, legend)
+                : 0;
+
+            if (layout.IncludePriceAxis || layout.IncludeTimeAxis)
+            {
+                DrawAxisLabels(canvas, palette, profile.TextPolicy, layout, priceTransform, volumePanel, volumeMax,
+                    oscillatorPanels, bars, dateIndices, standaloneKind: null, rawPercent: comparison.Unit == ChartNormalizationMode.PercentChange,
+                    comparisonSessions: comparison.Dates);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            byte[] png = encoder is null ? EncodeSurfaceToPng(surface) : encoder(surface);
+
+            var panels = new List<AiChartPanelInfo>(1 + (volumePanel.HasValue ? 1 : 0) + oscillatorPanels.Count)
+            {
+                new("price", AiChartPanelKind.Price, pricePanel.TopPx, pricePanel.BottomPx, priceMin, priceMax),
+            };
+            if (volumePanel is { } v)
+            {
+                panels.Add(new AiChartPanelInfo("volume", AiChartPanelKind.Volume, v.TopPx, v.BottomPx, volumeMin, volumeMax));
+            }
+
+            for (int i = 0; i < oscillatorPanels.Count; i++)
+            {
+                OscillatorPanel op = oscillatorPanels[i];
+                panels.Add(new AiChartPanelInfo(op.Oscillator.Id, AiChartPanelKind.Oscillator, op.Rect.TopPx, op.Rect.BottomPx, op.Min, op.Max));
+            }
+
+            var axes = new AiChartAxes(
+                priceMin,
+                priceMax,
+                layout.PlotLeftPx,
+                layout.PlotRightPx,
+                pricePanel.TopPx,
+                pricePanel.BottomPx,
+                AiChartPlotTransform.Snap(priceTransform.BarSpacingPx),
+                bars[0].XPx);
+
+            return new AiChartImageResult(
+                png,
+                widthPx,
+                heightPx,
+                axes,
+                panels,
+                bars,
+                legend,
+                drawnLegend,
+                safeDrawings.Count > 0 ? placements : null,
+                warnings,
+                comparison.Series[0].Basis?.Close);
+        }
+    }
+
+    private static void DrawComparisonCandles(
+        SKCanvas canvas,
+        SKPaint fill,
+        AiChartPanelRect panel,
+        AiChartPlotTransform transform,
+        IReadOnlyList<DateOnly> dates,
+        NormalizedComparisonSeries owner,
+        IReadOnlyList<AiChartBarPosition> bars,
+        int bodyWidth,
+        SKColor memberColor,
+        CancellationToken cancellationToken)
+    {
+        int half = (bodyWidth - 1) / 2;
+        float hollowStrokeWidth = Math.Min(1.5f, Math.Max(1.0f, bodyWidth * 0.25f));
+        using var strokePaint = new SKPaint
+        {
+            Style = SKPaintStyle.Stroke,
+            IsAntialias = false,
+            Color = memberColor,
+            StrokeWidth = hollowStrokeWidth,
+        };
+
+        canvas.Save();
+        canvas.ClipRect(new SKRect(transform.PlotLeftPx, panel.TopPx, transform.PlotLeftPx + transform.PlotWidthPx, panel.BottomPx));
+        try
+        {
+            for (int t = 0; t < dates.Count; t++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (owner.At(dates[t]) is not { } c)
+                {
+                    continue;
+                }
+
+                int column = AiChartPlotTransform.PixelOf(bars[t].XPx);
+                int highRow = AiChartPlotTransform.PixelOf(AiChartPlotTransform.Snap(transform.YPx(c.High)));
+                int lowRow = AiChartPlotTransform.PixelOf(AiChartPlotTransform.Snap(transform.YPx(c.Low)));
+                int openRow = AiChartPlotTransform.PixelOf(AiChartPlotTransform.Snap(transform.YPx(c.Open)));
+                int closeRow = AiChartPlotTransform.PixelOf(AiChartPlotTransform.Snap(transform.YPx(c.Close)));
+                int bodyTop = Math.Min(openRow, closeRow);
+                int bodyBottom = Math.Max(openRow, closeRow);
+                int bodyHeight = bodyBottom - bodyTop + 1;
+
+                FillRect(canvas, fill, column, highRow, AiChartImageStyle.WickWidthPx, lowRow - highRow + 1, memberColor);
+
+                if (c.Close < c.Open)
+                {
+                    // Bearish: solid filled body in member hue.
+                    FillRect(canvas, fill, column - half, bodyTop, bodyWidth, bodyHeight, memberColor);
+                }
+                else if (c.Close > c.Open)
+                {
+                    // Bullish: hollow outline body inset so narrow bars retain an un-occluded interior.
+                    float left = (column - half) + (hollowStrokeWidth / 2f);
+                    float top = bodyTop + (hollowStrokeWidth / 2f);
+                    float w = Math.Max(1f, bodyWidth - hollowStrokeWidth);
+                    float h = Math.Max(1f, bodyHeight - hollowStrokeWidth);
+                    canvas.DrawRect(left, top, w, h, strokePaint);
+                }
+                else
+                {
+                    // Doji: 1px horizontal bar in member hue.
+                    FillRect(canvas, fill, column - half, openRow, bodyWidth, 1, memberColor);
+                }
+            }
+        }
+        finally
+        {
+            canvas.Restore();
+        }
+    }
+
+    private static void DrawComparisonOhlcBars(
+        SKCanvas canvas,
+        AiChartPanelRect panel,
+        AiChartPlotTransform transform,
+        IReadOnlyList<DateOnly> dates,
+        NormalizedComparisonSeries owner,
+        IReadOnlyList<AiChartBarPosition> bars,
+        int bodyWidth,
+        SKColor memberColor,
+        CancellationToken cancellationToken)
+    {
+        float tickLen = Math.Max(2f, bodyWidth / 2f);
+        using var paint = new SKPaint
+        {
+            Style = SKPaintStyle.Stroke,
+            IsAntialias = false,
+            Color = memberColor,
+        };
+
+        canvas.Save();
+        canvas.ClipRect(new SKRect(transform.PlotLeftPx, panel.TopPx, transform.PlotLeftPx + transform.PlotWidthPx, panel.BottomPx));
+        try
+        {
+            for (int t = 0; t < dates.Count; t++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (owner.At(dates[t]) is not { } c)
+                {
+                    continue;
+                }
+
+                float x = AiChartPlotTransform.PixelOf(bars[t].XPx) + AiChartImageStyle.PixelCentreOffsetPx;
+                float highY = Row(transform, c.High);
+                float lowY = Row(transform, c.Low);
+                float openY = Row(transform, c.Open);
+                float closeY = Row(transform, c.Close);
+
+                // Bullish / Doji: 1px stroke; Bearish: 2px stroke with guaranteed >= 2px tick visibility.
+                paint.StrokeWidth = c.Close < c.Open ? 2.0f : 1.0f;
+                canvas.DrawLine(x, highY, x, lowY, paint);
+                canvas.DrawLine(x - tickLen, openY, x, openY, paint);
+                canvas.DrawLine(x, closeY, x + tickLen, closeY, paint);
+            }
+        }
+        finally
+        {
+            canvas.Restore();
+        }
+    }
+
+    private static void DrawComparisonDots(
+        SKCanvas canvas,
+        AiChartPanelRect panel,
+        AiChartPlotTransform transform,
+        IReadOnlyList<DateOnly> dates,
+        NormalizedComparisonSeries owner,
+        SKColor memberColor,
+        CancellationToken cancellationToken)
+    {
+        DotPrimaryAppearance dot = owner.Chart.DotAppearance
+            ?? new DotPrimaryAppearance(
+                IndicatorColor.Gray,
+                IndicatorColor.Gray,
+                IndicatorColor.Gray,
+                (float)ChartSettingsConstants.DefaultDotBaseRadius,
+                DotShapeType.Circle);
+        float dotRadius = DotPrimaryGeometry.CalculateRadius(dot.BaseRadius, (float)transform.BarSpacingPx);
+        float diamondRadius = DotPrimaryGeometry.CalculateDiamondRadius(dotRadius);
+        using var dotPath = dot.Shape == DotShapeType.Diamond ? new SKPath() : null;
+        using var paint = new SKPaint { Style = SKPaintStyle.Fill, IsAntialias = true, Color = memberColor };
+
+        canvas.Save();
+        canvas.ClipRect(new SKRect(transform.PlotLeftPx, panel.TopPx, transform.PlotLeftPx + transform.PlotWidthPx, panel.BottomPx));
+        try
+        {
+            for (int t = 0; t < dates.Count; t++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (owner.At(dates[t]) is not { } c)
+                {
+                    continue;
+                }
+
+                float x = transform.SubpixelXPx(t);
+                float y = transform.SubpixelYPx(c.Close);
+                switch (dot.Shape)
+                {
+                    case DotShapeType.Square:
+                        canvas.DrawRect(x - dotRadius, y - dotRadius, dotRadius * 2f, dotRadius * 2f, paint);
+                        break;
+                    case DotShapeType.Diamond:
+                        dotPath!.Rewind();
+                        dotPath.MoveTo(x, y - diamondRadius);
+                        dotPath.LineTo(x + diamondRadius, y);
+                        dotPath.LineTo(x, y + diamondRadius);
+                        dotPath.LineTo(x - diamondRadius, y);
+                        dotPath.Close();
+                        canvas.DrawPath(dotPath, paint);
+                        break;
+                    default:
+                        canvas.DrawCircle(x, y, dotRadius, paint);
+                        break;
+                }
+            }
+        }
+        finally
+        {
+            canvas.Restore();
+        }
+    }
+
+    private static bool AllowsTimeComparisonMember(ChartType type, bool allowOtherTimeShapes)
+        => type == ChartType.Line || (allowOtherTimeShapes && type is ChartType.Area or ChartType.Invisible);
+
+    private static NormalizedComparisonSeries VisibleInvisibleMember(NormalizedComparisonSeries member)
+        => member.Chart.ChartType == ChartType.Invisible && member.VisibleObservationCount != 0 ? member : default;
+
+    private sealed class InvisibleComparisonRangeCandles(
+        NormalizedComparisonSeries first, NormalizedComparisonSeries second, CancellationToken cancellationToken)
+        : IReadOnlyList<CandleData>
+    {
+        public int Count => checked(first.VisibleObservationCount + second.VisibleObservationCount);
+
+        public CandleData this[int index]
+        {
+            get
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if ((uint)index >= (uint)Count) throw new ArgumentOutOfRangeException(nameof(index));
+                int firstCount = first.VisibleObservationCount;
+                var member = index < firstCount ? first : second;
+                int sourceIndex = member.WindowStart + (index < firstCount ? index : index - firstCount);
+                return NormalizedComparisonSeries.Rebase(member.Authority[sourceIndex].Candle, member.Basis!.Value.Close, member.CommonUnit);
+            }
+        }
+
+        public IEnumerator<CandleData> GetEnumerator()
+        {
+            int count = Count;
+            for (int i = 0; i < count; i++)
+                yield return this[i];
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private static void DrawComparisonAreaRuns(SKCanvas canvas, AiChartPanelRect panel, AiChartPlotTransform transform,
+        IReadOnlyList<decimal?> closes, Span<decimal> scratch, ChartRenderPalette palette, CancellationToken cancellationToken)
+    {
+        int start = 0;
+        int length = 0;
+        for (int i = 0; i <= closes.Count; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            decimal? close = i < closes.Count ? closes[i] : null;
+            if (close is not null)
+            {
+                if (length == 0)
+                    start = i;
+                scratch[length++] = close.Value;
+                continue;
+            }
+
+            if (length == 0)
+                continue;
+
+            // Keep every run on its original union-date x slots, with the same y range
+            // and existing fill-to-panel-bottom behavior. Missing bars never enter the span.
+            canvas.Save();
+            try
+            {
+                canvas.ClipRect(new SKRect(transform.PlotLeftPx, panel.TopPx,
+                    transform.PlotLeftPx + transform.PlotWidthPx, panel.BottomPx));
+                canvas.Translate(transform.SubpixelXPx(start) - transform.SubpixelXPx(0), 0);
+                CloseAreaSeriesRenderer.Instance.Draw(canvas, new PrimarySeriesRenderContext
+                {
+                    SeriesType = AiChartPrimarySeriesType.CloseArea,
+                    SeriesValues = scratch[..length],
+                    Panel = panel,
+                    Transform = transform,
+                    Palette = palette,
+                    UseSubpixelX = true,
+                    CancellationToken = cancellationToken,
+                });
+            }
+            finally
+            {
+                canvas.Restore();
+            }
+
+            length = 0;
+        }
+    }
+
+    private sealed class PreparedComparisonCloseValues(
+        IReadOnlyList<DateOnly> dates, NormalizedComparisonSeries owner, CancellationToken cancellationToken)
+        : IReadOnlyList<decimal?>
+    {
+        public int Count => dates.Count;
+        public decimal? this[int i]
+        {
+            get
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return owner.At(dates[i])?.Close;
+            }
+        }
+
+        public IEnumerator<decimal?> GetEnumerator()
+        {
+            for (int i = 0; i < Count; i++)
+                yield return this[i];
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    /// <summary>Renders and encodes once under the existing shared reservation, without making an intermediate PNG.</summary>
+    internal static ChartEncodedRender RenderEncoded(AiChartImageRequest request, ChartRenderProfile profile,
+        ImageExportFormat format, int? quality, ChartImageResourceEstimate estimate,
+        IResourceBudgetCoordinator budget, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(profile);
+        ArgumentNullException.ThrowIfNull(estimate);
+        ArgumentNullException.ThrowIfNull(budget);
+        if (request.WidthPx != estimate.WidthPx || request.HeightPx != estimate.HeightPx)
+        {
+            throw new ArgumentException("The estimated surface does not match the render request.", nameof(estimate));
+        }
+
+        bool transparent = request.Background == AiChartBackground.Transparent || profile.Palette.IsTransparentBackground;
+        ChartImageEncodingService.ValidateSelection(format, quality, transparent);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!budget.TryAcquire(estimate.TotalBytes, out IDisposable? lease) || lease is null)
+        {
+            throw new ChartImageResourceLimitException();
+        }
+
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ChartEncodedImage? encoded = null;
+            AiChartImageResult geometry = RenderCore(request, profile, presentation: null, cancellationToken, encoder: surface =>
+            {
+                using SKImage image = surface.Snapshot()
+                    ?? throw new InvalidOperationException("SkiaSharp could not snapshot the rendered image surface.");
+                encoded = ChartImageEncodingService.EncodeValidated(image, format, quality, transparent,
+                    estimate.MaxEncodedBytes, cancellationToken);
+                return Array.Empty<byte>();
+            });
+            cancellationToken.ThrowIfCancellationRequested();
+            return new ChartEncodedRender(geometry, encoded
+                ?? throw new InvalidOperationException("The image encoding path produced no image."), lease);
+        }
+        catch
+        {
+            lease.Dispose();
+            throw;
+        }
+    }
+
+    private static AiChartImageResult RenderCore(
+        AiChartImageRequest request, ChartRenderProfile profile, ChartPresentationContract? presentation, CancellationToken cancellationToken,
+        SavedObjectImageContext? savedObjects = null, Func<SKSurface, byte[]>? encoder = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(profile);
@@ -72,9 +1202,43 @@ public static class AiChartImageRenderer
         IReadOnlyList<AiChartMarker> markers = request.Markers ?? Array.Empty<AiChartMarker>();
         IReadOnlyList<AiChartDrawing> drawings = request.Drawings ?? Array.Empty<AiChartDrawing>();
 
+        if (request.TypedSeries is { } typed)
+        {
+            if (profile.IsAiRecognitionV1)
+                throw new ArgumentException("chartType requires the UserSettings profile.", nameof(request));
+
+            ResolvedChartRenderSpec spec = typed.Metadata.EffectiveParameters;
+            AiChartLayoutOptions options = request.LayoutOptions ?? new();
+            if ((!ChartTypeCapabilitiesRegistry.Get(spec.ChartType).SupportsIndicators && (overlays.Count > 0 || oscillators.Count > 0))
+                || (!ChartTypeRenderContract.AllowsVolume(spec.ChartType) && request.IncludeVolume)
+                || (spec.AxisKind != ChartRenderAxisKind.Time && (markers.Count > 0 || drawings.Count > 0))
+                || (options.Preset == AiChartPreset.Sparkline && !ChartTypeRenderContract.UsesCloseStyle(spec.ChartType))
+                || (!ChartTypeRenderContract.UsesCloseStyle(spec.ChartType)
+                    && (options.Normalization != ChartNormalizationMode.None || options.Baseline is { Mode: not AiChartBaselineMode.Off }))
+                || (spec.AxisKind != ChartRenderAxisKind.Time && request.PriceScale != PriceScaleType.Linear))
+                throw new ArgumentException("The selected chart type does not support the requested options.", nameof(request));
+
+            options = options with
+            {
+                SeriesType = spec.ChartType switch
+                {
+                    ChartType.Line => AiChartPrimarySeriesType.CloseLine,
+                    ChartType.Area => AiChartPrimarySeriesType.CloseArea,
+                    _ => AiChartPrimarySeriesType.Candlestick,
+                },
+                Minimal = spec.AxisKind == ChartRenderAxisKind.XY
+                    ? options.ResolveMinimalOptions() with { IncludeTimeAxis = false }
+                    : options.Minimal,
+                Baseline = presentation?.Options.Baseline ?? options.Baseline,
+            };
+            return RenderExtended(request with { Candles = typed.Candles }, profile, options, typed.Candles,
+                overlays, oscillators, markers, drawings, cancellationToken, presentation, savedObjects, encoder: encoder);
+        }
+
         if (request.LayoutOptions is { } layoutOptions)
         {
-            return RenderExtended(request, profile, layoutOptions, candles, overlays, oscillators, markers, drawings, cancellationToken);
+            return RenderExtended(request, profile, layoutOptions, candles, overlays, oscillators, markers, drawings, cancellationToken,
+                encoder: encoder);
         }
 
         if (profile.IsAiRecognitionV1 && request.Background == AiChartBackground.Transparent)
@@ -82,12 +1246,155 @@ public static class AiChartImageRenderer
             throw new ArgumentException("Transparent background is not allowed under the AiRecognitionV1 profile.", nameof(request));
         }
 
-        return RenderLegacyStandard(request, profile, candles, overlays, oscillators, markers, drawings, cancellationToken);
+        return RenderLegacyStandard(request, profile, candles, overlays, oscillators, markers, drawings, cancellationToken, encoder);
     }
 
     /// <summary>
     /// Preserves the exact bit-for-bit legacy rendering path when <see cref="AiChartImageRequest.LayoutOptions"/> is null (R-01 regression gate).
     /// </summary>
+    /// <summary>Opt-in Core-only binding for a dedicated Volume histogram snapshot; public legacy entry points remain unchanged.</summary>
+    internal static AiChartImageResult RenderNativeVolume(
+        AiChartImageRequest request, ChartRenderProfile profile, NativeGeometryDomain domain,
+        NativeGeometryInput input, CoreIndicatorSettings setting, decimal resolvedMin, decimal resolvedMax,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(profile);
+        cancellationToken.ThrowIfCancellationRequested();
+        profile.ThrowIfDisposed();
+
+        AiChartLayoutOptions options = request.LayoutOptions ?? new();
+        if (!string.Equals(profile.StyleName, ChartRenderProfile.UserSettingsStyleName, StringComparison.Ordinal)
+            || request.TypedSeries is not { Metadata.EffectiveParameters.ChartType: ChartType.Candlestick } typed
+            || request.PriceScale != PriceScaleType.Linear || request.IncludeVolume
+            || options.Preset is not null || options.IsCompact(request.WidthPx, request.HeightPx)
+            || options.Normalization != ChartNormalizationMode.None
+            || options.Baseline is { Mode: not AiChartBaselineMode.Off }
+            || request.Overlays is { Count: > 0 } || request.Oscillators is { Count: > 0 }
+            || request.Markers is { Count: > 0 } || request.Drawings is { Count: > 0 })
+            throw NativeIndicatorGeometryRenderer.Refuse("Unconnected chart or panel combination.");
+
+        NativeVolumeGeometry nativeVolume = NativeIndicatorGeometryRenderer.PrepareVolume(
+            typed, domain, input, setting, resolvedMin, resolvedMax, cancellationToken);
+        return RenderExtended(request with { Candles = typed.Candles, IncludeVolume = true }, profile,
+            options with { SeriesType = AiChartPrimarySeriesType.Candlestick }, typed.Candles,
+            Array.Empty<AiChartOverlay>(), Array.Empty<AiChartOscillator>(), Array.Empty<AiChartMarker>(),
+            Array.Empty<AiChartDrawing>(), cancellationToken, nativeVolume: nativeVolume);
+    }
+
+    /// <summary>Opt-in fixed signal-ordinal subwindow only. No price MA, public mode or legacy indicator is changed.</summary>
+    internal static AiChartImageResult RenderNativeGranvilleSignals(
+        AiChartImageRequest request, ChartRenderProfile profile, NativeGeometryDomain domain,
+        NativeGeometryInput input, CoreIndicatorSettings setting, decimal resolvedMin, decimal resolvedMax,
+        IResourceBudgetCoordinator budget, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(profile);
+        cancellationToken.ThrowIfCancellationRequested();
+        profile.ThrowIfDisposed();
+        AiChartLayoutOptions options = request.LayoutOptions ?? new();
+        if (!string.Equals(profile.StyleName, ChartRenderProfile.UserSettingsStyleName, StringComparison.Ordinal)
+            || request.TypedSeries is not { Metadata.EffectiveParameters.ChartType: ChartType.Candlestick } typed
+            || request.PriceScale != PriceScaleType.Linear || request.IncludeVolume
+            || options.Preset is not null || options.IsCompact(request.WidthPx, request.HeightPx)
+            || options.Normalization != ChartNormalizationMode.None
+            || options.Baseline is { Mode: not AiChartBaselineMode.Off }
+            || request.Overlays is { Count: > 0 } || request.Oscillators is { Count: > 0 }
+            || request.Markers is { Count: > 0 } || request.Drawings is { Count: > 0 })
+            throw NativeIndicatorGeometryRenderer.Refuse("Unconnected chart or Granville signal panel combination.");
+
+        using NativeGranvilleGeometry signals = NativeIndicatorGeometryRenderer.PrepareGranville(
+            typed, domain, input, setting, resolvedMin, resolvedMax, budget, cancellationToken);
+        // Use the existing oscillator layout/range/axis slot. No generic line or histogram receives signal data.
+        var panel = new AiChartOscillator("granville-signals", Array.Empty<AiChartLineSeries>(), resolvedMin, resolvedMax, false);
+        return RenderExtended(request with { Candles = typed.Candles }, profile,
+            options with { SeriesType = AiChartPrimarySeriesType.Candlestick }, typed.Candles,
+            Array.Empty<AiChartOverlay>(), [panel], Array.Empty<AiChartMarker>(),
+            Array.Empty<AiChartDrawing>(), cancellationToken, nativeGranville: signals);
+    }
+
+    /// <summary>Internal opt-in for the registered Kagi time-series price overlay on an ordinary chart.</summary>
+    internal static AiChartImageResult RenderNativeKagi(
+        AiChartImageRequest request, ChartRenderProfile profile, NativeGeometryDomain domain,
+        NativeGeometryInput input, CoreIndicatorSettings setting, IResourceBudgetCoordinator budget,
+        CancellationToken cancellationToken = default)
+        => RenderNativeBlockPriceOverlay(IndicatorType.Kagi, request, profile, domain, input, setting, budget, cancellationToken);
+
+    /// <summary>Internal opt-in for the registered fixed-size Renko time-series overlay, not the primary chart.</summary>
+    internal static AiChartImageResult RenderNativeRenko(
+        AiChartImageRequest request, ChartRenderProfile profile, NativeGeometryDomain domain,
+        NativeGeometryInput input, CoreIndicatorSettings setting, IResourceBudgetCoordinator budget,
+        CancellationToken cancellationToken = default)
+        => RenderNativeBlockPriceOverlay(IndicatorType.Renko, request, profile, domain, input, setting, budget, cancellationToken);
+
+    /// <summary>Internal opt-in for the registered fixed-box Point and Figure time-series overlay, without primary X/O rendering.</summary>
+    internal static AiChartImageResult RenderNativePointAndFigure(
+        AiChartImageRequest request, ChartRenderProfile profile, NativeGeometryDomain domain,
+        NativeGeometryInput input, CoreIndicatorSettings setting, IResourceBudgetCoordinator budget,
+        CancellationToken cancellationToken = default)
+        => RenderNativeBlockPriceOverlay(IndicatorType.PointAndFigure, request, profile, domain, input, setting, budget, cancellationToken);
+
+    /// <summary>Internal opt-in for the registered Three Line Break overlay on a time-price panel.</summary>
+    internal static AiChartImageResult RenderNativeThreeLineBreak(
+        AiChartImageRequest request, ChartRenderProfile profile, NativeGeometryDomain domain,
+        NativeGeometryInput input, CoreIndicatorSettings setting, IResourceBudgetCoordinator budget,
+        CancellationToken cancellationToken = default)
+        => RenderNativeBlockPriceOverlay(IndicatorType.ThreeLineBreak, request, profile, domain, input, setting, budget, cancellationToken);
+
+    /// <summary>Internal Kagi crop from a single immutable causal authority, not from a caller's prebuilt chart.</summary>
+    internal static AiChartImageResult RenderNativeKagiWithHistory(
+        AiChartImageRequest template, ChartRenderProfile profile, NativeKagiHistory history,
+        CoreIndicatorSettings setting, IResourceBudgetCoordinator budget, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(template);
+        ArgumentNullException.ThrowIfNull(profile);
+        cancellationToken.ThrowIfCancellationRequested();
+        profile.ThrowIfDisposed();
+        AiChartLayoutOptions options = template.LayoutOptions ?? new();
+        if (template.TypedSeries is not null || template.Candles is not { Count: 0 }
+            || !AllowsNativeBlockPriceOptions(template, profile, options))
+            throw NativeIndicatorGeometryRenderer.Refuse("Unconnected chart or competing candle source for the Kagi history overlay.");
+
+        using NativeKagiHistoryImage prepared = NativeIndicatorGeometryRenderer.PrepareKagiHistory(
+            history, setting, budget, cancellationToken);
+        return RenderBoundNativeBlockPrice(template, profile, options, prepared.Typed, prepared.Overlay, cancellationToken);
+    }
+
+    private static AiChartImageResult RenderNativeBlockPriceOverlay(
+        IndicatorType type, AiChartImageRequest request, ChartRenderProfile profile, NativeGeometryDomain domain,
+        NativeGeometryInput input, CoreIndicatorSettings setting, IResourceBudgetCoordinator budget, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(profile);
+        cancellationToken.ThrowIfCancellationRequested();
+        profile.ThrowIfDisposed();
+        AiChartLayoutOptions options = request.LayoutOptions ?? new();
+        if (request.TypedSeries is not { Metadata.EffectiveParameters:
+                { ChartType: ChartType.Candlestick, AxisKind: ChartRenderAxisKind.Time } } typed
+            || !AllowsNativeBlockPriceOptions(request, profile, options))
+            throw NativeIndicatorGeometryRenderer.Refuse($"Unconnected chart or {type} price-panel combination.");
+
+        using NativeBlockPriceGeometry overlay = NativeIndicatorGeometryRenderer.PrepareBlockPriceOverlay(
+            type, typed, domain, input, setting, budget, cancellationToken);
+        return RenderBoundNativeBlockPrice(request, profile, options, typed, overlay, cancellationToken);
+    }
+
+    private static bool AllowsNativeBlockPriceOptions(AiChartImageRequest request, ChartRenderProfile profile, AiChartLayoutOptions options)
+        => string.Equals(profile.StyleName, ChartRenderProfile.UserSettingsStyleName, StringComparison.Ordinal)
+            && request.PriceScale == PriceScaleType.Linear && !request.IncludeVolume
+            && options.Preset is null && !options.IsCompact(request.WidthPx, request.HeightPx)
+            && options.Normalization == ChartNormalizationMode.None
+            && options.Baseline is not { Mode: not AiChartBaselineMode.Off }
+            && request.Overlays is not { Count: > 0 } && request.Oscillators is not { Count: > 0 }
+            && request.Markers is not { Count: > 0 } && request.Drawings is not { Count: > 0 };
+
+    private static AiChartImageResult RenderBoundNativeBlockPrice(AiChartImageRequest request, ChartRenderProfile profile,
+        AiChartLayoutOptions options, ChartTypeSeries typed, NativeBlockPriceGeometry overlay, CancellationToken cancellationToken)
+        => RenderExtended(request with { Candles = typed.Candles, TypedSeries = typed }, profile,
+            options with { SeriesType = AiChartPrimarySeriesType.Candlestick }, typed.Candles,
+            Array.Empty<AiChartOverlay>(), Array.Empty<AiChartOscillator>(), Array.Empty<AiChartMarker>(),
+            Array.Empty<AiChartDrawing>(), cancellationToken, nativeBlockPrice: overlay);
+
     private static AiChartImageResult RenderLegacyStandard(
         AiChartImageRequest request,
         ChartRenderProfile profile,
@@ -96,7 +1403,8 @@ public static class AiChartImageRenderer
         IReadOnlyList<AiChartOscillator> oscillators,
         IReadOnlyList<AiChartMarker> markers,
         IReadOnlyList<AiChartDrawing> drawings,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<SKSurface, byte[]>? encoder)
     {
         int headerHeightPx = profile.HeaderRenderer.HeaderHeightPx;
         ValidateRequest(request, candles.Count, overlays, oscillators, markers, drawings, headerHeightPx, layoutOptions: null);
@@ -228,7 +1536,7 @@ public static class AiChartImageRenderer
         int legendDrawn = DrawLegend(canvas, palette, profile.TextPolicy, layout, legend);
         DrawAxisLabels(canvas, palette, profile.TextPolicy, layout, priceTransform, volumePanel, volumeMax, oscillatorPanels, bars, dateIndices, standaloneKind: null);
 
-        byte[] png = EncodeSurfaceToPng(surface);
+        byte[] png = encoder is null ? EncodeSurfaceToPng(surface) : encoder(surface);
 
         var panels = new List<AiChartPanelInfo>(1 + (volumePanel.HasValue ? 1 : 0) + oscillatorPanels.Count)
         {
@@ -270,7 +1578,13 @@ public static class AiChartImageRenderer
         IReadOnlyList<AiChartOscillator> oscillators,
         IReadOnlyList<AiChartMarker> markers,
         IReadOnlyList<AiChartDrawing> drawings,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ChartPresentationContract? presentation = null,
+        SavedObjectImageContext? savedObjects = null,
+        NativeVolumeGeometry? nativeVolume = null,
+        NativeGranvilleGeometry? nativeGranville = null,
+        NativeBlockPriceGeometry? nativeBlockPrice = null,
+        Func<SKSurface, byte[]>? encoder = null)
     {
         ValidateExtendedOptions(request, profile, layoutOptions, overlays, oscillators, markers, drawings);
 
@@ -281,7 +1595,7 @@ public static class AiChartImageRenderer
         ValidateRequest(request, candles.Count, overlays, oscillators, markers, drawings, effectiveHeaderHeightPx, layoutOptions);
 
         List<string>? warnings = null;
-        if (request.PriceScale != PriceScaleType.Linear)
+        if (presentation is null && request.PriceScale != PriceScaleType.Linear)
         {
             AddWarning(ref warnings, LogScaleFallbackWarning);
         }
@@ -317,7 +1631,8 @@ public static class AiChartImageRenderer
                 isCompact,
                 useSubpixel,
                 warnings,
-                cancellationToken);
+                cancellationToken,
+                encoder);
         }
 
         if (layoutOptions.SeriesType is AiChartPrimarySeriesType.CloseLine or AiChartPrimarySeriesType.CloseArea)
@@ -336,7 +1651,10 @@ public static class AiChartImageRenderer
                 isCompact,
                 useSubpixel,
                 warnings,
-                cancellationToken);
+                cancellationToken,
+                presentation,
+                savedObjects,
+                encoder: encoder);
         }
 
         return RenderPrimaryChart(
@@ -356,7 +1674,13 @@ public static class AiChartImageRenderer
             isCompact,
             useSubpixel,
             warnings,
-            cancellationToken);
+            cancellationToken,
+            presentation,
+            savedObjects,
+            nativeVolume,
+            nativeGranville,
+            nativeBlockPrice,
+            encoder);
     }
 
     private static AiChartImageResult RenderCloseSeriesWithBuffers(
@@ -373,7 +1697,10 @@ public static class AiChartImageRenderer
         bool isCompact,
         bool useSubpixel,
         List<string>? warnings,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ChartPresentationContract? presentation,
+        SavedObjectImageContext? savedObjects,
+        Func<SKSurface, byte[]>? encoder)
     {
         int count = candles.Count;
         CandleData[]? rentedCandles = null;
@@ -468,7 +1795,10 @@ public static class AiChartImageRenderer
                 isCompact,
                 useSubpixel,
                 warnings,
-                cancellationToken);
+                cancellationToken,
+                presentation,
+                savedObjects,
+                encoder: encoder);
         }
         finally
         {
@@ -501,9 +1831,50 @@ public static class AiChartImageRenderer
         bool isCompact,
         bool useSubpixel,
         List<string>? warnings,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ChartPresentationContract? presentation = null,
+        SavedObjectImageContext? savedObjects = null,
+        NativeVolumeGeometry? nativeVolume = null,
+        NativeGranvilleGeometry? nativeGranville = null,
+        NativeBlockPriceGeometry? nativeBlockPrice = null,
+        Func<SKSurface, byte[]>? encoder = null)
     {
         AiChartPanelRect pricePanel = layout.PricePanel;
+        decimal logSourceMin = decimal.MaxValue;
+        decimal logSourceMax = decimal.MinValue;
+        if (presentation?.ExplicitPriceScale == PriceScaleType.Log)
+        {
+            if (presentation.Chart.ChartType is ChartType.Candlestick or ChartType.HeikinAshi or ChartType.Dot or ChartType.OHLCBar or ChartType.Invisible)
+            {
+                // These positions and automatic bounds consume the actual displayed OHLC,
+                // which for Heikin-Ashi has already been converted before slicing by the builder.
+                // Dot and Invisible still consume OHLC here even without a candle glyph.
+                Span<decimal?> prices = stackalloc decimal?[4];
+                for (int i = 0; i < candles.Count; i++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    CandleData candle = candles[i];
+                    prices[0] = candle.Open;
+                    prices[1] = candle.High;
+                    prices[2] = candle.Low;
+                    prices[3] = candle.Close;
+                    presentation.ValidatePriceDomain(prices);
+                    logSourceMin = Math.Min(logSourceMin, candle.Low);
+                    logSourceMax = Math.Max(logSourceMax, candle.High);
+                }
+            }
+            else
+            {
+                (logSourceMin, logSourceMax) = ValidateLogCloseValues(presentation, seriesValues, cancellationToken);
+            }
+
+            if (resolvedBaseline is { } baseline)
+            {
+                presentation.ValidatePriceDomain([baseline]);
+                logSourceMin = Math.Min(logSourceMin, baseline);
+                logSourceMax = Math.Max(logSourceMax, baseline);
+            }
+        }
 
         IReadOnlyList<AiChartStyledLine> overlayLines = profile.SeriesAssigner.AssignOverlays(overlays);
         var overlayValueSeries = new List<IReadOnlyList<decimal?>>(overlayLines.Count);
@@ -511,8 +1882,21 @@ public static class AiChartImageRenderer
         {
             overlayValueSeries.Add(overlayLines[i].Values);
         }
+        if (nativeBlockPrice is { } blockRange)
+        {
+            overlayValueSeries.Add(blockRange.Close);
+            overlayValueSeries.Add(blockRange.Reversal);
+            if (blockRange.Update is { } updates)
+                overlayValueSeries.Add(updates);
+        }
 
-        (decimal priceMin, decimal priceMax) = layoutOptions.SeriesType is AiChartPrimarySeriesType.CloseLine or AiChartPrimarySeriesType.CloseArea
+        bool usesCloseRange = layoutOptions.SeriesType is AiChartPrimarySeriesType.CloseLine or AiChartPrimarySeriesType.CloseArea;
+        (decimal priceMin, decimal priceMax) = presentation?.Options.ManualBounds is { } manual
+            ? (manual.Min, manual.Max)
+            : presentation?.ExplicitPriceScale == PriceScaleType.Log
+            ? ResolveTypedAutoLogRange(logSourceMin, logSourceMax, pricePanel.HeightPx,
+                isCompact && usesCloseRange ? layoutOptions.CompactVerticalPaddingPercent : null)
+            : usesCloseRange
             ? AiChartPriceRange.ComputeSeriesRange(
                 seriesValues,
                 resolvedBaseline,
@@ -522,10 +1906,90 @@ public static class AiChartImageRenderer
                 overlaySeries: layoutOptions.Normalization == ChartNormalizationMode.None ? overlayValueSeries : null)
             : AiChartPriceRange.Compute(candles, overlayValueSeries, pricePanel.HeightPx);
 
-        var priceTransform = new AiChartPlotTransform(layout.PlotLeftPx, pricePanel.TopPx, layout.PlotWidthPx, pricePanel.HeightPx, priceMin, priceMax, candles.Count);
+        if (request.TypedSeries?.Metadata is { EffectiveParameters.ChartType: ChartType.PointAndFigure, EffectiveSize: { } boxSize })
+        {
+            // A box occupies the whole interval from the snapped price to price + boxSize.
+            // Reuse the GUI range calculator so correcting its center does not clip the top box.
+            var pnfRange = new PnfPriceRangeCalculator(boxSize);
+            for (int i = 0; i < candles.Count; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                CandleData c = candles[i];
+                (decimal high, decimal low) = pnfRange.GetPriceRange(new CoreCandleData(c.Timestamp, c.Open, c.High, c.Low, c.Close, c.Volume));
+                priceMin = Math.Min(priceMin, low);
+                priceMax = Math.Max(priceMax, high);
+            }
+        }
+        if (request.TypedSeries?.XYBounds is { } xy && xy.MaxPrice > xy.MinPrice)
+            (priceMin, priceMax) = (xy.MinPrice, xy.MaxPrice);
+        if (request.TypedSeries?.Comparison is { } comparison)
+            (priceMin, priceMax) = AiChartPriceRange.ComputeOscillator(
+                comparison.Series.Values.Select(x => (IReadOnlyList<decimal?>)x.Values).ToArray(),
+                null, null, false, null);
+
+        bool clipManualOhlcLog = false;
+        if (presentation?.ExplicitPriceScale == PriceScaleType.Log)
+        {
+            presentation.ValidatePriceDomain([priceMin, priceMax]);
+            bool canClip = presentation.Options.ManualBounds is not null
+                && presentation.Chart is { ChartType: ChartType.OHLCBar, AxisKind: ChartRenderAxisKind.Time };
+            // Keep every other path's existing restriction. Only the OHLCBar
+            // manual geometry stage can represent the whole unclamped interval.
+            bool requiresInRangeOhlc = presentation.Chart.ChartType is ChartType.Candlestick or ChartType.HeikinAshi or ChartType.OHLCBar or ChartType.Invisible;
+            bool usesBars = requiresInRangeOhlc || presentation.Chart.ChartType == ChartType.Dot;
+            int pointCount = usesBars ? candles.Count : seriesValues.Length;
+            for (int i = 0; i < pointCount; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                bool outside = usesBars
+                    ? requiresInRangeOhlc
+                        ? IsOutside(candles[i].Open) || IsOutside(candles[i].High)
+                            || IsOutside(candles[i].Low) || IsOutside(candles[i].Close)
+                        : IsOutside(candles[i].Close)
+                    : IsOutside(seriesValues[i]);
+                if (outside)
+                {
+                    if (!canClip)
+                        throw new NotSupportedException($"Clipping a logarithmic {presentation.Chart.ChartType} beyond its price bounds is not connected.");
+                    clipManualOhlcLog = true;
+                    break; // All consumed source prices were checked before resolving bounds.
+                }
+            }
+
+            bool IsOutside(decimal value) => value < priceMin || value > priceMax;
+            if (resolvedBaseline is { } baseline && (baseline < priceMin || baseline > priceMax))
+                throw new NotSupportedException("Clipping a logarithmic Area baseline beyond its price bounds is not connected.");
+        }
+
+        var priceTransform = new AiChartPlotTransform(layout.PlotLeftPx, pricePanel.TopPx, layout.PlotWidthPx,
+            pricePanel.HeightPx, priceMin, priceMax, candles.Count, presentation?.ExplicitPriceScale);
+        bool rawPercent = presentation?.RawPercentReference is not null;
+        Span<(int Row, decimal Value)> resolvedPriceTicks = stackalloc (int, decimal)[
+            (presentation?.ExplicitPriceScale == PriceScaleType.Log || rawPercent) && layout.IncludePriceAxis
+                ? AiChartImageStyle.PriceTickFractions.Count : 0];
+        try
+        {
+            // Resolve the exact used main-axis labels before creating the raster.
+            for (int i = 0; i < resolvedPriceTicks.Length; i++)
+            {
+                var (row, value) = ResolvePriceTick(pricePanel, priceTransform, i);
+                resolvedPriceTicks[i] = (row, rawPercent ? presentation!.RawPercentAt(value) : value);
+            }
+        }
+        catch (OverflowException) when (rawPercent)
+        {
+            throw new AiChartRenderException(AiChartRenderException.InvalidBaseValueCode,
+                "A raw Percent axis label is outside the Decimal range for the first displayed close.");
+        }
+        catch (OverflowException error)
+        {
+            throw new ArgumentException("The logarithmic price bounds cannot be converted for the price labels.", nameof(presentation), error);
+        }
 
         AiChartPanelRect? volumePanel = request.IncludeVolume ? layout.Panels[1] : null;
-        (decimal volumeMin, decimal volumeMax) = AiChartPriceRange.ComputeVolume(candles);
+        (decimal volumeMin, decimal volumeMax) = nativeVolume is { } configuredVolume
+            ? (configuredVolume.Min, configuredVolume.Max)
+            : AiChartPriceRange.ComputeVolume(candles);
         AiChartPlotTransform? volumeTransform = volumePanel is { } vp
             ? new AiChartPlotTransform(layout.PlotLeftPx, vp.TopPx, layout.PlotWidthPx, vp.HeightPx, volumeMin, volumeMax, candles.Count)
             : null;
@@ -555,7 +2019,17 @@ public static class AiChartImageRenderer
         int bodyWidth = BodyWidthPx(priceTransform.RawBodyWidthPx);
         List<AiChartBarPosition> bars = layoutOptions.SeriesType is AiChartPrimarySeriesType.CloseLine or AiChartPrimarySeriesType.CloseArea
             ? PositionsFromSeries(candles, seriesValues, priceTransform)
-            : Positions(candles, priceTransform);
+            : Positions(candles, priceTransform, clipManualOhlcLog);
+        if (request.TypedSeries is { } mapped)
+        {
+            for (int i = 0; i < bars.Count; i++)
+            {
+                double x = mapped.HorizontalValues is { } xyValues
+                    ? TypedPrimarySeriesRenderer.ProjectVolume(xyValues[i], mapped, priceTransform)
+                    : TypedPrimarySeriesRenderer.ProjectIndex(i, mapped, priceTransform);
+                bars[i] = bars[i] with { XPx = AiChartPlotTransform.Snap(x) };
+            }
+        }
         IReadOnlyList<int> dateIndices = DateLabelIndices(layout.PlotWidthPx, bars.Count);
 
         using SKSurface surface = SKSurface.Create(new SKImageInfo(request.WidthPx, request.HeightPx, SKColorType.Rgba8888, SKAlphaType.Premul))
@@ -585,7 +2059,10 @@ public static class AiChartImageRenderer
         cancellationToken.ThrowIfCancellationRequested();
         if (volumeTransform is not null && volumePanel is { } volume)
         {
-            DrawVolume(canvas, fill, palette, candles, volumeTransform, volume, bars, bodyWidth);
+            if (nativeVolume is { } native)
+                NativeIndicatorGeometryRenderer.DrawVolume(canvas, candles, volumeTransform, volume, native, cancellationToken);
+            else
+                DrawVolume(canvas, fill, palette, candles, volumeTransform, volume, bars, bodyWidth);
         }
 
         for (int i = 0; i < overlays.Count; i++)
@@ -596,40 +2073,78 @@ public static class AiChartImageRenderer
             }
         }
 
-        IPrimarySeriesRenderer primaryRenderer = SelectPrimaryRenderer(layoutOptions.SeriesType, resolvedBaseline);
-        primaryRenderer.Draw(
-            canvas,
-            new PrimarySeriesRenderContext
+        ChartType? typedType = request.TypedSeries?.Metadata.EffectiveParameters.ChartType;
+        IPrimarySeriesRenderer primaryRenderer = typedType is null or ChartType.Candlestick or ChartType.HeikinAshi or ChartType.Line or ChartType.Area
+            ? SelectPrimaryRenderer(layoutOptions.SeriesType, resolvedBaseline)
+            : TypedPrimarySeriesRenderer.Instance;
+        var primaryContext = new PrimarySeriesRenderContext
+        {
+            Candles = candles,
+            SeriesValues = seriesValues,
+            Bars = clipManualOhlcLog ? new ManualLogOhlcPaintBars(bars, candles, pricePanel, priceMin, priceMax) : bars,
+            Panel = pricePanel,
+            Transform = priceTransform,
+            Palette = palette,
+            FillPaint = fill,
+            BodyWidthPx = bodyWidth,
+            SeriesType = layoutOptions.SeriesType,
+            UseSubpixelX = useSubpixel,
+            ExplicitInvertedCandlestick = typedType == ChartType.Candlestick && presentation?.ExplicitPriceScale == PriceScaleType.Inverted,
+            ResolvedBaseline = resolvedBaseline,
+            BaselineOptions = layoutOptions.Baseline,
+            TypedSeries = request.TypedSeries,
+            CancellationToken = cancellationToken,
+        };
+        if (presentation?.Options.ManualBounds is not null)
+        {
+            canvas.Save();
+            try
             {
-                Candles = candles,
-                SeriesValues = seriesValues,
-                Bars = bars,
-                Panel = pricePanel,
-                Transform = priceTransform,
-                Palette = palette,
-                FillPaint = fill,
-                BodyWidthPx = bodyWidth,
-                SeriesType = layoutOptions.SeriesType,
-                UseSubpixelX = useSubpixel,
-                ResolvedBaseline = resolvedBaseline,
-                BaselineOptions = layoutOptions.Baseline,
-            });
+                canvas.ClipRect(new SKRect(layout.PlotLeftPx, pricePanel.TopPx, layout.PlotRightPx, pricePanel.BottomPx));
+                primaryRenderer.Draw(canvas, primaryContext);
+            }
+            finally
+            {
+                canvas.Restore();
+            }
+        }
+        else
+        {
+            primaryRenderer.Draw(canvas, primaryContext);
+        }
         cancellationToken.ThrowIfCancellationRequested();
 
         DrawLines(canvas, pricePanel, priceTransform, overlayLines, bars, useSubpixel);
-        IReadOnlyList<AiChartDrawingPlacement> placements = AiChartSavedDrawingRenderer.Draw(
-            canvas,
-            pricePanel,
-            priceTransform,
-            drawings,
-            palette.SavedDrawing.ToSKColor(),
-            cancellationToken);
+        if (nativeBlockPrice is { } block)
+            NativeIndicatorGeometryRenderer.DrawBlockPriceOverlay(canvas, priceTransform, pricePanel, block, cancellationToken);
+        IReadOnlyList<AiChartDrawingPlacement> placements;
+        if (savedObjects is null)
+        {
+            placements = AiChartSavedDrawingRenderer.Draw(
+                canvas,
+                pricePanel,
+                priceTransform,
+                drawings,
+                palette.SavedDrawing.ToSKColor(),
+                cancellationToken);
+        }
+        else
+        {
+            savedObjects.Report = AiChartSavedDrawingRenderer.DrawSavedStyles(
+                canvas, pricePanel, priceTransform, savedObjects.Request, cancellationToken);
+            placements = Array.Empty<AiChartDrawingPlacement>();
+        }
         DrawMarkers(canvas, palette, pricePanel, bars, markers);
 
         for (int i = 0; i < oscillatorPanels.Count; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             OscillatorPanel panel = oscillatorPanels[i];
+            if (nativeGranville is not null)
+            {
+                NativeIndicatorGeometryRenderer.DrawGranville(canvas, panel.Transform, panel.Rect, nativeGranville, cancellationToken);
+                continue;
+            }
             if (panel.Oscillator.HistogramValues is { } histogram)
             {
                 DrawHistogram(canvas, fill, palette, panel, histogram, bars, bodyWidth);
@@ -645,10 +2160,16 @@ public static class AiChartImageRenderer
 
         if (layout.IncludePriceAxis || layout.IncludeTimeAxis)
         {
-            DrawAxisLabels(canvas, palette, profile.TextPolicy, layout, priceTransform, volumePanel, volumeMax, oscillatorPanels, bars, dateIndices, standaloneKind: null);
+            DrawAxisLabels(canvas, palette, profile.TextPolicy, layout, priceTransform, volumePanel, volumeMax,
+                oscillatorPanels, bars, dateIndices, standaloneKind: null, resolvedPriceTicks, rawPercent,
+                nativeVolumeTransform: nativeVolume.HasValue ? volumeTransform : null);
         }
 
-        byte[] png = EncodeSurfaceToPng(surface);
+        if (clipManualOhlcLog || savedObjects is not null || nativeVolume.HasValue || nativeGranville is not null || nativeBlockPrice is not null)
+            cancellationToken.ThrowIfCancellationRequested();
+        byte[] png = encoder is null ? EncodeSurfaceToPng(surface) : encoder(surface);
+        if (clipManualOhlcLog || nativeVolume.HasValue || nativeGranville is not null || nativeBlockPrice is not null)
+            cancellationToken.ThrowIfCancellationRequested();
 
         var panels = new List<AiChartPanelInfo>(1 + (volumePanel.HasValue ? 1 : 0) + oscillatorPanels.Count)
         {
@@ -665,6 +2186,18 @@ public static class AiChartImageRenderer
             panels.Add(new AiChartPanelInfo(panel.Oscillator.Id, AiChartPanelKind.Oscillator, panel.Rect.TopPx, panel.Rect.BottomPx, panel.Min, panel.Max));
         }
 
+        ChartImageSeriesMetadata? typedMetadata = request.TypedSeries?.Metadata;
+        if (typedMetadata is not null)
+        {
+            var mapping = new ChartImageElementSource[bars.Count];
+            for (int i = 0; i < mapping.Length; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                mapping[i] = typedMetadata.Sources[i] with { XPx = bars[i].XPx, YPx = bars[i].CloseYPx };
+            }
+            typedMetadata = typedMetadata with { Sources = Array.AsReadOnly(mapping) };
+        }
+
         var axes = new AiChartAxes(
             priceMin,
             priceMax,
@@ -672,7 +2205,7 @@ public static class AiChartImageRenderer
             layout.PlotRightPx,
             pricePanel.TopPx,
             pricePanel.BottomPx,
-            AiChartPlotTransform.Snap(priceTransform.BarSpacingPx),
+            typedMetadata?.HasUniformX == false ? 0 : AiChartPlotTransform.Snap(priceTransform.BarSpacingPx),
             bars[0].XPx);
 
         return new AiChartImageResult(
@@ -687,7 +2220,65 @@ public static class AiChartImageRenderer
             drawings.Count > 0 ? placements : null,
             warnings,
             normalizationBaseClose,
-            resolvedBaseline);
+            resolvedBaseline,
+            typedMetadata);
+    }
+
+    private static (decimal Min, decimal Max) ValidateLogCloseValues(
+        ChartPresentationContract presentation, ReadOnlySpan<decimal> seriesValues, CancellationToken cancellationToken)
+    {
+        decimal min = decimal.MaxValue;
+        decimal max = decimal.MinValue;
+        decimal?[] scratch = ArrayPool<decimal?>.Shared.Rent(seriesValues.Length);
+        try
+        {
+            for (int i = 0; i < seriesValues.Length; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                decimal value = seriesValues[i];
+                scratch[i] = value;
+                min = Math.Min(min, value);
+                max = Math.Max(max, value);
+            }
+            presentation.ValidatePriceDomain(scratch.AsSpan(0, seriesValues.Length));
+        }
+        finally
+        {
+            ArrayPool<decimal?>.Shared.Return(scratch);
+        }
+
+        return (min, max);
+    }
+
+    private static (decimal Min, decimal Max) ResolveTypedAutoLogRange(
+        decimal sourceMin, decimal sourceMax, int heightPx, decimal? compactPaddingPercent)
+    {
+        double logMin = Math.Log((double)sourceMin);
+        double logMax = Math.Log((double)sourceMax);
+        if (!(logMax > logMin))
+        {
+            throw new ArgumentException("The automatic logarithmic price bounds must be positive, finite and ordered.");
+        }
+
+        // The compact edge fraction is measured against the final padded extent;
+        // retain its existing fraction of the unpadded span, not a new margin.
+        decimal paddingPx = AiChartImageStyle.PricePaddingPx;
+        if (compactPaddingPercent is { } percent)
+        {
+            decimal ratio = percent / 100m;
+            paddingPx = Math.Max(1, heightPx) * ratio / (1m - 2m * ratio);
+        }
+
+        (double minLog, double maxLog) = ApplyLogSpacePadding(
+            logMin, logMax, logMax - logMin, heightPx, paddingPx, paddingPx);
+        decimal? min = paddingPx == 0m ? sourceMin : IndicatorCalculationHelper.ToDecimalOrNull(Math.Exp(minLog));
+        decimal? max = paddingPx == 0m ? sourceMax : IndicatorCalculationHelper.ToDecimalOrNull(Math.Exp(maxLog));
+        if (min is not > 0m || max is not > 0m || max <= min)
+        {
+            throw new ArgumentException("The automatic logarithmic price bounds must be positive, finite and ordered.");
+        }
+
+        return (min.Value, max.Value);
     }
 
     private static AiChartImageResult RenderIndicatorOnly(
@@ -702,7 +2293,8 @@ public static class AiChartImageRenderer
         bool isCompact,
         bool useSubpixel,
         List<string>? warnings,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<SKSurface, byte[]>? encoder)
     {
         AiChartPanelRect primaryPanel = layout.PrimaryPanel;
         AiChartYAxisScaleMode scaleMode = layoutOptions.YAxisScaleMode ?? AiChartYAxisScaleMode.IndicatorAuto;
@@ -848,7 +2440,7 @@ public static class AiChartImageRenderer
             DrawAxisLabels(canvas, palette, profile.TextPolicy, layout, transform, volumePanel: null, volumeMax: 0m, Array.Empty<OscillatorPanel>(), bars, dateIndices, standaloneKind: tickKind);
         }
 
-        byte[] png = EncodeSurfaceToPng(surface);
+        byte[] png = encoder is null ? EncodeSurfaceToPng(surface) : encoder(surface);
 
         var panels = new List<AiChartPanelInfo>(1)
         {
@@ -1232,9 +2824,8 @@ public static class AiChartImageRenderer
     {
         using SKImage image = surface.Snapshot()
             ?? throw new InvalidOperationException("SkiaSharp could not snapshot the rendered image surface.");
-        using SKData data = image.Encode(SKEncodedImageFormat.Png, AiChartImageStyle.PngQuality)
+        return ChartImageEncodingService.TryEncode(image, ImageExportFormat.Png, AiChartImageStyle.PngQuality)
             ?? throw new InvalidOperationException("SkiaSharp could not encode the rendered image as PNG.");
-        return data.ToArray();
     }
 
     private static List<AiChartLegendEntry> BuildLegendEntries(
@@ -1393,23 +2984,75 @@ public static class AiChartImageRenderer
         return Math.Max(AiChartImageStyle.MinBodyWidthPx, width);
     }
 
-    private static List<AiChartBarPosition> Positions(IReadOnlyList<CandleData> candles, AiChartPlotTransform transform)
+    private static List<AiChartBarPosition> Positions(
+        IReadOnlyList<CandleData> candles, AiChartPlotTransform transform, bool unclampedLog = false)
     {
         var bars = new List<AiChartBarPosition>(candles.Count);
         for (int i = 0; i < candles.Count; i++)
         {
             CandleData c = candles[i];
             bars.Add(new AiChartBarPosition(
-                i,
-                c.Timestamp,
-                AiChartPlotTransform.Snap(transform.CenterXPx(i)),
-                AiChartPlotTransform.Snap(transform.YPx(c.Open)),
-                AiChartPlotTransform.Snap(transform.YPx(c.High)),
-                AiChartPlotTransform.Snap(transform.YPx(c.Low)),
-                AiChartPlotTransform.Snap(transform.YPx(c.Close))));
+                i, c.Timestamp, AiChartPlotTransform.Snap(transform.CenterXPx(i)),
+                Project(c.Open), Project(c.High), Project(c.Low), Project(c.Close)));
         }
 
         return bars;
+
+        double Project(decimal price) => AiChartPlotTransform.Snap(unclampedLog ? transform.UnclampedLogYPx(price) : transform.YPx(price));
+    }
+
+    /// <summary>Paint-only OHLC endpoints. The existing renderer reads one bar per position; this view retains no copies.</summary>
+    private sealed class ManualLogOhlcPaintBars(IReadOnlyList<AiChartBarPosition> raw, IReadOnlyList<CandleData> candles,
+        AiChartPanelRect panel, decimal min, decimal max) : IReadOnlyList<AiChartBarPosition>
+    {
+        // At least two pixels outside the hard clip, even for a one-pixel panel.
+        // This leaves no antialias footprint from the existing one-pixel stroke.
+        private readonly double _above = panel.TopPx - 2d * panel.HeightPx;
+        private readonly double _below = panel.BottomPx + 2d * panel.HeightPx;
+
+        public int Count => raw.Count;
+
+        public AiChartBarPosition this[int index]
+        {
+            get
+            {
+                var bar = raw[index];
+                var c = candles[index];
+                if (Inside(c.Open) && Inside(c.High) && Inside(c.Low) && Inside(c.Close))
+                    return bar;
+
+                double high, low;
+                if (c.High > max && c.Low > max)
+                    high = low = _above; // No intersection, including the stroke.
+                else if (c.High < min && c.Low < min)
+                    high = low = _below;
+                else
+                {
+                    high = StemEndpoint(c.High, bar.HighYPx);
+                    low = StemEndpoint(c.Low, bar.LowYPx);
+                }
+
+                return bar with
+                {
+                    OpenYPx = Tick(c.Open, bar.OpenYPx),
+                    HighYPx = high,
+                    LowYPx = low,
+                    CloseYPx = Tick(c.Close, bar.CloseYPx),
+                };
+            }
+        }
+
+        private bool Inside(decimal price) => price >= min && price <= max;
+        private double Tick(decimal price, double y) => price > max ? _above : price < min ? _below : y;
+        private double StemEndpoint(decimal price, double y) => price > max ? panel.TopPx : price < min ? panel.BottomPx : y;
+
+        public IEnumerator<AiChartBarPosition> GetEnumerator()
+        {
+            for (int i = 0; i < Count; i++)
+                yield return this[i];
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     private static List<AiChartBarPosition> PositionsFromSeries(
@@ -1452,7 +3095,8 @@ public static class AiChartImageRenderer
         ChartRenderPalette palette,
         AiChartLayout layout,
         IReadOnlyList<AiChartBarPosition> bars,
-        IReadOnlyList<int> dateIndices)
+        IReadOnlyList<int> dateIndices,
+        AiChartPlotTransform? comparisonDateTransform = null)
     {
         SKColor grid = palette.Grid.ToSKColor();
         SKColor border = palette.Border.ToSKColor();
@@ -1475,7 +3119,9 @@ public static class AiChartImageRenderer
         for (int i = 0; i < dateIndices.Count; i++)
         {
             int index = dateIndices[i];
-            FillRect(canvas, fill, AiChartPlotTransform.PixelOf(bars[index].XPx), top, AiChartImageStyle.GridWidthPx, bottom - top, grid);
+            double timeX = comparisonDateTransform is null
+                ? bars[index].XPx : AiChartPlotTransform.Snap(comparisonDateTransform.CenterXPx(index));
+            FillRect(canvas, fill, AiChartPlotTransform.PixelOf(timeX), top, AiChartImageStyle.GridWidthPx, bottom - top, grid);
         }
 
         for (int p = 0; p < layout.Panels.Count; p++)
@@ -1993,7 +3639,11 @@ public static class AiChartImageRenderer
         IReadOnlyList<OscillatorPanel> oscillatorPanels,
         IReadOnlyList<AiChartBarPosition> bars,
         IReadOnlyList<int> dateIndices,
-        AiChartPanelKind? standaloneKind)
+        AiChartPanelKind? standaloneKind,
+        scoped ReadOnlySpan<(int Row, decimal Value)> resolvedPriceTicks = default,
+        bool rawPercent = false,
+        AiChartPlotTransform? nativeVolumeTransform = null,
+        IReadOnlyList<DateOnly>? comparisonSessions = null)
     {
         float labelX = layout.PlotRightPx + AiChartImageStyle.AxisLabelOffsetPx;
         float baseline = AiChartImageStyle.FontSizePx * AiChartImageStyle.TextCentreRatio;
@@ -2020,11 +3670,12 @@ public static class AiChartImageRenderer
             {
                 for (int i = 0; i < AiChartImageStyle.PriceTickFractions.Count; i++)
                 {
-                    decimal fraction = AiChartImageStyle.PriceTickFractions[i];
-                    int row = TickRow(layout.PricePanel, fraction);
+                    var (row, value) = resolvedPriceTicks.IsEmpty
+                        ? ResolvePriceTick(layout.PricePanel, primaryTransform, i)
+                        : resolvedPriceTicks[i];
                     textPolicy.DrawText(
                         canvas,
-                        FormatPrice(primaryTransform.ValueAt(row + AiChartImageStyle.PixelCentreOffsetPx)),
+                        rawPercent ? value.ToString("+0.00;-0.00;0.00", CultureInfo.InvariantCulture) + "%" : FormatPrice(value),
                         labelX,
                         row + AiChartImageStyle.PixelCentreOffsetPx + baseline,
                         AiChartImageStyle.FontSizePx,
@@ -2039,7 +3690,8 @@ public static class AiChartImageRenderer
                         int row = TickRow(panel, fraction);
                         textPolicy.DrawText(
                             canvas,
-                            FormatVolume(volumeMax * fraction),
+                            FormatVolume(nativeVolumeTransform?.ValueAt(row + AiChartImageStyle.PixelCentreOffsetPx)
+                                ?? volumeMax * fraction),
                             labelX,
                             row + AiChartImageStyle.PixelCentreOffsetPx + baseline,
                             AiChartImageStyle.FontSizePx,
@@ -2072,13 +3724,16 @@ public static class AiChartImageRenderer
             for (int i = 0; i < dateIndices.Count; i++)
             {
                 int index = dateIndices[i];
-                string text = bars[index].Date.ToString(AiChartImageStyle.DateFormat, CultureInfo.InvariantCulture);
+                string text = comparisonSessions is null
+                    ? bars[index].Date.ToString(AiChartImageStyle.DateFormat, CultureInfo.InvariantCulture)
+                    : comparisonSessions[index].ToString(AiChartImageStyle.DateFormat, CultureInfo.InvariantCulture);
                 float width = textPolicy.MeasureText(text, AiChartImageStyle.FontSizePx);
                 float minX = AiChartImageStyle.DateLabelEdgePx;
                 float maxX = layout.WidthPx - width - AiChartImageStyle.DateLabelEdgePx;
                 float x = maxX < minX
                     ? minX
-                    : Math.Clamp((float)bars[index].XPx - (width / 2f), minX, maxX);
+                    : Math.Clamp((float)(comparisonSessions is null ? bars[index].XPx
+                        : AiChartPlotTransform.Snap(primaryTransform.CenterXPx(index))) - (width / 2f), minX, maxX);
                 textPolicy.DrawText(canvas, text, x, dateY, AiChartImageStyle.FontSizePx, textColor);
             }
         }
@@ -2104,6 +3759,12 @@ public static class AiChartImageRenderer
         }
 
         return indices;
+    }
+
+    private static (int Row, decimal Value) ResolvePriceTick(AiChartPanelRect panel, AiChartPlotTransform transform, int index)
+    {
+        int row = TickRow(panel, AiChartImageStyle.PriceTickFractions[index]);
+        return (row, transform.ValueAt(row + AiChartImageStyle.PixelCentreOffsetPx));
     }
 
     /// <summary>A price label: two decimals from 1 upward, four below 1 (the instrument's price unit).</summary>

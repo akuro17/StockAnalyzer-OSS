@@ -171,7 +171,8 @@ internal static class ChartExportCliRunner
                     writeGateway,
                     sanitizer,
                     services.GetRequiredService<IReadOnlyDrawingDocumentSource>(),
-                    services.GetRequiredService<IReadOnlyChartAppearanceSource>());
+                    services.GetRequiredService<IReadOnlyChartAppearanceSource>(),
+                    services.GetRequiredService<IResourceBudgetCoordinator>());
 
                 ChartExportBatchResult result;
                 try
@@ -304,7 +305,8 @@ internal static class ChartExportCliRunner
         }
 
         bool isUserSettings = ChartImageToolSupport.ParseStyle(options.Style, defaultUserSettings: true);
-        AiChartBackground? explicitBackground = ChartImageToolSupport.ParseBackground(options.Background, isUserSettings);
+        ChartBackgroundSpec? explicitBackgroundSpec = ChartImageToolSupport.ParseChartBackground(options.Background, isUserSettings);
+        AiChartBackground? explicitBackground = explicitBackgroundSpec?.ToAiChartBackground();
         AiChartPreset? preset = ChartImageToolSupport.ParsePreset(options.Preset);
         AiChartYAxisScaleMode? yAxisScaleMode = ChartImageToolSupport.ParseYAxisScaleMode(options.YAxisScaleMode);
 
@@ -378,7 +380,25 @@ internal static class ChartExportCliRunner
             overlayItems.Count,
             oscillatorItems.Count,
             options.ExportIndicatorsSeparately,
-            isBatchExport: true);
+            isBatchExport: true,
+            explicitBackgroundSpec: explicitBackgroundSpec);
+
+        JsonElement? typedParameters = null;
+        if (options.ChartParametersJson is { } json)
+        {
+            try
+            {
+                using JsonDocument document = JsonDocument.Parse(json);
+                typedParameters = document.RootElement.Clone();
+            }
+            catch (JsonException)
+            {
+                throw new ToolException(ToolErrorCodes.InvalidArgument, "--parameters must contain a JSON object.", ChartImageToolSupport.ParametersArgument);
+            }
+        }
+        ext = ChartImageToolSupport.ApplyTypedRequest(ext, options.ChartType, typedParameters, options.SeriesType is not null,
+            isUserSettings, options.ExplicitIncludeVolume, options.IncludeSavedDrawings, 0,
+            overlayItems.Count + oscillatorItems.Count, options.ExportIndicatorsSeparately);
 
         (ChartAppearanceThemeRequest themeRequest, bool effectiveIncludeHeader) = ChartImageToolSupport.ResolveStyleOptions(
             isUserSettings,
@@ -389,6 +409,7 @@ internal static class ChartExportCliRunner
 
         bool includeVolume = options.ExplicitIncludeVolume
             ?? (ext.SeriesType == AiChartPrimarySeriesType.None || ext.Preset == AiChartPreset.Sparkline ? false : options.IncludeVolume);
+        includeVolume = ChartImageToolSupport.ResolveTypedVolume(ext, includeVolume);
 
         int maxBars = McpLimitsContract.EffectiveMaxChartImageBars(limits);
         int defaultBars = ext.Preset == AiChartPreset.Sparkline
@@ -419,6 +440,14 @@ internal static class ChartExportCliRunner
             limits,
             ext.Preset,
             isUserSettings);
+
+        if (options.ComparisonSeries is { Count: > 0 } && options.ComparisonSeries.Count > 1 + limits.MaxComparisonTargets)
+        {
+            throw new ToolException(
+                ToolErrorCodes.LimitExceeded,
+                $"At most {1 + limits.MaxComparisonTargets} entries in comparison series.",
+                ChartImageToolSupport.ComparisonSeriesArgument);
+        }
 
         return new ChartExportBatchRequest(
             ExplicitSymbols: options.Symbols,
@@ -455,7 +484,9 @@ internal static class ChartExportCliRunner
             ExtensionOptions: ext,
             SkipUnchanged: options.SkipUnchanged,
             ExportIndicatorsSeparately: options.ExportIndicatorsSeparately,
-            FileNameSuffix: options.FileNameSuffix);
+            FileNameSuffix: options.FileNameSuffix,
+            ExplicitBackgroundSpec: explicitBackgroundSpec,
+            ComparisonSeries: options.ComparisonSeries);
     }
 
     private static bool TryParseIndicatorArray(

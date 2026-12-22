@@ -4,6 +4,7 @@ using SkiaSharp;
 using StockAnalyzer.Avalonia.Drawing;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Indicators;
+using StockAnalyzer.Core.Rendering;
 using StockAnalyzer.Core.Theme;
 using StockAnalyzer.Core.Utilities;
 
@@ -44,22 +45,6 @@ public sealed class DotChartRenderer : IChartRenderer, IDisposable
     }
 
     /// <summary>
-    /// Spacing margin factor to avoid adjacent dot collision (derived from diameter &lt; w with 10% safety margin: (1 - 0.10) / 2 = 0.45).
-    /// </summary>
-    private const float SpacingMarginFactor = ChartPrimitiveMath.DotSpacingMarginFactor;
-
-    /// <summary>
-    /// Minimum effective rendering radius, aligned with the system/UI minimum DotBaseRadius (0.5).
-    /// </summary>
-    private const float MinEffectiveRadius = ChartPrimitiveMath.DotMinEffectiveRadius;
-
-    /// <summary>
-    /// Scaling factor for Diamond shape (sqrt(pi / 2) ~ 1.2533) to equalize visual area (perceptual weight) with Circle.
-    /// Area(Diamond) = 2 * (r * 1.2533)^2 = 3.1416 * r^2 = Area(Circle).
-    /// </summary>
-    private const float DiamondScaleFactor = ChartPrimitiveMath.DotDiamondScaleFactor;
-
-    /// <summary>
     /// Bars of Heikin-Ashi history replayed before the first visible bar. The seed error of the recursion halves every bar,
     /// so 50 bars leave about 2^-50 (below 1e-15) of the seed difference.
     /// </summary>
@@ -86,7 +71,7 @@ public sealed class DotChartRenderer : IChartRenderer, IDisposable
     /// </summary>
     internal static float CalculateEffectiveRadius(float baseRadius, float candleWidth)
     {
-        return Math.Max(MinEffectiveRadius, Math.Min(baseRadius, candleWidth * SpacingMarginFactor));
+        return DotPrimaryGeometry.CalculateRadius(baseRadius, candleWidth);
     }
 
     /// <summary>
@@ -95,7 +80,7 @@ public sealed class DotChartRenderer : IChartRenderer, IDisposable
     /// </summary>
     internal static float CalculateDiamondRadius(float effectiveRadius)
     {
-        return effectiveRadius * DiamondScaleFactor;
+        return DotPrimaryGeometry.CalculateDiamondRadius(effectiveRadius);
     }
 
     /// <summary>
@@ -105,10 +90,7 @@ public sealed class DotChartRenderer : IChartRenderer, IDisposable
     /// </summary>
     internal static int EvaluateDirection(decimal currentPrice, decimal? previousPrice)
     {
-        if (!previousPrice.HasValue) return 0;
-        if (currentPrice > previousPrice.Value) return 1;
-        if (currentPrice < previousPrice.Value) return -1;
-        return 0;
+        return DotPrimaryGeometry.Direction(currentPrice, previousPrice);
     }
 
     public void Render(SKCanvas canvas, Rect chartArea, ChartDataSnapshot snapshot, IChartRenderConfig baseConfig)
@@ -203,22 +185,12 @@ public sealed class DotChartRenderer : IChartRenderer, IDisposable
                 continue;
             }
 
-            // Determine Color (Predicate Logic: Price-Change-Based with Neutral on true series start)
-            SKPaint paint;
-            if (prevPrice.HasValue)
+            SKPaint paint = EvaluateDirection(price, prevPrice) switch
             {
-                if (price > prevPrice.Value)
-                    paint = _upPaint;
-                else if (price < prevPrice.Value)
-                    paint = _downPaint;
-                else
-                    paint = _naturalPaint;
-            }
-            else
-            {
-                // True dataset start (StartIndex == 0, i == 0): momentum is undefined, assign neutral color
-                paint = _naturalPaint;
-            }
+                > 0 => _upPaint,
+                < 0 => _downPaint,
+                _ => _naturalPaint,
+            };
 
             // Update state for next candle
             prevPrice = price;
@@ -256,30 +228,24 @@ public sealed class DotChartRenderer : IChartRenderer, IDisposable
                 continue;
             }
 
-            switch (config.DotShape)
-            {
-                case DotShapeType.Circle:
-                    canvas.DrawCircle(centerX, centerY, effectiveRadius, paint);
-                    break;
+            DotPrimaryGeometry.Draw(new DotTarget(canvas, paint, _diamondPath), config.DotShape,
+                centerX, centerY, effectiveRadius, diameter, diamondR);
+        }
+    }
 
-                case DotShapeType.Square:
-                    canvas.DrawRect(centerX - effectiveRadius, centerY - effectiveRadius, diameter, diameter, paint);
-                    break;
-
-                case DotShapeType.Diamond:
-                    _diamondPath.Rewind();
-                    _diamondPath.MoveTo(centerX, centerY - diamondR);
-                    _diamondPath.LineTo(centerX + diamondR, centerY);
-                    _diamondPath.LineTo(centerX, centerY + diamondR);
-                    _diamondPath.LineTo(centerX - diamondR, centerY);
-                    _diamondPath.Close();
-                    canvas.DrawPath(_diamondPath, paint);
-                    break;
-
-                default:
-                    canvas.DrawCircle(centerX, centerY, effectiveRadius, paint);
-                    break;
-            }
+    private readonly struct DotTarget(SKCanvas canvas, SKPaint paint, SKPath diamondPath) : IDotPrimaryGeometryTarget
+    {
+        public void Circle(float x, float y, float radius) => canvas.DrawCircle(x, y, radius, paint);
+        public void Rectangle(float left, float top, float width, float height) => canvas.DrawRect(left, top, width, height, paint);
+        public void Diamond(float x, float y, float top, float right, float bottom, float left)
+        {
+            diamondPath.Rewind();
+            diamondPath.MoveTo(x, top);
+            diamondPath.LineTo(right, y);
+            diamondPath.LineTo(x, bottom);
+            diamondPath.LineTo(left, y);
+            diamondPath.Close();
+            canvas.DrawPath(diamondPath, paint);
         }
     }
 

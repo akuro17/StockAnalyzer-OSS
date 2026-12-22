@@ -28,3 +28,9 @@
 
 - `INVALID_ARGUMENT`: Wrong argument type/shape or a negative `previewCount`.
 - `LIMIT_EXCEEDED`: An integer `previewCount` greater than 20 or output exceeding the configured tool-result envelope limits.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/previewCount/description`: Leading symbols per handle (0..20). Default 5.

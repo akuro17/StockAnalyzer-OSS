@@ -3,7 +3,7 @@
 HTTP grammar: RFC 9110 sections 5.6.7 / 10.2.3, RFC 6585 section 4.
 Unknown Retry-After is deliberately a worker-lifetime latch, not a guessed delay.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import re
 import threading
 import time
@@ -127,6 +127,9 @@ class YahooCooldown:
         self._monotonic_ns = monotonic_ns or time.monotonic_ns
         self._lock = threading.Lock()
         self._deadline_ns = None
+        self._resume_utc = None
+        self._resume_anchor = None
+        self._resume_clock_unsafe = False
         self._lifetime_blocked = False
         self._pending_observations = 0
 
@@ -141,6 +144,7 @@ class YahooCooldown:
                 if self._monotonic_ns() < self._deadline_ns:
                     return COOLDOWN_MESSAGE
                 self._deadline_ns = None
+                self._resume_utc = None
             return None
 
     def observe_rate_limit(self, error=None):
@@ -168,6 +172,65 @@ class YahooCooldown:
             # A failed clock/observation cannot leave a pending reservation or admit work.
             return observed_utc, observed_ns, None
 
+    @staticmethod
+    def _resume_not_before(observation):
+        # The diagnostic uses the original UTC/monotonic pair; never resample or move admission.
+        if observation is None:
+            return None
+        observed_utc, observed_ns, deadline = observation
+        if deadline is None or type(observed_utc) is not datetime or observed_utc.tzinfo is not timezone.utc:
+            return None
+        seconds, remainder = divmod(deadline - observed_ns, NANOSECONDS_PER_SECOND)
+        try:
+            # Round the complete UTC instant upward to a whole second, including its fractional UTC origin.
+            instant = observed_utc + timedelta(seconds=seconds)
+            if remainder or instant.microsecond:
+                seconds_up, extra = divmod(instant.microsecond * NANOSECONDS_PER_MICROSECOND + remainder, NANOSECONDS_PER_SECOND)
+                instant = instant.replace(microsecond=0) + timedelta(seconds=seconds_up + bool(extra))
+            return instant
+        except OverflowError:
+            return None
+
+    def resume_diagnostic(self):
+        """Read only; no clock sampling or admission. This worker alone owns the recorded deadline."""
+        with self._lock:
+            if self._lifetime_blocked:
+                return "workerLifetime", None
+            if self._pending_observations or self._resume_utc is None:
+                return "unknown", None
+            return "until", self._resume_utc.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+    def _record_resume_observation(self, observation, deadline):
+        # A diagnostic failure must not change the existing monotonic gate. An
+        # unproven correlation cannot become safe merely because a finite deadline expired.
+        if self._resume_clock_unsafe:
+            return
+        observed_utc, observed_ns, _ = observation
+        if type(observed_utc) is not datetime or observed_utc.tzinfo is not timezone.utc:
+            self._resume_utc = None
+            self._resume_clock_unsafe = True
+            return
+        if self._resume_anchor is not None:
+            anchor_utc, anchor_ns = self._resume_anchor
+            if observed_ns < anchor_ns:
+                earlier_utc, earlier_ns = observed_utc, observed_ns
+                later_utc, later_ns = anchor_utc, anchor_ns
+            else:
+                earlier_utc, earlier_ns = anchor_utc, anchor_ns
+                later_utc, later_ns = observed_utc, observed_ns
+            delta = later_utc - earlier_utc
+            elapsed_utc_ns = ((delta.days * SECONDS_PER_DAY + delta.seconds) * NANOSECONDS_PER_SECOND
+                              + delta.microseconds * NANOSECONDS_PER_MICROSECOND)
+            # No newer, weaker wall-clock estimate may stand in for the retained
+            # monotonic deadline. Equal monotonic samples cannot order different UTC readings.
+            if elapsed_utc_ns < later_ns - earlier_ns or (later_ns == earlier_ns and elapsed_utc_ns != 0):
+                self._resume_utc = None
+                self._resume_clock_unsafe = True
+                return
+            observed_utc, observed_ns = later_utc, later_ns
+        self._resume_anchor = observed_utc, observed_ns
+        self._resume_utc = self._resume_not_before((observed_utc, observed_ns, deadline))
+
     def _finish_observation(self, observation):
         with self._lock:
             try:
@@ -175,7 +238,9 @@ class YahooCooldown:
                 if deadline is None:
                     self._lifetime_blocked = True
                 elif not self._lifetime_blocked:
-                    self._deadline_ns = max(self._deadline_ns or 0, deadline)
+                    deadline = max(self._deadline_ns or 0, deadline)
+                    self._record_resume_observation(observation, deadline)
+                    self._deadline_ns = deadline
                 return LIFETIME_MESSAGE if self._lifetime_blocked else OBSERVED_MESSAGE
             finally:
                 self._pending_observations -= 1

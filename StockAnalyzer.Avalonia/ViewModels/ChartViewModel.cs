@@ -74,6 +74,8 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     private long _drawingsBaseRevision;
     private Services.Drawing.DrawingDocumentSession? _syntheticDrawingSession;
     private bool _hasLeftSyntheticOwner;
+    private Core.Services.SymbolLookupSnapshot? _currentLookupSnapshot;
+    private bool _drawingsOwnerIsSynthetic;
     private readonly Dictionary<ChartDrawingContextType, List<DrawingLayerRecord>> _contextLayersStore = new();
     private ChartDrawingContextType _currentContextType = ChartDrawingContextType.Standard;
     private readonly IMessenger _messenger;
@@ -81,6 +83,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     private CancellationTokenSource? _loadCts; // Cancellation for timeframe switching
     private CancellationTokenSource? _chartUpdateCts;
     private int _chartUpdateId = 0;
+    private TypedChartExportGeneration? _typedBlockExportGeneration;
 
     private readonly Subject<ChartType> _displayModeSubject = new();
 
@@ -883,6 +886,9 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             ComparisonTargets.CollectionChanged -= OnComparisonTargetsChanged;
         }
 
+        SameAxisComparisonSeries.CollectionChanged -= OnSameAxisComparisonSeriesChanged;
+        SetSameAxisComparisonPrepared(null);
+
         _loadCts?.Cancel();
         _loadCts?.Dispose();
         _loadCts = null;
@@ -978,30 +984,67 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             }
         }
 
-        if (StockAnalyzer.Core.Helpers.SyntheticSymbolParser.TryParse(candidateSymbol, out var syntheticExpr))
+        Core.Services.SymbolLookupSnapshot? activeSnapshot = _currentLookupSnapshot ?? Core.Services.SymbolLookupSnapshotScope.Current;
+        bool isAmbiguous = Core.Services.SymbolLookupSnapshot.IsAmbiguousHyphenatedCandidate(candidateSymbol);
+        bool handledAsSynthetic = false;
+        if (isAmbiguous)
         {
-            if (!syntheticExpr.IsOperatorSupported)
+            if (activeSnapshot != null)
             {
-                _logger?.LogWarning("Unsupported operator in synthetic symbol: {Symbol}", candidateSymbol);
-                Symbol = _previousSymbol ?? StockAnalyzer.Core.ChartConstants.DefaultSymbol;
-                return;
-            }
-
-            if (!_isNormalizingSymbol && value != syntheticExpr.CanonicalExpression)
-            {
-                _isNormalizingSymbol = true;
-                try
+                Core.Services.SymbolClassification classified = activeSnapshot.Classify(candidateSymbol);
+                if (classified.IsSynthetic && classified.ParsedExpression is { } parsedExpr)
                 {
-                    Symbol = syntheticExpr.CanonicalExpression;
-                    return;
+                    handledAsSynthetic = true;
+                    if (!ApplySyntheticSymbolNormalization(value, candidateSymbol, parsedExpr))
+                    {
+                        return;
+                    }
                 }
-                finally
+                else if (classified.IsLiteral)
                 {
-                    _isNormalizingSymbol = false;
+                    if (!_isNormalizingSymbol && value != classified.CanonicalSymbol)
+                    {
+                        _isNormalizingSymbol = true;
+                        try
+                        {
+                            Symbol = classified.CanonicalSymbol;
+                            return;
+                        }
+                        finally
+                        {
+                            _isNormalizingSymbol = false;
+                        }
+                    }
+                }
+            }
+            else if (Core.Models.TickerSymbol.TryCanonicalizeNonSynthetic(candidateSymbol, out string literalCanonical))
+            {
+                // Snapshot not loaded yet: preserve literal canonical form without inserting spaces; LoadDataInternalAsync will classify authoritatively.
+                if (!_isNormalizingSymbol && value != literalCanonical)
+                {
+                    _isNormalizingSymbol = true;
+                    try
+                    {
+                        Symbol = literalCanonical;
+                        return;
+                    }
+                    finally
+                    {
+                        _isNormalizingSymbol = false;
+                    }
                 }
             }
         }
-        else
+        else if (StockAnalyzer.Core.Helpers.SyntheticSymbolParser.TryParse(candidateSymbol, out var syntheticExpr))
+        {
+            handledAsSynthetic = true;
+            if (!ApplySyntheticSymbolNormalization(value, candidateSymbol, syntheticExpr))
+            {
+                return;
+            }
+        }
+
+        if (!isAmbiguous && !handledAsSynthetic)
         {
             if (!StockAnalyzer.Core.Models.TickerSymbol.IsAcceptedSymbolFormat(candidateSymbol, StockAnalyzer.Core.Models.TickerSymbolLimits.ChartMaxLength))
             {
@@ -1051,6 +1094,12 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         // OnCandlesChanged but not this. Keeps a freshly opened / restored Seasonality Chart tab idle
         // until the user has actually chosen a symbol.
         _seasonalityChartDataSource?.SetActiveSymbol(value);
+
+        SyncSameAxisPrimarySymbol(value);
+        if (IsSameAxisComparisonEnabled && IsSupportedSameAxisChartType(ChartType))
+        {
+            _ = CalculateSameAxisComparisonDataAsync();
+        }
 
         if (!_applyingRlReplay) _ = LoadDataCommand.ExecuteAsync(null);
     }
@@ -1813,6 +1862,362 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     public StockAnalyzer.Core.Models.Export.ExportCrosshairAnchor? LastCrosshairAnchor { get; internal set; }
 
     private int _comparisonCalcId = 0;
+    private int _sameAxisComparisonCalcId = 0;
+    private bool _isSyncingSameAxisSeries = false;
+    private Core.Rendering.PreparedNormalizedComparison? _sameAxisComparisonPrepared;
+
+    [ObservableProperty]
+    private bool _isSameAxisComparisonEnabled;
+
+    public ObservableCollection<Core.Models.Settings.ComparisonSeriesSettingItem> SameAxisComparisonSeries { get; } = new();
+
+    [ObservableProperty]
+    private Core.Rendering.ChartNormalizationMode _sameAxisComparisonNormalization = Core.Rendering.ChartNormalizationMode.Index100;
+
+    internal Core.Rendering.PreparedNormalizedComparison? SameAxisComparisonPrepared => _sameAxisComparisonPrepared;
+
+    internal static bool IsSupportedSameAxisChartType(ChartType type) =>
+        Core.Rendering.ChartTypeRenderContract.AxisKind(type) == Core.Rendering.ChartRenderAxisKind.Time
+        && type != ChartType.RelativePerformance;
+
+    partial void OnIsSameAxisComparisonEnabledChanged(bool value)
+    {
+        if (value)
+        {
+            SyncSameAxisPrimarySymbol(Symbol);
+            if (!IsSupportedSameAxisChartType(ChartType))
+            {
+                SetSameAxisComparisonPrepared(null);
+                IndicatorSoftWarningText = "INCOMPATIBLE_AXIS_KIND: Same-axis comparison requires a time-domain chart type.";
+                HasIndicatorSoftWarning = true;
+            }
+            else
+            {
+                if (IndicatorSoftWarningText.StartsWith("INCOMPATIBLE_AXIS_KIND", StringComparison.Ordinal))
+                {
+                    ClearIndicatorSoftWarning();
+                }
+
+                _ = CalculateSameAxisComparisonDataAsync();
+            }
+        }
+        else
+        {
+            Interlocked.Increment(ref _sameAxisComparisonCalcId);
+            if (IndicatorSoftWarningText.StartsWith("INCOMPATIBLE_AXIS_KIND", StringComparison.Ordinal)
+                || IndicatorSoftWarningText.StartsWith("NO_COMPARABLE_SERIES", StringComparison.Ordinal))
+            {
+                ClearIndicatorSoftWarning();
+            }
+
+            SetSameAxisComparisonPrepared(null);
+        }
+
+        UpdateChartData();
+        RequestRender(RenderReason.DataChanged);
+    }
+
+    partial void OnSameAxisComparisonNormalizationChanged(Core.Rendering.ChartNormalizationMode value)
+    {
+        if (value is not (Core.Rendering.ChartNormalizationMode.Index100 or Core.Rendering.ChartNormalizationMode.PercentChange))
+        {
+            SameAxisComparisonNormalization = Core.Rendering.ChartNormalizationMode.Index100;
+            return;
+        }
+
+        if (IsSameAxisComparisonEnabled && IsSupportedSameAxisChartType(ChartType))
+        {
+            _ = CalculateSameAxisComparisonDataAsync();
+        }
+    }
+
+    [RelayCommand]
+    private void ToggleSameAxisComparison() => IsSameAxisComparisonEnabled = !IsSameAxisComparisonEnabled;
+
+    [RelayCommand]
+    private void SetSameAxisComparisonNormalization(Core.Rendering.ChartNormalizationMode mode)
+    {
+        if (mode is Core.Rendering.ChartNormalizationMode.Index100 or Core.Rendering.ChartNormalizationMode.PercentChange)
+        {
+            SameAxisComparisonNormalization = mode;
+        }
+    }
+
+    public void ConfigureSameAxisComparison(
+        bool enabled,
+        IReadOnlyList<Core.Models.Settings.ComparisonSeriesSettingItem>? series = null,
+        Core.Rendering.ChartNormalizationMode? normalization = null)
+    {
+        if (normalization is { } norm && norm is Core.Rendering.ChartNormalizationMode.Index100 or Core.Rendering.ChartNormalizationMode.PercentChange)
+        {
+            _sameAxisComparisonNormalization = norm;
+            OnPropertyChanged(nameof(SameAxisComparisonNormalization));
+        }
+
+        if (series != null)
+        {
+            _isSyncingSameAxisSeries = true;
+            try
+            {
+                SameAxisComparisonSeries.Clear();
+                foreach (var item in series)
+                {
+                    if (!string.IsNullOrWhiteSpace(item.Symbol))
+                    {
+                        SameAxisComparisonSeries.Add(new Core.Models.Settings.ComparisonSeriesSettingItem(
+                            item.Symbol.Trim().ToUpperInvariant(),
+                            item.ChartType));
+                    }
+                }
+            }
+            finally
+            {
+                _isSyncingSameAxisSeries = false;
+            }
+        }
+
+        SyncSameAxisPrimarySymbol(Symbol);
+        if (IsSameAxisComparisonEnabled == enabled)
+        {
+            OnIsSameAxisComparisonEnabledChanged(enabled);
+        }
+        else
+        {
+            IsSameAxisComparisonEnabled = enabled;
+        }
+    }
+
+    internal void SetSameAxisComparisonPrepared(Core.Rendering.PreparedNormalizedComparison? prepared)
+    {
+        var previous = Interlocked.Exchange(ref _sameAxisComparisonPrepared, prepared);
+        if (!ReferenceEquals(previous, prepared))
+        {
+            previous?.Dispose();
+        }
+    }
+
+    private void SyncSameAxisPrimarySymbol(string? symbol)
+    {
+        if (_isSyncingSameAxisSeries || string.IsNullOrWhiteSpace(symbol)) return;
+
+        Core.Services.SymbolLookupSnapshot? activeSnapshot = _currentLookupSnapshot ?? Core.Services.SymbolLookupSnapshotScope.Current;
+        string canonical = activeSnapshot != null
+            ? activeSnapshot.Classify(symbol.Trim()).CanonicalSymbol
+            : symbol.Trim().ToUpperInvariant();
+
+        _isSyncingSameAxisSeries = true;
+        try
+        {
+            if (SameAxisComparisonSeries.Count == 0)
+            {
+                ChartType primaryType = IsSupportedSameAxisChartType(ChartType) ? ChartType : ChartType.Candlestick;
+                SameAxisComparisonSeries.Add(new Core.Models.Settings.ComparisonSeriesSettingItem(canonical, primaryType));
+                return;
+            }
+
+            ChartType preservedPrimaryType = SameAxisComparisonSeries[0].ChartType;
+            SameAxisComparisonSeries[0] = new Core.Models.Settings.ComparisonSeriesSettingItem(canonical, preservedPrimaryType);
+            for (int i = SameAxisComparisonSeries.Count - 1; i >= 1; i--)
+            {
+                if (string.Equals(SameAxisComparisonSeries[i].Symbol, canonical, StringComparison.OrdinalIgnoreCase))
+                {
+                    SameAxisComparisonSeries.RemoveAt(i);
+                }
+            }
+        }
+        finally
+        {
+            _isSyncingSameAxisSeries = false;
+        }
+    }
+
+    private void OnSameAxisComparisonSeriesChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+    {
+        if (_isSyncingSameAxisSeries) return;
+        if (IsSameAxisComparisonEnabled && IsSupportedSameAxisChartType(ChartType))
+        {
+            _ = CalculateSameAxisComparisonDataAsync();
+        }
+    }
+
+    internal bool SetSameAxisComparisonDataFromMemory(
+        IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData>> candlesBySymbol,
+        IReadOnlyDictionary<string, string>? currencies = null,
+        DateOnly? windowStart = null,
+        DateOnly? windowEnd = null,
+        Core.Services.IResourceBudgetCoordinator? budgetCoordinator = null)
+    {
+        Interlocked.Increment(ref _sameAxisComparisonCalcId);
+        if (!IsSameAxisComparisonEnabled)
+        {
+            SetSameAxisComparisonPrepared(null);
+            return false;
+        }
+
+        if (!IsSupportedSameAxisChartType(ChartType))
+        {
+            SetSameAxisComparisonPrepared(null);
+            IndicatorSoftWarningText = "INCOMPATIBLE_AXIS_KIND: Same-axis comparison requires a time-domain chart type.";
+            HasIndicatorSoftWarning = true;
+            return false;
+        }
+
+        SyncSameAxisPrimarySymbol(Symbol);
+        if (SameAxisComparisonSeries.Count == 0)
+        {
+            SetSameAxisComparisonPrepared(null);
+            return false;
+        }
+
+        bool isSettingsMissing = _chartSettingsManager == null;
+        var chartSettings = _chartSettingsManager?.Current ?? new Core.Models.Settings.GlobalChartSettings();
+        var sources = System.Collections.Immutable.ImmutableArray.CreateBuilder<Core.Rendering.ComparisonRenderSource>(SameAxisComparisonSeries.Count);
+
+        for (int i = 0; i < SameAxisComparisonSeries.Count; i++)
+        {
+            var entry = SameAxisComparisonSeries[i];
+            if (Core.Rendering.ChartTypeRenderContract.AxisKind(entry.ChartType) != Core.Rendering.ChartRenderAxisKind.Time
+                || entry.ChartType == ChartType.RelativePerformance)
+            {
+                SetSameAxisComparisonPrepared(null);
+                IndicatorSoftWarningText = $"INCOMPATIBLE_AXIS_KIND: Member '{entry.Symbol}' chartType '{entry.ChartType}' is incompatible with same-axis comparison.";
+                HasIndicatorSoftWarning = true;
+                return false;
+            }
+
+            var spec = Core.Rendering.ChartTypeRenderContract.Resolve(entry.ChartType, null, chartSettings, isSettingsMissing);
+            IReadOnlyList<CoreCandleData> bars = candlesBySymbol.TryGetValue(entry.Symbol, out var found) ? found : Array.Empty<CoreCandleData>();
+            var obsBuilder = System.Collections.Immutable.ImmutableArray.CreateBuilder<Core.Models.ComparisonObservation>(bars.Count);
+            for (int b = 0; b < bars.Count; b++)
+            {
+                var c = bars[b];
+                obsBuilder.Add(new Core.Models.ComparisonObservation(DateOnly.FromDateTime(c.Timestamp), new Core.Models.CandleData(c.Timestamp, c.Open, c.High, c.Low, c.Close, c.Volume)));
+            }
+
+            string currency = currencies != null && currencies.TryGetValue(entry.Symbol, out var cur) ? cur : string.Empty;
+            sources.Add(new Core.Rendering.ComparisonRenderSource(entry.Symbol, spec, currency, obsBuilder.MoveToImmutable()));
+        }
+
+        using var fallbackBudget = budgetCoordinator == null ? new Core.Services.ResourceBudgetCoordinator() : null;
+        var budget = budgetCoordinator ?? fallbackBudget!;
+        var prepared = Core.Rendering.ComparisonRenderContract.Prepare(
+            sources.MoveToImmutable(),
+            windowStart,
+            windowEnd,
+            budget,
+            SameAxisComparisonNormalization);
+
+        if (prepared.ErrorCode != null)
+        {
+            string err = prepared.ErrorCode;
+            prepared.Dispose();
+            SetSameAxisComparisonPrepared(null);
+            IndicatorSoftWarningText = $"{err}: No comparable series have a positive prior-observation basis.";
+            HasIndicatorSoftWarning = true;
+            return false;
+        }
+
+        if (IndicatorSoftWarningText.StartsWith("INCOMPATIBLE_AXIS_KIND", StringComparison.Ordinal)
+            || IndicatorSoftWarningText.StartsWith("NO_COMPARABLE_SERIES", StringComparison.Ordinal))
+        {
+            ClearIndicatorSoftWarning();
+        }
+
+        SetSameAxisComparisonPrepared(prepared);
+        return true;
+    }
+
+    private Task CalculateSameAxisComparisonDataAsync()
+    {
+        var currentId = Interlocked.Increment(ref _sameAxisComparisonCalcId);
+        if (!IsSameAxisComparisonEnabled || !IsSupportedSameAxisChartType(ChartType))
+        {
+            return Task.CompletedTask;
+        }
+
+        SyncSameAxisPrimarySymbol(Symbol);
+        var entries = SameAxisComparisonSeries.ToArray();
+        if (entries.Length == 0 || _dataService == null)
+        {
+            return Task.CompletedTask;
+        }
+
+        var tf = SelectedTimeFrame.ToCoreTimeFrame();
+        var candleCount = MaxCandleCount;
+        var primarySymbol = Symbol;
+        var primaryCandlesSnapshot = Candles;
+        var dataService = _dataService;
+        var marketDataProvider = _marketDataProvider;
+        var dispatcher = _dispatcherService;
+        var norm = SameAxisComparisonNormalization;
+        var chartSettings = _chartSettingsManager?.Current ?? new Core.Models.Settings.GlobalChartSettings();
+
+        return Task.Run(async () =>
+        {
+            try
+            {
+                var candlesBySymbol = new Dictionary<string, IReadOnlyList<CoreCandleData>>(StringComparer.OrdinalIgnoreCase);
+                var currencies = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < entries.Length; i++)
+                {
+                    string sym = entries[i].Symbol;
+                    IReadOnlyList<CoreCandleData> raw;
+                    if (i == 0 && string.Equals(sym, primarySymbol, StringComparison.OrdinalIgnoreCase) && primaryCandlesSnapshot is { Count: > 0 })
+                    {
+                        raw = primaryCandlesSnapshot;
+                    }
+                    else
+                    {
+                        var loaded = await dataService.LoadCandlesAsync(sym, tf, candleCount).ConfigureAwait(false);
+                        if (loaded is { Count: > 0 })
+                        {
+                            var converted = new CoreCandleData[loaded.Count];
+                            for (int b = 0; b < loaded.Count; b++)
+                            {
+                                var c = loaded[b];
+                                converted[b] = new CoreCandleData(c.Timestamp, c.Open, c.High, c.Low, c.Close, c.Volume);
+                            }
+                            raw = converted;
+                        }
+                        else
+                        {
+                            raw = Array.Empty<CoreCandleData>();
+                        }
+                    }
+
+                    candlesBySymbol[sym] = raw;
+
+                    if (marketDataProvider != null)
+                    {
+                        try
+                        {
+                            var meta = await marketDataProvider.GetMetadataAsync(sym).ConfigureAwait(false);
+                            if (!string.IsNullOrWhiteSpace(meta.Currency))
+                            {
+                                currencies[sym] = meta.Currency;
+                            }
+                        }
+                        catch
+                        {
+                            // Optional currency display metadata.
+                        }
+                    }
+                }
+
+                dispatcher.Post(() =>
+                {
+                    if (_isDisposed || currentId != _sameAxisComparisonCalcId || !IsSameAxisComparisonEnabled || !IsSupportedSameAxisChartType(ChartType)) return;
+                    SetSameAxisComparisonDataFromMemory(candlesBySymbol, currencies);
+                    UpdateChartData();
+                    RequestRender(RenderReason.DataChanged);
+                });
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger?.LogDebug(ex, "Same-axis comparison calculation failed.");
+            }
+        });
+    }
 
     private void CalculateComparisonDataAsync()
     {
@@ -2620,6 +3025,44 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     /// <summary>
     /// Re-binds or initializes the drawing coordinator for the active symbol and timeframe.
     /// </summary>
+    private bool IsSymbolSynthetic(string? symbol)
+    {
+        if (string.IsNullOrWhiteSpace(symbol)) return false;
+        Core.Services.SymbolLookupSnapshot? snapshot = _currentLookupSnapshot ?? Core.Services.SymbolLookupSnapshotScope.Current;
+        if (snapshot is not null)
+        {
+            return snapshot.Classify(symbol).IsSynthetic;
+        }
+
+        return StockAnalyzer.Core.Helpers.SyntheticSymbolParser.IsSyntheticExpression(symbol);
+    }
+
+    private bool ApplySyntheticSymbolNormalization(string originalValue, string candidateSymbol, StockAnalyzer.Core.Models.SyntheticSymbolExpression syntheticExpr)
+    {
+        if (!syntheticExpr.IsOperatorSupported)
+        {
+            _logger?.LogWarning("Unsupported operator in synthetic symbol: {Symbol}", candidateSymbol);
+            Symbol = _previousSymbol ?? StockAnalyzer.Core.ChartConstants.DefaultSymbol;
+            return false;
+        }
+
+        if (!_isNormalizingSymbol && originalValue != syntheticExpr.CanonicalExpression)
+        {
+            _isNormalizingSymbol = true;
+            try
+            {
+                Symbol = syntheticExpr.CanonicalExpression;
+                return false;
+            }
+            finally
+            {
+                _isNormalizingSymbol = false;
+            }
+        }
+
+        return true;
+    }
+
     public void UpdateDrawingCoordinator()
     {
         _drawingEditCoordinator?.Dispose();
@@ -2628,7 +3071,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         if (string.IsNullOrWhiteSpace(Symbol)) return;
 
         var key = new DrawingDocumentKey(Symbol, SelectedTimeFrame);
-        bool isSynthetic = StockAnalyzer.Core.Helpers.SyntheticSymbolParser.IsSyntheticExpression(Symbol);
+        bool isSynthetic = IsSymbolSynthetic(Symbol);
         Services.Drawing.DrawingDocumentSession session;
         if (isSynthetic)
         {
@@ -2670,7 +3113,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     public void PersistCurrentDrawings()
     {
         if (_drawingRepository == null || _drawingsOwnerSymbol == null) return;
-        if (StockAnalyzer.Core.Helpers.SyntheticSymbolParser.IsSyntheticExpression(_drawingsOwnerSymbol)) return;
+        if (_drawingsOwnerIsSynthetic) return;
         var snapshot = ObjectManager.GetSnapshot();
         if (!ShouldPersistDrawingsSnapshot(snapshot)) return;
 
@@ -2699,7 +3142,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
     private bool IsDrawingsStale() =>
         _drawingRepository != null && _drawingsOwnerSymbol != null &&
-        !StockAnalyzer.Core.Helpers.SyntheticSymbolParser.IsSyntheticExpression(_drawingsOwnerSymbol) &&
+        !_drawingsOwnerIsSynthetic &&
         _drawingRepository.GetRevision(_drawingsOwnerSymbol, _drawingsOwnerTimeFrame) != _drawingsBaseRevision;
 
     private Services.Drawing.ChartDrawingPayload BuildDrawingsPayload(Dictionary<ChartDrawingContextType, List<IChartObject>> snapshot)
@@ -2791,7 +3234,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     public void FlushPendingDrawings()
     {
         if (_drawingRepository == null || _drawingsOwnerSymbol == null) return;
-        if (StockAnalyzer.Core.Helpers.SyntheticSymbolParser.IsSyntheticExpression(_drawingsOwnerSymbol)) return;
+        if (_drawingsOwnerIsSynthetic) return;
         if (IsDrawingsStale()) return; // holds no unsaved edits; must not overwrite the newer file
         var snapshot = ObjectManager.GetSnapshot();
         if (!ShouldPersistDrawingsSnapshot(snapshot)) return;
@@ -2900,7 +3343,10 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
         Indicators.CollectionChanged += OnIndicatorsCollectionChanged;
         ComparisonTargets.CollectionChanged += OnComparisonTargetsChanged;
+        SameAxisComparisonSeries.CollectionChanged += OnSameAxisComparisonSeriesChanged;
         _themeManager.PropertyChanged += OnThemeManagerPropertyChanged;
+
+        ApplyGlobalSameAxisSettings(_chartSettingsManager.Current);
 
         UpdateColorsFromTheme();
         UpdateColorsFromSettings(); // Settings override theme defaults
@@ -3040,6 +3486,9 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         ComparisonZScorePeriod = s.ComparisonZScorePeriod;
         ShowTickerInsteadOfValue = s.ShowTickerInsteadOfValue;
 
+        // --- Opt-in Same-Axis Comparison ---
+        ApplyGlobalSameAxisSettings(s);
+
         // --- Interaction ---
         ShowFloatingTooltip = s.ShowFloatingTooltip;
 
@@ -3054,6 +3503,32 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         // --- Generic / Other ---
         GhostProjectionFontSize = s.GhostProjectionFontSize;
         ShowGhostLabelsOnHoverOnly = s.ShowGhostLabelsOnHoverOnly;
+    }
+
+    private void ApplyGlobalSameAxisSettings(Core.Models.Settings.GlobalChartSettings s)
+    {
+        _isSyncingSameAxisSeries = true;
+        try
+        {
+            SameAxisComparisonSeries.Clear();
+            foreach (var item in s.ComparisonSeries)
+            {
+                if (!string.IsNullOrWhiteSpace(item.Symbol))
+                {
+                    SameAxisComparisonSeries.Add(new Core.Models.Settings.ComparisonSeriesSettingItem(item.Symbol, item.ChartType));
+                }
+            }
+        }
+        finally
+        {
+            _isSyncingSameAxisSeries = false;
+        }
+
+        SameAxisComparisonNormalization = s.ComparisonNormalization is Core.Rendering.ChartNormalizationMode.Index100 or Core.Rendering.ChartNormalizationMode.PercentChange
+            ? s.ComparisonNormalization
+            : Core.Rendering.ChartNormalizationMode.Index100;
+        IsSameAxisComparisonEnabled = s.UseSameAxisComparison;
+        SyncSameAxisPrimarySymbol(Symbol);
     }
 
     private void UpdateColorsFromSettings()
@@ -3194,7 +3669,10 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
         Indicators.CollectionChanged += OnIndicatorsCollectionChanged;
         ComparisonTargets.CollectionChanged += OnComparisonTargetsChanged;
+        SameAxisComparisonSeries.CollectionChanged += OnSameAxisComparisonSeriesChanged;
         _themeManager.PropertyChanged += OnThemeManagerPropertyChanged;
+
+        ApplyGlobalSameAxisSettings(_chartSettingsManager.Current);
         _chartSettingsManager.SettingsChanged += OnGlobalSettingsChanged;
         if (_performanceProfileService != null)
         {
@@ -3345,18 +3823,56 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
             IsLoading = true;
 
+            Core.Services.SymbolLookupSnapshot? lookupSnapshot = null;
+            if (_marketDataProvider != null)
+            {
+                try
+                {
+                    var availableTickers = await _marketDataProvider.GetAvailableTickersAsync();
+                    if (availableTickers != null)
+                    {
+                        lookupSnapshot = new Core.Services.SymbolLookupSnapshot(availableTickers);
+                        _currentLookupSnapshot = lookupSnapshot;
+                        (_drawingRepository as Services.Drawing.ChartDrawingRepository)?.SetLookupSnapshot(lookupSnapshot);
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger?.LogDebug(ex, "Failed to load symbol lookup snapshot during chart load.");
+                }
+            }
+            else if (AvailableTickers.Count > 0)
+            {
+                lookupSnapshot = new Core.Services.SymbolLookupSnapshot(AvailableTickers);
+                _currentLookupSnapshot = lookupSnapshot;
+                (_drawingRepository as Services.Drawing.ChartDrawingRepository)?.SetLookupSnapshot(lookupSnapshot);
+            }
+
+            lookupSnapshot ??= _currentLookupSnapshot;
+            using IDisposable? snapshotScope = lookupSnapshot is not null
+                ? Core.Services.SymbolLookupSnapshotScope.Enter(lookupSnapshot)
+                : null;
+
+            Core.Services.SymbolClassification incomingClassification = lookupSnapshot is not null
+                ? lookupSnapshot.Classify(Symbol)
+                : (StockAnalyzer.Core.Helpers.SyntheticSymbolParser.TryParse(Symbol, out var fallbackExpr)
+                    ? new Core.Services.SymbolClassification(Core.Services.SymbolClassificationKind.Synthetic, fallbackExpr.CanonicalExpression, fallbackExpr)
+                    : new Core.Services.SymbolClassification(Core.Services.SymbolClassificationKind.LiteralStored, Symbol, null));
+
             // --- LIFECYCLE MANAGEMENT: PERSIST DRAWINGS PER SYMBOL+TIMEFRAME ON LOAD ---
             // When loading new data (symbol/timeframe change or refresh), the drawings belonging to
             // the previously-displayed symbol+timeframe are saved (Day/Week/Monthly are independent
             // sets, per drawing persistence design), all in-memory contexts are cleared, and any
             // drawings previously saved for the new symbol+timeframe are restored.
-            bool isOutgoingSynthetic = _drawingsOwnerSymbol != null &&
-                StockAnalyzer.Core.Helpers.SyntheticSymbolParser.IsSyntheticExpression(_drawingsOwnerSymbol);
-            bool isIncomingSynthetic = StockAnalyzer.Core.Helpers.SyntheticSymbolParser.IsSyntheticExpression(Symbol);
+            bool isOutgoingSynthetic = _drawingsOwnerSymbol != null && _drawingsOwnerIsSynthetic;
+            bool isIncomingSynthetic = incomingClassification.IsSynthetic;
+            string effectiveOwnerSymbol = incomingClassification.Kind != Core.Services.SymbolClassificationKind.Unresolved
+                ? incomingClassification.CanonicalSymbol
+                : Symbol;
             bool isSameSyntheticOwner = isIncomingSynthetic &&
                 !_hasLeftSyntheticOwner &&
                 _drawingsOwnerSymbol != null &&
-                string.Equals(_drawingsOwnerSymbol, Symbol, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(_drawingsOwnerSymbol, effectiveOwnerSymbol, StringComparison.OrdinalIgnoreCase) &&
                 _drawingsOwnerTimeFrame == SelectedTimeFrame;
 
             if (_drawingRepository != null && _drawingsOwnerSymbol != null && !isOutgoingSynthetic)
@@ -3375,9 +3891,10 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
             if (!isSameSyntheticOwner)
             {
-                ReloadDrawingsFromRepository(Symbol, SelectedTimeFrame);
+                ReloadDrawingsFromRepository(effectiveOwnerSymbol, SelectedTimeFrame);
 
-                _drawingsOwnerSymbol = Symbol;
+                _drawingsOwnerSymbol = effectiveOwnerSymbol;
+                _drawingsOwnerIsSynthetic = isIncomingSynthetic;
                 _drawingsOwnerTimeFrame = SelectedTimeFrame;
                 _hasLeftSyntheticOwner = false;
                 UpdateDrawingCoordinator();
@@ -3393,7 +3910,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
             if (forceRefresh)
             {
-                _timeFrameManager?.InvalidateCache(Symbol);
+                _timeFrameManager?.InvalidateCache(Symbol, lookupSnapshot);
             }
 
             var tf = SelectedTimeFrame.ToCoreTimeFrame();
@@ -3408,8 +3925,20 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             int fetchCount = MaxCandleCount + requiredLookback;
 
             var data = _timeFrameManager != null
-                ? await Task.Run(() => _timeFrameManager.GetCandlesAsync(Symbol, tf, fetchCount, token), token)
-                : await Task.Run(() => _dataService.LoadCandlesAsync(Symbol, tf, fetchCount), token);
+                ? await Task.Run(() =>
+                {
+                    using IDisposable? bgScope = lookupSnapshot is not null
+                        ? Core.Services.SymbolLookupSnapshotScope.Enter(lookupSnapshot)
+                        : null;
+                    return _timeFrameManager.GetCandlesAsync(Symbol, tf, fetchCount, token);
+                }, token)
+                : await Task.Run(() =>
+                {
+                    using IDisposable? bgScope = lookupSnapshot is not null
+                        ? Core.Services.SymbolLookupSnapshotScope.Enter(lookupSnapshot)
+                        : null;
+                    return _dataService.LoadCandlesAsync(Symbol, tf, fetchCount);
+                }, token);
 
             token.ThrowIfCancellationRequested();
 
@@ -3445,7 +3974,9 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                 // Clear stale indicators immediately to prevent ghosting, and BEFORE the candles are published: the change notification of Candles rebuilds the snapshot, and the
                 // future offset of the chart is derived from the length of the indicator series against the candle count, which is meaningless for the results of the previous symbol.
                 vm.IndicatorResults = null;
-                vm.Candles = candles;
+                // This array was allocated, filled and transferred by this load; no writer revisits it.
+                // Publish read-only ownership without a second history allocation.
+                vm.Candles = System.Runtime.InteropServices.ImmutableCollectionsMarshal.AsImmutableArray(candles);
                 vm.DataRevision++;
                 vm.MonitoringObservationTask = vm.StartRefreshMonitoring(symbol, timeframe, candles, loadToken);
                 var predictionRequestId = vm._predictionRequestId;
@@ -3684,6 +4215,26 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             CalculateComparisonDataAsync();
         }
 
+        if (IsSameAxisComparisonEnabled)
+        {
+            if (!IsSupportedSameAxisChartType(value))
+            {
+                Interlocked.Increment(ref _sameAxisComparisonCalcId);
+                SetSameAxisComparisonPrepared(null);
+                IndicatorSoftWarningText = "INCOMPATIBLE_AXIS_KIND: Same-axis comparison requires a time-domain chart type.";
+                HasIndicatorSoftWarning = true;
+            }
+            else
+            {
+                if (IndicatorSoftWarningText.StartsWith("INCOMPATIBLE_AXIS_KIND", StringComparison.Ordinal))
+                {
+                    ClearIndicatorSoftWarning();
+                }
+
+                _ = CalculateSameAxisComparisonDataAsync();
+            }
+        }
+
         if (value == ChartType.Renko || value == ChartType.Kagi || value == ChartType.PointAndFigure || value == ChartType.ThreeLineBreak)
         {
             UpdateChartData();
@@ -3734,6 +4285,16 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         }
     }
 
+    internal TypedChartExportGeneration? GetTypedBlockExportGeneration(ChartType expectedType,
+        StockAnalyzer.ZeroAllocation.ChartSegmentAdapter? adapter)
+    {
+        var generation = _typedBlockExportGeneration;
+        return !_isDisposed && generation is not null && generation.Generation == _chartUpdateId
+            && generation.Spec.ChartType == expectedType
+            && ReferenceEquals(generation.SourceIdentity, Candles)
+            && ReferenceEquals(generation.Adapter, adapter) ? generation : null;
+    }
+
     private void UpdateChartData()
     {
         var currentId = Interlocked.Increment(ref _chartUpdateId);
@@ -3750,6 +4311,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
         if (candles == null || candles.Count == 0 || strategyFactory == null)
         {
+            _typedBlockExportGeneration = null;
             KagiDataAdapter = null;
             RenkoDataAdapter = null;
             PnfDataAdapter = null;
@@ -3771,12 +4333,41 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                 // Since this is a Minimal Fix, we'll assume Build is safe or handle it if it fails.
                 var parameters = StockAnalyzer.Avalonia.Services.ChartParameterBuilder.Build(chartType, this);
 
+                // Record the accepted source generation, but do not duplicate a history for an unopened export.
                 var result = strategy.Calculate(candles, parameters);
+                token.ThrowIfCancellationRequested();
+                var typed = result.Adapter is ChartSegmentAdapter adapter
+                    ? new TypedChartExportGeneration(
+                        new StockAnalyzer.Core.Rendering.ResolvedChartRenderSpec(
+                            chartType, StockAnalyzer.Core.Rendering.ChartRenderAxisKind.Index,
+                            Sizing: new(parameters.Mode, parameters.ManualSize, parameters.Percentage,
+                                parameters.AtrPeriod, parameters.AtrMultiplier, (ChartRoundingMode)parameters.RoundingMode,
+                                (AutoFallbackMode)parameters.FallbackMode),
+                            Reversal: chartType == ChartType.Renko ? parameters.RenkoReversal
+                                : chartType == ChartType.PointAndFigure ? parameters.PnfReversal : null,
+                            ParameterOrigin: "GuiSnapshot"),
+                        candles)
+                    {
+                        Generation = currentId,
+                        EffectiveSize = result.EffectiveSize,
+                        StrategyParameters = parameters,
+                        Adapter = adapter,
+                        SourceIdentity = candles,
+                        Lifetime = token,
+                        SourceOwner = this,
+                        CanPublish = () => !_isDisposed && !token.IsCancellationRequested
+                            && ChartType == chartType && ReferenceEquals(Candles, candles),
+                    }
+                    : null;
 
-                dispatcher.Post<(ChartViewModel vm, int id, ChartStrategyResult result)>(static (state) =>
+                dispatcher.Post<(ChartViewModel vm, int id, ChartStrategyResult result, TypedChartExportGeneration? typed,
+                    ChartType chartType, IReadOnlyList<CoreCandleData> source, CancellationToken token)>(static (state) =>
                 {
-                    var (vm, id, res) = state;
-                    if (vm._isDisposed || id != vm._chartUpdateId) return;
+                    var (vm, id, res, generation, calculatedType, source, calculationToken) = state;
+                    if (vm._isDisposed || id != vm._chartUpdateId || calculationToken.IsCancellationRequested
+                        || vm.ChartType != calculatedType || !ReferenceEquals(vm.Candles, source)) return;
+
+                    vm._typedBlockExportGeneration = generation;
 
                     // Update type-specific adapters
                     if (vm.ChartType == ChartType.Kagi)
@@ -3809,7 +4400,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                     }
 
                     vm.RequestRender(RenderReason.DataChanged);
-                }, (this, currentId, result));
+                }, (this, currentId, result, typed, chartType, candles, token));
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)

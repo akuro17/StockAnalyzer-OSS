@@ -43,3 +43,14 @@ Detects technical divergences between price swings and an indicator (e.g. RSI, M
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
 - `UNKNOWN_INDICATOR`: Unknown indicator type name; check sa_get_capabilities.
 - `UNSUPPORTED_TIMEFRAME`: Requested timeFrame is not supported for stored bars or this tool.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/indicator/description`: Indicator type to compare price against for divergence (e.g. RSI, MACD, Stochastics). Default RSI.
+- `/inputSchema/properties/indicatorParameters/description`: Optional parameters for the divergence indicator (e.g. {"Period": 14}).
+- `/inputSchema/properties/pivotOrder/description`: Number of bars on each side to confirm a swing high/low (2..50). Default 5.
+- `/inputSchema/properties/shortMaPeriod/description`: Short-term moving average period for GC/DC (1..200). Default 25.
+- `/inputSchema/properties/longMaPeriod/description`: Long-term moving average period for GC/DC (2..500). Default 75.
+- `/inputSchema/properties/maxEvents/description`: Most events to return. Default and maximum 200.

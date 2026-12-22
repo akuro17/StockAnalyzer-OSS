@@ -2,6 +2,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using StockAnalyzer.Core.Models.Notes;
+using StockAnalyzer.Core.Services.Notes;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -24,8 +27,11 @@ public sealed class ParquetMetadataUnknownColumnPreservationTests : IDisposable
     private readonly ParquetMarketDataProvider? _previousRepoProvider = UserStrategyMetadataRepository.MarketDataProvider;
     private readonly string? _previousSignalsDir = UserStrategyMetadataRepository.SignalBundlesDirectory;
 
-    public ParquetMetadataUnknownColumnPreservationTests()
+    private readonly Xunit.Abstractions.ITestOutputHelper _output;
+
+    public ParquetMetadataUnknownColumnPreservationTests(Xunit.Abstractions.ITestOutputHelper output)
     {
+        _output = output;
         _dailyDir = Path.Combine(_root, "Daily");
         _metadataDir = Path.Combine(_root, "Metadata");
         Directory.CreateDirectory(_dailyDir);
@@ -45,6 +51,8 @@ public sealed class ParquetMetadataUnknownColumnPreservationTests : IDisposable
         var settings = Options.Create(new MarketDataSettings
         {
             DailyDataPath = _dailyDir,
+            WeeklyDataPath = Path.Combine(_root, "Weekly"),
+            MonthlyDataPath = Path.Combine(_root, "Monthly"),
             MetadataPath = _metadataDir,
             TickerListPath = Path.Combine(_root, "tickers.json"),
         });
@@ -98,6 +106,260 @@ public sealed class ParquetMetadataUnknownColumnPreservationTests : IDisposable
         }
 
         return (types, values, rowCount);
+    }
+
+    private static (string Sha, long Length, long Modified, long Created) Snapshot(string path) =>
+        (Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path))),
+         new FileInfo(path).Length, File.GetLastWriteTimeUtc(path).Ticks, File.GetCreationTimeUtc(path).Ticks);
+
+    private string Fingerprint(string path)
+    {
+        var (sha, length, modified, created) = Snapshot(path);
+        return $"{Path.GetFileName(path)}|{sha}|bytes={length}|mtimeUtcTicks={modified}|ctimeUtcTicks={created}";
+    }
+
+    private static Dictionary<string,string> DeclaredTypes(string path)
+    {
+        using var conn = new DuckDBConnection("DataSource=:memory:");
+        conn.Open();
+        using var query = conn.CreateCommand();
+        query.CommandText = $"DESCRIBE SELECT * FROM read_parquet('{ParquetMarketDataProvider.FormatDuckDbPath(path)}')";
+        using var reader = query.ExecuteReader();
+        var result = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        while (reader.Read()) result.Add(reader.GetString(0), reader.GetString(1));
+        return result;
+    }
+
+    // A barrier event in the same directory drains the OS event stream without sleeping.
+    private static async Task AssertNoFileEventsAsync(string directory, Func<Task> action)
+    {
+        using var watcher = new FileSystemWatcher(directory) { NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite };
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        string barrier = Guid.NewGuid().ToString("N") + ".barrier";
+        var events = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        void Record(object _, FileSystemEventArgs e)
+        {
+            if (e.Name == barrier) { if (e.ChangeType == WatcherChangeTypes.Created) done.TrySetResult(); }
+            else events.Enqueue($"{e.ChangeType}: {e.Name}");
+        }
+        watcher.Created += Record; watcher.Deleted += Record; watcher.Changed += Record;
+        watcher.Renamed += (sender, e) => Record(sender, e);
+        watcher.Error += (_, e) => done.TrySetException(e.GetException());
+        watcher.EnableRaisingEvents = true;
+        await action();
+        string path = Path.Combine(directory, barrier);
+        try
+        {
+            using (File.Create(path)) { }
+            await done.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Empty(events);
+        }
+        finally { watcher.EnableRaisingEvents = false; File.Delete(path); }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("NULL::SMALLINT")]
+    [InlineData("1::INTEGER")]
+    [InlineData("2::BIGINT")]
+    [InlineData("7::SMALLINT")]
+    public async Task StrategyDelta_ChangesOnlyRequestedColumns_PreservesNativeValuesAndVersion(string version)
+    {
+        const string sym = "SR-01";
+        var alias = Path.Combine(_metadataDir, "SR.01.meta.parquet");
+        var canonical = Path.Combine(_metadataDir, sym + ".meta.parquet");
+        string[] ratios = { "return_on_equity", "return_on_assets", "gross_margins", "operating_margins", "profit_margins",
+            "short_percent_of_float", "held_percent_insiders", "held_percent_institutions", "revenue_growth",
+            "earnings_growth", "payout_ratio", "dividend_yield" };
+        decimal?[] raw = { 0.1151m, -0.42m, 0.1693m, 0m, null, 1.05m, 0.0002m, -1m, 0.09m, null, 0m, 0.0306m };
+        var ratioSql = ratios.Select((name, i) => (raw[i]?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "NULL")
+            + "::DECIMAL(16,6) AS " + name);
+        ExecuteDuckDbCopy(alias, "SELECT 'old'::VARCHAR AS notes, 42::SMALLINT AS entry_price, "
+            + "'text'::VARCHAR AS tag, -31::BIGINT AS ext_i, NULL::FLOAT AS ext_null, "
+            + "'2025-01-01'::DATE AS ext_date, " + string.Join(", ", ratioSql)
+            + (version.Length == 0 ? "" : ", " + version + " AS metadata_version"));
+        var provider = CreateProvider();
+        var original = Snapshot(alias);
+        var before = ReadParquetRowAndSchema(alias);
+        var declared = DeclaredTypes(alias);
+        _output.WriteLine($"BASE|version={version}|{Fingerprint(alias)}");
+        var read = await provider.TryLoadStoredMetadataAsync(sym);
+        Assert.False(read.ReadFailed);
+        await AssertNoFileEventsAsync(_metadataDir, () => provider.SaveStrategyMetadataAsync(sym, 42, null, null, null, null, null, "old"));
+        Assert.Equal(original, Snapshot(alias));
+        Assert.False(File.Exists(canonical));
+        await provider.SaveStrategyMetadataAsync(sym, 42, null, null, null, null, null, "new");
+        Assert.False(File.Exists(alias));
+        Assert.Equal(new[] { canonical }, Directory.GetFiles(_metadataDir));
+        var after = ReadParquetRowAndSchema(canonical);
+        Assert.Equal(before.Types, after.Types);
+        Assert.Equal(declared, DeclaredTypes(canonical));
+        _output.WriteLine($"NOTES_ONLY|{Fingerprint(canonical)}|noOpEvents=0|columnsChanged=notes");
+        Assert.Equal(1, after.RowCount);
+        foreach (var column in before.Values)
+            Assert.Equal(column.Key == "notes" ? "new" : column.Value, after.Values[column.Key]);
+        var disk = await provider.TryLoadStoredMetadataAsync(sym);
+        Assert.False(disk.ReadFailed);
+        Assert.Equal(read.Meta with { Notes = "new" }, disk.Meta);
+        var m = disk.Meta;
+        decimal multiplier = version.StartsWith("2") || version.StartsWith("7") ? 1m : 100m;
+        Assert.Equal(raw.Select(x => x * multiplier), new[] { m.ReturnOnEquity, m.ReturnOnAssets, m.GrossMargins,
+            m.OperatingMargins, m.ProfitMargins, m.ShortPercentOfFloat, m.HeldPercentInsiders, m.HeldPercentInstitutions,
+            m.RevenueGrowth, m.EarningsGrowth, m.PayoutRatio, m.DividendYield });
+        await provider.SaveStrategyMetadataAsync(sym, 50m, null, null, null, null, null, "new", isLong: true);
+        var edited = ReadParquetRowAndSchema(canonical);
+        Assert.Equal(50m, Convert.ToDecimal(edited.Values["entry_price"]));
+        Assert.Equal(50m, Convert.ToDecimal(edited.Values["long_price"]));
+        Assert.Equal(true, edited.Values["is_long"]);
+        var steady = Snapshot(canonical);
+        await AssertNoFileEventsAsync(_metadataDir, () => provider.SaveStrategyMetadataAsync(sym, 50m, null, null, null, null, null, "new", isLong: true));
+        Assert.Equal(steady, Snapshot(canonical));
+        foreach (var name in ratios)
+            _output.WriteLine($"RATIO|{name}|{declared[name]}|rawBefore={before.Values[name] ?? "NULL"}|rawAfter={after.Values[name] ?? "NULL"}|displayMultiplier={multiplier}|displayDelta=0");
+    }
+
+    [Theory]
+    [InlineData("7::SMALLINT", "3::SMALLINT", 3, false, true, true)]
+    [InlineData("7::SMALLINT", "NULL::INTEGER", null, false, true, true)]
+    [InlineData("7::SMALLINT", "", null, false, false, false)]
+    [InlineData("7::SMALLINT", "3::SMALLINT", 7, true, true, true)]
+    [InlineData("NULL::SMALLINT", "7::INTEGER", null, false, true, false)]
+    [InlineData("7::SMALLINT", "", 3, false, true, false)]
+    public async Task StrategyMirrors_OnlyPhysicallyDistinctPriceColumnsChange(string current, string legacy, int? requested,
+        bool noWrite, bool hasLegacyAfter, bool unchangedLegacy)
+    {
+        const string symbol = "SR01MIRROR";
+        var path = Path.Combine(_metadataDir, symbol + ".meta.parquet");
+        string[] primary = { "long_price", "exit_long", "stop_loss_long" };
+        string[] mirrors = { "entry_price", "target_price", "stop_loss" };
+        var projection = primary.Select(name => current + " AS " + name);
+        if (legacy.Length > 0) projection = projection.Concat(mirrors.Select(name => legacy + " AS " + name));
+        ExecuteDuckDbCopy(path, "SELECT 7::SMALLINT AS metadata_version, " + string.Join(", ", projection));
+        var before = Snapshot(path);
+        var beforeSchema = DeclaredTypes(path);
+        var beforeRow = ReadParquetRowAndSchema(path).Values;
+        var provider = CreateProvider();
+        Task Save() => provider.SaveStrategyMetadataAsync(symbol, requested, requested, requested, null, null, null, null);
+        // A divergent legacy price must not be healed on an equal strategy save.
+        if (noWrite) await AssertNoFileEventsAsync(_metadataDir, Save);
+        else await Save();
+
+        var schema = DeclaredTypes(path);
+        var row = ReadParquetRowAndSchema(path).Values;
+        Assert.Equal(beforeSchema["metadata_version"], schema["metadata_version"]);
+        Assert.Equal(beforeRow["metadata_version"], row["metadata_version"]);
+        for (int i = 0; i < primary.Length; i++)
+        {
+            string name = primary[i], mirror = mirrors[i];
+            Assert.Equal(requested, row[name] is null ? null : Convert.ToInt32(row[name]));
+            Assert.Equal(current.StartsWith("NULL", StringComparison.Ordinal) || noWrite ? beforeSchema[name] : "DOUBLE", schema[name]);
+            Assert.Equal(hasLegacyAfter, schema.ContainsKey(mirror));
+            if (hasLegacyAfter)
+            {
+                Assert.Equal(unchangedLegacy ? beforeSchema[mirror] : "DOUBLE", schema[mirror]);
+                Assert.Equal(unchangedLegacy ? beforeRow[mirror] : requested is null ? null : (object)(double)requested.Value, row[mirror]);
+            }
+            _output.WriteLine($"MIRROR|{name}|{current}->{schema[name]}:{row[name] ?? "NULL"}|{mirror}|{legacy}->{(schema.TryGetValue(mirror, out var type) ? type + ":" + (row[mirror] ?? "NULL") : "absent")}");
+        }
+        Assert.Equal(noWrite, Snapshot(path).Equals(before));
+        Assert.Equal((decimal?)requested, (await provider.GetMetadataAsync(symbol)).Long);
+        Assert.Equal(new[] { path }, Directory.GetFiles(_metadataDir));
+    }
+
+    [Fact]
+    public async Task RepeatedPriceAlreadyRepresentedAsDouble_DoesNotRewrite()
+    {
+        var provider = CreateProvider();
+        const decimal input = 1.1234567890123456789012m;
+        const string ticker = "SR01ROUND";
+        var path = Path.Combine(_metadataDir, ticker + ".meta.parquet");
+        await provider.SaveStrategyMetadataAsync(ticker, input, null, null, "position");
+        var before = Snapshot(path);
+        await AssertNoFileEventsAsync(_metadataDir, () => provider.SaveStrategyMetadataAsync(ticker, input, null, null, "position"));
+        Assert.Equal(before, Snapshot(path));
+    }
+
+    [Fact]
+    public async Task EmptyStrategy_OnAbsentFile_DoesNotCreateAnyFile()
+    {
+        var provider = CreateProvider();
+        await AssertNoFileEventsAsync(_metadataDir, () => provider.SaveStrategyMetadataAsync("SR01EMPTY", null, null, null, null));
+        Assert.Empty(Directory.GetFiles(_metadataDir));
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
+    public async Task OrderedStartup_MigrationAndJournalTouchOnlyNotes(bool currentMarker, bool staleCache, bool pendingJournal)
+    {
+        using var f = await Notes.NotesCacheFixture.CreateAsync();
+        var ticker = Notes.NotesCacheFixture.UniqueTicker();
+        var file = f.MetadataFilePath(ticker);
+        var other = f.MetadataFilePath(Notes.NotesCacheFixture.UniqueTicker());
+        var marker = new NotesCacheFormatMarker(f.Connections);
+        marker.WriteVersion(currentMarker ? NotesCacheFormatMigration.CurrentFormatVersion : 1);
+        var old = staleCache ? "old" : "desired";
+        ExecuteDuckDbCopy(file, $"SELECT '{old}'::VARCHAR AS notes, 0.115::DECIMAL(9,5) AS return_on_equity, "
+            + "7::SMALLINT AS long_price, 3::SMALLINT AS entry_price, 9::INTEGER AS unknown_value");
+        ExecuteDuckDbCopy(other, "SELECT 'untouched' AS notes, NULL::INTEGER AS metadata_version");
+        var unchanged = Snapshot(other);
+        var initial = Snapshot(file);
+        var row = ReadParquetRowAndSchema(file);
+        if (pendingJournal)
+        {
+            var writer = new NoteExternalWriteService(NotesDatabaseLocation.FromDirectory(f.NotesDirectory), new NoteWriteSettings());
+            var created = await writer.CreateAsync(new NoteCreateRequest(null, "desired #tag", ticker, null, null, null), "sr01");
+            Assert.Equal(NoteWriteStatus.Created, created.Status);
+        }
+        else await f.AddNoteAsync("desired #tag", ticker);
+        async Task<long> Pending()
+        {
+            using var db = await f.Connections.OpenConnectionAsync();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = "SELECT COUNT(*) FROM NoteExternalChanges WHERE IsApplied = 0";
+            return Convert.ToInt64(await cmd.ExecuteScalarAsync());
+        }
+        var beforeJournal = pendingJournal ? 1L : 0L;
+        _output.WriteLine($"BEGIN|marker={marker.ReadVersion()}|pending={beforeJournal}|{Fingerprint(file)}|unchanged={Fingerprint(other)}");
+        Assert.Equal(beforeJournal, await Pending());
+        NotesCacheBackfillResult? migration = null;
+        async Task Migrate() => migration = await new NotesCacheFormatMigration(f.Synchronizer, marker).RunIfNeededAsync();
+        if (currentMarker || !staleCache) await AssertNoFileEventsAsync(f.MetadataDirectory, Migrate);
+        else await Migrate();
+        if (currentMarker) Assert.Null(migration);
+        else Assert.Equal(new NotesCacheBackfillResult(1, staleCache ? 1 : 0, 0), migration);
+        Assert.Equal(NotesCacheFormatMigration.CurrentFormatVersion, marker.ReadVersion());
+        bool migrationChanged = !currentMarker && staleCache;
+        if (migrationChanged) Assert.True(await f.WaitForStoredNotesAsync(ticker, "desired"));
+        else Assert.Equal(initial, Snapshot(file));
+        Assert.Equal(beforeJournal, await Pending());
+        var afterMigration = Snapshot(file);
+        _output.WriteLine($"AFTER_MIGRATION|marker={marker.ReadVersion()}|pending={await Pending()}|{Fingerprint(file)}");
+        var applier = new ExternalNoteChangeApplier(f.Connections, f.Synchronizer);
+        bool journalChanged = pendingJournal && currentMarker && staleCache;
+        if (journalChanged) await applier.ApplyPendingAsync();
+        else await AssertNoFileEventsAsync(f.MetadataDirectory, async () => { await applier.ApplyPendingAsync(); });
+        Assert.Equal(journalChanged ? 1L : 0L, await Pending());
+        if (journalChanged)
+        {
+            Assert.True(await f.WaitForStoredNotesAsync(ticker, "desired"));
+            await applier.ApplyPendingAsync();
+        }
+        else Assert.Equal(afterMigration, Snapshot(file));
+        Assert.Equal(0L, await Pending());
+        var final = ReadParquetRowAndSchema(file);
+        _output.WriteLine($"AFTER_JOURNAL|marker={marker.ReadVersion()}|pending={await Pending()}|{Fingerprint(file)}|unchanged={Fingerprint(other)}");
+        Assert.Equal(row.Types, final.Types);
+        foreach (var col in row.Values)
+            Assert.Equal(col.Key == "notes" && (migrationChanged || journalChanged) ? "desired" : col.Value, final.Values[col.Key]);
+        Assert.Equal(unchanged, Snapshot(other));
+        Assert.Equal(new[] { file, other }.OrderBy(x => x), Directory.GetFiles(f.MetadataDirectory).OrderBy(x => x));
     }
 
     [Fact]

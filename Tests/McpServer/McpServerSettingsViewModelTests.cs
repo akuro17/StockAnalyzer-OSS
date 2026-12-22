@@ -49,6 +49,7 @@ public sealed class McpServerSettingsViewModelTests : IDisposable
         Assert.False(vm.EnableDiscussion);
         Assert.False(vm.UseTextOnlyResponse);
         Assert.False(vm.CompactDefaults);
+        Assert.True(vm.ProgressiveDiscovery);
         Assert.False(vm.UsePairTradingToolset);
         Assert.Equal(McpResponseTokenLimits.Default, vm.MaxResponseTokens);
         Assert.Equal(McpResponseTokenLimits.Minimum, vm.MaxResponseTokensMinimum);
@@ -99,6 +100,7 @@ public sealed class McpServerSettingsViewModelTests : IDisposable
         vm.ResetToDefault();
         Assert.False(vm.UseTextOnlyResponse);
         Assert.False(vm.CompactDefaults);
+        Assert.True(vm.ProgressiveDiscovery);
         Assert.Equal(McpResponseTokenLimits.Default, vm.MaxResponseTokens);
         Assert.True(vm.IsModified);
     }
@@ -361,21 +363,50 @@ public sealed class McpServerSettingsViewModelTests : IDisposable
         using var vm = new McpServerSettingsViewModel(manager);
         await vm.LoadTask;
 
-        Assert.False(vm.ProgressiveDiscovery);
+        Assert.True(vm.ProgressiveDiscovery);
+        Assert.False(vm.IsModified);
+        Assert.False(File.Exists(_testFilePath));
+        Assert.DoesNotContain("--progressive-discovery", vm.LaunchArgumentsPreview, StringComparison.Ordinal);
+        Assert.DoesNotContain("--no-progressive-discovery", vm.LaunchArgumentsPreview, StringComparison.Ordinal);
+
+        vm.ProgressiveDiscovery = false;
+        Assert.True(vm.IsModified);
+        Assert.Contains("--no-progressive-discovery", vm.LaunchArgumentsPreview, StringComparison.Ordinal);
+        Assert.Contains("--toolset all", vm.LaunchArgumentsPreview, StringComparison.Ordinal);
 
         vm.ApplyRecommendedTokenPresetCommand.Execute(null);
         Assert.False(vm.ProgressiveDiscovery);
-
-        vm.ProgressiveDiscovery = true;
-        Assert.True(vm.IsModified);
-        Assert.Contains("--progressive-discovery", vm.LaunchArgumentsPreview, StringComparison.Ordinal);
+        Assert.Contains("--no-progressive-discovery", vm.LaunchArgumentsPreview, StringComparison.Ordinal);
+        Assert.Contains("--toolset core,technical", vm.LaunchArgumentsPreview, StringComparison.Ordinal);
 
         await vm.SaveChangesAsync();
         Assert.False(vm.IsModified);
 
         vm.ResetToDefault();
-        Assert.False(vm.ProgressiveDiscovery);
+        Assert.True(vm.ProgressiveDiscovery);
         Assert.True(vm.IsModified);
+    }
+
+    [Fact]
+    public async Task ViewModel_ExplicitFullRollback_PreservesToolsetAndOtherOptions()
+    {
+        var manager = new McpServerSettingsManager(_testFilePath);
+        using var vm = new McpServerSettingsViewModel(manager);
+        await vm.LoadTask;
+
+        vm.EnableDiscussion = true;
+        vm.Toolset = "core,backtest";
+        vm.CompactDefaults = true;
+        vm.ProgressiveDiscovery = false;
+        await vm.SaveChangesAsync();
+
+        using var reloaded = new McpServerSettingsViewModel(manager);
+        await reloaded.LoadTask;
+        Assert.False(reloaded.ProgressiveDiscovery);
+        Assert.True(reloaded.EnableDiscussion);
+        Assert.Equal("core,backtest", reloaded.Toolset);
+        Assert.True(reloaded.CompactDefaults);
+        Assert.Contains("--no-progressive-discovery", reloaded.LaunchArgumentsPreview, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -401,7 +432,7 @@ public sealed class McpServerSettingsViewModelTests : IDisposable
         Assert.Equal(McpResponseTokenLimits.RecommendedStrict, vm.MaxResponseTokens);
         Assert.True(vm.IsValid);
         Assert.True(vm.IsModified);
-        Assert.Equal("--enable-discussion --response-format text-only --compact-defaults --progressive-discovery", vm.LaunchArgumentsPreview);
+        Assert.Equal("--enable-discussion --response-format text-only --compact-defaults", vm.LaunchArgumentsPreview);
     }
 
     [Fact]

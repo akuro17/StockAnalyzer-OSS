@@ -47,6 +47,9 @@ namespace StockAnalyzer.Core.Services
         Task<string> SearchSimilarPatternsAsync(int lookback = 0, int topK = 5, int futureSteps = 20, double threshold = 0.3, int queryLength = 30, int queryStartIndex = -1, bool useStructural = false, int warpingRadius = IndicatorDefaultConstants.DtwDefaultWarpingRadius, System.Collections.Generic.IReadOnlyList<double>? volatility = null);
         Task RunUpdatePipelineAsync(string? symbol = null, System.IProgress<int>? progress = null, bool forceMetadata = false, System.Threading.CancellationToken ct = default);
         Task RunUpdatePipelineAsync(string? symbol, SyncSessionConfig config, System.IProgress<int>? progress = null, System.Threading.CancellationToken ct = default) => Task.CompletedTask;
+        Task<PythonSyncReceipt> RunUpdatePipelineWithReceiptAsync(string? symbol, SyncSessionConfig config,
+            System.IProgress<int>? progress = null, CancellationToken ct = default) =>
+            Task.FromException<PythonSyncReceipt>(new System.NotSupportedException("This service does not support sync receipts."));
 
         /// <summary>
         /// Validates the Python interpreter and required market-data sync packages without mutating

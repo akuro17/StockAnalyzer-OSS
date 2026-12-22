@@ -33,3 +33,18 @@ Performs preflight checks for portfolio reinforcement learning across 2 to 100 t
 ## Common Errors
 
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+### Purpose and usage
+
+Performs preflight checks for portfolio reinforcement learning across 2 to 100 tickers without modifying Data or executing training. Checks date alignment, union calendar length, holdout splits, and per-symbol readiness.
+
+- `/inputSchema/properties/symbols/description`: The list of tickers in the portfolio universe (2 to 100 symbols).
+- `/inputSchema/properties/startDate/description`: First date of the period (yyyy-MM-dd). If omitted, proposed automatically.
+- `/inputSchema/properties/endDateExclusive/description`: First day NOT in the period (yyyy-MM-dd). If omitted, proposed automatically.
+- `/inputSchema/properties/symbolHoldout/description`: Whether symbol holdout is requested (default: true).
+- `/inputSchema/properties/mode/description`: Evaluation mode (Standard, ShortHistory). Default: Standard.
+- `/inputSchema/properties/maxAssetWeightPercent/description`: Maximum asset weight percent between 1 and 100 (default: 100).

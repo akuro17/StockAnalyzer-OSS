@@ -58,6 +58,18 @@ public static class ReadOnlyCoreServiceCollectionExtensions
             performanceProfileService: sp.GetService<IPerformanceProfileService>()));
         services.AddSingleton(sp => ReadOnlyDataTree.Probe(sp.GetRequiredService<IOptions<MarketDataSettings>>().Value));
 
+        services.AddSingleton<IReadOnlyMarketDataSource>(sp => sp.GetRequiredService<ReadOnlyDataTree>().AreDataDirectoriesComplete
+            ? new ParquetReadOnlyMarketDataSource(new ParquetMarketDataProvider(
+                sp.GetRequiredService<DuckDBConnectionManager>(),
+                UnavailablePythonService.Instance,
+                sp.GetRequiredService<IOptions<MarketDataSettings>>(),
+                sp.GetService<ILogger<ParquetMarketDataProvider>>(),
+                ReadOnlyHostStorageState))
+            : new EmptyReadOnlyMarketDataSource());
+
+        services.AddSingleton<ISymbolLookupSnapshotProvider>(sp => new ReadOnlyMarketDataSymbolLookupSnapshotProvider(
+            sp.GetRequiredService<IReadOnlyMarketDataSource>()));
+
         services.AddSingleton<IDataService>(sp =>
         {
             IDataService inner = sp.GetRequiredService<ReadOnlyDataTree>().AreDataDirectoriesComplete
@@ -68,17 +80,12 @@ public static class ReadOnlyCoreServiceCollectionExtensions
                     readPool: sp.GetRequiredService<IReadOnlyParquetConnectionPool>())
                 : new EmptyDataService();
             var aligner = ComparisonDataAligner.CreateStrict(inner, sp.GetService<ILogger<ComparisonDataAligner>>());
-            return new SyntheticSymbolDataService(inner, aligner, sp.GetService<ILogger<SyntheticSymbolDataService>>());
+            return new SyntheticSymbolDataService(
+                inner,
+                aligner,
+                sp.GetService<ILogger<SyntheticSymbolDataService>>(),
+                sp.GetRequiredService<ISymbolLookupSnapshotProvider>());
         });
-
-        services.AddSingleton<IReadOnlyMarketDataSource>(sp => sp.GetRequiredService<ReadOnlyDataTree>().AreDataDirectoriesComplete
-            ? new ParquetReadOnlyMarketDataSource(new ParquetMarketDataProvider(
-                sp.GetRequiredService<DuckDBConnectionManager>(),
-                UnavailablePythonService.Instance,
-                sp.GetRequiredService<IOptions<MarketDataSettings>>(),
-                sp.GetService<ILogger<ParquetMarketDataProvider>>(),
-                ReadOnlyHostStorageState))
-            : new EmptyReadOnlyMarketDataSource());
 
         // Host-linked 4-store search memory budget coordinator and read-only knowledge/search services.
         services.TryAddSingleton(sp =>
@@ -225,7 +232,8 @@ public static class ReadOnlyCoreServiceCollectionExtensions
             PathDiscovery.ResolveSourceIndicatorsPathWithoutCreating(SourceIndicatorService.FileName),
             PathDiscovery.ResolveDynamicPeriodDriversPathWithoutCreating(DynamicPeriodDriverService.FileName)));
         // The saved chart drawings are read as the repository reads them, without creating the folder, a backup or a .corrupted copy.
-        services.AddSingleton<IReadOnlyDrawingDocumentSource>(_ => FileReadOnlyDrawingDocumentSource.ForApplicationData());
+        services.AddSingleton<IReadOnlyDrawingDocumentSource>(sp => FileReadOnlyDrawingDocumentSource.ForApplicationData(
+            snapshotProvider: sp.GetRequiredService<ISymbolLookupSnapshotProvider>()));
 
         // The Ticker Notes database is opened read-only and never created. Its location is one registration, shared with the opt-in writer.
         services.TryAddSingleton(_ => Services.Notes.NotesDatabaseLocation.Default());
@@ -249,7 +257,8 @@ public static class ReadOnlyCoreServiceCollectionExtensions
         services.AddSingleton<ITimeFrameManager>(sp => TimeFrameManager.CreateConfigured(
             sp.GetRequiredService<IDataService>(),
             sp.GetRequiredService<IOptions<MarketDataSettings>>().Value.TimeFrameCacheMaxEntries,
-            sp.GetService<ILogger<TimeFrameManager>>()));
+            sp.GetService<ILogger<TimeFrameManager>>(),
+            sp.GetRequiredService<ISymbolLookupSnapshotProvider>()));
         services.AddSingleton<IBacktestEngine, BacktestEngine>();
         services.AddSingleton<BacktestReportGenerator>();
         services.AddSingleton<IQualifiedBacktestReportGenerator>(sp => sp.GetRequiredService<BacktestReportGenerator>());
@@ -289,5 +298,24 @@ public static class ReadOnlyCoreServiceCollectionExtensions
             sp.GetRequiredService<IReadOnlyWorkspaceSource>()));
         services.AddSingleton<IMarketBreadthSeriesProvider, MarketBreadthSeriesProvider>();
         return services;
+    }
+
+    private sealed class ReadOnlyMarketDataSymbolLookupSnapshotProvider : ISymbolLookupSnapshotProvider
+    {
+        private readonly IReadOnlyMarketDataSource _marketData;
+
+        public ReadOnlyMarketDataSymbolLookupSnapshotProvider(IReadOnlyMarketDataSource marketData)
+            => _marketData = marketData;
+
+        public async Task<SymbolLookupSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default)
+        {
+            if (SymbolLookupSnapshotScope.Current is { } scoped)
+            {
+                return scoped;
+            }
+
+            IReadOnlyList<string> tickers = await _marketData.GetAvailableTickersAsync(cancellationToken).ConfigureAwait(false);
+            return new SymbolLookupSnapshot(tickers);
+        }
     }
 }

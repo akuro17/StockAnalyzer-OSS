@@ -25,3 +25,10 @@ Lists EDINET annual (`120`/`130`) and latest interim (`160`) filing metadata fro
 - `DATA_UNAVAILABLE`: Shared-data root or manifest file unavailable (sub-code prefix `[SHARED_DATA_ROOT_UNSET]`, `[SHARED_DATA_FILE_NOT_FOUND]`, or `[INVALID_PATH_OUT_OF_ROOT]`).
 - `INVALID_ARGUMENT`: Malformed `symbol`, unsupported `bundle`, abolished/unsupported `docTypeCode` (including `140`), or negative `offset` / non-positive `limit`.
 - `LIMIT_EXCEEDED`: `limit` exceeds 500 or `offset` exceeds `int.MaxValue`.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/limit/description`: Maximum filings to return (1..500). Default 100.
+- `/inputSchema/properties/offset/description`: 0-based paging offset. Default 0.

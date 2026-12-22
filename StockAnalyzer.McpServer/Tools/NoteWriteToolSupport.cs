@@ -220,4 +220,18 @@ internal static class NoteWriteToolSupport
         NoteWriteStatus.Unavailable => new ToolException(ToolErrorCodes.DataUnavailable, "The notes database cannot be written."),
         _ => new ToolException(ToolErrorCodes.InternalError, ToolErrorCodes.UnexpectedErrorMessage),
     };
+
+    /// <summary>Adds required <c>noteId</c> and <c>expectedRevision</c> fields for optimistic-concurrency note mutations.</summary>
+    public static ToolSchema AddNoteRevisionIdentity(ToolSchema schema)
+        => schema
+            .String(NoteIdArgument, "Note UUID.", required: true)
+            .String(ExpectedRevisionArgument, "Revision from sa_get_note or prior write.", required: true);
+
+    /// <summary>Adds shared optional note metadata fields (<c>relatedTicker</c>, <c>catalystDate</c>, <c>chartAnchorDate</c>, <c>chartTimeFrame</c>).</summary>
+    public static ToolSchema AddNoteMetadataFields(ToolSchema schema)
+        => schema
+            .String(RelatedTickerArgument, "Related ticker symbol.")
+            .String(CatalystDateArgument, $"Event date ({ToolJson.DateFormat}).")
+            .String(ChartAnchorDateArgument, $"Chart date ({ToolJson.DateFormat}).")
+            .String(ChartTimeFrameArgument, "Chart time frame.", allowedValues: TimeFrameNames);
 }

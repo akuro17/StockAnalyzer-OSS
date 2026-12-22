@@ -1,3 +1,7 @@
+using System.Collections.Frozen;
+using System.Diagnostics.CodeAnalysis;
+using StockAnalyzer.Core.Models.Portfolio;
+
 namespace StockAnalyzer.Core.Models.Settings;
 
 /// <summary>
@@ -42,4 +46,25 @@ public sealed class PortfolioMarketRateSettings
         Symbol = "EURUSD=X",
         Direction = PortfolioFxQuoteDirection.UsdPerCurrency,
     };
+
+    /// <summary>Additional non-USD pairs, keyed by the canonical currency code after startup validation.</summary>
+    public IReadOnlyDictionary<CurrencyCode, PortfolioMarketRatePairSettings> AdditionalPairs { get; init; }
+        = FrozenDictionary<CurrencyCode, PortfolioMarketRatePairSettings>.Empty;
+
+    public bool TryGetPair(CurrencyCode currency, [NotNullWhen(true)] out PortfolioMarketRatePairSettings? pair)
+    {
+        if (currency == CurrencyCode.JPY)
+        {
+            pair = Jpy;
+            return true;
+        }
+
+        if (currency == CurrencyCode.EUR)
+        {
+            pair = Eur;
+            return true;
+        }
+
+        return AdditionalPairs.TryGetValue(currency, out pair);
+    }
 }

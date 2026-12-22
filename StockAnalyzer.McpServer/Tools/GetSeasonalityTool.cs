@@ -47,10 +47,7 @@ internal sealed class GetSeasonalityTool : IMcpTool
     public string Name => "sa_get_seasonality";
 
     public string Description =>
-        "Historical calendar seasonality matrix and monthly return ratios/averages (no advice). " +
-        (_compactDefaults
-            ? $"{SeriesOutputOptions.DecimalPlacesArgument} (0..{SeriesOutputOptions.MaxDecimalPlaces}) rounds returnRatio and average; default {SeriesOutputOptions.DefaultCompactDecimalPlaces}."
-            : $"{SeriesOutputOptions.DecimalPlacesArgument} (0..{SeriesOutputOptions.MaxDecimalPlaces}) rounds returnRatio and average; default unrounded.");
+        "Historical calendar seasonality matrix, monthly return ratios/averages (no advice). decimalPlaces rounds returnRatio/average; default unrounded. " + ToolJson.DocLink(Name);
 
     public bool IsHeavy => false;
 
@@ -63,11 +60,11 @@ internal sealed class GetSeasonalityTool : IMcpTool
 
     public string InputSchemaJson => ToolSchema.Object()
         .String(SymbolArgument, SymbolResolver.TickerDescription, required: true)
-        .String(TimeFrameArgument, $"Time frame of the bars ({ToolArgs.SupportedTimeFrameNames}).", required: true, allowedValues: Enum.GetNames<TimeFrame>())
+        .String(TimeFrameArgument, $"{ToolArgs.SupportedTimeFrameNames} only.", required: true, allowedValues: Enum.GetNames<TimeFrame>())
         .String(EndDateArgument, ToolJson.InclusiveEndDateDescription)
-        .Integer(LookbackArgument, $"Stored bars through endDate, newest last. Default/max {_limits.MaxCandlesPerRequest}.", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
-        .Integer(StartMonthArgument, "Starting calendar month for the 1-year cycle (1..12). Default 1.", defaultValue: DefaultStartMonth, minimum: 1, maximum: 12)
-        .Integer(YearsArgument, $"Number of overlaid calendar years to analyze (1..{_limits.MaxSeasonalityYears}). Default {DefaultYears}.", defaultValue: DefaultYears, minimum: 1, maximum: _limits.MaxSeasonalityYears)
+        .Integer(LookbackArgument, $"Stored bars through endDate, chronological.", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
+        .Integer(StartMonthArgument, "Starting calendar month for the 1-year cycle. Default 1.", defaultValue: DefaultStartMonth, minimum: 1, maximum: 12)
+        .Integer(YearsArgument, $"Count of overlaid calendar years to analyze.", defaultValue: DefaultYears, minimum: 1, maximum: _limits.MaxSeasonalityYears)
         .Boolean(SymbolResolver.AllowUnregisteredArgument, SymbolResolver.AllowUnregisteredStoredBarsDescription)
         .Integer(SeriesOutputOptions.DecimalPlacesArgument, SeriesOutputOptions.DecimalPlacesDescription("returnRatio and average", _compactDefaults), defaultValue: _compactDefaults ? SeriesOutputOptions.DefaultCompactDecimalPlaces : null, minimum: 0, maximum: SeriesOutputOptions.MaxDecimalPlaces)
         .Boolean(IncludeCellsArgument, "Include per-year cells per row (false keeps averages only). Default true.")

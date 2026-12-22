@@ -24,7 +24,7 @@ internal sealed class ListNoteChangesTool : INotesWriteTool
     public string Name => "sa_list_note_changes";
 
     public string Description =>
-        "Lists external Ticker Note journal metadata after afterSeq in Seq order without note bodies or snapshots. Read-only. " +
+        "Lists NoteExternalChanges journal metadata after afterSeq (no note bodies). Read-only. " +
         ToolJson.DocLink(Name);
 
     public bool IsHeavy => false;
@@ -32,10 +32,10 @@ internal sealed class ListNoteChangesTool : INotesWriteTool
     public string? ExampleArgumentsJson => "{\"afterSeq\":0,\"limit\":50}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .Integer(AfterSeqArgument, "Only rows with Seq strictly greater than this cursor. Default 0.", defaultValue: 0, minimum: 0)
-        .Integer(LimitArgument, $"Most rows returned. Default and maximum {_limits.MaxReturnedNotes}.", defaultValue: _limits.MaxReturnedNotes, minimum: 1, maximum: _limits.MaxReturnedNotes)
-        .Boolean(OnlyPendingArgument, "true returns only rows not yet applied by the application (IsApplied = 0). Default false.")
-        .String(TickerArgument, "Only rows whose TickerBefore or TickerAfter matches this symbol.")
+        .Integer(AfterSeqArgument, "Rows with Seq > cursor.", defaultValue: 0, minimum: 0)
+        .Integer(LimitArgument, "Max rows.", defaultValue: _limits.MaxReturnedNotes, minimum: 1, maximum: _limits.MaxReturnedNotes)
+        .Boolean(OnlyPendingArgument, "Unapplied rows only (IsApplied = 0). Default false.")
+        .String(TickerArgument, "Filter by TickerBefore/TickerAfter.")
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

@@ -24,17 +24,21 @@ public class TimeFrameManager : ITimeFrameManager
     private readonly IDataService _dataService;
     private readonly ConcurrentDictionary<string, CacheEntry> _cache = new();
     private readonly int _maxCacheEntries;
+    private readonly ISymbolLookupSnapshotProvider? _snapshotProvider;
+    private volatile SymbolLookupSnapshot? _lastSnapshot;
 
     /// <summary>
     /// Initializes a new instance of TimeFrameManager.
     /// </summary>
     /// <param name="dataService">Underlying data service for loading candle data.</param>
     /// <param name="maxCacheEntries">Maximum number of cache entries before eviction.</param>
-    public TimeFrameManager(IDataService dataService, int maxCacheEntries = 20)
+    /// <param name="snapshotProvider">Optional provider for literal-first symbol classification.</param>
+    public TimeFrameManager(IDataService dataService, int maxCacheEntries = 20, ISymbolLookupSnapshotProvider? snapshotProvider = null)
     {
         _dataService = dataService ?? throw new ArgumentNullException(nameof(dataService));
         ArgumentOutOfRangeException.ThrowIfLessThan(maxCacheEntries, 1);
         _maxCacheEntries = maxCacheEntries;
+        _snapshotProvider = snapshotProvider;
     }
 
     /// <summary>
@@ -44,7 +48,8 @@ public class TimeFrameManager : ITimeFrameManager
     public static TimeFrameManager CreateConfigured(
         IDataService dataService,
         int maxCacheEntries,
-        Microsoft.Extensions.Logging.ILogger<TimeFrameManager>? logger = null)
+        Microsoft.Extensions.Logging.ILogger<TimeFrameManager>? logger = null,
+        ISymbolLookupSnapshotProvider? snapshotProvider = null)
     {
         var warnings = Models.Settings.TimeFrameCacheSettingsValidator.Validate(maxCacheEntries);
         if (logger is not null)
@@ -55,7 +60,7 @@ public class TimeFrameManager : ITimeFrameManager
             }
         }
 
-        return new TimeFrameManager(dataService, maxCacheEntries);
+        return new TimeFrameManager(dataService, maxCacheEntries, snapshotProvider);
     }
 
     /// <inheritdoc />
@@ -70,7 +75,29 @@ public class TimeFrameManager : ITimeFrameManager
             return Array.Empty<CandleData>();
         }
 
-        string cacheKey = BuildCacheKey(symbol, timeFrame);
+        SymbolLookupSnapshot? snapshot = SymbolLookupSnapshotScope.Current;
+        if (snapshot is null && _snapshotProvider is not null && SymbolLookupSnapshot.IsAmbiguousHyphenatedCandidate(symbol))
+        {
+            snapshot = await _snapshotProvider.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        if (snapshot is not null)
+        {
+            _lastSnapshot = snapshot;
+        }
+
+        string effectiveSymbol = symbol;
+        if (snapshot is not null)
+        {
+            SymbolClassification classified = snapshot.Classify(symbol);
+            if (classified.Kind != SymbolClassificationKind.Unresolved)
+            {
+                effectiveSymbol = classified.CanonicalSymbol;
+            }
+        }
+
+        using IDisposable? scopeGuard = snapshot is not null ? SymbolLookupSnapshotScope.Enter(snapshot) : null;
+        string cacheKey = BuildCacheKey(effectiveSymbol, timeFrame);
 
         // 1. Check cache for exact match. An entry answers a request only when it holds enough: a list that was loaded for a smaller count (or
         // that is a truncated daily list kept for an aggregation) must not be returned as if it were the whole history.
@@ -88,7 +115,7 @@ public class TimeFrameManager : ITimeFrameManager
         // 2. For weekly/monthly: always aggregate from daily data
         if (TimeFrameAggregator.IsPeriodFrame(timeFrame))
         {
-            string dailyKey = BuildCacheKey(symbol, TimeFrame.D1);
+            string dailyKey = BuildCacheKey(effectiveSymbol, TimeFrame.D1);
 
             // Daily bars the period count needs (generously: a week or month holds fewer than 7 or 30 daily bars); the whole history for count <= 0.
             int dailyCount = count <= 0 ? 0 : (int)Math.Min((long)count * (timeFrame == TimeFrame.MN1 ? DailyBarsPerMonthBound : DailyBarsPerWeekBound), int.MaxValue);
@@ -104,7 +131,7 @@ public class TimeFrameManager : ITimeFrameManager
             else
             {
                 // No daily list in the cache, or one too short for this count (for example loaded for a daily chart of 200 bars): load what is needed.
-                dailyData = await _dataService.LoadCandlesAsync(symbol, TimeFrame.D1, dailyCount);
+                dailyData = await _dataService.LoadCandlesAsync(effectiveSymbol, TimeFrame.D1, dailyCount);
                 dailyComplete = dailyCount <= 0 || dailyData.Count < dailyCount;
                 StoreInCache(dailyKey, dailyData, dailyCount, dailyComplete);
             }
@@ -124,7 +151,7 @@ public class TimeFrameManager : ITimeFrameManager
         cancellationToken.ThrowIfCancellationRequested();
 
         // 3. Load from data service directly (Daily or lower timeframes)
-        var data = await _dataService.LoadCandlesAsync(symbol, timeFrame, count);
+        var data = await _dataService.LoadCandlesAsync(effectiveSymbol, timeFrame, count);
 
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -138,6 +165,10 @@ public class TimeFrameManager : ITimeFrameManager
 
     /// <inheritdoc />
     public void InvalidateCache(string? symbol = null)
+        => InvalidateCache(symbol, SymbolLookupSnapshotScope.Current ?? _lastSnapshot);
+
+    /// <inheritdoc />
+    public void InvalidateCache(string? symbol, SymbolLookupSnapshot? snapshot)
     {
         if (symbol == null)
         {
@@ -145,11 +176,33 @@ public class TimeFrameManager : ITimeFrameManager
             return;
         }
 
+        if (snapshot is not null)
+        {
+            _lastSnapshot = snapshot;
+        }
+
+        SymbolLookupSnapshot? effectiveSnapshot = snapshot ?? _lastSnapshot;
         string trimmedSymbol = symbol.Trim();
         string normTrimmed = TickerHelper.NormalizeTicker(trimmedSymbol);
-        string? canonicalSynthetic = SyntheticSymbolParser.TryParse(trimmedSymbol, out var inputExpr)
-            ? inputExpr.CanonicalExpression
-            : null;
+        string? canonicalSynthetic = null;
+        string? canonicalLiteral = null;
+
+        if (effectiveSnapshot is not null)
+        {
+            SymbolClassification inputClassified = effectiveSnapshot.Classify(trimmedSymbol);
+            if (inputClassified.Kind == SymbolClassificationKind.Synthetic)
+            {
+                canonicalSynthetic = inputClassified.CanonicalSymbol;
+            }
+            else if (inputClassified.IsLiteral)
+            {
+                canonicalLiteral = inputClassified.CanonicalSymbol;
+            }
+        }
+        else if (SyntheticSymbolParser.TryParse(trimmedSymbol, out var inputExpr))
+        {
+            canonicalSynthetic = inputExpr.CanonicalExpression;
+        }
 
         // Remove all entries for the specified symbol, including synthetic expressions containing it
         var keysToRemove = _cache.Keys
@@ -157,6 +210,7 @@ public class TimeFrameManager : ITimeFrameManager
             {
                 if (k.StartsWith(trimmedSymbol + ":", StringComparison.OrdinalIgnoreCase) ||
                     (!string.IsNullOrEmpty(normTrimmed) && k.StartsWith(normTrimmed + ":", StringComparison.OrdinalIgnoreCase)) ||
+                    (!string.IsNullOrEmpty(canonicalLiteral) && k.StartsWith(canonicalLiteral + ":", StringComparison.OrdinalIgnoreCase)) ||
                     (!string.IsNullOrEmpty(canonicalSynthetic) && k.StartsWith(canonicalSynthetic + ":", StringComparison.OrdinalIgnoreCase)))
                 {
                     return true;
@@ -165,12 +219,29 @@ public class TimeFrameManager : ITimeFrameManager
                 int colonIdx = k.LastIndexOf(':');
                 string keySymbol = colonIdx > 0 ? k[..colonIdx] : k;
 
-                if (SyntheticSymbolParser.TryParse(keySymbol, out var expr))
+                SyntheticSymbolExpression? keyExpr = null;
+                if (effectiveSnapshot is not null)
+                {
+                    SymbolClassification keyClassified = effectiveSnapshot.Classify(keySymbol);
+                    if (keyClassified.Kind == SymbolClassificationKind.Synthetic)
+                    {
+                        keyExpr = keyClassified.ParsedExpression;
+                    }
+                }
+                else if (SyntheticSymbolParser.TryParse(keySymbol, out var parsedExpr))
+                {
+                    keyExpr = parsedExpr;
+                }
+
+                if (keyExpr is { } expr)
                 {
                     return string.Equals(expr.LeftSymbol, trimmedSymbol, StringComparison.OrdinalIgnoreCase) ||
                            string.Equals(expr.RightSymbol, trimmedSymbol, StringComparison.OrdinalIgnoreCase) ||
                            string.Equals(expr.LeftSymbol, normTrimmed, StringComparison.OrdinalIgnoreCase) ||
-                           string.Equals(expr.RightSymbol, normTrimmed, StringComparison.OrdinalIgnoreCase);
+                           string.Equals(expr.RightSymbol, normTrimmed, StringComparison.OrdinalIgnoreCase) ||
+                           (!string.IsNullOrEmpty(canonicalLiteral) &&
+                            (string.Equals(expr.LeftSymbol, canonicalLiteral, StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(expr.RightSymbol, canonicalLiteral, StringComparison.OrdinalIgnoreCase)));
                 }
 
                 return false;

@@ -58,10 +58,10 @@ public class McpServerSettingsManager : IMcpServerSettingsManager
     {
         try
         {
-            if (!File.Exists(_settingsFilePath))
+            if (!File.Exists(_settingsFilePath) && !Directory.Exists(_settingsFilePath))
             {
-                _logger.LogDebug("McpServer user settings not found at {Path}; using defaults.", _settingsFilePath);
-                CurrentSettings = new McpServerSettings();
+                _logger.LogDebug("McpServer user settings not found at {Path}; using managed defaults.", _settingsFilePath);
+                CurrentSettings = McpServerSettings.CreateManagedDefault();
                 return CurrentSettings.Clone();
             }
 
@@ -80,6 +80,7 @@ public class McpServerSettingsManager : IMcpServerSettingsManager
                         Toolset = McpToolsetProfiles.NormalizeText(dto.McpServer?.Toolset),
                         UseTextOnlyResponse = dto.McpServer?.UseTextOnlyResponse ?? false,
                         CompactDefaults = dto.McpServer?.CompactDefaults ?? false,
+                        // Preserve false when an existing user config omits ProgressiveDiscovery (legacy compatibility).
                         ProgressiveDiscovery = dto.McpServer?.ProgressiveDiscovery ?? false,
                         MaxResponseTokens = dto.AiIntegration?.MaxResponseTokens ?? McpResponseTokenLimits.Default,
                         Discussion = dto.AiIntegration?.Discussion is not null
@@ -142,7 +143,7 @@ public class McpServerSettingsManager : IMcpServerSettingsManager
 
     public void ResetToDefault()
     {
-        CurrentSettings = new McpServerSettings();
+        CurrentSettings = McpServerSettings.CreateManagedDefault();
     }
 
     private async Task<JsonObject> MergeWithExistingAsync(JsonObject fresh, CancellationToken cancellationToken)
@@ -214,7 +215,7 @@ public class McpServerSettingsManager : IMcpServerSettingsManager
         public string? Toolset { get; set; }
         public bool UseTextOnlyResponse { get; set; }
         public bool CompactDefaults { get; set; }
-        public bool ProgressiveDiscovery { get; set; }
+        public bool? ProgressiveDiscovery { get; set; }
     }
 
     internal sealed class AiIntegrationSectionDto

@@ -30,3 +30,14 @@ Returns one analysis context attached with sa_discussion_attach_analysis: the to
 
 - `HUB_UNAVAILABLE`: Discussion hub is disabled or unavailable.
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+### Purpose and usage
+
+Returns one analysis context attached with sa_discussion_attach_analysis: the tool, its arguments, who attached it, the sha256 of the result and the result itself. The result is the exact text the analysis tool produced (number text unchanged), so every participant sees the same data; equal sha256 values mean equal data. Set includeResult false to get only the description. A participant who has left may still read contexts. Pass paths to get only some fields of the result (extracted, with missingPaths for the paths that do not exist) instead of the whole result, which may be too large to receive.
+
+- `/inputSchema/properties/sessionId/description`: The discussion.
+- `/inputSchema/properties/contextId/description`: The context number from sa_discussion_attach_analysis, a message of kind analysis, or the contextIds of a message.

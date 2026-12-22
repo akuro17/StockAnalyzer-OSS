@@ -126,4 +126,22 @@ internal static class ExecutionToolSupport
     }
 
     public static string CamelCase(string name) => name.Length == 0 ? name : char.ToLowerInvariant(name[0]) + name[1..];
+
+    /// <summary>Shared schema for execution tools accepting only a required <c>jobId</c>.</summary>
+    public static string BuildJobIdOnlySchema(string description)
+        => ToolSchema.Object().String(JobIdArgument, description, required: true).Build();
+
+    /// <summary>Shared schema prefix for execution tools targeting a registered model, symbol, and optional <c>asOfDate</c>.</summary>
+    public static ToolSchema BuildRegisteredModelSymbolSchema(
+        string modelIdArgument,
+        string symbolArgument,
+        string asOfDateArgument,
+        string modelDescription,
+        string symbolDescription,
+        string asOfDescription,
+        bool symbolRequired = true)
+        => ToolSchema.Object()
+            .String(modelIdArgument, modelDescription, required: true)
+            .String(symbolArgument, symbolDescription, required: symbolRequired)
+            .String(asOfDateArgument, asOfDescription);
 }

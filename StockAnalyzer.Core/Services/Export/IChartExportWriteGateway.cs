@@ -85,6 +85,7 @@ public sealed record ChartExportImageWriteResult
     public required ChartExportWriteStatus Status { get; init; }
     public string? Reason { get; init; }
     public long BytesWritten { get; init; }
+    public string? MetadataSidecarRelativeKey { get; init; }
 }
 
 /// <summary>
@@ -125,6 +126,9 @@ public sealed record ChartExportManifestEntry
     public DateTimeOffset? UpdatedAtUtc { get; init; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MetadataSidecarRelativeKey { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? SourceDailyAsOf { get; init; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -156,6 +160,18 @@ public sealed record ChartExportManifestEntry
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? Warnings { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ChartPriceAdjustmentEvidence? PriceAdjustment { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ChartDerivedFromEvidence? DerivedFrom { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ChartRenderConditionsEvidence? RenderConditions { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MissingReason { get; init; }
 }
 
 /// <summary>
@@ -215,6 +231,13 @@ public interface IChartExportWriteGateway
     /// </summary>
     bool TryPrecheckExistingImage(string? subdir, string fileName, out string relativeKey);
 
+    bool TryPrecheckExistingImage(string? subdir, string fileName, ImageExportFormat format, out string relativeKey)
+        => throw new NotSupportedException("This chart export gateway does not support explicitly formatted images.");
+
+    Task<ChartExportImageVerificationResult> VerifyExistingImageAsync(
+        string? subdir, string fileName, ImageExportFormat format, CancellationToken ct = default)
+        => throw new NotSupportedException("This chart export gateway does not support explicitly formatted images.");
+
     /// <summary>
     /// Phase 0: Reads and validates an existing export manifest snapshot under a standalone manifest lock
     /// (immediately released before any Phase 1 image locks are acquired).
@@ -258,6 +281,23 @@ public interface IChartExportWriteGateway
     /// Phase 1: Validates the target path, optionally injects PNG <c>iTXt</c> metadata, and atomically writes the PNG.
     /// </summary>
     Task<ChartExportImageWriteResult> WriteImageAsync(ChartExportImageWriteRequest request, CancellationToken ct = default);
+
+    /// <summary>
+    /// Writes a format-validated payload with an extension for that format. Older gateway implementations
+    /// fail explicitly instead of sending non-PNG bytes through the legacy PNG write path.
+    /// </summary>
+    Task<ChartExportImageWriteResult> WriteEncodedImageAsync(
+        string? subdir, string fileName, ChartEncodedImage image, bool overwrite, CancellationToken ct = default)
+        => throw new NotSupportedException("This chart export gateway does not support explicitly formatted images.");
+
+    /// <summary>
+    /// Writes verified image bytes with their feature-owned metadata. The caller holds the estimated
+    /// metadata and image allocations until the write and any requested sidecar have completed.
+    /// </summary>
+    Task<ChartExportImageWriteResult> WriteEncodedImageWithMetadataAsync(
+        string? subdir, string fileName, ChartEncodedImage image, ChartImageMetadata metadata,
+        bool writeSidecar, bool overwrite, long maxEncodedBytes, CancellationToken ct = default)
+        => throw new NotSupportedException("This chart export gateway does not support formatted image metadata.");
 
     /// <summary>
     /// Phase 2: Validates the manifest path and atomically writes or merges the export manifest JSON.

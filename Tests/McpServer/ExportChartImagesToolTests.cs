@@ -372,6 +372,30 @@ public sealed class ExportChartImagesToolTests : IDisposable
     }
 
     [Fact]
+    public async Task CustomHexBackground_ProducesDistinctStyleHashFromOmitted_AndBypassesSkipUnchangedReuse()
+    {
+        var appearance = new CountingChartAppearanceSource();
+        McpMessageDispatcher dispatcher = await StartAsync(enableChartExport: true, appearanceSource: appearance);
+
+        using JsonDocument omittedResp = (await McpTestSupport.CallAsync(
+            dispatcher,
+            "sa_export_chart_images",
+            """{"symbols":["MSFT"],"timeFrames":["D1"],"barCount":20,"style":"UserSettings","manifestMode":"Merge","exportSubdir":"hex_diff"}"""))!;
+        Assert.False(McpTestSupport.IsError(omittedResp), McpTestSupport.Structured(omittedResp).ToString());
+        string omittedHash = McpTestSupport.Structured(omittedResp).GetProperty("styleHash").GetString()!;
+
+        using JsonDocument whiteHexResp = (await McpTestSupport.CallAsync(
+            dispatcher,
+            "sa_export_chart_images",
+            """{"symbols":["MSFT"],"timeFrames":["D1"],"barCount":20,"style":"UserSettings","background":"#ffffff","themeMode":"Light","manifestMode":"Merge","skipUnchanged":true,"exportSubdir":"hex_diff"}"""))!;
+        Assert.False(McpTestSupport.IsError(whiteHexResp), McpTestSupport.Structured(whiteHexResp).ToString());
+        JsonElement whiteRes = McpTestSupport.Structured(whiteHexResp);
+        Assert.NotEqual(omittedHash, whiteRes.GetProperty("styleHash").GetString());
+        Assert.Equal(1, whiteRes.GetProperty("succeeded").GetInt32());
+        Assert.Equal(0, whiteRes.GetProperty("skipped").GetInt32());
+    }
+
+    [Fact]
     public void ComputeStyleHash_AiRecognitionV1_IgnoresNonNullSnapshotThemeMode()
     {
         ChartRenderPalette palette = ChartRenderPalette.FromAiRecognitionV1(AiChartBackground.White);
@@ -411,5 +435,206 @@ public sealed class ExportChartImagesToolTests : IDisposable
             styleName: AiChartImageStyle.Name);
 
         Assert.Equal(hashWithNull, hashWithSnapshot);
+    }
+
+    [Fact]
+    public async Task EvidenceTruthfulness_CoversSkipIndicatorAllNullRenderErrorConcurrentRaceAndLegacyNoBackfill()
+    {
+        var appearance = new CountingChartAppearanceSource();
+        McpMessageDispatcher dispatcher = await StartAsync(enableChartExport: true, appearanceSource: appearance);
+
+        // 1. Seed a legacy schema-1 manifest + PNG without evidence fields, then skipUnchanged must NOT backfill it
+        string legacySubdir = Path.Combine(_exportRoot, "ev_legacy");
+        Directory.CreateDirectory(legacySubdir);
+        byte[] dummyPng = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
+        await File.WriteAllBytesAsync(Path.Combine(legacySubdir, "MSFT_D1.png"), dummyPng);
+
+        using JsonDocument firstExport = (await McpTestSupport.CallAsync(
+            dispatcher,
+            "sa_export_chart_images",
+            """{"symbols":["MSFT"],"timeFrames":["D1"],"barCount":20,"style":"UserSettings","overwrite":false,"exportSubdir":"ev_legacy"}"""))!;
+        Assert.False(McpTestSupport.IsError(firstExport));
+        string manifestRel = McpTestSupport.Structured(firstExport).GetProperty("manifestRelativeKey").GetString()!;
+        using JsonDocument skipDoc = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(_exportRoot, manifestRel.Replace('/', Path.DirectorySeparatorChar))));
+        JsonElement preSkipEntry = skipDoc.RootElement.GetProperty("entries")[0];
+        Assert.Equal("skipped", preSkipEntry.GetProperty("status").GetString());
+        Assert.False(preSkipEntry.TryGetProperty("renderConditions", out _));
+        Assert.Equal(dummyPng, await File.ReadAllBytesAsync(Path.Combine(legacySubdir, "MSFT_D1.png")));
+
+        // 2. skipUnchanged with legacy entry absent of evidence fields preserves legacy entry verbatim
+        string legacyJson = """
+            {
+              "schemaVersion": 1,
+              "generatedAtUtc": "2026-12-10T00:00:00Z",
+              "aborted": false,
+              "entries": [
+                {
+                  "relativeKey": "ev_legacy/7203-T_D1.png",
+                  "symbol": "7203-T",
+                  "status": "succeeded",
+                  "timeFrame": "D1",
+                  "style": "AiRecognitionV1",
+                  "styleHash": "unused",
+                  "dataAsOf": "2026-12-09",
+                  "bytesWritten": 8,
+                  "sourceDailyAsOf": "2026-12-09",
+                  "requestedBarCount": 20
+                }
+              ]
+            }
+            """.Replace("\r\n", "\n", StringComparison.Ordinal);
+        await File.WriteAllBytesAsync(Path.Combine(legacySubdir, "7203-T_D1.png"), dummyPng);
+        await File.WriteAllTextAsync(Path.Combine(legacySubdir, "manifest.json"), legacyJson + "\n");
+
+        // Run valid merge first to record real styleHash + matching latest daily bar date while omitting evidence fields manually
+        using JsonDocument seedHash = (await McpTestSupport.CallAsync(
+            dispatcher,
+            "sa_export_chart_images",
+            """{"symbols":["7203-T"],"timeFrames":["D1"],"barCount":20,"style":"AiRecognitionV1","manifestMode":"Merge","overwrite":true,"exportSubdir":"ev_legacy"}"""))!;
+        Assert.False(McpTestSupport.IsError(seedHash));
+        string realHash = McpTestSupport.Structured(seedHash).GetProperty("styleHash").GetString()!;
+        using JsonDocument curManifest = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(legacySubdir, "manifest.json")));
+        string sourceAsOf = curManifest.RootElement.GetProperty("entries")[0].GetProperty("sourceDailyAsOf").GetString()!;
+        string strippedLegacy = $$"""
+            {
+              "schemaVersion": 1,
+              "generatedAtUtc": "2026-12-10T00:00:00Z",
+              "aborted": false,
+              "entries": [
+                {
+                  "relativeKey": "ev_legacy/7203-T_D1.png",
+                  "symbol": "7203-T",
+                  "status": "succeeded",
+                  "timeFrame": "D1",
+                  "style": "AiRecognitionV1",
+                  "styleHash": "{{realHash}}",
+                  "dataAsOf": "{{sourceAsOf}}",
+                  "bytesWritten": 8,
+                  "sourceDailyAsOf": "{{sourceAsOf}}",
+                  "requestedBarCount": 20
+                }
+              ]
+            }
+            """.Replace("\r\n", "\n", StringComparison.Ordinal);
+        await File.WriteAllTextAsync(Path.Combine(legacySubdir, "manifest.json"), strippedLegacy + "\n");
+
+        using JsonDocument skippedUnchanged = (await McpTestSupport.CallAsync(
+            dispatcher,
+            "sa_export_chart_images",
+            """{"symbols":["7203-T"],"timeFrames":["D1"],"barCount":20,"style":"AiRecognitionV1","manifestMode":"Merge","skipUnchanged":true,"exportSubdir":"ev_legacy"}"""))!;
+        Assert.Equal(1, McpTestSupport.Structured(skippedUnchanged).GetProperty("skipped").GetInt32());
+        using JsonDocument afterUnchanged = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(legacySubdir, "manifest.json")));
+        JsonElement unchangedEntry = afterUnchanged.RootElement.GetProperty("entries")[0];
+        Assert.False(unchangedEntry.TryGetProperty("renderConditions", out _));
+        Assert.False(unchangedEntry.TryGetProperty("priceAdjustment", out _));
+
+        // 3. INDICATOR_ALL_NULL failure -> no renderConditions and no fabricated missingReason
+        using JsonDocument allNullResp = (await McpTestSupport.CallAsync(
+            dispatcher,
+            "sa_export_chart_images",
+            """{"symbols":["MSFT"],"timeFrames":["D1"],"barCount":5,"lookbackBars":5,"seriesType":"None","overlays":[{"id":"sma200","type":"SMA","parameters":{"Period":200}}],"exportSubdir":"ev_allnull"}"""))!;
+        string allNullRel = McpTestSupport.Structured(allNullResp).GetProperty("manifestRelativeKey").GetString()!;
+        using JsonDocument allNullDoc = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(_exportRoot, allNullRel.Replace('/', Path.DirectorySeparatorChar))));
+        JsonElement allNullEntry = allNullDoc.RootElement.GetProperty("entries")[0];
+        Assert.Equal("INDICATOR_ALL_NULL", allNullEntry.GetProperty("reason").GetString());
+        Assert.False(allNullEntry.TryGetProperty("renderConditions", out _));
+        Assert.False(allNullEntry.TryGetProperty("missingReason", out _));
+
+        // 4. Unit-level synthetic failure (registered constituent missing its parquet file) carries derivedFrom + constituent_missing, no renderConditions
+        string prevTickers = await File.ReadAllTextAsync(_fixture.TickerListPath);
+        await File.WriteAllTextAsync(_fixture.TickerListPath, prevTickers.Replace("]", ",\"EMPTYLEG\"]", StringComparison.Ordinal));
+        using JsonDocument missingSynthResp = (await McpTestSupport.CallAsync(
+            dispatcher,
+            "sa_export_chart_images",
+            """{"symbols":["MSFT * EMPTYLEG"],"timeFrames":["D1"],"barCount":20,"exportSubdir":"ev_missing"}"""))!;
+        string missingRel = McpTestSupport.Structured(missingSynthResp).GetProperty("manifestRelativeKey").GetString()!;
+        using JsonDocument missingDoc = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(_exportRoot, missingRel.Replace('/', Path.DirectorySeparatorChar))));
+        JsonElement missingEntry = missingDoc.RootElement.GetProperty("entries")[0];
+        Assert.Equal("failed", missingEntry.GetProperty("status").GetString());
+        Assert.Equal("constituent_missing", missingEntry.GetProperty("missingReason").GetString());
+        Assert.Equal("*", missingEntry.GetProperty("derivedFrom").GetProperty("operator").GetString());
+        Assert.False(missingEntry.TryGetProperty("renderConditions", out _));
+
+        // 5. Concurrent write race Skipped post-render must omit renderConditions
+        var raceGateway = new RaceSkipWriteGateway(new FileChartExportWriteGateway(_exportRoot));
+        McpMessageDispatcher raceDispatcher = await StartAsync(enableChartExport: true, appearanceSource: appearance, writeGateway: raceGateway);
+        using JsonDocument raceResp = (await McpTestSupport.CallAsync(
+            raceDispatcher,
+            "sa_export_chart_images",
+            """{"symbols":["MSFT"],"timeFrames":["D1"],"barCount":20,"style":"UserSettings","background":"#F7EEE3","exportSubdir":"ev_race"}"""))!;
+        string raceRel = McpTestSupport.Structured(raceResp).GetProperty("manifestRelativeKey").GetString()!;
+        using JsonDocument raceDoc = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(_exportRoot, raceRel.Replace('/', Path.DirectorySeparatorChar))));
+        JsonElement raceEntry = raceDoc.RootElement.GetProperty("entries")[0];
+        Assert.Equal("skipped", raceEntry.GetProperty("status").GetString());
+        Assert.False(raceEntry.TryGetProperty("renderConditions", out _));
+    }
+
+    [Fact]
+    public async Task LimitSchema_OmitsUnconditionalDefaultValue_AndRetainsBoundsAndConditionalRuntimeBehavior()
+    {
+        McpMessageDispatcher dispatcher = await StartAsync(enableChartExport: true);
+        using JsonDocument listDoc = JsonDocument.Parse((await dispatcher.DispatchAsync("""{"jsonrpc":"2.0","id":10,"method":"tools/list"}""", CancellationToken.None))!);
+        JsonElement limitSchema = listDoc.RootElement
+            .GetProperty("result")
+            .GetProperty("tools")
+            .EnumerateArray()
+            .Single(t => t.GetProperty("name").GetString() == "sa_export_chart_images")
+            .GetProperty("inputSchema")
+            .GetProperty("properties")
+            .GetProperty("limit");
+
+        Assert.False(limitSchema.TryGetProperty("default", out _));
+        Assert.Equal(1, limitSchema.GetProperty("minimum").GetInt32());
+        Assert.Equal(1500, limitSchema.GetProperty("maximum").GetInt32());
+        Assert.Contains("MaxCompactChartExportImages", limitSchema.GetProperty("description").GetString(), StringComparison.Ordinal);
+
+        // Runtime conditional upper bound preserves exact behavior: limit > 50 fails non-compact, passes compact.
+        using JsonDocument nonCompactOver50 = (await McpTestSupport.CallAsync(
+            dispatcher,
+            "sa_export_chart_images",
+            """{"groupId":"00000000-0000-0000-0000-000000000001","limit":51,"barCount":20}"""))!;
+        Assert.True(McpTestSupport.IsError(nonCompactOver50));
+        Assert.Equal(ToolErrorCodes.LimitExceeded, McpTestSupport.ErrorCodeOf(nonCompactOver50));
+
+        using JsonDocument compactOver50 = (await McpTestSupport.CallAsync(
+            dispatcher,
+            "sa_export_chart_images",
+            """{"groupId":"00000000-0000-0000-0000-000000000001","limit":51,"style":"UserSettings","preset":"Sparkline"}"""))!;
+        Assert.False(McpTestSupport.IsError(compactOver50), McpTestSupport.Structured(compactOver50).ToString());
+    }
+
+    private sealed class RaceSkipWriteGateway : IChartExportWriteGateway
+    {
+        private readonly FileChartExportWriteGateway _inner;
+
+        public RaceSkipWriteGateway(FileChartExportWriteGateway inner) => _inner = inner;
+
+        public string ExportRootDirectory => _inner.ExportRootDirectory;
+        public bool TryPrecheckExistingImage(string? subdir, string fileName, out string relativeKey)
+        {
+            relativeKey = string.IsNullOrEmpty(subdir) ? fileName : $"{subdir}/{fileName}";
+            return false;
+        }
+
+        public Task<ChartExportManifestSnapshot> ReadManifestSnapshotAsync(string? subdir, string? manifestFileName = null, CancellationToken ct = default)
+            => _inner.ReadManifestSnapshotAsync(subdir, manifestFileName, ct);
+
+        public Task<ChartExportImageVerificationResult> VerifyExistingImageAsync(string? subdir, string fileName, CancellationToken ct = default)
+            => _inner.VerifyExistingImageAsync(subdir, fileName, ct);
+
+        public Task<ChartExportImageWriteResult> WriteImageAsync(ChartExportImageWriteRequest request, CancellationToken ct = default)
+            => Task.FromResult(new ChartExportImageWriteResult
+            {
+                RelativeKey = string.IsNullOrEmpty(request.Subdir) ? request.FileName : $"{request.Subdir}/{request.FileName}",
+                Status = ChartExportWriteStatus.Skipped,
+                Reason = FileChartExportWriteGateway.FileAlreadyExistsReason,
+                BytesWritten = 0,
+            });
+
+        public Task<ChartExportManifestWriteResult> WriteManifestAsync(ChartExportManifestWriteRequest request, CancellationToken ct = default)
+            => _inner.WriteManifestAsync(request, ct);
+
+        public Task<ChartExportManifestWriteResult> TryWriteAbortedManifestAsync(ChartExportManifestWriteRequest request, IEnumerable<string>? tempFilesToCleanup = null, CancellationToken ct = default)
+            => _inner.TryWriteAbortedManifestAsync(request, tempFilesToCleanup, ct);
     }
 }

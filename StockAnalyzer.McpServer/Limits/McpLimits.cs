@@ -1,4 +1,5 @@
 using StockAnalyzer.Core.Calculator;
+using StockAnalyzer.Core.Models.PairTrading;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Models.Watchlist;
 using StockAnalyzer.Core.ReadOnly;
@@ -363,6 +364,12 @@ public sealed class McpLimits
 
     /// <summary>Default number of trailing spread-series bars returned when the caller omits the count. Standard value: 60.</summary>
     public int DefaultPairSpreadSeriesBars { get; set; } = 60;
+
+    /// <summary>Maximum number of assets evaluated in one Johansen multivariate stat-arb call. Standard value: 5.</summary>
+    public int MaxPairMultivariateAssets { get; set; } = PairTradingDefaults.DefaultMaxJohansenAssets;
+
+    /// <summary>Maximum number of pairs evaluated in one post-hoc portfolio netting call. Standard value: 20.</summary>
+    public int MaxPairNettingPairs { get; set; } = PairTradingDefaults.DefaultMaxPortfolioNettingPairs;
 
     /// <summary>Minimum allowed image width in pixels for compact charts (such as sparklines). Standard value: 64.</summary>
     public int MinCompactImageWidthPx { get; set; } = 64;

@@ -29,9 +29,7 @@ internal sealed class GetTrainingStatusTool : IMcpTool
 
     public string? ExampleArgumentsJson => "{\"jobId\":\"20260101-120000000-abcdef12\"}";
 
-    public string InputSchemaJson => ToolSchema.Object()
-        .String(ExecutionToolSupport.JobIdArgument, "The jobId returned by sa_start_training, sa_start_rl_training, or sa_start_portfolio_rl_training.", required: true)
-        .Build();
+    public string InputSchemaJson => ExecutionToolSupport.BuildJobIdOnlySchema("JobId from a start training tool.");
 
     public Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)
     {

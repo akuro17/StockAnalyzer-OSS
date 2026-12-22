@@ -39,7 +39,10 @@ public sealed class McpToolsetAndResponseFormatTests : IDisposable
         bool enableDiscussion = false,
         IReadOnlyList<string>? toolsets = null,
         McpResponseFormat responseFormat = McpResponseFormat.Dual,
-        bool enableChartExport = false)
+        bool enableChartExport = false,
+        bool enableNotesWrite = false,
+        bool enablePortfolioWrite = false,
+        bool enableDrawingsWrite = false)
     {
         McpServerRuntime runtime = McpServerComposition.Create(
             McpTestSupport.EmptyDataConfiguration(_emptyRoot),
@@ -48,12 +51,18 @@ public sealed class McpToolsetAndResponseFormatTests : IDisposable
             enableDiscussion: enableDiscussion,
             toolsets: toolsets,
             responseFormat: responseFormat,
-            enableChartExport: enableChartExport);
+            enableNotesWrite: enableNotesWrite,
+            enablePortfolioWrite: enablePortfolioWrite,
+            notesDirectory: Path.Combine(_emptyRoot, "Notes"),
+            portfoliosDirectory: Path.Combine(_emptyRoot, "Portfolios"),
+            enableChartExport: enableChartExport,
+            enableDrawingsWrite: enableDrawingsWrite,
+            aiDrawingsDirectory: Path.Combine(_emptyRoot, "AiDrawings"));
         _runtimes.Add(runtime);
         return runtime;
     }
 
-    private const int DefaultReadOnlyToolCount = 63;
+    private const int DefaultReadOnlyToolCount = 64;
     private const int CoreProfileToolCount = 19;
 
     // ---- Partition completeness invariant -----------------------------------------------------------------------------
@@ -70,7 +79,7 @@ public sealed class McpToolsetAndResponseFormatTests : IDisposable
         Assert.Equal(6, McpToolsetCatalog.Profiles["backtest"].Count);
         Assert.Equal(6, McpToolsetCatalog.Profiles["technical"].Count);
         Assert.Equal(11, McpToolsetCatalog.Profiles["technical-extended"].Count);
-        Assert.Equal(5, McpToolsetCatalog.Profiles["pair-trading"].Count);
+        Assert.Equal(6, McpToolsetCatalog.Profiles["pair-trading"].Count);
 
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach ((string profile, IReadOnlySet<string> members) in McpToolsetCatalog.Profiles)
@@ -83,6 +92,51 @@ public sealed class McpToolsetAndResponseFormatTests : IDisposable
         }
 
         Assert.Equal(allReadOnlyNames, seen.OrderBy(n => n, StringComparer.Ordinal).ToArray());
+    }
+
+    [Fact]
+    public void ToolsetCatalog_OptInFamiliesFormExactPartitionOfOptInToolsAndActivationHints()
+    {
+        McpServerRuntime readOnly = CreateRuntime();
+        var readOnlySet = readOnly.Tools.Tools.Select(t => t.Tool.Name).ToHashSet(StringComparer.Ordinal);
+        McpServerRuntime allOptIns = CreateRuntime(
+            enableExecution: true,
+            enableDiscussion: true,
+            enableChartExport: true,
+            enableNotesWrite: true,
+            enablePortfolioWrite: true,
+            enableDrawingsWrite: true);
+        string[] optInNames = allOptIns.Tools.Tools
+            .Select(t => t.Tool.Name)
+            .Where(n => !readOnlySet.Contains(n))
+            .OrderBy(n => n, StringComparer.Ordinal)
+            .ToArray();
+
+        Assert.Equal(33, optInNames.Length);
+        Assert.Equal(6, McpToolsetCatalog.OptInFamilies.Count);
+
+        var seenOptIn = new HashSet<string>(StringComparer.Ordinal);
+        foreach ((string mode, (string cliFlag, IReadOnlySet<string> members)) in McpToolsetCatalog.OptInFamilies)
+        {
+            Assert.NotEmpty(members);
+            foreach (string name in members)
+            {
+                Assert.False(readOnlySet.Contains(name), $"Opt-in tool '{name}' overlaps read-only catalog.");
+                Assert.True(seenOptIn.Add(name), $"Opt-in tool '{name}' appears in multiple families (duplicate in '{mode}').");
+                Assert.True(McpToolsetCatalog.TryGetActivationRequirement(name, out string resolvedMode, out string resolvedFlag, out bool isToolsetProfile));
+                Assert.Equal(mode, resolvedMode);
+                Assert.Equal(cliFlag, resolvedFlag);
+                Assert.False(isToolsetProfile);
+                Assert.Contains($"opt-in mode '{mode}'", McpToolsetCatalog.FormatInactiveToolHint(name), StringComparison.Ordinal);
+            }
+        }
+
+        Assert.Equal(optInNames, seenOptIn.OrderBy(n => n, StringComparer.Ordinal).ToArray());
+        Assert.True(McpToolsetCatalog.TryGetActivationRequirement("sa_run_backtest", out string btProfile, out string btFlag, out bool btIsProfile));
+        Assert.Equal(McpToolsetCatalog.BacktestProfile, btProfile);
+        Assert.Equal("--toolset backtest", btFlag);
+        Assert.True(btIsProfile);
+        Assert.Contains("profile 'backtest'", McpToolsetCatalog.FormatInactiveToolHint("sa_run_backtest"), StringComparison.Ordinal);
     }
 
     // ---- McpToolsetCatalog.TryParse -----------------------------------------------------------------------------------
@@ -139,8 +193,14 @@ public sealed class McpToolsetAndResponseFormatTests : IDisposable
 
         Assert.IsType<McpCommand.Run>(parsed.Command);
         Assert.Null(parsed.Toolsets);
+        Assert.True(parsed.ProgressiveDiscovery);
         Assert.False(parsed.CompactDefaults);
         Assert.Equal(McpResponseFormat.Dual, parsed.ResponseFormat);
+
+        McpCommandLineResult directDefault = McpCommandLine.Parse(new[] { McpCommandLine.NoProgressiveDiscoveryToken });
+        Assert.IsType<McpCommand.Run>(directDefault.Command);
+        Assert.False(directDefault.ProgressiveDiscovery);
+        Assert.Equal(StockAnalyzer.Core.Models.Settings.McpToolsetProfiles.RecommendedPresetProfiles, directDefault.Toolsets);
     }
 
     [Fact]
@@ -200,6 +260,7 @@ public sealed class McpToolsetAndResponseFormatTests : IDisposable
         Assert.Contains("--toolset <names>", overview);
         Assert.Contains("--response-format <mode>", overview);
         Assert.Contains("--compact-defaults", overview);
+        Assert.Contains("--no-progressive-discovery", overview);
     }
 
     // ---- Runtime tools/list filtering ---------------------------------------------------------------------------------
@@ -300,7 +361,7 @@ public sealed class McpToolsetAndResponseFormatTests : IDisposable
     [Fact]
     public async Task ChildProcess_RunsWithToolsetAndTextOnlyResponseFormat()
     {
-        using Process process = McpServerHostTests.StartServer("--toolset", "core", "--response-format", "text-only");
+        using Process process = McpServerHostTests.StartServer("--toolset", "core", "--response-format", "text-only", McpCommandLine.NoProgressiveDiscoveryToken);
         try
         {
             using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -336,6 +397,66 @@ public sealed class McpToolsetAndResponseFormatTests : IDisposable
             if (!process.HasExited)
             {
                 process.Kill(entireProcessTree: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ChildProcess_DefaultLeanAndPartialFallbackToolsetsStayWithinBudgets()
+    {
+        int expectedRecommendedCount = StockAnalyzer.Core.Models.Settings.McpToolsetProfiles.RecommendedPresetProfiles
+            .Sum(profile => McpToolsetCatalog.Profiles[profile].Count);
+        Assert.Equal(25, expectedRecommendedCount);
+
+        using (Process defaultLean = McpServerHostTests.StartServer())
+        {
+            try
+            {
+                using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+                await defaultLean.StandardInput.WriteLineAsync(McpTestSupport.InitializeMessage);
+                await defaultLean.StandardOutput.ReadLineAsync(cancellation.Token);
+                await defaultLean.StandardInput.WriteLineAsync("""{"jsonrpc":"2.0","id":1,"method":"tools/list"}""");
+                string listJson = (await defaultLean.StandardOutput.ReadLineAsync(cancellation.Token))!;
+                int leanBytes = Encoding.UTF8.GetByteCount(listJson);
+                Assert.True(leanBytes < McpTestSupport.ProgressiveToolsListByteBudget, $"Default lean tools/list {leanBytes} >= {McpTestSupport.ProgressiveToolsListByteBudget}");
+
+                using JsonDocument list = JsonDocument.Parse(listJson);
+                string[] names = list.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray().Select(t => t.GetProperty("name").GetString()!).ToArray();
+                Assert.Equal(new[] { InvokeToolProxyTool.ToolName, SearchToolsTool.ToolName }, names);
+
+                defaultLean.StandardInput.Close();
+                Assert.True(defaultLean.WaitForExit(60_000));
+                Assert.Equal(0, defaultLean.ExitCode);
+            }
+            finally
+            {
+                if (!defaultLean.HasExited) defaultLean.Kill(entireProcessTree: true);
+            }
+        }
+
+        using (Process partialDirect = McpServerHostTests.StartServer(McpCommandLine.NoProgressiveDiscoveryToken))
+        {
+            try
+            {
+                using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+                await partialDirect.StandardInput.WriteLineAsync(McpTestSupport.InitializeMessage);
+                await partialDirect.StandardOutput.ReadLineAsync(cancellation.Token);
+                await partialDirect.StandardInput.WriteLineAsync("""{"jsonrpc":"2.0","id":1,"method":"tools/list"}""");
+                string listJson = (await partialDirect.StandardOutput.ReadLineAsync(cancellation.Token))!;
+                int partialBytes = Encoding.UTF8.GetByteCount(listJson);
+                Assert.True(partialBytes < McpTestSupport.PartialPresetToolsListByteBudget, $"Partial preset tools/list {partialBytes} >= {McpTestSupport.PartialPresetToolsListByteBudget}");
+
+                using JsonDocument list = JsonDocument.Parse(listJson);
+                int count = list.RootElement.GetProperty("result").GetProperty("tools").GetArrayLength();
+                Assert.Equal(expectedRecommendedCount, count);
+
+                partialDirect.StandardInput.Close();
+                Assert.True(partialDirect.WaitForExit(60_000));
+                Assert.Equal(0, partialDirect.ExitCode);
+            }
+            finally
+            {
+                if (!partialDirect.HasExited) partialDirect.Kill(entireProcessTree: true);
             }
         }
     }

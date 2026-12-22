@@ -50,6 +50,8 @@ public sealed class McpServerSettingsManagerTests : IDisposable
         Assert.Equal(string.Empty, settings.Toolset);
         Assert.False(settings.UseTextOnlyResponse);
         Assert.False(settings.CompactDefaults);
+        Assert.True(settings.ProgressiveDiscovery);
+        Assert.False(File.Exists(_testFilePath));
         Assert.Equal(McpResponseTokenLimits.Default, settings.MaxResponseTokens);
         Assert.Equal(4, settings.Discussion.MaxActiveSessions);
         Assert.Equal(6, settings.Discussion.MaxParticipantsPerSession);
@@ -128,6 +130,7 @@ public sealed class McpServerSettingsManagerTests : IDisposable
         Assert.Equal("core", loaded.Toolset);
         Assert.False(loaded.UseTextOnlyResponse);
         Assert.False(loaded.CompactDefaults);
+        Assert.False(loaded.ProgressiveDiscovery);
         Assert.Equal(McpResponseTokenLimits.Default, loaded.MaxResponseTokens);
         Assert.Equal(6, loaded.Discussion.MaxActiveSessions);
     }
@@ -145,6 +148,7 @@ public sealed class McpServerSettingsManagerTests : IDisposable
         Assert.Equal(string.Empty, settings.Toolset);
         Assert.False(settings.UseTextOnlyResponse);
         Assert.False(settings.CompactDefaults);
+        Assert.True(settings.ProgressiveDiscovery);
         Assert.Equal(McpResponseTokenLimits.Default, settings.MaxResponseTokens);
         Assert.Equal(4, settings.Discussion.MaxActiveSessions);
     }
@@ -189,13 +193,17 @@ public sealed class McpServerSettingsManagerTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false, "", false, false, false, "")]
-    [InlineData(true, "", false, false, false, "--enable-discussion")]
-    [InlineData(false, "core,backtest", false, false, false, "--toolset core,backtest")]
-    [InlineData(false, "", true, false, false, "--response-format text-only")]
-    [InlineData(false, "", false, true, false, "--compact-defaults")]
-    [InlineData(false, "", false, false, true, "--progressive-discovery")]
-    [InlineData(true, " core,screener,core ", true, true, true, "--enable-discussion --toolset core,screener --response-format text-only --compact-defaults --progressive-discovery")]
+    [InlineData(false, "", false, false, true, "")]
+    [InlineData(false, "all", false, false, true, "")]
+    [InlineData(false, "core,screener,core", false, false, true, "--toolset core,screener")]
+    [InlineData(false, "", false, false, false, "--toolset all --no-progressive-discovery")]
+    [InlineData(false, "all", false, false, false, "--toolset all --no-progressive-discovery")]
+    [InlineData(false, "core,backtest", false, false, false, "--toolset core,backtest --no-progressive-discovery")]
+    [InlineData(true, "", false, false, true, "--enable-discussion")]
+    [InlineData(false, "", true, false, true, "--response-format text-only")]
+    [InlineData(false, "", false, true, true, "--compact-defaults")]
+    [InlineData(true, " core,screener,core ", true, true, true, "--enable-discussion --toolset core,screener --response-format text-only --compact-defaults")]
+    [InlineData(true, " all ", true, true, false, "--enable-discussion --toolset all --response-format text-only --compact-defaults --no-progressive-discovery")]
     public void BuildLaunchArguments_CombinesDiscussionToolsetResponseFormatCompactDefaultsAndProgressiveDiscovery(
         bool enableDiscussion,
         string toolset,
@@ -327,7 +335,7 @@ public sealed class McpServerSettingsManagerTests : IDisposable
                 "Toolset": "",
                 "UseTextOnlyResponse": false,
                 "CompactDefaults": false,
-                "ProgressiveDiscovery": false
+                "ProgressiveDiscovery": true
               },
               "AiIntegration": {
                 "MaxResponseTokens": 1048576,
@@ -421,5 +429,36 @@ public sealed class McpServerSettingsManagerTests : IDisposable
         Assert.Equal("Data/Daily", merged["MarketDataSettings:DailyDataPath"]);
         Assert.Equal("C:\\safe\\python.exe", merged["Python:PythonPath"]);
         Assert.Equal("trend_predictor.onnx", merged["Prediction:ModelPath"]);
+    }
+
+    [Fact]
+    public async Task LoadAsync_HandlesNullDtoDirectoryAndResetPerManagedContract()
+    {
+        Assert.True(new McpServerSettings().ProgressiveDiscovery);
+        Assert.True(McpServerSettings.CreateManagedDefault().ProgressiveDiscovery);
+
+        await File.WriteAllTextAsync(_testFilePath, "null");
+        var nullManager = new McpServerSettingsManager(_testFilePath);
+        Assert.True((await nullManager.LoadAsync()).ProgressiveDiscovery);
+
+        await File.WriteAllTextAsync(_testFilePath, """{"McpServer":{"EnableDiscussion":true}}""");
+        var missingKeyLegacy = await new McpServerSettingsManager(_testFilePath).LoadAsync();
+        Assert.False(missingKeyLegacy.ProgressiveDiscovery);
+
+        await File.WriteAllTextAsync(_testFilePath, """{"McpServer":{"ProgressiveDiscovery":false}}""");
+        var explicitFalse = await new McpServerSettingsManager(_testFilePath).LoadAsync();
+        Assert.False(explicitFalse.ProgressiveDiscovery);
+
+        await File.WriteAllTextAsync(_testFilePath, """{"McpServer":{"ProgressiveDiscovery":true}}""");
+        var explicitTrue = await new McpServerSettingsManager(_testFilePath).LoadAsync();
+        Assert.True(explicitTrue.ProgressiveDiscovery);
+
+        string dirAsConfig = Path.Combine(_tempDir, "dir_as_config.json");
+        Directory.CreateDirectory(dirAsConfig);
+        var dirLoaded = await new McpServerSettingsManager(dirAsConfig).LoadAsync();
+        Assert.True(dirLoaded.ProgressiveDiscovery);
+
+        nullManager.ResetToDefault();
+        Assert.True(nullManager.CurrentSettings.ProgressiveDiscovery);
     }
 }

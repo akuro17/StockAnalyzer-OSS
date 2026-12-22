@@ -261,7 +261,9 @@ public sealed class PairStatsKernelWave1Tests
     [Fact]
     public void KpssKernel_HandlesNegativeAutocovarianceAndBandwidthBoundaries()
     {
-        // For n = 40 alternating (+/-1), covLags = floor(40^(2/9)) = 2 (even), giving s0 = +0.95, s1 = +1.85 -> Bandwidth == 6.
+        // Under statsmodels._kpss_autolag range(1, cov_lags) (exclusive upper bound):
+        // For n = 40 alternating (+/-1), covLags = floor(40^(2/9)) = 2, so only lag i = 1 runs,
+        // giving s0 = 1 + (-39)/20 = -0.95 <= 0 -> Bandwidth == 0.
         double[] alternating40 = new double[40];
         for (int i = 0; i < alternating40.Length; i++)
         {
@@ -271,10 +273,24 @@ public sealed class PairStatsKernelWave1Tests
         KpssResult alt40Result = KpssKernel.ComputeLevelStationarity(alternating40);
         Assert.True(alt40Result.Statistic.HasValue);
         Assert.True(alt40Result.PValue.HasValue);
-        Assert.Equal(6, alt40Result.Bandwidth);
+        Assert.Equal(0, alt40Result.Bandwidth);
         Assert.False(alt40Result.RejectsStationarityAt5Percent);
 
-        // For n = 20 alternating (+/-1), covLags = floor(20^(2/9)) = 1 (odd), giving s0 = 1 + 2*(-19/20) = -0.90 <= 0 -> Bandwidth == 0.
+        // Positive automatic bandwidth check (prevents hollowing out test intent when alt40 drops to 0):
+        // For n = 60 sinusoidal-trend series (matching statsmodels kpss(y, regression="ct", nlags="auto")),
+        // exclusive range(1, 2) produces Bandwidth == 3 and statistic == 0.026704742046931223.
+        double[] trendPlusSine60 = new double[60];
+        for (int i = 0; i < trendPlusSine60.Length; i++)
+        {
+            trendPlusSine60[i] = 1.0 + (0.05 * i) + (0.25 * Math.Sin(i * 0.9));
+        }
+
+        KpssResult positiveLagResult = KpssKernel.ComputeTrendStationarity(trendPlusSine60);
+        Assert.True(positiveLagResult.Statistic.HasValue);
+        Assert.True(positiveLagResult.Bandwidth > 0);
+
+        // For n = 20 alternating (+/-1), covLags = floor(20^(2/9)) = 1, so range(1, 1) is empty
+        // and s1 = 0 -> rawLags = 0 -> Bandwidth == 0.
         double[] alternating20 = new double[20];
         for (int i = 0; i < alternating20.Length; i++)
         {

@@ -40,7 +40,7 @@ public partial class McpServerSettingsViewModel : ViewModelBase, ISettingsPageVi
     [ObservableProperty] private bool _enableDiscussion;
     [ObservableProperty] private bool _useTextOnlyResponse;
     [ObservableProperty] private bool _compactDefaults;
-    [ObservableProperty] private bool _progressiveDiscovery;
+    [ObservableProperty] private bool _progressiveDiscovery = true;
     [ObservableProperty] private int _maxResponseTokens = McpResponseTokenLimits.Default;
     [ObservableProperty] private string _toolset = string.Empty;
     [ObservableProperty] private bool _useAllToolsets = true;
@@ -752,7 +752,7 @@ public partial class McpServerSettingsViewModel : ViewModelBase, ISettingsPageVi
 
     public void ResetToDefault()
     {
-        var defaults = new McpServerSettings();
+        var defaults = McpServerSettings.CreateManagedDefault();
         ApplySettings(defaults);
         ValidationMessage = string.Empty;
     }

@@ -64,6 +64,11 @@ internal sealed class ScreenerCatalog
             return direct;
         }
 
+        if (ScreenerCrossSectionalColumns.TryFind(name, out var relative) && relative.FiledMetric is not null)
+        {
+            return Find(_items.Value.ColumnItems, relative.Name);
+        }
+
         if (ScreenerFiledColumns.TryFind(name, out ScreenerFiledColumnDefinition filed))
         {
             return Find(_items.Value.ColumnItems, filed.Name);
@@ -170,6 +175,17 @@ internal sealed class ScreenerCatalog
                     metric => (IReadOnlyDictionary<string, CrossSectionalScore>)new Dictionary<string, CrossSectionalScore>(StringComparer.OrdinalIgnoreCase) { [ProbeSymbol] = ProbeCrossSectionalScore },
                     StringComparer.Ordinal));
 
+            var filedRelativeProbe = new Dictionary<string, CrossSectionalScore>(StringComparer.OrdinalIgnoreCase)
+            {
+                [ProbeSymbol] = ProbeCrossSectionalScore,
+            };
+            IScreenerEvaluationContext probeFiledRelativeContext = ScreenerEvaluationContext.WithCrossSectional(
+                null,
+                ScreenerCrossSectionalColumns.Filed.Select(column => new FiledLookupKey(column.MetricMember, 0))
+                    .Distinct(FiledLookupKeyComparer.Instance)
+                    .ToDictionary(metric => metric, _ => (IReadOnlyDictionary<string, CrossSectionalScore>)filedRelativeProbe,
+                        FiledLookupKeyComparer.Instance));
+
             var probeFiledValues = new Dictionary<string, decimal>(StringComparer.Ordinal);
             var probeFiledContextMap = new Dictionary<FiledLookupKey, IReadOnlyDictionary<string, FiledValue>>(ScreenerFiledColumns.All.Count, FiledLookupKeyComparer.Instance);
             int nextFiled = FirstProbeValue + 500;
@@ -210,7 +226,8 @@ internal sealed class ScreenerCatalog
                 // A cross-sectional column is read from the scan's evaluation context: it is evaluable when it returns its own figure of a probe score.
                 if (ScreenerCrossSectionalColumns.TryResolve(side, out CrossSectionalColumnDefinition derived))
                 {
-                    if (ScreenerValueExtractor.Default.ExtractValueNullable(side, bars, metadata, null, ProbeSymbol, probeCrossSectionalContext) == derived.Select(ProbeCrossSectionalScore))
+                    IScreenerEvaluationContext probe = derived.FiledMetric is null ? probeCrossSectionalContext : probeFiledRelativeContext;
+                    if (ScreenerValueExtractor.Default.ExtractValueNullable(side, bars, metadata, null, ProbeSymbol, probe) == derived.Select(ProbeCrossSectionalScore))
                     {
                         evaluable.Add(column.ShortName);
                     }

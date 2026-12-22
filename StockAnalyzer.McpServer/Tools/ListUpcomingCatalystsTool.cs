@@ -44,10 +44,10 @@ internal sealed class ListUpcomingCatalystsTool : IMcpTool
 
     public string InputSchemaJson => ToolSchema.Object()
         .String(FromDateArgument, $"First date of the window ({ToolJson.DateFormat}). Default: today's local date.")
-        .Integer(HorizonDaysArgument, $"Days after fromDate the window reaches. Default and maximum {_limits.MaxCatalystHorizonDays}.", defaultValue: _limits.MaxCatalystHorizonDays, minimum: 1, maximum: _limits.MaxCatalystHorizonDays)
+        .Integer(HorizonDaysArgument, $"Days after fromDate the window reaches.", defaultValue: _limits.MaxCatalystHorizonDays, minimum: 1, maximum: _limits.MaxCatalystHorizonDays)
         .String(TickerArgument, "Only notes whose related ticker is this symbol.")
-        .Integer(OffsetArgument, "Matches to skip. Default 0.", defaultValue: 0, minimum: 0)
-        .Integer(LimitArgument, $"Most notes returned. Default and maximum {_limits.MaxReturnedNotes}.", defaultValue: _limits.MaxReturnedNotes, minimum: 1, maximum: _limits.MaxReturnedNotes)
+        .Integer(OffsetArgument, "Matches to skip.", defaultValue: 0, minimum: 0)
+        .Integer(LimitArgument, $"Most notes returned.", defaultValue: _limits.MaxReturnedNotes, minimum: 1, maximum: _limits.MaxReturnedNotes)
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

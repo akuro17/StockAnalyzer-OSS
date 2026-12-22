@@ -12,7 +12,7 @@ namespace StockAnalyzer.McpServer.Tools;
 /// sa_get_portfolio_summary: the saved portfolio valued at the latest stored prices in one base currency, by the application's own valuation (<c>PortfolioManager.Evaluate</c>).
 /// Read-only: the files are read as they are, nothing is recovered, created or written.
 /// </summary>
-internal sealed class GetPortfolioSummaryTool : IMcpTool
+internal sealed class GetPortfolioSummaryTool : IMcpTool, IComponentBoundedArgumentSearch
 {
     private const string IncludeClosedPositionsArgument = "includeClosedPositions";
     private const string IncludeTransactionsArgument = "includeTransactions";
@@ -21,6 +21,7 @@ internal sealed class GetPortfolioSummaryTool : IMcpTool
     private const string ExchangeRateSourceArgument = "exchangeRateSource";
     private const string TransactionsExchangeRateSource = "transactions";
     private const string MarketExchangeRateSource = "market";
+    private const string IncludeMarketRateCoverageArgument = "includeMarketRateCoverage";
 
     private readonly IReadOnlyPortfolioSource _source;
     private readonly IReadOnlyStockAnalyzerGateway _gateway;
@@ -47,17 +48,21 @@ internal sealed class GetPortfolioSummaryTool : IMcpTool
 
     public bool IsHeavy => false;
 
+    bool IComponentBoundedArgumentSearch.RequiresComponentBoundary(string argumentName)
+        => argumentName == IncludeMarketRateCoverageArgument;
+
     public string? CompactUsageHint => "Pass a smaller limit, or set includeClosedPositions / includeTransactions to false.";
 
     public string? ExampleArgumentsJson => "{\"baseCurrency\":\"JPY\"}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .String(BaseCurrencyArgument, "ISO 4217 code of the currency every total is shown in. Default JPY.")
-        .Boolean(IncludeClosedPositionsArgument, "true adds closedPositions: the closed trades, newest exit first. Default false.")
+        .String(BaseCurrencyArgument, "ISO 4217 currency for totals. Default JPY.")
+        .Boolean(IncludeClosedPositionsArgument, "Add closedPositions: the closed trades, newest exit first. Default false.")
         .Boolean(IncludeTransactionsArgument, "Add saved transactions, newest first; excludes notes,target price,stop loss. Default false.")
         .Integer(LimitArgument, $"Items per list (requires includeClosedPositions or includeTransactions). Default/max {_limits.MaxReturnedClosedPositions} closed positions and {_limits.MaxReturnedTransactions} transactions.", minimum: 1, maximum: Math.Max(_limits.MaxReturnedClosedPositions, _limits.MaxReturnedTransactions))
         .Boolean(IncludeTransactionIdsArgument, "With includeClosedPositions: add entry and exit transaction ids.")
         .String(ExchangeRateSourceArgument, "transactions (default) or market (stored FX closes).", allowedValues: new[] { "transactions", "market" })
+        .Boolean(IncludeMarketRateCoverageArgument, "With exchangeRateSource=market: also list the needed currencies without a configured market pair. Default false.")
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)
@@ -65,6 +70,15 @@ internal sealed class GetPortfolioSummaryTool : IMcpTool
         CurrencyCode baseCurrency = ReadBaseCurrency(arguments);
         (int? closedLimit, int? transactionLimit, bool includeTransactionIds) = ReadHistoryRequest(arguments);
         bool useMarketRates = ReadExchangeRateSource(arguments);
+        bool includeCoverage = ToolArgs.Boolean(arguments, IncludeMarketRateCoverageArgument) ?? false;
+        if (includeCoverage && !useMarketRates)
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                $"'{IncludeMarketRateCoverageArgument}' requires {ExchangeRateSourceArgument}='{MarketExchangeRateSource}'.",
+                IncludeMarketRateCoverageArgument);
+        }
+
         PortfolioReadResult read = await LoadAsync(_source, cancellationToken).ConfigureAwait(false);
         Portfolio portfolio = read.Portfolio;
         Dictionary<string, LatestPrice> latest = await LatestPricesAsync(_gateway, portfolio.Positions.Values.Select(p => p.Ticker), cancellationToken).ConfigureAwait(false);
@@ -72,9 +86,11 @@ internal sealed class GetPortfolioSummaryTool : IMcpTool
         IReadOnlyDictionary<CurrencyCode, ExchangeRate> rates = transactionRates;
         Dictionary<CurrencyCode, string>? marketSymbols = null;
         List<string>? missingMarketRates = null;
+        List<string>? unconfiguredMarketCurrencies = null;
         if (useMarketRates)
         {
-            (rates, marketSymbols, missingMarketRates) = await ResolveMarketRatesAsync(portfolio, baseCurrency, transactionRates, cancellationToken).ConfigureAwait(false);
+            (rates, marketSymbols, missingMarketRates, unconfiguredMarketCurrencies) =
+                await ResolveMarketRatesAsync(portfolio, baseCurrency, transactionRates, includeCoverage, cancellationToken).ConfigureAwait(false);
         }
 
         PortfolioEvaluationResult evaluation = new PortfolioManager().Evaluate(
@@ -192,6 +208,16 @@ internal sealed class GetPortfolioSummaryTool : IMcpTool
                 writer.WriteEndArray();
             }
 
+            if (unconfiguredMarketCurrencies is not null)
+            {
+                writer.WriteStartArray("unconfiguredMarketCurrencies");
+                foreach (string currency in unconfiguredMarketCurrencies)
+                {
+                    writer.WriteStringValue(currency);
+                }
+                writer.WriteEndArray();
+            }
+
             if (closedLimit is { } closed)
             {
                 PortfolioHistoryJson.WriteClosedPositions(writer, portfolio.ClosedPositions, closed, includeTransactionIds);
@@ -263,23 +289,25 @@ internal sealed class GetPortfolioSummaryTool : IMcpTool
             $"Pass '{TransactionsExchangeRateSource}' or '{MarketExchangeRateSource}'.");
     }
 
-    private async Task<(IReadOnlyDictionary<CurrencyCode, ExchangeRate> Rates, Dictionary<CurrencyCode, string> MarketSymbols, List<string> MissingMarketRates)> ResolveMarketRatesAsync(
+    private async Task<(IReadOnlyDictionary<CurrencyCode, ExchangeRate> Rates, Dictionary<CurrencyCode, string> MarketSymbols, List<string> MissingMarketRates, List<string>? UnconfiguredMarketCurrencies)> ResolveMarketRatesAsync(
         Portfolio portfolio,
         CurrencyCode baseCurrency,
         IReadOnlyDictionary<CurrencyCode, ExchangeRate> transactionRates,
+        bool includeCoverage,
         CancellationToken cancellationToken)
     {
         IReadOnlyList<CurrencyCode> needed = PortfolioManager.CurrenciesNeedingUsdRate(portfolio, baseCurrency);
         var configuredLookups = new List<(CurrencyCode Currency, PortfolioMarketRatePairSettings Pair)>();
+        List<string>? unconfigured = includeCoverage ? new List<string>() : null;
         foreach (CurrencyCode currency in needed)
         {
-            if (currency == CurrencyCode.JPY)
+            if (_marketRateSettings.TryGetPair(currency, out var pair))
             {
-                configuredLookups.Add((CurrencyCode.JPY, _marketRateSettings.Jpy));
+                configuredLookups.Add((currency, pair));
             }
-            else if (currency == CurrencyCode.EUR)
+            else
             {
-                configuredLookups.Add((CurrencyCode.EUR, _marketRateSettings.Eur));
+                unconfigured?.Add(currency.Value);
             }
         }
 
@@ -288,7 +316,7 @@ internal sealed class GetPortfolioSummaryTool : IMcpTool
         var missing = new List<string>();
         if (configuredLookups.Count == 0)
         {
-            return (transactionRates, marketSymbols, missing);
+            return (transactionRates, marketSymbols, missing, unconfigured);
         }
 
         Dictionary<string, LatestPrice> latestFx = await LatestPricesAsync(
@@ -320,6 +348,6 @@ internal sealed class GetPortfolioSummaryTool : IMcpTool
         IReadOnlyDictionary<CurrencyCode, ExchangeRate> merged = marketRates.Count == 0
             ? transactionRates
             : PortfolioExchangeRates.ApplyMarketRates(transactionRates, marketRates);
-        return (merged, marketSymbols, missing);
+        return (merged, marketSymbols, missing, unconfigured);
     }
 }

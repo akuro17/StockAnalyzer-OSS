@@ -180,6 +180,15 @@ public sealed class SignalBundleEvaluator : ISignalBundleEvaluator
         SignalOutcome?[] outcomes,
         CancellationToken ct)
     {
+        // Filed relative values require an explicit scan universe; a signal view must not rank its one symbol.
+        for (int i = 0; i < conditions.Count; i++)
+        {
+            if (outcomes[i] is null && ScreenerCrossSectionalInspector.UsesFiledRelative(conditions[i]))
+            {
+                outcomes[i] = SignalOutcome.NotEvaluated(ScreenerUnavailableReason.UniverseUnavailable);
+            }
+        }
+
         List<int> open = Enumerable.Range(0, conditions.Count).Where(i => outcomes[i] is null).ToList();
         List<int> usingRs = open.Where(i => ScreenerRsRatingInspector.UsesRsRating(conditions[i])).ToList();
         List<string> metrics = open.SelectMany(i => ScreenerCrossSectionalInspector.ReferencedMetrics(conditions[i])).Distinct(StringComparer.Ordinal).ToList();

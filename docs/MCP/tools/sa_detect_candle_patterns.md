@@ -35,3 +35,15 @@ Detects classical single and multi-candle price action patterns (e.g. Doji, Hamm
 - `INSUFFICIENT_MARKET_DATA`: Not enough stored bars or overlapping dates to compute the result.
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
 - `SYMBOL_NOT_FOUND`: Symbol has no stored market data (or is unregistered when allowUnregistered is false).
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+### Purpose and usage
+
+Detects classical single and multi-candle price action patterns (e.g. Doji, Hammer, Engulfing, Morning/Evening Star, Three Soldiers/Crows, Tasuki Gap, Three-Line Strike, Rising/Falling Three Methods) using CandlePatternDetector. Evaluates the latest bar or a trailing bar window. Strictly causal and read-only.
+
+- `/inputSchema/properties/timeFrame/description`: Time frame of the bars (D1, W1, MN1).
+- `/inputSchema/properties/lookbackBars/description`: Stored bars through endDate, newest last. Default/max 10000.
+- `/inputSchema/properties/windowBars/description`: Number of trailing bars to scan for candlestick patterns (1..5000). Default 1 (evaluates latest bar only).

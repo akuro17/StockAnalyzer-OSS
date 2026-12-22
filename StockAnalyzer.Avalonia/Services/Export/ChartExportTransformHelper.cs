@@ -90,6 +90,93 @@ internal static class ChartExportTransformHelper
         return transform;
     }
 
+    internal static StockAnalyzer.Core.Rendering.ChartTypeSeries CreateTypedExportSeries(
+        ChartDataSnapshot snapshot, int sourceStart, int sourceCount,
+        StockAnalyzer.Core.Services.IResourceBudgetCoordinator budget, System.Threading.CancellationToken token,
+        StockAnalyzer.Core.Rendering.ChartElementWindow? elementWindow = null)
+    {
+        var generation = snapshot.TypedExportGeneration
+            ?? throw new InvalidOperationException("No same-generation typed chart inputs are available.");
+        CheckGeneration(generation, token);
+        if (generation.Source is System.Collections.Immutable.ImmutableArray<CoreCandleData>)
+            return Build(generation.Source); // Ownership transferred by the data loader; no new history allocation.
+
+        // The legacy public setter also accepts borrowed sources (for example custom hosts).
+        // Copy references to immutable candle records only on an explicit typed render, and
+        // only after admitting the copy to the same process budget as the conversion.
+        long bytes = checked(4L * IntPtr.Size + (long)generation.SourceCount * IntPtr.Size);
+        if (!budget.TryAcquire(bytes, out var captureLease) || captureLease is null)
+            throw new StockAnalyzer.Core.Rendering.AiChartRenderException(
+                StockAnalyzer.Core.Rendering.ChartTypeSeriesBuilder.LimitExceededCode,
+                "Shared working-memory budget refused the chart source snapshot.");
+        using (captureLease)
+        {
+            CheckGeneration(generation, token);
+            var captured = new CoreCandleData[generation.SourceCount];
+            for (int i = 0; i < captured.Length; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                captured[i] = generation.Source[i];
+            }
+            CheckGeneration(generation, token);
+            for (int i = 0; i < captured.Length; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                if (captured[i] != generation.Source[i])
+                    throw new InvalidOperationException("The captured chart source changed during export admission.");
+            }
+            CheckGeneration(generation, token);
+            return Build(captured);
+        }
+
+        StockAnalyzer.Core.Rendering.ChartTypeSeries Build(IReadOnlyList<CoreCandleData> source)
+        {
+            var built = StockAnalyzer.Core.Rendering.ChartTypeSeriesBuilder.Build(generation.Spec,
+                new SnapshotCandleSource(source), sourceStart, sourceCount, budget, token, elementWindow: elementWindow);
+            try
+            {
+                CheckGeneration(generation, token);
+                return built;
+            }
+            catch
+            {
+                built.Dispose();
+                throw;
+            }
+        }
+    }
+
+    private static void CheckGeneration(TypedChartExportGeneration generation, System.Threading.CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        generation.Lifetime.ThrowIfCancellationRequested();
+        if (generation.CanPublish?.Invoke() == false || generation.Source.Count != generation.SourceCount)
+            throw new InvalidOperationException("The source chart generation is no longer current.");
+    }
+
+    // Convert only as indexed by the admitted Core builder; never materialize a second CandleData history here.
+    private sealed class SnapshotCandleSource(IReadOnlyList<CoreCandleData> source)
+        : IReadOnlyList<CandleData>
+    {
+        public int Count => source.Count;
+
+        public CandleData this[int index]
+        {
+            get
+            {
+                CoreCandleData c = source[index];
+                return new(c.Timestamp, c.Open, c.High, c.Low, c.Close, checked((long)c.Volume));
+            }
+        }
+
+        public IEnumerator<CandleData> GetEnumerator()
+        {
+            for (int i = 0; i < Count; i++) yield return this[i];
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     private static DateTime[] ExtractTimestamps(IReadOnlyList<CoreCandleData> candles)
     {
         var result = new DateTime[candles.Count];

@@ -8,6 +8,7 @@ using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Rendering;
+using StockAnalyzer.Core.Tests.TestHelpers;
 using StockAnalyzer.Core.Theme;
 using StockAnalyzer.McpServer;
 using StockAnalyzer.McpServer.Protocol;
@@ -883,6 +884,7 @@ public sealed class RenderChartImageToolTests : IDisposable
     [Theory]
     [InlineData(",\"preset\":\"Sparkline\"")]
     [InlineData(",\"background\":\"Transparent\"")]
+    [InlineData(",\"background\":\"#F7EEE3\"")]
     [InlineData(",\"seriesType\":\"CloseLine\"")]
     [InlineData(",\"normalize\":\"Index100\"")]
     [InlineData(",\"minBarsToRender\":5")]
@@ -917,5 +919,99 @@ public sealed class RenderChartImageToolTests : IDisposable
             Assert.True(McpTestSupport.IsError(badVol));
             Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(badVol));
         }
+    }
+
+    [Fact]
+    public async Task UserSettings_CustomOpaqueHexBackground_RendersNormalizedHexWithExplicitThemeAndRejectsInvalidHex()
+    {
+        var appearance = new CountingChartAppearanceSource();
+        McpMessageDispatcher dispatcher = await StartWithAppearanceAsync(appearance);
+
+        using JsonDocument response = await RenderAsync(
+            dispatcher,
+            ",\"style\":\"UserSettings\",\"preset\":\"Sparkline\",\"background\":\"#f7eee3\",\"themeMode\":\"Dark\"");
+
+        Assert.False(McpTestSupport.IsError(response), McpTestSupport.Structured(response).ToString());
+        byte[] png = PngOf(response);
+        using SKBitmap bitmap = SKBitmap.Decode(png);
+        SKColor corner = bitmap.GetPixel(1, 1);
+        Assert.Equal(255, corner.Alpha);
+        Assert.Equal(0xF7, corner.Red);
+        Assert.Equal(0xEE, corner.Green);
+        Assert.Equal(0xE3, corner.Blue);
+
+        JsonElement result = McpTestSupport.Structured(response);
+        Assert.Equal("#F7EEE3", result.GetProperty("background").GetString());
+        Assert.True(result.GetProperty("colors").TryGetProperty("upHex", out _));
+
+        foreach (string badBg in new[] { "#FFF", "#FF112233", " #F7EEE3", "red", "white" })
+        {
+            using JsonDocument badResp = await RenderAsync(
+                dispatcher,
+                $",\"style\":\"UserSettings\",\"background\":\"{badBg}\"");
+            Assert.True(McpTestSupport.IsError(badResp));
+            Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(badResp));
+        }
+    }
+
+    [Fact]
+    public async Task Evidence_LiteralOmitsDerivedFrom_AndSyntheticCarriesBoundedDerivedFromAndRenderConditions()
+    {
+        var appearance = new CountingChartAppearanceSource();
+        McpMessageDispatcher dispatcher = await StartWithAppearanceAsync(appearance);
+
+        using JsonDocument literalResp = await RenderAsync(dispatcher, ",\"barCount\":20");
+        Assert.False(McpTestSupport.IsError(literalResp), McpTestSupport.Structured(literalResp).ToString());
+        JsonElement lit = McpTestSupport.Structured(literalResp);
+        Assert.Equal("unknown", lit.GetProperty("priceAdjustment").GetProperty("split").GetString());
+        Assert.Equal("unknown", lit.GetProperty("priceAdjustment").GetProperty("dividend").GetString());
+        Assert.False(lit.TryGetProperty("derivedFrom", out _));
+        JsonElement litCond = lit.GetProperty("renderConditions");
+        Assert.Equal("#FFFFFF", litCond.GetProperty("background").GetString());
+        Assert.Equal("Candlestick", litCond.GetProperty("seriesType").GetString());
+        Assert.False(litCond.TryGetProperty("preset", out _));
+        Assert.Equal("None", litCond.GetProperty("normalize").GetString());
+        Assert.Equal("Fixed", litCond.GetProperty("themeMode").GetString());
+
+        DateTime asOf = LastDay.AddDays(-5);
+        string asOfStr = asOf.ToString("yyyy-MM-dd");
+        using JsonDocument synthResp = (await McpTestSupport.CallAsync(
+            dispatcher,
+            "sa_render_chart_image",
+            $$$"""{"symbol":"MSFT * MSFT","timeFrame":"D1","endDate":"{{{asOfStr}}}","style":"UserSettings","preset":"Sparkline","background":"#f7eee3","themeMode":"Dark"}"""))!;
+        Assert.False(McpTestSupport.IsError(synthResp), McpTestSupport.Structured(synthResp).ToString());
+        JsonElement syn = McpTestSupport.Structured(synthResp);
+        JsonElement derived = syn.GetProperty("derivedFrom");
+        Assert.Equal("MSFT * MSFT", derived.GetProperty("expression").GetString());
+        Assert.Equal("*", derived.GetProperty("operator").GetString());
+        Assert.Equal("MSFT", derived.GetProperty("leftSymbol").GetString());
+        Assert.Equal("MSFT", derived.GetProperty("rightSymbol").GetString());
+        Assert.Equal("StrictInnerJoin", derived.GetProperty("alignmentMode").GetString());
+        Assert.Equal("MSFT", derived.GetProperty("adoptedTimelineSymbol").GetString());
+        Assert.Equal(asOfStr, derived.GetProperty("leftLatestDate").GetString());
+        Assert.Equal(asOfStr, derived.GetProperty("rightLatestDate").GetString());
+
+        JsonElement synCond = syn.GetProperty("renderConditions");
+        Assert.Equal("#F7EEE3", synCond.GetProperty("background").GetString());
+        Assert.Equal("CloseLine", synCond.GetProperty("seriesType").GetString());
+        Assert.Equal("Sparkline", synCond.GetProperty("preset").GetString());
+        Assert.Equal("Index100", synCond.GetProperty("normalize").GetString());
+        Assert.Equal("Dark", synCond.GetProperty("themeMode").GetString());
+
+        // When endDate is omitted, staggered leg latest dates must reflect each constituent's actual stored latest date,
+        // and allowUnregistered must succeed even when barCount (e.g. 5) or HasStoredBarsAsync(1) spans lagged leg tails.
+        DateTime laggedLastDay = LastDay.AddDays(-10);
+        var laggedBars = Enumerable.Range(0, StoredDays - 10)
+            .Select(i => (FirstDay.AddDays(i), 50m + i * 0.1m))
+            .ToArray();
+        ParquetFixtureBuilder.SeedDailyOhlcvFromDatedCloses(_fixture.DailyDirectory, "LAGGED", laggedBars);
+        using JsonDocument staggeredResp = (await McpTestSupport.CallAsync(
+            dispatcher,
+            "sa_render_chart_image",
+            """{"symbol":"MSFT * LAGGED","timeFrame":"D1","barCount":5,"allowUnregistered":true,"style":"UserSettings","background":"#F7EEE3"}"""))!;
+        Assert.False(McpTestSupport.IsError(staggeredResp), McpTestSupport.Structured(staggeredResp).ToString());
+        JsonElement staggeredDerived = McpTestSupport.Structured(staggeredResp).GetProperty("derivedFrom");
+        Assert.Equal(LastDay.ToString("yyyy-MM-dd"), staggeredDerived.GetProperty("leftLatestDate").GetString());
+        Assert.Equal(laggedLastDay.ToString("yyyy-MM-dd"), staggeredDerived.GetProperty("rightLatestDate").GetString());
     }
 }

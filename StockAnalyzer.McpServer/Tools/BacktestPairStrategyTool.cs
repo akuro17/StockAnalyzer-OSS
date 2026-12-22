@@ -39,8 +39,8 @@ internal sealed class BacktestPairStrategyTool : IMcpTool
         InputSchemaJson = ToolSchema.Object()
             .String("symbolY", "Dependent leg ticker symbol (e.g. 7203-T or AAPL).", required: true)
             .String("symbolX", "Hedge leg ticker, distinct from symbolY.", required: true)
-            .String("startDate", $"Optional inclusive start date ({ToolJson.DateFormat}). Must be on or before endDate when both are set.")
-            .String("endDate", $"Optional inclusive end date ({ToolJson.DateFormat}). Default: latest available common date.")
+            .String("startDate", $"Inclusive start date ({ToolJson.DateFormat}). Must be on or before endDate when both are set.")
+            .String("endDate", $"Inclusive end date ({ToolJson.DateFormat}). Default: latest available common date.")
             .Integer(
                 "formationLookbackDays",
                 FormattableString.Invariant(
@@ -98,8 +98,8 @@ internal sealed class BacktestPairStrategyTool : IMcpTool
                 "Capital denominator basis for return and turnover ratios. Default GrossNotional.",
                 allowedValues: CapitalBaseModeNames)
             .Number("riskFreeRateAnnualPercent", "Annualized risk-free rate in percent for Sharpe/Sortino calculations. Default 0.")
-            .Number("oneWayCostBps", "Optional one-way transaction cost in basis points (>= 0). Default: market profile setting.")
-            .Number("annualBorrowRatePercent", "Optional annualized short-borrow rate in percent (>= 0). Default: market profile setting.")
+            .Number("oneWayCostBps", "One-way transaction cost in basis points (>= 0). Default: market profile setting.")
+            .Number("annualBorrowRatePercent", "Annualized short-borrow rate in percent (>= 0). Default: market profile setting.")
             .Integer(
                 "lotSizeYOverride",
                 FormattableString.Invariant(
@@ -115,6 +115,8 @@ internal sealed class BacktestPairStrategyTool : IMcpTool
             .Boolean("includeDelayedCloseRobustnessTest", "When true, compute delayed-close execution robustness net return. Default false.")
             .String("marketProfileId", PairTradingMcpMapper.MarketProfileDescription)
             .Boolean("strictPriceBasis", PairTradingMcpMapper.StrictPriceBasisDescription)
+            .NestedObject("optimalThreshold", "Bertram (2010) optimal threshold config.", PairTradingMcpMapper.BuildOptimalThresholdSchema(includeApplyFlag: true))
+            .Boolean("includeBreakEvenCost", "Emit break-even one-way bps. Default false.")
             .Integer(
                 "maxReturnedTrades",
                 FormattableString.Invariant(
@@ -224,6 +226,8 @@ internal sealed class BacktestPairStrategyTool : IMcpTool
             defaultValue: false);
         string? marketProfileId = PairTradingMcpMapper.ParseOptionalNonEmptyString(arguments, "marketProfileId");
         bool strictPriceBasis = PairTradingMcpMapper.ParseOptionalBoolean(arguments, "strictPriceBasis", defaultValue: false);
+        OptimalThresholdOptions? optimalThreshold = PairTradingMcpMapper.ParseOptionalOptimalThreshold(arguments, allowApplyCausally: true);
+        bool includeBreakEvenCost = PairTradingMcpMapper.ParseOptionalBoolean(arguments, "includeBreakEvenCost", defaultValue: false);
         int maxReturnedTrades = PairTradingMcpMapper.ParseIntWithinRange(
             arguments,
             "maxReturnedTrades",
@@ -256,7 +260,11 @@ internal sealed class BacktestPairStrategyTool : IMcpTool
             LotSizeXOverride: lotSizeXOverride,
             IncludeDelayedCloseRobustnessTest: includeDelayedCloseRobustnessTest,
             MarketProfileId: marketProfileId,
-            StrictPriceBasis: strictPriceBasis);
+            StrictPriceBasis: strictPriceBasis)
+        {
+            OptimalThreshold = optimalThreshold,
+            IncludeBreakEvenCost = includeBreakEvenCost,
+        };
 
         PairBacktestResponse response;
         try

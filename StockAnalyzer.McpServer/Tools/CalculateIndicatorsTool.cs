@@ -101,7 +101,7 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
             $"Derived series computed from earlier series (max {_limits.MaxDerivedSeriesPerCall}).",
             DerivedItemSchema())
         .Integer(LookbackArgument, $"Stored bars loaded (1..{_limits.MaxCandlesPerRequest}, newest last).", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
-        .Integer(TailArgument, $"Trailing bars returned per series (1..{_limits.MaxOutputTailBars}). Default {_limits.DefaultOutputTailBars}.", defaultValue: _limits.DefaultOutputTailBars, minimum: 1, maximum: _limits.MaxOutputTailBars)
+        .Integer(TailArgument, $"Trailing bars returned per series.", defaultValue: _limits.DefaultOutputTailBars, minimum: 1, maximum: _limits.MaxOutputTailBars)
         .String(EndDateArgument, $"Inclusive end date ({ToolJson.DateFormat}). Default: latest bar.")
         .Boolean(PartialBarOutput.CompleteBarsOnlyArgument, "W1/MN1 only: true drops incomplete last period, false keeps it; both add partial-bar keys.")
         .Boolean(SeriesOutputOptions.SummaryArgument, _compactDefaults

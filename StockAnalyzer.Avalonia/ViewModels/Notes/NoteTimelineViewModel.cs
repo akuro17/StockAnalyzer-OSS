@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -26,6 +27,13 @@ using StockAnalyzer.Core.Services.Notes;
 using StockAnalyzer.Core.Services.Search;
 
 namespace StockAnalyzer.Avalonia.ViewModels.Notes;
+
+/// <summary>A Notes-only calendar cell. An unavailable date has no reported event count.</summary>
+public sealed record CatalystCalendarDayViewModel(DateOnly? Date, string Label, string Description,
+    int? Count, bool CanSelect, bool IsSelected, IRelayCommand<DateOnly?> ChooseCommand)
+{
+    public bool HasEvents => Count > 0;
+}
 
 /// <summary>Decoded thumbnail plus its original file's full path on disk (fix request: confirm
 /// original size via the OS's own image viewer - opening it needs the path, not just the decoded
@@ -1078,24 +1086,89 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         ? LocalizationManager.Instance["Note_EditNoteTitle"] ?? "Edit Note"
         : LocalizationManager.Instance["Note_NewNoteTitle"] ?? "New Note";
 
-    /// <summary>Active notes scheduled for upcoming dates, sorted by nearest deadline first.</summary>
+
+    /// <summary>Active notes in the existing list or the calendar's selected month/day.</summary>
     public BulkObservableCollection<UpcomingCatalystItemViewModel> UpcomingCatalysts { get; } = new();
 
-    private sealed record CatalystSnapshot(IReadOnlyList<Note> Notes, DateTime Today, long Generation);
+    // Capture the local date and inclusive cutoff together with the immutable result.
+    private sealed record CatalystSnapshot(IReadOnlyList<Note> Notes, DateTime Today, DateOnly FromDate, long Generation);
     private CatalystSnapshot? _catalystSnapshot;
+    private IReadOnlyList<Note> _catalystSelection = Array.Empty<Note>();
     private int _upcomingCatalystsOffset;
     private int _appliedCatalystPageSize;
+    private DateOnly? _catalystsMonth;
+    private DateOnly? _selectedCatalystDay;
+    private CatalystReadState _catalystReadState;
+
+    private enum CatalystReadState { Unknown, Confirmed, Failed, Canceled }
+
+    [ObservableProperty]
+    private bool _isCatalystCalendarOpen;
+
+    partial void OnIsCatalystCalendarOpenChanged(bool value)
+    {
+        _selectedCatalystDay = null;
+        if (value && _catalystSnapshot is { } snapshot)
+            _catalystsMonth = InitialCatalystMonth(DateOnly.FromDateTime(snapshot.Today), snapshot.FromDate);
+        ResetCatalystSelection();
+    }
+
     public bool HasConfirmedCatalystSnapshot => _catalystSnapshot is not null;
-    public int UpcomingCatalystsTotalCount => _catalystSnapshot?.Notes.Count ?? 0;
+    public int UpcomingCatalystsTotalCount => _catalystSelection.Count;
     public int UpcomingCatalystsOffset => _upcomingCatalystsOffset;
+    public DateOnly? CatalystCalendarMonth => _catalystsMonth;
+    public DateOnly? SelectedCatalystDay => _selectedCatalystDay;
+
+    private CultureInfo CatalystCulture
+    {
+        get
+        {
+            try { return CultureInfo.GetCultureInfo(LocalizationManager.Instance.CurrentLanguage); }
+            catch (CultureNotFoundException) { return CultureInfo.InvariantCulture; }
+        }
+    }
+
+    public string CatalystCalendarMonthLabel => _catalystsMonth?.ToString("Y", CatalystCulture) ?? string.Empty;
+    public string CatalystCalendarSelectionLabel => _selectedCatalystDay is { } day
+        ? day.ToString("D", CatalystCulture)
+        : LocalizationManager.Instance["Note_CatalystsCalendar_MonthAll"];
+    public bool CatalystMonthContainsOutOfRetentionDays =>
+        _catalystsMonth is { } month && _catalystSnapshot is { } snapshot && month < snapshot.FromDate;
+    public IReadOnlyList<CatalystCalendarDayViewModel> CatalystCalendarDays { get; private set; } =
+        Array.Empty<CatalystCalendarDayViewModel>();
+    public IReadOnlyList<string> CatalystCalendarWeekdays
+    {
+        get
+        {
+            var format = CatalystCulture.DateTimeFormat;
+            var days = format.AbbreviatedDayNames;
+            int first = (int)format.FirstDayOfWeek;
+            return Enumerable.Range(0, days.Length).Select(i => days[(first + i) % days.Length]).ToArray();
+        }
+    }
+
+    public string CatalystReadStatus => _catalystReadState switch
+    {
+        CatalystReadState.Unknown => LocalizationManager.Instance["Note_CatalystsCalendar_CountUnknown"],
+        CatalystReadState.Failed => LocalizationManager.Instance["Note_CatalystsCalendar_ReadFailed"],
+        CatalystReadState.Canceled => LocalizationManager.Instance["Note_CatalystsCalendar_ReadCanceled"],
+        _ => string.Empty,
+    };
+
     private int ReadCatalystPageSize() => Math.Clamp(_notesSettingsManager.UpcomingCatalystsLimit,
         NotesSettingsConstants.MinUpcomingCatalystsLimit, NotesSettingsConstants.MaxUpcomingCatalystsLimit);
     public bool HasPreviousCatalystsPage => !_isDisposed && _upcomingCatalystsOffset > 0;
     public bool HasNextCatalystsPage => !_isDisposed && (long)_upcomingCatalystsOffset + UpcomingCatalysts.Count < UpcomingCatalystsTotalCount;
+    public bool CanGoToPreviousCatalystMonth => !_isDisposed && IsCatalystCalendarOpen &&
+        _catalystsMonth is { } month && _catalystSnapshot is { } snapshot && month > MonthStart(snapshot.FromDate);
+    public bool CanGoToNextCatalystMonth => !_isDisposed && IsCatalystCalendarOpen &&
+        _catalystsMonth is { } month && month < MonthStart(DateOnly.MaxValue);
+    public bool CanClearCatalystDay => !_isDisposed && IsCatalystCalendarOpen && _selectedCatalystDay.HasValue;
+
     public string UpcomingCatalystsPageCount => _catalystSnapshot switch
     {
         null => string.Empty,
-        { Notes.Count: 0 } => LocalizationManager.Instance["Note_CatalystsPage_EmptyCount"],
+        _ when UpcomingCatalystsTotalCount == 0 => LocalizationManager.Instance["Note_CatalystsPage_EmptyCount"],
         _ => string.Format(LocalizationManager.Instance["Note_CatalystsPage_Count"],
             _upcomingCatalystsOffset + 1, (long)_upcomingCatalystsOffset + UpcomingCatalysts.Count, UpcomingCatalystsTotalCount),
     };
@@ -1118,11 +1191,126 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         RenderCatalystsPage(pageSize);
     }
 
+    [RelayCommand(CanExecute = nameof(CanGoToPreviousCatalystMonth))]
+    private void PreviousCatalystMonth()
+    {
+        if (CanGoToPreviousCatalystMonth) SetCatalystMonth(_catalystsMonth!.Value.AddMonths(-1));
+    }
+
+    [RelayCommand(CanExecute = nameof(CanGoToNextCatalystMonth))]
+    private void NextCatalystMonth()
+    {
+        if (CanGoToNextCatalystMonth) SetCatalystMonth(_catalystsMonth!.Value.AddMonths(1));
+    }
+
+    private void SetCatalystMonth(DateOnly month)
+    {
+        _catalystsMonth = month;
+        _selectedCatalystDay = null;
+        ResetCatalystSelection();
+    }
+
+    [RelayCommand]
+    private void SelectCatalystDay(DateOnly? day)
+    {
+        if (_isDisposed || !IsCatalystCalendarOpen || day is not { } date ||
+            _catalystSnapshot is not { } snapshot || date < snapshot.FromDate || MonthStart(date) != _catalystsMonth)
+            return;
+
+        _selectedCatalystDay = _selectedCatalystDay == date ? null : date;
+        ResetCatalystSelection();
+    }
+
+    [RelayCommand(CanExecute = nameof(CanClearCatalystDay))]
+    private void ClearCatalystDay()
+    {
+        if (!CanClearCatalystDay) return;
+        _selectedCatalystDay = null;
+        ResetCatalystSelection();
+    }
+
+    internal static DateOnly MonthStart(DateOnly date) => new(date.Year, date.Month, 1);
+
+    internal static DateOnly InitialCatalystMonth(DateOnly today, DateOnly fromDate) =>
+        MonthStart(today < fromDate ? fromDate : today);
+
+    private void ResetCatalystSelection()
+    {
+        if (_catalystSnapshot is { } snapshot)
+        {
+            if (!IsCatalystCalendarOpen)
+            {
+                _catalystSelection = snapshot.Notes;
+            }
+            else
+            {
+                var firstValid = MonthStart(snapshot.FromDate);
+                var month = _catalystsMonth ?? InitialCatalystMonth(DateOnly.FromDateTime(snapshot.Today), snapshot.FromDate);
+                _catalystsMonth = month < firstValid ? firstValid : month;
+                if (_selectedCatalystDay is { } selected && (selected < snapshot.FromDate || MonthStart(selected) != _catalystsMonth))
+                    _selectedCatalystDay = null;
+
+                _catalystSelection = snapshot.Notes.Where(note => note.CatalystDate is { } value &&
+                    (_selectedCatalystDay is { } day ? DateOnly.FromDateTime(value) == day :
+                        MonthStart(DateOnly.FromDateTime(value)) == _catalystsMonth)).ToArray();
+            }
+        }
+        _upcomingCatalystsOffset = 0;
+        RenderCatalystCalendar();
+        RenderCatalystsPage(_appliedCatalystPageSize);
+    }
+
+    private void RenderCatalystCalendar()
+    {
+        CatalystCalendarDays = IsCatalystCalendarOpen && _catalystSnapshot is { } snapshot && _catalystsMonth is { } month
+            ? CreateCatalystCalendarDays(month, snapshot.FromDate, snapshot.Notes, _selectedCatalystDay, CatalystCulture,
+                SelectCatalystDayCommand)
+            : Array.Empty<CatalystCalendarDayViewModel>();
+        OnPropertyChanged(nameof(CatalystCalendarMonth));
+        OnPropertyChanged(nameof(CatalystCalendarMonthLabel));
+        OnPropertyChanged(nameof(CatalystCalendarWeekdays));
+        OnPropertyChanged(nameof(CatalystCalendarDays));
+        OnPropertyChanged(nameof(SelectedCatalystDay));
+        OnPropertyChanged(nameof(CatalystCalendarSelectionLabel));
+        OnPropertyChanged(nameof(CatalystMonthContainsOutOfRetentionDays));
+        PreviousCatalystMonthCommand.NotifyCanExecuteChanged();
+        NextCatalystMonthCommand.NotifyCanExecuteChanged();
+        ClearCatalystDayCommand.NotifyCanExecuteChanged();
+    }
+
+    internal static IReadOnlyList<CatalystCalendarDayViewModel> CreateCatalystCalendarDays(DateOnly month, DateOnly fromDate,
+        IReadOnlyList<Note> notes, DateOnly? selectedDay, CultureInfo culture, IRelayCommand<DateOnly?> command)
+    {
+        var dates = new Dictionary<DateOnly, int>();
+        foreach (var note in notes)
+        {
+            if (note.CatalystDate is not { } date) continue;
+            var day = DateOnly.FromDateTime(date);
+            if (day >= fromDate && MonthStart(day) == month)
+                dates[day] = dates.GetValueOrDefault(day) + 1;
+        }
+        int weekLength = culture.DateTimeFormat.AbbreviatedDayNames.Length;
+        int leading = ((int)month.DayOfWeek - (int)culture.DateTimeFormat.FirstDayOfWeek + weekLength) % weekLength;
+        int dayCount = DateTime.DaysInMonth(month.Year, month.Month);
+        var result = new CatalystCalendarDayViewModel[leading + dayCount];
+        for (int i = 0; i < leading; i++)
+            result[i] = new(null, string.Empty, string.Empty, null, false, false, command);
+        for (int i = 0; i < dayCount; i++)
+        {
+            var day = month.AddDays(i);
+            bool isInRetention = day >= fromDate;
+            result[leading + i] = new(day, day.ToString("%d", culture),
+                isInRetention ? day.ToString("D", culture) : LocalizationManager.Instance["Note_CatalystsCalendar_OutOfRetention"],
+                isInRetention ? dates.GetValueOrDefault(day) : null, isInRetention, selectedDay == day, command);
+        }
+        return result;
+    }
+
     private void RenderCatalystsPage(int pageSize)
     {
         var snapshot = _catalystSnapshot;
         if (snapshot is null) return;
-        UpcomingCatalysts.ReplaceRange(snapshot.Notes.Skip(_upcomingCatalystsOffset).Take(pageSize)
+        UpcomingCatalysts.ReplaceRange(_catalystSelection.Skip(_upcomingCatalystsOffset).Take(pageSize)
             .Select(note => new UpcomingCatalystItemViewModel(note, snapshot.Today, HandleOpenDetailForNote)));
         OnPropertyChanged(nameof(HasConfirmedCatalystSnapshot));
         OnPropertyChanged(nameof(UpcomingCatalystsTotalCount));
@@ -1134,8 +1322,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         NextCatalystsPageCommand.NotifyCanExecuteChanged();
     }
 
-    // Called on the UI dispatcher after other refresh notifications, which may synchronously
-    // start a newer refresh. Claim only this revision; never hold the lock while notifying UI.
+    // Always claim this revision on the dispatcher after the refresh's other notifications.
     private void TryCommitCatalystSnapshot(CatalystSnapshot snapshot, long metadataRevision, CancellationToken token)
     {
         lock (_refreshStateLock)
@@ -1145,20 +1332,37 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
                 return;
 
             _catalystSnapshot = snapshot;
-            _upcomingCatalystsOffset = 0;
+            _catalystReadState = CatalystReadState.Confirmed;
             Interlocked.Exchange(ref _metadataAppliedRevision, metadataRevision);
         }
 
-        RenderCatalystsPage(_appliedCatalystPageSize);
+        ResetCatalystSelection();
+        OnPropertyChanged(nameof(CatalystReadStatus));
     }
 
-    private static CatalystSnapshot CaptureCatalysts(IEnumerable<Note> notes, DateTime today, long generation)
+    // Failure/cancellation never erase a previously accepted page or acknowledge a metadata revision.
+    private Task ReportCatalystReadIssueAsync(long generation, long metadataRevision, CatalystReadState state) =>
+        _dispatcherService.PostAsync(static args =>
+        {
+            var (self, gen, revision, failedState) = args;
+            lock (self._refreshStateLock)
+            {
+                if (self._isDisposed || gen != self._refreshGeneration || revision != self._metadataRequestedRevision ||
+                    revision == self._metadataAppliedRevision || self._catalystReadState == failedState)
+                    return Task.CompletedTask;
+                self._catalystReadState = failedState;
+            }
+            self.OnPropertyChanged(nameof(CatalystReadStatus));
+            return Task.CompletedTask;
+        }, (this, generation, metadataRevision, state));
+
+    private static CatalystSnapshot CaptureCatalysts(IEnumerable<Note> notes, DateTime today, DateOnly fromDate, long generation)
     {
-        var ordered = notes.ToList();
+        var ordered = notes.Where(note => !note.IsDeleted && note.CatalystDate is { } day &&
+            DateOnly.FromDateTime(day) >= fromDate).ToList();
         ordered.Sort(CatalystNoteOrdering.Compare);
-        return new(ordered.ToImmutableArray(), today, generation);
+        return new(ordered.ToImmutableArray(), today, fromDate, generation);
     }
-
 
     /// <summary>The detail page's thread ancestors (spec section 6: Reply Chain), root-first (oldest
     /// ancestor first, immediate parent last) so the View can render them above <see cref="SelectedDetailItem"/>
@@ -1715,6 +1919,8 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         OnPropertyChanged(nameof(TrashButtonToolTip));
         OnPropertyChanged(nameof(OrphanedButtonToolTip));
         OnPropertyChanged(nameof(UpcomingCatalystsPageCount));
+        OnPropertyChanged(nameof(CatalystReadStatus));
+        RenderCatalystCalendar();
     }
 
     /// <summary>Opens the trash dialog to its "Orphaned Files" tab (fix request).</summary>
@@ -1918,6 +2124,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         }
         catch (OperationCanceledException)
         {
+            await ReportCatalystReadIssueAsync(generation, metadataRevision, CatalystReadState.Canceled).ConfigureAwait(false);
         }
         catch (NoteSchemaUnsupportedException ex)
         {
@@ -1926,16 +2133,22 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         }
         finally
         {
-            lock (_refreshStateLock)
+            try
             {
-                if (ReferenceEquals(_refreshCts, cts))
-                {
-                    _refreshCts = null;
-                }
+                if (cts.IsCancellationRequested)
+                    await ReportCatalystReadIssueAsync(generation, metadataRevision, CatalystReadState.Canceled).ConfigureAwait(false);
             }
+            finally
+            {
+                lock (_refreshStateLock)
+                {
+                    if (ReferenceEquals(_refreshCts, cts))
+                        _refreshCts = null;
+                }
 
-            cts.Dispose();
-            PublishObservedSchemaDegradation();
+                cts.Dispose();
+                PublishObservedSchemaDegradation();
+            }
         }
     }
 
@@ -2049,20 +2262,39 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
 
                 var today = DateTime.Today;
                 var fromDate = DateOnly.FromDateTime(today.AddDays(_notesSettingsManager.UpcomingCatalystsPastDaysRetention));
-                var catalystNotes = await _noteQueryService.GetUpcomingCatalystsAsync(
-                    new CatalystQueryCriteria(null, fromDate, DateOnly.MaxValue, NoteDeletionScope.ActiveOnly),
-                    ct).ConfigureAwait(false);
-                upcomingCatalysts = CaptureCatalysts(catalystNotes, today, generation);
+                try
+                {
+                    var catalystNotes = await _noteQueryService.GetUpcomingCatalystsAsync(
+                        new CatalystQueryCriteria(null, fromDate, DateOnly.MaxValue, NoteDeletionScope.ActiveOnly),
+                        ct).ConfigureAwait(false);
+                    upcomingCatalysts = CaptureCatalysts(catalystNotes, today, fromDate, generation);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    await ReportCatalystReadIssueAsync(generation, metadataRevision, CatalystReadState.Failed).ConfigureAwait(false);
+                    throw;
+                }
             }
         }
         else
         {
             if (!_storageGate.IsAvailable)
             {
+                if (shouldRefreshMetadata)
+                    await ReportCatalystReadIssueAsync(generation, metadataRevision, CatalystReadState.Failed).ConfigureAwait(false);
                 return;
             }
 
-            var activeNotes = await _noteRepository.GetAllActiveAsync(ct).ConfigureAwait(false);
+            IReadOnlyList<Note> activeNotes;
+            try
+            {
+                activeNotes = await _noteRepository.GetAllActiveAsync(ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (shouldRefreshMetadata && ex is not OperationCanceledException)
+            {
+                await ReportCatalystReadIssueAsync(generation, metadataRevision, CatalystReadState.Failed).ConfigureAwait(false);
+                throw;
+            }
             var deletedReferencedNotes = await _noteRepository.GetDeletedNotesReferencedAsParentAsync(ct).ConfigureAwait(false);
             var threadedOrder = NoteThreadOrganizer.BuildThreadedDisplayOrder(
                 NoteFilterEngine.Filter(activeNotes, FilterCriteria).Concat(deletedReferencedNotes),
@@ -2083,8 +2315,8 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
             if (shouldRefreshMetadata)
             {
                 var today = DateTime.Today;
-                upcomingCatalysts = CaptureCatalysts(activeNotes.Where(note => !note.IsDeleted && note.CatalystDate.HasValue &&
-                    (note.CatalystDate.Value.Date - today).Days >= _notesSettingsManager.UpcomingCatalystsPastDaysRetention), today, generation);
+                var fromDate = DateOnly.FromDateTime(today.AddDays(_notesSettingsManager.UpcomingCatalystsPastDaysRetention));
+                upcomingCatalysts = CaptureCatalysts(activeNotes, today, fromDate, generation);
             }
         }
 
@@ -2943,6 +3175,13 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         EditingNote = null;
         ResetDetailThreadStatus();
         _queryThreadInputs = Array.Empty<Note>();
+        _catalystSnapshot = null;
+        _catalystSelection = Array.Empty<Note>();
+        _catalystReadState = CatalystReadState.Unknown;
+        _catalystsMonth = _selectedCatalystDay = null;
+        _upcomingCatalystsOffset = 0;
+        CatalystCalendarDays = Array.Empty<CatalystCalendarDayViewModel>();
+        UpcomingCatalysts.Clear();
         CancelPendingDebounce();
         if (activeRefreshCts is not null)
         {

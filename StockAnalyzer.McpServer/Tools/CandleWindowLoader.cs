@@ -1,7 +1,9 @@
 using System.Globalization;
+using StockAnalyzer.Core.Helpers;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services;
+using StockAnalyzer.Core.Services.Export;
 
 namespace StockAnalyzer.McpServer.Tools;
 
@@ -12,7 +14,8 @@ internal sealed record CandleRangeWindowResult(
     int DrawnCount,
     DateOnly SourceDailyAsOf,
     DateOnly EffectiveEndDate,
-    bool DroppedPartialLastBar);
+    bool DroppedPartialLastBar,
+    ChartDerivedFromEvidence? DerivedFrom = null);
 
 /// <summary>The one definition of how a window of bars is loaded for a tool (shared by sa_get_candles and sa_calculate_indicators).</summary>
 internal sealed class CandleWindowLoader
@@ -94,6 +97,17 @@ internal sealed class CandleWindowLoader
     public async Task<DateOnly?> GetLatestDailyDateAsync(string symbol, CancellationToken cancellationToken)
     {
         IReadOnlyList<CandleData> latest = await _gateway.GetCandlesAsync(symbol, TimeFrame.D1, 1, cancellationToken).ConfigureAwait(false);
+        if (latest.Count == 0 && IsSyntheticCandidate(symbol))
+        {
+            SyntheticCandleComputationResult? diagLatest = await _gateway
+                .GetSyntheticDiagnosticsAsync(symbol, TimeFrame.D1, count: 0, endDate: null, cancellationToken)
+                .ConfigureAwait(false);
+            if (diagLatest is { Candles.Count: > 0 } nonEmpty)
+            {
+                latest = nonEmpty.Candles;
+            }
+        }
+
         return latest.Count == 0 ? null : DateOnly.FromDateTime(latest[^1].Timestamp);
     }
 
@@ -146,12 +160,27 @@ internal sealed class CandleWindowLoader
         else
         {
             IReadOnlyList<CandleData> latestDaily = await _gateway.GetCandlesAsync(symbol, TimeFrame.D1, 1, cancellationToken).ConfigureAwait(false);
+            if (latestDaily.Count == 0 && IsSyntheticCandidate(symbol))
+            {
+                SyntheticCandleComputationResult? diagLatest = await _gateway
+                    .GetSyntheticDiagnosticsAsync(symbol, TimeFrame.D1, count: 0, endDate: null, cancellationToken)
+                    .ConfigureAwait(false);
+                if (diagLatest is { Candles.Count: > 0 } nonEmpty)
+                {
+                    latestDaily = nonEmpty.Candles;
+                }
+            }
+
             if (latestDaily.Count == 0)
             {
-                throw new ToolException(
-                    ToolErrorCodes.InsufficientMarketData,
+                throw await BuildDataUnavailableExceptionAsync(
+                    symbol,
+                    timeFrame,
+                    endDate,
+                    "symbol",
                     $"No stored {timeFrame} bars exist for {symbol}.",
-                    "symbol");
+                    hasAnyStoredDaily: false,
+                    cancellationToken).ConfigureAwait(false);
             }
 
             latestDailyTimestamp = latestDaily[^1].Timestamp;
@@ -163,10 +192,14 @@ internal sealed class CandleWindowLoader
 
         if (startDate.HasValue && lastStoredDaily < startDate.Value)
         {
-            throw new ToolException(
-                ToolErrorCodes.InsufficientMarketData,
+            throw await BuildDataUnavailableExceptionAsync(
+                symbol,
+                timeFrame,
+                endDate,
+                "startDate",
                 $"No stored {timeFrame} bars exist on or after {startDate.Value.ToString(ToolJson.DateFormat, CultureInfo.InvariantCulture)} for {symbol}.",
-                "startDate");
+                hasAnyStoredDaily: true,
+                cancellationToken).ConfigureAwait(false);
         }
 
         // Stage 2: load bars (range mode uses GetCandlesInRangeAsync with AggregateToPeriodStart).
@@ -183,10 +216,14 @@ internal sealed class CandleWindowLoader
             loaded = rangeResult.Bars.ToList();
             if (loaded.Count == 0)
             {
-                throw new ToolException(
-                    ToolErrorCodes.InsufficientMarketData,
+                throw await BuildDataUnavailableExceptionAsync(
+                    symbol,
+                    timeFrame,
+                    endDate ?? effectiveEndDate,
+                    "startDate",
                     $"No stored {timeFrame} bars exist between {startDate.Value.ToString(ToolJson.DateFormat, CultureInfo.InvariantCulture)} and {effectiveEndDate.ToString(ToolJson.DateFormat, CultureInfo.InvariantCulture)} for {symbol}.",
-                    "startDate");
+                    hasAnyStoredDaily: true,
+                    cancellationToken).ConfigureAwait(false);
             }
 
             DateOnly startPeriod = DateOnly.FromDateTime(
@@ -210,10 +247,14 @@ internal sealed class CandleWindowLoader
                 loaded = await LoadUpToAsync(symbol, timeFrame, asOf, fetchCount, cancellationToken).ConfigureAwait(false);
                 if (loaded.Count == 0)
                 {
-                    throw new ToolException(
-                        ToolErrorCodes.InsufficientMarketData,
+                    throw await BuildDataUnavailableExceptionAsync(
+                        symbol,
+                        timeFrame,
+                        asOf,
+                        "endDate",
                         $"No stored {timeFrame} bars exist on or before {asOf.ToString(ToolJson.DateFormat, CultureInfo.InvariantCulture)} for {symbol}.",
-                        "endDate");
+                        hasAnyStoredDaily: true,
+                        cancellationToken).ConfigureAwait(false);
                 }
             }
             else
@@ -221,10 +262,14 @@ internal sealed class CandleWindowLoader
                 (loaded, _) = await LoadAsync(symbol, timeFrame, fetchCount, cancellationToken).ConfigureAwait(false);
                 if (loaded.Count == 0)
                 {
-                    throw new ToolException(
-                        ToolErrorCodes.InsufficientMarketData,
+                    throw await BuildDataUnavailableExceptionAsync(
+                        symbol,
+                        timeFrame,
+                        endDate: null,
+                        "symbol",
                         $"No stored {timeFrame} bars exist for {symbol}.",
-                        "symbol");
+                        hasAnyStoredDaily: true,
+                        cancellationToken).ConfigureAwait(false);
                 }
             }
         }
@@ -237,10 +282,14 @@ internal sealed class CandleWindowLoader
             droppedPartial = true;
             if (loaded.Count == 0)
             {
-                throw new ToolException(
-                    ToolErrorCodes.InsufficientMarketData,
+                throw await BuildDataUnavailableExceptionAsync(
+                    symbol,
+                    timeFrame,
+                    effectiveEndDate,
+                    "completeBarsOnly",
                     $"No complete {timeFrame} bars exist in the requested window for {symbol}.",
-                    "completeBarsOnly");
+                    hasAnyStoredDaily: true,
+                    cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -268,19 +317,27 @@ internal sealed class CandleWindowLoader
 
             if (windowStart < 0)
             {
-                throw new ToolException(
-                    ToolErrorCodes.InsufficientMarketData,
+                throw await BuildDataUnavailableExceptionAsync(
+                    symbol,
+                    timeFrame,
+                    effectiveEndDate,
+                    "startDate",
                     $"No stored {timeFrame} bars overlap the range starting {start.ToString(ToolJson.DateFormat, CultureInfo.InvariantCulture)} for {symbol}.",
-                    "startDate");
+                    hasAnyStoredDaily: true,
+                    cancellationToken).ConfigureAwait(false);
             }
 
             drawnCount = loaded.Count - windowStart;
             if (drawnCount <= 0)
             {
-                throw new ToolException(
-                    ToolErrorCodes.InsufficientMarketData,
+                throw await BuildDataUnavailableExceptionAsync(
+                    symbol,
+                    timeFrame,
+                    effectiveEndDate,
+                    "startDate",
                     $"No stored {timeFrame} bars exist in the requested range for {symbol}.",
-                    "startDate");
+                    hasAnyStoredDaily: true,
+                    cancellationToken).ConfigureAwait(false);
             }
 
             if (drawnCount > effectiveMaxBars)
@@ -308,6 +365,90 @@ internal sealed class CandleWindowLoader
             windowStart = loaded.Count - drawnCount;
         }
 
-        return new CandleRangeWindowResult(loaded, windowStart, drawnCount, lastStoredDaily, effectiveEndDate, droppedPartial);
+        ChartDerivedFromEvidence? derivedFrom = await ResolveDerivedFromAsync(symbol, timeFrame, endDate, cancellationToken).ConfigureAwait(false);
+        return new CandleRangeWindowResult(loaded, windowStart, drawnCount, lastStoredDaily, effectiveEndDate, droppedPartial, derivedFrom);
+    }
+
+    internal static bool IsSyntheticCandidate(string symbol)
+    {
+        if (SymbolLookupSnapshotScope.Current is { } activeSnapshot)
+        {
+            return activeSnapshot.Classify(symbol).IsSynthetic;
+        }
+
+        return SyntheticSymbolParser.TryParse(symbol, out _);
+    }
+
+    /// <summary>
+    /// Resolves <see cref="ChartDerivedFromEvidence"/> for synthetic symbols (classified literal-first via gateway)
+    /// while returning <see langword="null"/> for physical literal tickers with zero extra I/O.
+    /// </summary>
+    public async Task<ChartDerivedFromEvidence?> ResolveDerivedFromAsync(
+        string symbol,
+        TimeFrame timeFrame,
+        DateOnly? effectiveEndDate,
+        CancellationToken cancellationToken)
+    {
+        if (!IsSyntheticCandidate(symbol))
+        {
+            return null;
+        }
+
+        if (!SyntheticSymbolParser.TryParse(symbol, out SyntheticSymbolExpression expr))
+        {
+            return null;
+        }
+
+        SyntheticCandleComputationResult? diag = await _gateway
+            .GetSyntheticDiagnosticsAsync(symbol, timeFrame, count: 0, endDate: effectiveEndDate, cancellationToken)
+            .ConfigureAwait(false);
+        return diag is null ? null : ChartDerivedFromEvidence.Create(expr, diag);
+    }
+
+    private async Task<ToolException> BuildDataUnavailableExceptionAsync(
+        string symbol,
+        TimeFrame timeFrame,
+        DateOnly? endDate,
+        string param,
+        string message,
+        bool hasAnyStoredDaily,
+        CancellationToken cancellationToken)
+    {
+        ChartDerivedFromEvidence? derivedFrom = null;
+        string? missingReason = null;
+
+        if (IsSyntheticCandidate(symbol) && SyntheticSymbolParser.TryParse(symbol, out SyntheticSymbolExpression expr))
+        {
+            SyntheticCandleComputationResult? diag = await _gateway
+                .GetSyntheticDiagnosticsAsync(symbol, timeFrame, count: 0, endDate: endDate, cancellationToken)
+                .ConfigureAwait(false);
+            derivedFrom = ChartDerivedFromEvidence.Create(expr, diag);
+            missingReason = ChartMissingReasonCodes.ResolveByPriority(
+                diag?.ToMissingReasonCode(),
+                hasAnyStoredDaily ? ChartMissingReasonCodes.AsOfNoBars : ChartMissingReasonCodes.ConstituentMissing);
+        }
+        else if (hasAnyStoredDaily)
+        {
+            missingReason = ChartMissingReasonCodes.AsOfNoBars;
+        }
+        else
+        {
+            SymbolCoverage coverage = await _gateway.GetCoverageAsync(symbol, cancellationToken).ConfigureAwait(false);
+            if (coverage.UnreadableTimeFrames.Count > 0)
+            {
+                missingReason = ChartMissingReasonCodes.ConstituentUnreadable;
+            }
+            else if (coverage.TimeFrames.Count == 0)
+            {
+                missingReason = ChartMissingReasonCodes.ConstituentMissing;
+            }
+        }
+
+        return new ToolException(
+            ToolErrorCodes.InsufficientMarketData,
+            message,
+            param,
+            derivedFrom: derivedFrom,
+            missingReason: missingReason);
     }
 }

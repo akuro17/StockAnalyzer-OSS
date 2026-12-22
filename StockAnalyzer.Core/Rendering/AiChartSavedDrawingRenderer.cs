@@ -97,6 +97,119 @@ internal static class AiChartSavedDrawingRenderer
         return placements;
     }
 
+    /// <summary>Paints the isolated saved-styles route after validating and classifying the entire snapshot.</summary>
+    /// <remarks>Cancellation can interrupt painting. An owning caller must discard its transient surface rather than publish it.</remarks>
+    internal static SavedObjectRenderResult DrawSavedStyles(
+        SKCanvas canvas, AiChartPanelRect panel, AiChartPlotTransform transform, SavedObjectRenderRequest request,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(canvas);
+        ArgumentNullException.ThrowIfNull(transform);
+        cancellationToken.ThrowIfCancellationRequested();
+        IReadOnlyList<SavedObjectPlanItem> plan = SavedObjectRenderContract.Resolve(request);
+        var ready = new List<(Guid Id, SavedObjectStrokeStyle Style, Geometry Shape)>(plan.Count);
+        var omissions = new List<SavedObjectOmission>();
+        var counts = new Dictionary<SavedObjectOmissionReason, int>();
+        double left = transform.PlotLeftPx;
+        double right = left + transform.PlotWidthPx;
+        double top = panel.TopPx;
+        double bottom = panel.BottomPx;
+        double normalReach = AiChartImageStyle.SavedDrawingReachFactor * ((right - left) + (bottom - top));
+
+        foreach (var item in plan)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (item.Omission is { } initial)
+            {
+                AddOmission(item, initial);
+                continue;
+            }
+
+            var drawing = item.Drawing!;
+            double reach = normalReach;
+            // Existing geometry extends by its supplied reach. For this route ensure that a distant
+            // anchor can reach every viewport corner without replacing the existing ray/line solver.
+            foreach (var point in drawing.Points)
+            {
+                double x = transform.CenterXPx(point.BarIndex);
+                double y = transform.YPx(point.Price);
+                double h = Math.Max(Math.Abs(x - left), Math.Abs(x - right));
+                double v = Math.Max(Math.Abs(y - top), Math.Abs(y - bottom));
+                reach = Math.Max(reach, double.Hypot(h, v));
+            }
+            if (!double.IsFinite(reach))
+                throw new ArgumentException("A saved drawing has nonfinite projected geometry.", nameof(request));
+
+            Geometry geometry = Build(drawing, transform, left, right, top, bottom, reach);
+            bool visible = false;
+            foreach (Stroke stroke in geometry.Strokes)
+            {
+                if (!float.IsFinite((float)stroke.X1) || !float.IsFinite((float)stroke.Y1)
+                    || !float.IsFinite((float)stroke.X2) || !float.IsFinite((float)stroke.Y2))
+                    throw new ArgumentException("A saved drawing cannot be represented by the drawing surface.", nameof(request));
+                visible |= Intersects(left, top, right, bottom, stroke.X1, stroke.Y1, stroke.X2, stroke.Y2);
+            }
+            if (!visible)
+            {
+                AddOmission(item, SavedObjectOmissionReason.OutsideViewport);
+                continue;
+            }
+            ready.Add((item.Id, item.Style, geometry));
+        }
+
+        var report = new SavedObjectRenderResult(plan.Count, Array.AsReadOnly(ready.Select(item => item.Id).ToArray()),
+            omissions.AsReadOnly(), new System.Collections.ObjectModel.ReadOnlyDictionary<SavedObjectOmissionReason, int>(counts),
+            Painted: !request.Strict || omissions.Count == 0);
+        if (!report.Painted)
+            throw new SavedObjectParityException(report);
+
+        cancellationToken.ThrowIfCancellationRequested();
+        if (ready.Count == 0)
+            return report;
+
+        using var paint = new SKPaint
+        {
+            Style = SKPaintStyle.Stroke,
+            IsAntialias = true,
+            StrokeCap = SKStrokeCap.Butt,
+            StrokeJoin = SKStrokeJoin.Round,
+        };
+        using var centerDash = AiChartImageRenderer.DashEffect(AiChartLineStyle.Dash);
+        canvas.Save();
+        try
+        {
+            canvas.ClipRect(new SKRect((float)left, (float)top, (float)right, (float)bottom));
+            foreach (var item in ready)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                using var pattern = AiChartImageRenderer.DashEffect(item.Style.LineStyle);
+                paint.Color = item.Style.Color.ToSKColor();
+                paint.StrokeWidth = item.Style.WidthPx;
+                foreach (var stroke in item.Shape.Strokes)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    paint.PathEffect = stroke.Dashed ? centerDash : pattern;
+                    canvas.DrawLine((float)stroke.X1, (float)stroke.Y1, (float)stroke.X2, (float)stroke.Y2, paint);
+                }
+                paint.PathEffect = null;
+            }
+        }
+        finally
+        {
+            canvas.Restore();
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return report;
+
+        void AddOmission(SavedObjectPlanItem item, SavedObjectOmissionReason reason)
+        {
+            omissions.Add(new SavedObjectOmission(item.Id, item.Type, reason));
+            counts.TryGetValue(reason, out int count);
+            counts[reason] = count + 1;
+        }
+    }
+
     private static Geometry Build(AiChartDrawing drawing, AiChartPlotTransform transform, double left, double right, double top, double bottom, double reach)
     {
         int pointCount = drawing.Points.Count;

@@ -101,10 +101,19 @@ public sealed class FileReadOnlyChartAppearanceSource : IReadOnlyChartAppearance
     public async Task<ChartAppearanceSnapshot> LoadSnapshotAsync(
         ChartAppearanceThemeRequest themeRequest = ChartAppearanceThemeRequest.Current,
         CancellationToken cancellationToken = default)
+        => await LoadSnapshotCoreAsync(null, themeRequest, cancellationToken).ConfigureAwait(false);
+
+    public Task<ChartAppearanceSnapshot> LoadTypedSnapshotAsync(ChartType type,
+        ChartAppearanceThemeRequest themeRequest = ChartAppearanceThemeRequest.Current,
+        CancellationToken cancellationToken = default)
+        => LoadSnapshotCoreAsync(type, themeRequest, cancellationToken);
+
+    private async Task<ChartAppearanceSnapshot> LoadSnapshotCoreAsync(ChartType? type,
+        ChartAppearanceThemeRequest themeRequest, CancellationToken cancellationToken)
     {
         var warnings = new List<string>();
 
-        GlobalChartSettings chartSettings = await LoadChartSettingsAsync(warnings, cancellationToken).ConfigureAwait(false);
+        GlobalChartSettings chartSettings = await LoadChartSettingsAsync(warnings, cancellationToken, type).ConfigureAwait(false);
         (AppThemeMode effectiveThemeMode, ThemeColors themeColors) = await LoadThemeAsync(themeRequest, warnings, cancellationToken).ConfigureAwait(false);
         IReadOnlyDictionary<IndicatorType, CoreIndicatorSettings> indicatorDefaults =
             await LoadIndicatorDefaultsAsync(warnings, cancellationToken).ConfigureAwait(false);
@@ -117,7 +126,7 @@ public sealed class FileReadOnlyChartAppearanceSource : IReadOnlyChartAppearance
             warnings);
     }
 
-    private async Task<GlobalChartSettings> LoadChartSettingsAsync(List<string> warnings, CancellationToken cancellationToken)
+    private async Task<GlobalChartSettings> LoadChartSettingsAsync(List<string> warnings, CancellationToken cancellationToken, ChartType? type)
     {
         byte[]? bytes = await ReadFileBytesOrNullAsync(_chartSettingsPath, ChartSettingsFileName, _trustedRootDirectory, cancellationToken).ConfigureAwait(false);
         if (bytes is null)
@@ -134,10 +143,15 @@ public sealed class FileReadOnlyChartAppearanceSource : IReadOnlyChartAppearance
                 throw new DataUnavailableException($"Configuration file '{ChartSettingsFileName}' contains null JSON.");
             }
 
+            if (type is { } chartType)
+            {
+                _ = Rendering.ChartTypeRenderContract.Resolve(chartType, null, parsed);
+                parsed = parsed with { ComparisonTargets = new List<string>(parsed.ComparisonTargets) };
+            }
             ChartExportSettingsDiagnostics.WarnIfReservedNormalizationIsPersisted(parsed, _logger, ref _reservedNormalizationWarningEmitted);
             return parsed.Validate();
         }
-        catch (Exception ex) when (ex is JsonException or NotSupportedException)
+        catch (Exception ex) when (ex is JsonException or NotSupportedException || type.HasValue && ex is ArgumentException)
         {
             _logger.LogWarning(ex, "Corrupt JSON in {FileName}.", ChartSettingsFileName);
             throw new DataUnavailableException($"Configuration file '{ChartSettingsFileName}' is corrupt and cannot be parsed.", ex);
@@ -178,7 +192,7 @@ public sealed class FileReadOnlyChartAppearanceSource : IReadOnlyChartAppearance
             ThemeColors fallbackColors = effectiveMode == AppThemeMode.Light ? ThemeColors.Light : ThemeColors.Dark;
             return (effectiveMode, parsed.Colors ?? fallbackColors);
         }
-        catch (Exception ex) when (ex is JsonException or NotSupportedException)
+        catch (Exception ex) when (ex is JsonException or NotSupportedException )
         {
             _logger.LogWarning(ex, "Corrupt JSON in {FileName}.", ThemeFileName);
             throw new DataUnavailableException($"Configuration file '{ThemeFileName}' is corrupt and cannot be parsed.", ex);
@@ -222,7 +236,7 @@ public sealed class FileReadOnlyChartAppearanceSource : IReadOnlyChartAppearance
 
             return result;
         }
-        catch (Exception ex) when (ex is JsonException or NotSupportedException)
+        catch (Exception ex) when (ex is JsonException or NotSupportedException )
         {
             _logger.LogWarning(ex, "Corrupt JSON in {FileName}.", IndicatorDefaultsFileName);
             throw new DataUnavailableException($"Configuration file '{IndicatorDefaultsFileName}' is corrupt and cannot be parsed.", ex);

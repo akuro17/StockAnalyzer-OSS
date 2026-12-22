@@ -68,7 +68,7 @@ public static partial class DslFunctionMetadataCatalog
 
     private static FrozenDictionary<string, DslFunctionMetadata> BuildCatalog()
     {
-        var map = new Dictionary<string, DslFunctionMetadata>(1080, StringComparer.Ordinal);
+        var map = new Dictionary<string, DslFunctionMetadata>(1092, StringComparer.Ordinal);
 
         void Add(string name, DslFunctionCategory cat, string summary, string example)
         {
@@ -1081,6 +1081,7 @@ public static partial class DslFunctionMetadataCatalog
         Add("has_flag", DslFunctionCategory.ActivationsAndConditionals, "1 if bitIndex is set in integer flags, else 0.", "has_flag(5, 2)");
 
         AddV12Entries(Add);
+        AddV13Entries(Add);
 
         return map.ToFrozenDictionary(StringComparer.Ordinal);
     }

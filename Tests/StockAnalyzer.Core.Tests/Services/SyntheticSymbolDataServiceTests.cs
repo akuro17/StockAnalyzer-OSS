@@ -33,8 +33,8 @@ public class SyntheticSymbolDataServiceTests
     [InlineData("7203-7267", "7203-T", "7267-T", SeriesOperation.Subtract, '-', true, "7203-T - 7267-T")]
     [InlineData("7203-T-7267-T", "7203-T", "7267-T", SeriesOperation.Subtract, '-', true, "7203-T - 7267-T")]
     [InlineData("AAPL - MSFT", "AAPL", "MSFT", SeriesOperation.Subtract, '-', true, "AAPL - MSFT")]
-    [InlineData("7203 * 7267", "7203-T", "7267-T", SeriesOperation.Multiply, '*', false, "7203-T * 7267-T")]
-    [InlineData("AAPL * MSFT", "AAPL", "MSFT", SeriesOperation.Multiply, '*', false, "AAPL * MSFT")]
+    [InlineData("7203 * 7267", "7203-T", "7267-T", SeriesOperation.Multiply, '*', true, "7203-T * 7267-T")]
+    [InlineData("AAPL * MSFT", "AAPL", "MSFT", SeriesOperation.Multiply, '*', true, "AAPL * MSFT")]
     public void TryParse_ValidExpressions_ReturnsExpected(
         string input,
         string expectedLeft,

@@ -19,6 +19,9 @@ namespace StockAnalyzer.Core.Services.Screener;
 public static class ScreenerFiledInspector
 {
     public static IReadOnlyList<FiledLookupKey> ReferencedColumns(IScreeningCondition? condition)
+        => ReferencedColumns(condition, includeRelative: false);
+
+    public static IReadOnlyList<FiledLookupKey> ReferencedColumns(IScreeningCondition? condition, bool includeRelative)
     {
         var sides = new List<ScreenerIndicatorSideConfig?>();
         switch (condition)
@@ -31,7 +34,7 @@ public static class ScreenerFiledInspector
                 break;
         }
 
-        return ColumnsOf(sides);
+        return ColumnsOf(sides, includeRelative);
     }
 
     public static IReadOnlyList<FiledLookupKey> ReferencedColumns(IEnumerable<ScreenerIndicatorEntry>? entries)
@@ -40,6 +43,12 @@ public static class ScreenerFiledInspector
     public static IReadOnlyList<FiledLookupKey> ReferencedColumns(
         IEnumerable<ScreenerIndicatorEntry>? entries,
         ScreenerIndicatorSideConfig? extraSide)
+        => ReferencedColumns(entries, extraSide, includeRelative: false);
+
+    public static IReadOnlyList<FiledLookupKey> ReferencedColumns(
+        IEnumerable<ScreenerIndicatorEntry>? entries,
+        ScreenerIndicatorSideConfig? extraSide,
+        bool includeRelative)
     {
         var sides = new List<ScreenerIndicatorSideConfig?>();
         if (entries is not null)
@@ -55,7 +64,7 @@ public static class ScreenerFiledInspector
             sides.Add(extraSide);
         }
 
-        return ColumnsOf(sides);
+        return ColumnsOf(sides, includeRelative);
     }
 
     public static bool UsesFiledColumns(IScreeningCondition? condition) => ReferencedColumns(condition).Count > 0;
@@ -169,7 +178,7 @@ public static class ScreenerFiledInspector
         _ => false
     };
 
-    private static IReadOnlyList<FiledLookupKey> ColumnsOf(List<ScreenerIndicatorSideConfig?> sides)
+    private static IReadOnlyList<FiledLookupKey> ColumnsOf(List<ScreenerIndicatorSideConfig?> sides, bool includeRelative)
     {
         var keys = new List<FiledLookupKey>();
         var seen = new HashSet<FiledLookupKey>(FiledLookupKeyComparer.Instance);
@@ -183,6 +192,10 @@ public static class ScreenerFiledInspector
                 {
                     keys.Add(key);
                 }
+            }
+            else if (includeRelative && ScreenerCrossSectionalColumns.TryGetFiledKey(side, out var relativeKey) && seen.Add(relativeKey))
+            {
+                keys.Add(relativeKey);
             }
         }
 

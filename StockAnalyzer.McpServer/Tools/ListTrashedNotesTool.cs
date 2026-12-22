@@ -23,7 +23,7 @@ internal sealed class ListTrashedNotesTool : INotesWriteTool
     public string Name => "sa_list_trashed_notes";
 
     public string Description =>
-        "Lists metadata (no body) of Ticker Notes in the trash ordered newest first. Read-only. " +
+        "Lists trashed Ticker Note metadata newest first (no note bodies). Read-only. " +
         ToolJson.DocLink(Name);
 
     public bool IsHeavy => false;
@@ -31,9 +31,9 @@ internal sealed class ListTrashedNotesTool : INotesWriteTool
     public string? ExampleArgumentsJson => "{\"offset\":0,\"limit\":50}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .Integer(OffsetArgument, "Matches to skip. Default 0.", defaultValue: 0, minimum: 0)
-        .Integer(LimitArgument, $"Most rows returned. Default and maximum {_limits.MaxReturnedNotes}.", defaultValue: _limits.MaxReturnedNotes, minimum: 1, maximum: _limits.MaxReturnedNotes)
-        .String(TickerArgument, "Only trashed notes whose related ticker matches this symbol.")
+        .Integer(OffsetArgument, "Rows to skip.", defaultValue: 0, minimum: 0)
+        .Integer(LimitArgument, "Max rows.", defaultValue: _limits.MaxReturnedNotes, minimum: 1, maximum: _limits.MaxReturnedNotes)
+        .String(TickerArgument, "Filter by related ticker.")
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

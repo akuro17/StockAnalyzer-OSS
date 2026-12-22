@@ -43,6 +43,30 @@ public static class LogScaleTransform
         return canvasHeight * (1.0 - normalized);
     }
 
+    /// <summary>Forward logarithmic projection without saturation for positive prices.</summary>
+    internal static double PriceToY_LogUnclamped(decimal price, decimal minPrice, decimal maxPrice, double canvasHeight)
+    {
+        ValidatePriceRangeAndCanvas(minPrice, maxPrice, canvasHeight, nameof(minPrice), nameof(maxPrice), nameof(canvasHeight));
+        if (price <= 0m)
+            throw new ArgumentOutOfRangeException(nameof(price), price, "The logarithmic price must be positive.");
+
+        double minD = (double)minPrice;
+        double maxD = (double)maxPrice;
+        double priceD = (double)price;
+        ValidateFiniteValues(minD, maxD, priceD, nameof(minPrice), nameof(maxPrice), nameof(price));
+        double logRange = Math.Log10(maxD / minD);
+        // The established forward and inverse collapse this interval to the
+        // center. That cannot represent a genuine crossing of a manual edge.
+        if (logRange <= DefaultLogRangeEpsilon)
+            throw new ArgumentException("The logarithmic price range is too narrow for unclamped projection.", nameof(maxPrice));
+
+        double y = canvasHeight * (1.0 - Math.Log10(priceD / minD) / logRange);
+        if (!double.IsFinite(y))
+            throw new ArgumentException("The logarithmic price cannot be projected to a finite coordinate.", nameof(price));
+
+        return y;
+    }
+
     public static decimal YToPrice_Log(
         double y,
         decimal minPrice,

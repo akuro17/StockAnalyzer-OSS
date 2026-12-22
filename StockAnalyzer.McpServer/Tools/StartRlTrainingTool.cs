@@ -23,7 +23,7 @@ internal sealed class StartRlTrainingTool : IMcpTool
     public string Name => "sa_start_rl_training";
 
     public string Description =>
-        $"Starts an RL smoke training job ({RlContract.SmokeTrainingTransitions} transitions) on daily bars in a temporary folder; poll sa_get_training_status. " +
+        $"Starts RL smoke training ({RlContract.SmokeTrainingTransitions} transitions) on daily bars in a temporary folder; poll sa_get_training_status. " +
         ToolJson.DocLink(Name);
 
     public bool IsHeavy => false;
@@ -35,9 +35,9 @@ internal sealed class StartRlTrainingTool : IMcpTool
     public string? ExampleArgumentsJson => "{\"symbol\":\"7203-T\"}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .String(SymbolArgument, "The symbol to train on ('.' and '-' are interchangeable).", required: true)
-        .String(StartDateArgument, $"First date of the period ({ToolJson.DateFormat}). Default: the earliest start from which the required bars are stored.")
-        .String(EndDateExclusiveArgument, $"First day NOT in the period ({ToolJson.DateFormat}); the last stored bar is the day before. Default: the day after the latest final stored bar.")
+        .String(SymbolArgument, "Symbol to train on.", required: true)
+        .String(StartDateArgument, $"Start date ({ToolJson.DateFormat}). Default: earliest valid start.")
+        .String(EndDateExclusiveArgument, $"Exclusive end date ({ToolJson.DateFormat}). Default: day after latest bar.")
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

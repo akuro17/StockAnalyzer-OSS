@@ -39,7 +39,7 @@ internal sealed class ScreenCointegratedPairsTool : IMcpStagedResultTool
                     $"Distinct non-synthetic ticker symbols to screen ({MinScreenSymbols}..{_limits.MaxPairScreenSymbols}; unordered pair count n*(n-1)/2 must not exceed {_limits.MaxPairScreenPairs})."),
                 required: true,
                 minItems: MinScreenSymbols)
-            .String("asOfDate", $"Optional point-in-time cutoff date ({ToolJson.DateFormat}). Default: latest available common date.")
+            .String("asOfDate", $"Point-in-time cutoff date ({ToolJson.DateFormat}). Default: latest available common date.")
             .Integer(
                 "formationLookbackDays",
                 FormattableString.Invariant(

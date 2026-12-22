@@ -46,3 +46,10 @@ The sample and tensor limits follow the same rules as the Training Wizard, from 
 - `EXECUTION_BUSY`: Maximum concurrent training/execution jobs already running.
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
 - `LIMIT_EXCEEDED`: Requested count, window, symbol list, or estimated response tokens exceeded server bounds.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/nSplits/description`: Number of walk-forward splits.
+- `/inputSchema/properties/clipSigma/description`: Optional positive outlier clipping multiple after Z-score (for example 3.0).

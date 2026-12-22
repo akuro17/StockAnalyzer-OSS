@@ -109,6 +109,8 @@ public sealed class ToolInfrastructureTests
             "NOTE_NOT_FOUND", "CONFLICT",
             // Added with the portfolio write tools (--enable-portfolio-write).
             "TRANSACTION_NOT_FOUND",
+            // Added for same-axis comparison errors on chart tools.
+            "NO_COMPARABLE_SERIES", "INCOMPATIBLE_AXIS_KIND",
             // Added with the discussion board (--enable-discussion), appended at the end in this order.
             "DISCUSSION_NOT_FOUND", "DISCUSSION_CLOSED", "PARTICIPANT_NOT_JOINED", "NOT_YOUR_TURN", "RATE_LIMITED", "HUB_RESET", "HUB_UNAVAILABLE",
         };
@@ -116,6 +118,15 @@ public sealed class ToolInfrastructureTests
         Assert.Equal(expected.OrderBy(c => c), ToolErrorCodes.All.OrderBy(c => c));
         Assert.Equal(expected.TakeLast(7), ToolErrorCodes.All.TakeLast(7)); // appended at the END, in the documented order
         Assert.DoesNotContain("INDICATOR_NOT_AVAILABLE_HEADLESS", ToolErrorCodes.All);
+    }
+
+    [Theory]
+    [InlineData("NO_COMPARABLE_SERIES", ToolErrorCodes.NoComparableSeries)]
+    [InlineData("INCOMPATIBLE_AXIS_KIND", ToolErrorCodes.IncompatibleAxisKind)]
+    public void MapRenderException_PreservesComparisonErrorCodes(string coreCode, string expectedMcpCode)
+    {
+        ToolException mapped = ChartImageToolSupport.MapRenderException(new StockAnalyzer.Core.Rendering.AiChartRenderException(coreCode, "detail"));
+        Assert.Equal(expectedMcpCode, mapped.Code);
     }
 
     [Theory]
@@ -167,6 +178,7 @@ public sealed class ToolInfrastructureTests
     [InlineData("the /etc folder")]
     [InlineData("opt/app is relative")]
     [InlineData("Use sa_get_candles with timeFrame D1/W1/MN1")]
+    [InlineData("Inspect stockanalyzer://diagnostics/runtime for status")]
     public void OrdinaryTextWithSlashesIsLeftAlone(string text)
     {
         Assert.Equal(text, new ErrorMessageSanitizer(Array.Empty<string?>()).Sanitize(text));

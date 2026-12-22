@@ -45,7 +45,7 @@ public sealed class EvaluateExpressionsV12Tests
 
         Assert.False(McpTestSupport.IsError(resp));
         JsonElement root = McpTestSupport.Structured(resp);
-        Assert.Equal(12, root.GetProperty("calculatorVersion").GetInt32());
+        Assert.Equal(13, root.GetProperty("calculatorVersion").GetInt32());
         Assert.Equal(3, root.GetProperty("okCount").GetInt32());
         Assert.Equal(0, root.GetProperty("errorCount").GetInt32());
 
@@ -75,7 +75,7 @@ public sealed class EvaluateExpressionsV12Tests
 
         Assert.False(McpTestSupport.IsError(resp2));
         JsonElement root2 = McpTestSupport.Structured(resp2);
-        Assert.Equal(12, root2.GetProperty("calculatorVersion").GetInt32());
+        Assert.Equal(13, root2.GetProperty("calculatorVersion").GetInt32());
         Assert.Equal(3, root2.GetProperty("okCount").GetInt32());
         Assert.Equal(0, root2.GetProperty("errorCount").GetInt32());
         Assert.True(root2.GetProperty("results")[2].GetProperty("value").GetDecimal() > 0m);
@@ -147,7 +147,7 @@ public sealed class EvaluateExpressionsV12Tests
 
         string text = Encoding.ASCII.GetString(rawBytes);
         IReadOnlyList<CalculatorFunctionInfo> functions = ExpressionCalculator.Functions;
-        Assert.Equal(1080, functions.Count);
+        Assert.Equal(1092, functions.Count);
         for (int i = 1051; i < 1080; i++)
         {
             Assert.Contains(functions[i].Signature, text, StringComparison.Ordinal);

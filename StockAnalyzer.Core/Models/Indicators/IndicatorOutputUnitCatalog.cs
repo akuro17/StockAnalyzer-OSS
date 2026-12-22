@@ -15,6 +15,15 @@ using StockAnalyzer.Core.Services;
 
 namespace StockAnalyzer.Core.Models.Indicators;
 
+/// <summary>Transformation rule applied to an indicator output series in a normalized same-axis comparison chart.</summary>
+public enum ComparisonIndicatorTransformKind
+{
+    Unknown = 0,
+    PriceLevel = 1,
+    PriceDifference = 2,
+    Invariant = 3,
+}
+
 /// <summary>
 /// Single source of truth for canonical indicator output units across Core and MCP capabilities.
 /// Reuses <see cref="DslIndicatorBindingCatalog.Rows"/> for the 264 DSL-bound single-ticker indicators
@@ -199,6 +208,63 @@ public static class IndicatorOutputUnitCatalog
         }
 
         return first;
+    }
+
+    /// <summary>
+    /// Classifies how one indicator output series must be scaled in a normalized multi-symbol comparison chart
+    /// using <see cref="DslIndicatorUnit"/>, overlay placement, and upstream chain input provenance.
+    /// </summary>
+    public static ComparisonIndicatorTransformKind ClassifyForComparison(
+        IndicatorType type,
+        string seriesName,
+        bool isOverlay,
+        ComparisonIndicatorTransformKind? upstreamInputKind = null,
+        IIndicatorFactory? indicatorFactory = null)
+    {
+        IIndicatorFactory factory = indicatorFactory ?? IndicatorFactory.Default;
+        if (!factory.IsRegistered(type))
+        {
+            return ComparisonIndicatorTransformKind.Unknown;
+        }
+
+        DslIndicatorUnit unit;
+        try
+        {
+            unit = ResolveSeriesUnit(type, seriesName, factory);
+        }
+        catch (InvalidOperationException)
+        {
+            return ComparisonIndicatorTransformKind.Unknown;
+        }
+
+        return unit switch
+        {
+            DslIndicatorUnit.SameAsInput => upstreamInputKind switch
+            {
+                null or ComparisonIndicatorTransformKind.PriceLevel => isOverlay
+                    ? ComparisonIndicatorTransformKind.PriceLevel
+                    : ComparisonIndicatorTransformKind.PriceDifference,
+                ComparisonIndicatorTransformKind.PriceDifference => ComparisonIndicatorTransformKind.PriceDifference,
+                ComparisonIndicatorTransformKind.Invariant => ComparisonIndicatorTransformKind.Invariant,
+                _ => ComparisonIndicatorTransformKind.Unknown,
+            },
+            DslIndicatorUnit.PriceNative => isOverlay
+                ? ComparisonIndicatorTransformKind.PriceLevel
+                : ComparisonIndicatorTransformKind.PriceDifference,
+            DslIndicatorUnit.Ratio
+                or DslIndicatorUnit.Percent
+                or DslIndicatorUnit.Percent0To100
+                or DslIndicatorUnit.PercentMinus100To0
+                or DslIndicatorUnit.VolumeCount
+                or DslIndicatorUnit.IndexPoints
+                or DslIndicatorUnit.PeriodCount
+                or DslIndicatorUnit.Radians
+                or DslIndicatorUnit.Degrees
+                or DslIndicatorUnit.Dimensionless
+                or DslIndicatorUnit.BooleanFlag
+                or DslIndicatorUnit.SignalFlag => ComparisonIndicatorTransformKind.Invariant,
+            _ => ComparisonIndicatorTransformKind.Unknown,
+        };
     }
 
     private static DslIndicatorUnit ResolveSeriesUnit(IndicatorType type, string seriesName, IIndicatorFactory factory)

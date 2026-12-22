@@ -17,8 +17,10 @@ public static partial class DslLargeLinearAlgebraMath
         ref DslExecutionBudget budget,
         int maxDim = DslLinearAlgebraMath.MaxMatrixDim)
     {
+        int workSinceCancellationCheck = 0;
         if (n <= DslLinearAlgebraMath.MaxMatrixDim)
         {
+            budget.ThrowIfCancellationRequested();
             return DslLinearAlgebraMath.MatChol(a, n, lower, ref budget);
         }
 
@@ -29,7 +31,7 @@ public static partial class DslLargeLinearAlgebraMath
         }
 
         int nn = (int)nnLong;
-        MathErrorCode finiteErr = DslLinearAlgebraMath.ValidateFinite(a.Slice(0, nn));
+        MathErrorCode finiteErr = ValidateFiniteWithCancellation(a.Slice(0, nn), ref budget);
         if (finiteErr != MathErrorCode.None)
         {
             return finiteErr;
@@ -40,13 +42,13 @@ public static partial class DslLargeLinearAlgebraMath
             return MathErrorCode.BudgetExceeded;
         }
 
-        double normF = DslLinearAlgebraMath.ComputeFrobeniusNorm(a, nn);
+        double normF = ComputeFrobeniusNormWithCancellation(a, nn, ref budget);
         if (normF == 0.0)
         {
             return MathErrorCode.SingularMatrix;
         }
 
-        if (ValidateSymmetric(a, n, normF) > 0.0)
+        if (ValidateSymmetric(a, n, normF, ref budget) > 0.0)
         {
             return MathErrorCode.DomainError;
         }
@@ -55,6 +57,7 @@ public static partial class DslLargeLinearAlgebraMath
         try
         {
             Span<double> work = rented.AsSpan(0, nn);
+            budget.ThrowIfCancellationRequested();
             work.Clear();
 
             for (int i = 0; i < n; i++)
@@ -67,10 +70,12 @@ public static partial class DslLargeLinearAlgebraMath
                 int rowI = i * n;
                 for (int j = 0; j <= i; j++)
                 {
+                    CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                     int rowJ = j * n;
                     double sum = j == i ? a[rowI + i] : 0.5 * (a[rowI + j] + a[rowJ + i]);
                     for (int k = 0; k < j; k++)
                     {
+                        CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                         sum -= work[rowI + k] * work[rowJ + k];
                     }
 
@@ -96,7 +101,9 @@ public static partial class DslLargeLinearAlgebraMath
                 }
             }
 
+            budget.ThrowIfCancellationRequested();
             work.CopyTo(lower);
+            budget.ThrowIfCancellationRequested();
             return MathErrorCode.None;
         }
         finally
@@ -115,8 +122,10 @@ public static partial class DslLargeLinearAlgebraMath
         bool fullQ = false,
         int maxDim = DslLinearAlgebraMath.MaxMatrixDim)
     {
+        int workSinceCancellationCheck = 0;
         if (IsSmallDims(rows, cols))
         {
+            budget.ThrowIfCancellationRequested();
             return DslLinearAlgebraMath.MatQr(a, rows, cols, q, r, ref budget, fullQ);
         }
 
@@ -139,7 +148,7 @@ public static partial class DslLargeLinearAlgebraMath
 
         int rLen = (int)rLenLong;
         int qLen = (int)qLenLong;
-        MathErrorCode finiteErr = DslLinearAlgebraMath.ValidateFinite(a.Slice(0, rLen));
+        MathErrorCode finiteErr = ValidateFiniteWithCancellation(a.Slice(0, rLen), ref budget);
         if (finiteErr != MathErrorCode.None)
         {
             return finiteErr;
@@ -165,8 +174,9 @@ public static partial class DslLargeLinearAlgebraMath
             Span<double> betas = rented.AsSpan(rLen + qLen + cols, cols);
             Span<double> diagR = rented.AsSpan(rLen + qLen + (cols * 2), cols);
 
+            budget.ThrowIfCancellationRequested();
             a.Slice(0, rLen).CopyTo(rWork);
-            double frob = DslLinearAlgebraMath.ComputeFrobeniusNorm(rWork, rLen);
+            double frob = ComputeFrobeniusNormWithCancellation(rWork, rLen, ref budget);
             double zeroScale = SmallMatrixMath.RankTolerance * frob;
 
             for (int k = 0; k < cols; k++)
@@ -179,6 +189,7 @@ public static partial class DslLargeLinearAlgebraMath
                 double normSq = 0.0;
                 for (int i = k; i < rows; i++)
                 {
+                    CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                     double val = rWork[i * cols + k];
                     normSq += val * val;
                 }
@@ -191,6 +202,7 @@ public static partial class DslLargeLinearAlgebraMath
                     diagR[k] = 0.0;
                     for (int i = k + 1; i < rows; i++)
                     {
+                        CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                         rWork[i * cols + k] = 0.0;
                     }
 
@@ -202,6 +214,7 @@ public static partial class DslLargeLinearAlgebraMath
                 double vNormSq = head * head;
                 for (int i = k + 1; i < rows; i++)
                 {
+                    CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                     double val = rWork[i * cols + k];
                     vNormSq += val * val;
                 }
@@ -214,9 +227,11 @@ public static partial class DslLargeLinearAlgebraMath
                     betas[k] = beta;
                     for (int j = k + 1; j < cols; j++)
                     {
+                        CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                         double dot = head * rWork[k * cols + j];
                         for (int i = k + 1; i < rows; i++)
                         {
+                            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                             dot += rWork[i * cols + k] * rWork[i * cols + j];
                         }
 
@@ -224,6 +239,7 @@ public static partial class DslLargeLinearAlgebraMath
                         rWork[k * cols + j] -= factor * head;
                         for (int i = k + 1; i < rows; i++)
                         {
+                            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                             rWork[i * cols + j] -= factor * rWork[i * cols + k];
                         }
                     }
@@ -234,14 +250,17 @@ public static partial class DslLargeLinearAlgebraMath
                 }
             }
 
+            budget.ThrowIfCancellationRequested();
             qWork.Clear();
             for (int i = 0; i < qCols; i++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 qWork[i * qCols + i] = 1.0;
             }
 
             for (int k = cols - 1; k >= 0; k--)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 double beta = betas[k];
                 if (beta <= 0.0)
                 {
@@ -251,9 +270,11 @@ public static partial class DslLargeLinearAlgebraMath
                 double head = vHead[k];
                 for (int j = k; j < qCols; j++)
                 {
+                    CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                     double dot = head * qWork[k * qCols + j];
                     for (int i = k + 1; i < rows; i++)
                     {
+                        CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                         dot += rWork[i * cols + k] * qWork[i * qCols + j];
                     }
 
@@ -261,22 +282,28 @@ public static partial class DslLargeLinearAlgebraMath
                     qWork[k * qCols + j] -= factor * head;
                     for (int i = k + 1; i < rows; i++)
                     {
+                        CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                         qWork[i * qCols + j] -= factor * rWork[i * cols + k];
                     }
                 }
             }
 
+            budget.ThrowIfCancellationRequested();
             qWork.CopyTo(q);
+            budget.ThrowIfCancellationRequested();
             r.Slice(0, (int)outRLenLong).Clear();
             for (int i = 0; i < cols; i++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 r[i * cols + i] = diagR[i];
                 for (int j = i + 1; j < cols; j++)
                 {
+                    CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                     r[i * cols + j] = rWork[i * cols + j];
                 }
             }
 
+            budget.ThrowIfCancellationRequested();
             return MathErrorCode.None;
         }
         finally
@@ -301,8 +328,10 @@ public static partial class DslLargeLinearAlgebraMath
         int maxDim = DslLinearAlgebraMath.MaxMatrixDim,
         int maxIterationsPerValue = DefaultEigenMaxIterationsPerValue)
     {
+        int workSinceCancellationCheck = 0;
         if (n <= DslLinearAlgebraMath.MaxMatrixDim && maxIterationsPerValue == DefaultEigenMaxIterationsPerValue)
         {
+            budget.ThrowIfCancellationRequested();
             return DslLinearAlgebraMath.MatEigenSym(a, n, eigenvalues, eigenvectors, ref budget);
         }
 
@@ -318,14 +347,14 @@ public static partial class DslLargeLinearAlgebraMath
         }
 
         int nn = (int)nnLong;
-        MathErrorCode finiteErr = DslLinearAlgebraMath.ValidateFinite(a.Slice(0, nn));
+        MathErrorCode finiteErr = ValidateFiniteWithCancellation(a.Slice(0, nn), ref budget);
         if (finiteErr != MathErrorCode.None)
         {
             return finiteErr;
         }
 
-        double normF = DslLinearAlgebraMath.ComputeFrobeniusNorm(a, nn);
-        if (ValidateSymmetric(a, n, normF) > 0.0)
+        double normF = ComputeFrobeniusNormWithCancellation(a, nn, ref budget);
+        if (ValidateSymmetric(a, n, normF, ref budget) > 0.0)
         {
             return MathErrorCode.DomainError;
         }
@@ -337,8 +366,10 @@ public static partial class DslLargeLinearAlgebraMath
 
         if (normF == 0.0)
         {
+            budget.ThrowIfCancellationRequested();
             eigenvalues.Slice(0, n).Clear();
-            SetIdentity(eigenvectors, n);
+            SetIdentity(eigenvectors, n, ref budget);
+            budget.ThrowIfCancellationRequested();
             return MathErrorCode.None;
         }
 
@@ -358,9 +389,11 @@ public static partial class DslLargeLinearAlgebraMath
             double invScale = 1.0 / normF;
             for (int i = 0; i < n; i++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 z[i * n + i] = a[i * n + i] * invScale;
                 for (int j = i + 1; j < n; j++)
                 {
+                    CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                     double sym = 0.5 * (a[i * n + j] + a[j * n + i]) * invScale;
                     z[i * n + j] = sym;
                     z[j * n + i] = sym;
@@ -383,6 +416,7 @@ public static partial class DslLargeLinearAlgebraMath
                 {
                     for (int k = 0; k <= l; k++)
                     {
+                        CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                         scale += Math.Abs(z[rowI + k]);
                     }
 
@@ -395,6 +429,7 @@ public static partial class DslLargeLinearAlgebraMath
                         double invS = 1.0 / scale;
                         for (int k = 0; k <= l; k++)
                         {
+                            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                             double val = z[rowI + k] * invS;
                             z[rowI + k] = val;
                             h += val * val;
@@ -408,16 +443,19 @@ public static partial class DslLargeLinearAlgebraMath
                         f = 0.0;
                         for (int j = 0; j <= l; j++)
                         {
+                            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                             z[j * n + i] = z[rowI + j] / h;
                             g = 0.0;
                             int rowJ = j * n;
                             for (int k = 0; k <= j; k++)
                             {
+                                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                                 g += z[rowJ + k] * z[rowI + k];
                             }
 
                             for (int k = j + 1; k <= l; k++)
                             {
+                                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                                 g += z[k * n + j] * z[rowI + k];
                             }
 
@@ -428,12 +466,14 @@ public static partial class DslLargeLinearAlgebraMath
                         double hh = f / (h + h);
                         for (int j = 0; j <= l; j++)
                         {
+                            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                             f = z[rowI + j];
                             g = e[j] - hh * f;
                             e[j] = g;
                             int rowJ = j * n;
                             for (int k = 0; k <= j; k++)
                             {
+                                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                                 z[rowJ + k] -= f * e[k] + g * z[rowI + k];
                             }
                         }
@@ -451,19 +491,23 @@ public static partial class DslLargeLinearAlgebraMath
             e[0] = 0.0;
             for (int i = 0; i < n; i++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 int rowI = i * n;
                 if (d[i] != 0.0)
                 {
                     for (int j = 0; j < i; j++)
                     {
+                        CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                         double g = 0.0;
                         for (int k = 0; k < i; k++)
                         {
+                            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                             g += z[rowI + k] * z[k * n + j];
                         }
 
                         for (int k = 0; k < i; k++)
                         {
+                            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                             z[k * n + j] -= g * z[k * n + i];
                         }
                     }
@@ -473,6 +517,7 @@ public static partial class DslLargeLinearAlgebraMath
                 z[rowI + i] = 1.0;
                 for (int j = 0; j < i; j++)
                 {
+                    CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                     z[j * n + i] = 0.0;
                     z[rowI + j] = 0.0;
                 }
@@ -481,18 +526,22 @@ public static partial class DslLargeLinearAlgebraMath
             // Implicit QL with Wilkinson shift (tqli).
             for (int i = 1; i < n; i++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 e[i - 1] = e[i];
             }
 
             e[n - 1] = 0.0;
             for (int l = 0; l < n; l++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 int iter = 0;
                 while (true)
                 {
+                    CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                     int m = l;
                     for (; m < n - 1; m++)
                     {
+                        CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                         double dd = Math.Abs(d[m]) + Math.Abs(d[m + 1]);
                         if (Math.Abs(e[m]) <= MachineEps * Math.Max(1e-30, dd))
                         {
@@ -524,6 +573,7 @@ public static partial class DslLargeLinearAlgebraMath
                     int i;
                     for (i = m - 1; i >= l; i--)
                     {
+                        CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                         double f = s * e[i];
                         double b = c * e[i];
                         r = Hypot(f, g);
@@ -544,6 +594,7 @@ public static partial class DslLargeLinearAlgebraMath
                         g = c * r - b;
                         for (int k = 0; k < n; k++)
                         {
+                            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                             int rowK = k * n;
                             f = z[rowK + (i + 1)];
                             z[rowK + (i + 1)] = s * z[rowK + i] + c * f;
@@ -564,6 +615,7 @@ public static partial class DslLargeLinearAlgebraMath
 
             for (int i = 0; i < n; i++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 double val = d[i] * normF;
                 if (!double.IsFinite(val))
                 {
@@ -576,9 +628,11 @@ public static partial class DslLargeLinearAlgebraMath
             // Sort descending and permute eigenvector columns to match.
             for (int i = 0; i < n - 1; i++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 int best = i;
                 for (int j = i + 1; j < n; j++)
                 {
+                    CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                     if (d[j] > d[best])
                     {
                         best = j;
@@ -590,14 +644,18 @@ public static partial class DslLargeLinearAlgebraMath
                     (d[i], d[best]) = (d[best], d[i]);
                     for (int rIdx = 0; rIdx < n; rIdx++)
                     {
+                        CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                         int rowR = rIdx * n;
                         (z[rowR + i], z[rowR + best]) = (z[rowR + best], z[rowR + i]);
                     }
                 }
             }
 
+            budget.ThrowIfCancellationRequested();
             d.CopyTo(eigenvalues);
+            budget.ThrowIfCancellationRequested();
             z.CopyTo(eigenvectors);
+            budget.ThrowIfCancellationRequested();
             return MathErrorCode.None;
         }
         finally
@@ -619,8 +677,10 @@ public static partial class DslLargeLinearAlgebraMath
         int maxDim = DslLinearAlgebraMath.MaxMatrixDim,
         int maxIterationsPerValue = DefaultSvdMaxIterationsPerValue)
     {
+        int workSinceCancellationCheck = 0;
         if (IsSmallDims(rows, cols) && maxIterationsPerValue == DefaultSvdMaxIterationsPerValue)
         {
+            budget.ThrowIfCancellationRequested();
             return DslLinearAlgebraMath.MatSvd(a, rows, cols, u, singularValues, vt, ref budget);
         }
 
@@ -642,7 +702,7 @@ public static partial class DslLargeLinearAlgebraMath
         }
 
         int inLen = (int)inLenLong;
-        MathErrorCode finiteErr = DslLinearAlgebraMath.ValidateFinite(a.Slice(0, inLen));
+        MathErrorCode finiteErr = ValidateFiniteWithCancellation(a.Slice(0, inLen), ref budget);
         if (finiteErr != MathErrorCode.None)
         {
             return finiteErr;
@@ -657,22 +717,28 @@ public static partial class DslLargeLinearAlgebraMath
             return MathErrorCode.BudgetExceeded;
         }
 
-        double scaleF = DslLinearAlgebraMath.ComputeFrobeniusNorm(a, inLen);
+        double scaleF = ComputeFrobeniusNormWithCancellation(a, inLen, ref budget);
         if (scaleF == 0.0)
         {
+            budget.ThrowIfCancellationRequested();
             singularValues.Slice(0, k).Clear();
+            budget.ThrowIfCancellationRequested();
             u.Slice(0, (int)uLenLong).Clear();
             for (int i = 0; i < k; i++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 u[i * k + i] = 1.0;
             }
 
+            budget.ThrowIfCancellationRequested();
             vt.Slice(0, (int)vtLenLong).Clear();
             for (int i = 0; i < k; i++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 vt[i * cols + i] = 1.0;
             }
 
+            budget.ThrowIfCancellationRequested();
             return MathErrorCode.None;
         }
 
@@ -695,9 +761,11 @@ public static partial class DslLargeLinearAlgebraMath
             {
                 for (int i = 0; i < rows; i++)
                 {
+                    CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                     int rowOff = i * cols;
                     for (int j = 0; j < cols; j++)
                     {
+                        CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                         w[j * n + i] = a[rowOff + j] * invScaleF;
                     }
                 }
@@ -706,6 +774,7 @@ public static partial class DslLargeLinearAlgebraMath
             {
                 for (int i = 0; i < inLen; i++)
                 {
+                    CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                     w[i] = a[i] * invScaleF;
                 }
             }
@@ -730,6 +799,7 @@ public static partial class DslLargeLinearAlgebraMath
                 {
                     for (int row = i; row < m; row++)
                     {
+                        CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                         scale += Math.Abs(w[row * n + i]);
                     }
 
@@ -738,6 +808,7 @@ public static partial class DslLargeLinearAlgebraMath
                         double invS = 1.0 / scale;
                         for (int row = i; row < m; row++)
                         {
+                            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                             double val = w[row * n + i] * invS;
                             w[row * n + i] = val;
                             s += val * val;
@@ -749,21 +820,25 @@ public static partial class DslLargeLinearAlgebraMath
                         w[i * n + i] = f - g;
                         for (int j = l; j < n; j++)
                         {
+                            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                             s = 0.0;
                             for (int row = i; row < m; row++)
                             {
+                                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                                 s += w[row * n + i] * w[row * n + j];
                             }
 
                             f = s / h;
                             for (int row = i; row < m; row++)
                             {
+                                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                                 w[row * n + j] += f * w[row * n + i];
                             }
                         }
 
                         for (int row = i; row < m; row++)
                         {
+                            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                             w[row * n + i] *= scale;
                         }
                     }
@@ -778,6 +853,7 @@ public static partial class DslLargeLinearAlgebraMath
                     int rowI = i * n;
                     for (int col = l; col < n; col++)
                     {
+                        CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                         scale += Math.Abs(w[rowI + col]);
                     }
 
@@ -786,6 +862,7 @@ public static partial class DslLargeLinearAlgebraMath
                         double invS = 1.0 / scale;
                         for (int col = l; col < n; col++)
                         {
+                            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                             double val = w[rowI + col] * invS;
                             w[rowI + col] = val;
                             s += val * val;
@@ -797,26 +874,31 @@ public static partial class DslLargeLinearAlgebraMath
                         w[rowI + l] = f - g;
                         for (int col = l; col < n; col++)
                         {
+                            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                             rv1[col] = w[rowI + col] / h;
                         }
 
                         for (int j = l; j < m; j++)
                         {
+                            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                             int rowJ = j * n;
                             s = 0.0;
                             for (int col = l; col < n; col++)
                             {
+                                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                                 s += w[rowJ + col] * w[rowI + col];
                             }
 
                             for (int col = l; col < n; col++)
                             {
+                                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                                 w[rowJ + col] += s * rv1[col];
                             }
                         }
 
                         for (int col = l; col < n; col++)
                         {
+                            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                             w[rowI + col] *= scale;
                         }
                     }
@@ -828,6 +910,7 @@ public static partial class DslLargeLinearAlgebraMath
             // Accumulate right-hand orthogonal transformations V.
             for (int i = n - 1; i >= 0; i--)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 if (i < n - 1)
                 {
                     int l = i + 1;
@@ -836,19 +919,23 @@ public static partial class DslLargeLinearAlgebraMath
                         double denom = w[i * n + l] * g;
                         for (int j = l; j < n; j++)
                         {
+                            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                             v[j * n + i] = w[i * n + j] / denom;
                         }
 
                         for (int j = l; j < n; j++)
                         {
+                            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                             double s = 0.0;
                             for (int col = l; col < n; col++)
                             {
+                                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                                 s += w[i * n + col] * v[col * n + j];
                             }
 
                             for (int col = l; col < n; col++)
                             {
+                                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                                 v[col * n + j] += s * v[col * n + i];
                             }
                         }
@@ -856,6 +943,7 @@ public static partial class DslLargeLinearAlgebraMath
 
                     for (int j = l; j < n; j++)
                     {
+                        CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                         v[i * n + j] = 0.0;
                         v[j * n + i] = 0.0;
                     }
@@ -868,10 +956,12 @@ public static partial class DslLargeLinearAlgebraMath
             // Accumulate left-hand orthogonal transformations U in w.
             for (int i = n - 1; i >= 0; i--)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 int l = i + 1;
                 g = d[i];
                 for (int j = l; j < n; j++)
                 {
+                    CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                     w[i * n + j] = 0.0;
                 }
 
@@ -880,21 +970,25 @@ public static partial class DslLargeLinearAlgebraMath
                     g = 1.0 / g;
                     for (int j = l; j < n; j++)
                     {
+                        CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                         double s = 0.0;
                         for (int row = l; row < m; row++)
                         {
+                            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                             s += w[row * n + i] * w[row * n + j];
                         }
 
                         double f = (s / w[i * n + i]) * g;
                         for (int row = i; row < m; row++)
                         {
+                            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                             w[row * n + j] += f * w[row * n + i];
                         }
                     }
 
                     for (int row = i; row < m; row++)
                     {
+                        CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                         w[row * n + i] *= g;
                     }
                 }
@@ -902,6 +996,7 @@ public static partial class DslLargeLinearAlgebraMath
                 {
                     for (int row = i; row < m; row++)
                     {
+                        CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                         w[row * n + i] = 0.0;
                     }
                 }
@@ -913,6 +1008,7 @@ public static partial class DslLargeLinearAlgebraMath
             double epsAnorm = MachineEps * Math.Max(1e-30, anorm);
             for (int svIdx = n - 1; svIdx >= 0; svIdx--)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 bool converged = false;
                 for (int its = 0; its < maxIterationsPerValue; its++)
                 {
@@ -926,6 +1022,7 @@ public static partial class DslLargeLinearAlgebraMath
                     int nm = 0;
                     for (; l >= 0; l--)
                     {
+                        CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                         nm = l - 1;
                         if (l == 0 || Math.Abs(rv1[l]) <= epsAnorm)
                         {
@@ -945,6 +1042,7 @@ public static partial class DslLargeLinearAlgebraMath
                         double s = 1.0;
                         for (int i = l; i <= svIdx; i++)
                         {
+                            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                             double f = s * rv1[i];
                             rv1[i] = c * rv1[i];
                             if (Math.Abs(f) <= epsAnorm)
@@ -960,6 +1058,7 @@ public static partial class DslLargeLinearAlgebraMath
                             s = -f * h;
                             for (int row = 0; row < m; row++)
                             {
+                                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                                 int rowOff = row * n;
                                 double y = w[rowOff + nm];
                                 double z = w[rowOff + i];
@@ -977,6 +1076,7 @@ public static partial class DslLargeLinearAlgebraMath
                             d[svIdx] = -zVal;
                             for (int row = 0; row < n; row++)
                             {
+                                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                                 v[row * n + svIdx] = -v[row * n + svIdx];
                             }
                         }
@@ -994,6 +1094,7 @@ public static partial class DslLargeLinearAlgebraMath
                         rv1[l + 1] = 0.0;
                         for (int i = l + 1; i <= svIdx; i++)
                         {
+                            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                             double f = sZero * fZero;
                             double g2 = d[i];
                             double h = Hypot(f, g2);
@@ -1009,6 +1110,7 @@ public static partial class DslLargeLinearAlgebraMath
 
                             for (int row = 0; row < n; row++)
                             {
+                                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                                 int rowOff = row * n;
                                 double vx = v[rowOff + l];
                                 double vi = v[rowOff + i];
@@ -1033,6 +1135,7 @@ public static partial class DslLargeLinearAlgebraMath
                     double sRot = 1.0;
                     for (int j = l; j <= nm; j++)
                     {
+                        CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                         int i = j + 1;
                         gVal = rv1[i];
                         yVal = d[i];
@@ -1048,6 +1151,7 @@ public static partial class DslLargeLinearAlgebraMath
                         yVal *= cRot;
                         for (int row = 0; row < n; row++)
                         {
+                            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                             int rowOff = row * n;
                             double vx = v[rowOff + j];
                             double vz = v[rowOff + i];
@@ -1068,6 +1172,7 @@ public static partial class DslLargeLinearAlgebraMath
                         x = cRot * yVal - sRot * gVal;
                         for (int row = 0; row < m; row++)
                         {
+                            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                             int rowOff = row * n;
                             double uy = w[rowOff + j];
                             double uz = w[rowOff + i];
@@ -1089,6 +1194,7 @@ public static partial class DslLargeLinearAlgebraMath
 
             for (int j = 0; j < n; j++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 double val = d[j] * scaleF;
                 if (!double.IsFinite(val))
                 {
@@ -1101,9 +1207,11 @@ public static partial class DslLargeLinearAlgebraMath
             // Sort singular values descending and permute columns of U (w) and V (v).
             for (int i = 0; i < n - 1; i++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 int best = i;
                 for (int j = i + 1; j < n; j++)
                 {
+                    CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                     if (d[j] > d[best])
                     {
                         best = j;
@@ -1115,44 +1223,54 @@ public static partial class DslLargeLinearAlgebraMath
                     (d[i], d[best]) = (d[best], d[i]);
                     for (int row = 0; row < m; row++)
                     {
+                        CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                         int rowOff = row * n;
                         (w[rowOff + i], w[rowOff + best]) = (w[rowOff + best], w[rowOff + i]);
                     }
 
                     for (int row = 0; row < n; row++)
                     {
+                        CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                         int rowOff = row * n;
                         (v[rowOff + i], v[rowOff + best]) = (v[rowOff + best], v[rowOff + i]);
                     }
                 }
             }
 
+            budget.ThrowIfCancellationRequested();
             d.CopyTo(singularValues);
             if (!transposed)
             {
+                budget.ThrowIfCancellationRequested();
                 w.CopyTo(u);
                 for (int i = 0; i < n; i++)
                 {
+                    CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                     int rowI = i * n;
                     for (int j = 0; j < n; j++)
                     {
+                        CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                         vt[rowI + j] = v[j * n + i];
                     }
                 }
             }
             else
             {
+                budget.ThrowIfCancellationRequested();
                 v.CopyTo(u);
                 for (int i = 0; i < n; i++)
                 {
+                    CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                     int rowI = i * m;
                     for (int j = 0; j < m; j++)
                     {
+                        CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                         vt[rowI + j] = w[j * n + i];
                     }
                 }
             }
 
+            budget.ThrowIfCancellationRequested();
             return MathErrorCode.None;
         }
         finally
@@ -1173,6 +1291,7 @@ public static partial class DslLargeLinearAlgebraMath
     {
         if (n <= DslLinearAlgebraMath.MaxMatrixDim)
         {
+            budget.ThrowIfCancellationRequested();
             return DslLinearAlgebraMath.MatEigenGeneral(a, n, realEigenvalues, imagEigenvalues, ref budget);
         }
 
@@ -1183,7 +1302,7 @@ public static partial class DslLargeLinearAlgebraMath
         }
 
         int nn = (int)nnLong;
-        MathErrorCode finiteErr = DslLinearAlgebraMath.ValidateFinite(a.Slice(0, nn));
+        MathErrorCode finiteErr = ValidateFiniteWithCancellation(a.Slice(0, nn), ref budget);
         if (finiteErr != MathErrorCode.None)
         {
             return finiteErr;
@@ -1198,9 +1317,10 @@ public static partial class DslLargeLinearAlgebraMath
         try
         {
             Span<double> h = rented.AsSpan(0, nn);
+            budget.ThrowIfCancellationRequested();
             a.Slice(0, nn).CopyTo(h);
 
-            BalanceRadix2(h, n);
+            BalanceRadix2(h, n, ref budget);
             MathErrorCode hessErr = ReduceToUpperHessenberg(h, n, ref budget);
             if (hessErr != MathErrorCode.None)
             {
@@ -1215,8 +1335,10 @@ public static partial class DslLargeLinearAlgebraMath
         }
     }
 
-    private static void BalanceRadix2(Span<double> a, int n)
+    private static void BalanceRadix2(scoped Span<double> a, int n, ref DslExecutionBudget budget)
     {
+        budget.ThrowIfCancellationRequested();
+        int workSinceCancellationCheck = 0;
         const double radix = 2.0;
         const double radixSq = radix * radix;
         const double factor = 0.95;
@@ -1224,13 +1346,16 @@ public static partial class DslLargeLinearAlgebraMath
 
         for (int sweep = 0; sweep < 10; sweep++)
         {
+            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
             bool converged = true;
             for (int i = 0; i < n; i++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 double c = 0.0;
                 double r = 0.0;
                 for (int j = 0; j < n; j++)
                 {
+                    CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                     if (j != i)
                     {
                         c += Math.Abs(a[j * n + i]);
@@ -1248,6 +1373,7 @@ public static partial class DslLargeLinearAlgebraMath
                 double s = c + r;
                 while (c < g && c < maxMagnitudeGuard && f < maxMagnitudeGuard)
                 {
+                    CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                     f *= radix;
                     c *= radixSq;
                 }
@@ -1255,6 +1381,7 @@ public static partial class DslLargeLinearAlgebraMath
                 g = r * radix;
                 while (c > g && f > 1.0 / maxMagnitudeGuard)
                 {
+                    CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                     f /= radix;
                     c /= radixSq;
                 }
@@ -1271,11 +1398,13 @@ public static partial class DslLargeLinearAlgebraMath
                     int rowI = i * n;
                     for (int j = 0; j < n; j++)
                     {
+                        CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                         a[rowI + j] *= invF;
                     }
 
                     for (int j = 0; j < n; j++)
                     {
+                        CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                         a[j * n + i] *= f;
                     }
                 }
@@ -1286,10 +1415,13 @@ public static partial class DslLargeLinearAlgebraMath
                 break;
             }
         }
+        budget.ThrowIfCancellationRequested();
     }
 
-    private static MathErrorCode ReduceToUpperHessenberg(Span<double> h, int n, ref DslExecutionBudget budget)
+    private static MathErrorCode ReduceToUpperHessenberg(scoped Span<double> h, int n, ref DslExecutionBudget budget)
     {
+        budget.ThrowIfCancellationRequested();
+        int workSinceCancellationCheck = 0;
         for (int k = 0; k < n - 2; k++)
         {
             if (!budget.TryConsume(1))
@@ -1300,6 +1432,7 @@ public static partial class DslLargeLinearAlgebraMath
             double scale = 0.0;
             for (int i = k + 1; i < n; i++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 scale += Math.Abs(h[i * n + k]);
             }
 
@@ -1312,6 +1445,7 @@ public static partial class DslLargeLinearAlgebraMath
             double normSq = 0.0;
             for (int i = k + 1; i < n; i++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 double scaled = h[i * n + k] * invScale;
                 h[i * n + k] = scaled;
                 normSq += scaled * scaled;
@@ -1324,31 +1458,37 @@ public static partial class DslLargeLinearAlgebraMath
 
             for (int j = k + 1; j < n; j++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 double dot = 0.0;
                 for (int i = k + 1; i < n; i++)
                 {
+                    CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                     dot += h[i * n + k] * h[i * n + j];
                 }
 
                 double factor = dot / denom;
                 for (int i = k + 1; i < n; i++)
                 {
+                    CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                     h[i * n + j] -= factor * h[i * n + k];
                 }
             }
 
             for (int i = 0; i < n; i++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 int rowI = i * n;
                 double dot = 0.0;
                 for (int j = k + 1; j < n; j++)
                 {
+                    CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                     dot += h[rowI + j] * h[j * n + k];
                 }
 
                 double factor = dot / denom;
                 for (int j = k + 1; j < n; j++)
                 {
+                    CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                     h[rowI + j] -= factor * h[j * n + k];
                 }
             }
@@ -1356,10 +1496,12 @@ public static partial class DslLargeLinearAlgebraMath
             h[(k + 1) * n + k] = scale * g;
             for (int i = k + 2; i < n; i++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 h[i * n + k] = 0.0;
             }
         }
 
+        budget.ThrowIfCancellationRequested();
         return MathErrorCode.None;
     }
 
@@ -1370,8 +1512,10 @@ public static partial class DslLargeLinearAlgebraMath
         scoped Span<double> wi,
         ref DslExecutionBudget budget)
     {
+        budget.ThrowIfCancellationRequested();
+        int workSinceCancellationCheck = 0;
         const double decompEps = 1e-14;
-        double normF = DslLinearAlgebraMath.ComputeFrobeniusNorm(h, n * n);
+        double normF = ComputeFrobeniusNormWithCancellation(h, n * n, ref budget);
         int maxTotalIterations = 40 * n;
         int totalIterations = 0;
         int localIterations = 0;
@@ -1380,9 +1524,11 @@ public static partial class DslLargeLinearAlgebraMath
 
         while (nn >= 0)
         {
+            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
             int l = nn;
             while (l > 0)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 double s = Math.Abs(h[(l - 1) * n + (l - 1)]) + Math.Abs(h[l * n + l]);
                 if (s == 0.0)
                 {
@@ -1458,6 +1604,7 @@ public static partial class DslLargeLinearAlgebraMath
                 tShift += x;
                 for (int i = 0; i <= nn; i++)
                 {
+                    CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                     h[i * n + i] -= x;
                 }
 
@@ -1473,6 +1620,7 @@ public static partial class DslLargeLinearAlgebraMath
             double rVal = 0.0;
             while (m >= l)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 double z = h[m * n + m];
                 double rShift = x - z;
                 double sShift = y - z;
@@ -1514,6 +1662,7 @@ public static partial class DslLargeLinearAlgebraMath
 
             for (int i = m + 2; i <= nn; i++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 h[i * n + (i - 2)] = 0.0;
                 if (i != m + 2)
                 {
@@ -1523,6 +1672,7 @@ public static partial class DslLargeLinearAlgebraMath
 
             for (int k = m; k <= nn - 1; k++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 bool notLast = k != nn - 1;
                 if (k != m)
                 {
@@ -1545,7 +1695,7 @@ public static partial class DslLargeLinearAlgebraMath
                     }
 
                     h[k * n + (k - 1)] = -sSign * scaleX;
-                    ApplyBulgeStep(h, n, nn, l, k, notLast, pVal, qVal, rVal, sSign);
+                    ApplyBulgeStep(h, n, nn, l, k, notLast, pVal, qVal, rVal, sSign, ref budget);
                 }
                 else
                 {
@@ -1560,7 +1710,7 @@ public static partial class DslLargeLinearAlgebraMath
                         sSign = -sSign;
                     }
 
-                    ApplyBulgeStep(h, n, nn, l, k, notLast, pVal, qVal, rVal, sSign);
+                    ApplyBulgeStep(h, n, nn, l, k, notLast, pVal, qVal, rVal, sSign, ref budget);
                 }
             }
         }
@@ -1569,15 +1719,17 @@ public static partial class DslLargeLinearAlgebraMath
         {
             for (int i = 0; i < n; i++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 wr[i] += tShift;
             }
         }
 
+        budget.ThrowIfCancellationRequested();
         return MathErrorCode.None;
     }
 
     private static void ApplyBulgeStep(
-        Span<double> h,
+        scoped Span<double> h,
         int n,
         int nn,
         int l,
@@ -1586,8 +1738,10 @@ public static partial class DslLargeLinearAlgebraMath
         double pVal,
         double qVal,
         double rVal,
-        double sSign)
+        double sSign, ref DslExecutionBudget budget)
     {
+        budget.ThrowIfCancellationRequested();
+        int workSinceCancellationCheck = 0;
         double pPlusS = pVal + sSign;
         if (pPlusS == 0.0)
         {
@@ -1602,6 +1756,7 @@ public static partial class DslLargeLinearAlgebraMath
 
         for (int j = k; j <= nn; j++)
         {
+            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
             double p = h[k * n + j] + x * h[(k + 1) * n + j];
             if (notLast)
             {
@@ -1616,6 +1771,7 @@ public static partial class DslLargeLinearAlgebraMath
         int rowEnd = Math.Min(nn, k + 3);
         for (int i = l; i <= rowEnd; i++)
         {
+            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
             int rowOff = i * n;
             double p = px * h[rowOff + k] + qPx * h[rowOff + (k + 1)];
             if (notLast)
@@ -1627,6 +1783,7 @@ public static partial class DslLargeLinearAlgebraMath
             h[rowOff + (k + 1)] -= p * x;
             h[rowOff + k] -= p;
         }
+        budget.ThrowIfCancellationRequested();
     }
 
     // ---- Matrix Exponential (Higham Padé [13/13]) ----
@@ -1638,8 +1795,10 @@ public static partial class DslLargeLinearAlgebraMath
         ref DslExecutionBudget budget,
         int maxDim = DslLinearAlgebraMath.MaxMatrixDim)
     {
+        int workSinceCancellationCheck = 0;
         if (n <= DslLinearAlgebraMath.MaxMatrixDim)
         {
+            budget.ThrowIfCancellationRequested();
             return DslLinearAlgebraMath.MatExpm(a, n, result, ref budget);
         }
 
@@ -1667,7 +1826,7 @@ public static partial class DslLargeLinearAlgebraMath
         }
 
         int nn = (int)nnLong;
-        MathErrorCode finiteErr = DslLinearAlgebraMath.ValidateFinite(a.Slice(0, nn));
+        MathErrorCode finiteErr = ValidateFiniteWithCancellation(a.Slice(0, nn), ref budget);
         if (finiteErr != MathErrorCode.None)
         {
             return finiteErr;
@@ -1676,6 +1835,7 @@ public static partial class DslLargeLinearAlgebraMath
         double traceSum = 0.0;
         for (int i = 0; i < n; i++)
         {
+            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
             traceSum += a[i * n + i];
         }
 
@@ -1689,9 +1849,11 @@ public static partial class DslLargeLinearAlgebraMath
         double norm1 = 0.0;
         for (int j = 0; j < n; j++)
         {
+            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
             double colSum = 0.0;
             for (int i = 0; i < n; i++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 double val = a[i * n + j];
                 if (i == j)
                 {
@@ -1754,56 +1916,65 @@ public static partial class DslLargeLinearAlgebraMath
             double scale = Math.Pow(2.0, -s);
             for (int i = 0; i < nn; i++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 b[i] = a[i] * scale;
             }
 
             double scaledMu = mu * scale;
             for (int i = 0; i < n; i++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 b[i * n + i] -= scaledMu;
             }
 
-            MultiplySquareNoBudget(b, b, b2Mat, n);
-            MultiplySquareNoBudget(b2Mat, b2Mat, b4Mat, n);
-            MultiplySquareNoBudget(b4Mat, b2Mat, b6Mat, n);
+            MultiplySquareNoBudget(b, b, b2Mat, n, ref budget);
+            MultiplySquareNoBudget(b2Mat, b2Mat, b4Mat, n, ref budget);
+            MultiplySquareNoBudget(b4Mat, b2Mat, b6Mat, n, ref budget);
 
             for (int i = 0; i < nn; i++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 w1[i] = (b13 * b6Mat[i]) + (b11 * b4Mat[i]) + (b9 * b2Mat[i]);
             }
 
-            MultiplySquareNoBudget(b6Mat, w1, w2, n);
+            MultiplySquareNoBudget(b6Mat, w1, w2, n, ref budget);
             for (int i = 0; i < nn; i++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 w2[i] += (b7 * b6Mat[i]) + (b5 * b4Mat[i]) + (b3 * b2Mat[i]);
             }
 
             for (int i = 0; i < n; i++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 w2[i * n + i] += b1;
             }
 
-            MultiplySquareNoBudget(b, w2, uMat, n);
+            MultiplySquareNoBudget(b, w2, uMat, n, ref budget);
 
             for (int i = 0; i < nn; i++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 w1[i] = (b12 * b6Mat[i]) + (b10 * b4Mat[i]) + (b8 * b2Mat[i]);
             }
 
-            MultiplySquareNoBudget(b6Mat, w1, vMat, n);
+            MultiplySquareNoBudget(b6Mat, w1, vMat, n, ref budget);
             for (int i = 0; i < nn; i++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 vMat[i] += (b6 * b6Mat[i]) + (b4 * b4Mat[i]) + (b2 * b2Mat[i]);
             }
 
             for (int i = 0; i < n; i++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 vMat[i * n + i] += b0;
             }
 
             // Reuse w1 = lhs (V - U), w2 = rhs (V + U).
             for (int i = 0; i < nn; i++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 w1[i] = vMat[i] - uMat[i];
                 w2[i] = vMat[i] + uMat[i];
             }
@@ -1816,12 +1987,14 @@ public static partial class DslLargeLinearAlgebraMath
 
             for (int j = 0; j < n; j++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 for (int i = 0; i < n; i++)
                 {
+                    CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                     colRhs[i] = w2[i * n + j];
                 }
 
-                MathErrorCode solveErr = SolveLuFactoredLarge(lu, n, perm, colRhs, colSol, yScratch);
+                MathErrorCode solveErr = SolveLuFactoredLarge(lu, n, perm, colRhs, colSol, yScratch, ref budget);
                 if (solveErr != MathErrorCode.None)
                 {
                     return solveErr;
@@ -1829,6 +2002,7 @@ public static partial class DslLargeLinearAlgebraMath
 
                 for (int i = 0; i < n; i++)
                 {
+                    CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                     rCur[i * n + j] = colSol[i];
                 }
             }
@@ -1840,13 +2014,15 @@ public static partial class DslLargeLinearAlgebraMath
                     return MathErrorCode.BudgetExceeded;
                 }
 
-                MultiplySquareNoBudget(rCur, rCur, rNext, n);
+                MultiplySquareNoBudget(rCur, rCur, rNext, n, ref budget);
+                budget.ThrowIfCancellationRequested();
                 rNext.CopyTo(rCur);
             }
 
             double maxAbsR = 0.0;
             for (int i = 0; i < nn; i++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 if (!double.IsFinite(rCur[i]))
                 {
                     return MathErrorCode.ArithmeticOverflow;
@@ -1857,14 +2033,18 @@ public static partial class DslLargeLinearAlgebraMath
 
             if (maxAbsR == 0.0)
             {
+                budget.ThrowIfCancellationRequested();
                 result.Slice(0, nn).Clear();
+                budget.ThrowIfCancellationRequested();
                 return MathErrorCode.None;
             }
 
             double logMax = Math.Log(maxAbsR) + mu;
             if (logMax < -745.0)
             {
+                budget.ThrowIfCancellationRequested();
                 result.Slice(0, nn).Clear();
+                budget.ThrowIfCancellationRequested();
                 return MathErrorCode.None;
             }
 
@@ -1873,6 +2053,7 @@ public static partial class DslLargeLinearAlgebraMath
                 double expMu = Math.Exp(mu);
                 for (int i = 0; i < nn; i++)
                 {
+                    CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                     double val = rCur[i] * expMu;
                     if (!double.IsFinite(val))
                     {
@@ -1882,6 +2063,7 @@ public static partial class DslLargeLinearAlgebraMath
                     result[i] = val == 0.0 ? 0.0 : val;
                 }
 
+                budget.ThrowIfCancellationRequested();
                 return MathErrorCode.None;
             }
 
@@ -1893,6 +2075,7 @@ public static partial class DslLargeLinearAlgebraMath
 
             for (int i = 0; i < nn; i++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 double val = (rCur[i] * halfExp) * halfExp;
                 if (!double.IsFinite(val))
                 {
@@ -1902,6 +2085,7 @@ public static partial class DslLargeLinearAlgebraMath
                 result[i] = val == 0.0 ? 0.0 : val;
             }
 
+            budget.ThrowIfCancellationRequested();
             return MathErrorCode.None;
         }
         finally
@@ -1932,14 +2116,18 @@ public static partial class DslLargeLinearAlgebraMath
         return absB * Math.Sqrt(1.0 + r2 * r2);
     }
 
-    private static double ValidateSymmetric(ReadOnlySpan<double> a, int n, double normF)
+    private static double ValidateSymmetric(scoped ReadOnlySpan<double> a, int n, double normF, ref DslExecutionBudget budget)
     {
+        budget.ThrowIfCancellationRequested();
+        int workSinceCancellationCheck = 0;
         double symLimit = DslLinearAlgebraMath.SymmetryTolerance * normF;
         for (int i = 0; i < n; i++)
         {
+            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
             int rowI = i * n;
             for (int j = i + 1; j < n; j++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 double diff = Math.Abs(a[rowI + j] - a[j * n + i]);
                 if (diff > symLimit)
                 {
@@ -1948,33 +2136,46 @@ public static partial class DslLargeLinearAlgebraMath
             }
         }
 
+        budget.ThrowIfCancellationRequested();
         return 0.0;
     }
 
-    private static void SetIdentity(Span<double> matrix, int n)
+    private static void SetIdentity(scoped Span<double> matrix, int n, ref DslExecutionBudget budget)
     {
+        budget.ThrowIfCancellationRequested();
+        budget.ThrowIfCancellationRequested();
+        int workSinceCancellationCheck = 0;
         matrix.Slice(0, n * n).Clear();
         for (int i = 0; i < n; i++)
         {
+            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
             matrix[i * n + i] = 1.0;
         }
+        budget.ThrowIfCancellationRequested();
     }
 
-    private static void MultiplySquareNoBudget(ReadOnlySpan<double> a, ReadOnlySpan<double> b, Span<double> c, int n)
+    private static void MultiplySquareNoBudget(scoped ReadOnlySpan<double> a, scoped ReadOnlySpan<double> b, scoped Span<double> c, int n, ref DslExecutionBudget budget)
     {
+        budget.ThrowIfCancellationRequested();
+        budget.ThrowIfCancellationRequested();
+        int workSinceCancellationCheck = 0;
         c.Slice(0, n * n).Clear();
         for (int i = 0; i < n; i++)
         {
+            CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
             int rowA = i * n;
             for (int k = 0; k < n; k++)
             {
+                CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                 double aik = a[rowA + k];
                 int rowB = k * n;
                 for (int j = 0; j < n; j++)
                 {
+                    CheckMatrixCancellation(ref workSinceCancellationCheck, ref budget);
                     c[rowA + j] += aik * b[rowB + j];
                 }
             }
         }
+        budget.ThrowIfCancellationRequested();
     }
 }

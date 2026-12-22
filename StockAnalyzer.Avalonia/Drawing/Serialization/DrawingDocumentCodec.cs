@@ -150,6 +150,29 @@ public static class DrawingDocumentCodec
                 meta = m;
             }
 
+            IReadOnlyList<DrawingLayerRecord>? targetSourceLayers = null;
+            if (layersByContext != null && layersByContext.TryGetValue(contextType, out var ctxLayers))
+            {
+                targetSourceLayers = ctxLayers;
+            }
+            else if (contextType == manager.CurrentContext && layers != null)
+            {
+                targetSourceLayers = layers;
+            }
+
+            var screenSpaceObjectIds = new HashSet<Guid>();
+            if (targetSourceLayers != null)
+            {
+                foreach (var l in targetSourceLayers)
+                {
+                    if (!l.IsScreenSpace) continue;
+                    foreach (var id in l.ObjectIds)
+                    {
+                        screenSpaceObjectIds.Add(id);
+                    }
+                }
+            }
+
             var coordKind = GetCoordinateKind(contextType, meta);
             var objectRecords = new List<DrawingObjectRecord>(objects.Count);
             var objectIds = new List<Guid>(objects.Count);
@@ -165,10 +188,14 @@ public static class DrawingDocumentCodec
                 localRuntimeToPersistent[runtimeId] = persistentId;
                 objectIds.Add(persistentId);
 
+                var effectiveCoordKind = (screenSpaceObjectIds.Contains(runtimeId) || screenSpaceObjectIds.Contains(persistentId))
+                    ? DrawingCoordinateKind.ViewportNormalized
+                    : coordKind;
+
                 var points = new List<DrawingStoredPoint>(obj.Points.Count);
                 foreach (var pt in obj.Points)
                 {
-                    points.Add(ConvertChartPointToStored(pt, coordKind));
+                    points.Add(ConvertChartPointToStored(pt, effectiveCoordKind));
                 }
 
                 var panel = obj.PanelIndex == -1 ? PanelKey.Main : PanelKey.OverlayGroup(obj.PanelIndex);
@@ -178,22 +205,12 @@ public static class DrawingDocumentCodec
                     persistentId,
                     obj.GetType().Name,
                     panel,
-                    coordKind,
+                    effectiveCoordKind,
                     points,
                     parameters
                 );
 
                 objectRecords.Add(record);
-            }
-
-            IReadOnlyList<DrawingLayerRecord>? targetSourceLayers = null;
-            if (layersByContext != null && layersByContext.TryGetValue(contextType, out var ctxLayers))
-            {
-                targetSourceLayers = ctxLayers;
-            }
-            else if (contextType == manager.CurrentContext && layers != null)
-            {
-                targetSourceLayers = layers;
             }
 
             IReadOnlyList<DrawingLayerRecord> contextLayers;
@@ -218,7 +235,7 @@ public static class DrawingDocumentCodec
                             mappedIds.Add(id);
                         }
                     }
-                    mappedLayers.Add(new DrawingLayerRecord(l.LayerId, l.Name, l.Panel, l.IsVisible, l.IsEditLocked, mappedIds));
+                    mappedLayers.Add(new DrawingLayerRecord(l.LayerId, l.Name, l.Panel, l.IsVisible, l.IsEditLocked, mappedIds, l.IsScreenSpace));
                 }
                 contextLayers = mappedLayers;
             }
@@ -328,7 +345,7 @@ public static class DrawingDocumentCodec
                     {
                         mappedIds.Add(document.PersistentToRuntimeIds.TryGetValue(pid, out var rid) ? rid : pid);
                     }
-                    mappedLayers.Add(new DrawingLayerRecord(l.LayerId, l.Name, l.Panel, l.IsVisible, l.IsEditLocked, mappedIds));
+                    mappedLayers.Add(new DrawingLayerRecord(l.LayerId, l.Name, l.Panel, l.IsVisible, l.IsEditLocked, mappedIds, l.IsScreenSpace));
                 }
                 document.Layers[contextType] = mappedLayers;
                 document.LinkGroups[contextType] = ctx.LinkGroups;
@@ -397,6 +414,10 @@ public static class DrawingDocumentCodec
                 (decimal)pt.Time.Ticks,
                 pt.Price
             ),
+            DrawingCoordinateKind.ViewportNormalized => DrawingStoredPoint.CreateViewportNormalized(
+                (decimal)(pt.Time - ScreenSpaceCoordinateTransform.NormalizedTimeBase).Ticks / ScreenSpaceCoordinateTransform.NormalizedTimeSpanTicks,
+                pt.Price
+            ),
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Invalid coordinate kind.")
         };
     }
@@ -417,8 +438,24 @@ public static class DrawingDocumentCodec
                 SafeTicksToDateTime(storedPt.XValue, nameof(DrawingCoordinateKind.VolumePosition)),
                 storedPt.YValue
             ),
+            DrawingCoordinateKind.ViewportNormalized => new ChartPoint(
+                NormalizedXToUtcDateTime(storedPt.XValue),
+                Math.Clamp(storedPt.YValue, 0.0m, 1.0m)
+            ),
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Invalid coordinate kind.")
         };
+    }
+
+    private static DateTime NormalizedXToUtcDateTime(decimal? xValue)
+    {
+        if (!xValue.HasValue)
+        {
+            throw new InvalidDataException("XValue was null on ViewportNormalized coordinate point.");
+        }
+
+        decimal clamped = Math.Clamp(xValue.Value, 0.0m, 1.0m);
+        long ticks = (long)Math.Round(clamped * ScreenSpaceCoordinateTransform.NormalizedTimeSpanTicks, MidpointRounding.AwayFromZero);
+        return DateTime.SpecifyKind(ScreenSpaceCoordinateTransform.NormalizedTimeBase.AddTicks(ticks), DateTimeKind.Utc);
     }
 
     private static DateTime SafeTicksToDateTime(decimal? xValue, string coordinateName)

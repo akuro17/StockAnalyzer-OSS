@@ -785,6 +785,11 @@ internal static class CalculatorEvaluator
             return arrayV12Outcome;
         }
 
+        if (CalculatorArrayFunctions.TryEvaluateV13(call.Name, call.NamePosition, rawArgs, ref budget, ref arena, out DslEvalOutcome arrayV13Outcome))
+        {
+            return arrayV13Outcome;
+        }
+
         if (CalculatorArrayFunctions.TryEvaluateIndicator(call.Name, call.NamePosition, rawArgs, ref budget, ref arena, out DslEvalOutcome indicatorOutcome))
         {
             return indicatorOutcome;

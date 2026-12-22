@@ -15,7 +15,10 @@ public sealed record ScreenerFiledColumnDefinition(
     string SourceKey,
     bool IsDerived,
     string GroupName,
-    string Description);
+    string Description)
+{
+    public bool SupportsCrossSectional { get; init; }
+}
 
 /// <summary>
 /// Single definition table of the 66 point-in-time filed Screener columns (40 raw items + 26 derived metrics).
@@ -63,14 +66,14 @@ public static class ScreenerFiledColumns
 
         foreach (FiledMetricDefinition metric in FiledMetricsCalculator.AllDefinitions)
         {
-            (string displayName, string groupName, string desc) = DescribeDerivedMetric(metric.Key);
+            (string displayName, string groupName, string desc, bool relative) = DescribeDerivedMetric(metric.Key);
             list.Add(new ScreenerFiledColumnDefinition(
                 Name: displayName,
                 MemberName: metric.Key,
                 SourceKey: metric.Key,
                 IsDerived: true,
                 GroupName: groupName,
-                Description: desc));
+                Description: desc) { SupportsCrossSectional = relative });
         }
 
         return list.AsReadOnly();
@@ -121,34 +124,34 @@ public static class ScreenerFiledColumns
         _ => throw new InvalidOperationException($"Unhandled fundamental item key '{item.Key}'.")
     };
 
-    private static (string Name, string Group, string Description) DescribeDerivedMetric(string key) => key switch
+    private static (string Name, string Group, string Description, bool Relative) DescribeDerivedMetric(string key) => key switch
     {
-        "FiledMarketCap" => ("Filed Market Cap", ScreenerGroupNames.Valuation, "Point-in-time market cap: Close(asOf) * split-adjusted SharesOutstanding."),
-        "FiledEnterpriseValue" => ("Filed Enterprise Value", ScreenerGroupNames.Valuation, "Point-in-time enterprise value: MarketCap + TotalDebt + NCI - Cash. NotApplicableSector for Financial Services."),
-        "FiledWorkingCapital" => ("Filed Working Capital", ScreenerGroupNames.FinancialHealth, "Point-in-time working capital: CurrentAssets - CurrentLiabilities. NotApplicableSector for Financial Services."),
-        "FiledCurrentRatio" => ("Filed Current Ratio", ScreenerGroupNames.FinancialHealth, "Point-in-time current ratio: CurrentAssets / CurrentLiabilities (>0). NotApplicableSector for Financial Services."),
-        "FiledLongTermDebtTotal" => ("Filed Long-Term Debt Total", ScreenerGroupNames.FinancialHealth, "Point-in-time long-term debt total: LongTermDebt + BondsPayable. NotApplicableSector for Financial Services."),
-        "FiledNcav" => ("Filed NCAV", ScreenerGroupNames.Valuation, "Point-in-time net current asset value: CurrentAssets - TotalLiabilities. NotApplicableSector for Financial Services."),
-        "FiledMarketCapToNcav" => ("Filed Market Cap / NCAV", ScreenerGroupNames.Valuation, "Point-in-time MarketCap / NCAV (NCAV > 0). NotApplicableSector for Financial Services."),
-        "FiledGrossProfitability" => ("Filed Gross Profitability", ScreenerGroupNames.Profitability, "Point-in-time Novy-Marx gross profitability (%): GrossProfit / TotalAssets (>0) * 100. NotApplicableSector for Financial Services."),
-        "FiledReturnOnCapital" => ("Filed Return on Capital", ScreenerGroupNames.Profitability, "Point-in-time Greenblatt ROC (%): EBIT / (max(0, NWC) + PPE) (>0) * 100. NotApplicableSector for Financial Services."),
-        "FiledEarningsYieldEv" => ("Filed Earnings Yield (EV)", ScreenerGroupNames.Valuation, "Point-in-time Greenblatt earnings yield (%): EBIT / EV (>0) * 100. NotApplicableSector for Financial Services."),
-        "FiledAcquirersMultiple" => ("Filed Acquirer's Multiple", ScreenerGroupNames.Valuation, "Point-in-time Acquirer's Multiple: EV / EBIT (>0). NotApplicableSector for Financial Services."),
-        "FiledRoce" => ("Filed ROCE", ScreenerGroupNames.Profitability, "Point-in-time ROCE (%): EBIT / (TotalAssets - CurrentLiabilities) (>0) * 100. NotApplicableSector for Financial Services."),
-        "FiledInterestCoverage" => ("Filed Interest Coverage", ScreenerGroupNames.FinancialHealth, "Point-in-time interest coverage: EBIT / InterestExpense (>0). NotApplicableSector for Financial Services."),
-        "FiledInterestBurden" => ("Filed Interest Burden", ScreenerGroupNames.FinancialHealth, "Point-in-time interest burden: InterestExpense / EBIT (>0), or 0 when debt-free with reported zero interest. NotApplicableSector for Financial Services."),
-        "FiledFreeCashFlow" => ("Filed Free Cash Flow", ScreenerGroupNames.Profitability, "Point-in-time free cash flow: OperatingCashFlow - CapitalExpenditure. NotApplicableSector for Financial Services."),
-        "FiledOwnerEarnings" => ("Filed Owner Earnings", ScreenerGroupNames.Profitability, "Point-in-time owner earnings: NetIncomeParent + DepreciationAmortization - CapitalExpenditure. Deducts ALL capital expenditure as a proxy for maintenance capital expenditure. NotApplicableSector for Financial Services."),
-        "FiledShareholderYield" => ("Filed Shareholder Yield", ScreenerGroupNames.Valuation, "Point-in-time shareholder yield (%): (DividendsPaid + TreasuryStockPurchase - StockIssuanceProceeds) / MarketCap (>0) * 100. NotApplicableSector for Financial Services."),
-        "FiledPriceToBook" => ("Filed Price / Book", ScreenerGroupNames.Valuation, "Point-in-time price-to-book: MarketCap / ShareholdersEquity (>0)."),
-        "FiledPe3yAvg" => ("Filed P/E (3Y Avg)", ScreenerGroupNames.Valuation, "Point-in-time 3-year average P/E: Close(asOf) / mean(split-adjusted EPS t..t+2) (>0)."),
-        "FiledEpsGrowth10y" => ("Filed EPS Growth (10Y)", ScreenerGroupNames.ManagementGrowth, "Point-in-time 10-year EPS growth (%): (mean(EPS k..k+2) / mean(EPS k+7..k+9) (>0) - 1) * 100."),
-        "FiledConsecutiveProfitYears" => ("Filed Consecutive Profit Years", ScreenerGroupNames.ManagementGrowth, "Point-in-time consecutive profitable fiscal years starting from offset k while NetIncomeParent > 0."),
-        "FiledConsecutiveDividendYears" => ("Filed Consecutive Dividend Years", ScreenerGroupNames.ManagementGrowth, "Consecutive completed calendar years with ANY dividend paid (dividends > 0); NOT a count of dividend increases. Ignores fiscalOffset."),
-        "FiledFScore" => ("Filed F-Score", ScreenerGroupNames.FinancialHealth, "Point-in-time Piotroski F-Score (0..9); null if any of the 9 signals is not computable. NotApplicableSector for Financial Services."),
-        "FiledFScoreSignals" => ("Filed F-Score Signals", ScreenerGroupNames.FinancialHealth, "Count of computable Piotroski F-Score signals (0..9). NotApplicableSector for Financial Services."),
-        "FiledAltmanZ" => ("Filed Altman Z", ScreenerGroupNames.FinancialHealth, "Point-in-time Altman Z-Score (1968 manufacturing formula; tends to read low for asset-light or low-turnover non-manufacturers). NotApplicableSector for Financial Services."),
-        "FiledBeneishM" => ("Filed Beneish M", ScreenerGroupNames.FinancialHealth, "Point-in-time Beneish M-Score earnings manipulation indicator. NotApplicableSector for Financial Services."),
+        "FiledMarketCap" => ("Filed Market Cap", ScreenerGroupNames.Valuation, "Point-in-time market cap: Close(asOf) * split-adjusted SharesOutstanding.", false),
+        "FiledEnterpriseValue" => ("Filed Enterprise Value", ScreenerGroupNames.Valuation, "Point-in-time enterprise value: MarketCap + TotalDebt + NCI - Cash. NotApplicableSector for Financial Services.", false),
+        "FiledWorkingCapital" => ("Filed Working Capital", ScreenerGroupNames.FinancialHealth, "Point-in-time working capital: CurrentAssets - CurrentLiabilities. NotApplicableSector for Financial Services.", false),
+        "FiledCurrentRatio" => ("Filed Current Ratio", ScreenerGroupNames.FinancialHealth, "Point-in-time current ratio: CurrentAssets / CurrentLiabilities (>0). NotApplicableSector for Financial Services.", true),
+        "FiledLongTermDebtTotal" => ("Filed Long-Term Debt Total", ScreenerGroupNames.FinancialHealth, "Point-in-time long-term debt total: LongTermDebt + BondsPayable. NotApplicableSector for Financial Services.", false),
+        "FiledNcav" => ("Filed NCAV", ScreenerGroupNames.Valuation, "Point-in-time net current asset value: CurrentAssets - TotalLiabilities. NotApplicableSector for Financial Services.", false),
+        "FiledMarketCapToNcav" => ("Filed Market Cap / NCAV", ScreenerGroupNames.Valuation, "Point-in-time MarketCap / NCAV (NCAV > 0). NotApplicableSector for Financial Services.", true),
+        "FiledGrossProfitability" => ("Filed Gross Profitability", ScreenerGroupNames.Profitability, "Point-in-time Novy-Marx gross profitability (%): GrossProfit / TotalAssets (>0) * 100. NotApplicableSector for Financial Services.", true),
+        "FiledReturnOnCapital" => ("Filed Return on Capital", ScreenerGroupNames.Profitability, "Point-in-time Greenblatt ROC (%): EBIT / (max(0, NWC) + PPE) (>0) * 100. NotApplicableSector for Financial Services.", true),
+        "FiledEarningsYieldEv" => ("Filed Earnings Yield (EV)", ScreenerGroupNames.Valuation, "Point-in-time Greenblatt earnings yield (%): EBIT / EV (>0) * 100. NotApplicableSector for Financial Services.", true),
+        "FiledAcquirersMultiple" => ("Filed Acquirer's Multiple", ScreenerGroupNames.Valuation, "Point-in-time Acquirer's Multiple: EV / EBIT (>0). NotApplicableSector for Financial Services.", true),
+        "FiledRoce" => ("Filed ROCE", ScreenerGroupNames.Profitability, "Point-in-time ROCE (%): EBIT / (TotalAssets - CurrentLiabilities) (>0) * 100. NotApplicableSector for Financial Services.", true),
+        "FiledInterestCoverage" => ("Filed Interest Coverage", ScreenerGroupNames.FinancialHealth, "Point-in-time interest coverage: EBIT / InterestExpense (>0). NotApplicableSector for Financial Services.", true),
+        "FiledInterestBurden" => ("Filed Interest Burden", ScreenerGroupNames.FinancialHealth, "Point-in-time interest burden: InterestExpense / EBIT (>0), or 0 when debt-free with reported zero interest. NotApplicableSector for Financial Services.", true),
+        "FiledFreeCashFlow" => ("Filed Free Cash Flow", ScreenerGroupNames.Profitability, "Point-in-time free cash flow: OperatingCashFlow - CapitalExpenditure. NotApplicableSector for Financial Services.", false),
+        "FiledOwnerEarnings" => ("Filed Owner Earnings", ScreenerGroupNames.Profitability, "Point-in-time owner earnings: NetIncomeParent + DepreciationAmortization - CapitalExpenditure. Deducts ALL capital expenditure as a proxy for maintenance capital expenditure. NotApplicableSector for Financial Services.", false),
+        "FiledShareholderYield" => ("Filed Shareholder Yield", ScreenerGroupNames.Valuation, "Point-in-time shareholder yield (%): (DividendsPaid + TreasuryStockPurchase - StockIssuanceProceeds) / MarketCap (>0) * 100. NotApplicableSector for Financial Services.", true),
+        "FiledPriceToBook" => ("Filed Price / Book", ScreenerGroupNames.Valuation, "Point-in-time price-to-book: MarketCap / ShareholdersEquity (>0).", true),
+        "FiledPe3yAvg" => ("Filed P/E (3Y Avg)", ScreenerGroupNames.Valuation, "Point-in-time 3-year average P/E: Close(asOf) / mean(split-adjusted EPS t..t+2) (>0).", true),
+        "FiledEpsGrowth10y" => ("Filed EPS Growth (10Y)", ScreenerGroupNames.ManagementGrowth, "Point-in-time 10-year EPS growth (%): (mean(EPS k..k+2) / mean(EPS k+7..k+9) (>0) - 1) * 100.", true),
+        "FiledConsecutiveProfitYears" => ("Filed Consecutive Profit Years", ScreenerGroupNames.ManagementGrowth, "Point-in-time consecutive profitable fiscal years starting from offset k while NetIncomeParent > 0.", false),
+        "FiledConsecutiveDividendYears" => ("Filed Consecutive Dividend Years", ScreenerGroupNames.ManagementGrowth, "Consecutive completed calendar years with ANY dividend paid (dividends > 0); NOT a count of dividend increases. Ignores fiscalOffset.", false),
+        "FiledFScore" => ("Filed F-Score", ScreenerGroupNames.FinancialHealth, "Point-in-time Piotroski F-Score (0..9); null if any of the 9 signals is not computable. NotApplicableSector for Financial Services.", false),
+        "FiledFScoreSignals" => ("Filed F-Score Signals", ScreenerGroupNames.FinancialHealth, "Count of computable Piotroski F-Score signals (0..9). NotApplicableSector for Financial Services.", false),
+        "FiledAltmanZ" => ("Filed Altman Z", ScreenerGroupNames.FinancialHealth, "Point-in-time Altman Z-Score (1968 manufacturing formula; tends to read low for asset-light or low-turnover non-manufacturers). NotApplicableSector for Financial Services.", false),
+        "FiledBeneishM" => ("Filed Beneish M", ScreenerGroupNames.FinancialHealth, "Point-in-time Beneish M-Score earnings manipulation indicator. NotApplicableSector for Financial Services.", false),
         _ => throw new InvalidOperationException($"Unhandled derived metric key '{key}'.")
     };
 

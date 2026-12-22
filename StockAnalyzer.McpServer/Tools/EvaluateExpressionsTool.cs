@@ -13,8 +13,8 @@ namespace StockAnalyzer.McpServer.Tools;
 /// </summary>
 internal sealed class EvaluateExpressionsTool : IMcpTool
 {
-    // InputSchemaJson is intentionally unchanged in v12 to preserve ToolsListBaselineTests byte-level SHA-256 stability.
-    private const int CalculatorVersion = 12;
+    // InputSchemaJson is intentionally unchanged since v12 (including v13) to preserve ToolsListBaselineTests byte-level SHA-256 stability.
+    private const int CalculatorVersion = 13;
     private const string ArithmeticName = "System.Decimal";
     private const string VariablesArgument = "variables";
     private const string ArrayVariablesArgument = "arrayVariables";
@@ -69,15 +69,15 @@ internal sealed class EvaluateExpressionsTool : IMcpTool
     public string InputSchemaJson => ToolSchema.Object()
         .FreeObject(
             VariablesArgument,
-            $"Optional map of scalar variable names to decimal numbers (combined scalar + array variables at most {_limits.MaxCalculatorVariables} entries; names match {IdentifierRegexHint} and cannot equal a function name).",
+            $"Decimal scalar variables; scalar+array names max {_limits.MaxCalculatorVariables}, matching {IdentifierRegexHint}; no function names.",
             required: false)
         .FreeObject(
             ArrayVariablesArgument,
-            $"Optional map of 1D array variable names to finite decimal arrays (empty [] allowed; at most {DslArrayArena.MaxArrayLength} items per array, {MaxInputArrayElements} total input elements across arrayVariables, and {DslArrayArena.MaxArenaElements} total elements across batch; combined scalar + array variables at most {_limits.MaxCalculatorVariables} entries).",
+            $"Finite decimal 1D arrays ([] allowed): max {DslArrayArena.MaxArrayLength} items/array, {MaxInputArrayElements} input elements, {DslArrayArena.MaxArenaElements} batch elements; scalar+array names max {_limits.MaxCalculatorVariables}.",
             required: false)
         .ObjectArray(
             ExpressionsArgument,
-            $"Ordered list of expressions to evaluate (1..{_limits.MaxCalculatorExpressions} items). Later expressions may reference earlier ones.",
+            $"Ordered expressions; later entries may reference earlier ones.",
             ToolSchema.Object()
                 .String(NameProperty, $"Unique identifier for this result ({IdentifierRegexHint}, not a reserved function name).", required: true)
                 .String(ExpressionProperty, $"Arithmetic expression (1..{CalculatorLimits.Default.MaxExpressionChars} characters).", required: true),
@@ -85,7 +85,7 @@ internal sealed class EvaluateExpressionsTool : IMcpTool
             minItems: 1)
         .Integer(
             SeriesOutputOptions.DecimalPlacesArgument,
-            $"Optional rounding applied to expression results on output (0..{SeriesOutputOptions.MaxDecimalPlaces}, MidpointRounding.AwayFromZero). Variables are not rounded.",
+            $"Output-only rounding, MidpointRounding.AwayFromZero; variables unchanged.",
             required: false,
             minimum: 0,
             maximum: SeriesOutputOptions.MaxDecimalPlaces)

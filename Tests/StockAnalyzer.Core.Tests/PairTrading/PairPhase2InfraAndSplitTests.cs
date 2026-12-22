@@ -2,7 +2,9 @@
 
 using System;
 using System.Buffers;
+using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Threading;
 using System.Threading.Tasks;
 using StockAnalyzer.Core.MathUtils.PairTrading;
 using StockAnalyzer.Core.Models.PairTrading;
@@ -223,6 +225,66 @@ public sealed class PairPhase2InfraAndSplitTests
 
         decimal emptyMultiplier = await EmptyPairRawBarSource.Instance.GetPostDateSplitMultiplierAsync("AAA", BaseDate);
         Assert.Equal(1m, emptyMultiplier);
+    }
+
+    [Fact]
+    public async Task PairTradingService_NonStrictEndDate_CallsPostDateSplitMultiplierAcrossAllFourPaths()
+    {
+        DateOnly endDate = BaseDate.AddDays(69);
+        var source = new RecordingPostSplitBarSource(BuildPostSplitPairBars(totalDays: 80, splitOnEndDate: 2m, splitAfterEndDate: 3m));
+        var service = new PairTradingService(source);
+
+        // 1. Screening
+        await service.ScreenPairsAsync(new PairScreenRequest(["AAA", "BBB"], AsOfDate: endDate, RequireSameSector: false, StrictPriceBasis: false));
+        Assert.Equal(new[] { ("AAA", endDate), ("BBB", endDate) }, source.MultiplierCalls);
+
+        // 2. Spread analysis
+        source.MultiplierCalls.Clear();
+        await service.AnalyzePairSpreadAsync(new PairSpreadAnalysisRequest("AAA", "BBB", AsOfDate: endDate, StrictPriceBasis: false));
+        Assert.Equal(new[] { ("AAA", endDate), ("BBB", endDate) }, source.MultiplierCalls);
+
+        // 3. Backtest
+        source.MultiplierCalls.Clear();
+        await service.RunPairBacktestAsync(CreateRequest(20_000m, 0.0, 0.0) with { EndDate = endDate, StrictPriceBasis = false });
+        Assert.Equal(new[] { ("AAA", endDate), ("BBB", endDate) }, source.MultiplierCalls);
+
+        // 4. Risk evaluation (includes benchmark)
+        source.MultiplierCalls.Clear();
+        await service.EvaluatePairRisksAsync(new PairRiskEvaluationRequest("AAA", "BBB", BenchmarkSymbol: "CCC", AsOfDate: endDate) { StrictPriceBasis = false });
+        Assert.Equal(new[] { ("AAA", endDate), ("BBB", endDate), ("CCC", endDate) }, source.MultiplierCalls);
+
+        // Strict price basis must never combine ReadPairRawBarsAsync with GetPostDateSplitMultiplierAsync.
+        source.MultiplierCalls.Clear();
+        await service.AnalyzePairSpreadAsync(new PairSpreadAnalysisRequest("AAA", "BBB", AsOfDate: endDate, StrictPriceBasis: true));
+        Assert.Empty(source.MultiplierCalls);
+
+        // Null endDate has no post-date suffix to multiply.
+        source.MultiplierCalls.Clear();
+        await service.AnalyzePairSpreadAsync(new PairSpreadAnalysisRequest("AAA", "BBB", AsOfDate: null, StrictPriceBasis: false));
+        Assert.Empty(source.MultiplierCalls);
+    }
+
+    [Fact]
+    public async Task PairTradingService_NonStrictEndDate_UsesStrictExclusiveCutoffAndTreatsZeroSplitAsNoSplit()
+    {
+        DateOnly endDate = BaseDate.AddDays(69);
+        // Split ON endDate (2m) is already reflected in bars <= endDate; only post-date split (3m) multiplies.
+        // Zero split factors represent no split (1m) per yfinance schema convention.
+        var source = new RecordingPostSplitBarSource(BuildPostSplitPairBars(totalDays: 80, splitOnEndDate: 2m, splitAfterEndDate: 3m));
+        var service = new PairTradingService(source);
+
+        // Verify strict date > endDate multiplier computed by source: 3m (not 2m * 3m = 6m).
+        decimal multiplier = await source.GetPostDateSplitMultiplierAsync("AAA", endDate);
+        Assert.Equal(3m, multiplier);
+
+        // Negative split or overflow must propagate InvalidOperationException rather than silently falling back to 1m.
+        var failingSource = new RecordingPostSplitBarSource(
+            BuildPostSplitPairBars(totalDays: 80, splitOnEndDate: 0m, splitAfterEndDate: 0m),
+            throwOnMultiplier: new InvalidOperationException("Negative stock split factor encountered."));
+        var failingService = new PairTradingService(failingSource);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            failingService.AnalyzePairSpreadAsync(new PairSpreadAnalysisRequest("AAA", "BBB", AsOfDate: endDate, StrictPriceBasis: false)));
     }
 
     // =========================================================================
@@ -681,6 +743,118 @@ public sealed class PairPhase2InfraAndSplitTests
             Assert.Equal(
                 BitConverter.DoubleToInt64Bits(expected.PValue.Value!.Value),
                 BitConverter.DoubleToInt64Bits(actual.PValue.Value!.Value));
+        }
+    }
+
+    private static Dictionary<string, ImmutableArray<PairRawBar>> BuildPostSplitPairBars(
+        int totalDays,
+        decimal splitOnEndDate,
+        decimal splitAfterEndDate)
+    {
+        var result = new Dictionary<string, ImmutableArray<PairRawBar>>(StringComparer.Ordinal);
+        foreach (string symbol in new[] { "AAA", "BBB", "CCC" })
+        {
+            var bars = new PairRawBar[totalDays];
+            decimal scale = symbol == "AAA" ? 100m : (symbol == "BBB" ? 50m : 200m);
+            for (int i = 0; i < totalDays; i++)
+            {
+                decimal split = i == 69 ? splitOnEndDate : (i == 72 ? splitAfterEndDate : 0m);
+                decimal price = scale + (i * 0.1m) + (decimal)(Math.Sin(i * 0.3) * 0.5);
+                bars[i] = MakeRawBar(BaseDate.AddDays(i), close: price, open: price, splitFactor: split, rawDividend: 0m);
+            }
+
+            result[symbol] = ImmutableArray.Create(bars);
+        }
+
+        return result;
+    }
+
+    private sealed class RecordingPostSplitBarSource : IPairRawBarSource
+    {
+        private readonly Dictionary<string, ImmutableArray<PairRawBar>> _bars;
+        private readonly Exception? _throwOnMultiplier;
+
+        public RecordingPostSplitBarSource(
+            Dictionary<string, ImmutableArray<PairRawBar>> bars,
+            Exception? throwOnMultiplier = null)
+        {
+            _bars = bars;
+            _throwOnMultiplier = throwOnMultiplier;
+        }
+
+        public List<(string Symbol, DateOnly AfterDateExclusive)> MultiplierCalls { get; } = new();
+
+        public Task<ImmutableArray<PairRawBar>> ReadPairRawBarsAsync(
+            string symbol,
+            DateOnly? startDate = null,
+            DateOnly? endDate = null,
+            CancellationToken cancellationToken = default)
+        {
+            if (!_bars.TryGetValue(symbol, out ImmutableArray<PairRawBar> all))
+            {
+                return Task.FromResult(ImmutableArray<PairRawBar>.Empty);
+            }
+
+            var filtered = ImmutableArray.CreateBuilder<PairRawBar>();
+            for (int i = 0; i < all.Length; i++)
+            {
+                PairRawBar bar = all[i];
+                if (startDate.HasValue && bar.TradingDate < startDate.Value)
+                {
+                    continue;
+                }
+
+                if (endDate.HasValue && bar.TradingDate > endDate.Value)
+                {
+                    continue;
+                }
+
+                filtered.Add(bar);
+            }
+
+            return Task.FromResult(filtered.ToImmutable());
+        }
+
+        public Task<decimal> GetPostDateSplitMultiplierAsync(
+            string symbol,
+            DateOnly afterDateExclusive,
+            CancellationToken cancellationToken = default)
+        {
+            MultiplierCalls.Add((symbol, afterDateExclusive));
+            if (_throwOnMultiplier is not null)
+            {
+                throw _throwOnMultiplier;
+            }
+
+            if (!_bars.TryGetValue(symbol, out ImmutableArray<PairRawBar> all))
+            {
+                return Task.FromResult(1m);
+            }
+
+            decimal multiplier = 1m;
+            for (int i = 0; i < all.Length; i++)
+            {
+                PairRawBar bar = all[i];
+                if (bar.TradingDate <= afterDateExclusive)
+                {
+                    continue;
+                }
+
+                if (bar.SplitFactor is < 0m)
+                {
+                    throw new InvalidOperationException("Negative stock split factor encountered.");
+                }
+
+                if (bar.SplitFactor is > 0m and not 1m)
+                {
+                    checked
+                    {
+                        multiplier *= bar.SplitFactor.Value;
+                    }
+                }
+            }
+
+            return Task.FromResult(multiplier);
         }
     }
 }

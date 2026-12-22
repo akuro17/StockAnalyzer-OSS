@@ -1,8 +1,15 @@
 using System.Collections.Immutable;
+using System.IO;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using StockAnalyzer.Core.Models.Backtest.Engine;
+using StockAnalyzer.Core.ReadOnly;
+using StockAnalyzer.Core.Services;
+using StockAnalyzer.Core.Services.Backtest.Evaluation;
+using StockAnalyzer.McpServer;
+using StockAnalyzer.McpServer.Protocol;
 using StockAnalyzer.McpServer.Tools;
 
 namespace StockAnalyzer.Tests.McpServer;
@@ -67,6 +74,7 @@ public sealed partial class RunBacktestToolTests
 
         Assert.Equal(TotalPnL(result), SumClosedNet(result));
         Assert.False(result.TryGetProperty("openPosition", out _));
+        Assert.False(result.TryGetProperty("openPositionUnresolvedReason", out _));
         // This run closes only winners, so it carries the PROFIT_FACTOR_INFINITE advisory of the follow-up Run 2; without that one line the output is the one measured before (digest unchanged).
         Assert.Equal(1, WarningCount(result, BacktestAdvisory.ProfitFactorInfiniteCode + ":"));
         string digest = OutputDigestWithoutWarning(result, BacktestAdvisory.ProfitFactorInfiniteCode + ":");
@@ -81,6 +89,7 @@ public sealed partial class RunBacktestToolTests
         JsonElement result = Result(await RunAsync(dispatcher, Conditions, OpenEndPeriod));
 
         Assert.NotEqual(TotalPnL(result), SumClosedNet(result));
+        Assert.False(result.TryGetProperty("openPositionUnresolvedReason", out _));
         // As above: the winners-only run carries the PROFIT_FACTOR_INFINITE line of the follow-up Run 2, and nothing else differs from the digest measured before.
         Assert.Equal(1, WarningCount(result, BacktestAdvisory.ProfitFactorInfiniteCode + ":"));
         string digest = OutputDigestWithoutWarning(result, BacktestAdvisory.ProfitFactorInfiniteCode + ":", "openPosition");
@@ -207,8 +216,92 @@ public sealed partial class RunBacktestToolTests
         Assert.Equal(OpenPositionStatus.Unresolved, BacktestOpenPosition.Read(twoEntryFills).Status);
         Assert.Null(BacktestOpenPosition.Read(twoEntryFills).Position);
         Assert.Equal(OpenPositionStatus.Unresolved, BacktestOpenPosition.Read(wrongSide).Status);
-        Assert.StartsWith("OPEN_POSITION_UNRESOLVED:", BacktestAdvisory.ForOpenPositionUnresolved(), StringComparison.Ordinal);
+        Assert.Equal("UNMATCHED_ENTRY_COUNT", BacktestOpenPosition.Read(twoEntryFills).UnresolvedReason);
+        Assert.Equal("ENTRY_SIDE_MARKET_VALUE_MISMATCH", BacktestOpenPosition.Read(wrongSide).UnresolvedReason);
+        Assert.Null(BacktestOpenPosition.Read(open).UnresolvedReason);
+        Assert.Null(BacktestOpenPosition.Read(flat).UnresolvedReason);
+        Assert.Null(BacktestOpenPosition.Read(empty).UnresolvedReason);
         Assert.False(new SweepRun(null, false).OpenPositionAtEnd);
+    }
+
+    private const string CountWarning =
+        "OPEN_POSITION_UNRESOLVED: The run ends with a position in the market, but its fills do not show exactly one unmatched entry fill, so openPosition is omitted; report.totalPnL still includes the position's mark-to-market.";
+    private const string SideWarning =
+        "OPEN_POSITION_UNRESOLVED: The run ends with a position in the market, but the side of the final entry fill does not match the sign of the final market value, so openPosition is omitted; report.totalPnL still includes the position's mark-to-market.";
+
+    [Theory]
+    [InlineData(true, false, "UNMATCHED_ENTRY_COUNT", CountWarning)]
+    [InlineData(false, true, "ENTRY_SIDE_MARKET_VALUE_MISMATCH", SideWarning)]
+    [InlineData(true, true, "UNMATCHED_ENTRY_COUNT", CountWarning)]
+    public async Task UnresolvedPositionCarriesOnlyTheObservedReason_ThroughSingleRunWriter(
+        bool countMismatch, bool sideMismatch, string expectedReason, string expectedWarning)
+    {
+        // Keep the real gateway's data, indicator evaluation and report. Only fixture fills are replaced,
+        // after evaluation, so this is a writer exercise and not a claim about engine behaviour on market data.
+        var normalDispatcher = await StartAsync();
+        var runtime = McpServerComposition.Create(Configuration(), new LogSink(new StringWriter()),
+            gatewayWrapper: target => OpenPositionFixtureGateway.Create(target, countMismatch, sideMismatch));
+        _runtimes.Add(runtime);
+        await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+
+        JsonElement normal = Result(await RunAsync(normalDispatcher, Conditions, OpenEndPeriod));
+        JsonElement unresolved = Result(await RunAsync(runtime.Dispatcher, Conditions, OpenEndPeriod));
+
+        Assert.True(normal.TryGetProperty("openPosition", out _));
+        Assert.False(normal.TryGetProperty("openPositionUnresolvedReason", out _));
+        Assert.False(unresolved.TryGetProperty("openPosition", out _));
+        Assert.Equal(expectedReason, unresolved.GetProperty("openPositionUnresolvedReason").GetString());
+        string[] warnings = unresolved.GetProperty("warnings").EnumerateArray().Select(w => w.GetString()!).ToArray();
+        Assert.Equal(new[] { expectedWarning }.Concat(normal.GetProperty("warnings").EnumerateArray().Select(w => w.GetString()!)), warnings);
+        Assert.Equal(OutputDigest(normal, "openPosition", "warnings"),
+            OutputDigest(unresolved, "openPositionUnresolvedReason", "warnings"));
+    }
+
+    public class OpenPositionFixtureGateway : DispatchProxy
+    {
+        private IReadOnlyStockAnalyzerGateway _target = null!;
+        private bool _countMismatch;
+        private bool _sideMismatch;
+
+        public static IReadOnlyStockAnalyzerGateway Create(
+            IReadOnlyStockAnalyzerGateway target, bool countMismatch, bool sideMismatch)
+        {
+            var proxy = DispatchProxy.Create<IReadOnlyStockAnalyzerGateway, OpenPositionFixtureGateway>();
+            var fixture = (OpenPositionFixtureGateway)(object)proxy;
+            fixture._target = target;
+            fixture._countMismatch = countMismatch;
+            fixture._sideMismatch = sideMismatch;
+            return proxy;
+        }
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            if (targetMethod!.Name == nameof(IReadOnlyStockAnalyzerGateway.RunBacktestAsync))
+                return ReplaceFillsAsync((BacktestRunSnapshot)args![0]!, (CancellationToken)args[1]!);
+            return targetMethod.Invoke(_target, args);
+        }
+
+        private async Task<BacktestEvaluationArtifact> ReplaceFillsAsync(
+            BacktestRunSnapshot snapshot, CancellationToken cancellationToken)
+        {
+            BacktestEvaluationArtifact original = await _target.RunBacktestAsync(snapshot, cancellationToken).ConfigureAwait(false);
+            BacktestResult result = original.Result;
+            var fills = result.Fills;
+            Assert.True(BacktestOpenPosition.IsOpenAtEnd(result));
+            Assert.Equal(OrderSide.Buy, fills[^1].Side);
+            Assert.Equal(1, fills.Length - 2 * result.Trades.Length);
+            if (_sideMismatch)
+                fills = fills.SetItem(fills.Length - 1, fills[^1] with { Side = OrderSide.Sell });
+            if (_countMismatch)
+                fills = fills.Add(fills[^1]);
+
+            var fixture = new BacktestResult(
+                result.Orders, fills, result.Trades, result.EquityPoints, result.Signals, result.Configuration, result.Status,
+                result.StrategyName, result.ReproducibilityHash, result.IsInsufficientData, result.Warnings, result.ComparisonCoverage);
+            return new BacktestEvaluationArtifact(
+                fixture, original.Report, original.RunFingerprint, original.Metadata, original.BootstrapDiagnostics, original.Sampling,
+                original.RatioDrawdown, original.AmountDrawdown, original.ReportIdentity, original.RunDiagnostic);
+        }
     }
 
     [Fact]

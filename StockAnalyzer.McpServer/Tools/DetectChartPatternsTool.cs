@@ -64,10 +64,7 @@ internal sealed class DetectChartPatternsTool : IMcpTool, IDynamicExecutionProfi
     public string Name => "sa_detect_chart_patterns";
 
     public string Description =>
-        "Detects macro chart patterns (Geometric formations, Harmonic patterns, Elliott waves, and DTW Waveform matching) " +
-        "on historical candles, strictly filtered by confirmation date: no pattern confirmed after endDate is returned and bars after endDate are never read. " +
-        "Not prefix-invariant: the set for an earlier endDate is not guaranteed to be the earlier part of the set for a later endDate " +
-        "(Geometric overlap filter and longer-fit replacement, one WaveformMatching occurrence per template).";
+        "Detects macro chart patterns on historical bars (Geometric formations, Harmonic patterns, Elliott waves, DTW Waveform matching). endDate caps bar reads and confirmation dates. Not prefix-invariant: Geometric overlap/longer-fit replacement; one WaveformMatching occurrence per template. " + ToolJson.DocLink(Name);
 
     public bool IsHeavy => false;
 
@@ -125,15 +122,15 @@ internal sealed class DetectChartPatternsTool : IMcpTool, IDynamicExecutionProfi
         .String(SymbolArgument, SymbolResolver.TickerDescription, required: true)
         .String(TimeFrameArgument, $"Bar timeframe ({ToolArgs.SupportedTimeFrameNames}).", required: true, allowedValues: Enum.GetNames<TimeFrame>())
         .String(EndDateArgument, $"Inclusive end date ({ToolJson.DateFormat}).")
-        .Integer(LookbackArgument, $"Stored bars loaded up to endDate (1..{_limits.MaxCandlesPerRequest}).", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
+        .Integer(LookbackArgument, $"Stored bars loaded up to endDate.", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
         .StringArray(FamiliesArgument, "Families to detect: Geometric, Harmonic, ElliottWave, WaveformMatching. Default: all.")
-        .Integer(MaxPatternsArgument, $"Max patterns returned (1..{_limits.MaxReturnedPatterns}). Default {_limits.MaxReturnedPatterns}.", defaultValue: _limits.MaxReturnedPatterns, minimum: 1, maximum: _limits.MaxReturnedPatterns)
+        .Integer(MaxPatternsArgument, $"Max patterns returned.", defaultValue: _limits.MaxReturnedPatterns, minimum: 1, maximum: _limits.MaxReturnedPatterns)
         .Number(GeometricZigZagThresholdArgument, $"Geometric pivot % threshold (0.1..50.0). Default {ChartConstants.DefaultGeometricZigZagThreshold}.")
         .Number(HarmonicZigZagThresholdArgument, $"Harmonic min leg swing % (0.1..50.0). Default {ChartConstants.DefaultHarmonicMinLegSwingPercent}.")
         .Number(ElliottZigZagThresholdArgument, $"Elliott pivot % threshold (0.1..50.0). Default {ChartConstants.DefaultElliottZigZagThreshold}.")
-        .Integer(DtwMinWindowArgument, $"DTW min window bars (2..{_limits.MaxCandlesPerRequest}). Default {ChartConstants.PatternRecognitionDefaultMinWindow}.", defaultValue: ChartConstants.PatternRecognitionDefaultMinWindow, minimum: 2, maximum: _limits.MaxCandlesPerRequest)
-        .Integer(DtwMaxWindowArgument, $"DTW max window bars (minWindow..{_limits.MaxCandlesPerRequest}). Default {ChartConstants.PatternRecognitionDefaultMaxWindow}.", defaultValue: ChartConstants.PatternRecognitionDefaultMaxWindow, minimum: 2, maximum: _limits.MaxCandlesPerRequest)
-        .Integer(DtwWindowStepArgument, $"DTW sliding step bars (1..{_limits.MaxCandlesPerRequest}). Default {ChartConstants.PatternRecognitionDefaultWindowStep}.", defaultValue: ChartConstants.PatternRecognitionDefaultWindowStep, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
+        .Integer(DtwMinWindowArgument, $"DTW min window bars.", defaultValue: ChartConstants.PatternRecognitionDefaultMinWindow, minimum: 2, maximum: _limits.MaxCandlesPerRequest)
+        .Integer(DtwMaxWindowArgument, $"DTW max bars: dtwMinWindow to {_limits.MaxCandlesPerRequest}.", defaultValue: ChartConstants.PatternRecognitionDefaultMaxWindow, minimum: 2, maximum: _limits.MaxCandlesPerRequest)
+        .Integer(DtwWindowStepArgument, $"DTW sliding step bars.", defaultValue: ChartConstants.PatternRecognitionDefaultWindowStep, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
         .Number(DtwThresholdArgument, $"DTW min similarity (0.0..1.0). Default {ChartConstants.PatternRecognitionDefaultThreshold}.")
         .Boolean(SymbolResolver.AllowUnregisteredArgument, "Allow unregistered symbol with stored bars. Default false.")
         .Build();

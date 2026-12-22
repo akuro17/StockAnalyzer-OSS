@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services;
+using StockAnalyzer.McpServer.Catalog;
 using StockAnalyzer.McpServer.Limits;
 using StockAnalyzer.McpServer.Tools;
 
@@ -43,6 +44,7 @@ internal sealed class ToolExecutor : IDisposable
     private readonly McpResponseFormat _responseFormat;
     private readonly McpToolRegistry? _registry;
     private readonly bool _progressiveDiscovery;
+    private readonly McpCatalogRuntimeStatus _catalogStatus;
     private readonly TimeProvider _timeProvider;
     private readonly Action? _onDegradedDraining;
     private readonly object _abandonLock = new();
@@ -68,6 +70,7 @@ internal sealed class ToolExecutor : IDisposable
     /// <param name="progressiveDiscovery">When true, hidden non-listed callable tools emit progressive discovery argument hints instead of referencing <c>tools/list</c>.</param>
     /// <param name="onDegradedDraining">Optional callback invoked once when the executor transitions from healthy to <c>DegradedDraining</c>.</param>
     /// <param name="timeProvider">Optional clock/timer abstraction (defaults to <see cref="TimeProvider.System"/>).</param>
+    /// <param name="catalogStatus">Optional path-free catalog and opt-in activation snapshot for runtime diagnostics.</param>
     public ToolExecutor(
         McpLimits limits,
         ErrorMessageSanitizer sanitizer,
@@ -77,7 +80,8 @@ internal sealed class ToolExecutor : IDisposable
         McpToolRegistry? registry = null,
         bool progressiveDiscovery = false,
         Action? onDegradedDraining = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        McpCatalogRuntimeStatus? catalogStatus = null)
     {
         _limits = limits;
         _sanitizer = sanitizer;
@@ -86,6 +90,14 @@ internal sealed class ToolExecutor : IDisposable
         _responseFormat = responseFormat;
         _registry = registry;
         _progressiveDiscovery = progressiveDiscovery;
+        _catalogStatus = catalogStatus ?? McpCatalogRuntimeStatus.FromConfiguration(
+            toolsets: null,
+            progressiveDiscovery: progressiveDiscovery,
+            executionEnabled: false,
+            discussionEnabled: false,
+            notesWriteEnabled: false,
+            portfolioWriteEnabled: false,
+            chartExportEnabled: false);
         _onDegradedDraining = onDegradedDraining;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _readOnlySlots = Math.Max(1, limits.MaxConcurrentReadOnlyCalls); // the start-up check keeps it inside 1..16; a semaphore cannot have no slot
@@ -147,6 +159,32 @@ internal sealed class ToolExecutor : IDisposable
             writer.WriteNumber("inFlightCount", _inFlight.Count);
             writer.WriteString("turnState", degraded ? TurnStateDegradedDraining : TurnStateHealthy);
             writer.WriteBoolean("degraded", degraded);
+            writer.WriteStartObject("catalog");
+            writer.WriteBoolean("progressiveDiscovery", _catalogStatus.ProgressiveDiscovery);
+            writer.WriteStartArray("activeToolsets");
+            foreach (string toolset in _catalogStatus.ActiveToolsets)
+            {
+                writer.WriteStringValue(toolset);
+            }
+
+            writer.WriteEndArray();
+            writer.WriteStartArray("omittedReadOnlyProfiles");
+            foreach (string omitted in _catalogStatus.OmittedReadOnlyProfiles)
+            {
+                writer.WriteStringValue(omitted);
+            }
+
+            writer.WriteEndArray();
+            writer.WriteStartObject("activeOptIns");
+            writer.WriteBoolean("execution", _catalogStatus.ExecutionEnabled);
+            writer.WriteBoolean("discussion", _catalogStatus.DiscussionEnabled);
+            writer.WriteBoolean("notesWrite", _catalogStatus.NotesWriteEnabled);
+            writer.WriteBoolean("portfolioWrite", _catalogStatus.PortfolioWriteEnabled);
+            writer.WriteBoolean("chartExport", _catalogStatus.ChartExportEnabled);
+            writer.WriteBoolean("drawingsWrite", _catalogStatus.DrawingsWriteEnabled);
+            writer.WriteEndObject();
+            writer.WriteBoolean("reconnectRequiredForDisabledFeatures", true);
+            writer.WriteEndObject();
             writer.WriteEndObject();
         }
 
@@ -360,11 +398,13 @@ internal sealed class ToolExecutor : IDisposable
 
         if (_registry is null || !_registry.TryGetCallable(targetName, out RegisteredTool? resolved))
         {
+            string hint = McpToolsetCatalog.FormatInactiveToolHint(targetName)
+                ?? "Call sa_search_tools to list available tools.";
             error = new ToolException(
                 ToolErrorCodes.InvalidArgument,
                 $"Tool '{targetName}' is not available in this server configuration.",
                 "toolName",
-                "Call sa_search_tools to list available tools.");
+                hint);
             return false;
         }
 

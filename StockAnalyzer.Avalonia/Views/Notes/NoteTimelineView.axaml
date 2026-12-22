@@ -50,18 +50,34 @@
         </Style>
     </UserControl.Styles>
 
-    <!-- Unified 3-Column Root Grid: Left (250px) = Right (250px), Center (*) -->
-    <Grid ColumnDefinitions="250,Auto,*,Auto,250">
+    <Grid RowDefinitions="Auto,*">
+        <UniformGrid x:Name="PaneSwitcher" Columns="3" IsVisible="False" Margin="0,0,0,4">
+            <ToggleButton x:Name="ActionsPaneButton" HorizontalAlignment="Stretch" Click="SelectNarrowPane"
+                          AutomationProperties.Name="{l:Localize Note_TimelinePane_Actions}">
+                <TextBlock Text="{l:Localize Note_TimelinePane_Actions}" TextWrapping="Wrap"/>
+            </ToggleButton>
+            <ToggleButton x:Name="BodyPaneButton" HorizontalAlignment="Stretch" Click="SelectNarrowPane"
+                          AutomationProperties.Name="{l:Localize Note_TimelinePane_Body}">
+                <TextBlock Text="{l:Localize Note_TimelinePane_Body}" TextWrapping="Wrap"/>
+            </ToggleButton>
+            <ToggleButton x:Name="SearchPaneButton" HorizontalAlignment="Stretch" Click="SelectNarrowPane"
+                          AutomationProperties.Name="{l:Localize Note_TimelinePane_Search}">
+                <TextBlock Text="{l:Localize Note_TimelinePane_Search}" TextWrapping="Wrap"/>
+            </ToggleButton>
+        </UniformGrid>
+
+    <!-- Keep the same pane instances in both layouts. -->
+    <Grid x:Name="NotesPaneGrid" Grid.Row="1" ColumnDefinitions="250,Auto,*,Auto,250">
 
         <!-- ======================================================== -->
         <!-- COLUMN 0: LEFT COLUMN (Fixed Width = 250px)               -->
         <!-- ======================================================== -->
-        <Grid Grid.Column="0" RowDefinitions="Auto,*" Margin="0,0,4,0">
+        <Grid x:Name="NotesActionsPane" Grid.Column="0" RowDefinitions="Auto,*" Margin="0,0,4,0">
             <!-- Row 0: Action buttons panel (Hidden during compose/edit) -->
             <Border Grid.Row="0" Classes="PremiumCard" Padding="8" Margin="0,0,0,8"
                     IsVisible="{Binding EditingNote, Converter={x:Static ObjectConverters.IsNull}}">
                 <StackPanel Spacing="8">
-                    <Button Theme="{DynamicResource PrimaryButtonStyle}" Content="{l:Localize Note_NewNoteButton}"
+                    <Button x:Name="NewTimelineNoteButton" Theme="{DynamicResource PrimaryButtonStyle}" Content="{l:Localize Note_NewNoteButton}"
                             Command="{Binding BeginCreateCommand}" ToolTip.Tip="{Binding StorageDisabledToolTip}" ToolTip.ShowOnDisabled="True" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"/>
                     <Grid ColumnDefinitions="*,*">
                         <Button Grid.Column="0" Margin="0,0,3,0" Theme="{DynamicResource PrimaryButtonStyle}"
@@ -120,16 +136,16 @@
 
                     <!-- Row B: Action Buttons (Save, Cancel, Attach) -->
                     <Grid ColumnDefinitions="*,*,*">
-                        <Button Grid.Column="0" Margin="0,0,2,0" TabIndex="4" Theme="{DynamicResource PrimaryButtonStyle}"
+                        <Button Grid.Column="0" Margin="0,0,2,0" x:Name="SaveTimelineNoteButton" TabIndex="4" Theme="{DynamicResource PrimaryButtonStyle}"
                                 Content="{l:Localize Btn_Save}"
                                 Command="{Binding $parent[UserControl].((vm:NoteTimelineViewModel)DataContext).SaveEditCommand}"
                                 ToolTip.Tip="{Binding StorageDisabledToolTip}" ToolTip.ShowOnDisabled="True"
                                 HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="4,2"/>
-                        <Button Grid.Column="1" Margin="2,0,2,0" TabIndex="5" Theme="{DynamicResource PrimaryButtonStyle}"
+                        <Button Grid.Column="1" Margin="2,0,2,0" x:Name="CancelTimelineNoteButton" TabIndex="5" Theme="{DynamicResource PrimaryButtonStyle}"
                                 Content="{l:Localize Btn_Cancel}"
                                 Command="{Binding $parent[UserControl].((vm:NoteTimelineViewModel)DataContext).CancelEditCommand}"
                                 HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="4,2"/>
-                        <Button Grid.Column="2" Margin="2,0,0,0" TabIndex="6" Theme="{DynamicResource PrimaryButtonStyle}"
+                        <Button Grid.Column="2" Margin="2,0,0,0" x:Name="AttachTimelineNoteButton" TabIndex="6" Theme="{DynamicResource PrimaryButtonStyle}"
                                 Content="{l:Localize Note_AttachImageButton}"
                                 Click="AttachImageButton_Click"
                                 HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="4,2"/>
@@ -139,12 +155,12 @@
         </Grid>
 
         <!-- Splitter Left -->
-        <GridSplitter Grid.Column="1" Width="4" Background="Transparent" ResizeDirection="Columns"/>
+        <GridSplitter x:Name="LeftNotesSplitter" Grid.Column="1" Width="4" Background="Transparent" ResizeDirection="Columns"/>
 
         <!-- ======================================================== -->
         <!-- COLUMN 2: CENTER COLUMN (Width = *)                       -->
         <!-- ======================================================== -->
-        <Panel Grid.Column="2" Margin="12,0,12,0">
+        <Panel x:Name="NotesBodyPane" Grid.Column="2" Margin="12,0,12,0">
             <!-- VIEW A: Main Timeline Feed -->
                 <ScrollViewer x:Name="TimelineScrollViewer"
                               Theme="{StaticResource SidebarScrollViewerTheme}" AllowAutoHide="False"
@@ -235,12 +251,14 @@
         </Panel>
 
         <!-- Splitter Right -->
-        <GridSplitter Grid.Column="3" Width="4" Background="Transparent" ResizeDirection="Columns"/>
+        <GridSplitter x:Name="RightNotesSplitter" Grid.Column="3" Width="4" Background="Transparent" ResizeDirection="Columns"/>
 
         <!-- ======================================================== -->
         <!-- COLUMN 4: RIGHT COLUMN (Fixed Width = 250px)              -->
         <!-- ======================================================== -->
-        <Grid Grid.Column="4" RowDefinitions="Auto,*">
+        <ScrollViewer x:Name="NotesSearchPane" Grid.Column="4" Theme="{StaticResource SidebarScrollViewerTheme}"
+                      AllowAutoHide="False" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Disabled">
+        <Grid RowDefinitions="Auto,*">
             <!-- ROW 0: Unified Search & Filter Card -->
             <Border Grid.Row="0" Classes="PremiumCard" Margin="4,0,0,8" Padding="10">
                 <StackPanel Spacing="8">
@@ -315,6 +333,65 @@
                 </Grid>
 
                 <StackPanel Grid.Row="1" Spacing="4" Margin="0,0,0,8">
+                    <ToggleButton x:Name="CatalystCalendarToggle" IsChecked="{Binding IsCatalystCalendarOpen, Mode=TwoWay}"
+                                  Content="{l:Localize Note_CatalystsCalendar_Toggle}"
+                                  AutomationProperties.Name="{l:Localize Note_CatalystsCalendar_Toggle}"/>
+                    <StackPanel Spacing="4" IsVisible="{Binding IsCatalystCalendarOpen}">
+                        <Grid ColumnDefinitions="Auto,*,Auto">
+                            <Button Grid.Column="0" Content="‹" Command="{Binding PreviousCatalystMonthCommand}"
+                                    ToolTip.Tip="{l:Localize Note_CatalystsCalendar_PreviousMonth}"
+                                    AutomationProperties.Name="{l:Localize Note_CatalystsCalendar_PreviousMonth}"/>
+                            <TextBlock Grid.Column="1" Text="{Binding CatalystCalendarMonthLabel}" TextAlignment="Center"
+                                       VerticalAlignment="Center" TextWrapping="Wrap"/>
+                            <Button Grid.Column="2" Content="›" Command="{Binding NextCatalystMonthCommand}"
+                                    ToolTip.Tip="{l:Localize Note_CatalystsCalendar_NextMonth}"
+                                    AutomationProperties.Name="{l:Localize Note_CatalystsCalendar_NextMonth}"/>
+                        </Grid>
+                        <ItemsControl ItemsSource="{Binding CatalystCalendarWeekdays}">
+                            <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="7"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate DataType="x:String">
+                                    <TextBlock Text="{Binding}" HorizontalAlignment="Center"
+                                               FontSize="{DynamicResource HelperFontSize}"/>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <ItemsControl x:Name="CatalystCalendarGrid" ItemsSource="{Binding CatalystCalendarDays}">
+                            <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="7"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:CatalystCalendarDayViewModel">
+                                    <Button Classes="CatalystCalendarDay" Classes.catalystselected="{Binding IsSelected}"
+                                            Command="{Binding ChooseCommand}" CommandParameter="{Binding Date}"
+                                            IsEnabled="{Binding CanSelect}" AutomationProperties.Name="{Binding Description}"
+                                            ToolTip.Tip="{Binding Description}" HorizontalAlignment="Stretch"
+                                            HorizontalContentAlignment="Center" Padding="1,2" MinWidth="0">
+                                        <Button.Styles>
+                                            <Style Selector="Button.CatalystCalendarDay.catalystselected">
+                                                <Setter Property="Background" Value="{DynamicResource Brush.Accent.Muted}"/>
+                                                <Setter Property="FontWeight" Value="Bold"/>
+                                            </Style>
+                                        </Button.Styles>
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding Label}" HorizontalAlignment="Center"
+                                                       FontSize="{DynamicResource HelperFontSize}"/>
+                                            <TextBlock Text="{Binding Count}" IsVisible="{Binding HasEvents}"
+                                                       HorizontalAlignment="Center" FontSize="{DynamicResource HelperFontSize}"
+                                                       Foreground="{DynamicResource Brush.Accent.Primary}"/>
+                                        </StackPanel>
+                                    </Button>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <TextBlock IsVisible="{Binding CatalystMonthContainsOutOfRetentionDays}" TextWrapping="Wrap"
+                                   Text="{l:Localize Note_CatalystsCalendar_OutOfRetention}"
+                                   FontSize="{DynamicResource HelperFontSize}"/>
+                        <TextBlock Text="{Binding CatalystCalendarSelectionLabel}" TextWrapping="Wrap"/>
+                        <Button Content="{l:Localize Note_CatalystsCalendar_ClearDay}"
+                                Command="{Binding ClearCatalystDayCommand}" IsVisible="{Binding CanClearCatalystDay}"/>
+                    </StackPanel>
+                    <TextBlock Text="{Binding CatalystReadStatus}" TextWrapping="Wrap"
+                               IsVisible="{Binding CatalystReadStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                               Foreground="{DynamicResource Brush.Text.Secondary}" FontSize="{DynamicResource HelperFontSize}"/>
                     <TextBlock x:Name="CatalystsPageCount" Text="{Binding UpcomingCatalystsPageCount}"
                                IsVisible="{Binding HasConfirmedCatalystSnapshot}"
                                FontSize="{DynamicResource HelperFontSize}" TextWrapping="Wrap"
@@ -386,6 +463,8 @@
                 </ScrollViewer>
             </Grid>
         </Border>
+    </Grid>
+    </ScrollViewer>
     </Grid>
     </Grid>
 </UserControl>

@@ -23,3 +23,11 @@ Returns dataset identity (`dataSetId` matching `^[0-9a-f]{8}$`, registered `tick
 ## Common Errors
 
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+### Purpose and usage
+
+Returns selected StockAnalyzer settings that shape what the tools accept: the default symbol, screener and backtest condition limits, the zigzag threshold (percent) and the prediction window, plus dataSetId, tickerCount, and latestBarDate for the active market-data folder. File locations, credentials and interface settings are never returned. Without section, all sections are returned.

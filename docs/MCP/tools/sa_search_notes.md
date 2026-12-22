@@ -45,3 +45,11 @@ includeParentContext true adds a short preview of the note a reply answers (pare
 
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
 - `LIMIT_EXCEEDED`: More than 10 distinct raw `query` words, a `limit` above `MaxReturnedNotes`, or exceeded response bounds.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/offset/description`: Matches to skip. Default 0.
+- `/inputSchema/properties/limit/description`: Most notes returned. Default and maximum 100.
+- `/inputSchema/properties/includeParentContext/description`: true adds a preview of the replied-to and the quoted note. Default false.

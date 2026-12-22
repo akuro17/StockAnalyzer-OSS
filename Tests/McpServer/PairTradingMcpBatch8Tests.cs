@@ -640,12 +640,13 @@ public sealed class PairTradingMcpBatch8Tests : IDisposable
         Assert.Equal(new[] { "pair-trading" }, parsed);
 
         IReadOnlySet<string> members = McpToolsetCatalog.Profiles[McpToolsetCatalog.PairTradingProfile];
-        Assert.Equal(5, members.Count);
+        Assert.Equal(6, members.Count);
         Assert.Contains("sa_screen_cointegrated_pairs", members);
         Assert.Contains(GetPairScreeningResultsTool.ToolName, members);
         Assert.Contains("sa_analyze_pair_spread", members);
         Assert.Contains("sa_backtest_pair_strategy", members);
         Assert.Contains("sa_evaluate_pair_risks", members);
+        Assert.Contains("sa_analyze_multivariate_stat_arb", members);
     }
 
     [Fact]
@@ -680,7 +681,7 @@ public sealed class PairTradingMcpBatch8Tests : IDisposable
             McpTestSupport.EmptyDataConfiguration(_emptyRoot),
             new LogSink(new StringWriter(), quiet: true));
 
-        Assert.Equal(63, full.Tools.Tools.Count);
+        Assert.Equal(64, full.Tools.Tools.Count);
 
         using McpServerRuntime filtered = McpServerComposition.Create(
             McpTestSupport.EmptyDataConfiguration(_emptyRoot),
@@ -691,6 +692,7 @@ public sealed class PairTradingMcpBatch8Tests : IDisposable
         Assert.Equal(
             new[]
             {
+                "sa_analyze_multivariate_stat_arb",
                 "sa_analyze_pair_spread",
                 "sa_backtest_pair_strategy",
                 "sa_evaluate_pair_risks",
@@ -714,7 +716,7 @@ public sealed class PairTradingMcpBatch8Tests : IDisposable
         using JsonDocument profileDoc = JsonDocument.Parse((await runtime.Dispatcher.DispatchAsync(profileReq, CancellationToken.None))!);
         string profileText = profileDoc.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString()!;
         JsonElement profileRoot = ParseJson(profileText);
-        Assert.Equal(5, profileRoot.GetProperty("matchedCount").GetInt32());
+        Assert.Equal(6, profileRoot.GetProperty("matchedCount").GetInt32());
 
         string aliasReq = """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"sa_search_tools","arguments":{"query":"johansen","limit":10}}}""";
         using JsonDocument aliasDoc = JsonDocument.Parse((await runtime.Dispatcher.DispatchAsync(aliasReq, CancellationToken.None))!);

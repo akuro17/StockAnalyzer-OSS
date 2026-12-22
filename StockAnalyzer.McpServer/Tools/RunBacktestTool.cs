@@ -85,18 +85,18 @@ internal sealed class RunBacktestTool : IMcpTool
             int defaultMaxTrades = DefaultMaxReturnedTrades();
             return ToolSchema.Object()
                 .String(SymbolArgument, "Symbol to test (from sa_list_tickers).", required: true)
-                .FreeObject(ConditionsArgument, "Entry/exit/reverse conditions tree. Mutually exclusive with templateId (one required).")
-                .String(TemplateIdArgument, "Saved backtestCondition template GUID. Mutually exclusive with conditions (one required).")
+                .FreeObject(ConditionsArgument, "Entry/exit/reverse conditions tree. Excludes templateId (one required).")
+                .String(TemplateIdArgument, "Saved backtestCondition template GUID. Excludes conditions (one required).")
                 .String(StartArgument, "First evaluated date (yyyy-MM-dd). Default: history start.")
                 .String(EndArgument, "Last evaluated date (yyyy-MM-dd). Default: latest bar.")
                 .String(TimeFrameArgument, $"Bar timeframe ({string.Join(", ", ReadOnlyGatewayContract.SupportedBacktestTimeFrames)}). Default {ReadOnlyGatewayContract.BacktestTimeFrame}.", allowedValues: ReadOnlyGatewayContract.SupportedBacktestTimeFrames.Select(t => t.ToString()).ToArray())
                 .FreeObject(BacktestSettingsBinder.AccountArgument, "Account capital, cost, sizing, margin, and execution-realism settings. Default: factory defaults.")
                 .FreeObject(BacktestSettingsBinder.RiskArgument, "Stop-loss, take-profit, and exits: {stopLossRatio, takeProfitRatio, dynamicExits{maxHoldingBars, atrStop, atrTarget, trailingStop}}.")
                 .FreeObject(BacktestSettingsBinder.ReportArgument, "Report config: {annualRiskFreeRate, annualMar, annualPeriodsD1, bootstrapSeed, bootstrapIterations}. Default: factory defaults.")
-                .Integer(MaxTradesArgument, $"Max trades returned (0..{_limits.MaxReturnedTrades}; 0 lists none). Default {defaultMaxTrades}.", defaultValue: defaultMaxTrades, minimum: 0, maximum: _limits.MaxReturnedTrades)
+                .Integer(MaxTradesArgument, $"Max trades returned (0..{_limits.MaxReturnedTrades}; 0 lists none).", defaultValue: defaultMaxTrades, minimum: 0, maximum: _limits.MaxReturnedTrades)
                 .Boolean(SymbolResolver.AllowUnregisteredArgument, "Allow unregistered symbol with stored bars. Default false.")
                 .String(EquityCurveArgument, $"Equity curve resolution (Bar LIMIT_EXCEEDED >{McpLimitsContract.EffectiveMaxEquityCurvePoints(_limits)} pts). Default None.", allowedValues: BacktestDiagnostics.CurveNames)
-                .Integer(DrawdownEpisodesArgument, $"Deepest drawdown episodes count (0..{_limits.MaxDrawdownEpisodes}). Default 0.", defaultValue: 0, minimum: 0, maximum: _limits.MaxDrawdownEpisodes)
+                .Integer(DrawdownEpisodesArgument, $"Deepest drawdown episodes count.", defaultValue: 0, minimum: 0, maximum: _limits.MaxDrawdownEpisodes)
                 .Boolean(PeriodicReturnsArgument, "Include monthly and yearly equity returns. Default false.")
                 .Boolean(BacktestReportJson.CompactReportArgument, BacktestReportJson.GetCompactReportDescription(_compactDefaults))
                 .Boolean(CompactRowsArgument, $"true empties trades.items/equityCurve.points and emits columns/rows arrays. Default {(_compactDefaults ? "true" : "false")}.")
@@ -169,6 +169,8 @@ internal sealed class RunBacktestTool : IMcpTool
         }
 
         bool allowUnregistered = ToolArgs.Boolean(arguments, SymbolResolver.AllowUnregisteredArgument) ?? false;
+        Core.Services.SymbolLookupSnapshot backtestSnapshot = await _symbols.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        using IDisposable snapshotScope = Core.Services.SymbolLookupSnapshotScope.Enter(backtestSnapshot);
         ResolvedSymbol resolved = await _symbols.ResolveAsync(ToolArgs.String(arguments, SymbolArgument)!, SymbolArgument, allowUnregistered, cancellationToken).ConfigureAwait(false);
         string symbol = resolved.Symbol;
         var symbolWarnings = new List<string>();
@@ -363,6 +365,10 @@ internal sealed class RunBacktestTool : IMcpTool
         {
             WriteOpenPosition(writer, open);
         }
+        else if (openPosition.UnresolvedReason is { } unresolvedReason)
+        {
+            writer.WriteString("openPositionUnresolvedReason", unresolvedReason);
+        }
 
         writer.WriteString("reproducibilityHash", Convert.ToHexString(result.ReproducibilityHash));
         BacktestReportJson.WriteRunFingerprint(writer, artifact.RunFingerprint);
@@ -379,9 +385,9 @@ internal sealed class RunBacktestTool : IMcpTool
         diagnostics?.Write(writer, compactRows);
         var notes = new List<string>(symbolWarnings);
         notes.AddRange(conditions.Warnings);
-        if (openPosition.Status == OpenPositionStatus.Unresolved)
+        if (openPosition.UnresolvedReason is { } reason)
         {
-            notes.Add(BacktestAdvisory.ForOpenPositionUnresolved());
+            notes.Add(BacktestAdvisory.ForOpenPositionUnresolved(reason));
         }
 
         if (metadata.SampleCount == 0)

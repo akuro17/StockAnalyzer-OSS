@@ -27,3 +27,9 @@ Starts one reinforcement-learning smoke run (the trial run of the RL window: one
 - `EXECUTION_BUSY`: Maximum concurrent training/execution jobs already running.
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
 - `UNKNOWN_INDICATOR`: Unknown indicator type name; check sa_get_capabilities.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/symbol/description`: The symbol to train on ('.' and '-' are interchangeable).

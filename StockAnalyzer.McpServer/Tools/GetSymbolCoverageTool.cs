@@ -1,6 +1,7 @@
 using System.Text.Json;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.ReadOnly;
+using StockAnalyzer.Core.Services;
 using StockAnalyzer.McpServer.Limits;
 
 namespace StockAnalyzer.McpServer.Tools;
@@ -27,13 +28,10 @@ internal sealed class GetSymbolCoverageTool : IMcpTool
     public string Name => "sa_get_symbol_coverage";
 
     public string Description =>
-        "Retrieves time-series data coverage (stored bar counts, earliest and latest timestamps, invalidBarCount, and firstInvalidBarDate across D1, W1, MN1), " +
-        "metadata status, and instance identity (dataSetId, tickerCount, latestBarDate) for the given symbols. Duplicate symbols are returned once. " +
-        "A time frame whose stored bars could not be read is named in unreadableTimeFrames, not reported as having no data. " +
-        $"At most {_limits.MaxSymbolsPerMetadataCall} symbols per call. Read-only.";
+        "Retrieves time-series coverage (stored bar counts, earliest/latest timestamps, invalidBarCount/firstInvalidBarDate for D1/W1/MN1), metadata status and instance identity. Deduplicates symbols; unreadableTimeFrames reports read failures, not empty data. Max 100 symbols; read-only. " + ToolJson.DocLink(Name);
 
     public string InputSchemaJson => ToolSchema.Object()
-        .StringArray(SymbolsArgument, $"The symbols to inspect. Duplicate symbols are folded. At most {_limits.MaxSymbolsPerMetadataCall} symbols per call.", required: true, minItems: 1)
+        .StringArray(SymbolsArgument, $"Symbols to inspect; duplicates folded. Max {_limits.MaxSymbolsPerMetadataCall} symbols per call.", required: true, minItems: 1)
         .Build();
 
     public bool IsHeavy => false;
@@ -57,16 +55,25 @@ internal sealed class GetSymbolCoverageTool : IMcpTool
                 $"Send {_limits.MaxSymbolsPerMetadataCall} or fewer symbols.");
         }
 
+        for (int index = 0; index < rawSymbols.Count; index++)
+        {
+            _ = SymbolResolver.ValidateShapePreservingAmbiguous(rawSymbols[index], $"{SymbolsArgument}[{index}]");
+        }
+
+        SymbolLookupSnapshot snapshot = SymbolLookupSnapshotScope.Current
+            ?? new SymbolLookupSnapshot(await _gateway.GetAvailableTickersAsync(cancellationToken).ConfigureAwait(false));
+
         var uniqueSymbols = new List<string>();
         for (int index = 0; index < rawSymbols.Count; index++)
         {
-            string canonical = SymbolResolver.Canonical(rawSymbols[index], $"{SymbolsArgument}[{index}]");
+            string canonical = snapshot.Classify(rawSymbols[index]).CanonicalSymbol;
             if (!uniqueSymbols.Contains(canonical, StringComparer.Ordinal))
             {
                 uniqueSymbols.Add(canonical);
             }
         }
 
+        using IDisposable scopeGuard = SymbolLookupSnapshotScope.Enter(snapshot);
         var results = new List<SymbolCoverage>();
         foreach (string symbol in uniqueSymbols)
         {

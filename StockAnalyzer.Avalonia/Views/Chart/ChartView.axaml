@@ -104,6 +104,13 @@
                                IsEnabled="{Binding HasActiveSubWindowIndicators}"
                                Content="{l:Localize Chart_SubChartToggle}"
                                Theme="{DynamicResource ChartToggleButtonStyle}"/>
+
+                <ToggleButton IsChecked="{Binding IsSameAxisComparisonEnabled}"
+                               Margin="2,0" Padding="6,2" Height="30" VerticalAlignment="Center"
+                               Content="Cmp"
+                               ToolTip.Tip="Toggle same-axis normalized multi-symbol comparison"
+                               Theme="{DynamicResource ChartToggleButtonStyle}"
+                               AutomationProperties.AutomationId="Chart_SameAxisComparisonToggle"/>
             </StackPanel>
         </Border>
 

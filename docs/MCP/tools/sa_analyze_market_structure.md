@@ -37,3 +37,17 @@ Analyzes market structure swings and causal trend continuation/reversal shifts (
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
 - `LIMIT_EXCEEDED`: Requested count, window, symbol list, or estimated response tokens exceeded server bounds.
 - `SYMBOL_NOT_FOUND`: Symbol has no stored market data (or is unregistered when allowUnregistered is false).
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+### Purpose and usage
+
+Analyzes market structure swings and causal trend continuation/reversal shifts (BOS/CHoCH) based on confirmed pivot points. Strictly causal and prefix-invariant: historical shifts never depend on future bars. Pivots are zigzag swings of at least zigzagThresholdPercent; leftStrength and rightStrength are accepted but ignored.
+
+- `/inputSchema/properties/timeFrame/description`: Time frame of the bars (D1, W1, MN1).
+- `/inputSchema/properties/lookbackBars/description`: Stored bars through endDate, newest last. Default/max 10000.
+- `/inputSchema/properties/leftStrength/description`: Compatibility only; IGNORED with warning (pivots use zigzagThresholdPercent). Min 1. Default 5.
+- `/inputSchema/properties/rightStrength/description`: Compatibility only; IGNORED with warning (pivots use zigzagThresholdPercent). Min 1. Default 5.
+- `/inputSchema/properties/outputTailCount/description`: Maximum number of trailing pivots and shifts to return (1..5000). Default 200.

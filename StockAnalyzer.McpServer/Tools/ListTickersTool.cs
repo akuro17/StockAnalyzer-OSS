@@ -56,12 +56,12 @@ internal sealed class ListTickersTool : IMcpTool
     public string? ExampleArgumentsJson => "{\"limit\":20,\"searchQuery\":\"TOYOTA\"}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .Integer(OffsetArgument, "Number of matching tickers to skip. Default 0.", defaultValue: 0, minimum: 0)
-        .Integer(LimitArgument, $"Page size. Default {_limits.DefaultTickerPageSize}, at most {_limits.MaxTickersPerPage}.", defaultValue: _limits.DefaultTickerPageSize, minimum: 1, maximum: _limits.MaxTickersPerPage)
+        .Integer(OffsetArgument, "Count of matching tickers to skip.", defaultValue: 0, minimum: 0)
+        .Integer(LimitArgument, $"Page size.", defaultValue: _limits.DefaultTickerPageSize, minimum: 1, maximum: _limits.MaxTickersPerPage)
         .String(SearchArgument, "Case-insensitive text that must occur in the symbol or the stored short name.")
-        .Boolean(SummaryArgument, $"Add stored identity fields to each returned ticker. At most {_limits.MaxSymbolsPerMetadataCall} tickers per call.")
+        .Boolean(SummaryArgument, $"Add stored identity fields to each returned ticker. Max {_limits.MaxSymbolsPerMetadataCall} tickers per call.")
         .StringArray(FieldsArgument, $"Summary properties to include when {SummaryArgument} is true (camelCase names, for example shortName or sector); {string.Join(", ", AlwaysWrittenNames)} are always written. Default: all summary properties.", minItems: 1)
-        .String(GroupIdArgument, "Guid of a ticker group from sa_list_ticker_groups. When given, lists only members of that group.")
+        .String(GroupIdArgument, "Group GUID from sa_list_ticker_groups; restricts to its members.")
         .Build();
 
     public string? OutputSchemaJson => OutputSchema;

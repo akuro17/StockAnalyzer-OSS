@@ -191,15 +191,28 @@ public sealed class CatalystPaginationTests : IDisposable
         }
         if (mode == "failure") await Assert.ThrowsAsync<IOException>(() => pending);
         else await pending;
+        if (mode == "disposed")
+        {
+            Assert.False(vm.HasConfirmedCatalystSnapshot);
+            Assert.False(vm.NextCatalystsPageCommand.CanExecute(null));
+            Assert.False(vm.PreviousCatalystsPageCommand.CanExecute(null));
+            vm.NextCatalystsPageCommand.Execute(null); vm.PreviousCatalystsPageCommand.Execute(null);
+            Assert.Equal(0, vm.UpcomingCatalystsOffset);
+            Assert.Equal(0, vm.UpcomingCatalystsTotalCount);
+            Assert.Empty(vm.UpcomingCatalysts);
+            Assert.Empty(vm.CatalystCalendarDays);
+            output.WriteLine("Disposed view releases the former page and ignores the stale outcome.");
+            return;
+        }
+        Assert.Equal(mode switch
+        {
+            "failure" => LocalizationManager.Instance["Note_CatalystsCalendar_ReadFailed"],
+            "cancellation" => LocalizationManager.Instance["Note_CatalystsCalendar_ReadCanceled"],
+            _ => string.Empty
+        }, vm.CatalystReadStatus);
         Assert.Equal(mode == "stale" ? 4 : 7, vm.UpcomingCatalystsTotalCount);
         Assert.Equal(3, vm.UpcomingCatalystsOffset);
         Assert.Equal(Make(4).Id, vm.UpcomingCatalysts[0].Note.Id);
-        if (mode == "disposed")
-        {
-            Assert.False(vm.NextCatalystsPageCommand.CanExecute(null));
-            vm.NextCatalystsPageCommand.Execute(null); vm.PreviousCatalystsPageCommand.Execute(null);
-            Assert.Equal(3, vm.UpcomingCatalystsOffset);
-        }
         output.WriteLine($"rejected={mode}; confirmed offset=3 retained; tolerance=0");
     }
 
@@ -280,10 +293,12 @@ public sealed class CatalystPaginationTests : IDisposable
         });
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
         var vm = f.Timeline;
+        Assert.Equal(LocalizationManager.Instance["Note_CatalystsCalendar_CountUnknown"], vm.CatalystReadStatus);
         f.Query.Catalysts = (_, _) => Task.FromException<IReadOnlyList<Note>>(new IOException("cold synthetic read"));
         var failure = await Assert.ThrowsAsync<IOException>(() => vm.RefreshAsync());
         Assert.Equal("cold synthetic read", failure.Message);
         Assert.Empty(vm.UpcomingCatalysts);
+        Assert.Equal(LocalizationManager.Instance["Note_CatalystsCalendar_ReadFailed"], vm.CatalystReadStatus);
         Assert.Equal(string.Empty, vm.UpcomingCatalystsPageCount);
         Assert.False(vm.PreviousCatalystsPageCommand.CanExecute(null));
         Assert.False(vm.NextCatalystsPageCommand.CanExecute(null));
@@ -291,6 +306,7 @@ public sealed class CatalystPaginationTests : IDisposable
         f.Query.Catalysts = (_, _) => Task.FromResult<IReadOnlyList<Note>>(Array.Empty<Note>());
         await vm.RefreshAsync();
         AssertPage(vm, 0, 0, f.Settings.UpcomingCatalystsLimit);
+        Assert.Equal(string.Empty, vm.CatalystReadStatus);
         output.WriteLine("Cold IOException propagated, count absent; accepted empty snapshot displays its localized zero-count resource, tolerance=0");
     }
 
@@ -315,4 +331,170 @@ public sealed class CatalystPaginationTests : IDisposable
         output.WriteLine("Pending P3->2 change: old offset/count=(3,3), applied reset=(0,2), new next=(2,2), reads delta=0");
     }
 
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CalendarMonthDayAndStreamShareOneSnapshotAndOrderedPages(bool useQueryService)
+    {
+        using var f = await Fixture.CreateAsync(useQueryService: useQueryService);
+        f.Settings.SetUpcomingCatalystsPastDaysRetention(-35);
+        f.Settings.SetUpcomingCatalystsLimit(2);
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        var month = new DateOnly(today.Year, today.Month, 1);
+        var sameDay = month.AddDays(1);
+        var later = sameDay.AddDays(1);
+        var nextMonth = month.AddMonths(1);
+        await f.Repository.CreateAsync(Make(1, sameDay.ToDateTime(TimeOnly.MinValue)));
+        await f.Repository.CreateAsync(Make(2, sameDay.ToDateTime(TimeOnly.MinValue)));
+        await f.Repository.CreateAsync(Make(3, sameDay.ToDateTime(TimeOnly.MinValue)) with { CreatedAt = Created.AddHours(1) });
+        await f.Repository.CreateAsync(Make(4, later.ToDateTime(TimeOnly.MinValue)));
+        await f.Repository.CreateAsync(Make(5, nextMonth.ToDateTime(TimeOnly.MinValue)));
+        await f.Timeline.OpenTrashCommand.ExecuteAsync(null);
+        var vm = f.Timeline;
+        var reads = f.Query.CatalystReads;
+        Assert.Equal(5, vm.UpcomingCatalystsTotalCount);
+        Assert.False(vm.IsCatalystCalendarOpen);
+
+        vm.IsCatalystCalendarOpen = true;
+        Assert.Equal(month, vm.CatalystCalendarMonth);
+        Assert.Equal(4, vm.UpcomingCatalystsTotalCount);
+        var dateCell = Assert.Single(vm.CatalystCalendarDays, c => c.Date == sameDay);
+        Assert.True(dateCell.CanSelect);
+        Assert.Equal(3, dateCell.Count);
+        Assert.Equal(new[] { Make(3).Id, Make(2).Id, Make(1).Id, Make(4).Id }, ReadAllPages(vm));
+        vm.NextCatalystsPageCommand.Execute(null);
+        Assert.Equal(2, vm.UpcomingCatalystsOffset);
+        vm.SelectCatalystDayCommand.Execute(sameDay);
+        Assert.Equal(sameDay, vm.SelectedCatalystDay);
+        Assert.Equal(3, vm.UpcomingCatalystsTotalCount);
+        Assert.Equal(0, vm.UpcomingCatalystsOffset);
+        vm.NextCatalystsPageCommand.Execute(null);
+        Assert.Equal(Make(1).Id, Assert.Single(vm.UpcomingCatalysts).Note.Id);
+        Assert.False(vm.NextCatalystsPageCommand.CanExecute(null));
+
+        vm.SelectCatalystDayCommand.Execute(sameDay);
+        Assert.Null(vm.SelectedCatalystDay);
+        Assert.Equal(4, vm.UpcomingCatalystsTotalCount);
+        Assert.Equal(0, vm.UpcomingCatalystsOffset);
+        vm.SelectCatalystDayCommand.Execute(sameDay);
+        vm.ClearCatalystDayCommand.Execute(null);
+        Assert.Null(vm.SelectedCatalystDay);
+
+        vm.SelectCatalystDayCommand.Execute(sameDay);
+        vm.NextCatalystMonthCommand.Execute(null);
+        Assert.Equal(nextMonth, vm.CatalystCalendarMonth);
+        Assert.Null(vm.SelectedCatalystDay);
+        Assert.Equal(Make(5).Id, Assert.Single(vm.UpcomingCatalysts).Note.Id);
+        vm.PreviousCatalystMonthCommand.Execute(null);
+        Assert.Equal(month, vm.CatalystCalendarMonth);
+        Assert.Equal(4, vm.UpcomingCatalystsTotalCount);
+        vm.NextCatalystsPageCommand.Execute(null);
+        f.Settings.SetUpcomingCatalystsLimit(3);
+        Assert.Equal(0, vm.UpcomingCatalystsOffset);
+        Assert.Equal(3, vm.UpcomingCatalysts.Count);
+        if (useQueryService)
+        {
+            f.Query.Page = (_, _) => Task.FromResult(new NotePageResult(
+                new[] { Make(9) }, Array.Empty<Note>(), null, false, null, true));
+            vm.SearchText = "synthetic-truncation";
+            await vm.TriggerImmediateSearchAsync();
+            Assert.True(vm.IsSearchTruncated);
+            Assert.Equal(4, vm.UpcomingCatalystsTotalCount);
+            Assert.Equal(string.Empty, vm.CatalystReadStatus);
+        }
+        vm.IsCatalystCalendarOpen = false;
+        Assert.Equal(5, vm.UpcomingCatalystsTotalCount);
+        Assert.Equal(reads, f.Query.CatalystReads);
+    }
+
+    [Fact]
+    public async Task RetentionChangeClampsMonthRejectsOldDateAndDistinguishesEmptyFromUnavailable()
+    {
+        using var f = await Fixture.CreateAsync();
+        var vm = f.Timeline;
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        var currentMonth = new DateOnly(today.Year, today.Month, 1);
+        var from = currentMonth.AddMonths(1).AddDays(2);
+        vm.IsCatalystCalendarOpen = true;
+        vm.SelectCatalystDayCommand.Execute(today);
+
+        f.Settings.SetUpcomingCatalystsPastDaysRetention(from.DayNumber - today.DayNumber);
+        await vm.RefreshAsync();
+        Assert.Equal(new DateOnly(from.Year, from.Month, 1), vm.CatalystCalendarMonth);
+        Assert.Null(vm.SelectedCatalystDay);
+        Assert.False(vm.PreviousCatalystMonthCommand.CanExecute(null));
+        vm.PreviousCatalystMonthCommand.Execute(null);
+        Assert.Equal(from.Month, vm.CatalystCalendarMonth!.Value.Month);
+        Assert.True(vm.CatalystMonthContainsOutOfRetentionDays);
+        var unavailable = Assert.Single(vm.CatalystCalendarDays, c => c.Date == from.AddDays(-1));
+        Assert.False(unavailable.CanSelect);
+        Assert.Null(unavailable.Count);
+        vm.SelectCatalystDayCommand.Execute(unavailable.Date);
+        Assert.Null(vm.SelectedCatalystDay);
+        var valid = Assert.Single(vm.CatalystCalendarDays, c => c.Date == from);
+        Assert.True(valid.CanSelect);
+        Assert.Equal(0, valid.Count);
+        vm.SelectCatalystDayCommand.Execute(from);
+        Assert.Equal(from, vm.SelectedCatalystDay);
+        Assert.Equal(LocalizationManager.Instance["Note_CatalystsPage_EmptyCount"], vm.UpcomingCatalystsPageCount);
+
+        string en = unavailable.Description;
+        LocalizationManager.Instance.Initialize("ja");
+        var localized = Assert.Single(vm.CatalystCalendarDays, c => c.Date == from.AddDays(-1));
+        Assert.NotEqual(en, localized.Description);
+        Assert.Equal(LocalizationManager.Instance["Note_CatalystsCalendar_OutOfRetention"], localized.Description);
+        Assert.Equal(0, vm.UpcomingCatalystsOffset);
+        Assert.Equal(from, vm.SelectedCatalystDay);
+    }
+
+    [Theory]
+    [InlineData(2027, 28)]
+    [InlineData(2028, 29)]
+    public void MonthEndAndLeapDayAreInclusiveAtTheFrozenCutoff(int year, int end)
+    {
+        var today = new DateOnly(year, 3, 1);
+        var from = today.AddDays(-1);
+        var previous = new DateOnly(year, 2, 1);
+        var command = new CommunityToolkit.Mvvm.Input.RelayCommand<DateOnly?>(_ => { });
+        var cells = NoteTimelineViewModel.CreateCatalystCalendarDays(previous, from,
+            [Make(1, from.ToDateTime(TimeOnly.MinValue)), Make(2, from.AddDays(-1).ToDateTime(TimeOnly.MinValue))],
+             null, CultureInfo.InvariantCulture, command);
+        Assert.Equal(end, cells.Count(c => c.Date.HasValue));
+        var day = Assert.Single(cells, c => c.CanSelect);
+        Assert.Equal(new DateOnly(year, 2, end), day.Date);
+        Assert.Equal(1, day.Count);
+        Assert.All(cells.Where(c => c.Date < from), c => Assert.Null(c.Count));
+        Assert.Equal(new DateOnly(year, 3, 1), NoteTimelineViewModel.InitialCatalystMonth(today, from));
+    }
+
+
+    [Fact]
+    public async Task DisposeClearsLegacyCatalystSnapshotAndCannotBeRepopulatedByDelayedRefresh()
+    {
+        var dispatcher = new PublicationDispatcher();
+        using var f = await Fixture.CreateAsync(dispatcher: dispatcher);
+        await Seed(f, 8);
+        var vm = f.Timeline;
+        Assert.True(vm.HasConfirmedCatalystSnapshot);
+        Assert.NotEmpty(vm.UpcomingCatalysts);
+        vm.IsCatalystCalendarOpen = true;
+        Assert.NotEmpty(vm.CatalystCalendarDays);
+
+        dispatcher.HoldNextPublication = true;
+        var refresh = vm.OpenTrashCommand.ExecuteAsync(null);
+        await dispatcher.Queued.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        vm.Dispose();
+        Assert.False(vm.HasConfirmedCatalystSnapshot);
+        Assert.Empty(vm.UpcomingCatalysts);
+        Assert.Empty(vm.CatalystCalendarDays);
+        Assert.Equal(0, vm.UpcomingCatalystsTotalCount);
+        Assert.False(vm.HasNextCatalystsPage);
+        Assert.False(vm.HasPreviousCatalystsPage);
+        dispatcher.Release.SetResult();
+        await refresh.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(vm.HasConfirmedCatalystSnapshot);
+        Assert.Empty(vm.UpcomingCatalysts);
+        Assert.Empty(vm.CatalystCalendarDays);
+    }
 }

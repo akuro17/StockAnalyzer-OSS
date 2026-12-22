@@ -9,6 +9,7 @@ using StockAnalyzer.Avalonia.Utilities;
 using StockAnalyzer.Avalonia.Drawing;
 using StockAnalyzer.Core.Utilities;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Rendering;
 
 namespace StockAnalyzer.Avalonia.Views.Chart.Renderers;
 
@@ -59,8 +60,7 @@ public sealed class PointAndFigureRenderer : IChartRenderer, IDisposable
         // Calculate Pixel Height for 1:1 Aspect Ratio (Needed for Clipping logic)
         float sampleY1 = (float)t.ChartToScreen(new ChartPoint(DateTime.MinValue, snapshot.MinPrice)).Y + (float)chartArea.Top;
         float sampleY2 = (float)t.ChartToScreen(new ChartPoint(DateTime.MinValue, snapshot.MinPrice + boxSize)).Y + (float)chartArea.Top;
-        float boxPixelHeight = Math.Abs(sampleY1 - sampleY2);
-        if (boxPixelHeight <= 0.1f) boxPixelHeight = 1f; // Safety
+        float boxPixelHeight = PointAndFigurePrimaryGeometry.ClipExtension(sampleY1, sampleY2);
 
         // Clip canvas to chart area, but extend TOP and BOTTOM by one box height to prevent
         // clipping the highest/lowest box (works together with PnfPriceRangeCalculator's
@@ -71,95 +71,14 @@ public sealed class PointAndFigureRenderer : IChartRenderer, IDisposable
         // Column width from the X-axis transform (matches the vertical grid spacing)
         float adjustedColumnWidth = (float)t.ScaleX;
 
-        // Update paints with context colors
-        _xPaint.Color = config.PnfBullishColor.ToSkColor();
-        _oPaint.Color = config.PnfBearishColor.ToSkColor();
-
-        bool drawAsLines = adjustedColumnWidth <= 2f;
-        float lineStrokeWidth = Math.Max(1f, adjustedColumnWidth);
-
-        if (drawAsLines)
-        {
-            _xPaint.Style = SKPaintStyle.Stroke;
-            _xPaint.StrokeWidth = lineStrokeWidth;
-            _oPaint.Style = SKPaintStyle.Stroke;
-            _oPaint.StrokeWidth = lineStrokeWidth;
-        }
-
+        var target = new PnfTarget(canvas, _xPaint, _oPaint, t, (float)chartArea.Top);
         for (int i = 0; i < snapshot.Candles.Count; i++)
         {
             var col = snapshot.Candles[i];
             int absoluteIndex = snapshot.StartIndex + i;
-
-            // Generate X based on absolute column index
-            // ChartToScreen ALREADY returns the CENTER of the mapped index
             float centerX = (float)t.ChartToScreen(GenericCoordinateTransform.SafeIndexPoint(absoluteIndex)).X + (float)chartArea.Left;
-
-            // Column Range
-            decimal high = col.High;
-            decimal low = col.Low;
-
-            // Determine if X or O column
-            bool isUp = col.Close >= col.Open;
-
-            float yTopMost = (float)t.ChartToScreen(new ChartPoint(DateTime.MinValue, high + boxSize)).Y + (float)chartArea.Top;
-            float yBottomMost = (float)t.ChartToScreen(new ChartPoint(DateTime.MinValue, low)).Y + (float)chartArea.Top;
-
-            if (drawAsLines)
-            {
-                // Draw as a vertical line segment for extreme zoom out
-                SKPaint paint = isUp ? _xPaint : _oPaint;
-                canvas.DrawLine(centerX, yTopMost, centerX, yBottomMost, paint);
-            }
-            else
-            {
-                // Snap low and high to the nearest box size multiple to eliminate rounding errors
-                decimal snapLow = Math.Round(low / boxSize) * boxSize;
-                decimal snapHigh = Math.Round(high / boxSize) * boxSize;
-
-                // Calculate number of boxes strictly via snapped prices
-                int boxCount = Math.Max(1, (int)Math.Round((snapHigh - snapLow) / boxSize) + 1);
-
-                // X-radius from scaleX (column width), Y-radius from boxHeight (price scale)
-                // This ensures marks align with both vertical and horizontal grid lines
-                float columnHalfWidth = (float)t.ScaleX / 2f;
-
-                for (int j = 0; j < boxCount; j++)
-                {
-                    decimal price = snapLow + j * boxSize;
-
-                    // Get absolute Y coordinate for the exact center of the box
-                    float centerY = (float)t.ChartToScreen(new ChartPoint(DateTime.MinValue, price + boxSize / 2m)).Y + (float)chartArea.Top;
-
-                    float yTop = (float)t.ChartToScreen(new ChartPoint(DateTime.MinValue, price + boxSize)).Y + (float)chartArea.Top;
-                    float yBottom = (float)t.ChartToScreen(new ChartPoint(DateTime.MinValue, price)).Y + (float)chartArea.Top;
-                    float boxHeight = Math.Abs(yTop - yBottom);
-
-                    float radiusY = Math.Max(0.5f, boxHeight / 2f);
-                    float radiusX = Math.Max(0.5f, columnHalfWidth);
-
-                    // Dynamic stroke width based on smaller dimension
-                    float minDim = Math.Min(boxHeight, (float)t.ScaleX);
-                    float strokeWidth = Math.Clamp(minDim / 10f, 1f, 5f);
-
-                    _xPaint.StrokeWidth = strokeWidth;
-                    _oPaint.StrokeWidth = strokeWidth;
-
-                    if (isUp)
-                    {
-                        // Draw X - Use separate X/Y radii for proper grid alignment
-                        canvas.DrawLine(centerX - radiusX, centerY - radiusY, centerX + radiusX, centerY + radiusY, _xPaint);
-                        canvas.DrawLine(centerX + radiusX, centerY - radiusY, centerX - radiusX, centerY + radiusY, _xPaint);
-                    }
-                    else
-                    {
-                        // Draw O (Oval) - Expand slightly so tangent ovals eliminate white gaps
-                        float oRadiusX = radiusX + (strokeWidth / 4f);
-                        float oRadiusY = radiusY + (strokeWidth / 4f);
-                        canvas.DrawOval(centerX, centerY, oRadiusX, oRadiusY, _oPaint);
-                    }
-                }
-            }
+            PointAndFigurePrimaryGeometry.DrawColumn(target, col.Open, col.High, col.Low, col.Close,
+                boxSize, centerX, adjustedColumnWidth, config.PnfBullishColor, config.PnfBearishColor);
         }
 
         // --- STEP 4: Advanced Pattern Engine Integration ---
@@ -171,6 +90,31 @@ public sealed class PointAndFigureRenderer : IChartRenderer, IDisposable
         }
 
         canvas.Restore();
+    }
+
+    private readonly struct PnfTarget(SKCanvas canvas, SKPaint xPaint, SKPaint oPaint,
+        StockAnalyzer.Avalonia.Drawing.ICoordinateTransform transform, float top) : IPointAndFigureDrawingTarget
+    {
+        public float ProjectY(decimal price) => (float)transform.ChartToScreen(new ChartPoint(DateTime.MinValue, price)).Y + top;
+        private static void ApplyStroke(SKPaint paint, PointAndFigurePrimaryStroke stroke)
+        {
+            paint.Color = stroke.Color.ToSkColor();
+            paint.Style = stroke.OutlineOnly ? SKPaintStyle.Stroke : SKPaintStyle.Fill;
+            paint.IsAntialias = stroke.IsAntialias;
+            paint.StrokeWidth = stroke.Width;
+            paint.StrokeCap = stroke.SquareCap ? SKStrokeCap.Square : SKStrokeCap.Butt;
+        }
+        public void Segment(float x1, float y1, float x2, float y2, PointAndFigurePrimaryStroke stroke)
+        {
+            var paint = stroke.SquareCap ? xPaint : oPaint;
+            ApplyStroke(paint, stroke);
+            canvas.DrawLine(x1, y1, x2, y2, paint);
+        }
+        public void Oval(float x, float y, float radiusX, float radiusY, PointAndFigurePrimaryStroke stroke)
+        {
+            ApplyStroke(oPaint, stroke);
+            canvas.DrawOval(x, y, radiusX, radiusY, oPaint);
+        }
     }
 
     private void DrawBreakoutSignals(

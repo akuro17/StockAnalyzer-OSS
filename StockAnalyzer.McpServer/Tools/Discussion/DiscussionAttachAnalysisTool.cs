@@ -43,10 +43,7 @@ internal sealed class DiscussionAttachAnalysisTool : IMcpTool, IDynamicExecution
     public string Name => "sa_discussion_attach_analysis";
 
     public string Description =>
-        "Runs one read-only analysis tool on this server and stores its exact result in the discussion as a numbered context, so every participant discusses identical, hashed data. " +
-        "Use it for numbers instead of typing them from memory; other participants fetch the context with sa_discussion_get_analysis, and a post can refer to it with contextIds. " +
-        "The same tool, arguments and result are stored once (reused true). Execution tools, image tools and discussion tools are refused, and a result larger than maxContextBytes is refused, never cut. " +
-        "The call takes the single tool turn like any analysis and may take as long as a heavy tool; other participants can still read and post meanwhile.";
+        "Runs one read-only analysis tool and stores its exact hashed snapshot as a numbered discussion context (sa_discussion_get_analysis); identical calls reuse contexts. No execution/image/discussion tools. " + ToolJson.DocLink(Name);
 
     public bool IsHeavy => true;
 
@@ -81,13 +78,11 @@ internal sealed class DiscussionAttachAnalysisTool : IMcpTool, IDynamicExecution
     public string? ExampleArgumentsJson =>
         "{\"sessionId\":\"Sabcdef\",\"participantToken\":\"abcdef.AAAAAAAAAAAAAAAAAAAAAA\",\"tool\":\"sa_calculate_indicators\",\"arguments\":{\"symbol\":\"7203.T\"},\"analysisIntent\":\"TrendDetection\",\"note\":\"daily RSI\"}";
 
-    public string InputSchemaJson => ToolSchema.Object()
-        .String(DiscussionArgumentNames.SessionId, "The discussion.", required: true)
-        .String(DiscussionArgumentNames.ParticipantToken, "Your token from sa_discussion_join.", required: true)
-        .String(DiscussionArgumentNames.Tool, "The analysis tool to run, for example sa_calculate_indicators.", required: true)
-        .FreeObject(DiscussionArgumentNames.Arguments, "The arguments of that tool, as described by the tool itself (default: none).")
-        .String(DiscussionArgumentNames.AnalysisIntent, "[Recommended] Purpose or hypothesis of the analysis (e.g. TrendDetection, ReversalDetection, OverboughtOversold, MomentumAnalysis, DivergenceDetection, VolatilityAnalysis, SupportResistance, VolumeStructure, RelativeStrength, RegimeClassification, RiskAssessment).")
-        .String(DiscussionArgumentNames.Note, $"A short remark shown with the context (at most {DiscussionLimits.NoteMaxChars} characters).")
+    public string InputSchemaJson => DiscussionToolCalls.SessionSchema()
+        .String(DiscussionArgumentNames.Tool, "Analysis tool name (e.g. sa_calculate_indicators).", required: true)
+        .FreeObject(DiscussionArgumentNames.Arguments, "Target tool arguments (default {}).")
+        .String(DiscussionArgumentNames.AnalysisIntent, "[Recommended] Analysis purpose/hypothesis (e.g. TrendDetection, DivergenceDetection, SupportResistance, RiskAssessment).")
+        .String(DiscussionArgumentNames.Note, $"Short context note (max {DiscussionLimits.NoteMaxChars} chars).")
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

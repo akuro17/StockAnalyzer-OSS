@@ -364,6 +364,18 @@ public sealed class ResourceTests : IDisposable
         Assert.Equal(0, root.GetProperty("inFlightCount").GetInt32());
         Assert.Equal("healthy", root.GetProperty("turnState").GetString());
         Assert.False(root.GetProperty("degraded").GetBoolean());
+
+        JsonElement catalog = root.GetProperty("catalog");
+        Assert.False(catalog.GetProperty("progressiveDiscovery").GetBoolean());
+        Assert.Equal(new[] { "all" }, catalog.GetProperty("activeToolsets").EnumerateArray().Select(e => e.GetString()!).ToArray());
+        Assert.Empty(catalog.GetProperty("omittedReadOnlyProfiles").EnumerateArray());
+        JsonElement optIns = catalog.GetProperty("activeOptIns");
+        Assert.False(optIns.GetProperty("execution").GetBoolean());
+        Assert.False(optIns.GetProperty("discussion").GetBoolean());
+        Assert.False(optIns.GetProperty("notesWrite").GetBoolean());
+        Assert.False(optIns.GetProperty("portfolioWrite").GetBoolean());
+        Assert.False(optIns.GetProperty("chartExport").GetBoolean());
+        Assert.True(catalog.GetProperty("reconnectRequiredForDisabledFeatures").GetBoolean());
     }
 
     [Fact]

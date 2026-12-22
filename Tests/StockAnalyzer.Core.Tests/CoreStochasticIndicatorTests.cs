@@ -9,6 +9,36 @@ namespace StockAnalyzer.Core.Tests;
 
 public class CoreStochasticIndicatorTests
 {
+    [Fact]
+    public void FivePublishedSeries_KeepOrderEveryValueNullAndColourTarget()
+    {
+        var indicator = new CoreStochasticIndicator { KPeriod = 2, DPeriod = 2, Smooth = 2 };
+        // Fast %K after warmup: neutral 50, 100, 0, 50, 100 (K and D move independently).
+        var candles = CreateTestCandles(new[]
+        {
+            (10m,10m,10m,10m), (10m,10m,10m,10m), (10m,20m,10m,20m),
+            (10m,20m,10m,10m), (10m,20m,10m,15m), (10m,20m,10m,20m)
+        });
+        var result = indicator.Calculate(candles);
+        decimal?[] expectedK = [null, null, 75m, 50m, 25m, 75m];
+        decimal?[] expectedD = [null, null, null, 62.5m, 37.5m, 50m];
+        string[] keys = ["Main", "Slow %K", "Slow %D", "PercentK", "PercentD"];
+        Assert.Equal(keys, result.SeriesNames.ToArray());
+        foreach (string key in keys)
+            Assert.Equal(key is "Slow %D" or "PercentD" ? expectedD : expectedK, result.GetSeries(key).ToArray());
+
+        var colors = DefaultCoreIndicatorSettings.GetDefault().Single(i => i.TypeEnum == IndicatorType.Stoch).SeriesColors;
+        Assert.Collection(colors, k =>
+        {
+            Assert.Equal(("K", "%K", new IndicatorColor(255, 0, 172, 193)), (k.Name, k.DisplayName, k.Color));
+            Assert.Equal(new[] { "Main", "Slow %K" }, k.TargetSeries.ToArray());
+        }, v =>
+        {
+            Assert.Equal(("D", "%D", new IndicatorColor(255, 171, 71, 188)), (v.Name, v.DisplayName, v.Color));
+            Assert.Equal(new[] { "PercentD", "Slow %D" }, v.TargetSeries.ToArray());
+        });
+    }
+
     private static List<CoreCandleData> CreateTestCandles(IEnumerable<(decimal open, decimal high, decimal low, decimal close)> values)
     {
         var startDate = DateTime.Today;

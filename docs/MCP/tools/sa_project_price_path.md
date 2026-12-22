@@ -43,3 +43,18 @@ Generates multi-step mathematical price projection trajectories (ARIMA, FFT, SSA
 - `INSUFFICIENT_MARKET_DATA`: Not enough stored bars or overlapping dates to compute the result.
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
 - `SYMBOL_NOT_FOUND`: Symbol has no stored market data (or is unregistered when allowUnregistered is false).
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/lookbackBars/description`: Stored bars loaded up to endDate (1..10000).
+- `/inputSchema/properties/horizonBars/description`: Forward bars to project (1..100). Default 20.
+- `/inputSchema/properties/arimaP/description`: ARIMA p order (0..5). Default 1.
+- `/inputSchema/properties/arimaD/description`: ARIMA d differencing (0..2). Default 1.
+- `/inputSchema/properties/arimaQ/description`: ARIMA q order (0..5). Default 1.
+- `/inputSchema/properties/fftHarmonics/description`: FFT dominant harmonics (1..10). Default 3.
+- `/inputSchema/properties/ssaEmbeddingDimension/description`: SSA lag dimension (2..100). Default 20.
+- `/inputSchema/properties/ssaNumComponents/description`: SSA reconstructed components (1..20). Default 2.
+- `/inputSchema/properties/hmmStates/description`: HMM state count (2..3). Default 2.
+- `/inputSchema/properties/decimalPlaces/description`: Round value/lower/upper (0..10, output only). Default: unrounded.

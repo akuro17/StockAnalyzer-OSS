@@ -100,7 +100,7 @@ public static class DefaultCoreIndicatorSettings
                 Style = CoreLineStyle.Solid,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "Middle", DisplayName = "Middle Band", Color = IndicatorDefaultConstants.BollingerMiddleColor, TargetSeries = new List<string> { "Main" } },
+                    new SeriesColorConfig { Name = "Middle", DisplayName = "Middle Band", Color = IndicatorDefaultConstants.BollingerMiddleColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName } },
                     new SeriesColorConfig { Name = "Bands", DisplayName = "Bands (Upper/Lower)", Color = IndicatorDefaultConstants.BollingerBandsColor, TargetSeries = new List<string> { "Upper", "Lower" } }
                 }
             },
@@ -149,7 +149,7 @@ public static class DefaultCoreIndicatorSettings
                 Style = CoreLineStyle.Solid,
                  SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "Tenkan", DisplayName = "Tenkan-sen", Color = IndicatorDefaultConstants.IchimokuTenkanColor, TargetSeries = new List<string> { "Main" } },
+                    new SeriesColorConfig { Name = "Tenkan", DisplayName = "Tenkan-sen", Color = IndicatorDefaultConstants.IchimokuTenkanColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName } },
                     new SeriesColorConfig { Name = "Kijun", DisplayName = "Kijun-sen", Color = IndicatorDefaultConstants.IchimokuKijunColor, TargetSeries = new List<string> { CoreIchimokuIndicator.KijunSenSeriesName } },
                     new SeriesColorConfig { Name = "Chikou", DisplayName = "Chikou Span", Color = IndicatorDefaultConstants.IchimokuChikouColor, TargetSeries = new List<string> { CoreIchimokuIndicator.ChikouSpanSeriesName } },
                     new SeriesColorConfig { Name = "SenkouA", DisplayName = "Senkou Span A", Color = IndicatorDefaultConstants.IchimokuSenkouAColor, TargetSeries = new List<string> { CoreIchimokuIndicator.SenkouSpanASeriesName } },
@@ -197,7 +197,7 @@ public static class DefaultCoreIndicatorSettings
                 DownColor = IndicatorDefaultConstants.MacdHistogramDownColor,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "MACD", DisplayName = "MACD Line", Color = IndicatorDefaultConstants.MacdLineColor, TargetSeries = new List<string> { "Main" } },
+                    new SeriesColorConfig { Name = "MACD", DisplayName = "MACD Line", Color = IndicatorDefaultConstants.MacdLineColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName } },
                     new SeriesColorConfig { Name = "Signal", DisplayName = "Signal Line", Color = IndicatorDefaultConstants.MacdSignalColor, TargetSeries = new List<string> { "Signal" } },
                     new SeriesColorConfig { Name = "Histogram", DisplayName = "Histogram", Color = IndicatorDefaultConstants.MacdHistogramColor, TargetSeries = new List<string> { "Histogram" } }
                 }
@@ -216,8 +216,8 @@ public static class DefaultCoreIndicatorSettings
                 MaxValue = IndicatorDefaultConstants.StochMaxValue,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "K", DisplayName = "%K", Color = IndicatorDefaultConstants.StochKColor, TargetSeries = new List<string> { "Main", CoreStochasticIndicator.SlowKSeriesName } },
-                    new SeriesColorConfig { Name = "D", DisplayName = "%D", Color = IndicatorDefaultConstants.StochDColor, TargetSeries = new List<string> { "PercentD", CoreStochasticIndicator.SlowDSeriesName } }
+                    new SeriesColorConfig { Name = "K", DisplayName = "%K", Color = IndicatorDefaultConstants.StochKColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName, CoreStochasticIndicator.SlowKSeriesName } },
+                    new SeriesColorConfig { Name = "D", DisplayName = "%D", Color = IndicatorDefaultConstants.StochDColor, TargetSeries = new List<string> { nameof(CoreStochasticIndicator.PercentD), CoreStochasticIndicator.SlowDSeriesName } }
                 }
             },
             new CoreIndicatorSettings
@@ -255,7 +255,7 @@ public static class DefaultCoreIndicatorSettings
                 IsOverlay = true,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "MAMA", DisplayName = "MAMA", Color = IndicatorDefaultConstants.MesaMamaColor, TargetSeries = new List<string> { "Main" } },
+                    new SeriesColorConfig { Name = "MAMA", DisplayName = "MAMA", Color = IndicatorDefaultConstants.MesaMamaColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName } },
                     new SeriesColorConfig { Name = "FAMA", DisplayName = "FAMA", Color = IndicatorDefaultConstants.MesaFamaColor, TargetSeries = new List<string> { "Fama" } }
                 }
             },
@@ -523,7 +523,7 @@ public static class DefaultCoreIndicatorSettings
                 IsOverlay = false,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "PlusDI", DisplayName = "+DI", Color = IndicatorDefaultConstants.DmiPlusDiColor, TargetSeries = new List<string> { "PlusDI", "Main" } },
+                    new SeriesColorConfig { Name = "PlusDI", DisplayName = "+DI", Color = IndicatorDefaultConstants.DmiPlusDiColor, TargetSeries = new List<string> { "PlusDI", IndicatorResult.MainSeriesName } },
                     new SeriesColorConfig { Name = "MinusDI", DisplayName = "-DI", Color = IndicatorDefaultConstants.DmiMinusDiColor, TargetSeries = new List<string> { "MinusDI" } }
                 }
             },
@@ -657,7 +657,7 @@ public static class DefaultCoreIndicatorSettings
                 IsOverlay = true,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "Middle", DisplayName = "Middle Band", Color = IndicatorDefaultConstants.PrimeNumberBandsMiddleColor, TargetSeries = new List<string> { "Main" } },
+                    new SeriesColorConfig { Name = "Middle", DisplayName = "Middle Band", Color = IndicatorDefaultConstants.PrimeNumberBandsMiddleColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName } },
                     new SeriesColorConfig { Name = "Bands", DisplayName = "Bands (Upper/Lower)", Color = IndicatorDefaultConstants.PrimeNumberBandsBandsColor, TargetSeries = new List<string> { "Upper", "Lower" } }
                 }
             },
@@ -674,7 +674,7 @@ public static class DefaultCoreIndicatorSettings
                 IsOverlay = false,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "Period", DisplayName = "FFT Cycle", Color = IndicatorDefaultConstants.FftCycleColor, TargetSeries = new List<string> { "Main" } },
+                    new SeriesColorConfig { Name = "Period", DisplayName = "FFT Cycle", Color = IndicatorDefaultConstants.FftCycleColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName } },
                     new SeriesColorConfig { Name = "Strength", DisplayName = "FFT Cycle Strength", Color = IndicatorDefaultConstants.FftCycleStrengthColor, TargetSeries = new List<string> { "CycleStrength" } },
                     new SeriesColorConfig { Name = "Oscillator", DisplayName = "FFT Cycle Oscillator", Color = IndicatorDefaultConstants.FftCycleOscillatorColor, TargetSeries = new List<string> { "Oscillator" } }
                 }
@@ -718,7 +718,7 @@ public static class DefaultCoreIndicatorSettings
                 IsOverlay = true,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "Amplitude", DisplayName = "IFFT Instantaneous Amplitude", Color = IndicatorDefaultConstants.IfftInstantaneousAmplitudeColor, TargetSeries = new List<string> { "Main" } }
+                    new SeriesColorConfig { Name = "Amplitude", DisplayName = "IFFT Instantaneous Amplitude", Color = IndicatorDefaultConstants.IfftInstantaneousAmplitudeColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName } }
                 }
             },
             new CoreIndicatorSettings
@@ -734,7 +734,7 @@ public static class DefaultCoreIndicatorSettings
                 IsOverlay = false,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "AmplitudeRatio", DisplayName = "Polar Amplitude Ratio", Color = IndicatorDefaultConstants.PolarAmplitudeRatioColor, TargetSeries = new List<string> { "Main" } }
+                    new SeriesColorConfig { Name = "AmplitudeRatio", DisplayName = "Polar Amplitude Ratio", Color = IndicatorDefaultConstants.PolarAmplitudeRatioColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName } }
                 }
             },
             new CoreIndicatorSettings
@@ -776,7 +776,7 @@ public static class DefaultCoreIndicatorSettings
                 IsOverlay = false,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "CycleAngularFrequency", DisplayName = "Polar Cycle Angular Frequency", Color = IndicatorDefaultConstants.PolarCycleAngularFrequencyColor, TargetSeries = new List<string> { "Main" } },
+                    new SeriesColorConfig { Name = "CycleAngularFrequency", DisplayName = "Polar Cycle Angular Frequency", Color = IndicatorDefaultConstants.PolarCycleAngularFrequencyColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName } },
                     new SeriesColorConfig { Name = "PhaseAngularVelocity", DisplayName = "Phase Angular Velocity", Color = IndicatorDefaultConstants.PolarPhaseAngularVelocityColor, TargetSeries = new List<string> { "PhaseAngularVelocity" } },
                     new SeriesColorConfig { Name = "PhaseFrequencyError", DisplayName = "Phase Frequency Error", Color = IndicatorDefaultConstants.PolarPhaseFrequencyErrorColor, TargetSeries = new List<string> { "PhaseFrequencyError" } }
                 }
@@ -794,7 +794,7 @@ public static class DefaultCoreIndicatorSettings
                 IsOverlay = false,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "Main", DisplayName = "IFFT Band-Pass Filter", Color = IndicatorDefaultConstants.IfftBandPassFilterColor, TargetSeries = new List<string> { "Main" } }
+                    new SeriesColorConfig { Name = IndicatorResult.MainSeriesName, DisplayName = "IFFT Band-Pass Filter", Color = IndicatorDefaultConstants.IfftBandPassFilterColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName } }
                 }
             },
             new CoreIndicatorSettings
@@ -811,7 +811,7 @@ public static class DefaultCoreIndicatorSettings
                 MaxValue = IndicatorDefaultConstants.RsiMaxValue,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "Main", DisplayName = "Adaptive RSI", Color = IndicatorDefaultConstants.AdaptiveRsiColor, TargetSeries = new List<string> { "Main" } },
+                    new SeriesColorConfig { Name = IndicatorResult.MainSeriesName, DisplayName = "Adaptive RSI", Color = IndicatorDefaultConstants.AdaptiveRsiColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName } },
                     new SeriesColorConfig { Name = "DominantPeriod", DisplayName = "Dominant Period", Color = IndicatorDefaultConstants.AdaptiveRsiDominantPeriodColor, TargetSeries = new List<string> { "DominantPeriod" } }
                 }
             },
@@ -828,7 +828,7 @@ public static class DefaultCoreIndicatorSettings
                 IsOverlay = false,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "DominantCycle", DisplayName = "Hilbert Dominant Cycle", Color = IndicatorDefaultConstants.HilbertTransformColor, TargetSeries = new List<string> { "Main" } },
+                    new SeriesColorConfig { Name = "DominantCycle", DisplayName = "Hilbert Dominant Cycle", Color = IndicatorDefaultConstants.HilbertTransformColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName } },
                     new SeriesColorConfig { Name = "InPhase", DisplayName = "In-Phase (I)", Color = IndicatorDefaultConstants.HilbertTransformInPhaseColor, TargetSeries = new List<string> { "InPhase" } },
                     new SeriesColorConfig { Name = "Quadrature", DisplayName = "Quadrature (Q)", Color = IndicatorDefaultConstants.HilbertTransformQuadratureColor, TargetSeries = new List<string> { "Quadrature" } }
                 }
@@ -848,7 +848,7 @@ public static class DefaultCoreIndicatorSettings
                 MaxValue = IndicatorDefaultConstants.HilbertSineMaxValue,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "Sine", DisplayName = "Sine", Color = IndicatorDefaultConstants.HilbertSineColor, TargetSeries = new List<string> { "Sine", "Main" } },
+                    new SeriesColorConfig { Name = "Sine", DisplayName = "Sine", Color = IndicatorDefaultConstants.HilbertSineColor, TargetSeries = new List<string> { "Sine", IndicatorResult.MainSeriesName } },
                     new SeriesColorConfig { Name = "LeadSine", DisplayName = "Lead Sine", Color = IndicatorDefaultConstants.HilbertLeadSineColor, TargetSeries = new List<string> { "LeadSine" } }
                 }
             },
@@ -865,7 +865,7 @@ public static class DefaultCoreIndicatorSettings
                 IsOverlay = true,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "Trendline", DisplayName = "Trendline", Color = IndicatorDefaultConstants.HilbertTrendlineColor, TargetSeries = new List<string> { "Main" } }
+                    new SeriesColorConfig { Name = "Trendline", DisplayName = "Trendline", Color = IndicatorDefaultConstants.HilbertTrendlineColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName } }
                 }
             },
             new CoreIndicatorSettings
@@ -883,7 +883,7 @@ public static class DefaultCoreIndicatorSettings
                 MaxValue = IndicatorDefaultConstants.HilbertTrendModeMaxValue,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "Mode", DisplayName = "Trend Mode", Color = IndicatorDefaultConstants.HilbertTrendModeColor, TargetSeries = new List<string> { "Main" } }
+                    new SeriesColorConfig { Name = "Mode", DisplayName = "Trend Mode", Color = IndicatorDefaultConstants.HilbertTrendModeColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName } }
                 }
             },
             // Indicators whose Configure() accepts a dedicated multi-field parameter that is NOT resolvable
@@ -1019,7 +1019,7 @@ public static class DefaultCoreIndicatorSettings
                 IsOverlay = true,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "Center", DisplayName = "Center Line", Color = IndicatorDefaultConstants.SsaResidualBandCenterColor, TargetSeries = new List<string> { "Main", "Center" } },
+                    new SeriesColorConfig { Name = "Center", DisplayName = "Center Line", Color = IndicatorDefaultConstants.SsaResidualBandCenterColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName, "Center" } },
                     new SeriesColorConfig { Name = "Bands", DisplayName = "Bands (Upper/Lower)", Color = IndicatorDefaultConstants.SsaResidualBandBandsColor, TargetSeries = new List<string> { "Upper", "Lower" } }
                 }
             },
@@ -1040,7 +1040,7 @@ public static class DefaultCoreIndicatorSettings
                 IsOverlay = false,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "Cycle", DisplayName = "Dominant Cycle", Color = IndicatorDefaultConstants.SsaCycleColor, TargetSeries = new List<string> { "Main", "Cycle" } },
+                    new SeriesColorConfig { Name = "Cycle", DisplayName = "Dominant Cycle", Color = IndicatorDefaultConstants.SsaCycleColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName, "Cycle" } },
                     new SeriesColorConfig { Name = "InPhase", DisplayName = "In-Phase (I)", Color = IndicatorDefaultConstants.SsaCycleInPhaseColor, TargetSeries = new List<string> { "InPhase" } },
                     new SeriesColorConfig { Name = "Quadrature", DisplayName = "Quadrature (Q)", Color = IndicatorDefaultConstants.SsaCycleQuadratureColor, TargetSeries = new List<string> { "Quadrature" } },
                     new SeriesColorConfig { Name = "Phase", DisplayName = "Instantaneous Phase", Color = IndicatorDefaultConstants.SsaCyclePhaseColor, TargetSeries = new List<string> { "Phase" } }
@@ -1085,7 +1085,7 @@ public static class DefaultCoreIndicatorSettings
                 IsOverlay = false,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "Momentum", DisplayName = "Momentum Histogram", Color = IndicatorDefaultConstants.SsaSqueezeMomentumUpColor, TargetSeries = new List<string> { "Main", "Momentum" } },
+                    new SeriesColorConfig { Name = "Momentum", DisplayName = "Momentum Histogram", Color = IndicatorDefaultConstants.SsaSqueezeMomentumUpColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName, "Momentum" } },
                     new SeriesColorConfig { Name = "Squeeze", DisplayName = "Squeeze Status", Color = IndicatorDefaultConstants.SsaSqueezeOnColor, TargetSeries = new List<string> { "SqueezeStatus" } },
                     new SeriesColorConfig { Name = "Ratio", DisplayName = "Squeeze Ratio", Color = IndicatorDefaultConstants.Gray, TargetSeries = new List<string> { "SqueezeRatio" } }
                 }
@@ -1111,7 +1111,7 @@ public static class DefaultCoreIndicatorSettings
                 MaxValue = 40.0m,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "SNR", DisplayName = "SNR (dB)", Color = IndicatorDefaultConstants.SsaSnrColor, TargetSeries = new List<string> { "Main", "SNR_dB" } },
+                    new SeriesColorConfig { Name = "SNR", DisplayName = "SNR (dB)", Color = IndicatorDefaultConstants.SsaSnrColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName, "SNR_dB" } },
                     new SeriesColorConfig { Name = "Purity", DisplayName = "Signal Purity (%)", Color = IndicatorDefaultConstants.SsaSnrPurityColor, TargetSeries = new List<string> { "SignalPurity" } },
                     new SeriesColorConfig { Name = "ThresholdHigh", DisplayName = "High Threshold", Color = IndicatorDefaultConstants.SsaSnrThresholdHighColor, TargetSeries = new List<string> { "ThresholdHigh" } },
                     new SeriesColorConfig { Name = "ThresholdLow", DisplayName = "Low Threshold", Color = IndicatorDefaultConstants.SsaSnrThresholdLowColor, TargetSeries = new List<string> { "ThresholdLow" } }
@@ -1141,7 +1141,7 @@ public static class DefaultCoreIndicatorSettings
                 MaxValue = 5.0m,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "ZScore", DisplayName = "Z-Score (σ)", Color = IndicatorDefaultConstants.SsaAnomalyZScoreColor, TargetSeries = new List<string> { "Main", "ZScore" } },
+                    new SeriesColorConfig { Name = "ZScore", DisplayName = "Z-Score (σ)", Color = IndicatorDefaultConstants.SsaAnomalyZScoreColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName, "ZScore" } },
                     new SeriesColorConfig { Name = "AnomalyState", DisplayName = "Anomaly State", Color = IndicatorDefaultConstants.SsaAnomalyBullishColor, TargetSeries = new List<string> { "AnomalyState" } },
                     new SeriesColorConfig { Name = "EnterThreshold", DisplayName = "Enter Threshold", Color = IndicatorDefaultConstants.SsaAnomalyThresholdColor, TargetSeries = new List<string> { "EnterThreshold", "ThresholdEnter" } },
                     new SeriesColorConfig { Name = "ExitThreshold", DisplayName = "Exit Threshold", Color = IndicatorDefaultConstants.SsaAnomalyThresholdColor, TargetSeries = new List<string> { "ExitThreshold", "ThresholdExit" } }
@@ -1240,7 +1240,7 @@ public static class DefaultCoreIndicatorSettings
                 DownColor = IndicatorDefaultConstants.ClothoidOscillatorHistDownColor,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "ClothoidOscillator", DisplayName = "Curvature Rate", Color = IndicatorDefaultConstants.ClothoidOscillatorColor, TargetSeries = new List<string> { "Main" } },
+                    new SeriesColorConfig { Name = "ClothoidOscillator", DisplayName = "Curvature Rate", Color = IndicatorDefaultConstants.ClothoidOscillatorColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName } },
                     new SeriesColorConfig { Name = "Signal", DisplayName = "Signal Line", Color = IndicatorDefaultConstants.ClothoidOscillatorSignalColor, TargetSeries = new List<string> { "Signal" } },
                     new SeriesColorConfig { Name = "Histogram", DisplayName = "Histogram", Color = IndicatorDefaultConstants.ClothoidOscillatorHistColor, TargetSeries = new List<string> { "Histogram" } }
                 }
@@ -1271,7 +1271,7 @@ public static class DefaultCoreIndicatorSettings
                 IncludeZeroBaseline = true,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "CrossCorrelation", DisplayName = "Correlation", Color = IndicatorDefaultConstants.CrossCorrelationColor, TargetSeries = new List<string> { "Main" } }
+                    new SeriesColorConfig { Name = "CrossCorrelation", DisplayName = "Correlation", Color = IndicatorDefaultConstants.CrossCorrelationColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName } }
                 }
             },
             new CoreIndicatorSettings
@@ -1287,7 +1287,7 @@ public static class DefaultCoreIndicatorSettings
                 IncludeZeroBaseline = true,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "Values", DisplayName = "Beta", Color = IndicatorDefaultConstants.RollingBetaColor, TargetSeries = new List<string> { "Main" } },
+                    new SeriesColorConfig { Name = "Values", DisplayName = "Beta", Color = IndicatorDefaultConstants.RollingBetaColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName } },
                     new SeriesColorConfig { Name = "RollingCorrelation", DisplayName = "Correlation", Color = IndicatorDefaultConstants.RollingBetaCorrelationColor, TargetSeries = new List<string> { "RollingCorrelation" } }
                 }
             },
@@ -1304,7 +1304,7 @@ public static class DefaultCoreIndicatorSettings
                 IncludeZeroBaseline = true,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "Values", DisplayName = "Alpha", Color = IndicatorDefaultConstants.RollingAlphaColor, TargetSeries = new List<string> { "Main" } }
+                    new SeriesColorConfig { Name = "Values", DisplayName = "Alpha", Color = IndicatorDefaultConstants.RollingAlphaColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName } }
                 }
             },
             new CoreIndicatorSettings
@@ -1319,7 +1319,7 @@ public static class DefaultCoreIndicatorSettings
                 IsOverlay = false,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "Ratio", DisplayName = "Ratiocator", Color = IndicatorDefaultConstants.RatiocatorColor, TargetSeries = new List<string> { "Main" } },
+                    new SeriesColorConfig { Name = "Ratio", DisplayName = "Ratiocator", Color = IndicatorDefaultConstants.RatiocatorColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName } },
                     new SeriesColorConfig { Name = "Signal", DisplayName = "Signal (EMA)", Color = IndicatorDefaultConstants.RatiocatorSignalColor, TargetSeries = new List<string> { "Signal" } }
                 }
             },
@@ -1338,7 +1338,7 @@ public static class DefaultCoreIndicatorSettings
                 IncludeZeroBaseline = true,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "Values", DisplayName = "R²", Color = IndicatorDefaultConstants.RollingRSquaredColor, TargetSeries = new List<string> { "Main" } }
+                    new SeriesColorConfig { Name = "Values", DisplayName = "R²", Color = IndicatorDefaultConstants.RollingRSquaredColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName } }
                 }
             },
             new CoreIndicatorSettings
@@ -1354,7 +1354,7 @@ public static class DefaultCoreIndicatorSettings
                 IncludeZeroBaseline = true,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "Values", DisplayName = "Spread", Color = IndicatorDefaultConstants.CointegrationSpreadColor, TargetSeries = new List<string> { "Main" } },
+                    new SeriesColorConfig { Name = "Values", DisplayName = "Spread", Color = IndicatorDefaultConstants.CointegrationSpreadColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName } },
                     new SeriesColorConfig { Name = CoreCointegrationSpreadIndicator.ZScoreSeriesName, DisplayName = "Z-Score", Color = IndicatorDefaultConstants.CointegrationSpreadZScoreColor, TargetSeries = new List<string> { CoreCointegrationSpreadIndicator.ZScoreSeriesName } },
                     new SeriesColorConfig { Name = CoreCointegrationSpreadIndicator.HedgeRatioSeriesName, DisplayName = "Hedge Ratio (β)", Color = IndicatorDefaultConstants.CointegrationSpreadHedgeRatioColor, TargetSeries = new List<string> { CoreCointegrationSpreadIndicator.HedgeRatioSeriesName } },
                     new SeriesColorConfig { Name = CoreCointegrationSpreadIndicator.ADFStatisticSeriesName, DisplayName = "ADF Statistic (τ)", Color = IndicatorDefaultConstants.CointegrationSpreadAdfColor, TargetSeries = new List<string> { CoreCointegrationSpreadIndicator.ADFStatisticSeriesName } }
@@ -1372,7 +1372,7 @@ public static class DefaultCoreIndicatorSettings
                 IsOverlay = false,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "Values", DisplayName = "Pair Ratio (A/B)", Color = IndicatorDefaultConstants.PairRatioColor, TargetSeries = new List<string> { "Main" } }
+                    new SeriesColorConfig { Name = "Values", DisplayName = "Pair Ratio (A/B)", Color = IndicatorDefaultConstants.PairRatioColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName } }
                 }
             },
             new CoreIndicatorSettings
@@ -1388,7 +1388,7 @@ public static class DefaultCoreIndicatorSettings
                 IncludeZeroBaseline = true,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "Values", DisplayName = "Pair Spread (A-B)", Color = IndicatorDefaultConstants.PairSpreadColor, TargetSeries = new List<string> { "Main" } }
+                    new SeriesColorConfig { Name = "Values", DisplayName = "Pair Spread (A-B)", Color = IndicatorDefaultConstants.PairSpreadColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName } }
                 }
             },
             new CoreIndicatorSettings
@@ -1420,7 +1420,7 @@ public static class DefaultCoreIndicatorSettings
                 IsOverlay = true,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "Pivot", DisplayName = "Pivot (P)", Color = IndicatorDefaultConstants.ClassicPivotPointsPivotColor, TargetSeries = new List<string> { "Main" } },
+                    new SeriesColorConfig { Name = "Pivot", DisplayName = "Pivot (P)", Color = IndicatorDefaultConstants.ClassicPivotPointsPivotColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName } },
                     new SeriesColorConfig { Name = CoreClassicPivotPointsIndicator.R1SeriesName, DisplayName = "Resistance 1 (R1)", Color = IndicatorDefaultConstants.ClassicPivotPointsR1Color, TargetSeries = new List<string> { CoreClassicPivotPointsIndicator.R1SeriesName } },
                     new SeriesColorConfig { Name = CoreClassicPivotPointsIndicator.R2SeriesName, DisplayName = "Resistance 2 (R2)", Color = IndicatorDefaultConstants.ClassicPivotPointsR2Color, TargetSeries = new List<string> { CoreClassicPivotPointsIndicator.R2SeriesName } },
                     new SeriesColorConfig { Name = CoreClassicPivotPointsIndicator.R3SeriesName, DisplayName = "Resistance 3 (R3)", Color = IndicatorDefaultConstants.ClassicPivotPointsR3Color, TargetSeries = new List<string> { CoreClassicPivotPointsIndicator.R3SeriesName } },
@@ -1489,7 +1489,7 @@ public static class DefaultCoreIndicatorSettings
                 IncludeZeroBaseline = true,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "CrossTickerDtw", DisplayName = "Cross-Ticker DTW", Color = IndicatorDefaultConstants.CrossTickerDtwColor, TargetSeries = new List<string> { "Main" } }
+                    new SeriesColorConfig { Name = "CrossTickerDtw", DisplayName = "Cross-Ticker DTW", Color = IndicatorDefaultConstants.CrossTickerDtwColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName } }
                 }
             },
             new CoreIndicatorSettings
@@ -1507,7 +1507,7 @@ public static class DefaultCoreIndicatorSettings
                 IncludeZeroBaseline = true,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "PACF", DisplayName = "PACF", Color = IndicatorDefaultConstants.PacfColor, TargetSeries = new List<string> { "Main" } },
+                    new SeriesColorConfig { Name = "PACF", DisplayName = "PACF", Color = IndicatorDefaultConstants.PacfColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName } },
                     new SeriesColorConfig { Name = "ConfidenceBand", DisplayName = "95% Confidence Band", Color = IndicatorDefaultConstants.PacfConfidenceBandColor, TargetSeries = new List<string> { "UpperConfidenceBand", "LowerConfidenceBand" } }
                 }
             },
@@ -1526,7 +1526,7 @@ public static class DefaultCoreIndicatorSettings
                 IncludeZeroBaseline = true,
                 SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>
                 {
-                    new SeriesColorConfig { Name = "RankCorrelation", DisplayName = "Rank Correlation", Color = IndicatorDefaultConstants.RankCorrelationColor, TargetSeries = new List<string> { "Main" } }
+                    new SeriesColorConfig { Name = "RankCorrelation", DisplayName = "Rank Correlation", Color = IndicatorDefaultConstants.RankCorrelationColor, TargetSeries = new List<string> { IndicatorResult.MainSeriesName } }
                 }
             },
             new CoreIndicatorSettings

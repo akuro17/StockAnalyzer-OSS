@@ -33,4 +33,10 @@ public interface ITimeFrameManager
     /// </summary>
     /// <param name="symbol">Optional symbol to invalidate. Null clears everything.</param>
     void InvalidateCache(string? symbol = null);
+
+    /// <summary>
+    /// Invalidates cached data using an explicit <see cref="SymbolLookupSnapshot"/> so registered multi-hyphen
+    /// tickers are not misclassified as synthetic expressions during cache eviction.
+    /// </summary>
+    void InvalidateCache(string? symbol, SymbolLookupSnapshot? snapshot) => InvalidateCache(symbol);
 }

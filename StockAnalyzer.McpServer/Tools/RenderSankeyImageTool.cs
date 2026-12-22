@@ -99,14 +99,14 @@ internal sealed class RenderSankeyImageTool : IMcpImageTool
         {
             ToolSchema nodeSchema = ToolSchema.Object()
                 .String("id", "Unique node identifier (1..128 chars, no leading/trailing whitespace).", required: true)
-                .String("label", "Optional display label (Unicode/CJK allowed, <=128 chars; defaults to id).")
-                .String("color", "Optional hex color (#RRGGBB or #AARRGGBB, alpha != 0). Ignored with warning in AiRecognitionV1.");
+                .String("label", "Display label (Unicode/CJK allowed, <=128 chars; defaults to id).")
+                .String("color", "Hex color (#RRGGBB or #AARRGGBB, alpha != 0). Ignored with warning in AiRecognitionV1.");
 
             ToolSchema linkSchema = ToolSchema.Object()
                 .String("source", "Source node id.", required: true)
                 .String("target", "Target node id (must differ from source).", required: true)
                 .Number("value", "Positive flow weight (<=1e12, step 1e-6).", required: true)
-                .String("color", "Optional hex color (#RRGGBB or #AARRGGBB, alpha != 0). Ignored with warning in AiRecognitionV1.");
+                .String("color", "Hex color (#RRGGBB or #AARRGGBB, alpha != 0). Ignored with warning in AiRecognitionV1.");
 
             ToolSchema measureSchema = ToolSchema.Object()
                 .String("kind", "Measure category.", allowedValues: Enum.GetNames<SankeyMeasureKind>())
@@ -117,21 +117,21 @@ internal sealed class RenderSankeyImageTool : IMcpImageTool
             return ToolSchema.Object()
                 .ObjectArray(NodesArgument, $"Unique nodes (2..{SankeyConstants.MaxNodes}); every node must appear in at least one link.", nodeSchema, required: true, minItems: 2)
                 .ObjectArray(LinksArgument, $"Directed positive-weight links (1..{SankeyConstants.MaxEdges}).", linkSchema, required: true, minItems: 1)
-                .NestedObject(MeasureArgument, "Optional flow unit and provenance metadata.", measureSchema)
+                .NestedObject(MeasureArgument, "Flow unit and provenance metadata.", measureSchema)
                 .String(DuplicateLinkPolicyArgument, "How to handle duplicate (source, target) pairs. Default 'reject'.", allowedValues: DuplicateLinkPolicies)
                 .String(StyleArgument, $"Render style. Default '{AiChartImageStyle.Name}'.", allowedValues: Styles)
                 .String(ThemeModeArgument, $"Theme mode for '{ChartRenderProfile.UserSettingsStyleName}' only (mutually exclusive with opaque background).", allowedValues: ThemeModes)
                 .String(BackgroundArgument, $"Background mode ('Transparent' requires '{ChartRenderProfile.UserSettingsStyleName}').", allowedValues: Backgrounds)
                 .Boolean(IncludeHeaderArgument, $"Show 52px header band ('{ChartRenderProfile.UserSettingsStyleName}' only; default true there, false in '{AiChartImageStyle.Name}').")
-                .String(TitleArgument, "Optional header title (<=128 chars; allowed only when effective includeHeader is true).")
+                .String(TitleArgument, "Header title (<=128 chars; allowed only when effective includeHeader is true).")
                 .Integer(WidthArgument, $"Image width in pixels (default {_limits.DefaultChartImageWidth}).", defaultValue: _limits.DefaultChartImageWidth, minimum: AiChartImageStyle.MinImageWidthPx, maximum: _limits.MaxChartImageWidth)
                 .Integer(HeightArgument, $"Image height in pixels (default {_limits.DefaultChartImageHeight}).", defaultValue: _limits.DefaultChartImageHeight, minimum: AiChartImageStyle.MinImageHeightPx, maximum: _limits.MaxChartImageHeight)
-                .Number(AspectRatioArgument, "Optional Width 100 : Height R aspect ratio (specify exactly one of width or height).")
+                .Number(AspectRatioArgument, "Width 100 : Height R aspect ratio (specify exactly one of width or height).")
                 .Boolean(ShowValuesArgument, "Append formatted node capacities to labels. Default true.")
                 .Boolean(IncludeCoordinatesArgument, "Include nodes/links layout coordinates in JSON. Default false.")
                 .Number(NodeWidthPxArgument, "Node rectangle width in px (default 20, range 4..64).", minimum: (decimal)MinNodeWidthPx, maximum: (decimal)MaxNodeWidthPx)
                 .Number(NodePaddingPxArgument, "Vertical gap between nodes in the same layer in px (default 8, range 0..64).", minimum: (decimal)MinNodePaddingPx, maximum: (decimal)MaxNodePaddingPx)
-                .Number(MinVisibleBandWidthPxArgument, "Minimum visual thickness for micro-flow bands clamped inside node bounds (default 1, range 0..8).", minimum: (decimal)MinVisibleBandWidthMinPx, maximum: (decimal)MinVisibleBandWidthMaxPx)
+                .Number(MinVisibleBandWidthPxArgument, "Minimum micro-flow band thickness, clamped inside node bounds.", minimum: (decimal)MinVisibleBandWidthMinPx, maximum: (decimal)MinVisibleBandWidthMaxPx)
                 .String(LinkColorModeArgument, "Default ribbon color mode when no link color override applies. Default 'source'.", allowedValues: LinkColorModes)
                 .Build();
         }

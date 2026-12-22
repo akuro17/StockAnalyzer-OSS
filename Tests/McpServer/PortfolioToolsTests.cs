@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;
 using StockAnalyzer.Core.Common;
@@ -13,6 +14,7 @@ using StockAnalyzer.Core.Tests.TestHelpers;
 using StockAnalyzer.McpServer;
 using StockAnalyzer.McpServer.Limits;
 using StockAnalyzer.McpServer.Protocol;
+using StockAnalyzer.McpServer.Tools;
 using StockAnalyzer.TestSupport;
 
 namespace StockAnalyzer.Tests.McpServer;
@@ -577,6 +579,202 @@ public sealed class PortfolioToolsTests : IDisposable
             McpServerComposition.Create(new ConfigurationBuilder().AddInMemoryCollection(values).Build(), new LogSink(new StringWriter())));
 
         Assert.Contains(fullKey, error.Message);
+    }
+
+
+    [Theory]
+    [InlineData(false, "\"cad\":{\"Symbol\":\"CADUSD=X\"},\"CAD\":{\"Direction\":\"UsdPerCurrency\"}", "CAD")]
+    [InlineData(true, "\"CAD\":{\"Symbol\":\"CADUSD=X\"},\"CAD\":{\"Direction\":\"UsdPerCurrency\"}", "CAD")]
+    [InlineData(true, "\"CAD \":{\"Symbol\":\"CADUSD=X\"}", "CAD ")]
+    [InlineData(false, "\"CΑD\":{\"Symbol\":\"CADUSD=X\"}", "CΑD")]
+    [InlineData(false, "\"1CD\":{\"Symbol\":\"CADUSD=X\"}", "1CD")]
+    [InlineData(true, "\"jpy\":{\"Symbol\":\"JPY=X\"}", "jpy")]
+    [InlineData(false, "\"EUR\":{\"Symbol\":\"EURUSD=X\"}", "EUR")]
+    [InlineData(false, "\"usd\":{\"Symbol\":\"USD=X\"}", "usd")]
+    public void AdditionalMarketSettings_ProviderDuplicateOrInvalidKeyNamesPath(bool userSource, string entries, string key)
+    {
+        string app = Path.Combine(_portfolioRoot, McpServerComposition.ConfigurationFileName);
+        string user = Path.Combine(_portfolioRoot, McpServerSettings.UserConfigFileName);
+        // BOM and comments use the standard JSON provider's accepted format.
+        File.WriteAllText(userSource ? user : app, FxConfig(entries), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+        var error = Assert.Throws<PortfolioMarketRateSettingsException>(() =>
+            McpServerComposition.LoadConfiguration(_portfolioRoot, user));
+        Assert.Contains($"{PortfolioMarketRateSettings.SectionName}:AdditionalPairs:{key}", error.Message);
+        Assert.Contains(Path.GetFileName(userSource ? user : app), error.Message);
+    }
+
+    private static string FxConfig(string entries)
+        => "{\"AiIntegration\":{\"PortfolioMarketRates\":{\"AdditionalPairs\":{/*named pairs*/" + entries + "}}}}";
+
+    [Fact]
+    public void AdditionalMarketSettings_OverlayIsPerFieldAndEffectiveValuesAreValidated()
+    {
+        string app = Path.Combine(_portfolioRoot, McpServerComposition.ConfigurationFileName);
+        string user = Path.Combine(_portfolioRoot, McpServerSettings.UserConfigFileName);
+        File.WriteAllText(app, FxConfig("""
+            "cad":{"Symbol":"A+B","Direction":"UsdPerCurrency"},"GBP":{"Symbol":"GBPUSD=X"}
+            """));
+        File.WriteAllText(user, FxConfig("""
+            "CAD":{"Symbol":"cadusd=x"},"gbp":{"Direction":"UsdPerCurrency"}
+            """));
+        var configuration = McpServerComposition.LoadConfiguration(_portfolioRoot, user);
+        using var accepted = McpServerComposition.Create(configuration, new LogSink(new StringWriter()));
+        Assert.Equal("cadusd=x", configuration["AiIntegration:PortfolioMarketRates:AdditionalPairs:CAD:Symbol"]);
+        Assert.Equal("UsdPerCurrency", configuration["AiIntegration:PortfolioMarketRates:AdditionalPairs:CAD:Direction"]);
+        Assert.Equal("GBPUSD=X", configuration["AiIntegration:PortfolioMarketRates:AdditionalPairs:GBP:Symbol"]);
+
+        foreach ((string snippet, string errorKey) in new[]
+        {
+            (""" "CAD":{"Symbol":"cadusd=x","Direction":"99"},"GBP":{"Direction":"UsdPerCurrency"} """, "CAD:Direction"),
+            (""" "CAD":{"Symbol":"A+B"},"GBP":{"Direction":"UsdPerCurrency"} """, "CAD:Symbol"),
+            (""" "CAD":{"Symbol":"cadusd=x"} """, "GBP:Direction"),
+            (""" "CAD":{"Symbol":"cadusd=x"},"GBP":{"Direction":"UsdPerCurrency"},"AUD":{"Direction":"CurrencyPerUsd"} """, "AUD:Symbol"),
+        })
+        {
+            File.WriteAllText(user, FxConfig(snippet));
+            var invalid = McpServerComposition.LoadConfiguration(_portfolioRoot, user);
+            var error = Assert.Throws<PortfolioMarketRateSettingsException>(() =>
+                McpServerComposition.Create(invalid, new LogSink(new StringWriter())));
+            Assert.Contains($"{PortfolioMarketRateSettings.SectionName}:AdditionalPairs:{errorKey}", error.Message, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Theory]
+    [InlineData("CurrencyPerUsd, UsdPerCurrency", false)]
+    [InlineData("UsdPerCurrency,UsdPerCurrency", false)]
+    [InlineData("  UsdPerCurrency ", true)]
+    [InlineData("currencyperusd", true)]
+    [InlineData("0", true)]
+    [InlineData("1", true)]
+    public void AdditionalMarketSettings_DirectionAcceptsOnlyOneEffectiveValue(string direction, bool valid)
+    {
+        string app = Path.Combine(_portfolioRoot, McpServerComposition.ConfigurationFileName);
+        string user = Path.Combine(_portfolioRoot, McpServerSettings.UserConfigFileName);
+        const string path = PortfolioMarketRateSettings.SectionName + ":AdditionalPairs:CAD:Direction";
+        File.WriteAllText(app, FxConfig(""" "CAD":{"Symbol":"CADUSD=X","Direction":"UsdPerCurrency"} """));
+        File.WriteAllText(user, FxConfig("\"cad\":{\"Direction\":" + JsonSerializer.Serialize(direction) + "}"));
+        var configuration = McpServerComposition.LoadConfiguration(_portfolioRoot, user);
+        Assert.Equal(direction, configuration[path]);
+        if (valid)
+        {
+            using var runtime = McpServerComposition.Create(configuration, new LogSink(new StringWriter()));
+        }
+        else
+        {
+            var error = Assert.Throws<PortfolioMarketRateSettingsException>(() =>
+                McpServerComposition.Create(configuration, new LogSink(new StringWriter())));
+            Assert.Contains(path, error.Message, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Fact]
+    public async Task MarketCoverage_DistinguishesUnknownAndUnusable_UsesLatestDaily_BothDirections()
+    {
+        var cad = new CurrencyCode("CAD");
+        var gbp = new CurrencyCode("GBP");
+        var aud = new CurrencyCode("AUD");
+        var chf = new CurrencyCode("CHF");
+        DateTime earlier = new(2024, 2, 1);
+        DateTime latest = earlier.AddDays(4);
+        await SaveAsync(
+            DepositAt(0, 2m, CurrencyCode.EUR), DepositAt(1, 100m, CurrencyCode.JPY),
+            DepositAt(2, 2m, cad), DepositAt(3, 2m, gbp, new ExchangeRate(gbp, CurrencyCode.USD, 2m, Day1.UtcDateTime)),
+            DepositAt(4, 2m, aud), DepositAt(5, 2m, chf));
+        using ReadOnlyDataTreeFixture fx = ReadOnlyDataTreeFixture.Create(2, "JPY=X", "EURUSD=X", "CADUSD=X", "AUD=X");
+        ParquetFixtureBuilder.SeedDailyOhlcvFromDatedCloses(fx.DailyDirectory, "JPY=X", new[] { (earlier, 110m), (latest, 100m) });
+        ParquetFixtureBuilder.SeedDailyOhlcvFromDatedCloses(fx.DailyDirectory, "EURUSD=X", new[] { (earlier, 1m), (latest, 1.25m) });
+        ParquetFixtureBuilder.SeedDailyOhlcvFromDatedCloses(fx.DailyDirectory, "CADUSD=X", new[] { (earlier, 1m), (latest, 0.5m) });
+        ParquetFixtureBuilder.SeedDailyOhlcvFromDatedCloses(fx.DailyDirectory, "AUD=X", new[] { (earlier, 2m), (latest, 0m) });
+        const string p = PortfolioMarketRateSettings.SectionName + ":AdditionalPairs:";
+        McpMessageDispatcher dispatcher = await StartWithFixtureAsync(fx, null,
+            (p + "GBP:Symbol", "GBPUSD=X"), (p + "GBP:Direction", "UsdPerCurrency"),
+            (p + "CAD:Symbol", "CADUSD=X"), (p + "CAD:Direction", "UsdPerCurrency"),
+            (p + "AUD:Symbol", "AUD=X"), (p + "AUD:Direction", "CurrencyPerUsd"));
+
+        using var covered = await CallAsync(dispatcher, "sa_get_portfolio_summary", """
+            {"baseCurrency":"JPY","exchangeRateSource":"market","includeMarketRateCoverage":true,"includeTransactions":true}
+            """);
+        var value = McpTestSupport.Structured(covered);
+        Assert.False(McpTestSupport.IsError(covered), value.GetRawText());
+        Assert.Equal(850m, value.GetProperty("metrics").GetProperty("totalValue").GetDecimal()); // 100 JPY + 250 EUR + 100 CAD + 400 GBP
+        Assert.Equal(new[] { "AUD", "GBP" }, CurrencyArray(value, "missingMarketRates"));
+        Assert.Equal(new[] { "CHF" }, CurrencyArray(value, "unconfiguredMarketCurrencies"));
+        Assert.Equal(new[] { "AUD", "CHF" }, CurrencyArray(value, "unconvertedCurrencies").OrderBy(c => c, StringComparer.Ordinal).ToArray());
+        var rates = value.GetProperty("exchangeRates").EnumerateArray().ToDictionary(x => x.GetProperty("baseCurrency").GetString()!);
+        Check("JPY", 0.01m, "market", "JPY=X", "2024-02-05");
+        Check("EUR", 1.25m, "market", "EURUSD=X", "2024-02-05");
+        Check("CAD", 0.5m, "market", "CADUSD=X", "2024-02-05");
+        Check("GBP", 2m, "transaction", null, "2024-01-05");
+
+        using var noCoverage = await CallAsync(dispatcher, "sa_get_portfolio_summary", """
+            {"baseCurrency":"JPY","exchangeRateSource":"market","includeMarketRateCoverage":false}
+            """);
+        Assert.False(McpTestSupport.Structured(noCoverage).TryGetProperty("unconfiguredMarketCurrencies", out _));
+        using var transactions = await CallAsync(dispatcher, "sa_get_portfolio_summary", """{"includeTransactions":true}""");
+        Assert.Equal(McpTestSupport.Structured(transactions).GetProperty("transactions").GetRawText(), value.GetProperty("transactions").GetRawText());
+        using var invalid = await CallAsync(dispatcher, "sa_get_portfolio_summary", """{"includeMarketRateCoverage":true}""");
+        Assert.Equal("INVALID_ARGUMENT", McpTestSupport.ErrorCodeOf(invalid));
+        Assert.Equal("includeMarketRateCoverage", McpTestSupport.Structured(invalid).GetProperty("param").GetString());
+
+        void Check(string c, decimal rate, string source, string? symbol, string asOf)
+        {
+            JsonElement item = rates[c];
+            Assert.Equal(rate, item.GetProperty("rate").GetDecimal());
+            Assert.Equal(source, item.GetProperty("source").GetString());
+            Assert.Equal(asOf, item.GetProperty("asOf").GetString());
+            Assert.Equal(symbol, item.TryGetProperty("symbol", out var s) ? s.GetString() : null);
+        }
+    }
+
+    private static string[] CurrencyArray(JsonElement value, string key)
+        => value.GetProperty(key).EnumerateArray().Select(x => x.GetString()!).ToArray();
+
+    private sealed class CountingFxGateway : EmptyReadOnlyStockAnalyzerGateway
+    {
+        public readonly List<(string Symbol, TimeFrame Frame, int Count)> Calls = new();
+        public override Task<IReadOnlyList<CandleData>> GetCandlesAsync(
+            string symbol, TimeFrame timeFrame, int count, CancellationToken cancellationToken = default)
+        {
+            Calls.Add((symbol, timeFrame, count));
+            return Task.FromResult<IReadOnlyList<CandleData>>(new[]
+            {
+                new CandleData(Day1.UtcDateTime, 1m, 1m, 1m, decimal.MaxValue, 1000),
+            });
+        }
+    }
+
+    [Fact]
+    public async Task MarketCoverage_LooksUpDistinctNeededSymbolsAndDoesNotReadWhenEmpty()
+    {
+        const string symbol = "TESTUSD=X";
+        CurrencyCode cad = new("CAD"), chf = new("CHF"), hkd = new("HKD"), nzd = new("NZD");
+        var gateway = new CountingFxGateway();
+        await SaveAsync(DepositAt(0, 1m, cad), DepositAt(1, 1m, chf), DepositAt(2, 1m, hkd), DepositAt(3, 1m, nzd));
+        var tool = new GetPortfolioSummaryTool(new FileReadOnlyPortfolioSource(Path.Combine(_portfolioRoot, "Portfolios"), _database),
+            gateway, new McpLimits(), new PortfolioMarketRateSettings
+            {
+                AdditionalPairs = new Dictionary<CurrencyCode, PortfolioMarketRatePairSettings>
+                {
+                    [cad] = new() { Symbol = symbol, Direction = PortfolioFxQuoteDirection.CurrencyPerUsd },
+                    [nzd] = new() { Symbol = symbol, Direction = PortfolioFxQuoteDirection.CurrencyPerUsd },
+                },
+            });
+        using var request = JsonDocument.Parse("""{"exchangeRateSource":"market","baseCurrency":"USD","includeMarketRateCoverage":true}""");
+        using var invalidRates = JsonDocument.Parse(await tool.InvokeAsync(request.RootElement, CancellationToken.None));
+        Assert.Equal(new[] { (symbol, TimeFrame.D1, 1) }, gateway.Calls.ToArray());
+        Assert.Equal(new[] { "CAD", "NZD" }, CurrencyArray(invalidRates.RootElement, "missingMarketRates"));
+        Assert.Equal(new[] { "CHF", "HKD" }, CurrencyArray(invalidRates.RootElement, "unconfiguredMarketCurrencies"));
+
+        gateway.Calls.Clear();
+        await SaveAsync(DepositAt(0, 1m, CurrencyCode.USD));
+        using var usd = JsonDocument.Parse(await tool.InvokeAsync(request.RootElement, CancellationToken.None));
+        Assert.Empty(gateway.Calls);
+        Assert.Empty(CurrencyArray(usd.RootElement, "unconfiguredMarketCurrencies"));
+        Assert.Empty(CurrencyArray(usd.RootElement, "missingMarketRates"));
+        await SaveAsync();
+        using var empty = JsonDocument.Parse(await tool.InvokeAsync(request.RootElement, CancellationToken.None));
+        Assert.Empty(gateway.Calls);
+        Assert.Empty(CurrencyArray(empty.RootElement, "unconfiguredMarketCurrencies"));
     }
 
     [Fact]

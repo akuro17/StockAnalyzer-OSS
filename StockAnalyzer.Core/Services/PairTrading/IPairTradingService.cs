@@ -43,4 +43,13 @@ public interface IPairTradingService
     Task<PairRiskEvaluationResponse> EvaluatePairRisksAsync(
         PairRiskEvaluationRequest request,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Runs Phase 2B multivariate statistical arbitrage diagnostics (Johansen, PCA eigenportfolios,
+    /// factor residual regression) or post-hoc multi-pair portfolio netting diagnostics.
+    /// </summary>
+    Task<MultivariateStatArbResponse> RunMultivariateStatArbAsync(
+        MultivariateStatArbRequest request,
+        CancellationToken cancellationToken = default) =>
+        throw new System.NotSupportedException($"{GetType().Name} does not support multivariate stat-arb operations.");
 }

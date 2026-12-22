@@ -213,3 +213,68 @@ def test_skip_daily_force_preserves_legacy_omitted_ticker_failure_and_explicit_p
         assert result.value.code == 1
         runner.assert_called_once_with("update_metadata.py", 5, 10, None, [], timeout_seconds=None)
         assert not path.exists()
+
+def receipt_rows():
+    return [
+        o.result_entry("AAA", "Published", version=2),
+        o.result_entry("BAD", o.INCOMPLETE, version=2, resume=("until", "2026-12-20T00:00:02Z")),
+        o.result_entry("OLD", "NoUpdate", version=2),
+        o.result_entry("BBB", "Protected", version=2),
+    ]
+
+
+def test_v2_pipeline_is_explicit_and_forwards_verified_progress_before_failure(tmp_path, monkeypatch, capsys):
+    output = tmp_path / "result.json"
+    calls = []
+    def runner(name, start, end, ticker, args, timeout_seconds, terminal):
+        calls.append(name)
+        assert args[args.index("--result-version") + 1] == "2"
+        assert terminal[2:] == (TARGETS, 2)
+        o.write_report(terminal[0], terminal[1], TARGETS, receipt_rows(), 2)
+        return o.read_report(terminal[0], terminal[1], TARGETS, 1, 2)
+    monkeypatch.setattr(pipeline, "split_sync_targets", lambda targets, *_: (targets, []))
+    monkeypatch.setattr(pipeline, "run_script", runner)
+    monkeypatch.setattr(sys, "argv", ["pipeline", "--ticker", ",".join(TARGETS), "--result-path",
+                                    str(output), "--invocation-id", "parent", "--result-version", "2"])
+    with pytest.raises(SystemExit) as result:
+        pipeline.main()
+    assert result.value.code == 1 and calls == ["update_daily.py"]
+    assert o.read_report(output, "parent", TARGETS, 1, 2)["results"] == receipt_rows()
+    with pytest.raises(ValueError):
+        o.read_report(output, "parent", TARGETS, 1)
+    assert "PROGRESS:100" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("bad", ["id", "missing", "duplicate", "version", "rateLeak", "utc", "naive", "oversize", "exit"])
+def test_v2_reader_refuses_lost_or_forged_attestations(tmp_path, bad):
+    p = tmp_path / "v2.json"
+    o.write_report(p, "new", TARGETS, receipt_rows(), 2)
+    doc = json.loads(p.read_bytes())
+    code = 1
+    if bad == "id": doc["invocation"] = "old"
+    if bad == "missing": doc["results"].pop()
+    if bad == "duplicate": doc["results"][3] = doc["results"][0]
+    if bad == "version": doc["version"] = 3
+    if bad == "rateLeak": doc["results"][0]["rateLimit"] = doc["results"][1]["rateLimit"]
+    if bad == "utc": doc["results"][1]["rateLimit"]["notBeforeUtc"] = "2026-02-30T00:00:00Z"
+    if bad == "naive": doc["results"][1]["rateLimit"]["notBeforeUtc"] = "2026-12-20T00:00:00"
+    if bad == "exit": code = 0
+    raw = json.dumps(doc)
+    if bad == "oversize": raw += " " * o.report_bound(len(TARGETS), 2)
+    p.write_text(raw, encoding="utf-8")
+    with pytest.raises(ValueError):
+        o.read_report(p, "new", TARGETS, code, 2)
+
+
+def test_v2_empty_and_metadata_only_do_not_need_new_worker_evidence(tmp_path):
+    p = tmp_path / "terminal.json"
+    for targets, rows in (([], []), (["AAA"], [o.result_entry("AAA", "MetadataOnly", version=2)])):
+        o.write_report(p, "fixture", targets, rows, 2)
+        assert o.read_report(p, "fixture", targets, 0, 2)["results"] == rows
+
+
+def test_v2_producer_never_publishes_an_oversized_receipt(tmp_path):
+    path = tmp_path / "result.json"
+    with pytest.raises(ValueError):
+        o.write_report(path, "x" * o.report_bound(len(TARGETS), 2), TARGETS, receipt_rows(), 2)
+    assert not path.exists() and not list(tmp_path.iterdir())

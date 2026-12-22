@@ -1166,8 +1166,18 @@ public class ParquetMarketDataProvider : IMarketDataProvider
         }
     }
 
-    public async Task SaveStrategyMetadataAsync(string ticker, decimal? longVal, decimal? exitLong, decimal? stopLossLong, decimal? shortVal, decimal? exitShort, decimal? stopLossShort, string? notes,
+    public Task SaveStrategyMetadataAsync(string ticker, decimal? longVal, decimal? exitLong, decimal? stopLossLong, decimal? shortVal, decimal? exitShort, decimal? stopLossShort, string? notes,
         bool? isLong = null, bool? isTPLong = null, bool? isSLLong = null, bool? isShort = null, bool? isTPShort = null, bool? isSLShort = null, string? reminder = null)
+        => SaveStrategyFieldsAsync(ticker, longVal, exitLong, stopLossLong, shortVal, exitShort, stopLossShort, notes,
+            isLong, isTPLong, isSLLong, isShort, isTPShort, isSLShort, reminder, notesOnly: false);
+
+    internal Task SaveNotesOnlyAsync(string ticker, string? notes)
+        => SaveStrategyFieldsAsync(ticker, null, null, null, null, null, null, notes,
+            null, null, null, null, null, null, null, notesOnly: true);
+
+    private async Task SaveStrategyFieldsAsync(string ticker, decimal? longVal, decimal? exitLong, decimal? stopLossLong,
+        decimal? shortVal, decimal? exitShort, decimal? stopLossShort, string? notes, bool? isLong, bool? isTPLong,
+        bool? isSLLong, bool? isShort, bool? isTPShort, bool? isSLShort, string? reminder, bool notesOnly)
     {
         if (!TryNormalizeMetadataSymbol(ticker, out var canonical))
         {
@@ -1178,14 +1188,18 @@ public class ParquetMarketDataProvider : IMarketDataProvider
         var finalPath = GetCanonicalMetadataFilePath(canonical);
         using var gate = await Common.SerializedPathGate.AcquireAsync(finalPath);
 
-        var loadResult = await TryLoadStoredMetadataAsync(canonical);
+        var source = ResolveExistingMetadataSourcePath(canonical, finalPath);
+        if (source != null && (File.GetAttributes(source) & FileAttributes.ReparsePoint) != 0)
+            throw new IOException($"Refusing to replace linked metadata for {canonical}.");
+        var loadResult = source is null ? new MetadataDiskLoad(TickerMetadata.Unknown, false)
+            : await TryLoadMetadataFromDiskAsync(canonical, source);
         if (loadResult.ReadFailed)
         {
             _logger.LogError("Aborting SaveStrategyMetadataAsync for {Ticker}: Disk read failed and overwriting would destroy existing metadata.", canonical);
             throw new InvalidOperationException($"Cannot save strategy metadata for {canonical} because loading existing metadata failed.");
         }
         var existing = loadResult.Meta;
-        var updated = existing with
+        var updated = notesOnly ? existing with { Notes = notes } : existing with
         {
             Long = longVal,
             ExitLong = exitLong,
@@ -1205,7 +1219,35 @@ public class ParquetMarketDataProvider : IMarketDataProvider
             IsTPShort = isTPShort ?? existing.IsTPShort,
             IsSLShort = isSLShort ?? existing.IsSLShort
         };
-        await SaveMetadataToDiskUnlockedAsync(canonical, updated, updateTagCache: true);
+        var changes = new Dictionary<string, StrategyField>(StringComparer.OrdinalIgnoreCase);
+        void Change<T>(string column, T before, T after, string sqlType, string? mirror = null)
+        {
+            if (EqualityComparer<T>.Default.Equals(before, after)) return;
+            changes[column] = new(after, sqlType, mirror);
+        }
+
+        Change(ColNotes, existing.Notes, updated.Notes, "VARCHAR");
+        if (!notesOnly)
+        {
+            Change(ColLongPrice, existing.Long, updated.Long, "DOUBLE", ColEntryPrice);
+            Change(ColExitLong, existing.ExitLong, updated.ExitLong, "DOUBLE", ColTargetPrice);
+            Change(ColStopLossLong, existing.StopLossLong, updated.StopLossLong, "DOUBLE", ColStopLoss);
+            Change(ColShortPrice, existing.Short, updated.Short, "DOUBLE");
+            Change(ColExitShort, existing.ExitShort, updated.ExitShort, "DOUBLE");
+            Change(ColStopLossShort, existing.StopLossShort, updated.StopLossShort, "DOUBLE");
+            Change(ColReminder, existing.Reminder, updated.Reminder, "VARCHAR");
+            Change(ColIsLong, existing.IsLong, updated.IsLong, "BOOLEAN");
+            Change(ColIsTPLong, existing.IsTPLong, updated.IsTPLong, "BOOLEAN");
+            Change(ColIsSLLong, existing.IsSLLong, updated.IsSLLong, "BOOLEAN");
+            Change(ColIsShort, existing.IsShort, updated.IsShort, "BOOLEAN");
+            Change(ColIsTPShort, existing.IsTPShort, updated.IsTPShort, "BOOLEAN");
+            Change(ColIsSLShort, existing.IsSLShort, updated.IsSLShort, "BOOLEAN");
+        }
+        if (changes.Count == 0) return; // No creation, replacement, timestamp update or alias cleanup.
+        if (source is null)
+            await SaveMetadataToDiskUnlockedAsync(canonical, updated, updateTagCache: true);
+        else
+            await WriteMetadataFileUnlockedAsync(canonical, updated, true, updated.Tag, source, changes);
     }
 
     public async Task SaveStrategyMetadataAsync(string ticker, decimal? entryPrice, decimal? targetPrice, decimal? stopLoss, string? notes)
@@ -1282,6 +1324,14 @@ public class ParquetMarketDataProvider : IMarketDataProvider
             };
         }
 
+        await WriteMetadataFileUnlockedAsync(canonical, meta, updateTagCache, explicitTag, null, null);
+    }
+
+    private readonly record struct StrategyField(object? Value, string SqlType, string? Mirror);
+
+    private async Task WriteMetadataFileUnlockedAsync(string canonical, TickerMetadata meta, bool updateTagCache,
+        string? explicitTag, string? partialSource, Dictionary<string, StrategyField>? changes)
+    {
         if (!Directory.Exists(_metadataPath))
         {
             try { Directory.CreateDirectory(_metadataPath); } catch { /* Ignore creation errors, will fail on save */ }
@@ -1295,126 +1345,19 @@ public class ParquetMarketDataProvider : IMarketDataProvider
             using (await _dbManager.AcquireLockAsync("SaveMetadataToDisk"))
             {
                 var connection = _dbManager.GetConnection();
-                string? existingSourcePath = ResolveExistingMetadataSourcePath(canonical, finalPath);
-                IReadOnlyList<string> unknownColumns = existingSourcePath != null
-                    ? await ReadUnknownColumnNamesAsync(connection, existingSourcePath)
-                    : Array.Empty<string>();
-
                 using var command = connection.CreateCommand();
-                command.CommandText = BuildMetadataCopySql(duckDbPath, existingSourcePath, unknownColumns);
-
-                void AddParam(object? value)
+                if (changes is not null && partialSource is not null)
                 {
-                    var p = command.CreateParameter();
-                    p.Value = value ?? DBNull.Value;
-                    command.Parameters.Add(p);
+                    if (!await ConfigureStrategyCopyAsync(connection, command, partialSource, tempPath, changes))
+                        return; // All remaining differences are equal in the persisted representation.
                 }
-
-                AddParam(meta.ShortName);
-                AddParam(meta.LongName);
-                AddParam(meta.Region);
-                AddParam(meta.Sector);
-                AddParam(meta.Industry);
-                AddParam(meta.Currency);
-                AddParam(meta.CurrentPrice);
-                AddParam(meta.LastClose);
-                AddParam(meta.ReturnOnEquity);
-                AddParam(meta.ReturnOnAssets);
-                AddParam(meta.GrossMargins);
-                AddParam(meta.OperatingMargins);
-                AddParam(meta.ProfitMargins);
-                AddParam(meta.CurrentRatio);
-                AddParam(meta.DebtToEquity);
-                AddParam(meta.Ebitda);
-                AddParam(meta.FreeCashflow);
-                AddParam(meta.OperatingCashflow);
-                AddParam(meta.TrailingPE);
-                AddParam(meta.ForwardPE);
-                AddParam(meta.PriceToBook);
-                AddParam(meta.TrailingEps);
-                AddParam(meta.ForwardEps);
-                AddParam(meta.BookValue);
-                AddParam(meta.SharesOutstanding);
-                AddParam(meta.FloatShares);
-                AddParam(meta.ShortRatio);
-                AddParam(meta.ShortPercentOfFloat);
-                AddParam(meta.HeldPercentInsiders);
-                AddParam(meta.HeldPercentInstitutions);
-                AddParam(meta.LongBusinessSummary);
-                AddParam(meta.FullTimeEmployees);
-                AddParam(meta.FiftyTwoWeekHigh);
-                AddParam(meta.FiftyTwoWeekLow);
-                AddParam(meta.RevenueGrowth);
-                AddParam(meta.EarningsGrowth);
-                AddParam(meta.EnterpriseValue);
-                AddParam(meta.EnterpriseToEbitda);
-                AddParam(meta.Beta);
-                AddParam(meta.PayoutRatio);
-                AddParam(meta.DividendRate);
-                AddParam(meta.DividendYield);
-                AddParam(meta.TotalDebt);
-                AddParam(meta.TotalCash);
-                AddParam(meta.TotalRevenue);
-                AddParam(meta.MarketCap);
-                AddParam(meta.PbrCalculated);
-                AddParam(meta.DividendYieldCalculated);
-                AddParam(meta.EarningsYield);
-                AddParam(meta.FcfYield);
-                AddParam(meta.FcfMargin);
-                AddParam(meta.NetDebt);
-                AddParam(meta.NetDebtToEbitda);
-                AddParam(meta.DividendCoverage);
-                AddParam(meta.PctFromFiftyTwoWeekHigh);
-                AddParam(meta.FloatRatio);
-                AddParam(meta.MarketCapPerEmployee);
-                AddParam(meta.PegRatio);
-                AddParam(meta.OperatingCashFlowYield);
-                AddParam(meta.NetCashRatio);
-                AddParam(meta.PriceToSalesTrailing12Months);
-                AddParam(meta.EnterpriseToRevenue);
-                AddParam(meta.EbitdaMargins);
-                AddParam(meta.QuickRatio);
-                AddParam(meta.AverageVolume);
-                AddParam(meta.PriceToCashFlowRatio);
-                AddParam(meta.NetDebtEquityRatio);
-                AddParam(meta.FiftyTwoWeekRangePosition);
-                AddParam(meta.DailyTurnoverRate);
-                AddParam(meta.AverageTurnoverRate);
-                AddParam(meta.DailyFloatShareTurnoverRatio);
-                AddParam(meta.AverageFloatTurnover);
-                AddParam(meta.QuoteType);
-                AddParam(meta.ExchangeTimezoneName);
-                AddParam(meta.GmtOffSetMilliseconds);
-                AddParam(meta.ExDividendDate);
-                AddParam(meta.LastFiscalYearEnd);
-                AddParam(meta.MostRecentQuarter);
-                AddParam(meta.TargetHighPrice);
-                AddParam(meta.TargetLowPrice);
-                AddParam(meta.TargetMeanPrice);
-                AddParam(meta.TargetMedianPrice);
-                AddParam(meta.RecommendationKey);
-                AddParam(meta.RecommendationMean);
-                AddParam(meta.NumberOfAnalystOpinions);
-                AddParam(meta.MetadataLastUpdated);
-                AddParam(meta.Tag);
-                AddParam(meta.Long);
-                AddParam(meta.ExitLong);
-                AddParam(meta.StopLossLong);
-                AddParam(meta.Short);
-                AddParam(meta.ExitShort);
-                AddParam(meta.StopLossShort);
-                AddParam(meta.EntryPrice ?? meta.Long);
-                AddParam(meta.TargetPrice ?? meta.ExitLong);
-                AddParam(meta.StopLoss ?? meta.StopLossLong);
-                AddParam(meta.Notes);
-                AddParam(meta.Reminder);
-                AddParam(meta.IsLong);
-                AddParam(meta.IsTPLong);
-                AddParam(meta.IsSLLong);
-                AddParam(meta.IsShort);
-                AddParam(meta.IsTPShort);
-                AddParam(meta.IsSLShort);
-                AddParam(2L); // Version 2: Real Percentage Scale Storage
+                else
+                {
+                    var source = ResolveExistingMetadataSourcePath(canonical, finalPath);
+                    var unknown = source is null ? Array.Empty<string>() : await ReadSourceColumnsAsync(connection, source, true);
+                    command.CommandText = BuildMetadataCopySql(duckDbPath, source, unknown);
+                    BindFullMetadataRow(command, meta);
+                }
 
                 if (command is DbCommand dbCommand)
                 {
@@ -1445,7 +1388,8 @@ public class ParquetMarketDataProvider : IMarketDataProvider
                             _userTags[canonical] = explicitTag;
                         }
                     }
-                    _metadataCache[canonical] = (meta, DateTime.UtcNow);
+                    if (changes is null) _metadataCache[canonical] = (meta, DateTime.UtcNow);
+                    else _metadataCache.TryRemove(canonical, out _); // Reload the actual column types and legacy aliases.
 
                     _logger.LogTrace("Saved metadata for {Ticker} to disk.", canonical);
 
@@ -1478,6 +1422,196 @@ public class ParquetMarketDataProvider : IMarketDataProvider
         {
             Common.BestEffortFile.TryDelete(tempPath);
         }
+    }
+
+    private static void BindFullMetadataRow(IDbCommand command, TickerMetadata meta)
+    {
+        void AddParam(object? value)
+        {
+            var p = command.CreateParameter();
+            p.Value = value ?? DBNull.Value;
+            command.Parameters.Add(p);
+        }
+
+        AddParam(meta.ShortName);
+        AddParam(meta.LongName);
+        AddParam(meta.Region);
+        AddParam(meta.Sector);
+        AddParam(meta.Industry);
+        AddParam(meta.Currency);
+        AddParam(meta.CurrentPrice);
+        AddParam(meta.LastClose);
+        AddParam(meta.ReturnOnEquity);
+        AddParam(meta.ReturnOnAssets);
+        AddParam(meta.GrossMargins);
+        AddParam(meta.OperatingMargins);
+        AddParam(meta.ProfitMargins);
+        AddParam(meta.CurrentRatio);
+        AddParam(meta.DebtToEquity);
+        AddParam(meta.Ebitda);
+        AddParam(meta.FreeCashflow);
+        AddParam(meta.OperatingCashflow);
+        AddParam(meta.TrailingPE);
+        AddParam(meta.ForwardPE);
+        AddParam(meta.PriceToBook);
+        AddParam(meta.TrailingEps);
+        AddParam(meta.ForwardEps);
+        AddParam(meta.BookValue);
+        AddParam(meta.SharesOutstanding);
+        AddParam(meta.FloatShares);
+        AddParam(meta.ShortRatio);
+        AddParam(meta.ShortPercentOfFloat);
+        AddParam(meta.HeldPercentInsiders);
+        AddParam(meta.HeldPercentInstitutions);
+        AddParam(meta.LongBusinessSummary);
+        AddParam(meta.FullTimeEmployees);
+        AddParam(meta.FiftyTwoWeekHigh);
+        AddParam(meta.FiftyTwoWeekLow);
+        AddParam(meta.RevenueGrowth);
+        AddParam(meta.EarningsGrowth);
+        AddParam(meta.EnterpriseValue);
+        AddParam(meta.EnterpriseToEbitda);
+        AddParam(meta.Beta);
+        AddParam(meta.PayoutRatio);
+        AddParam(meta.DividendRate);
+        AddParam(meta.DividendYield);
+        AddParam(meta.TotalDebt);
+        AddParam(meta.TotalCash);
+        AddParam(meta.TotalRevenue);
+        AddParam(meta.MarketCap);
+        AddParam(meta.PbrCalculated);
+        AddParam(meta.DividendYieldCalculated);
+        AddParam(meta.EarningsYield);
+        AddParam(meta.FcfYield);
+        AddParam(meta.FcfMargin);
+        AddParam(meta.NetDebt);
+        AddParam(meta.NetDebtToEbitda);
+        AddParam(meta.DividendCoverage);
+        AddParam(meta.PctFromFiftyTwoWeekHigh);
+        AddParam(meta.FloatRatio);
+        AddParam(meta.MarketCapPerEmployee);
+        AddParam(meta.PegRatio);
+        AddParam(meta.OperatingCashFlowYield);
+        AddParam(meta.NetCashRatio);
+        AddParam(meta.PriceToSalesTrailing12Months);
+        AddParam(meta.EnterpriseToRevenue);
+        AddParam(meta.EbitdaMargins);
+        AddParam(meta.QuickRatio);
+        AddParam(meta.AverageVolume);
+        AddParam(meta.PriceToCashFlowRatio);
+        AddParam(meta.NetDebtEquityRatio);
+        AddParam(meta.FiftyTwoWeekRangePosition);
+        AddParam(meta.DailyTurnoverRate);
+        AddParam(meta.AverageTurnoverRate);
+        AddParam(meta.DailyFloatShareTurnoverRatio);
+        AddParam(meta.AverageFloatTurnover);
+        AddParam(meta.QuoteType);
+        AddParam(meta.ExchangeTimezoneName);
+        AddParam(meta.GmtOffSetMilliseconds);
+        AddParam(meta.ExDividendDate);
+        AddParam(meta.LastFiscalYearEnd);
+        AddParam(meta.MostRecentQuarter);
+        AddParam(meta.TargetHighPrice);
+        AddParam(meta.TargetLowPrice);
+        AddParam(meta.TargetMeanPrice);
+        AddParam(meta.TargetMedianPrice);
+        AddParam(meta.RecommendationKey);
+        AddParam(meta.RecommendationMean);
+        AddParam(meta.NumberOfAnalystOpinions);
+        AddParam(meta.MetadataLastUpdated);
+        AddParam(meta.Tag);
+        AddParam(meta.Long);
+        AddParam(meta.ExitLong);
+        AddParam(meta.StopLossLong);
+        AddParam(meta.Short);
+        AddParam(meta.ExitShort);
+        AddParam(meta.StopLossShort);
+        AddParam(meta.EntryPrice ?? meta.Long);
+        AddParam(meta.TargetPrice ?? meta.ExitLong);
+        AddParam(meta.StopLoss ?? meta.StopLossLong);
+        AddParam(meta.Notes);
+        AddParam(meta.Reminder);
+        AddParam(meta.IsLong);
+        AddParam(meta.IsTPLong);
+        AddParam(meta.IsSLLong);
+        AddParam(meta.IsShort);
+        AddParam(meta.IsTPShort);
+        AddParam(meta.IsSLShort);
+        AddParam(2L); // Version 2: Real Percentage Scale Storage
+    }
+
+    // Keep untouched columns in DuckDB, including native Parquet types, NULLs and absent fields.
+    private static async Task<bool> ConfigureStrategyCopyAsync(IDbConnection connection, IDbCommand command,
+        string source, string destination, Dictionary<string, StrategyField> changes)
+    {
+        var columns = await ReadSourceColumnsAsync(connection, source, false);
+        var names = new HashSet<string>(columns, StringComparer.OrdinalIgnoreCase);
+        string from = $"(SELECT 1) AS seed LEFT JOIN (SELECT * FROM read_parquet('{FormatDuckDbPath(source)}') LIMIT 1) AS old ON TRUE";
+        static string Ref(string name) => "old." + FormatDuckDbIdentifier(name);
+        static void Bind(IDbCommand cmd, object? value)
+        {
+            var parameter = cmd.CreateParameter();
+            parameter.Value = value ?? DBNull.Value;
+            cmd.Parameters.Add(parameter);
+        }
+
+        // Readback converts persisted DOUBLE to decimal. Do not rewrite a value on a repeat call
+        // merely because the caller supplied more decimal digits than the storage type can represent.
+        using var compare = connection.CreateCommand();
+        var comparisons = new List<string>(changes.Count);
+        void Compare(string expression, StrategyField field)
+        {
+            comparisons.Add($"{expression} IS DISTINCT FROM CAST(? AS {field.SqlType})");
+            Bind(compare, field.Value);
+        }
+
+        foreach (var (key, field) in changes)
+        {
+            string stored = names.Contains(key) ? Ref(key) : "NULL";
+            if (field.Mirror is null)
+            {
+                Compare(stored, field);
+                continue;
+            }
+
+            // First decide whether the effective strategy actually changed. Only then
+            // synchronize physical columns whose values differ; preserve equal types and NULLs.
+            string mirror = names.Contains(field.Mirror) ? Ref(field.Mirror) : "NULL";
+            Compare($"COALESCE({stored}, {mirror})", field);
+            Compare(stored, field);
+            Compare(mirror, field);
+        }
+        compare.CommandText = $"SELECT {string.Join(", ", comparisons)} FROM {from}";
+        var edits = new Dictionary<string, StrategyField>(StringComparer.OrdinalIgnoreCase);
+        using (var reader = compare is DbCommand comparison ? await comparison.ExecuteReaderAsync() : compare.ExecuteReader())
+        {
+            if (!reader.Read()) throw new InvalidDataException("Cannot compare the stored metadata row.");
+            int i = 0;
+            foreach (var (key, field) in changes)
+            {
+                bool changed = reader.GetBoolean(i++);
+                if (field.Mirror is null)
+                {
+                    if (changed) edits.Add(key, field);
+                    continue;
+                }
+
+                bool primaryChanged = reader.GetBoolean(i++);
+                bool mirrorChanged = reader.GetBoolean(i++);
+                if (changed && primaryChanged) edits.Add(key, field);
+                if (changed && mirrorChanged) edits.Add(field.Mirror, field);
+            }
+        }
+        if (edits.Count == 0) return false;
+        var projection = new List<string>();
+        foreach (string name in columns.Concat(edits.Keys.Where(k => !names.Contains(k))))
+        {
+            if (!edits.TryGetValue(name, out var edit)) { projection.Add(Ref(name)); continue; }
+            projection.Add($"CAST(? AS {edit.SqlType}) AS {FormatDuckDbIdentifier(name)}");
+            Bind(command, edit.Value);
+        }
+        command.CommandText = $"COPY (SELECT {string.Join(", ", projection)} FROM {from}) TO '{FormatDuckDbPath(destination)}' (FORMAT PARQUET)";
+        return true;
     }
 
     public async ValueTask<TickerMetadata> GetMetadataAsync(string ticker)
@@ -1551,7 +1685,7 @@ public class ParquetMarketDataProvider : IMarketDataProvider
             ? new MetadataDiskLoad(TickerMetadata.Unknown, ReadFailed: false)
             : await TryLoadMetadataFromDiskAsync(ticker);
 
-    private async Task<MetadataDiskLoad> TryLoadMetadataFromDiskAsync(string ticker)
+    private async Task<MetadataDiskLoad> TryLoadMetadataFromDiskAsync(string ticker, string? sourcePath = null)
     {
         if (!TryNormalizeMetadataSymbol(ticker, out var canonical))
         {
@@ -1559,7 +1693,7 @@ public class ParquetMarketDataProvider : IMarketDataProvider
             return new MetadataDiskLoad(TickerMetadata.Unknown, ReadFailed: false);
         }
 
-        var filePath = ResolveMetadataFilePath(_metadataPath, canonical);
+        var filePath = sourcePath ?? ResolveMetadataFilePath(_metadataPath, canonical);
         if (filePath == null)
         {
             _logger.LogWarning("Metadata file does not exist for {Ticker} under {MetadataPath}", canonical, _metadataPath);
@@ -2005,10 +2139,10 @@ public class ParquetMarketDataProvider : IMarketDataProvider
     }
 
     /// <summary>
-    /// Reads column names from <paramref name="existingSourcePath"/> and returns those outside <see cref="KnownMetadataColumns"/>
+    /// Reads column names from <paramref name="existingSourcePath"/>, optionally excluding <see cref="KnownMetadataColumns"/>
     /// in original file order (case-insensitively deduplicated). Throws on unreadable/corrupt files so callers fail closed.
     /// </summary>
-    private static async Task<IReadOnlyList<string>> ReadUnknownColumnNamesAsync(IDbConnection connection, string existingSourcePath)
+    private static async Task<IReadOnlyList<string>> ReadSourceColumnsAsync(IDbConnection connection, string existingSourcePath, bool unknownOnly)
     {
         using var schemaCommand = connection.CreateCommand();
         schemaCommand.CommandText = $"SELECT * FROM read_parquet('{FormatDuckDbPath(existingSourcePath)}') LIMIT 0";
@@ -2018,7 +2152,8 @@ public class ParquetMarketDataProvider : IMarketDataProvider
             : schemaCommand.ExecuteReader();
 
         var unknown = new List<string>();
-        var seen = new HashSet<string>(KnownMetadataColumns, StringComparer.OrdinalIgnoreCase);
+        var seen = unknownOnly ? new HashSet<string>(KnownMetadataColumns, StringComparer.OrdinalIgnoreCase)
+            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < reader.FieldCount; i++)
         {
             string name = reader.GetName(i);

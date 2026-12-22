@@ -40,7 +40,7 @@ internal sealed class ListResultHandlesTool : IMcpTool
     public string InputSchemaJson => ToolSchema.Object()
         .Integer(
             PreviewCountArgument,
-            $"Leading symbols per handle (0..{MaxPreviewCount}). Default {DefaultPreviewCount}.",
+            $"Leading symbols per handle.",
             defaultValue: DefaultPreviewCount,
             minimum: 0,
             maximum: MaxPreviewCount)

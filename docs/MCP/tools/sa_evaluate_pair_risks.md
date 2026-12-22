@@ -39,3 +39,11 @@ Evaluates pair-trading risk dimensions for two distinct non-synthetic stocks (`s
 - `INVALID_ARGUMENT`: Missing `symbolY`/`symbolX`, identical pair symbols, wrong JSON type, control characters, invalid `asOfDate`, or non-positive `allocatedGrossCapital`.
 - `LIMIT_EXCEEDED`: `lookbackDays > 1500` or `lotSizeYOverride`/`lotSizeXOverride > 100000`.
 - `SYMBOL_NOT_FOUND`: One or more requested symbols have no stored market data.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/benchmarkSymbol/description`: Optional benchmark ticker symbol for market-beta neutrality estimation (e.g. 1306.T or SPY).
+- `/inputSchema/properties/asOfDate/description`: Optional point-in-time cutoff date (yyyy-MM-dd). Default: latest available common date.
+- `/inputSchema/properties/decimalPlaces/description`: Round output numbers (0..10, output only). Default: unrounded.

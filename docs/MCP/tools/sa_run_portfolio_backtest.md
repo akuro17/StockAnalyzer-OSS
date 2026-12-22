@@ -71,3 +71,15 @@ Runs an independent-sleeves portfolio backtest across multiple symbols with equa
 - `LIMIT_EXCEEDED`: Requested count, window, symbol list, or estimated response tokens exceeded server bounds.
 - `TEMPLATE_NOT_FOUND`: No saved template matches the given templateType and templateId.
 - `UNSUPPORTED_TIMEFRAME`: Requested timeFrame is not supported for stored bars or this tool.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/symbols/description`: Symbols to test (1 to 50). Mutually exclusive with groupId and symbolsFromResultId.
+- `/inputSchema/properties/groupId/description`: Guid of a saved ticker group (from sa_list_ticker_groups) to test. Mutually exclusive with symbols and symbolsFromResultId.
+- `/inputSchema/properties/symbolsFromResultId/description`: Handle id from sa_run_screener or sa_filter_tickers (storeResult true). Mutually exclusive with symbols and groupId.
+- `/inputSchema/properties/resultOffset/description`: 0-based start index within symbolsFromResultId. Default 0.
+- `/inputSchema/properties/resultLimit/description`: Maximum symbols to read from symbolsFromResultId (1..50).
+- `/inputSchema/properties/conditions/description`: The entry, exit and reverse conditions. Exactly one of conditions and templateId.
+- `/inputSchema/properties/riskManagement/description`: Optional stop-loss, take-profit and dynamic exits: {stopLossRatio, takeProfitRatio, dynamicExits}.

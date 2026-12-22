@@ -11,9 +11,9 @@ definition:
   - subject: Version History
     value: 'v4.6.1: Added Release Mapping, Indicator Naming SSoT (Section 2.1), External Verification Precision Contract & Tolerance Tiers (Section 14), synced SynchronousCalculationUnsupportedTypes (all 17 types) and Four-Layer Eligibility Matrix (Section 22), and UniverseGroupId sa_list_ticker_groups guidance. | v4.6.0: Added Section 43 (Point-in-Time Fundamentals & Periodic Rebalance Backtest SSoT Contract), 6 MCP tools (sa_get_fundamentals, sa_run_rebalance_backtest, sa_get_notes_status, sa_list_note_changes, sa_upsert_notes_bulk, sa_list_trashed_notes), and unified DataDirectoryLayout count to 38.'
   - subject: Versioning Policy
-    value: 'SemVer specification versioning: bump minor (x.Y.0) for new sections, indicators, or public APIs; bump patch (x.y.Z) for wording clarifications or fixes without API additions.'
+    value: 'SemVer specification versioning: bump minor (x.Y.0) for compatible sections, indicators, public APIs, or contract additions; bump patch (x.y.Z) for wording clarifications or fixes without public additions. Incompatible removals, renames, or type or contract changes stop version and history updates until the owner explicitly decides whether to adopt a major version (X.0.0). No major version is assigned automatically. The optional offline check is python -B tools/check_api_spec.py --target <full-commit-SHA>; CI runs this check only when selected in the existing workflow_dispatch.'
   - subject: DSL Built-in Functions
-    value: '1080 total (816 native + 264 ind_* bridge; CalculatorVersion 12; see api_specification_0230)'
+    value: '1092 total (828 native + 264 ind_* bridge; CalculatorVersion 13; see api_specification_0230)'
   - subject: Target
     value: Core Library Indicators, Pipeline, and Infrastructure
   - subject: Release Mapping
@@ -4807,12 +4807,12 @@ kind: api
 scope: 10. AI & Infrastructure Services / Synthetic Symbol Data Services
 definition:
   items:
-  - subject: SyntheticSymbolParser (StockAnalyzer.Core.Helpers)
-    value: Parses and canonicalizes binary custom formula expressions (+, -, /; * rejected). Disambiguates hyphen-delimited Japanese 4-digit spreads and ticker suffixes, and slash-delimited division formulas from relative path traversal segments (requiring whitespace or valid ticker pairs; rejecting single-character or path-like strings such as 'a/b'). The symbol of an imported user series (reserved prefix USR-) is one ticker even when it holds several hyphens; written without whitespace it is never read as a spread, and it can be a leg of an expression whose operator has whitespace around it (for example 'USR-7203-T / AAPL'). Any other leg holds at most one hyphen.
-  - subject: SyntheticCandleCalculator (StockAnalyzer.Core.Services)
-    value: Evaluates synthetic OHLCV candles from aligned series. Implements rigorous interval arithmetic bounds for Subtraction (H = max(H_A - L_B, max(O, C)), L = min(L_A - H_B, min(O, C))) and Division (H = max(H_A / L_B, max(O, C)), L = min(L_A / H_B, min(O, C))) to eliminate wick collapse. Preserves non-negative leg liquidity volume.
-  - subject: SyntheticSymbolDataService (StockAnalyzer.Core.Services)
-    value: Decorator over IDataService and IDataReadStatusSource. Transparently intercepts synthetic expressions without disk persistence. Implements adaptive daily fetch counts for W1 (count * 7 + 14) and MN1 (count * 25 + 35) with max bounds clamping.
+  - subject: SyntheticSymbolParser (StockAnalyzer.Core.Helpers) & SymbolLookupSnapshot (StockAnalyzer.Core.Services)
+    value: 'Parses and canonicalizes binary custom formula expressions (+, -, *, /), composed under `SymbolLookupSnapshot` / `ISymbolLookupSnapshotProvider` / `SymbolLookupSnapshotScope` for literal-first registration precedence (`LiteralAvailable` -> `Synthetic` -> `LiteralStored` -> `Unresolved`, keeping unregistered `.`/`-` aliases idempotent via raw + `literalCanonical` checks). Disambiguates hyphen-delimited Japanese 4-digit spreads and ticker suffixes, and slash-delimited division formulas from relative path traversal segments (requiring whitespace or valid ticker pairs; rejecting single-character or path-like strings such as ''a/b''). The symbol of an imported user series (reserved prefix USR-) keeps hyphens without splitting unless whitespace-delimited; registered multi-hyphen/colliding tickers (e.g. `DX-Y.NYB`, `9984-9983`) resolve literally before formula parsing.'
+  - subject: SyntheticCandleCalculator & SyntheticCandleDiagnostics (StockAnalyzer.Core.Services)
+    value: 'Evaluates synthetic OHLCV candles from aligned series. Implements interval bounds for Subtraction (H = max(H_A - L_B, max(O, C)), L = min(L_A - H_B, min(O, C))), Division (H = max(H_A / L_B, max(O, C)), L = min(H_A / H_B, min(O, C))), and bounded Multiplication (`SyntheticCalculationPolicy.MaxMultiplicationMagnitude = 1e15m`: pre-OHLC invariant check on both legs, four-corner interval products `{H_A*H_B, H_A*L_B, L_A*H_B, L_A*L_B}` checked before single `Round8(..., AwayFromZero)`, `Int64` missing-rate gate `2*(T-N) > T`, and `min(max(0, V_A), max(0, V_B))`). Produces `SyntheticCandleComputationResult` diagnostics (`AdoptedTimelineSymbol`, `LeftLatestDate`, `RightLatestDate`, counters).'
+  - subject: SyntheticSymbolDataService (StockAnalyzer.Core.Services) & ReadOnly Gateway Diagnostics
+    value: 'Decorator over IDataService and IDataReadStatusSource (`LoadCandlesWithDiagnosticsAsync` exposed via `IReadOnlyStockAnalyzerGateway.GetSyntheticDiagnosticsAsync`). Clips legs causally by `endDate` before alignment; uses `fetchCount = 0` on `!_hasCustomAligner` for `*` (plus adaptive W1/MN1 fetch counts for other ops), never falls back to stored W1/MN1 on `*` daily rejection, and slices trailing `count` after strict inner join.'
   - subject: Synthetic symbol alignment (ComparisonDataAligner.CreateStrict)
     value: 'A synthetic bar exists only on a date on which both legs have a stored bar (strict inner join of the legs). The legs are aligned by an aligner with ForwardFillLimit 0, so a day on which one market was closed is never filled with the carried-over close of that leg, and the timestamps of A op B equal those of B op A. The aligner is created by ComparisonDataAligner.CreateStrict at every place that builds a SyntheticSymbolDataService (the default of the constructor, the read-only/MCP composition and the application composition); the shared IComparisonDataAligner of the chart keeps ForwardFillLimit 30 (DefaultForwardFillLimit) for the comparison charts. W1 and MN1 are built from the synthetic daily bars, so a day of one market only never enters a week or month. A leg that is excluded from the alignment by the 50 percent missing-data gate falls back to the reverse alignment, which is strict as well and returns the overlap of the two legs; when both directions are excluded the result is empty (unchanged).'
   - subject: AggregatedPeriodBar (StockAnalyzer.Core.Models)
@@ -5157,12 +5157,12 @@ definition:
       value: 'Pure-C# PNG `iTXt` (UTF-8) chunk encoder/decoder (`InjectMetadata`, `ReadItxtMetadata`) inserting normalized metadata before `IEND` and reading uncompressed UTF-8 `iTXt` entries.'
     - subject: JpegMetadataEncoder
       value: 'Pure-C# JPEG `APP1` EXIF injector (`InjectMetadata`) writing Little-Endian TIFF IFD0 (`ImageDescription`, `Software`, `DateTime`, `ExifIfdPointer`) and Exif Sub-IFD (`DateTimeOriginal`, `UserComment` with `"UNICODE\0"` + UTF-16LE JSON via `JavaScriptEncoder.UnsafeRelaxedJsonEscaping`) using `CultureInfo.InvariantCulture` dates and `ChartImageMetadataFormatter` helpers, enforcing `65,533`-byte `APP1` payload limit with UTF-16 surrogate-pair-safe truncation.'
-    - subject: ChartExportFileNameGenerator
-      value: 'Sanitized file name builder (`{Ticker}-{Company}-{Date}.{ext}` using `CultureInfo.InvariantCulture`) and default folder resolver (`MyPictures` -> `UserProfile` -> `Directory.GetCurrentDirectory()`), avoiding `Data/Notes/Attachments`.'
+    - subject: ChartExportFileNameGenerator & ChartRenderEvidence
+      value: 'Sanitized file name builder (`{Ticker}-{Company}-{Date}.{ext}` using `CultureInfo.InvariantCulture`, appending deterministic `__h<hash8>` from UTF-8 canonical expression for `*` in both GUI and MCP/CLI path builders) and default folder resolver (`MyPictures` -> `UserProfile` -> `Directory.GetCurrentDirectory()`), avoiding `Data/Notes/Attachments`; paired with `ChartRenderEvidence` (`ChartPriceAdjustmentEvidence.Unknown`, synthetic-only `ChartDerivedFromEvidence`, success-only `ChartRenderConditionsEvidence`, closed 6-level `ChartMissingReasonCodes`).'
     - subject: IChartExportWriteGateway & FileChartExportWriteGateway
-      value: 'Core export gateway in `StockAnalyzer.Core.Services.Export` writing PNGs via `AtomicFileWriter.WriteAllBytesIfNotExistsAsync` (when non-overwrite) or `WriteAllBytesAsync` under a 2-phase non-nested lock, managing `Unique`/`Merge`/`CliSingle` manifests, and validating relative keys/subdirs via `ChartExportPathValidator` (`MaxSubdirDepth = 2`, `MaxSubdirSegmentLength = 64`, reparse/UNC rejection) plus CLI overlays via `ChartExportOverlayFileLoader` (4 MiB cap).'
-    - subject: IReadOnlyChartAppearanceSource & ChartRenderProfile
-      value: 'Read-only Core appearance loader (`FileReadOnlyChartAppearanceSource`, 4 MiB cap, reparse rejection) and immutable `IDisposable` 4-axis `ChartRenderProfile` (`ChartRenderPalette` + `ChartColorParser`, `IChartFontResolver` / `SkiaSystemFontResolver`, `IChartHeaderRenderer` 0/52 px, `IChartTextPolicy`, `ISeriesStyleAssigner`, `ChartStyleHashBuilder`) driving headless `AiChartImageRenderer` in `AiRecognitionV1` and `UserSettings` styles.'
+      value: 'Core export gateway in `StockAnalyzer.Core.Services.Export` writing PNGs via `AtomicFileWriter.WriteAllBytesIfNotExistsAsync` (when non-overwrite) or `WriteAllBytesAsync` under a 2-phase non-nested lock, managing `Unique`/`Merge`/`CliSingle` manifests (`SchemaVersion = 1`, `4,194,304`-byte cap, additive provenance fields without `skipUnchanged` legacy backfill), and validating relative keys/subdirs via `ChartExportPathValidator` (`MaxSubdirDepth = 2`, `MaxSubdirSegmentLength = 64`, reparse/UNC rejection) plus CLI overlays via `ChartExportOverlayFileLoader` (4 MiB cap).'
+    - subject: IReadOnlyChartAppearanceSource, ChartBackgroundSpec & ChartRenderProfile
+      value: 'Read-only Core appearance loader (`FileReadOnlyChartAppearanceSource`, 4 MiB cap, reparse rejection), strict `ChartBackgroundSpec` (`Default`, `White`, `LightGray`, `Transparent`, uppercase-normalized `^#[0-9A-Fa-f]{6}$` coexisting with `themeMode` and differentiating `#FFFFFF` from omitted defaults via `StyleHashBackgroundMode`), and immutable `IDisposable` 4-axis `ChartRenderProfile` (`ChartRenderPalette` [`WithOpaqueBackground` 3-color override leaving foregrounds/polarity untouched] + `ChartColorParser`, `IChartFontResolver` / `SkiaSystemFontResolver`, `IChartHeaderRenderer` 0/52 px, `IChartTextPolicy`, `ISeriesStyleAssigner`, `ChartStyleHashBuilder`) driving headless `AiChartImageRenderer` in `AiRecognitionV1` and `UserSettings` styles.'
 ```
 
 ---
@@ -7114,6 +7114,7 @@ definition:
     clauses:
     - fact: '`CurrentSchemaVersion = 1` (flat `ConditionEntries`) and `ConditionTreeSchemaVersion = 2` (`ConditionTree`, an AND/OR tree of `BacktestConditionNodeDto`: `Kind`, `Operator`, `Children`, `Comparison`, `Name`; `ConditionEntries` is empty). Load accepts 1 and 2 (version 1 is migrated to a tree in memory, never rewritten by a load); any other value is an `Error`. The Backtest window saves version 2.'
     - fact: 'Group A `Symbol`, `Frame`, `EvaluationStartUtc`, `EvaluationEndUtc`; Group B `InitialCapital`, `CommissionFlat`, `CommissionPerUnit`, `SlippageRatio`, `SizingModel`, `SizingParameter`; Group C `InitialMarginRatio`, `MaintenanceMarginRatio`, `LiquidationPenaltyRatio`; Group D `BootstrapSeed` (default 42), `BootstrapIterations` (default 2000).'
+    - fact: 'In the normal Backtest window, the price-limit fill choice is captured by the accepted run only (`AlwaysFill` / `RejectIfAtLimitPrice`). It resets to the default after capture and is not a DTO field or a Settings > Backtest preference. The fee inputs retain their existing saved settings and units.'
     - fact: 'Tab 2 `SelectedIndicators` (`BacktestSelectedIndicatorDto`: `Key`, `Type`, `Frame`, `Parameters`), `ConditionEntries` (`BacktestConditionEntryDto`, same fields as `BacktestConditionEntry` with `BacktestConditionSideDto` sides carrying optional `[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]` `OffsetUnit`), `RiskManagement` (`BacktestRiskManagementSettingsDto?`: `StopLossPercent`, `TakeProfitPercent`). Legacy JSON without `OffsetUnit` deserializes to `BaseBar`; `BacktestConfigurationSnapshot` and `BacktestConditionTreeDtoMapper` preserve `OffsetUnit`.'
   - subject: Post-deserialization validation (ValidateDeserializedConfiguration)
     clauses:
@@ -7949,8 +7950,77 @@ kind: api
 scope: 23. Backtest Report Calculator (P2) / Pair Trading Phase 1
 definition:
   availability:
-    public_mcp: 'The five registered pair-trading tools are listed in docs/MCP_SERVER_COMMAND_REFERENCE.md. The optional frozen-family BY report and retained-row replay are public; use the associated per-tool pages for their wire contracts.'
+    public_mcp: 'The six registered pair-trading tools are listed in docs/MCP_SERVER_COMMAND_REFERENCE.md. The optional frozen-family BY report, retained-row replay, and Phase 2B multivariate stat-arb tool (sa_analyze_multivariate_stat_arb) are public; use the associated per-tool pages for their wire contracts.'
     core_only: 'The registered terminal-evidence path, causal monitor route, rolling fixed-pair walk-forward and OOS report below are not callable through the GUI or MCP. The ordinary pair strategy and the generic MCP walk-forward are different routes; their defaults and request ceilings are unchanged.'
+    capability_schema:
+      scope: 'Read only the five capabilities below. This table does not restrict the existing pair tools or the separate generic sa_run_walk_forward_analysis.'
+      row_keys: [strict_price_basis, fixed_pair_walk_forward, terminal_execution, research_settings, causal_diagnostics]
+      public_request:
+        type: boolean
+        allowed: [true, false]
+        meaning: 'True means an existing public MCP request can ask for this capability, not that the request can produce certified results. False means this capability is not exposed through a public MCP request.'
+      gui_settings:
+        type: string
+        allowed: [save_and_budget_preview, not_applicable]
+        meaning: 'Save and preview are preference operations only. Not applicable means this row does not describe a preference operation; it does not rate other GUI features.'
+      core_execution:
+        type: string
+        allowed: [attested_price_read, bounded_fixture_reader, same_run_registry_check, budget_estimate_only, causal_observation_only]
+        meaning: 'Names the implemented Core operation. Neither a fixture, registry check, budget estimate nor causal observation is a production market route. An attested read requires a trusted issuer.'
+      production_market:
+        type: string
+        allowed: [current_daily_unverified_no_issuer, no_gui_mcp_market_route, no_production_issuer, no_market_execution, no_gui_mcp_invocation]
+        meaning: 'Names why this capability does not establish production market execution. No GUI/MCP invocation refers to the causal monitor itself; it observes a simulation and neither places orders nor stops the run.'
+      evidence_sources:
+        type: sequence
+        item_type: string
+        meaning: 'Nonempty list of repository-relative source paths supporting the documented operation or boundary.'
+    capability_table:
+      strict_price_basis:
+        public_request: true
+        gui_settings: not_applicable
+        core_execution: attested_price_read
+        production_market: current_daily_unverified_no_issuer
+        evidence_sources:
+        - StockAnalyzer.McpServer/Tools/BacktestPairStrategyTool.cs
+        - StockAnalyzer.Python/pair_daily_basis_evidence.py
+        - StockAnalyzer.Core/Services/ParquetDataService.cs
+        - StockAnalyzer.Core/Services/PairTrading/PairAttestedRawBarRead.cs
+        - StockAnalyzer.Core/Services/PairTrading/PairTradingService.cs
+      fixed_pair_walk_forward:
+        public_request: false
+        gui_settings: not_applicable
+        core_execution: bounded_fixture_reader
+        production_market: no_gui_mcp_market_route
+        evidence_sources:
+        - StockAnalyzer.Core/Services/PairTrading/PairWalkForwardService.cs
+        - Tests/StockAnalyzer.Core.Tests/PairTrading/PairWalkForwardServiceTests.cs
+      terminal_execution:
+        public_request: false
+        gui_settings: not_applicable
+        core_execution: same_run_registry_check
+        production_market: no_production_issuer
+        evidence_sources:
+        - StockAnalyzer.Core/Services/PairTrading/PairTerminalExecutionEvidence.cs
+        - StockAnalyzer.Core/Services/PairTrading/PairBacktestEngine.cs
+      research_settings:
+        public_request: false
+        gui_settings: save_and_budget_preview
+        core_execution: budget_estimate_only
+        production_market: no_market_execution
+        evidence_sources:
+        - StockAnalyzer.Avalonia/Views/Dialogs/PairResearchSettingsView.axaml
+        - StockAnalyzer.Avalonia/ViewModels/Dialogs/PairResearchSettingsViewModel.cs
+        - StockAnalyzer.Core/Services/PairTrading/PairWalkForwardSettingsStore.cs
+        - StockAnalyzer.Core/Services/PairTrading/PairWalkForwardSettingsPreview.cs
+      causal_diagnostics:
+        public_request: false
+        gui_settings: not_applicable
+        core_execution: causal_observation_only
+        production_market: no_gui_mcp_invocation
+        evidence_sources:
+        - StockAnalyzer.Core/Services/PairTrading/PairTradingService.cs
+        - StockAnalyzer.Core/Services/PairTrading/PairCausalDiagnosticsSession.cs
   price_evidence:
     ingestion: 'update_daily.py optionally writes the .pair-basis.v1.json update journal with --pair-basis-evidence. The journal records ticker, provider, observed date range and row count, SHA-256 and byte length of the Parquet generation, Unverified split history, and Unknown Open/Close provenance.'
     same_generation: 'The Parquet and sidecar are published separately. A trusted reader must match the opened and evidenced generations. A generation match does not establish that the upstream feed captured every corporate action or supplied an actual price. Rounded/defaulted or missing fields do not prove the absence of an action.'
@@ -8008,6 +8078,55 @@ definition:
 verification:
 - 'Use the isolated Python evidence regression and Core strict-price, terminal, causal, walk-forward and OOS regressions. The PT08 reference measurements used synthetic D1 observations only and do not calibrate a production budget.'
 - 'The published MCP tools are checked separately; isolated Core and fixture evidence are not proof of an official session calendar, real Daily completeness, or production performance.'
+```
+
+### Pair Trading Phase 2: Wave 3 Diagnostics & Multivariate Stat Arb
+
+```yaml
+id: api_specification_pair_trading_phase_2
+kind: api
+scope: 23. Backtest Report Calculator (P2) / Pair Trading Phase 2
+definition:
+  kpss_autolag:
+    contract: 'KpssKernel.ComputeHobijnFransesOomsBandwidth intentionally uses exclusive upper bound i < covLags to match statsmodels.tsa.stattools._kpss_autolag range(1, cov_lags), aligned with reference_fixture_seed2026_t252.json (kpssLags=7, kpssStat=0.2067717492) and phase2a_reference_golden.json kpssCt (n=60, bw=3).'
+    source: StockAnalyzer.Core/MathUtils/PairTrading/KpssKernel.cs
+  non_strict_post_date_split:
+    contract: 'When strictPriceBasis == false and endDate is specified with non-empty bars, both PairTradingService.ReadBarsForBasisAsync (screening, spread analysis, backtest, risk evaluation) and PairMarketDataLoader/MultivariateStatArbService (Johansen, PcaEigenportfolio, FactorResidualRegression, PortfolioNetting) call IPairRawBarSource.GetPostDateSplitMultiplierAsync(symbol, endDate) once per unique symbol. strictPriceBasis == true continues to use ReadAttestedPairRawBarsAsync exclusively.'
+    source:
+    - StockAnalyzer.Core/Services/PairTrading/PairTradingService.cs
+    - StockAnalyzer.Core/Services/PairTrading/PairMarketDataLoader.cs
+    - StockAnalyzer.Core/Services/PairTrading/MultivariateStatArbService.cs
+  wave3_diagnostics:
+    bertram: 'BertramThresholdKernel computes optimal symmetric entry/exit thresholds for LogPriceResidual spreads using safeguarded Newton-Bisection (1e-14) with Brent fallback and 3-region Dawson evaluation. Requires oneWayCostBps > 0.0 and clamps dimensionless threshold at MaxDimensionlessThresholdA = 37.0 (MaxErfiArgumentZ = 26.0) to avoid IEEE-754 double overflow. When Engle-Granger YOnX.HedgeRatio is Unassessed, PairTradingService returns an Unassessed BertramThresholdResult (no 1.0 fallback).'
+    dsr_placebo: 'DsrAndPlaceboKernel is staged as Core-only foundation (no MCP exposure in Phase 2). Missing trialSharpeVariance with trialCount >= 2 and < 2 valid placebo runs returns Unassessed(PairTradingReasonCodes.TrialSharpeVarianceRequired).'
+    metrics: 'PairBacktestMetricsCalculator adds ComputeBreakEvenOneWayCostBps (checked decimal: ((grossTotalPnlIncludingDividends - totalBorrowCost) / totalOneWayNotional) * 10000 across both legs and both entries/exits) and ComputeVolatilityRegimesR7 (20-bar inclusive std dev, R-7 tertiles via OrderStatisticsMath.QuantileType7, calculated status constant VolatilityRegimesCalculatedStatus = OK).'
+    mcp_options: 'Optional optimalThreshold (sa_analyze_pair_spread, sa_backtest_pair_strategy) and includeBreakEvenCost (sa_backtest_pair_strategy) are omitted from JSON when unrequested.'
+    source:
+    - StockAnalyzer.Core/MathUtils/PairTrading/BertramThresholdKernel.cs
+    - StockAnalyzer.Core/MathUtils/PairTrading/DsrAndPlaceboKernel.cs
+    - StockAnalyzer.Core/Services/PairTrading/PairBacktestMetricsCalculator.cs
+    - StockAnalyzer.Core/Services/PairTrading/PairBacktestEngine.cs
+  multivariate_stat_arb:
+    gateway_method: IReadOnlyStockAnalyzerGateway.RunMultivariateStatArbAsync
+    mcp_tool: sa_analyze_multivariate_stat_arb
+    di_overload: 'PairTradingService preserves the 3-arg constructor and adds a 4-arg overload accepting an injected MultivariateStatArbService backed by the same bar/metadata source.'
+    modes: [Johansen, PcaEigenportfolio, FactorResidualRegression, PortfolioNetting]
+    mode_bounds:
+      Johansen: '2..MaxPairMultivariateAssets (default PairTradingDefaults.DefaultMaxJohansenAssets = 5)'
+      PcaEigenportfolio: '3..min(20, MaxPairScreenSymbols); rawEigenvectorL2 canonicalized max-magnitude positive; portfolioWeightsL1 normalized via TryNormalizeL1PreservingSign to preserve rawEigenvectorL2 sign orientation'
+      FactorResidualRegression: 'symbols 1..MaxPairScreenSymbols, factorSymbols 1..5'
+      PortfolioNetting: '1..MaxPairNettingPairs (default PairTradingDefaults.DefaultMaxPortfolioNettingPairs = 20); annualBorrowRatePercent and marginRateRatio narrowed via IndicatorCalculationHelper.ToDecimalOrNull with marginRate > 0m guard (sub-decimal underflow -> Unassessed(NonFiniteInput))'
+    cross_mode_policy: 'Forbidden cross-mode arguments fail fast with INVALID_ARGUMENT. All integer schema parameters declare explicit defaultValue. MarketProfileDescription preserves JPX_TSE.'
+    limits: { MaxPairMultivariateAssets: 5, MaxPairNettingPairs: 20, DefaultBorrowDayCountDenominator: 'PairTradingDefaults.UsEquitiesTradingDaysPerYear (252)' }
+    source:
+    - StockAnalyzer.Core/Models/PairTrading/MultivariateStatArbContracts.cs
+    - StockAnalyzer.Core/MathUtils/PairTrading/SmallDenseLinearAlgebra.cs
+    - StockAnalyzer.Core/MathUtils/PairTrading/MultivariateJohansenKernel.cs
+    - StockAnalyzer.Core/MathUtils/PairTrading/PcaAndFactorResidualKernel.cs
+    - StockAnalyzer.Core/Services/PairTrading/PairMarketDataLoader.cs
+    - StockAnalyzer.Core/Services/PairTrading/MultivariateStatArbService.cs
+    - StockAnalyzer.McpServer/Tools/AnalyzeMultivariateStatArbTool.cs
+    - StockAnalyzer.McpServer/Tools/PairTradingMcpMapper.Multivariate.cs
 ```
 
 ---
@@ -8803,6 +8922,10 @@ definition:
       value: '`ScreenerService.ScreenAsync` computes the metrics that no context has scored yet (`HasCrossSectionalMetric`), so a caller that needs the values itself scores them first and the scan does not score them again. The scoring is one default interface member of `IScreenerService`, `ScoreCrossSectionalColumnsAsync(symbols, metrics, baseContext, ct)` (default: returns `baseContext`; `ScreenerService` implements it, returns `baseContext` for no metric or a context of an as-of date, logs a failure at `Warning` and returns `baseContext`, rethrows cancellation), and the scan block calls it. `ScreenerTemplateEvaluator` (both `EvaluateAsync` and `EvaluateWithSideFramesReportAsync`) calls it once for the enabled entries of the template (`ReferencedMetrics(entries)`, the metrics the shared context does not hold yet, never with an as-of date) and chains the result onto the shared context, so a template of N entries reads the metadata of each symbol N + 1 times (one scoring pass plus one evaluation per entry), not 2N times; the population is the symbol list the evaluator was given. The service builds the RS Rating context only for a scan that is given NO context, so a caller that makes a relative-only context while RS Rating is used and no RS Rating context exists (no provider of its own) would hide RS Rating from the scans: the evaluator and `ScreenerViewModel` then pass no context and the scans score the relative columns themselves (same answer, one more metadata read per entry). `ScreenerViewModel` scores before the scan when an `IMarketDataProvider` is present (the provider read failing for a symbol gives empty metadata), so the result-grid value cells, which are read through the extractor with that context (the generic metadata-cell branch is skipped for a relative column), show the figure; without a provider the scan scores them and the cells stay empty. `RunScreenerTool` calls `IReadOnlyStockAnalyzerGateway.EvaluateCrossSectionalContextAsync(symbols, metrics, baseContext, ct)` after the RS Rating context when no as-of date is set, so `includeMatchedValues` carries the values (the default interface member returns `baseContext`; `ReadOnlyStockAnalyzerGateway` canonicalises the symbols, reads the stored metadata through `GetStoredTickerMetadataAsync` and returns `baseContext` unchanged for no metric, no symbol or a context with an as-of date).'
     - subject: MCP contract
       value: 'No tool schema or description changed (the `tools/list` golden hashes are unchanged); the columns are listed by the screener catalog of `sa_get_capabilities` (`includeScreenerCatalog`) because it is built from `GetCatalogItemsForScreener`. `ScreenerCatalog.EvaluableColumns` probes a relative column with a probe score (rank 7, percentile 83, quartile 4, sector median 5, sector Z 2.5) and keeps it when the extractor returns its own figure. `ScreenerConditionBinder`: `offset > 0` on a relative column is `INVALID_ARGUMENT` at `<path>.offset` with the hint to omit offset; `sortBy` on a relative column is `INVALID_ARGUMENT` at `<path>.column` with the hint to filter with the relative column in `conditionTree` and to sort by the metric column it is derived from (`CrossSectionalColumnDefinition.MetricName`); with `asOfDate` the existing `ScreenerAsOfColumnGuard` refuses them (they are not read from the bars).'
+    - subject: Filed relative snapshot (13 metrics x 3 figures)
+      value: 'ScreenerFiledColumns marks exactly FiledCurrentRatio, FiledMarketCapToNcav, FiledGrossProfitability, FiledReturnOnCapital, FiledEarningsYieldEv, FiledAcquirersMultiple, FiledRoce, FiledInterestCoverage, FiledInterestBurden, FiledShareholderYield, FiledPriceToBook, FiledPe3yAvg, and FiledEpsGrowth10y. Each gains Percentile, Quartile and Sector Z, with the existing naming/bucketing/sector rules and a separate population per (metricMember, FiscalOffset). They are opt-in in the catalog under includeFiledColumns; the existing default catalog and 30 metadata-relative and 66 original Filed columns retain their order and meanings.'
+    - subject: Filed relative inputs and availability
+      value: 'Only the inline `conditionTree` of `sa_run_screener` accepts these columns; saved templates and the other condition-binder entry points (ticker filtering, template building and standalone condition validation) reject them. Only the current scan population is ranked, before matches, sort or output limits. The original point-in-time Filed metric is evaluated as of one local scan date via PointInTimeResolver. A filing or correction after that date is invisible; a null/ineligible Filed value keeps its reason and is excluded, never converted to zero. A valid zero or negative value participates. Use an integer fiscalOffset 0..19 (omitted 0) with bar offset 0. Explicit asOfDate, nonzero bar offset, and sortBy on a Filed relative column are not supported; absence of the scores is null in Core. These columns are not available as single-symbol signal ranks. Original Filed point-in-time as-of, fiscal-year and sorting rules remain.'
   - subject: Result order and cost
     items:
     - subject: Order
@@ -9353,7 +9476,7 @@ definition:
   - subject: 'Dual-Path Contract (`DslExpansionMode` / `CalculatorLimits`)'
     value: '`StandardContract` (default and MCP `sa_evaluate_expressions`) pins `MaxArrayLength = 512`, `MaxArenaElements = 4_096`, `MaxExecutionOps = 10_000`, `MaxMatrixDim = 16`, and `MaxSamples = 2_048`. `ProfileExpanded` (`CalculatorLimits.CreateFromResources`) honors `IPerformanceProfileService` resources up to `500x500` matrices, `MaxArrayLength = 524_288`, `MaxArenaElements = 4_194_304`, `MaxExecutionOps = 10_000_000`, and `MaxNestingDepth <= 256`, backed by `LargeBufferPool<T>` and `DslExecutionBudget.TryConsumeOps(long)`.'
   - subject: '`DslLargeLinearAlgebraMath` & New DSL Functions (`mat_cov_cols`, `mat_corr_cols`)'
-    value: 'Delegates `N <= 16` bit-identically to `DslLinearAlgebraMath`; evaluates `N > 16` dense linear algebra, decompositions, `mat_nearest_corr`, and multivariate regression/portfolio/diagnostics under `LargeBufferPool<double>` with `try/finally` return and per-sweep cancellation checks (`ConvergenceFailure` on non-convergence). `mat_cov_cols(X, rows, cols[, ddof])` (`ddof` in `{0, 1}`, default `1`) and `mat_corr_cols(X, rows, cols)` (`rows >= 2`) enforce pre-allocation dimension and `O(rows * cols^2 / 2)` op-budget checks (raising `ExpressionCalculator.Functions` to 796 entries).'
+    value: 'Delegates `N <= 16` bit-identically to `DslLinearAlgebraMath`; evaluates `N > 16` dense linear algebra, decompositions, `mat_nearest_corr`, and multivariate regression/portfolio/diagnostics under `LargeBufferPool<double>` with `try/finally` return (`ConvergenceFailure` on non-convergence). The supported matrix kernels and their direct fallbacks use the cooperative cancellation contract in `docs/SA_ARCHITECTURE_RULES.md` (`sa_architecture_rules_0005`); the public signatures, operation budget and profile limits are unchanged. `mat_cov_cols(X, rows, cols[, ddof])` (`ddof` in `{0, 1}`, default `1`) and `mat_corr_cols(X, rows, cols)` (`rows >= 2`) enforce pre-allocation dimension and `O(rows * cols^2 / 2)` op-budget checks (raising `ExpressionCalculator.Functions` to 796 entries).'
   - subject: '`IDslExecutionService` / `DslExecutionService`'
     signature: 'GetActiveLimits(), EvaluateBatch(DslExecutionRequest, CancellationToken), EvaluateBatchAsync(DslExecutionRequest, CancellationToken)'
     inputs: 'ScalarVariables, ArrayVariables, Expressions, optional SymbolBindings (D1/W1/MN1 via DataServiceTimeFrames.Supported), optional OverrideLimits'
@@ -9391,10 +9514,10 @@ definition:
     constraints: 'Single-pass checked decimal calculation without double conversion; returns Count=0 and null extrema/mean on null or empty inputs, and sets MeanOverflowed=true (Mean=null) when checked summation or division overflows decimal.'
   - subject: '`DslFunctionMetadataCatalog`, `DslFunctionCategory`, `DslFunctionReturnKind` & Return Kind Lookup'
     signature: 'DslFunctionMetadataCatalog.Entries, DslFunctionMetadataCatalog.TryGetMetadata(string? functionName, out DslFunctionMetadata metadata), static ExpressionCalculator.GetFunctionReturnKind(string functionName), CalculatorFunctionInfo.ReturnKind'
-    constraints: 'Provides SSoT metadata bijection covering every entry in ExpressionCalculator.Functions (1080 entries; with ReturnKind delegating to ExpressionCalculator.GetFunctionReturnKind / CalculatorArrayFunctions.ReturnsArray and "if_gt"/"if_ge"/"if_eq" classified as ScalarOrArray).'
+    constraints: 'Provides SSoT metadata bijection covering every entry in ExpressionCalculator.Functions (1092 entries; with ReturnKind delegating to ExpressionCalculator.GetFunctionReturnKind / CalculatorArrayFunctions.ReturnsArray and "if_gt"/"if_ge"/"if_eq" classified as ScalarOrArray).'
   - subject: '`DslIndicatorBindingCatalog` 2-Partition Registration (Wave-1..Wave-7B, 264 / 290 Target Indicators) & `CoreNatrIndicator` 1-Bar Guard'
     signature: 'DslIndicatorBindingCatalog.Wave1FunctionInfos ([785..793], 9 rows), DslIndicatorBindingCatalog.ExtendedFunctionInfos ([796..1050], 255 rows), DslIndicatorInputRole, DslIndicatorPriceSourceMode, DslIndicatorParameterKind, DslIndicatorUnit, DslIndicatorCostClass'
-    constraints: 'Disjoint ExpressionCalculator.Functions index partition: [0..784] (785 frozen v1..v10) + [785..793] (9 Wave1FunctionInfos ind_*) + [794..795] (2 mat_cov_cols/mat_corr_cols) + [796..1050] (255 ExtendedFunctionInfos Wave-2..Wave-7B ind_*, covering W2A/2B and W3-1..W7B-4) + [1051..1079] (29 V12 native math functions) = 1080 total DSL functions (816 native + 264 bridged single-ticker date-free indicators out of 290 registered; all 1080 functions callable via sa_evaluate_expressions and DslWorkbench; intermediate Wave-2A/2B milestone [0..803] was 804 prior to Wave-3..Wave-7B adding 247 entries at [804..1050]). Extends DslIndicatorInputRole with Open (CandleData.IsValid pre-check), DslIndicatorPriceSourceMode (ForceClose vs PreserveEngineDefault), DslIndicatorParameterKind (Int, Decimal, Bool, Enum, Double), DslIndicatorUnit (14 canonical tokens: SameAsInput, Percent0To100, PriceNative, VolumeCount, Percent, PercentMinus100To0, IndexPoints, BooleanFlag, SignalFlag, Ratio, PeriodCount, Radians, Degrees, Dimensionless), and DslIndicatorCostClass (Light=8, Medium=64, Heavy=256, VeryHeavy=512). Auxiliary high-arity settings follow <= 8-argument curation pinned to Screener defaults, documented in docs/MCP/tools/sa_evaluate_expressions.md. CoreNatrIndicator guards i >= atr.Values.Count so N = 1 yields [null] (resolved as [fill] via SeriesLengthResolution.Exact) without affecting N >= 2.'
+    constraints: 'Disjoint ExpressionCalculator.Functions index partition: [0..784] (785 frozen v1..v10) + [785..793] (9 Wave1FunctionInfos ind_*) + [794..795] (2 mat_cov_cols/mat_corr_cols) + [796..1050] (255 ExtendedFunctionInfos Wave-2..Wave-7B ind_*, covering W2A/2B and W3-1..W7B-4) + [1051..1079] (29 V12 native math functions) + [1080..1091] (12 V13 equity index idx_* native functions) = 1092 total DSL functions (828 native + 264 bridged single-ticker date-free indicators out of 290 registered; all 1092 functions callable via sa_evaluate_expressions and DslWorkbench; intermediate Wave-2A/2B milestone [0..803] was 804 prior to Wave-3..Wave-7B adding 247 entries at [804..1050]). Extends DslIndicatorInputRole with Open (CandleData.IsValid pre-check), DslIndicatorPriceSourceMode (ForceClose vs PreserveEngineDefault), DslIndicatorParameterKind (Int, Decimal, Bool, Enum, Double), DslIndicatorUnit (14 canonical tokens: SameAsInput, Percent0To100, PriceNative, VolumeCount, Percent, PercentMinus100To0, IndexPoints, BooleanFlag, SignalFlag, Ratio, PeriodCount, Radians, Degrees, Dimensionless), and DslIndicatorCostClass (Light=8, Medium=64, Heavy=256, VeryHeavy=512). Auxiliary high-arity settings follow <= 8-argument curation pinned to Screener defaults, documented in docs/MCP/tools/sa_evaluate_expressions.md. CoreNatrIndicator guards i >= atr.Values.Count so N = 1 yields [null] (resolved as [fill] via SeriesLengthResolution.Exact) without affecting N >= 2.'
   - subject: '`IndicatorOutputUnitCatalog` (`StockAnalyzer.Core.Models.Indicators`)'
     signature: 'IndicatorOutputUnitCatalog.ToCanonicalToken(DslIndicatorUnit) -> string; GetSeriesUnits(IndicatorType, IIndicatorFactory? = null) -> IReadOnlyDictionary<string, string>?; GetIndicatorUnit(IReadOnlyDictionary<string, string>?) -> string?; MixedUnitToken = "mixed"'
     constraints: 'Single source of truth for canonical indicator output units across Core and MCP capabilities. Reuses DslIndicatorBindingCatalog.Rows for the 264 DSL-bound indicators and supplements DisplaySeriesUnitOverrides plus the 26 non-DSL registered indicators so all 290 registered IndicatorTypes map 1:1 with IndicatorOutputSeriesResolver.GetDisplayNames (unregistered types return null). MixedUnitToken ("mixed") is returned only by GetIndicatorUnit when seriesUnits has >= 2 distinct tokens, never inside seriesUnits; sa_get_capabilities reports unitUndefined == [].'
@@ -9409,6 +9532,8 @@ verification:
 - 'Tests/StockAnalyzer.Core.Tests/Calculator/DslArraySummaryTests.cs'
 - 'Tests/StockAnalyzer.Core.Tests/Calculator/DslFunctionMetadataCatalogTests.cs'
 - 'Tests/StockAnalyzer.Core.Tests/Calculator/CalculatorIndicatorBindingCatalogTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Calculator/CalculatorDslV13IntegrationTests.cs'
+- 'Tests/McpServer/EvaluateExpressionsV13Tests.cs'
 - 'Tests/StockAnalyzer.Core.Tests/Calculator/CalculatorIndicatorBridgeTests.cs'
 - 'Tests/StockAnalyzer.Core.Tests/Calculator/CalculatorIndicatorPreCheckTests.cs'
 - 'Tests/StockAnalyzer.Core.Tests/Calculator/CalculatorIndicatorBoundaryTests.cs'
@@ -9440,7 +9565,8 @@ definition:
   - subject: 'Notes schema version 5 and chronological indexes (`NoteSchemaInitializer`)'
     value: 'Adds NormalizedBody, CanonicalTicker, CreatedAtUtcTicks, UpdatedAtUtcTicks, NoteHashtags and NotesFts with FTS5 synchronization triggers. Healthy writable initialization also ensures IX_Notes_Active_Newest_Keyset and IX_Notes_CanonicalTicker_Newest in a separate immediate transaction, including existing v5 databases. Existing pin-leading IX_Notes_Active_Root_Keyset, IX_Notes_Active_Flat_Keyset and IX_Notes_CanonicalTicker_Active indexes and user_version=5 are preserved; conflicting definitions and optional-index failures are reported without migration restoration.'
   - subject: 'Notes chronological index readiness (`INoteStatusSource.GetStatusAsync`, `sa_get_notes_status`)'
-    outputs: 'NoteDatabaseStatus adds optional ChronologicalIndexesReady=false to the constructor; the existing tool adds the chronologicalIndexesReady boolean without changing registration, input schema or description.'
+    inputs: 'MCP includeIndexDiagnostics is an optional boolean (default false). Registration remains opt-in via --enable-notes-write.'
+    outputs: 'NoteDatabaseStatus retains the existing positional constructor and adds IndexDiagnostics from the readiness check. The existing MCP output is unchanged unless includeIndexDiagnostics is true. Then indexDiagnostics contains exactly two entries (name, reason), ordered IX_Notes_Active_Newest_Keyset then IX_Notes_CanonicalTicker_Newest. Reasons are ready, missing or incompatible for the supported schema; both entries are databaseMissing for an absent database and unsupportedSchema for a readable unsupported version. Errors do not return diagnoses.'
     constraints: 'True only at exact supported schema v5, with both nonunique custom partial Notes indexes matching the initializer. IX_Notes_Active_Newest_Keyset has BINARY keys CreatedAtUtcTicks DESC, Id DESC with IsDeleted = 0. IX_Notes_CanonicalTicker_Newest adds leading CanonicalTicker ASC and adds CanonicalTicker IS NOT NULL to that predicate, also using BINARY keys. The diagnostic checks version and definitions within one deferred snapshot on the existing nonpooled read-only connection; it never creates or repairs indexes. Missing or incompatible definitions and unsupported versions are false; failed reads retain the existing busy/data unavailable behavior. This flag is neither a schema health certificate nor a performance guarantee; no absence of WAL sidecar activity is guaranteed.'
   - subject: 'Notes migration failure safety (NoteSchemaInitializer, NDB01)'
     value: 'Schemas 1-4 require a self-contained SQLite BackupDatabase snapshot, independently read-only verified with nonpooled handles, before schema DDL. Validate exact source user_version, exactly one quick_check=ok row and required readable tables. Publish notes.db.v{sourceVersion}.{attemptId}.bak without overwrite; preserve all published and legacy backups. No live main-file restore, sidecar deletion, pool clearing, rotation or automatic retry occurs on migration failure.'
@@ -9511,6 +9637,14 @@ definition:
     outputs: 'PortfolioWriteStatus: Added, AlreadyExists, Updated, Unchanged, Deleted, AlreadyDeleted, Found, NotFound, Conflict, Forbidden, LedgerInvalid, InvalidArgument, SymbolNotFound, NotReady, Busy, Unavailable; PortfolioReadItem(Transaction Row, string Revision, bool CreatedExternally)'
     preconditions: '<dataRoot>/portfolio.protocol.json exists with {"protocol":1} (created by UserPortfolioRepository or human-run `StockAnalyzer.McpServer --init-portfolio`, never by AI tools), otherwise NotReady without creating Portfolios/ or touching parquet files; note that `<dataRoot>/portfolio.lock` is acquired/created (`ExternalLockTimeout = 5,000 ms -> Busy`) before `CheckProtocolMarkerAsync` checks the marker'
     postconditions: 'Successful mutations rebuild with PortfolioManager.RebuildPortfolio(0m, nextHistory, PortfolioAccountingDefaults.CostBasis), take a pre-swap backup via PortfolioBackupManager (D-10), write external_changes.json as the 5th swap target, and prune to latest 20 numeric backups on commit (deleting partial backup on copy or post-swap failure). Add with retired MCP-deleted id returns Conflict; same values and MCP-created id returns AlreadyExists. Type and ticker are immutable on Update (D-11).'
+    update_decision:
+      prechecks: 'Validate argument syntax and require a non-blank ExpectedRevision; find the transaction, check update permission, then enforce fields allowed for its type and validate the normalized merged values and currency consistency. An invalid, absent, or forbidden request cannot return Unchanged.'
+      unchanged: 'If PortfolioRevision.HasSameValues is true, return Unchanged with the current stored revision, even if ExpectedRevision is stale.'
+      conflict: 'If normalized values differ, compare ExpectedRevision with the current stored revision (ordinal); a mismatch returns Conflict.'
+      updated: 'Only a normalized difference plus a matching ExpectedRevision can enter the mutation path. Commit only after resulting-ledger validation; return Updated with the new revision.'
+      no_mutation: 'Unchanged and Conflict do not write the ledger, append a journal entry, or create a backup for the requested update. Existing lock acquisition and recovery of a prior incomplete swap still apply.'
+      scope: 'UpdateAsync only; does not apply to GUI local edits, AddAsync, or Notes Bulk.'
+    delete_revision: 'DeleteAsync still compares the revision strictly for an existing row; the update-only Unchanged rule does not apply.'
   - subject: '`PortfolioTransactionRules` (`StockAnalyzer.Core.Services`)'
     signature: 'SupportedCurrencies (USD, JPY, EUR), SupportedTransactionTypes, TryParseExecutedAtWithOffset(text, out executedAt), TruncateToMicrosecondsUtc(value), RoundStored(value), BuildTransaction(...), ValidateNotes(notes), NormalizeAndValidate(PortfolioTransactionInput, DateTimeOffset nowUtc)'
     constraints: 'Single SSoT for currency list, timestamp offset parsing (yyyy-MM-ddTHH:mm:ss[.f{1,7}](Z|+hh:mm|-hh:mm), non-future), 10-decimal rounding (ToStoredDecimal), StorableTextValidator check on Notes, Invariant I1 (PricePerUnit == Price.Amount, Fee == Commission.Amount), and cross-field trade vs cash-flow rules. Shared between EditTransactionDialogViewModel and PortfolioExternalWriteService.'
@@ -9800,7 +9934,8 @@ definition:
     knowledge_winner_evidence: 'For an effective-date projection, a relevant tie between non-equivalent top-ranked relation or tag records returns unavailable evidence, not zero or a partial result handle. The shared selection is owned by KnowledgeLayerMerger; MCP query protocol: docs/MCP/tools/sa_query_knowledge.md.'
   maintenance:
     service: 'SearchIndexRebuildService and KnowledgeImportService; the writable architecture and lease are owned by docs/SA_ARCHITECTURE_RULES.md (Two-Layer Metadata Search Snapshot Cache & Write Boundary).'
-    cli_reference: 'MCP_SERVER_COMMAND_REFERENCE.md 2.4; these commands are separate from MCP tools. Relation import is a human CLI operation with no Tools menu entry.'
+    cli_reference: '[Human-run search maintenance](../MCP_SERVER_COMMAND_REFERENCE.md#24-human-run-search-maintenance); these commands are separate from MCP tools.'
+    gui_boundary_reference: '[Search-store write boundary](../SA_ARCHITECTURE_RULES.md#3-persistence--serialization-reliability); the relation-import ViewModel command uses the shared safe importer. This is not a Tools menu entry.'
   screener_text_and_pit:
     screener_text_fields: '[Sector, Industry, Region, Name, Short Name, Business Summary, Notes, Reminder, Tag] (ScreenerTextFields; Tag matching via TagTokenEnumerator / TagMatcher)'
     scatter_eligibility: 'ScatterMetricEligibility.ColumnsWithoutAValue excludes 11 non-numeric non-text columns (LongBusinessSummary/Notes/Reminder moved to ScreenerTextFields)'
@@ -9813,4 +9948,66 @@ verification:
 - 'Tests/McpServer/SearchTickersToolTests.cs'
 - 'Tests/McpServer/PointInTimeScreenerTests.cs'
 - 'Tests/StockAnalyzer.Avalonia.Tests/ViewModels/TickerTagFilterAsyncTests.cs'
+```
+
+## 48. Declarative ChartSpec, Isolated AI Drawings, VectorPath, Typography & Transformed Groups API (Plan C)
+
+```yaml
+id: api_specification_0238
+kind: api
+scope: StockAnalyzer.Core (ChartSpec, Drawing, Rendering) & StockAnalyzer.Avalonia Bridges
+definition:
+  chart_spec:
+    contracts: '`ChartSpecV1` (`ChartSpecLimits`: SchemaVersion 1, MaxIndicators 64, MaxDrawings 1000, MaxTotalDrawingPoints 65536, Width/Height [64/20..8192], MaxBarCount 50000; `ChartSpecJsonOptions`), `ChartRangeSpec` union separating `ChartRangeKind.CausalWindow` (`CausalWindowSpec`) from `VisibleViewport` (`VisibleViewportSpec`), validated by `ChartSpecValidator`.'
+    adapters: '`WorkspaceChartSpecAdapter`, `AvaloniaWorkspaceChartSpecBridge`, and `ChartSpecImageProjector` (rejects unsupported indicator timeframes via `UnsupportedIndicatorTimeframeReason` using `IndicatorTimeframePolicy`); `GetActiveWorkspaceTool` (`sa_get_active_workspace`) emits additive `chartSpec`.'
+  isolated_ai_drawings:
+    contracts: '`IAiDrawingWriteService` / `AiDrawingWriteService` (`AiDrawingDocumentState`, `AiDrawingLimits` [MaxFileBytes 1 MiB, MaxOperationsPerCall 32, MaxObjectsPerContext 200, MaxControlPointsPerObject 256, LockTimeoutMs 5000], `AiDrawingWriteSettings` section `AiIntegration:DrawingsWrite`, `AiDrawingFileNames` under `Data/Drawings/AI`).'
+    ownership_and_adoption: 'Server-enforced `DrawingOwnerKind.Ai` + `AiDrawingAdoptionStatus.Pending` with expected-revision CAS and append-only audit log; explicit GUI adoption via `AiDrawingAdoptionService` migrates into user `Data/Drawings` with immutable `AdoptionLineage`.'
+  vector_path:
+    contracts: '`VectorPathDocument` (`VectorPathLimits`: MaxCommands 4096, MaxSubpaths 256, MaxControlPoints 16384, MaxFlattenedVertices 65536, DashIntervals/DotIntervals SSoT), `VectorPathValidator`, `AiVectorPathRenderer`, and `VectorPathObject` (`ComputeCommandsHash` FNV-1a coherence, `NativeResourceGate`, `ToDecimalOrNull`).'
+  stroke_smoothing_and_typography:
+    smoothing: '`StrokeSmoothingOptions` (`StrokeSmoothingMode.None` default zero-overhead raw path; opt-in `CatmullRomCentripetal`/`CatmullRomUniform` via `BezierSplineMath` + `StrokeSimplifier` using `MathConstants.RadToDeg`).'
+    typography: '`TextLayoutContract` (`TextLayoutLimits`: MaxTextLength 4096, SyntheticItalicSkewX -0.25f, MaxMissingGlyphSamples 8), `TextBlockLayoutEngine`, `FontResolutionReport`, `IChartFontResolver` / `IChartTextPolicy`, aligned with `TextObject` and `MultilineTextRenderer`.'
+  transformed_groups_and_svg:
+    groups: '`TransformedGroupModels` (`TransformedGroupLimits`: SchemaVersion 1, MaxNestingDepth 8, MaxChildrenPerGroup 64, MaxFlattenedObjects 512, MinDeterminantMagnitude 1e-8, MaxSvgBytes 262144, MaxCatalogFileBytes 524288, `AffineMatrix2D` using `MathConstants.DegToRad`), `TransformedGroupValidator` DAG/cycle guard, `TransformedGroupRegistry`, and `GroupCatalogService` (BOM-free UTF-8 atomic write via `PlainFileName.IsValid` and `File.Replace`/`File.Move`).'
+    svg_safety: '`SafeSvgValidator` (`SVG_EMPTY`, `SVG_SIZE_EXCEEDED`, `SVG_INVALID_XML_OR_DTD`, `SVG_INVALID_ROOT`, `SVG_DISALLOWED_ELEMENT`, `SVG_DISALLOWED_ATTRIBUTE`) invoked after pre-read `ReparsePoint` & byte-size guards in `SvgIconDecoder`.'
+verification:
+- 'Tests/StockAnalyzer.Core.Tests/ChartSpec/ChartSpecRoundtripTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Drawing/AiDrawingWriteServiceTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Drawing/VectorPathValidatorTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Rendering/FontFallbackDiagnosticsTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Drawing/SafeSvgValidatorTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Drawing/TransformedGroupValidatorTests.cs'
+- 'Tests/StockAnalyzer.Avalonia.Tests/Drawing/AiDrawingAdoptionServiceTests.cs'
+- 'Tests/StockAnalyzer.Avalonia.Tests/Drawing/VectorPathObjectTests.cs'
+- 'Tests/StockAnalyzer.Avalonia.Tests/Drawing/StrokeSmoothingTests.cs'
+- 'Tests/StockAnalyzer.Avalonia.Tests/Drawing/TextLayoutParityTests.cs'
+- 'Tests/StockAnalyzer.Avalonia.Tests/Drawing/TransformedGroupRegistryTests.cs'
+- 'Tests/McpServer/DrawingsWriteToolsTests.cs'
+```
+
+## 49. Common Batch PNG Export Engine and Same-Axis Comparison Rendering Contract (CMT13 / CMT19)
+
+```yaml
+id: api_specification_0242
+kind: api
+scope: StockAnalyzer.Core (Export, Rendering), StockAnalyzer.Avalonia (ExportChartImage, SameAxisComparison), StockAnalyzer.McpServer
+definition:
+  batch_export_engine:
+    contracts: '`ChartBatchExportService` (`StockAnalyzer.Core/Services/Export/ChartBatchExportService.cs`) and `ChartBatchExportLimits` (`HardMaxWidth = 1920`, `HardMaxHeight = 1200`, `MaxSingleImageBufferBytes = 67108864`, `DefaultParallelWorkerBudgetBytes = 268435456`, `DefaultMaxParallelism = 4`, `GuiDefaults` `DefaultWidth = 1200` / `DefaultHeight = 800` / `DefaultBarCount = 120` / `EffectiveMaxChartImageBars = 500`).'
+    memory_reservation: '`ChartBatchExportLimits.CreatePngBatchEstimate(widthPx, heightPx)` computes the Phase-A working-memory reservation (`surfaceCount = 1`, `pixelCopyCount = 1`), and `ComputeParallelism` bounds worker count by `min(ParallelWorkerBudgetBytes, coordinator.EffectiveCeilingBytes)` and `min(MaxChartExportParallelism, ProcessorCount)`.'
+    ssot_consolidation: 'GUI (`ChartBatchExportViewModel` via DI factory + `IDispatcherService` + `FileChartExportWriteGateway`), MCP (`ExportChartImagesTool`), and headless CLI (`ChartExportCliRunner`) share `ChartBatchExportService`, `AiChartSeriesSelector.IchimokuDrawnSeries`, `ChartBackgroundSpec.ResolveEffective`, `AiChartLayoutOptions.BuildResolved`, and `ChartStyleHashBuilder.ComputeFromResolved` / `BuildComparisonSeriesStyleKey`.'
+  same_axis_comparison:
+    contracts: '`ComparisonRenderContract.Prepare` + `NormalizedComparisonSeries` + `PriorObservationComparisonBasis` align `1..N` time-domain chart series (`Candlestick`, `OHLCBar`, `HeikinAshi`, `Line`, `Area`, `Dot`, `Invisible`) on the union of trading days using `Index100` (default) or `PercentChange` without synthetic OHLC/volume or forward-fill.'
+    entry_points: 'GUI (`ChartViewModel.IsSameAxisComparisonEnabled` + `SameAxisComparisonRenderer` reusing `DotPrimaryGeometry.Draw`), MCP (`sa_render_chart_image` / `sa_export_chart_images` `comparisonSeries` up to `1 + MaxComparisonTargets` requiring `style: UserSettings`), and CLI (`--comparison-series` XOR `--comparison-series-json`); surfaces `NO_COMPARABLE_SERIES` and `INCOMPATIBLE_AXIS_KIND`.'
+verification:
+- 'Tests/StockAnalyzer.Core.Tests/Export/ChartBatchExportServiceTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Rendering/NormalizedComparisonSeriesTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Rendering/ChartTypeRenderContractTests.cs'
+- 'Tests/StockAnalyzer.Avalonia.Tests/ViewModels/ChartBatchExportViewModelTests.cs'
+- 'Tests/StockAnalyzer.Avalonia.Tests/Views/MultiSymbolComparisonTests.cs'
+- 'Tests/McpServer/MultiSymbolChartParityTests.cs'
+- 'Tests/McpServer/ExportChartImagesToolTests.cs'
+- 'Tests/McpServer/McpCommandLineTests.cs'
+- 'Tests/McpServer/McpToolDocumentParityTests.cs'
 ```

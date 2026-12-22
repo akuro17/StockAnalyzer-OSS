@@ -46,3 +46,11 @@ Calculates the values the chart's Data tab shows for a drawing tool (for example
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
 - `LIMIT_EXCEEDED`: Requested count, window, symbol list, or estimated response tokens exceeded server bounds.
 - `SYMBOL_NOT_FOUND`: Symbol has no stored market data (or is unregistered when allowUnregistered is false).
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/anchorBars/description`: Lookback bars for non-Explicit modes (1..10000). Default: all loaded.
+- `/inputSchema/properties/pivotLeftStrength/description`: AutoPivots: left swing bars (1..50). Default 5.
+- `/inputSchema/properties/pivotRightStrength/description`: AutoPivots: right swing bars (1..50). Default 5.

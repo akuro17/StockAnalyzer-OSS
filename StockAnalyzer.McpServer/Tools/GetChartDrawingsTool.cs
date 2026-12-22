@@ -62,8 +62,8 @@ internal sealed class GetChartDrawingsTool : IMcpTool
         .String(SymbolArgument, SymbolResolver.TickerDescription, required: true)
         .String(TimeFrameArgument, "Chart time frame (stored per D1, W1, MN1 chart).", required: true, allowedValues: StoredTimeFrames.Select(frame => frame.ToString()))
         .String(ContextArgument, $"Drawing context: {DefaultContext} (default), Linear, Kagi, Renko, PointAndFigure, ThreeLineBreak, ReverseWatch. Case-sensitive.")
-        .String(EndDateArgument, $"Evaluate the values at the last stored bar on or before this date ({ToolJson.DateFormat}); later bars are never read. Default: the last stored bar.")
-        .Integer(LookbackArgument, $"Bars loaded up to endDate for bar-based tools (regression, VWAP, classic pivots). Default/max {_limits.MaxCandlesPerRequest}.", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
+        .String(EndDateArgument, $"As of last bar on/before {ToolJson.DateFormat}; no later bars. Default latest stored bar.")
+        .Integer(LookbackArgument, $"Bars loaded up to endDate for bar-based tools (regression, VWAP, classic pivots).", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
         .Boolean(SymbolResolver.AllowUnregisteredArgument, SymbolResolver.AllowUnregisteredStoredBarsDescription)
         .Boolean(IncludeParametersArgument, "Include saved style/parameter map per object. Default true.")
         .Boolean(IncludeCalculatedValuesArgument, "Include calculatedValues/valuesSupported (false skips bar loading). Default true.")
@@ -326,7 +326,7 @@ internal sealed class GetChartDrawingsTool : IMcpTool
     /// True when the object is the chart object of a catalogued tool (the saved type name is the class name of the chart object; LongShortPositionObject says which of its two tools it is
     /// in its saved "type" parameter), has time-based control points, and as many of them as the tool needs.
     /// </summary>
-    private static bool IsCalculable(DrawingObjectRecord record, out DrawingValueDescriptor? descriptor)
+    internal static bool IsCalculable(DrawingObjectRecord record, out DrawingValueDescriptor? descriptor)
     {
         descriptor = null;
         if (record.CoordinateKind != DrawingCoordinateKind.UtcTime
@@ -341,7 +341,7 @@ internal sealed class GetChartDrawingsTool : IMcpTool
         return true;
     }
 
-    private static IReadOnlyList<DrawingCalculatedValue> Calculate(
+    internal static IReadOnlyList<DrawingCalculatedValue> Calculate(
         DrawingValueDescriptor descriptor,
         DrawingObjectRecord record,
         DateTime evaluationTime,

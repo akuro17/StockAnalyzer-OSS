@@ -414,12 +414,18 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
         }
 
         // Point-in-time filed columns: evaluated both with and without an as-of date, skipping columns already present in context.
-        List<FiledLookupKey> filedColumns = ScreenerFiledInspector.ReferencedColumns(condition)
+        List<FiledLookupKey> filedColumns = ScreenerFiledInspector.ReferencedColumns(condition, includeRelative: effectiveAsOfDate is null)
             .Where(col => !(context?.HasFiled(col.Member, col.FiscalOffset) ?? false))
             .ToList();
         if (filedColumns.Count > 0)
         {
             context = await EvaluateFiledColumnsAsync(symbols, filedColumns, effectiveAsOfDate, context, ct).ConfigureAwait(false);
+        }
+
+        if (effectiveAsOfDate is null)
+        {
+            context = await ScoreFiledCrossSectionalColumnsAsync(
+                symbols, ScreenerCrossSectionalInspector.ReferencedFiledMetrics(condition), context, ct).ConfigureAwait(false);
         }
 
         return context;
@@ -464,6 +470,26 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "[ScreenerService] Failed to precompute the cross-sectional columns; they read as missing.");
+            return baseContext;
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<IScreenerEvaluationContext?> ScoreFiledCrossSectionalColumnsAsync(
+        IReadOnlyList<string> symbols,
+        IReadOnlyCollection<FiledLookupKey> metrics,
+        IScreenerEvaluationContext? baseContext,
+        CancellationToken ct)
+    {
+        try
+        {
+            return await ScreenerCrossSectionalInspector
+                .ComputeFiledContextAsync(symbols, metrics, async symbol => await LoadMetadataAsync(symbol).ConfigureAwait(false), baseContext, ct)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "[ScreenerService] Failed to precompute the Filed relative columns; they read as missing.");
             return baseContext;
         }
     }

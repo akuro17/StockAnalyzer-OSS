@@ -57,3 +57,11 @@ Extracts bars where a user-defined condition evaluates to true (same syntax as s
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
 - `LIMIT_EXCEEDED`: Requested count, window, symbol list, or estimated response tokens exceeded server bounds.
 - `UNSUPPORTED_TIMEFRAME`: Requested timeFrame is not supported for stored bars or this tool.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/includeEventStudy/description`: true adds eventStudy: count, missingCount, mean, median, stdDev, min, max and positiveRatio of the forward returns per horizon and basis over all events (before maxEvents). Needs forwardBars. Default false.
+- `/inputSchema/properties/maxEvents/description`: Most events to return. Default and maximum 200.
+- `/inputSchema/properties/compactRows/description`: true returns 'events' as [] and writes 'eventColumns' plus 'eventRows' (one row per event, comparisons as [path, left, right, result]). Default false.

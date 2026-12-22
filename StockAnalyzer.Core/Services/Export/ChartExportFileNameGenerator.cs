@@ -3,8 +3,11 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using StockAnalyzer.Core.Helpers;
+using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Models.Export;
 using StockAnalyzer.Core.Services;
 
@@ -21,10 +24,12 @@ public static class ChartExportFileNameGenerator
 
     /// <summary>
     /// Generates a standardized, sanitized file name in the format: {Ticker}-{CompanyName}-{Date}.{ext}
+    /// Binary multiplication expressions use a deterministic <c>__h&lt;hash8&gt;</c> symbol token from
+    /// their canonical expression.
     /// </summary>
     public static string GenerateFileName(string symbol, string? companyName, DateTime date, ImageExportFormat format)
     {
-        var cleanSymbol = SanitizeComponent(symbol, "CHART");
+        var cleanSymbol = FormatSymbolComponent(symbol);
         var cleanCompany = string.IsNullOrWhiteSpace(companyName) ? string.Empty : SanitizeComponent(companyName, string.Empty);
 
         string baseName;
@@ -55,7 +60,7 @@ public static class ChartExportFileNameGenerator
         DateTime date,
         ImageExportFormat format)
     {
-        string cleanSymbol = SanitizeComponent(symbol, "CHART");
+        string cleanSymbol = FormatSymbolComponent(symbol);
         string cleanCompany = string.IsNullOrWhiteSpace(companyName) ? string.Empty : SanitizeComponent(companyName, string.Empty);
         string cleanIndicator = ChartExportPathValidator.SanitizeGuiIndicatorName(indicatorName);
 
@@ -81,6 +86,25 @@ public static class ChartExportFileNameGenerator
     /// </summary>
     public static IReadOnlyList<string> ResolveGuiUniqueFileNames(IEnumerable<string> plannedFileNames)
         => ChartExportPathValidator.ResolveUniqueFileNames(plannedFileNames);
+
+    /// <summary>
+    /// Formats a ticker or binary formula symbol for use as a filename component. Binary multiplication expressions
+    /// (<see cref="SeriesOperation.Multiply"/>) append <c>__h&lt;8-hex&gt;</c> computed from the UTF-8 canonical
+    /// expression so colliding names never collapse silently; all other expressions keep exact legacy output.
+    /// </summary>
+    internal static string FormatSymbolComponent(string symbol)
+    {
+        if (SyntheticSymbolParser.TryParse(symbol, out SyntheticSymbolExpression expr) &&
+            expr.Operation == SeriesOperation.Multiply)
+        {
+            string cleanBase = SanitizeComponent(expr.CanonicalExpression, "CHART");
+            byte[] digest = SHA256.HashData(Encoding.UTF8.GetBytes(expr.CanonicalExpression));
+            string hash8 = Convert.ToHexString(digest, 0, 4).ToLowerInvariant();
+            return $"{cleanBase}__h{hash8}";
+        }
+
+        return SanitizeComponent(symbol, "CHART");
+    }
 
     /// <summary>
     /// Sanitizes an arbitrary string so it can be safely used as a file name component.

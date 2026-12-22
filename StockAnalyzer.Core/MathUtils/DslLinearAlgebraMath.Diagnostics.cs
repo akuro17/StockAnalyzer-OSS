@@ -310,13 +310,14 @@ public static partial class DslLinearAlgebraMath
                 return eigErr;
             }
 
-            ReconstructPsd(evecs, evals, n, x);
+            ReconstructPsd(evecs, evals, n, x, ref budget);
             for (int i = 0; i < nn; i++)
             {
                 ds[i] = x[i] - rk[i];
             }
 
             ProjectUnitDiagonalSym(x, n, yNext);
+            budget.ThrowIfCancellationRequested();
 
             double normY = Math.Max(1.0, ComputeInfinityNorm(yNext, n, n));
             for (int i = 0; i < nn; i++)
@@ -325,17 +326,21 @@ public static partial class DslLinearAlgebraMath
             }
 
             double deltaY = ComputeInfinityNorm(diff, n, n) / normY;
+            budget.ThrowIfCancellationRequested();
             for (int i = 0; i < nn; i++)
             {
                 diff[i] = x[i] - yNext[i];
             }
 
             double gap = ComputeInfinityNorm(diff, n, n) / normY;
+            budget.ThrowIfCancellationRequested();
             yNext.CopyTo(y);
 
             if (Math.Max(deltaY, gap) <= tol)
             {
+                budget.ThrowIfCancellationRequested();
                 NormalizeToCorrelation(x, n, rPsd);
+                budget.ThrowIfCancellationRequested();
                 return MathErrorCode.None;
             }
         }
@@ -455,6 +460,7 @@ public static partial class DslLinearAlgebraMath
             flags |= MatrixValidationFlags.NotPsd | MatrixValidationFlags.NotPd;
         }
 
+        budget.ThrowIfCancellationRequested();
         if (!CheckCholeskyDiagonal(sym, n, PivotTolerance * Math.Sqrt(normInf)))
         {
             flags |= MatrixValidationFlags.NotPd;
@@ -575,10 +581,11 @@ public static partial class DslLinearAlgebraMath
         }
     }
 
-    private static void ReconstructPsd(ReadOnlySpan<double> evecs, ReadOnlySpan<double> evals, int n, Span<double> psd)
+    private static void ReconstructPsd(scoped ReadOnlySpan<double> evecs, scoped ReadOnlySpan<double> evals, int n, scoped Span<double> psd, ref DslExecutionBudget budget)
     {
         for (int i = 0; i < n; i++)
         {
+            budget.ThrowIfCancellationRequested();
             for (int j = i; j < n; j++)
             {
                 double sum = 0.0;

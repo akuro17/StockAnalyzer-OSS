@@ -48,9 +48,7 @@ internal sealed class CheckRlPlaybackPreflightTool : IMcpTool
     public string Name => "sa_check_rl_playback_preflight";
 
     public string Description =>
-        "Checks whether a registered reinforcement learning model can be replayed on a symbol's stored daily bars, and reports the valid anchor date range ([earliestAnchorDate, latestAnchorDate]), " +
-        "episode horizon (128 bars), observation window (64 bars), and model metadata. " +
-        "Never writes the Data tree or the model registry; it may create and delete a transient working folder under the operating system's temporary folder while it reads the stored bars.";
+        "Checks registered reinforcement learning model replay on stored daily bars: valid anchor date range, episode horizon (128 bars), observation window (64 bars), model metadata. Reads bars; no Data/model registry writes; transient OS-temp folder may be created/deleted. " + ToolJson.DocLink(Name);
 
     public bool IsHeavy => false;
 
@@ -59,8 +57,8 @@ internal sealed class CheckRlPlaybackPreflightTool : IMcpTool
     public string? ExampleArgumentsJson => "{\"modelId\":\"active\",\"symbol\":\"7203-T\"}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .String(ModelIdArgument, "The identifier of a registered RL model generation, or 'active' for the current active RL model.", required: true)
-        .String(SymbolArgument, "Ticker symbol; '.' and '-' are interchangeable. Default: the model's trained symbol.")
+        .String(ModelIdArgument, "Registered RL generation id, or 'active' for current RL model.", required: true)
+        .String(SymbolArgument, "Ticker; '.'/'-' interchangeable. Default: the model's trained symbol.")
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

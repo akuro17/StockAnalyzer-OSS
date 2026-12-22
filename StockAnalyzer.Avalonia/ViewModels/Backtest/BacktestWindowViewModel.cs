@@ -109,6 +109,11 @@ public partial class BacktestWindowViewModel : ViewModelBase, IDisposable
 
     public IReadOnlyList<PositionSizingModel> AvailableSizingModels { get; } = Enum.GetValues<PositionSizingModel>();
 
+    private static readonly PriceLimitFillMode DefaultPriceLimitFillMode = new BacktestConfiguration().PriceLimitFillMode;
+
+    public IReadOnlyList<PriceLimitFillMode> AvailableRunPriceLimitFillModes { get; } =
+        [PriceLimitFillMode.AlwaysFill, PriceLimitFillMode.RejectIfAtLimitPrice];
+
     public IReadOnlyList<ExecutionModel> AvailableExecutionModels { get; } = Enum.GetValues<ExecutionModel>();
 
     public decimal SlippageRatioMinimum => BacktestConfigurationBounds.InclusiveRatioMinimum;
@@ -158,6 +163,10 @@ public partial class BacktestWindowViewModel : ViewModelBase, IDisposable
 
     [ObservableProperty]
     private decimal _slippageRatio;
+
+    // A one-run override, deliberately absent from BacktestConfigurationDto and Settings.
+    [ObservableProperty]
+    private PriceLimitFillMode _runPriceLimitFillMode = DefaultPriceLimitFillMode;
 
     [ObservableProperty]
     private PositionSizingModel _sizingModel;
@@ -304,6 +313,11 @@ public partial class BacktestWindowViewModel : ViewModelBase, IDisposable
             prepared = await _runPreparationService.PrepareAsync(runSnapshot, cts.Token).ConfigureAwait(true);
             if (!IsCurrent(myGeneration)) return;
             cts.Token.ThrowIfCancellationRequested();
+
+            // Consume only the selection captured by the accepted run. Keep a different draft
+            // if it was set while data was being prepared, and keep the draft if validation failed.
+            if (RunPriceLimitFillMode == runSnapshot.Configuration.PriceLimitFillMode)
+                RunPriceLimitFillMode = DefaultPriceLimitFillMode;
 
             State = BacktestRunState.Running;
             enteredRunning = true;
@@ -547,6 +561,7 @@ public partial class BacktestWindowViewModel : ViewModelBase, IDisposable
     private void ApplyBuiltInDefaults()
     {
         ApplyConfigurationDto(BuildBuiltInConfigurationDto());
+        RunPriceLimitFillMode = DefaultPriceLimitFillMode;
     }
 
     private BacktestConfigurationDto BuildBuiltInConfigurationDto()
@@ -740,6 +755,7 @@ public partial class BacktestWindowViewModel : ViewModelBase, IDisposable
         CommissionFlat = CommissionFlat,
         CommissionPerUnit = CommissionPerUnit,
         SlippageRatio = SlippageRatio,
+        PriceLimitFillMode = RunPriceLimitFillMode,
         SizingModel = SizingModel,
         SizingParameter = SizingParameter,
         InitialMarginRatio = InitialMarginRatio,

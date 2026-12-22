@@ -280,6 +280,96 @@ internal static partial class PairTradingMcpMapper
         }
     }
 
+    private static readonly string[] OptimalThresholdMethodNames = Enum.GetNames<OptimalThresholdMethod>();
+
+    /// <summary>Builds the compact input schema for the optional Bertram (2010) optimalThreshold object.</summary>
+    internal static ToolSchema BuildOptimalThresholdSchema(bool includeApplyFlag = false)
+    {
+        ToolSchema schema = ToolSchema.Object()
+            .String("method", "Bertram objective.", allowedValues: OptimalThresholdMethodNames);
+        if (includeApplyFlag)
+        {
+            schema.Boolean("applyCausallyToBacktest", "Apply causally. Default false.");
+        }
+
+        return schema
+            .Number("oneWayCostBpsOverride", "Positive cost bps override.")
+            .Number("riskFreeRateAnnualPercentOverride", "Annual rf percent override.");
+    }
+
+    /// <summary>Parses the optional Bertram (2010) optimalThreshold configuration object.</summary>
+    public static OptimalThresholdOptions? ParseOptionalOptimalThreshold(JsonElement arguments, bool allowApplyCausally)
+    {
+        if (!ToolArgs.HasNonNullProperty(arguments, "optimalThreshold", out JsonElement obj))
+        {
+            return null;
+        }
+
+        if (obj.ValueKind != JsonValueKind.Object)
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                "Argument 'optimalThreshold' must be a JSON object.",
+                "optimalThreshold");
+        }
+
+        OptimalThresholdMethod method = OptimalThresholdMethod.None;
+        if (ToolArgs.HasNonNullProperty(obj, "method", out JsonElement methodNode))
+        {
+            if (methodNode.ValueKind != JsonValueKind.String
+                || !Enum.TryParse(methodNode.GetString(), ignoreCase: false, out method)
+                || !Enum.IsDefined(method))
+            {
+                throw new ToolException(
+                    ToolErrorCodes.InvalidArgument,
+                    $"Argument 'optimalThreshold.method' must be one of: {string.Join(", ", OptimalThresholdMethodNames)}.",
+                    "optimalThreshold.method");
+            }
+        }
+
+        bool applyCausally = allowApplyCausally
+            && ParseOptionalBoolean(obj, "applyCausallyToBacktest", defaultValue: false);
+        double? costOverride = ParseOptionalNonNegativeDouble(obj, "oneWayCostBpsOverride");
+        if (costOverride.HasValue && costOverride.Value <= 0.0)
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                "Argument 'optimalThreshold.oneWayCostBpsOverride' must be strictly positive.",
+                "optimalThreshold.oneWayCostBpsOverride");
+        }
+
+        double? rfOverride = null;
+        if (ToolArgs.HasNonNullProperty(obj, "riskFreeRateAnnualPercentOverride", out _))
+        {
+            rfOverride = ParseFiniteDouble(obj, "riskFreeRateAnnualPercentOverride", 0.0);
+        }
+
+        return new OptimalThresholdOptions
+        {
+            Method = method,
+            ApplyCausallyToBacktest = applyCausally,
+            OneWayCostBpsOverride = costOverride,
+            RiskFreeRateAnnualPercentOverride = rfOverride,
+        };
+    }
+
+    private static void WriteOptimalThreshold(
+        Utf8JsonWriter writer,
+        string propertyName,
+        BertramThresholdResult result,
+        int? decimalPlaces)
+    {
+        writer.WriteStartObject(propertyName);
+        writer.WriteString("method", result.Method.ToString());
+        WriteHonestDouble(writer, "optimalEntryZ", result.OptimalEntryZ, decimalPlaces);
+        WriteHonestDouble(writer, "optimalExitZ", result.OptimalExitZ, decimalPlaces);
+        WriteHonestDouble(writer, "expectedTradeDurationDays", result.ExpectedTradeDurationDays, decimalPlaces);
+        WriteHonestDouble(writer, "expectedObjectiveValue", result.ExpectedObjectiveValue, decimalPlaces);
+        WriteHonestDouble(writer, "dimensionlessCost", result.DimensionlessCost, decimalPlaces);
+        WriteWarnings(writer, result.Warnings, int.MaxValue);
+        writer.WriteEndObject();
+    }
+
     /// <summary>
     /// Parses a required array of non-synthetic ticker symbols, canonicalizes and deduplicates them case-insensitively,
     /// and enforces [<paramref name="minCount"/>, <paramref name="maxCount"/>].
@@ -656,6 +746,11 @@ internal static partial class PairTradingMcpMapper
         WriteCusum(writer, "cusum", response.Cusum, decimalPlaces);
         WriteLotSizing(writer, "positionSizing", response.PositionSizing, decimalPlaces);
         WriteFsmTransition(writer, "fsmTransition", response.FsmTransition, decimalPlaces);
+        if (response.OptimalThreshold is not null)
+        {
+            WriteOptimalThreshold(writer, "optimalThreshold", response.OptimalThreshold, decimalPlaces);
+        }
+
         WriteWarnings(writer, response.Warnings, maxWarnings);
         WriteDisclaimer(writer);
         writer.WriteEndObject();
@@ -893,6 +988,16 @@ internal static partial class PairTradingMcpMapper
         }
 
         writer.WriteEndArray();
+
+        if (response.BreakEvenOneWayCostBps is not null)
+        {
+            WriteHonestDecimal(writer, "breakEvenOneWayCostBps", response.BreakEvenOneWayCostBps, decimalPlaces);
+        }
+
+        if (response.OptimalThreshold is not null)
+        {
+            WriteOptimalThreshold(writer, "optimalThreshold", response.OptimalThreshold, decimalPlaces);
+        }
 
         WriteWarnings(writer, response.Warnings, maxWarnings);
         WriteDisclaimer(writer);

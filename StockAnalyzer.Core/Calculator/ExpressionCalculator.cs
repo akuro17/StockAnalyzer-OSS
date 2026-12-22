@@ -860,6 +860,8 @@ public static partial class ExpressionCalculator
     .Concat(DslIndicatorBindingCatalog.ExtendedFunctionInfos)
     // DSL v12 math gap expansion (append-only at indices 1051..1079).
     .Concat(CreateV12FunctionInfos())
+    // DSL v13 equity index and volatility helpers (append-only at indices 1080..1091).
+    .Concat(CreateV13FunctionInfos())
     .ToArray();
 
     /// <summary>Input item for sequential batch evaluation in <see cref="EvaluateBatch"/>.</summary>

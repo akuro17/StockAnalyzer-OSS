@@ -397,6 +397,7 @@ public static partial class DslLinearAlgebraMath
         Span<double> work = stackalloc double[countC];
         for (int i = 0; i < rowsA; i++)
         {
+            budget.ThrowIfCancellationRequested();
             int rowOffsetA = i * colsA;
             int rowOffsetC = i * colsB;
             for (int j = 0; j < colsB; j++)
@@ -416,6 +417,7 @@ public static partial class DslLinearAlgebraMath
             }
         }
 
+        budget.ThrowIfCancellationRequested();
         work.CopyTo(c);
         return MathErrorCode.None;
     }
@@ -612,6 +614,7 @@ public static partial class DslLinearAlgebraMath
         double det = 1.0;
         for (int k = 0; k < n; k++)
         {
+            budget.ThrowIfCancellationRequested();
             int pivotRow = k;
             double maxAbs = Math.Abs(work[k * n + k]);
             for (int i = k + 1; i < n; i++)
@@ -698,6 +701,7 @@ public static partial class DslLinearAlgebraMath
             return solveErr;
         }
 
+        budget.ThrowIfCancellationRequested();
         sol.CopyTo(x);
         return MathErrorCode.None;
     }
@@ -738,6 +742,7 @@ public static partial class DslLinearAlgebraMath
         Span<double> col = stackalloc double[n];
         for (int j = 0; j < n; j++)
         {
+            budget.ThrowIfCancellationRequested();
             rhs.Clear();
             rhs[j] = 1.0;
             MathErrorCode solveErr = SolveLuFactored(lu, n, perm, rhs, col);
@@ -752,6 +757,7 @@ public static partial class DslLinearAlgebraMath
             }
         }
 
+        budget.ThrowIfCancellationRequested();
         workInv.CopyTo(inverse);
         return MathErrorCode.None;
     }
@@ -798,13 +804,13 @@ public static partial class DslLinearAlgebraMath
         a.Slice(0, count).CopyTo(qrWork);
         b.Slice(0, rows).CopyTo(rhsWork);
 
-        if (!SmallMatrixMath.TryHouseholderQr(qrWork, rows, cols, rhsWork, out residualSumOfSquares))
+        if (!SmallMatrixMath.TryHouseholderQr(qrWork, rows, cols, rhsWork, out residualSumOfSquares, ref budget))
         {
             return MathErrorCode.SingularMatrix;
         }
 
         Span<double> sol = stackalloc double[cols];
-        SmallMatrixMath.SolveUpperTriangular(qrWork, cols, rhsWork, sol);
+        SmallMatrixMath.SolveUpperTriangular(qrWork, cols, rhsWork, sol, ref budget);
         for (int j = 0; j < cols; j++)
         {
             if (!double.IsFinite(sol[j]))
@@ -818,6 +824,7 @@ public static partial class DslLinearAlgebraMath
             return MathErrorCode.ArithmeticOverflow;
         }
 
+        budget.ThrowIfCancellationRequested();
         sol.CopyTo(x);
         return MathErrorCode.None;
     }
@@ -1063,6 +1070,7 @@ public static partial class DslLinearAlgebraMath
         double pivotLimit = PivotTolerance * normInf;
         for (int k = 0; k < n; k++)
         {
+            budget.ThrowIfCancellationRequested();
             int pivotRow = k;
             double maxAbs = Math.Abs(lu[k * n + k]);
             for (int i = k + 1; i < n; i++)

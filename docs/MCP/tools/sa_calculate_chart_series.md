@@ -61,3 +61,13 @@ Calculates the converted numerical series, effective sizing parameters, DataWind
 - `INSUFFICIENT_MARKET_DATA`: Not enough stored bars or overlapping dates to compute the result.
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
 - `SYMBOL_NOT_FOUND`: Symbol has no stored market data (or is unregistered when allowUnregistered is false).
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/outputTailCount/description`: Trailing converted elements returned (1..5000). Default 200.
+- `/inputSchema/properties/atrPeriod/description`: ATR period for AutoAtr (1..500). Default 14.
+- `/inputSchema/properties/initialColumn/description`: Initial column index offset (Kagi, 0..10000). Default 0.
+- `/inputSchema/properties/lineCount/description`: Line count (ThreeLineBreak, 1..20). Default 3.
+- `/inputSchema/properties/decimalPlaces/description`: Round prices/sizes/scores (volume unrounded) (0..10, output only). Default: unrounded.

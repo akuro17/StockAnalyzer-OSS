@@ -33,3 +33,16 @@ Replays a registered reinforcement learning model over the stored daily bars of 
 - `INSUFFICIENT_MARKET_DATA`: Not enough stored bars or overlapping dates to compute the result.
 - `INTERNAL_ERROR`: Unexpected internal tool execution error (see server log).
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+### Purpose and usage
+
+Replays a registered reinforcement learning model over the stored daily bars of a symbol to evaluate action values (Q-values for Hold, Buy, Sell with discount factor 0.99), the selected action, and data continuity/price scale warnings at a given decision position (0 to 127).
+
+- `/inputSchema/properties/modelId/description`: The identifier of a registered RL model generation, or 'active' for the current active RL model.
+- `/inputSchema/properties/symbol/description`: Ticker symbol; '.' and '-' are interchangeable. Default: the model's trained symbol.
+- `/inputSchema/properties/decisionPosition/description`: Decision step within the episode horizon (0 to 127). Default: 0.
+- `/inputSchema/properties/policyId/description`: The evaluation policy ID. Default: the model's target policy.

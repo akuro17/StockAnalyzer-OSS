@@ -103,7 +103,9 @@ public static class PairTradingDefaults
     public const int DefaultGregoryHansenMaxLag = 12;
     public const int MinGregoryHansenSampleSize = 50;
 
+    public const int DefaultMaxJohansenAssets = 5;
     public const int DefaultMaxPcaAssets = 20;
+    public const int DefaultMaxPortfolioNettingPairs = 20;
     public const int DefaultPlaceboIterations = 50;
     public const int MinPlaceboUniversePairs = 6;
     public const int MinValidPlaceboRuns = 6;

@@ -17,7 +17,7 @@ namespace StockAnalyzer.McpServer.Catalog;
 internal sealed record ScreenerLeaf(string Id, string Path, ScreenerIndicatorEntry Entry);
 
 /// <summary>A comparison symbol a condition names (canonical form) and the path of the parameter that names it, for error parameters.</summary>
-internal sealed record ScreenerComparisonSymbol(string Symbol, string Path);
+internal sealed record ScreenerComparisonSymbol(string Symbol, string Path, Action<string>? ApplyResolved = null);
 
 /// <summary>
 /// The tree as the Screener evaluates it, with its leaves, the comparison symbols it names and the measures the size limits use.
@@ -96,6 +96,13 @@ internal sealed class ScreenerConditionBinder
     /// both are refused. The side is wrapped in a one-comparison condition only so that the history it needs can be sized the way the Screener sizes a condition.
     /// </summary>
     public BoundSortSide BindSortSide(JsonElement side, string path)
+        => BindSortSide(side, path, recognizeFiledRelative: false);
+
+    // The single-run sort path recognizes Filed relative columns only to issue the canonical relative-sort refusal.
+    internal BoundSortSide BindSortSideForRunScreener(JsonElement side, string path)
+        => BindSortSide(side, path, recognizeFiledRelative: true);
+
+    private BoundSortSide BindSortSide(JsonElement side, string path, bool recognizeFiledRelative)
     {
         if (side.ValueKind == JsonValueKind.Object && side.TryGetProperty("criteria", out JsonElement criteriaElement))
         {
@@ -116,7 +123,7 @@ internal sealed class ScreenerConditionBinder
                 hint);
         }
 
-        var state = new State();
+        var state = new State { RecognizeFiledRelative = recognizeFiledRelative };
         (ScreenerIndicatorSideConfig config, bool isText) = BindSide(side, path, state);
         if (isText)
         {
@@ -193,9 +200,32 @@ internal sealed class ScreenerConditionBinder
     public void RequireAsOfCompatible(BoundSortSide sortSide, string asOfArgument)
         => new ScreenerAsOfColumnGuard(_screenerCatalog).Require(new[] { sortSide.Leaf }, leaf => ($"{leaf.Path}.column", $"{leaf.Path}.column"), asOfArgument);
 
-    public BoundScreenerCondition Bind(JsonElement tree, string path)
+    internal static void RejectFiledRelativeTemplateColumns(IEnumerable<ScreenerLeaf> leaves)
     {
-        var state = new State();
+        foreach (ScreenerLeaf leaf in leaves)
+        {
+            Reject(leaf.Entry.LeftHand, $"{leaf.Path}.leftHand");
+            if (leaf.Entry.TargetMode == RightHandTargetMode.Indicator)
+                Reject(leaf.Entry.RightHand, $"{leaf.Path}.rightHand");
+        }
+
+        static void Reject(ScreenerIndicatorSideConfig? side, string path)
+        {
+            if (ScreenerCrossSectionalColumns.TryResolve(side, out var column) && column.FiledMetric is not null)
+                throw UnknownName("column", column.Name, path);
+        }
+    }
+
+    public BoundScreenerCondition Bind(JsonElement tree, string path)
+        => Bind(tree, path, recognizeFiledRelative: false);
+
+    /// <summary>Opt-in reserved for the explicit conditionTree of sa_run_screener.</summary>
+    internal BoundScreenerCondition BindForRunScreener(JsonElement tree, string path)
+        => Bind(tree, path, recognizeFiledRelative: true);
+
+    private BoundScreenerCondition Bind(JsonElement tree, string path, bool recognizeFiledRelative)
+    {
+        var state = new State { RecognizeFiledRelative = recognizeFiledRelative };
         ScreenerConditionGroup root;
         if (IsGroup(tree))
         {
@@ -529,6 +559,13 @@ internal sealed class ScreenerConditionBinder
                 {
                     ScreenerCatalogItem item = _screenerCatalog.FindColumn(name)
                         ?? throw UnknownName("column", name, $"{path}.column");
+                    if (!state.RecognizeFiledRelative
+                        && ScreenerCrossSectionalColumns.TryFind(item.ShortName, out var extension)
+                        && extension.FiledMetric is not null)
+                    {
+                        throw UnknownName("column", name, $"{path}.column");
+                    }
+
                     if (!_screenerCatalog.IsEvaluable(item))
                     {
                         throw new ToolException(
@@ -548,7 +585,8 @@ internal sealed class ScreenerConditionBinder
                             "Omit offset or set offset to 0 when referencing RS Rating.");
                     }
 
-                    if (offset > 0 && ScreenerCrossSectionalColumns.TryResolve(columnSide, out CrossSectionalColumnDefinition relative))
+                    bool isRelative = ScreenerCrossSectionalColumns.TryResolve(columnSide, out CrossSectionalColumnDefinition relative);
+                    if (offset != 0 && isRelative)
                     {
                         throw new ToolException(
                             ToolErrorCodes.InvalidArgument,
@@ -557,7 +595,8 @@ internal sealed class ScreenerConditionBinder
                             $"Omit offset or set offset to 0 when referencing '{relative.Name}'.");
                     }
 
-                    bool isFiledColumn = ScreenerFiledColumns.TryResolve(columnSide, out _);
+                    // Filed-relative columns must pass both the relative bar/as-of/sort rules and the Filed FY rule.
+                    bool isFiledColumn = (isRelative && relative.FiledMetric is not null) || ScreenerFiledColumns.TryResolve(columnSide, out _);
                     if (hasFiscalOffset && !isFiledColumn)
                     {
                         throw new ToolException(
@@ -622,8 +661,11 @@ internal sealed class ScreenerConditionBinder
                     "Set it to a symbol from sa_list_tickers.");
             }
 
-            cross.ComparisonSymbol = SymbolResolver.Canonical(cross.ComparisonSymbol, symbolPath);
-            state.ComparisonSymbols.Add(new ScreenerComparisonSymbol(cross.ComparisonSymbol, symbolPath));
+            cross.ComparisonSymbol = SymbolResolver.ValidateShapePreservingAmbiguous(cross.ComparisonSymbol, symbolPath);
+            state.ComparisonSymbols.Add(new ScreenerComparisonSymbol(
+                cross.ComparisonSymbol,
+                symbolPath,
+                resolvedSymbol => cross.ComparisonSymbol = resolvedSymbol));
         }
 
         IndicatorParameterRules.RequireUniverseGroupId(resolved.Type.ToString(), resolved.Settings.ParameterObject, path);
@@ -651,6 +693,8 @@ internal sealed class ScreenerConditionBinder
 
     private sealed class State
     {
+        public bool RecognizeFiledRelative { get; init; }
+
         public List<ScreenerLeaf> Leaves { get; } = new();
 
         public List<ScreenerComparisonSymbol> ComparisonSymbols { get; } = new();

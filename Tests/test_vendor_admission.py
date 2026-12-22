@@ -20,6 +20,10 @@ GOOD = (D(2026, 1, 3), 10, 12, 8, 11, 0)
 
 @pytest.fixture(autouse=True)
 def no_vendor(monkeypatch):
+    # Each fixture represents a separate synthetic worker; never reuse its lifetime latch.
+    import data_provider as provider_module
+    from yahoo_cooldown import YahooCooldown
+    monkeypatch.setattr(provider_module, "WORKER_YAHOO_COOLDOWN", YahooCooldown())
     monkeypatch.setattr(daily.StockDataProvider, "get_daily_data", Mock(side_effect=AssertionError("Vendor access forbidden")))
     monkeypatch.setattr(daily, "update_ticker_metadata", Mock(side_effect=AssertionError("Real metadata access forbidden")))
 
@@ -514,3 +518,84 @@ def test_legacy_untyped_read_still_returns_normalized_empty_dataframe(monkeypatc
     assert typed.reason == "AllRowsRemovedDuringNormalization"
     legacy = LEGACY_VENDOR_GET_DAILY(provider, "AAA")
     assert isinstance(legacy, pd.DataFrame) and legacy.empty
+
+def test_v2_daily_reports_attested_mix_and_never_replays_or_changes_rejected_bytes(root, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    import data_provider as provider_module
+    from data_provider import DailyVendorFetchResult, DailyVendorFetchStatus
+    provider_module.WORKER_YAHOO_COOLDOWN.observe_429_responses(())
+    seed(root, "BAD")
+    bad_path = root / "BAD.parquet"
+    before = bad_path.read_bytes()
+    calls = []
+    def update(_provider, symbol, **kwargs):
+        calls.append(symbol)
+        if symbol == "AAA":
+            (root / "AAA.parquet").write_bytes(b"published by this fixture")
+            return True, 0
+        if symbol == "BAD":
+            raise daily.InvalidVendorDataError(symbol, 1, ["NegativeVolume"])
+        if symbol == "RATE":
+            # Exercise classification on the real vendor-write adapter path.
+            adapter = daily.TypedVendorProvider()
+            adapter.get_daily_data_for_vendor_write = lambda *_args, **_kwargs: DailyVendorFetchResult(
+                DailyVendorFetchStatus.INCOMPLETE, reason="RateLimit")
+            daily.fetch_vendor_frame(adapter, symbol, 0)
+        return False, 0
+    monkeypatch.setattr(daily, "_update_ticker_impl", update)
+    path = tmp_path / "report.json"
+    args = SimpleNamespace(delay=0, start_period=5, full_history=False, force_period=False, pair_basis_evidence=False,
+                           trim_latest_bars=0, force_metadata=False, result_path=path, invocation_id="v2",
+                           stage_reservation=None, result_version=2)
+    with pytest.raises(SystemExit) as err:
+        daily.run_daily_update(args, ["AAA", "BAD", "RATE", "OLD", "SAFE"], ["AAA", "BAD", "RATE", "OLD"], ["SAFE"])
+    assert err.value.code == 1
+    doc = outcome.read_report(path, "v2", ["AAA", "BAD", "RATE", "OLD", "SAFE"], 1, 2)
+    assert [r["status"] for r in doc["results"]] == ["Published", outcome.REJECTION, outcome.INCOMPLETE, "NoUpdate", "Protected"]
+    assert doc["results"][2]["rateLimit"] == {"kind": "workerLifetime", "notBeforeUtc": None}
+    assert calls == ["AAA", "BAD", "RATE", "OLD"] and bad_path.read_bytes() == before
+
+
+def test_v2_daily_projects_final_same_worker_lifetime_only_for_confirmed_rate_rows(root, monkeypatch, tmp_path):
+    import datetime as dt
+    from types import SimpleNamespace
+    import data_provider as provider_module
+    from data_provider import DailyVendorFetchResult, DailyVendorFetchStatus
+    from yahoo_cooldown import YahooCooldown
+
+    now = dt.datetime(2026, 12, 20, 0, 0, 0, tzinfo=dt.timezone.utc)
+    gate = YahooCooldown(utc_now=lambda: now, monotonic_ns=lambda: 100)
+    monkeypatch.setattr(provider_module, "WORKER_YAHOO_COOLDOWN", gate)
+    vendor_calls = []
+    def update(provider, symbol, **kwargs):
+        if symbol == "OTHER":
+            # A different typed incomplete cause, not an observation of this gate.
+            other = daily.TypedVendorProvider()
+            other.get_daily_data_for_vendor_write = lambda *_args, **_kwargs: DailyVendorFetchResult(
+                DailyVendorFetchStatus.INCOMPLETE, reason="NotReturned")
+            daily.fetch_vendor_frame(other, symbol, 0)
+        shared = SimpleNamespace(_ERRORS={})
+        provider.yf = SimpleNamespace(shared=shared)
+        def download(ticker, *args, **kwargs):
+            vendor_calls.append(ticker)
+            error = RuntimeError("opaque synthetic error")
+            error.response = SimpleNamespace(status_code=429, headers={"Retry-After": "0"} if ticker == "AAA" else {})
+            shared._ERRORS[ticker] = error
+            return None
+        provider._download = download
+        daily.fetch_vendor_frame(provider, symbol, 0, delay=0)
+
+    monkeypatch.setattr(daily, "_update_ticker_impl", update)
+    path = tmp_path / "result.json"
+    targets = ["AAA", "BBB", "OTHER"]
+    args = SimpleNamespace(delay=0, start_period=5, full_history=False, force_period=False, pair_basis_evidence=False,
+                           trim_latest_bars=0, force_metadata=False, result_path=path, invocation_id="v2",
+                           stage_reservation=None, result_version=2)
+    with pytest.raises(SystemExit) as err:
+        daily.run_daily_update(args, targets, targets, [])
+    assert err.value.code == 1
+    doc = outcome.read_report(path, "v2", targets, 1, 2)
+    assert vendor_calls == ["AAA", "BBB"]  # Zero expiry permits B; no replay or global 429 marker.
+    assert [row["status"] for row in doc["results"]] == [outcome.INCOMPLETE] * 3
+    lifetime = {"kind": "workerLifetime", "notBeforeUtc": None}
+    assert [row["rateLimit"] for row in doc["results"]] == [lifetime, lifetime, None]

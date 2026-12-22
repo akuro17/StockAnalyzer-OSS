@@ -35,14 +35,14 @@ internal sealed class ListTickerGroupsTool : IMcpTool
     public string Name => "sa_list_ticker_groups";
 
     public string Description =>
-        "Lists ticker groups (All Tickers, watchlists, portfolios, custom categories, list folders, and Tickers-tab filters) from the saved workspace.";
+        "Lists saved workspace ticker groups: All Tickers, watchlists, portfolios, custom categories, list folders and Tickers-tab filters. " + ToolJson.DocLink(Name);
 
     public bool IsHeavy => false;
 
     public string? ExampleArgumentsJson => "{\"includeRules\":true}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .Boolean(IncludeRulesArgument, "When true, each filter node includes its configured filter rules. Default false.")
+        .Boolean(IncludeRulesArgument, "Include configured rules for each filter node. Default false.")
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

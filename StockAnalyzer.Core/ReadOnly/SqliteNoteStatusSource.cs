@@ -22,7 +22,13 @@ public sealed class SqliteNoteStatusSource : INoteStatusSource
 
     public async Task<NoteDatabaseStatus> GetStatusAsync(CancellationToken cancellationToken = default)
     {
-        if (!File.Exists(_databasePath))
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            // File.Exists would turn an access failure into a misleading "database missing" result.
+            _ = File.GetAttributes(_databasePath);
+        }
+        catch (IOException error) when (error is FileNotFoundException or DirectoryNotFoundException)
         {
             return new NoteDatabaseStatus(
                 DatabaseExists: false,
@@ -32,7 +38,14 @@ public sealed class SqliteNoteStatusSource : INoteStatusSource
                 ActiveNoteCount: 0,
                 TrashedNoteCount: 0,
                 PendingExternalChangeCount: 0,
-                LatestJournalSeq: 0);
+                LatestJournalSeq: 0)
+            {
+                IndexDiagnostics = BothIndexes(NoteChronologicalIndexReason.DatabaseMissing),
+            };
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            throw new DataUnavailableException("The notes database cannot be read.", error);
         }
 
         return await SqliteNoteReadOnlyHelper.RunAsync(_databasePath, async (connection, version) =>
@@ -59,8 +72,9 @@ public sealed class SqliteNoteStatusSource : INoteStatusSource
             }
 
             bool schemaReady = version == NoteSchemaInitializer.CurrentSchemaVersion;
-            bool indexesReady = schemaReady &&
-                await ReadChronologicalIndexesReadyAsync(connection, cancellationToken).ConfigureAwait(false);
+            NoteChronologicalIndexDiagnostics indexes = schemaReady
+                ? await ReadChronologicalIndexDiagnosticsAsync(connection, cancellationToken).ConfigureAwait(false)
+                : BothIndexes(NoteChronologicalIndexReason.UnsupportedSchema);
             return new NoteDatabaseStatus(
                 DatabaseExists: true,
                 SchemaVersion: version,
@@ -70,23 +84,41 @@ public sealed class SqliteNoteStatusSource : INoteStatusSource
                 TrashedNoteCount: trashedCount,
                 PendingExternalChangeCount: pendingCount,
                 LatestJournalSeq: latestSeq,
-                ChronologicalIndexesReady: indexesReady);
+                ChronologicalIndexesReady: indexes.AreReady)
+            {
+                IndexDiagnostics = indexes,
+            };
         }, cancellationToken).ConfigureAwait(false);
     }
 
-    private static async Task<bool> ReadChronologicalIndexesReadyAsync(SqliteConnection connection, CancellationToken ct)
+    internal static async Task<NoteChronologicalIndexDiagnostics> ReadChronologicalIndexDiagnosticsAsync(
+        SqliteConnection connection, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         // The outer diagnostic counts retain their existing read behavior. The extra readiness check
         // sees a single snapshot of the version and both definitions on this read-only connection.
         await using var snapshot = connection.BeginTransaction(deferred: true);
         if (await NoteSchemaInitializer.GetUserVersionAsync(connection, snapshot, ct).ConfigureAwait(false) != NoteSchemaInitializer.CurrentSchemaVersion)
-            return false;
+            return BothIndexes(NoteChronologicalIndexReason.UnsupportedSchema);
 
         var active = await NoteChronologicalIndexContract.InspectAsync(connection, snapshot, NoteChronologicalIndexContract.ActiveNewest, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
         var ticker = await NoteChronologicalIndexContract.InspectAsync(connection, snapshot, NoteChronologicalIndexContract.TickerNewest, ct).ConfigureAwait(false);
-        return active == NoteChronologicalIndexContract.Match.Compatible && ticker == NoteChronologicalIndexContract.Match.Compatible;
+        ct.ThrowIfCancellationRequested();
+        return new(new(NoteChronologicalIndexContract.ActiveNewest.Name, MapIndexMatch(active)),
+            new(NoteChronologicalIndexContract.TickerNewest.Name, MapIndexMatch(ticker)));
     }
+
+    private static NoteChronologicalIndexDiagnostics BothIndexes(NoteChronologicalIndexReason reason) =>
+        new(new(NoteChronologicalIndexContract.ActiveNewest.Name, reason), new(NoteChronologicalIndexContract.TickerNewest.Name, reason));
+
+    private static NoteChronologicalIndexReason MapIndexMatch(NoteChronologicalIndexContract.Match match) => match switch
+    {
+        NoteChronologicalIndexContract.Match.Compatible => NoteChronologicalIndexReason.Ready,
+        NoteChronologicalIndexContract.Match.Missing => NoteChronologicalIndexReason.Missing,
+        NoteChronologicalIndexContract.Match.Incompatible => NoteChronologicalIndexReason.Incompatible,
+        _ => throw new ArgumentOutOfRangeException(nameof(match)),
+    };
 
     private static async Task<(long ActiveCount, long TrashedCount)> ReadNoteCountsAsync(SqliteConnection connection, CancellationToken cancellationToken)
     {

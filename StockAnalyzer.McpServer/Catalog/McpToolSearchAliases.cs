@@ -96,6 +96,9 @@ internal static class McpToolSearchAliases
             ["sa_evaluate_pair_risks"] = Aliases(
                 "pair_trading", "pairs", "risk", "beta", "market_neutral",
                 "lot_sizing", "borrow_fee", "liquidity", "short_sale"),
+            ["sa_analyze_multivariate_stat_arb"] = Aliases(
+                "pair_trading", "stat_arb", "multivariate", "johansen",
+                "pca", "eigenportfolio", "factor_residual", "netting"),
             ["sa_list_edinet_filings"] = Aliases(
                 "edinet", "filing", "filings", "manifest", "annual_report",
                 "interim_report", "doc_id", "120", "130", "160", "jquants"),

@@ -2542,6 +2542,19 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
 
         try
         {
+            string? format = Path.GetExtension(input).ToLowerInvariant() switch
+            {
+                ".csv" => KnowledgeSafeImportRequest.CsvFormat,
+                ".jsonl" => KnowledgeSafeImportRequest.JsonlFormat,
+                _ => null,
+            };
+            if (format is null)
+            {
+                StatusMessage = loc["SearchRelationsImport_UnsupportedFormat"];
+                await _dialogService.ShowAlertAsync(title, StatusMessage);
+                return;
+            }
+
             string root = SearchStoreWriteLease.GetSearchRoot(StockAnalyzer.Core.Common.PathDiscovery.ResolveDataRootWithoutCreating());
             string target = Path.Combine(root, StockAnalyzer.Core.Services.Search.Knowledge.ParquetKnowledgeSnapshotProvider.RelationsFileName);
             if (!await _dialogService.ShowConfirmationAsync(title, string.Format(loc["SearchRelationsImport_Confirm"], target))
@@ -2550,13 +2563,17 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
                 return;
             }
 
-            KnowledgeImportResult result = await Task.Run(() => importer.ImportAsync(
-                new KnowledgeImportRequest(root, "relations", input, Layer: StockAnalyzer.Core.Models.Search.KnowledgeLayerScope.Base),
+            KnowledgeSafeImportResult result = await Task.Run(() => importer.ImportSafelyAsync(
+                new KnowledgeSafeImportRequest(root, "relations", input, Layer: StockAnalyzer.Core.Models.Search.KnowledgeLayerScope.Base,
+                    SeedCompanyMaster: false, MinRows: 1, DryRun: false, AllowEmptyReplacement: false, InputFormat: format),
                 cancellationToken), cancellationToken);
             if (_isDisposed) return;
             if (result.IsSuccess)
             {
-                StatusMessage = string.Format(loc["SearchRelationsImport_Success"], result.ImportedRowCounts["relations"]);
+                string summary = string.Format(loc["SearchRelationsImport_Success"], result.ImportedRowCounts["relations"]);
+                StatusMessage = result.BackupFileName is { } name
+                    ? string.Format(loc["SearchRelationsImport_WithBackup"], summary, name)
+                    : summary;
             }
             else
             {

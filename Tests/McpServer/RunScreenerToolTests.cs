@@ -7,6 +7,7 @@ using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Models.Screener;
+using StockAnalyzer.Core.Models.Templates;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Tests.TestHelpers;
@@ -370,10 +371,11 @@ public sealed class RunScreenerToolTests : IDisposable
         Assert.Equal(
             provider.GetCatalogItems(Factory).Count(i => i.CategoryType == ScreenerItemCategoryType.Column)
             + ScreenerCrossSectionalColumns.All.Count
-            + ScreenerFiledColumns.All.Count,
+            + ScreenerFiledColumns.All.Count + ScreenerCrossSectionalColumns.Filed.Count,
             offered.Length + unavailable.Length);
         Assert.All(ScreenerCrossSectionalColumns.All, definition => Assert.Contains(definition.Name, offered));
         Assert.All(ScreenerFiledColumns.All, definition => Assert.Contains(definition.Name, offered));
+        Assert.All(ScreenerCrossSectionalColumns.Filed, definition => Assert.Contains(definition.Name, offered));
         Assert.True(offered.Length > 60);
     }
 
@@ -909,6 +911,147 @@ public sealed class RunScreenerToolTests : IDisposable
         Assert.False(McpTestSupport.IsError(caps!));
         string capsText = McpTestSupport.Structured(caps!).GetRawText();
         Assert.True(Encoding.UTF8.GetByteCount(capsText) < 256 * 1024);
+    }
+
+    [Fact]
+    public async Task FiledRelative_UsesBothFiscalYearsBeforeLimitingMatches_AndReportsSelectedValues()
+    {
+        string fundDir = Path.Combine(_fixture.Root, "Fundamentals");
+        Directory.CreateDirectory(fundDir);
+        DateOnly today = DateOnly.FromDateTime(DateTime.Now);
+        DateOnly end = today.AddDays(-65), prior = end.AddDays(-365);
+        foreach ((string ticker, decimal latest, decimal old) in new[] { ("7203-T", 10m, 30m), ("AAPL", 20m, 10m), ("MSFT", 20m, 20m) })
+        {
+            SeedFactsParquet(fundDir, ticker,
+                ("TotalAssets",1000m,end,today.AddDays(-1)),
+                ("CurrentAssets",latest*10m,end,today.AddDays(-1)),
+                ("CurrentLiabilities",10m,end,today.AddDays(-1)),
+                ("TotalAssets",1000m,prior,prior.AddDays(45)),
+                ("CurrentAssets",old*10m,prior,prior.AddDays(45)),
+                ("CurrentLiabilities",10m,prior,prior.AddDays(45)));
+            await _fixture.SeedMetadataAsync(ticker, TickerMetadata.Unknown with { Sector = "Technology" });
+        }
+
+        McpMessageDispatcher dispatcher = await StartAsync(("MarketDataSettings:FundamentalsDataPath", fundDir));
+        const string v = "FiledCurrentRatioPercentile";
+        string fy0 = RelativeLeaf(v,"GreaterThanOrEqual",0);
+        string fy1 = RelativeLeaf(v,"GreaterThanOrEqual",0, ""","fiscalOffset":1""");
+        const string include = ""","includeMatchedValues":true""";
+        using var large = await RunAsync(dispatcher,Group("And",fy0,fy1),include);
+        using var limited = await RunAsync(dispatcher,Group("And",fy0,fy1),include + ""","maxReturnedMatches":1""");
+        using var reverse = await RunAsync(dispatcher,Group("And",fy1,fy0),include);
+        Assert.False(McpTestSupport.IsError(large));
+        Assert.Equal(new[] { "7203-T", "AAPL", "MSFT" }, Matched(large));
+        Assert.Equal(Matched(large), Matched(reverse));
+        Assert.Equal(new[] { "7203-T" }, Matched(limited));
+
+        var expected = new Dictionary<string,(decimal FY0,decimal FY1)> { ["7203-T"]=(0m,100m), ["AAPL"]=(75m,0m), ["MSFT"]=(75m,50m) };
+        foreach (var (ticker, scores) in expected)
+        {
+            Assert.Equal(scores.FY0, MatchedValue(large,ticker,"L0"));
+            Assert.Equal(scores.FY1, MatchedValue(large,ticker,"L1"));
+            Assert.Equal(scores.FY0, MatchedValue(reverse,ticker,"L1"));
+            Assert.Equal(scores.FY1, MatchedValue(reverse,ticker,"L0"));
+        }
+        Assert.Equal(0m, MatchedValue(limited,"7203-T","L0"));
+        Assert.Equal(100m, MatchedValue(limited,"7203-T","L1"));
+        Assert.Equal(2, McpTestSupport.Structured(large).GetProperty("filedDataGaps").GetProperty("NoStore").GetInt32());
+
+        using var exact = await RunAsync(dispatcher, Group("And",RelativeLeaf(v,"LessThan",1),RelativeLeaf(v,"GreaterThan",99, ""","fiscalOffset":1""")));
+        Assert.Equal(new[] { "7203-T" }, Matched(exact));
+
+        static decimal MatchedValue(JsonDocument doc,string ticker,string leaf) => McpTestSupport.Structured(doc)
+            .GetProperty("matchedValues").GetProperty(ticker).GetProperty(leaf).GetProperty("left").GetDecimal();
+    }
+
+    [Fact]
+    public async Task FiledRelative_PublicGuardsAndCatalogKeepSnapshotDistinctFromOriginalFiled()
+    {
+        var dispatcher = await StartAsync();
+        const string v = "Filed Current Ratio Percentile";
+        foreach (string invalidFiscal in new[] { "-1", "20", "1.5", "\"1\"" })
+        {
+            using var result = await RunAsync(dispatcher, RelativeLeaf(v,"GreaterThan",0,",\"fiscalOffset\":" + invalidFiscal));
+            Assert.Equal("conditionTree.left.fiscalOffset", Param(result));
+            Assert.Equal(ToolErrorCodes.InvalidArgument, Code(result));
+        }
+        foreach (int barOffset in new[] { -1, 1 })
+        {
+            using var result = await RunAsync(dispatcher, RelativeLeaf(v,"GreaterThan",0,",\"fiscalOffset\":1,\"offset\":" + barOffset));
+            Assert.Equal("conditionTree.left.offset", Param(result));
+            Assert.Equal(ToolErrorCodes.InvalidArgument, Code(result));
+        }
+        foreach (string valid in new[] { "", ""","fiscalOffset":0""", ""","fiscalOffset":1""", ""","fiscalOffset":19""" })
+        {
+            using var current = await RunAsync(dispatcher, RelativeLeaf(v,"GreaterThan",0,valid));
+            Assert.False(McpTestSupport.IsError(current));
+        }
+        using var asOf = await RunAsync(dispatcher, RelativeLeaf(v,"GreaterThan",0), ""","asOfDate":"2025-01-15" """);
+        using var sort = await RunAsync(dispatcher, HighClose, ""","sortBy":{"column":"Filed Current Ratio Percentile","fiscalOffset":0}""");
+        Assert.Equal("conditionTree.left.column", Param(asOf)); Assert.Equal(ToolErrorCodes.InvalidArgument, Code(asOf));
+        Assert.Equal("sortBy.column", Param(sort)); Assert.Equal(ToolErrorCodes.InvalidArgument, Code(sort));
+        using var explicitCatalog = (await McpTestSupport.CallAsync(dispatcher, "sa_get_capabilities", """{"includeIndicators":false,"includeScreenerCatalog":true}"""))!;
+        var columns = McpTestSupport.Structured(explicitCatalog).GetProperty("screener").GetProperty("columns").EnumerateArray();
+        var name = columns.Single(x => x.GetProperty("name").GetString() == v);
+        Assert.Equal("currentContext", name.GetProperty("temporalKind").GetString());
+        Assert.False(name.GetProperty("supportsAsOfDate").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData("Filed Current Ratio Percentile")]
+    [InlineData("FiledCurrentRatioPercentile")]
+    public async Task FiledRelative_ExplicitSingleScanOnly_OtherBinderConsumersDoNotAdmitIt(string name)
+    {
+        var dispatcher = await StartAsync();
+        string tree = RelativeLeaf(name, "GreaterThanOrEqual", 0);
+        using var filter = (await McpTestSupport.CallAsync(dispatcher, "sa_filter_tickers",
+            "{\"screener\":{\"conditionTree\":" + tree + "}}"))!;
+        using var build = (await McpTestSupport.CallAsync(dispatcher, "sa_build_template",
+            $$"""{"templateType":"screener","name":"No new template column","conditionTree":{{tree}}}"""))!;
+        using var validate = (await McpTestSupport.CallAsync(dispatcher, "sa_validate_condition_tree",
+            $$"""{"kind":"screener","conditionTree":{{tree}}}"""))!;
+
+        Assert.Equal("screener.conditionTree.left.column", Param(filter));
+        Assert.Equal(ToolErrorCodes.InvalidArgument, Code(filter));
+        Assert.Contains("Unknown column", McpTestSupport.Structured(filter).GetProperty("message").GetString());
+        Assert.Equal("conditionTree.left.column", Param(build));
+        Assert.Equal(ToolErrorCodes.InvalidArgument, Code(build));
+        JsonElement validation = McpTestSupport.Structured(validate);
+        Assert.False(validation.GetProperty("valid").GetBoolean());
+        Assert.Equal("conditionTree.left.column", validation.GetProperty("error").GetProperty("path").GetString());
+
+        using var accepted = await RunAsync(dispatcher, tree);
+        Assert.False(McpTestSupport.IsError(accepted));
+    }
+
+    [Fact]
+    public async Task FiledRelative_DoesNotAdmitAHandwrittenTemplate()
+    {
+        string directory = Path.Combine(_fixture.Root, "ScreenerTemplates");
+        Directory.CreateDirectory(directory);
+        var template = new ScreenerIndicatorTemplate { Id = Guid.NewGuid(), Name = "Isolated boundary" };
+        template.SetEntries([new ScreenerIndicatorEntry
+        {
+            LeftHand = new ScreenerIndicatorSideConfig
+            {
+                CategoryType = ScreenerItemCategoryType.Column,
+                OutputName = "FiledCurrentRatioPercentile",
+            },
+            Operator = ComparisonOperator.GreaterThan,
+            TargetMode = RightHandTargetMode.NumericValue,
+            RightNumericValue = 0m,
+            IsEnabled = true,
+        }]);
+        File.WriteAllText(Path.Combine(directory, $"{template.Id}.json"),
+            JsonSerializer.Serialize(template, FileReadOnlyTemplateSource.CreateJsonOptions()));
+        var runtime = McpServerComposition.Create(Configuration(), new LogSink(new StringWriter()), templatesDirectory: directory);
+        _runtimes.Add(runtime);
+        await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+        using var result = (await McpTestSupport.CallAsync(runtime.Dispatcher, "sa_run_screener",
+            $$"""{"templateId":"{{template.Id}}"}"""))!;
+        Assert.Equal("entries[0].leftHand", Param(result));
+        Assert.Equal(ToolErrorCodes.InvalidArgument, Code(result));
+        Assert.Contains("Unknown column", McpTestSupport.Structured(result).GetProperty("message").GetString());
     }
 
     private static void SeedFactsParquet(string fundamentalsDir, string symbol, params (string Item, decimal Value, DateOnly PeriodEnd, DateOnly FiledDate)[] rows)

@@ -1,4 +1,5 @@
 using StockAnalyzer.Utils;
+using StockAnalyzer.Utilities;
 
 namespace StockAnalyzer.Core.Rendering;
 
@@ -13,8 +14,16 @@ public sealed class AiChartPlotTransform
     private readonly decimal _max;
     private readonly decimal _min;
     private readonly int _count;
+    private readonly bool _isLogScale;
+    private readonly bool _isInverted;
 
     public AiChartPlotTransform(int plotLeftPx, int plotTopPx, int plotWidthPx, int plotHeightPx, decimal min, decimal max, int barCount)
+        : this(plotLeftPx, plotTopPx, plotWidthPx, plotHeightPx, min, max, barCount, explicitPriceScale: null)
+    {
+    }
+
+    internal AiChartPlotTransform(int plotLeftPx, int plotTopPx, int plotWidthPx, int plotHeightPx,
+        decimal min, decimal max, int barCount, PriceScaleType? explicitPriceScale)
     {
         if (plotWidthPx <= 0 || plotHeightPx <= 0)
         {
@@ -39,6 +48,20 @@ public sealed class AiChartPlotTransform
         _min = min;
         _max = max;
         _count = barCount;
+        _isLogScale = explicitPriceScale == PriceScaleType.Log;
+        _isInverted = explicitPriceScale == PriceScaleType.Inverted;
+        if (_isInverted)
+        {
+            try
+            {
+                // The shared inverted coordinate math requires a decimal difference.
+                _ = max - min;
+            }
+            catch (OverflowException ex)
+            {
+                throw new ArgumentException("The inverted price range is too wide for the coordinate transform.", nameof(max), ex);
+            }
+        }
     }
 
     public int PlotLeftPx { get; }
@@ -57,9 +80,9 @@ public sealed class AiChartPlotTransform
     {
         try
         {
-            return PlotTopPx + _transform.GetY(value, _max, _min, PlotHeightPx);
+            return PlotTopPx + _transform.GetY(value, _max, _min, PlotHeightPx, _isLogScale, _isInverted);
         }
-        catch (OverflowException)
+        catch (OverflowException) when (!_isLogScale && !_isInverted)
         {
             double dMin = (double)_min;
             double dMax = (double)_max;
@@ -71,16 +94,24 @@ public sealed class AiChartPlotTransform
 
             return PlotTopPx + (PlotHeightPx * (1.0 - (((double)value - dMin) / dRange)));
         }
+        catch (OverflowException) when (_isInverted)
+        {
+            throw new ArgumentOutOfRangeException(nameof(value), value, "The price cannot be projected in the inverted coordinate domain.");
+        }
     }
+
+    /// <summary>True forward projection for a typed manual-log OHLC intersection, independent of the painted endpoints.</summary>
+    internal double UnclampedLogYPx(decimal value)
+        => PlotTopPx + LogScaleTransform.PriceToY_LogUnclamped(value, _min, _max, PlotHeightPx);
 
     /// <summary>The value at an image y; the inverse of <see cref="YPx"/>.</summary>
     public decimal ValueAt(double yPx)
     {
         try
         {
-            return _transform.GetPrice(yPx - PlotTopPx, _max, _min, PlotHeightPx);
+            return _transform.GetPrice(yPx - PlotTopPx, _max, _min, PlotHeightPx, _isLogScale, _isInverted);
         }
-        catch (OverflowException)
+        catch (OverflowException) when (!_isLogScale && !_isInverted)
         {
             double dMin = (double)_min;
             double dMax = (double)_max;
@@ -102,6 +133,10 @@ public sealed class AiChartPlotTransform
             {
                 return dVal < 0.0 ? decimal.MinValue : decimal.MaxValue;
             }
+        }
+        catch (OverflowException) when (_isInverted)
+        {
+            throw new ArgumentOutOfRangeException(nameof(yPx), yPx, "The screen coordinate cannot be inverted into a decimal price.");
         }
     }
 

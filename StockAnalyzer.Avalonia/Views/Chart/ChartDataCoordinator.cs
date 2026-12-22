@@ -96,6 +96,7 @@ public class ChartDataCoordinator
     // Phase 5 Zero Allocation: Caching for index-based conversions
     private int _lastTlbLineCount = -1;
     private decimal _lastTlbMinMove = -1m;
+    private TypedChartExportGeneration? _typedTlbGeneration;
     private int _lastSourceCandleCount = -1;
     private IReadOnlyList<CoreCandleData>? _lastTlbSourceCandles; // identity of the candles the Three Line Break blocks were built from (the count alone cannot tell a replaced series from the same one)
     private string? _lastSymbol = null;
@@ -474,9 +475,16 @@ public class ChartDataCoordinator
 
             if (viewModel.ChartType.IsTimeBased())
             {
+                var sameAxisCmp = viewModel.IsSameAxisComparisonEnabled
+                    && ChartViewModel.IsSupportedSameAxisChartType(viewModel.ChartType)
+                    && viewModel.SameAxisComparisonPrepared is { ErrorCode: null, Dates.Count: > 0 } cmpReady
+                    ? cmpReady
+                    : null;
                 var firstCandle = viewModel.Candles.First();
                 var lastCandle = viewModel.Candles.Last();
-                Viewport.SetDataBounds(firstCandle.Timestamp, lastCandle.Timestamp);
+                DateTime boundsFirst = sameAxisCmp != null ? sameAxisCmp.Dates[0].ToDateTime(TimeOnly.MinValue) : firstCandle.Timestamp;
+                DateTime boundsLast = sameAxisCmp != null ? sameAxisCmp.Dates[^1].ToDateTime(TimeOnly.MinValue) : lastCandle.Timestamp;
+                Viewport.SetDataBounds(boundsFirst, boundsLast);
 
                 // WebAI Fix (V3): Use strict nominal interval based on timeframe to prevent zoom crawl/drift.
                 TimeSpan interval = GetTimeInterval(viewModel.SelectedTimeFrame);
@@ -1135,6 +1143,13 @@ public class ChartDataCoordinator
         ChartLayoutContext layout,
         bool isTransition)
     {
+        if (viewModel.IsSameAxisComparisonEnabled
+            && ChartViewModel.IsSupportedSameAxisChartType(viewModel.ChartType)
+            && viewModel.SameAxisComparisonPrepared is { ErrorCode: null, Dates.Count: > 0 } sameAxisCmp)
+        {
+            return CreateSameAxisComparisonSnapshot(viewModel, sameAxisCmp, indicatorResults, layout);
+        }
+
         switch (viewModel.ChartType)
         {
             case ChartType.HeikinAshi:
@@ -1632,7 +1647,8 @@ public class ChartDataCoordinator
             overrideMinPrice: renkoY.Min,
             overrideMaxPrice: renkoY.Max,
             priceScale: viewModel.PriceScale, modelAnalysis: viewModel.ModelAnalysis, attention: viewModel.AttentionSnapshot,
-            manualPanelRanges: viewModel.CreateManualPanelRangesSnapshot());
+            manualPanelRanges: viewModel.CreateManualPanelRangesSnapshot(),
+            typedExportGeneration: viewModel.GetTypedBlockExportGeneration(ChartType.Renko, viewModel.RenkoDataAdapter));
     }
 
 
@@ -1775,7 +1791,8 @@ public class ChartDataCoordinator
             overrideMaxPrice: pnfY.Max,
             priceScale: viewModel.PriceScale, modelAnalysis: viewModel.ModelAnalysis, attention: viewModel.AttentionSnapshot,
             elementDates: SharedDatesOrNull(_pnfDatesBuffer, _pnfBuffer.Count, ref _pnfDatesShared),
-            manualPanelRanges: viewModel.CreateManualPanelRangesSnapshot());
+            manualPanelRanges: viewModel.CreateManualPanelRangesSnapshot(),
+            typedExportGeneration: CapturePnfExportGeneration(viewModel));
     }
 
     /// <summary>
@@ -2006,7 +2023,36 @@ public class ChartDataCoordinator
             kagiColumnMap: _lastKagiColumnMapArray ?? _kagiColumnMapBuffer.ToArray(),
             priceScale: viewModel.PriceScale, modelAnalysis: viewModel.ModelAnalysis, attention: viewModel.AttentionSnapshot,
             elementDates: SharedDatesOrNull(_kagiDatesBuffer, _kagiBuffer.Count, ref _kagiDatesShared),
-            manualPanelRanges: viewModel.CreateManualPanelRangesSnapshot());
+            manualPanelRanges: viewModel.CreateManualPanelRangesSnapshot(),
+            typedExportGeneration: CaptureKagiExportGeneration(viewModel, initialColumn));
+    }
+
+    private static TypedChartExportGeneration? CapturePnfExportGeneration(ChartViewModel viewModel)
+    {
+        var generation = viewModel.GetTypedBlockExportGeneration(ChartType.PointAndFigure, viewModel.PnfDataAdapter);
+        // Freeze appearance with this source/viewport snapshot, never at the later export call.
+        return generation is null ? null : generation with
+        {
+            Spec = generation.Spec with
+            {
+                PnfAppearance = new(viewModel.PnfBullishColor.ToIndicatorColor(), viewModel.PnfBearishColor.ToIndicatorColor()),
+            },
+        };
+    }
+
+    private static TypedChartExportGeneration? CaptureKagiExportGeneration(ChartViewModel viewModel, int initialColumn)
+    {
+        var generation = viewModel.GetTypedBlockExportGeneration(ChartType.Kagi, viewModel.KagiDataAdapter);
+        // The horizontal offset was used for this snapshot's column map, not for the numeric strategy.
+        return generation is null ? null : generation with
+        {
+            Spec = generation.Spec with
+            {
+                InitialColumn = initialColumn,
+                KagiAppearance = new(viewModel.KagiBullishColor.ToIndicatorColor(),
+                    viewModel.KagiBearishColor.ToIndicatorColor(), viewModel.KagiLineThickness),
+            },
+        };
     }
 
     private ChartDataSnapshot CreateRelativePerformanceSnapshot(
@@ -2137,6 +2183,171 @@ public class ChartDataCoordinator
             manualPanelRanges: viewModel.CreateManualPanelRangesSnapshot());
     }
 
+    private ChartDataSnapshot CreateSameAxisComparisonSnapshot(
+        ChartViewModel viewModel,
+        Core.Rendering.PreparedNormalizedComparison cmp,
+        IReadOnlyDictionary<string, IIndicatorResult> indicatorResults,
+        ChartLayoutContext layout)
+    {
+        _standardCandleBuffer.Clear();
+        if (_standardCandleBuffer.Capacity < cmp.Dates.Count)
+        {
+            _standardCandleBuffer.Capacity = cmp.Dates.Count;
+        }
+
+        decimal flatFallback = cmp.Unit == Core.Rendering.ChartNormalizationMode.Index100 ? 100m : 0m;
+        var primarySeries = cmp.Series[0];
+        Core.Rendering.NormalizedComparisonSeries effectivePrimary = primarySeries.Omission is null && primarySeries.Chart.ChartType == ChartType.HeikinAshi
+            ? primarySeries with { Authority = Core.Rendering.NormalizedComparisonSeries.BuildHeikinAshiAuthority(primarySeries.Authority) }
+            : primarySeries;
+
+        for (int t = 0; t < cmp.Dates.Count; t++)
+        {
+            DateOnly dt = cmp.Dates[t];
+            if (effectivePrimary.At(dt) is { } bar)
+            {
+                _standardCandleBuffer.Add(new CoreCandleData(bar.Timestamp, bar.Open, bar.High, bar.Low, bar.Close, bar.Volume));
+            }
+            else
+            {
+                _standardCandleBuffer.Add(new CoreCandleData(dt.ToDateTime(TimeOnly.MinValue), flatFallback, flatFallback, flatFallback, flatFallback, 0L));
+            }
+        }
+
+        _convertedCandleCount = _standardCandleBuffer.Count;
+        int safeStart = Math.Clamp(_startIndex, 0, Math.Max(0, _standardCandleBuffer.Count - 1));
+        int visibleSliceCount = Math.Min(_visibleCandleCount, _standardCandleBuffer.Count - safeStart);
+        if (visibleSliceCount < 0) visibleSliceCount = 0;
+
+        decimal globalMin = decimal.MaxValue;
+        decimal globalMax = decimal.MinValue;
+        for (int m = 0; m < cmp.Series.Count; m++)
+        {
+            var member = cmp.Series[m];
+            if (member.Omission is not null) continue;
+            var effectiveMember = member.Chart.ChartType == ChartType.HeikinAshi
+                ? member with { Authority = Core.Rendering.NormalizedComparisonSeries.BuildHeikinAshiAuthority(member.Authority) }
+                : member;
+            bool usesHighLow = member.Chart.ChartType is ChartType.Candlestick or ChartType.HeikinAshi or ChartType.OHLCBar or ChartType.Invisible;
+
+            for (int k = 0; k < visibleSliceCount; k++)
+            {
+                DateOnly dt = cmp.Dates[safeStart + k];
+                if (effectiveMember.At(dt) is not { } bar) continue;
+                decimal hi = usesHighLow ? bar.High : bar.Close;
+                decimal lo = usesHighLow ? bar.Low : bar.Close;
+                if (hi > globalMax) globalMax = hi;
+                if (lo < globalMin) globalMin = lo;
+            }
+        }
+
+        if (globalMin == decimal.MaxValue || globalMax == decimal.MinValue)
+        {
+            globalMin = flatFallback - 1m;
+            globalMax = flatFallback + 1m;
+        }
+        else if (globalMin == globalMax)
+        {
+            globalMin -= 1m;
+            globalMax += 1m;
+        }
+
+        IReadOnlyDictionary<string, IIndicatorResult> scaledResults = BuildScaledComparisonIndicatorResults(
+            cmp,
+            viewModel.Candles,
+            indicatorResults,
+            viewModel.Indicators);
+
+        var yRange = ResolveManualYRange(
+            viewModel,
+            defaultTopPad: StandardPricePaddingPx,
+            defaultBottomPad: StandardPricePaddingPx,
+            defaultOverrideMin: globalMin,
+            defaultOverrideMax: globalMax);
+
+        return new ChartDataSnapshot(
+            _standardCandleBuffer,
+            viewModel.Symbol,
+            viewModel.SelectedTimeFrame.ToString(),
+            scaledResults,
+            viewModel.Indicators,
+            safeStart,
+            _visibleCandleCount,
+            paddingTopPx: yRange.TopPad,
+            paddingBottomPx: yRange.BottomPad,
+            chartHeightPx: (decimal)layout.ChartArea.Height,
+            chartType: viewModel.ChartType,
+            allCandles: _standardCandleBuffer,
+            priceRangeCalculator: ChartTypeProfileRegistry.Get(viewModel.ChartType).PriceRangeCalculator,
+            overrideMinPrice: yRange.Min,
+            overrideMaxPrice: yRange.Max,
+            priceScale: viewModel.PriceScale,
+            modelAnalysis: viewModel.ModelAnalysis,
+            attention: viewModel.AttentionSnapshot,
+            manualPanelRanges: viewModel.CreateManualPanelRangesSnapshot())
+        {
+            SameAxisComparison = cmp,
+        };
+    }
+
+    private static IReadOnlyDictionary<string, IIndicatorResult> BuildScaledComparisonIndicatorResults(
+        Core.Rendering.PreparedNormalizedComparison cmp,
+        IReadOnlyList<CoreCandleData> primaryCandles,
+        IReadOnlyDictionary<string, IIndicatorResult> rawResults,
+        IReadOnlyList<CoreIndicatorSettings> settings)
+    {
+        if (rawResults.Count == 0 || settings.Count == 0 || cmp.Series[0].Omission is not null || cmp.Series[0].Basis is not { } basis)
+        {
+            return rawResults;
+        }
+
+        var dateToRawIdx = new Dictionary<DateOnly, int>(primaryCandles.Count);
+        for (int i = 0; i < primaryCandles.Count; i++)
+        {
+            dateToRawIdx[DateOnly.FromDateTime(primaryCandles[i].Timestamp)] = i;
+        }
+
+        var scaledDict = new Dictionary<string, IIndicatorResult>(rawResults.Count, StringComparer.Ordinal);
+        foreach (var setting in settings)
+        {
+            if (setting.TypeEnum is not { } indType || !rawResults.TryGetValue(setting.Id, out var rawResult) || !rawResult.IsSuccessful)
+            {
+                continue;
+            }
+
+            var scaledSeries = new Dictionary<string, IReadOnlyList<decimal?>>(StringComparer.OrdinalIgnoreCase);
+            foreach (string sName in rawResult.SeriesNames)
+            {
+                var kind = IndicatorOutputUnitCatalog.ClassifyForComparison(indType, sName, setting.IsOverlay);
+                if (kind == ComparisonIndicatorTransformKind.Unknown)
+                {
+                    continue;
+                }
+
+                IReadOnlyList<decimal?>? src = rawResult.GetSeries(sName);
+                var mapped = new decimal?[cmp.Dates.Count];
+                if (src != null)
+                {
+                    for (int t = 0; t < cmp.Dates.Count; t++)
+                    {
+                        if (dateToRawIdx.TryGetValue(cmp.Dates[t], out int rawIdx) && rawIdx < src.Count && src[rawIdx] is { } v)
+                        {
+                            mapped[t] = Core.Rendering.NormalizedComparisonSeries.RebaseIndicatorValue(v, basis.Close, cmp.Unit, kind);
+                        }
+                    }
+                }
+
+                scaledSeries[sName] = mapped;
+            }
+
+            var result = IndicatorResult.Success(scaledSeries, rawResult.CustomData, rawResult.SignalProvider);
+            result.ApplyMetadata(setting.DisplayName ?? setting.Id);
+            scaledDict[setting.Id] = result;
+        }
+
+        return scaledDict;
+    }
+
     private ChartDataSnapshot CreateThreeLineBreakSnapshot(
         ChartViewModel viewModel,
         IReadOnlyDictionary<string, IIndicatorResult> indicatorResults,
@@ -2154,14 +2365,29 @@ public class ChartDataCoordinator
 
         if (needsReconvert)
         {
-            ThreeLineBreakConverter.ConvertToCoreCandleData(viewModel.Candles, _tlbBuffer, _tlbBlockBuffer, viewModel.ThreeLineBreakLineCount, viewModel.ThreeLineBreakMinMove);
+            var source = viewModel.Candles;
+            int lineCount = viewModel.ThreeLineBreakLineCount;
+            decimal minimumMove = viewModel.ThreeLineBreakMinMove;
+            ThreeLineBreakConverter.ConvertToCoreCandleData(source, _tlbBuffer, _tlbBlockBuffer, lineCount, minimumMove);
+            _typedTlbGeneration = new TypedChartExportGeneration(
+                new(ChartType.ThreeLineBreak, StockAnalyzer.Core.Rendering.ChartRenderAxisKind.Index,
+                    LineCount: lineCount, MinimumMove: minimumMove, Tolerance: StockAnalyzer.Core.ChartConstants.ThreeLineBreakTrendThreshold,
+                    ParameterOrigin: "GuiSnapshot"),
+                source)
+            {
+                SourceOwner = viewModel,
+                CanPublish = () => viewModel.ChartType == ChartType.ThreeLineBreak
+                    && ReferenceEquals(viewModel.Candles, source)
+                    && viewModel.ThreeLineBreakLineCount == lineCount
+                    && viewModel.ThreeLineBreakMinMove == minimumMove,
+            };
 
             _lastSymbol = viewModel.Symbol;
             _lastTimeFrame = viewModel.SelectedTimeFrame.ToString();
             _lastSourceCandleCount = viewModel.Candles.Count;
-            _lastTlbSourceCandles = viewModel.Candles;
-            _lastTlbLineCount = viewModel.ThreeLineBreakLineCount;
-            _lastTlbMinMove = viewModel.ThreeLineBreakMinMove;
+            _lastTlbSourceCandles = source;
+            _lastTlbLineCount = lineCount;
+            _lastTlbMinMove = minimumMove;
 
             // Invalidate indicator cache if blocks changed
             _lastAlignedResults = null;
@@ -2212,7 +2438,8 @@ public class ChartDataCoordinator
             overrideMinPrice: tlbY.Min,
             overrideMaxPrice: tlbY.Max,
             priceScale: viewModel.PriceScale, modelAnalysis: viewModel.ModelAnalysis, attention: viewModel.AttentionSnapshot,
-            manualPanelRanges: viewModel.CreateManualPanelRangesSnapshot());
+            manualPanelRanges: viewModel.CreateManualPanelRangesSnapshot(),
+            typedExportGeneration: _typedTlbGeneration);
     }
 
     private int[] CalculateIndexMapping(IReadOnlyList<CoreCandleData> targetBlocks, IReadOnlyList<CoreCandleData> originalCandles)
@@ -2584,6 +2811,7 @@ public class ChartDataCoordinator
     /// </summary>
     public void ClearAllBuffers()
     {
+        _typedTlbGeneration = null;
         _renkoBuffer.Clear();
         _heikinAshiBuffer.Clear();
         _kagiBuffer.Clear();

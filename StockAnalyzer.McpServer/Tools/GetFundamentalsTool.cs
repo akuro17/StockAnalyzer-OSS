@@ -72,7 +72,7 @@ internal sealed class GetFundamentalsTool : IMcpTool
     public string InputSchemaJson => ToolSchema.Object()
         .StringArray(SymbolsArgument, $"Ticker symbols (1..{_limits.MaxSymbolsPerMetadataCall}); '.' and '-' are interchangeable.", required: true, minItems: 1)
         .StringArray(FieldsArgument, $"Filed member keys (1..{MaxFields}, e.g. FiledRevenue, FiledMarketCap).", required: true, minItems: MinFields)
-        .Integer(PeriodsArgument, $"Fiscal years back from offset 0 (1..{MaxPeriods}). Default {DefaultPeriods}.", defaultValue: DefaultPeriods, minimum: 1, maximum: MaxPeriods)
+        .Integer(PeriodsArgument, $"Fiscal years back from offset 0.", defaultValue: DefaultPeriods, minimum: 1, maximum: MaxPeriods)
         .String(AsOfDateArgument, $"Point-in-time evaluation date ({ToolJson.DateFormat}, inclusive). Default: today.")
         .Boolean(IncludeProvenanceArgument, "Include element, docId, filedDate, standard, consolidation on raw facts. Default false.")
         .Boolean(SymbolResolver.AllowUnregisteredArgument, "Accept symbols not in ticker list that have stored daily bars. Default false.")

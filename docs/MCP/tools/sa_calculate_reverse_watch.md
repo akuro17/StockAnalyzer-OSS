@@ -36,3 +36,13 @@ Calculates the Reverse Watch curve the chart draws, for the latest bars of one s
 - `INSUFFICIENT_MARKET_DATA`: Not enough stored bars or overlapping dates to compute the result.
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
 - `SYMBOL_NOT_FOUND`: Symbol has no stored market data (or is unregistered when allowUnregistered is false).
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/period/description`: Moving-average window in bars, 1 to 10000. Default 25.
+- `/inputSchema/properties/isMaBased/description`: true (default): average the price and volume over the period; false: use the close and volume of each bar.
+- `/inputSchema/properties/dataCount/description`: Latest points the window's centre and bounds are taken from, 2 to 10000. Default 100.
+- `/inputSchema/properties/lookbackBars/description`: Stored bars the calculation runs over, newest last. Default and maximum 10000.
+- `/inputSchema/properties/outputTailCount/description`: Number of trailing points returned. Default 200, at most 5000.

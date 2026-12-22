@@ -44,3 +44,17 @@ Detects macro chart patterns (Geometric formations, Harmonic patterns, Elliott w
 - `INSUFFICIENT_MARKET_DATA`: Not enough stored bars or overlapping dates to compute the result.
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
 - `SYMBOL_NOT_FOUND`: Symbol has no stored market data (or is unregistered when allowUnregistered is false).
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+### Purpose and usage
+
+Detects macro chart patterns (Geometric formations, Harmonic patterns, Elliott waves, and DTW Waveform matching) on historical candles, strictly filtered by confirmation date: no pattern confirmed after endDate is returned and bars after endDate are never read. Not prefix-invariant: the set for an earlier endDate is not guaranteed to be the earlier part of the set for a later endDate (Geometric overlap filter and longer-fit replacement, one WaveformMatching occurrence per template).
+
+- `/inputSchema/properties/lookbackBars/description`: Stored bars loaded up to endDate (1..10000).
+- `/inputSchema/properties/maxPatterns/description`: Max patterns returned (1..100). Default 100.
+- `/inputSchema/properties/dtwMinWindow/description`: DTW min window bars (2..10000). Default 20.
+- `/inputSchema/properties/dtwMaxWindow/description`: DTW max window bars (minWindow..10000). Default 60.
+- `/inputSchema/properties/dtwWindowStep/description`: DTW sliding step bars (1..10000). Default 5.

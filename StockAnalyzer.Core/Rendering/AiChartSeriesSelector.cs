@@ -1,4 +1,5 @@
 using StockAnalyzer.Core.Models.Indicators;
+using StockAnalyzer.Core.Models.Indicators.Trend;
 using StockAnalyzer.Core.Models.Parameters;
 
 namespace StockAnalyzer.Core.Rendering;
@@ -14,6 +15,15 @@ public sealed record AiChartSelectedSeries(string Name, IReadOnlyList<decimal?> 
 /// </summary>
 public static class AiChartSeriesSelector
 {
+    /// <summary>Canonical causal Ichimoku series names drawn in AI and batch chart images.</summary>
+    public static readonly string[] IchimokuDrawnSeries =
+    {
+        CoreIchimokuIndicator.TenkanSenSeriesName,
+        CoreIchimokuIndicator.KijunSenSeriesName,
+        CoreIchimokuIndicator.SenkouSpanASeriesName,
+        CoreIchimokuIndicator.SenkouSpanBSeriesName,
+    };
+
     /// <summary>
     /// The drawn series. <paramref name="windowStart"/> is the index of the first drawn bar inside the result and <paramref name="windowCount"/> the number of drawn bars;
     /// a result shorter than the window gives null values for the missing bars. A failed result gives no series.

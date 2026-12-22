@@ -80,15 +80,15 @@ internal sealed class CalculateIndicatorsBatchTool : IMcpTool
         .StringArray(SymbolsArgument, $"Symbols (1..{_limits.MaxBatchIndicatorSymbols}; '.' == '-'). Exclusive with {GroupIdArgument}/{McpResultHandleStore.SymbolsFromResultIdArgument}.", minItems: 1)
         .String(GroupIdArgument, $"Ticker group GUID. Exclusive with {SymbolsArgument}/{McpResultHandleStore.SymbolsFromResultIdArgument}.")
         .String(McpResultHandleStore.SymbolsFromResultIdArgument, $"Result handle id (from storeResult: true). Exclusive with {SymbolsArgument}/{GroupIdArgument}.")
-        .Integer(McpResultHandleStore.ResultOffsetArgument, "0-based handle slice offset. Default 0.", defaultValue: 0, minimum: 0)
-        .Integer(McpResultHandleStore.ResultLimitArgument, $"Max handle symbols to evaluate (1..{_limits.MaxBatchIndicatorSymbols}).", minimum: 1, maximum: _limits.MaxBatchIndicatorSymbols)
+        .Integer(McpResultHandleStore.ResultOffsetArgument, "0-based handle slice offset.", defaultValue: 0, minimum: 0)
+        .Integer(McpResultHandleStore.ResultLimitArgument, $"Max handle symbols to evaluate.", minimum: 1, maximum: _limits.MaxBatchIndicatorSymbols)
         .String(TimeFrameArgument, $"Bar timeframe ({ToolArgs.SupportedTimeFrameNames}).", required: true, allowedValues: Enum.GetNames<TimeFrame>())
         .ObjectArray(IndicatorsArgument, $"Indicators per symbol (1..{_limits.MaxIndicatorsPerCall}; see sa_calculate_indicators).", IndicatorItemSchema(), required: true, minItems: 1)
         .ObjectArray(DerivedArgument, $"Derived series (max {_limits.MaxDerivedSeriesPerCall}; see sa_calculate_indicators).", DerivedItemSchema())
-        .Integer(LookbackArgument, $"Stored bars per symbol (1..{_limits.MaxCandlesPerRequest}). Default {Math.Min(DefaultLookbackBars, _limits.MaxCandlesPerRequest)}.", defaultValue: Math.Min(DefaultLookbackBars, _limits.MaxCandlesPerRequest), minimum: 1, maximum: _limits.MaxCandlesPerRequest)
-        .Integer(TailArgument, $"Trailing bars returned when includeSeries is true (1..{_limits.MaxBatchIndicatorTailBars}). Default {DefaultTailBars}.", defaultValue: DefaultTailBars, minimum: 1, maximum: _limits.MaxBatchIndicatorTailBars)
-        .Boolean(SeriesOutputOptions.IncludeSeriesArgument, "true adds series/projectedValues/timestamps. Default false (latestValues only).")
-        .Boolean(SeriesOutputOptions.SummaryArgument, "true adds per-series summary. Default false.")
+        .Integer(LookbackArgument, $"Stored bars per symbol. Default {Math.Min(DefaultLookbackBars, _limits.MaxCandlesPerRequest)}.", defaultValue: Math.Min(DefaultLookbackBars, _limits.MaxCandlesPerRequest), minimum: 1, maximum: _limits.MaxCandlesPerRequest)
+        .Integer(TailArgument, $"Trailing bars returned when includeSeries is true.", defaultValue: DefaultTailBars, minimum: 1, maximum: _limits.MaxBatchIndicatorTailBars)
+        .Boolean(SeriesOutputOptions.IncludeSeriesArgument, "Add series/projectedValues/timestamps. Default false (latestValues only).")
+        .Boolean(SeriesOutputOptions.SummaryArgument, "Add per-series summary. Default false.")
         .Integer(SeriesOutputOptions.TrendBarsArgument, $"Summary trendBars ({StockAnalyzer.Core.MathUtils.SeriesSummaryStatistics.MinTrendBars}..{McpLimitsContract.EffectiveMaxTrendBars(_limits)}; needs summary true). Default {McpLimitsContract.EffectiveDefaultTrendBars(_limits)}.", defaultValue: McpLimitsContract.EffectiveDefaultTrendBars(_limits), minimum: StockAnalyzer.Core.MathUtils.SeriesSummaryStatistics.MinTrendBars, maximum: McpLimitsContract.EffectiveMaxTrendBars(_limits))
         .Integer(SeriesOutputOptions.SummaryBarsArgument, SeriesOutputOptions.SummaryBarsDescription(_limits), minimum: StockAnalyzer.Core.MathUtils.SeriesSummaryStatistics.MinTrendBars, maximum: McpLimitsContract.EffectiveMaxSummaryBars(_limits))
         .Boolean(SeriesOutputOptions.SummaryDistributionArgument, SeriesOutputOptions.SummaryDistributionDescription)
@@ -124,6 +124,7 @@ internal sealed class CalculateIndicatorsBatchTool : IMcpTool
                 $"Set {SeriesOutputOptions.IncludeSeriesArgument} to true, or omit {TailArgument}.");
         }
 
+        using IDisposable batchLookupScope = SymbolLookupSnapshotScope.EnterLazy();
         (List<string> requested, string? groupId) = await ResolveRequestedSymbolsAsync(arguments, cancellationToken).ConfigureAwait(false);
 
         // One bind of the indicators and of the derived series, only to refuse a malformed request (and to find the comparison symbols) before any symbol is read.
@@ -322,9 +323,29 @@ internal sealed class CalculateIndicatorsBatchTool : IMcpTool
                     $"Send {_limits.MaxBatchIndicatorSymbols} or fewer symbols, or split the call.");
             }
 
+            bool hasAmbiguous = false;
+            var validated = new List<string>(named.Count);
             for (int i = 0; i < named.Count; i++)
             {
-                string canonical = SymbolResolver.Canonical(named[i], $"{SymbolsArgument}[{i}]");
+                validated.Add(SymbolResolver.ValidateShapePreservingAmbiguous(named[i], $"{SymbolsArgument}[{i}]"));
+                if (!hasAmbiguous && SymbolLookupSnapshot.IsAmbiguousHyphenatedCandidate(named[i]))
+                {
+                    hasAmbiguous = true;
+                }
+            }
+
+            SymbolLookupSnapshot? snapshot = null;
+            if (hasAmbiguous)
+            {
+                snapshot = await _symbols.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+                SymbolLookupSnapshotScope.TryPublish(snapshot);
+            }
+
+            for (int i = 0; i < named.Count; i++)
+            {
+                string canonical = snapshot is not null
+                    ? snapshot.Classify(named[i]).CanonicalSymbol
+                    : validated[i];
                 if (seen.Add(canonical))
                 {
                     distinct.Add(canonical);

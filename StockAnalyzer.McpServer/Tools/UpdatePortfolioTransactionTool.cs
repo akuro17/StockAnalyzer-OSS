@@ -22,8 +22,7 @@ internal sealed class UpdatePortfolioTransactionTool : IPortfolioWriteTool
     public string Name => "sa_update_portfolio_transaction";
 
     public string Description =>
-        "Updates one portfolio transaction (type and ticker are immutable; omitted fields keep their value, clearFields empties notes/targetPrice/stopLoss). " +
-        "Requires expectedRevision from sa_get_portfolio_transaction. A JPY trade still requires a non-negative final JPY cash balance. " +
+        "Updates one portfolio transaction (type and ticker are immutable; omitted fields keep their value, clearFields empties notes/targetPrice/stopLoss). Requires expectedRevision from sa_get_portfolio_transaction. A JPY trade still requires a non-negative final JPY cash balance. " +
         ToolJson.DocLink(Name);
 
     public bool IsHeavy => false;
@@ -38,20 +37,12 @@ internal sealed class UpdatePortfolioTransactionTool : IPortfolioWriteTool
     public string? ExampleArgumentsJson =>
         "{\"transactionId\":\"3f2b8c1e-5d4a-4e7f-9b6c-1a2d3e4f5a6b\",\"expectedRevision\":\"0123456789abcdef\",\"notes\":\"Updated thesis\"}";
 
-    public string InputSchemaJson => ToolSchema.Object()
-        .String(PortfolioWriteToolSupport.TransactionIdArgument, "Id of the transaction (UUID).", required: true)
-        .String(PortfolioWriteToolSupport.ExpectedRevisionArgument, "The revision from sa_get_portfolio_transaction or from the last write, unchanged.", required: true)
-        .String(PortfolioWriteToolSupport.ExecutedAtArgument, "Updated execution timestamp in ISO-8601 format with timezone offset (Z or +/-hh:mm).")
-        .String(PortfolioWriteToolSupport.CurrencyArgument, "Updated currency (switching to USD drops appliedRate; switching to non-USD requires exchangeRateToUsd).", allowedValues: PortfolioWriteToolSupport.SupportedCurrencyNames)
-        .Number(PortfolioWriteToolSupport.QuantityArgument, "Updated trade share quantity.")
-        .Number(PortfolioWriteToolSupport.PricePerUnitArgument, "Updated trade price per unit.")
-        .Number(PortfolioWriteToolSupport.FeeArgument, "Updated non-negative fee.")
-        .Number(PortfolioWriteToolSupport.CashAmountArgument, "Updated cash flow amount (Deposit/Withdrawal only).")
-        .Number(PortfolioWriteToolSupport.ExchangeRateToUsdArgument, "Updated currency-to-USD exchange rate (must not be set with USD).")
-        .String(PortfolioWriteToolSupport.NotesArgument, "Updated non-empty note text.")
-        .Number(PortfolioWriteToolSupport.TargetPriceArgument, "Updated non-negative target price.")
-        .Number(PortfolioWriteToolSupport.StopLossArgument, "Updated non-negative stop loss price.")
-        .StringArray(PortfolioWriteToolSupport.ClearFieldsArgument, $"Fields to empty: {string.Join(", ", ClearableFields)}. Cannot both set and clear a field.")
+    public string InputSchemaJson => PortfolioWriteToolSupport.AddTransactionValueAndAnnotationFields(
+        PortfolioWriteToolSupport.AddTransactionRevisionIdentity(ToolSchema.Object())
+            .String(PortfolioWriteToolSupport.ExecutedAtArgument, "Updated ISO-8601 timestamp with offset.")
+            .String(PortfolioWriteToolSupport.CurrencyArgument, "Updated currency (non-USD requires exchangeRateToUsd).", allowedValues: PortfolioWriteToolSupport.SupportedCurrencyNames),
+        isUpdate: true)
+        .StringArray(PortfolioWriteToolSupport.ClearFieldsArgument, $"Fields to clear: {string.Join(", ", ClearableFields)} (exclusive with setting).")
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

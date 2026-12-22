@@ -85,22 +85,40 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
 
     public async Task<IReadOnlyList<CandleData>> GetCandlesAsync(string symbol, TimeFrame timeFrame, int count, CancellationToken cancellationToken = default)
     {
-        string canonical = RequireCanonical(symbol);
+        (SymbolClassification classification, SymbolLookupSnapshot? snapshot) =
+            await ResolveClassificationAsync(symbol, cancellationToken).ConfigureAwait(false);
         RequireSupportedTimeFrame(timeFrame);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(count);
-        return await new TimeFrameManager(_dataService).GetCandlesAsync(canonical, timeFrame, count, cancellationToken).ConfigureAwait(false);
+        using IDisposable? scopeGuard = snapshot is not null ? SymbolLookupSnapshotScope.Enter(snapshot) : null;
+        return await new TimeFrameManager(_dataService).GetCandlesAsync(classification.CanonicalSymbol, timeFrame, count, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<IReadOnlyList<CandleData>> GetCandlesUpToAsync(string symbol, TimeFrame timeFrame, DateOnly endDate, int count, CancellationToken cancellationToken = default)
     {
-        string canonical = RequireCanonical(symbol);
+        (SymbolClassification classification, SymbolLookupSnapshot? snapshot) =
+            await ResolveClassificationAsync(symbol, cancellationToken).ConfigureAwait(false);
         RequireSupportedTimeFrame(timeFrame);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(count);
 
         // The cut is applied to the DAILY series and a weekly or monthly bar is aggregated afterwards, so a bar that
         // straddles endDate holds only the days up to it. Count 0 asks the data layer for the whole stored history
         // (the manager truncates only for a positive count), so no leading week or month is truncated by the load.
-        IReadOnlyList<CandleData> daily = await new TimeFrameManager(_dataService).GetCandlesAsync(canonical, TimeFrame.D1, 0, cancellationToken).ConfigureAwait(false);
+        using IDisposable? scopeGuard = snapshot is not null ? SymbolLookupSnapshotScope.Enter(snapshot) : null;
+        if (classification.IsSynthetic &&
+            classification.ParsedExpression is { Operation: MathUtils.SeriesOperation.Multiply } &&
+            _dataService is SyntheticSymbolDataService syntheticService)
+        {
+            SyntheticCandleComputationResult diag = await syntheticService.LoadCandlesWithDiagnosticsAsync(
+                classification.CanonicalSymbol,
+                TimeFrame.D1,
+                count: 0,
+                endDate: endDate,
+                includePartialBar: true,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+            return AsOfCandleWindow.BuildFromCut(diag.Candles, timeFrame, count);
+        }
+
+        IReadOnlyList<CandleData> daily = await new TimeFrameManager(_dataService).GetCandlesAsync(classification.CanonicalSymbol, TimeFrame.D1, 0, cancellationToken).ConfigureAwait(false);
         return AsOfCandleWindow.Build(daily, endDate, timeFrame, count);
     }
 
@@ -113,7 +131,8 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        string canonical = RequireCanonical(symbol);
+        (SymbolClassification classification, SymbolLookupSnapshot? snapshot) =
+            await ResolveClassificationAsync(symbol, cancellationToken).ConfigureAwait(false);
         RequireSupportedTimeFrame(timeFrame);
         if (startDate > endDate)
         {
@@ -122,11 +141,30 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
 
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(lookbackBars);
 
-        IReadOnlyList<CandleData> daily = await new TimeFrameManager(_dataService)
-            .GetCandlesAsync(canonical, TimeFrame.D1, 0, cancellationToken)
-            .ConfigureAwait(false);
-        cancellationToken.ThrowIfCancellationRequested();
-        IReadOnlyList<CandleData> cutDaily = AsOfCandleWindow.CutAt(daily, endDate);
+        using IDisposable? scopeGuard = snapshot is not null ? SymbolLookupSnapshotScope.Enter(snapshot) : null;
+        IReadOnlyList<CandleData> cutDaily;
+        if (classification.IsSynthetic &&
+            classification.ParsedExpression is { Operation: MathUtils.SeriesOperation.Multiply } &&
+            _dataService is SyntheticSymbolDataService syntheticService)
+        {
+            SyntheticCandleComputationResult diag = await syntheticService.LoadCandlesWithDiagnosticsAsync(
+                classification.CanonicalSymbol,
+                TimeFrame.D1,
+                count: 0,
+                endDate: endDate,
+                includePartialBar: true,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+            cutDaily = diag.Candles;
+        }
+        else
+        {
+            IReadOnlyList<CandleData> daily = await new TimeFrameManager(_dataService)
+                .GetCandlesAsync(classification.CanonicalSymbol, TimeFrame.D1, 0, cancellationToken)
+                .ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            cutDaily = AsOfCandleWindow.CutAt(daily, endDate);
+        }
+
         IReadOnlyList<CandleData> allAggregated = TimeFrameAggregator.AggregateToPeriodStart(cutDaily, timeFrame);
 
         bool hasOlder = allAggregated.Count > lookbackBars;
@@ -155,13 +193,55 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
 
     public async Task<TickerMetadata?> GetStoredTickerMetadataAsync(string symbol, CancellationToken cancellationToken = default)
     {
-        string canonical = RequireCanonical(symbol);
-        if (SyntheticSymbolParser.IsSyntheticExpression(canonical))
+        (SymbolClassification classification, _) =
+            await ResolveClassificationAsync(symbol, cancellationToken).ConfigureAwait(false);
+        if (classification.IsSynthetic)
         {
             return null;
         }
 
-        return await _marketData.TryGetStoredMetadataAsync(canonical, cancellationToken).ConfigureAwait(false);
+        return await _marketData.TryGetStoredMetadataAsync(classification.CanonicalSymbol, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<SyntheticCandleComputationResult?> GetSyntheticDiagnosticsAsync(
+        string symbol,
+        TimeFrame timeFrame,
+        int count,
+        DateOnly? endDate = null,
+        CancellationToken cancellationToken = default)
+    {
+        (SymbolClassification classification, SymbolLookupSnapshot? snapshot) =
+            await ResolveClassificationAsync(symbol, cancellationToken).ConfigureAwait(false);
+        RequireSupportedTimeFrame(timeFrame);
+        if (!classification.IsSynthetic)
+        {
+            return null;
+        }
+
+        using IDisposable? scopeGuard = snapshot is not null ? SymbolLookupSnapshotScope.Enter(snapshot) : null;
+        if (_dataService is SyntheticSymbolDataService syntheticService)
+        {
+            return await syntheticService.LoadCandlesWithDiagnosticsAsync(
+                classification.CanonicalSymbol,
+                timeFrame,
+                count,
+                endDate: endDate,
+                includePartialBar: true,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+
+        IReadOnlyList<CandleData> bars = endDate.HasValue
+            ? await GetCandlesUpToAsync(classification.CanonicalSymbol, timeFrame, endDate.Value, Math.Max(1, count), cancellationToken).ConfigureAwait(false)
+            : await GetCandlesAsync(classification.CanonicalSymbol, timeFrame, Math.Max(1, count), cancellationToken).ConfigureAwait(false);
+        return new SyntheticCandleComputationResult(
+            bars,
+            bars.Count > 0 ? SyntheticCandleStatus.Succeeded : SyntheticCandleStatus.StrictAlignmentEmpty,
+            bars.Count,
+            bars.Count,
+            0, 0, 0,
+            classification.ParsedExpression?.LeftSymbol,
+            null,
+            null);
     }
 
     public Task<MetadataSearchSnapshot> GetMetadataSearchSnapshotAsync(CancellationToken cancellationToken = default)
@@ -169,11 +249,12 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
 
     public async Task<DateTimeOffset?> GetTimeSeriesLastUpdatedAsync(string symbol, CancellationToken cancellationToken = default)
     {
-        string canonical = RequireCanonical(symbol);
-        if (SyntheticSymbolParser.TryParse(canonical, out var expr))
+        (SymbolClassification classification, _) =
+            await ResolveClassificationAsync(symbol, cancellationToken).ConfigureAwait(false);
+        if (classification.IsSynthetic && classification.ParsedExpression is { } expr)
         {
-            DateTimeOffset? left = await _marketData.GetTimeSeriesLastUpdatedAsync(expr.LeftSymbol, cancellationToken).ConfigureAwait(false);
-            DateTimeOffset? right = await _marketData.GetTimeSeriesLastUpdatedAsync(expr.RightSymbol, cancellationToken).ConfigureAwait(false);
+            DateTimeOffset? left = await GetPhysicalLastUpdatedAsync(expr.LeftSymbol, cancellationToken).ConfigureAwait(false);
+            DateTimeOffset? right = await GetPhysicalLastUpdatedAsync(expr.RightSymbol, cancellationToken).ConfigureAwait(false);
             if (left is null || right is null)
             {
                 return left ?? right;
@@ -182,31 +263,50 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
             return left < right ? left : right;
         }
 
-        return await _marketData.GetTimeSeriesLastUpdatedAsync(canonical, cancellationToken).ConfigureAwait(false);
+        return await GetPhysicalLastUpdatedAsync(classification.CanonicalSymbol, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<DateTimeOffset?> GetPhysicalLastUpdatedAsync(string canonicalSymbol, CancellationToken cancellationToken)
+    {
+        if (_dataService is IDataReadStatusSource statusSource)
+        {
+            DataReadResult probe = await statusSource.LoadCandlesWithStatusAsync(canonicalSymbol, TimeFrame.D1, 1, cancellationToken).ConfigureAwait(false);
+            if (probe.Status != DataReadStatus.Read || probe.Candles.Count == 0)
+            {
+                return null;
+            }
+        }
+
+        return await _marketData.GetTimeSeriesLastUpdatedAsync(canonicalSymbol, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<SymbolCoverage> GetCoverageAsync(string symbol, CancellationToken cancellationToken = default)
     {
-        string canonical = RequireCanonical(symbol);
-        if (SyntheticSymbolParser.TryParse(canonical, out var expr))
+        ValidateInputShapeForClassification(symbol);
+
+        SymbolLookupSnapshot snapshot = SymbolLookupSnapshotScope.Current
+            ?? new SymbolLookupSnapshot(await GetAvailableTickersAsync(cancellationToken).ConfigureAwait(false));
+        SymbolClassification classification = snapshot.Classify(symbol);
+        ThrowIfInvalidClassification(classification);
+
+        if (classification.IsSynthetic)
         {
-            return await GetSyntheticCoverageAsync(canonical, cancellationToken).ConfigureAwait(false);
+            using IDisposable scopeGuard = SymbolLookupSnapshotScope.Enter(snapshot);
+            return await GetSyntheticCoverageAsync(classification.CanonicalSymbol, cancellationToken).ConfigureAwait(false);
         }
 
-        var tickers = await GetAvailableTickersAsync(cancellationToken).ConfigureAwait(false);
-        bool inList = tickers.Contains(canonical, StringComparer.OrdinalIgnoreCase);
+        string canonical = classification.CanonicalSymbol;
+        bool inList = classification.Kind == SymbolClassificationKind.LiteralAvailable;
 
         TickerMetadata? metadata = null;
         try
         {
-            metadata = await GetStoredTickerMetadataAsync(canonical, cancellationToken).ConfigureAwait(false);
+            metadata = await _marketData.TryGetStoredMetadataAsync(canonical, cancellationToken).ConfigureAwait(false);
         }
         catch (DataUnavailableException)
         {
             // Unreadable stored metadata treated as null
         }
-
-        DateTimeOffset? lastUpdated = await GetTimeSeriesLastUpdatedAsync(canonical, cancellationToken).ConfigureAwait(false);
 
         var timeFrames = new List<TimeFrameCoverage>();
         var unreadable = new List<TimeFrame>();
@@ -216,6 +316,8 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
         // (and the file is not touched again), and a file that was read is not read a second time.
         IDataService barSource = _dataService;
         IReadOnlyList<TimeFrame> toRead = ReadOnlyGatewayContract.SupportedTimeFrames;
+        DateTimeOffset? lastUpdated = null;
+        bool hasDailyStatus = _dataService is IDataReadStatusSource;
         if (_dataService is IDataReadStatusSource statusSource)
         {
             DataReadResult daily = await statusSource.LoadCandlesWithStatusAsync(canonical, TimeFrame.D1, 0, cancellationToken).ConfigureAwait(false);
@@ -229,7 +331,15 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
                     toRead = Array.Empty<TimeFrame>();
                     break;
                 default:
-                    barSource = new LoadedDailyDataService(daily.Candles);
+                    if (daily.Candles.Count == 0)
+                    {
+                        toRead = Array.Empty<TimeFrame>();
+                    }
+                    else
+                    {
+                        barSource = new LoadedDailyDataService(daily.Candles);
+                        lastUpdated = await _marketData.GetTimeSeriesLastUpdatedAsync(canonical, cancellationToken).ConfigureAwait(false);
+                    }
                     break;
             }
         }
@@ -255,6 +365,11 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
             {
                 timeFrames.Add(BuildTimeFrameCoverage(tf, candles));
             }
+        }
+
+        if (!hasDailyStatus && timeFrames.Count > 0)
+        {
+            lastUpdated = await _marketData.GetTimeSeriesLastUpdatedAsync(canonical, cancellationToken).ConfigureAwait(false);
         }
 
         bool found = inList && timeFrames.Count > 0;
@@ -295,7 +410,9 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
             }
         }
 
-        DateTimeOffset? synthLastUpdated = await GetTimeSeriesLastUpdatedAsync(canonical, cancellationToken).ConfigureAwait(false);
+        DateTimeOffset? synthLastUpdated = synthTimeFrames.Count > 0
+            ? await GetTimeSeriesLastUpdatedAsync(canonical, cancellationToken).ConfigureAwait(false)
+            : null;
         return new SymbolCoverage(
             canonical,
             Found: false,
@@ -951,6 +1068,67 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
         IPairTradingService service = _pairTradingService
             ?? throw new NotSupportedException("Pair-trading service is not configured on this read-only gateway.");
         return service.EvaluatePairRisksAsync(request, cancellationToken);
+    }
+
+    public Task<MultivariateStatArbResponse> RunMultivariateStatArbAsync(
+        MultivariateStatArbRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        IPairTradingService service = _pairTradingService
+            ?? throw new NotSupportedException("Pair-trading service is not configured on this read-only gateway.");
+        return service.RunMultivariateStatArbAsync(request, cancellationToken);
+    }
+
+    private async Task<(SymbolClassification Classification, SymbolLookupSnapshot? Snapshot)> ResolveClassificationAsync(
+        string symbol,
+        CancellationToken cancellationToken)
+    {
+        ValidateInputShapeForClassification(symbol);
+
+        SymbolLookupSnapshot? snapshot = SymbolLookupSnapshotScope.Current;
+        if (snapshot is null && SymbolLookupSnapshot.IsAmbiguousHyphenatedCandidate(symbol))
+        {
+            IReadOnlyList<string> tickers = await GetAvailableTickersAsync(cancellationToken).ConfigureAwait(false);
+            snapshot = new SymbolLookupSnapshot(tickers);
+        }
+
+        SymbolClassification classification = (snapshot ?? SymbolLookupSnapshot.Empty).Classify(symbol);
+        ThrowIfInvalidClassification(classification);
+        return (classification, snapshot);
+    }
+
+    private static void ValidateInputShapeForClassification(string symbol)
+    {
+        if (TickerSymbol.TryCanonicalizeNonSynthetic(symbol, out _))
+        {
+            return;
+        }
+
+        if (SyntheticSymbolParser.TryParse(symbol, out var expr))
+        {
+            if (!expr.IsOperatorSupported)
+            {
+                throw new ArgumentException($"Operator '{expr.OperatorChar}' is not supported for custom formula symbols.", nameof(symbol));
+            }
+
+            return;
+        }
+
+        throw new ArgumentException("Symbol is not well formed.", nameof(symbol));
+    }
+
+    private static void ThrowIfInvalidClassification(SymbolClassification classification)
+    {
+        if (classification.Kind == SymbolClassificationKind.Unresolved)
+        {
+            throw new ArgumentException("Symbol is not well formed.", "symbol");
+        }
+
+        if (classification.IsSynthetic && classification.ParsedExpression is { } expr && !expr.IsOperatorSupported)
+        {
+            throw new ArgumentException($"Operator '{expr.OperatorChar}' is not supported for custom formula symbols.", "symbol");
+        }
     }
 
     private static string RequireCanonical(string symbol)

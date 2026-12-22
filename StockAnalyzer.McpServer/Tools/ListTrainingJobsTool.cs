@@ -27,9 +27,7 @@ internal sealed class ListTrainingJobsTool : IMcpTool
     public string Name => "sa_list_training_jobs";
 
     public string Description =>
-        "Lists training jobs tracked in the current server session, sorted newest first. " +
-        "Returns job summaries (jobId, kind, state, stage, elapsedSeconds) without exposing model internals or requests; " +
-        "details are retrieved via sa_get_training_status.";
+        "Lists current-session training jobs newest first. Returns jobId/kind/state/stage/elapsedSeconds, no model internals or requests. Details: sa_get_training_status. " + ToolJson.DocLink(Name);
 
     public bool IsHeavy => false;
 
@@ -40,7 +38,7 @@ internal sealed class ListTrainingJobsTool : IMcpTool
     public string? ExampleArgumentsJson => "{}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .Integer(LimitArgument, $"Optional maximum number of jobs to return (1 to {ExecutionLimits.MaxTrackedJobs}). Default {ExecutionLimits.MaxTrackedJobs}.", defaultValue: ExecutionLimits.MaxTrackedJobs, minimum: 1, maximum: ExecutionLimits.MaxTrackedJobs)
+        .Integer(LimitArgument, $"Maximum number of jobs to return (1 to {ExecutionLimits.MaxTrackedJobs}).", defaultValue: ExecutionLimits.MaxTrackedJobs, minimum: 1, maximum: ExecutionLimits.MaxTrackedJobs)
         .Build();
 
     public Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

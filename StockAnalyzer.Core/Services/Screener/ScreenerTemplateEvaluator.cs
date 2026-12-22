@@ -255,12 +255,16 @@ public sealed class ScreenerTemplateEvaluator : IScreenerTemplateEvaluator
             return sharedContext;
         }
 
-        List<FiledLookupKey> columns = ScreenerFiledInspector.ReferencedColumns(entries)
+        List<FiledLookupKey> columns = ScreenerFiledInspector.ReferencedColumns(entries, extraSide: null, includeRelative: asOfDate is null)
             .Where(col => !(sharedContext?.HasFiled(col.Member, col.FiscalOffset) ?? false))
             .ToList();
-        return columns.Count == 0
-            ? sharedContext
-            : await _screenerService.EvaluateFiledColumnsAsync(symbols, columns, asOfDate, sharedContext, ct).ConfigureAwait(false);
+        if (columns.Count > 0)
+        {
+            sharedContext = await _screenerService.EvaluateFiledColumnsAsync(symbols, columns, asOfDate, sharedContext, ct).ConfigureAwait(false);
+        }
+
+        return asOfDate.HasValue ? sharedContext : await _screenerService.ScoreFiledCrossSectionalColumnsAsync(
+            symbols, ScreenerCrossSectionalInspector.ReferencedFiledMetrics(entries), sharedContext, ct).ConfigureAwait(false);
     }
 
     /// <summary>

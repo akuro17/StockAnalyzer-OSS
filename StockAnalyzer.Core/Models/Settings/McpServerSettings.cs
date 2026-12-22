@@ -40,12 +40,11 @@ public sealed class McpServerSettings
     public bool CompactDefaults { get; set; }
 
     /// <summary>
-    /// When true, StockAnalyzer.McpServer is launched with <c>--progressive-discovery</c> so
-    /// <c>tools/list</c> exposes only <c>sa_search_tools</c> and <c>sa_invoke_tool</c>
+    /// When true (default), <c>tools/list</c> exposes only <c>sa_search_tools</c> and <c>sa_invoke_tool</c>
     /// (plus <c>sa_invoke_action</c> when non-read-only tools are active).
-    /// Default is false.
+    /// When false, <see cref="BuildLaunchArgumentList"/> emits <c>--no-progressive-discovery</c> and explicit <c>--toolset</c>.
     /// </summary>
-    public bool ProgressiveDiscovery { get; set; }
+    public bool ProgressiveDiscovery { get; set; } = true;
 
     /// <summary>
     /// Estimated maximum tokens per MCP tool response (<c>AiIntegration:MaxResponseTokens</c>).
@@ -70,10 +69,32 @@ public sealed class McpServerSettings
         }
 
         string normalizedToolset = McpToolsetProfiles.NormalizeText(Toolset);
-        if (!string.IsNullOrEmpty(normalizedToolset) && McpToolsetProfiles.TryParse(normalizedToolset, out IReadOnlyList<string> parsed))
+        IReadOnlyList<string> parsed = Array.Empty<string>();
+        bool hasValidToolset = !string.IsNullOrEmpty(normalizedToolset)
+            && McpToolsetProfiles.TryParse(normalizedToolset, out parsed);
+        bool isAllEquivalent = string.IsNullOrEmpty(normalizedToolset)
+            || (hasValidToolset && parsed.Count == 1 && string.Equals(parsed[0], McpToolsetProfiles.All, StringComparison.Ordinal));
+
+        if (ProgressiveDiscovery)
         {
-            args.Add(McpToolsetProfiles.ToolsetToken);
-            args.Add(string.Join(",", parsed));
+            if (hasValidToolset && !isAllEquivalent)
+            {
+                args.Add(McpToolsetProfiles.ToolsetToken);
+                args.Add(string.Join(",", parsed));
+            }
+        }
+        else
+        {
+            if (isAllEquivalent)
+            {
+                args.Add(McpToolsetProfiles.ToolsetToken);
+                args.Add(McpToolsetProfiles.All);
+            }
+            else if (hasValidToolset)
+            {
+                args.Add(McpToolsetProfiles.ToolsetToken);
+                args.Add(string.Join(",", parsed));
+            }
         }
 
         if (UseTextOnlyResponse)
@@ -87,9 +108,9 @@ public sealed class McpServerSettings
             args.Add(McpToolsetProfiles.CompactDefaultsToken);
         }
 
-        if (ProgressiveDiscovery)
+        if (!ProgressiveDiscovery)
         {
-            args.Add(McpToolsetProfiles.ProgressiveDiscoveryToken);
+            args.Add(McpToolsetProfiles.NoProgressiveDiscoveryToken);
         }
 
         return args;
@@ -113,6 +134,12 @@ public sealed class McpServerSettings
             Discussion = CloneDiscussion(Discussion)
         };
     }
+
+    /// <summary>
+    /// Creates the default settings used by GUI-managed startup when no persisted settings file exists
+    /// and by explicit user Reset actions (enabling <c>--progressive-discovery</c> without altering raw CLI defaults).
+    /// </summary>
+    public static McpServerSettings CreateManagedDefault() => new() { ProgressiveDiscovery = true };
 
     public static DiscussionSettings CloneDiscussion(DiscussionSettings source)
     {

@@ -276,7 +276,11 @@ public sealed class AxisRenderer : IDisposable
             if (!float.IsFinite(y)) continue;
 
             bool isPercentage = false;
-            if (config.ChartType == ChartType.RelativePerformance && config is IComparisonRenderConfig comparisonConfig)
+            if (snapshot.SameAxisComparison is { ErrorCode: null, Unit: Core.Rendering.ChartNormalizationMode.PercentChange })
+            {
+                isPercentage = true;
+            }
+            else if (config.ChartType == ChartType.RelativePerformance && config is IComparisonRenderConfig comparisonConfig)
             {
                 isPercentage = comparisonConfig.ComparisonMode == ComparisonMode.Performance;
             }

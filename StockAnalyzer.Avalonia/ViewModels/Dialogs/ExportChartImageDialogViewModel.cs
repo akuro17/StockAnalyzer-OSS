@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Avalonia.Media.Imaging;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using StockAnalyzer.Avalonia.Drawing;
@@ -23,6 +24,8 @@ using StockAnalyzer.Core.Models.Export;
 using StockAnalyzer.Core.Models.Parameters;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Models.Templates;
+using StockAnalyzer.Core.ReadOnly;
+using StockAnalyzer.Core.Rendering;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Export;
 using StockAnalyzer.Core.Theme;
@@ -67,6 +70,16 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
     private readonly ExportCrosshairAnchor? _initialCrosshairAnchor;
     private readonly IChartSettingsManager? _chartSettingsManager;
     private readonly IDataStorageState? _dataStorageState;
+    private readonly IResourceBudgetCoordinator? _typedResourceBudget;
+    private readonly GlobalChartSettings _typedAppearanceSettings;
+    private long _typedInputRevision;
+    private bool _typedSaveActive;
+    private CancellationTokenSource? _typedSourceCts;
+    private CancellationToken _typedSourceToken;
+
+    // This is one dialog choice, deliberately not part of persisted export settings.
+    [ObservableProperty]
+    private bool _exportUsingCurrentChartType;
     private string? _pendingSavedThemeName;
     private string? _savedIndicatorYAxisScaleMode;
     private const int PreviewMaxWidth = 480;
@@ -254,6 +267,17 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
     [ObservableProperty]
     private string _outputDimensionsText = string.Empty;
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsSingleTabActive))]
+    [NotifyPropertyChangedFor(nameof(IsBatchTabActive))]
+    [NotifyPropertyChangedFor(nameof(CanShowBatchStartButton))]
+    private int _activeTabIndex;
+
+    public bool IsSingleTabActive => ActiveTabIndex == 0;
+    public bool IsBatchTabActive => ActiveTabIndex == 1;
+    public bool CanShowBatchStartButton => IsBatchTabActive && !BatchExport.IsRunning;
+    public ChartBatchExportViewModel BatchExport { get; }
+
     public bool IsQualityVisible => SelectedFormat != ImageExportFormat.Png;
     public bool CanEmbedFileMetadata => SelectedFormat != ImageExportFormat.Webp;
     public bool CanUseTransparentBackground => SelectedFormat != ImageExportFormat.Jpeg;
@@ -330,12 +354,16 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
         ExportCrosshairAnchor? initialCrosshairAnchor = null,
         IChartSettingsManager? chartSettingsManager = null,
         IDataStorageState? dataStorageState = null,
-        IIndicatorImageExportService? indicatorExportService = null)
+        IIndicatorImageExportService? indicatorExportService = null,
+        IResourceBudgetCoordinator? typedResourceBudget = null,
+        ChartBatchExportViewModel? batchExportViewModel = null)
     {
         _layeredScene = layeredScene;
         _initialCrosshairAnchor = initialCrosshairAnchor;
         _chartSettingsManager = chartSettingsManager;
         _dataStorageState = dataStorageState;
+        _typedResourceBudget = typedResourceBudget;
+        _typedAppearanceSettings = chartSettingsManager?.Current ?? new GlobalChartSettings();
         _snapshot = snapshot;
         _layout = layout;
         _transform = transform;
@@ -436,12 +464,29 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
             }
         }
 
+        BatchExport = batchExportViewModel ?? new ChartBatchExportViewModel(
+            resourceBudget: typedResourceBudget,
+            dialogService: dialogService,
+            initialSymbol: _symbol,
+            initialSaveDirectory: _saveDirectory);
+        BatchExport.PropertyChanged += OnBatchExportPropertyChanged;
+
         UpdateDimensions();
+    }
+
+    private void OnBatchExportPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(ChartBatchExportViewModel.IsRunning))
+        {
+            OnPropertyChanged(nameof(CanShowBatchStartButton));
+        }
     }
 
     public async Task InitializeAsync()
     {
         if (IsDisposed) return;
+
+        _ = BatchExport.LoadGroupsAsync();
 
         if (_chartSettingsManager != null)
         {
@@ -669,8 +714,55 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
         }
     }
 
+    private IResourceBudgetCoordinator? ResolveTypedBudget()
+        => _typedResourceBudget ?? App.Current?.Services?.GetService<IResourceBudgetCoordinator>();
+
+    private void OnTypedSourceChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (_snapshot.TypedExportGeneration?.CanPublish?.Invoke() == false)
+            _typedSourceCts?.Cancel();
+    }
+
+    private void UnwatchTypedSource()
+    {
+        if (_typedSourceCts is null) return;
+        if (_snapshot.TypedExportGeneration?.SourceOwner is { } owner)
+            owner.PropertyChanged -= OnTypedSourceChanged;
+        _typedSourceCts.Cancel();
+        _typedSourceCts.Dispose();
+        _typedSourceCts = null;
+    }
+
+    private void InvalidateTypedInvocation()
+    {
+        Interlocked.Increment(ref _typedInputRevision);
+        if (_typedSaveActive)
+            _exportCts?.Cancel();
+    }
+
+    partial void OnExportUsingCurrentChartTypeChanged(bool value)
+    {
+        StatusMessage = string.Empty;
+        UnwatchTypedSource();
+        if (value && _snapshot.TypedExportGeneration?.SourceOwner is { } owner)
+        {
+            _typedSourceCts = new CancellationTokenSource();
+            _typedSourceToken = _typedSourceCts.Token;
+            owner.PropertyChanged += OnTypedSourceChanged;
+        }
+        else
+        {
+            _typedSourceToken = default;
+        }
+        ClearPreviewImage();
+        _ = RequestPreviewUpdateAsync();
+    }
+
+    partial void OnFileNameChanged(string value) => InvalidateTypedInvocation();
+
     partial void OnSaveDirectoryChanged(string value)
     {
+        InvalidateTypedInvocation();
         if (_isHydratingSettings)
         {
             return;
@@ -1058,6 +1150,7 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
 
     partial void OnEmbedFileMetadataChanged(bool value)
     {
+        InvalidateTypedInvocation();
         MarkUserEdited();
     }
 
@@ -1201,6 +1294,62 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
         oldImage?.Dispose();
     }
 
+    private string? GetTypedExportRefusal(ChartImageExportOptions options)
+    {
+        if (_snapshot.TypedExportGeneration is not { } generation ||
+            generation.Spec.ChartType != _chartType || ResolveTypedBudget() is null ||
+            _exportService is not ChartImageExportService ||
+            options.TargetMode != ChartExportTargetMode.FullChart || options.Format != ImageExportFormat.Png ||
+            options.IncludeCrosshair || _snapshot.PriceScale != PriceScaleType.Linear ||
+            (options.IncludeIndicators && _snapshot.IndicatorSettings.Any(s => s.IsEnabled)) ||
+            _objectManager.Objects.Any(o => _objectManager.IsVisible(o.Id)))
+        {
+            return LocalizeOrDefault("Dialog_ExportChartImage_TypedUnsupported",
+                "This chart or selection cannot use current chart type export. Select full-chart PNG without active indicators, drawings, or a crosshair, or turn off the option.");
+        }
+
+        if (_typedSourceToken.IsCancellationRequested || generation.Lifetime.IsCancellationRequested ||
+            generation.CanPublish?.Invoke() == false)
+            return LocalizeOrDefault("Dialog_ExportChartImage_TypedStale",
+                "The source chart changed. Reopen the export dialog to use the current chart type.");
+
+        return null;
+    }
+
+    private Task<byte[]> RenderTypedExportBytesAsync(
+        ChartImageExportOptions options, ChartImageMetadata metadata, int? previewMaxWidth, CancellationToken token)
+    {
+        var geometry = ChartImageExportGeometry.Compute(
+            _layout.TotalBounds.Width, _layout.TotalBounds.Height, options, previewMaxWidth);
+        var background = options.UseTransparentBackground ? AiChartBackground.Transparent : AiChartBackground.White;
+        var appearance = new ChartAppearanceSnapshot(_typedAppearanceSettings,
+            SelectedTheme?.Mode ?? AppThemeMode.Dark, options.OverrideThemeColors ?? _themeManager.CurrentTheme,
+            new Dictionary<IndicatorType, CoreIndicatorSettings>(), Array.Empty<string>());
+        var header = options.IncludeVisualHeader
+            ? new AiChartHeaderMetadata(
+                Symbol: options.IncludeSymbol ? metadata.Symbol : null,
+                ShortName: options.IncludeCompanyName ? metadata.CompanyName : null,
+                Timeframe: options.IncludeTimeframe ? metadata.Timeframe : null,
+                Brand: options.IncludeBrand ? "StockAnalyzer" : null,
+                DataAsOf: options.IncludeDateRange && metadata.StartDate is { } start && metadata.EndDate is { } end
+                    ? string.Create(CultureInfo.InvariantCulture, $"{start:yyyy-MM-dd} – {end:yyyy-MM-dd}") : null)
+            : null;
+        var request = new AiChartImageRequest(Array.Empty<CandleData>(), geometry.PixelWidth,
+            geometry.PixelHeight, background, IncludeVolume: false, HeaderMetadata: header);
+        var service = (ChartImageExportService)_exportService;
+        var generation = _snapshot.TypedExportGeneration!;
+        var budget = ResolveTypedBudget()!;
+        var sourceToken = _typedSourceToken;
+        return Task.Run(() =>
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, generation.Lifetime, sourceToken);
+            using var profile = ChartRenderProfile.CreateUserSettings(appearance, preferredFontFamily: null,
+                includeHeader: options.IncludeVisualHeader, background: background);
+            return service.RenderTypedChartImage(_snapshot, 0, generation.SourceCount, request, profile,
+                budget, linked.Token, useSnapshotViewport: true).Png;
+        }, token);
+    }
+
     private Task<byte[]> RenderExportBytesAsync(
         ChartImageExportOptions options,
         ChartImageMetadata metadata,
@@ -1259,6 +1408,8 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
     private async Task RequestPreviewUpdateAsync()
     {
         if (IsDisposed) return;
+        InvalidateTypedInvocation();
+        bool useTyped = ExportUsingCurrentChartType;
 
         var newCts = new CancellationTokenSource();
         var ct = newCts.Token;
@@ -1280,7 +1431,7 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
             await Task.Delay(50, ct); // Debounce
             if (IsDisposed || ct.IsCancellationRequested) return;
 
-            if (SelectedTargetMode != ChartExportTargetMode.FullChart && !HasActiveIndicators)
+            if (!useTyped && SelectedTargetMode != ChartExportTargetMode.FullChart && !HasActiveIndicators)
             {
                 ClearPreviewImage();
                 return;
@@ -1289,9 +1440,24 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
             var options = BuildExportOptions();
             var metadata = BuildMetadata();
 
-            var previewBytes = await RenderExportBytesAsync(options, metadata, PreviewMaxWidth, ct);
+            if (useTyped && GetTypedExportRefusal(options) is { } refusal)
+            {
+                StatusMessage = refusal;
+                ClearPreviewImage();
+                return;
+            }
+
+            var previewBytes = useTyped
+                ? await RenderTypedExportBytesAsync(options, metadata, PreviewMaxWidth, ct)
+                : await RenderExportBytesAsync(options, metadata, PreviewMaxWidth, ct);
 
             if (IsDisposed || ct.IsCancellationRequested) return;
+            if (useTyped && GetTypedExportRefusal(options) is { } afterRender)
+            {
+                StatusMessage = afterRender;
+                ClearPreviewImage();
+                return;
+            }
             if (previewBytes == null || previewBytes.Length == 0)
             {
                 ClearPreviewImage();
@@ -1317,6 +1483,11 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to render chart export preview.");
+            if (useTyped && !IsDisposed && !ct.IsCancellationRequested)
+            {
+                ClearPreviewImage();
+                StatusMessage = LocalizeOrDefault("Dialog_ExportChartImage_RenderFailed", "Failed to render chart image.");
+            }
         }
         finally
         {
@@ -1353,6 +1524,15 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
     [RelayCommand]
     private async Task SaveAsync()
     {
+        bool useTyped = ExportUsingCurrentChartType;
+        long revision = Interlocked.Read(ref _typedInputRevision);
+        var typedOptions = useTyped ? BuildExportOptions() : null;
+        if (typedOptions is not null && GetTypedExportRefusal(typedOptions) is { } refusal)
+        {
+            StatusMessage = refusal;
+            return;
+        }
+
         if (SelectedTargetMode == ChartExportTargetMode.AllActiveIndicators)
         {
             await SaveAllActiveIndicatorsAsync();
@@ -1381,6 +1561,7 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
         {
             var ext = ChartExportFileNameGenerator.GetFileExtension(SelectedFormat);
             var fullPath = Path.Combine(SaveDirectory, $"{FileName}{ext}");
+            bool overwriteConfirmed = false;
 
             if (File.Exists(fullPath))
             {
@@ -1396,6 +1577,15 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
                     StatusMessage = LocalizeOrDefault("Dialog_ExportChartImage_SaveCancelled", "Save cancelled.");
                     return;
                 }
+                overwriteConfirmed = true;
+            }
+
+            if (useTyped && (IsDisposed || revision != Interlocked.Read(ref _typedInputRevision)))
+                return;
+            if (typedOptions is not null && GetTypedExportRefusal(typedOptions) is { } beforeRender)
+            {
+                StatusMessage = beforeRender;
+                return;
             }
 
             var exportState = ResetExportCts();
@@ -1403,13 +1593,16 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
             exportCts = exportState.Value.Cts;
             var ct = exportState.Value.Token;
 
+            _typedSaveActive = useTyped;
             IsExporting = true;
             StatusMessage = LocalizeOrDefault("Dialog_ExportChartImage_Exporting", "Exporting chart image...");
 
-            var options = BuildExportOptions();
+            var options = typedOptions ?? BuildExportOptions();
             var metadata = BuildMetadata();
 
-            var imageBytes = await RenderExportBytesAsync(options, metadata, null, ct);
+            var imageBytes = useTyped
+                ? await RenderTypedExportBytesAsync(options, metadata, null, ct)
+                : await RenderExportBytesAsync(options, metadata, null, ct);
 
             if (IsDisposed || ct.IsCancellationRequested) return;
 
@@ -1423,7 +1616,31 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
                 return;
             }
 
-            var success = await _exportService.ExportToFileAsync(fullPath, imageBytes);
+            bool success;
+            if (useTyped)
+            {
+                if (revision != Interlocked.Read(ref _typedInputRevision)) return;
+                if (GetTypedExportRefusal(options) is { } beforeWrite)
+                {
+                    StatusMessage = beforeWrite;
+                    return;
+                }
+                var gateway = new FileChartExportWriteGateway(Path.GetDirectoryName(Path.GetFullPath(fullPath))!);
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct,
+                    _snapshot.TypedExportGeneration!.Lifetime, _typedSourceToken);
+                var written = await gateway.WriteImageAsync(new ChartExportImageWriteRequest
+                {
+                    FileName = Path.GetFileName(fullPath),
+                    PngBytes = imageBytes,
+                    Metadata = options.EmbedFileMetadata ? metadata : null,
+                    Overwrite = overwriteConfirmed
+                }, linked.Token);
+                success = written.Status == ChartExportWriteStatus.Succeeded;
+            }
+            else
+            {
+                success = await _exportService.ExportToFileAsync(fullPath, imageBytes);
+            }
             if (IsDisposed || ct.IsCancellationRequested) return;
 
             if (success)
@@ -1451,6 +1668,7 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
         {
             if (exportCts != null && ReleaseExportCts(exportCts))
             {
+                _typedSaveActive = false;
                 IsExporting = false;
             }
         }
@@ -1624,6 +1842,13 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
     [RelayCommand]
     private void Cancel()
     {
+        if (BatchExport.IsRunning)
+        {
+            BatchExport.CancelBatch();
+            return;
+        }
+
+        if (ExportUsingCurrentChartType || _typedSaveActive) InvalidateTypedInvocation();
         RequestClose?.Invoke(false);
     }
 
@@ -1688,6 +1913,7 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
 
+        UnwatchTypedSource();
         var cts = Interlocked.Exchange(ref _previewCts, null);
         cts?.Cancel();
         cts?.Dispose();
@@ -1696,5 +1922,7 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
         exportCts?.Dispose();
         PreviewImage?.Dispose();
         PreviewImage = null;
+        BatchExport.PropertyChanged -= OnBatchExportPropertyChanged;
+        BatchExport.Dispose();
     }
 }

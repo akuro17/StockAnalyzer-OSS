@@ -41,3 +41,10 @@ Returns OHLCV bars of one symbol in chronological order (oldest first), exactly 
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
 - `SYMBOL_NOT_FOUND`: Symbol is not in the ticker list (or has no stored bars when `allowUnregistered` is true).
 - `UNSUPPORTED_TIMEFRAME`: Requested timeFrame is not supported for stored bars or this tool.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/count/description`: Number of bars in the requested time frame. Default 200, at most 10000.
+- `/inputSchema/properties/compactRows/description`: true returns 'candles' as an empty array and the bars as 'candleColumns' plus 'candleRows' (one row per bar, in the order of the columns). Default false.

@@ -74,6 +74,28 @@ public sealed class ChartRenderProfile : IDisposable
         ArgumentNullException.ThrowIfNull(snapshot);
 
         ChartRenderPalette palette = ChartRenderPalette.FromUserAppearance(snapshot, background);
+        return BuildUserSettingsProfile(snapshot, palette, preferredFontFamily, includeHeader);
+    }
+
+    /// <summary>Creates a user-appearance profile from an immutable appearance snapshot with an explicit <see cref="ChartBackgroundSpec"/>.</summary>
+    public static ChartRenderProfile CreateUserSettings(
+        ChartAppearanceSnapshot snapshot,
+        string? preferredFontFamily,
+        bool includeHeader,
+        ChartBackgroundSpec backgroundSpec)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+
+        ChartRenderPalette palette = ChartRenderPalette.FromUserAppearance(snapshot, backgroundSpec);
+        return BuildUserSettingsProfile(snapshot, palette, preferredFontFamily, includeHeader);
+    }
+
+    private static ChartRenderProfile BuildUserSettingsProfile(
+        ChartAppearanceSnapshot snapshot,
+        ChartRenderPalette palette,
+        string? preferredFontFamily,
+        bool includeHeader)
+    {
         var assigner = new UserSettingsSeriesStyleAssigner(snapshot.IndicatorDefaults, palette.IsDark);
         var fontResolver = new SkiaSystemFontResolver();
         var textPolicy = new UnicodeChartTextPolicy(fontResolver, preferredFontFamily, ownsResolver: true);

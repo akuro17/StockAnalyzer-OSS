@@ -46,8 +46,7 @@ internal sealed class CheckPortfolioRlPreflightTool : IMcpTool
     public string Name => "sa_check_portfolio_rl_preflight";
 
     public string Description =>
-        "Performs preflight checks for portfolio reinforcement learning across 2 to 100 tickers without modifying Data or executing training. " +
-        "Checks date alignment, union calendar length, holdout splits, and per-symbol readiness.";
+        "Performs preflight checks for portfolio reinforcement learning across 2 to 100 tickers without modifying Data or executing training. Checks date alignment, union calendar length, holdout splits, and per-symbol readiness. " + ToolJson.DocLink(Name);
 
     public bool IsHeavy => false;
 
@@ -58,12 +57,12 @@ internal sealed class CheckPortfolioRlPreflightTool : IMcpTool
     public string? ExampleArgumentsJson => "{\"symbols\":[\"7203-T\",\"6758-T\",\"9984-T\"],\"mode\":\"Standard\"}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .StringArray(SymbolsArgument, "The list of tickers in the portfolio universe (2 to 100 symbols).", required: true, minItems: 2)
-        .String(StartDateArgument, $"First date of the period ({ToolJson.DateFormat}). If omitted, proposed automatically.")
-        .String(EndDateExclusiveArgument, $"First day NOT in the period ({ToolJson.DateFormat}). If omitted, proposed automatically.")
-        .Boolean(SymbolHoldoutArgument, "Whether symbol holdout is requested (default: true).")
-        .String(ModeArgument, "Evaluation mode (Standard, ShortHistory). Default: Standard.", allowedValues: ["Standard", "ShortHistory"])
-        .Integer(MaxAssetWeightPercentArgument, "Maximum asset weight percent between 1 and 100 (default: 100).", defaultValue: 100, minimum: 1, maximum: 100)
+        .StringArray(SymbolsArgument, "Portfolio universe tickers (2..100).", required: true, minItems: 2)
+        .String(StartDateArgument, $"First period date ({ToolJson.DateFormat}); default auto-proposed.")
+        .String(EndDateExclusiveArgument, $"Exclusive period end ({ToolJson.DateFormat}); default auto-proposed.")
+        .Boolean(SymbolHoldoutArgument, "Request symbol holdout. Default true.")
+        .String(ModeArgument, "Evaluation mode. Default Standard.", allowedValues: ["Standard", "ShortHistory"])
+        .Integer(MaxAssetWeightPercentArgument, "Maximum asset weight percent.", defaultValue: 100, minimum: 1, maximum: 100)
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

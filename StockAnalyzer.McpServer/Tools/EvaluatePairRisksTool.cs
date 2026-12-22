@@ -27,8 +27,8 @@ internal sealed class EvaluatePairRisksTool : IMcpTool
         InputSchemaJson = ToolSchema.Object()
             .String("symbolY", "Dependent leg ticker symbol (e.g. 7203.T or AAPL).", required: true)
             .String("symbolX", "Hedge leg ticker, distinct from symbolY.", required: true)
-            .String("benchmarkSymbol", "Optional benchmark ticker symbol for market-beta neutrality estimation (e.g. 1306.T or SPY).")
-            .String("asOfDate", $"Optional point-in-time cutoff date ({ToolJson.DateFormat}). Default: latest available common date.")
+            .String("benchmarkSymbol", "Benchmark ticker symbol for market-beta neutrality estimation (e.g. 1306.T or SPY).")
+            .String("asOfDate", $"Point-in-time cutoff date ({ToolJson.DateFormat}). Default: latest available common date.")
             .Integer(
                 "lookbackDays",
                 FormattableString.Invariant(

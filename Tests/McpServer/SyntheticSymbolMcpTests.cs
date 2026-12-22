@@ -18,7 +18,7 @@ using Xunit;
 namespace StockAnalyzer.Tests.McpServer;
 
 /// <summary>
-/// Verifies custom formula ticker symbols (+, -, /, with * rejected) across
+/// Verifies custom formula ticker symbols (+, -, *, /) across
 /// SymbolResolver, ReadOnlyStockAnalyzerGateway, and MCP tools.
 /// </summary>
 public sealed class SyntheticSymbolMcpTests : IDisposable
@@ -80,14 +80,13 @@ public sealed class SyntheticSymbolMcpTests : IDisposable
     }
 
     [Theory]
-    [InlineData("AAPL * MSFT")]
-    [InlineData("7203.T * 7267.T")]
-    [InlineData("7203 * 7267")]
-    public void Canonical_MultiplicationOperator_ThrowsInvalidArgument(string input)
+    [InlineData("AAPL * MSFT", "AAPL * MSFT")]
+    [InlineData("7203.T * 7267.T", "7203-T * 7267-T")]
+    [InlineData("7203 * 7267", "7203-T * 7267-T")]
+    public void Canonical_MultiplicationOperator_ReturnsExpectedCanonical(string input, string expected)
     {
-        var ex = Assert.Throws<ToolException>(() => SymbolResolver.Canonical(input, "symbol"));
-        Assert.Equal(ToolErrorCodes.InvalidArgument, ex.Code);
-        Assert.Contains("'*'", ex.Message);
+        string result = SymbolResolver.Canonical(input, "symbol");
+        Assert.Equal(expected, result);
     }
 
     [Theory]
@@ -168,14 +167,53 @@ public sealed class SyntheticSymbolMcpTests : IDisposable
     }
 
     [Fact]
-    public async Task GetCandlesTool_SyntheticMultiplication_ReturnsError()
+    public async Task GetCandlesTool_SyntheticMultiplication_ReturnsCalculatedCandles()
     {
         var dispatcher = await StartAsync();
         string args = $$$"""{"symbol":"{{{SymbolA}}} * {{{SymbolB}}}","timeFrame":"D1","count":10}""";
         using JsonDocument response = await CallAsync(dispatcher, "sa_get_candles", args);
 
-        Assert.True(McpTestSupport.IsError(response));
-        Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(response));
+        Assert.False(McpTestSupport.IsError(response), McpTestSupport.Structured(response).ToString());
+        JsonElement result = McpTestSupport.Structured(response);
+        Assert.Equal($"{SymbolA} * {SymbolB}", result.GetProperty("symbol").GetString());
+        Assert.True(result.GetProperty("barCount").GetInt32() > 0);
+        JsonElement first = result.GetProperty("candles")[0];
+        Assert.True(first.GetProperty("high").GetDecimal() >= first.GetProperty("low").GetDecimal());
+    }
+
+    [Fact]
+    public async Task ExportChartImagesTool_SyntheticMultiplication_UsesDeterministicHashFilename()
+    {
+        string exportsDir = TestDataIsolationBootstrap.NewTempDirectory("CMT02McpExport");
+        try
+        {
+            IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(McpTestSupport.DataTreeConfiguration(_fixture)).Build();
+            using McpServerRuntime runtime = McpServerComposition.Create(
+                configuration,
+                new LogSink(new StringWriter()),
+                enableChartExport: true,
+                chartExportsDirectory: exportsDir);
+            await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+
+            string args = $$$"""{"symbols":["{{{SymbolA}}} * {{{SymbolB}}}","{{{SymbolA}}}____{{{SymbolB}}}"],"timeFrames":["D1"],"barCount":15,"style":"UserSettings","preset":"Sparkline"}""";
+            using JsonDocument response = await CallAsync(runtime.Dispatcher, "sa_export_chart_images", args);
+            Assert.False(McpTestSupport.IsError(response), McpTestSupport.Structured(response).GetRawText());
+            JsonElement structured = McpTestSupport.Structured(response);
+            Assert.Equal(2, structured.GetProperty("requested").GetInt32());
+            Assert.Equal(1, structured.GetProperty("succeeded").GetInt32());
+            Assert.Equal(1, structured.GetProperty("failed").GetInt32());
+
+            string[] pngs = Directory.GetFiles(exportsDir, "*.png");
+            Assert.Single(pngs);
+            Assert.Contains("__h", Path.GetFileName(pngs[0]), StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(exportsDir))
+            {
+                Directory.Delete(exportsDir, recursive: true);
+            }
+        }
     }
 
     [Fact]

@@ -7,8 +7,7 @@ namespace StockAnalyzer.Core.Helpers;
 
 /// <summary>
 /// Parser for synthetic custom formula symbols (e.g. "7203.T / 7267.T", "7203 - 7267", "AAPL + MSFT", "AAPL * MSFT").
-/// Produces canonical representations and dispatches supported binary operations (+, -, /) while safely rejecting
-/// evaluation of '*' to prevent extreme scale amplification.
+/// Produces canonical representations and dispatches all supported binary operations (+, -, *, /).
 /// </summary>
 public static class SyntheticSymbolParser
 {
@@ -51,7 +50,7 @@ public static class SyntheticSymbolParser
 
         if (TryExtractOperator(s, '*', out leftPart, out rightPart))
         {
-            return BuildExpression(leftPart, rightPart, SeriesOperation.Multiply, '*', isSupported: false, out expression);
+            return BuildExpression(leftPart, rightPart, SeriesOperation.Multiply, '*', isSupported: true, out expression);
         }
 
         // 2. Check for Subtract (-)

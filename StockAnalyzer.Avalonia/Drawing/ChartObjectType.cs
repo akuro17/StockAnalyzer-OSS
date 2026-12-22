@@ -126,5 +126,6 @@ public enum ChartObjectType
     CubicSplineCurve,
     RegularPolygon,
     BootstrapConfidenceBand,
-    RangeRegimeDiagnosticCard
+    RangeRegimeDiagnosticCard,
+    VectorPath
 }

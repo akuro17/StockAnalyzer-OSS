@@ -610,8 +610,11 @@ internal sealed class BacktestConditionBinder
             throw new InvalidOperationException("The condition names a comparison symbol, but the caller does not collect them to check that they are stored.");
         }
 
-        cross.ComparisonSymbol = SymbolResolver.Canonical(cross.ComparisonSymbol, path);
-        symbols.Add(new ScreenerComparisonSymbol(cross.ComparisonSymbol, path));
+        cross.ComparisonSymbol = SymbolResolver.ValidateShapePreservingAmbiguous(cross.ComparisonSymbol, path);
+        symbols.Add(new ScreenerComparisonSymbol(
+            cross.ComparisonSymbol,
+            path,
+            resolvedSymbol => cross.ComparisonSymbol = resolvedSymbol));
     }
 
     /// <summary>

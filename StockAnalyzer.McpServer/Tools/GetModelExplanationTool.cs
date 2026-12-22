@@ -63,9 +63,9 @@ internal sealed class GetModelExplanationTool : IMcpTool
     public string? ExampleArgumentsJson => "{\"modelId\":\"active\",\"symbol\":\"7203-T\"}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .String(ModelIdArgument, "The identifier of a registered model generation, or 'active' for the current active model.", required: true)
-        .String(SymbolArgument, "Optional canonical ticker symbol (e.g. 7203-T) to compute regime assignment for.")
-        .String(AsOfDateArgument, $"Optional evaluation date ({ToolJson.DateFormat}); defaults to the latest stored bar.")
+        .String(ModelIdArgument, "Registered model generation id, or 'active' for current model.", required: true)
+        .String(SymbolArgument, "Canonical ticker for regime assignment.")
+        .String(AsOfDateArgument, $"Evaluation date ({ToolJson.DateFormat}); defaults to the latest stored bar.")
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

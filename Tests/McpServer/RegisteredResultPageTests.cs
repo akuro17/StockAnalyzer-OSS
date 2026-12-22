@@ -18,8 +18,8 @@ public sealed class RegisteredResultPageTests(ITestOutputHelper output)
     private const string List = "sa_list_result_handles";
 
     [Theory]
-    [InlineData("default", 63)]
-    [InlineData("execution", 72)]
+    [InlineData("default", 64)]
+    [InlineData("execution", 73)]
     [InlineData("core", 19)]
     [InlineData("progressive", 2)]
     public async Task PageHasExactlyOneNewReadOnlyRegistrationAndDefaultWireRemainsBelowBothBudgets(string mode, int expectedCount)
@@ -38,7 +38,7 @@ public sealed class RegisteredResultPageTests(ITestOutputHelper output)
         {
             Assert.DoesNotContain(rows, row => row.GetProperty("name").GetString() == Page);
             Assert.True(runtime.Tools.TryGetCallable(Page, out _));
-            Assert.Equal(63, runtime.Tools.CallableTools.Count - rows.Length);
+            Assert.Equal(64, runtime.Tools.CallableTools.Count - rows.Length);
             using JsonDocument viaAlias = (await McpTestSupport.CallAsync(runtime.Dispatcher, "sa_search_tools",
                 """{"query":"rank_paging"}"""))!;
             Assert.Contains(Page, ToolBody(viaAlias).GetRawText(), StringComparison.Ordinal);
@@ -57,8 +57,8 @@ public sealed class RegisteredResultPageTests(ITestOutputHelper output)
         output.WriteLine($"{mode}: {rows.Length} domain entries, {bytes} wire bytes, {descriptionBytes} decoded UTF-8 description bytes");
         if (mode == "default")
         {
-            Assert.True(bytes < McpTestSupport.DefaultToolsListByteBudget);
-            Assert.True(descriptionBytes < McpTestSupport.DefaultToolDescriptionsByteBudget);
+            JsonElement toolsElement = doc.RootElement.GetProperty("result").GetProperty("tools");
+            McpTestSupport.AssertDirectCatalogWithinBudget(wire, toolsElement, mode);
             Assert.All(rows, row => Assert.All(row.GetProperty("description").GetString()!, ch => Assert.True(ch < 128)));
             Assert.Equal(new[] { "sa_get_candles", "sa_get_capabilities", "sa_get_pair_screening_results", "sa_list_tickers" },
                 rows.Where(row => row.TryGetProperty("outputSchema", out _))

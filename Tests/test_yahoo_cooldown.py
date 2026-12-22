@@ -1644,3 +1644,95 @@ def test_f01_guarded_shared_formatter_cannot_hide_other_chain_evidence(chain,fin
     assert isolated_worker.gate.blocked_reason()==(None if finite else LIFETIME_MESSAGE)
     following=make_provider().get_daily_data("MSFT",end_ts=1735862400)
     assert (following is not None)==finite
+
+def test_receipt_uses_original_observation_and_never_adds_clock_reads_or_shortens_admission():
+    clock = Clock()
+    calls = []
+    clock.gate._utc_now = lambda: (calls.append("utc"), clock.utc)[1]
+    clock.gate._monotonic_ns = lambda: (calls.append("mono"), clock.mono)[1]
+    clock.gate.observe_rate_limit(error("1"))
+    assert calls == ["utc", "mono"]
+    assert clock.gate.resume_diagnostic() == ("until", "2026-12-20T00:00:02Z")
+    assert calls == ["utc", "mono"]
+    clock.mono = 100 + NANOSECONDS_PER_SECOND - 1
+    assert clock.gate.blocked_reason() is not None
+    clock.mono += 1
+    assert clock.gate.blocked_reason() is None
+
+
+def test_receipt_distinguishes_pending_lifetime_and_an_unrepresentable_wall_clock():
+    clock = Clock()
+    clock.gate._begin_observation()
+    assert clock.gate.resume_diagnostic() == ("unknown", None)
+    clock.gate._finish_observation(None)
+    assert clock.gate.resume_diagnostic() == ("workerLifetime", None)
+    too_late = Clock(utc=datetime.max.replace(tzinfo=UTC))
+    too_late.gate.observe_rate_limit(error("1"))
+    assert too_late.gate.resume_diagnostic() == ("unknown", None)
+    assert too_late.gate.blocked_reason() is not None
+
+
+def test_receipt_gate_finite_retry_after_uses_real_nested_shared_error_capture(isolated_worker):
+    calls = []
+    class Unprintable(RuntimeError):
+        def __str__(self):
+            raise RuntimeError("Do not use formatted errors for the receipt")
+    outer = Unprintable()
+    outer.__context__ = error("1")
+    def download(symbol, **kwargs):
+        calls.append(symbol)
+        provider.yf.shared._ERRORS[symbol] = outer
+        return frame()
+    provider = make_provider(download=download)
+    result = provider.get_daily_data_for_vendor_write("AAPL", delay=0)
+    assert result.reason == "RateLimit"
+    assert isolated_worker.gate.resume_diagnostic() == ("until", "2026-12-20T00:00:02Z")
+    assert calls == ["AAPL"]
+
+
+@pytest.mark.parametrize("wall_advance_ms", [-30_000, 500])
+def test_receipt_backward_clock_is_unknown_even_with_a_later_monotonic_deadline(wall_advance_ms):
+    from yahoo_cooldown import COOLDOWN_MESSAGE, OBSERVED_MESSAGE
+
+    clock = Clock()
+    assert clock.gate.observe_rate_limit(error("10")) == OBSERVED_MESSAGE
+    assert clock.gate.resume_diagnostic() == ("until", "2026-12-20T00:00:11Z")
+    clock.utc += timedelta(milliseconds=wall_advance_ms)
+    clock.mono += NANOSECONDS_PER_SECOND
+    assert clock.gate.observe_rate_limit(error("12")) == OBSERVED_MESSAGE
+    assert clock.gate.resume_diagnostic() == ("unknown", None)
+    clock.mono = 100 + 13 * NANOSECONDS_PER_SECOND - 1
+    assert clock.gate.blocked_reason() == COOLDOWN_MESSAGE
+    clock.mono += 1
+    assert clock.gate.blocked_reason() is None
+
+
+def test_receipt_coherent_observations_use_the_retained_later_deadline_even_out_of_order():
+    from yahoo_cooldown import COOLDOWN_MESSAGE
+
+    clock = Clock()
+    later_ns = clock.mono + NANOSECONDS_PER_SECOND
+    clock.gate._begin_observation()
+    older = (clock.utc, clock.mono, clock.mono + 10 * NANOSECONDS_PER_SECOND)
+    clock.gate._begin_observation()
+    clock.gate._finish_observation((clock.utc + timedelta(seconds=1), later_ns, later_ns))
+    assert clock.gate.resume_diagnostic() == ("unknown", None)
+    clock.gate._finish_observation(older)
+    assert clock.gate.resume_diagnostic() == ("until", "2026-12-20T00:00:11Z")
+    clock.mono = 100 + 10 * NANOSECONDS_PER_SECOND - 1
+    assert clock.gate.blocked_reason() == COOLDOWN_MESSAGE
+    clock.mono += 1
+    assert clock.gate.blocked_reason() is None
+
+def test_receipt_clock_anchor_survives_expiry_without_affecting_admission():
+    clock = Clock()
+    clock.gate.observe_rate_limit(error("0"))
+    assert clock.gate.blocked_reason() is None
+    clock.mono += NANOSECONDS_PER_SECOND
+    clock.utc -= timedelta(seconds=30)
+    clock.gate.observe_rate_limit(error("1"))
+    assert clock.gate.resume_diagnostic() == ("unknown", None)
+    clock.mono += NANOSECONDS_PER_SECOND - 1
+    assert clock.gate.blocked_reason() is not None
+    clock.mono += 1
+    assert clock.gate.blocked_reason() is None

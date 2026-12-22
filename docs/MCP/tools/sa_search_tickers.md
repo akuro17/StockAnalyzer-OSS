@@ -78,3 +78,9 @@ Full-text search across stored ticker metadata (`symbol`, `shortName`, `longName
 | `GROUP_NOT_FOUND` | The parsed group ID does not match a workspace ticker group. |
 | `SERVER_BUSY` | Requested notes evidence is temporarily locked in plain mode and there is no available requested metadata source. |
 | `DATA_UNAVAILABLE` | A plain search cannot proceed with the requested sources. Advanced search cannot determine the result because required evidence is missing or unreadable. |
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/resultLimit/description`: Handle limit (1..5000).

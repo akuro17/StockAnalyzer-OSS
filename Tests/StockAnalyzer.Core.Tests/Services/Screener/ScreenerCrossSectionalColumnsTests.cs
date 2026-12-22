@@ -54,6 +54,30 @@ public sealed class ScreenerCrossSectionalColumnsTests
     }
 
     [Fact]
+    public void FiledRelative_IsTheApprovedThirteenTimesThreeAndOnlyInTheExplicitFiledCatalog()
+    {
+        string[] expected = ["FiledCurrentRatio", "FiledMarketCapToNcav", "FiledGrossProfitability", "FiledReturnOnCapital",
+            "FiledEarningsYieldEv", "FiledAcquirersMultiple", "FiledRoce", "FiledInterestCoverage", "FiledInterestBurden",
+            "FiledShareholderYield", "FiledPriceToBook", "FiledPe3yAvg", "FiledEpsGrowth10y"];
+        Assert.Equal(66, ScreenerFiledColumns.All.Count);
+        Assert.Equal(30, ScreenerCrossSectionalColumns.All.Count);
+        Assert.Equal(39, ScreenerCrossSectionalColumns.Filed.Count);
+        Assert.Equal(expected.OrderBy(x => x), ScreenerCrossSectionalColumns.Filed.Select(c => c.MetricMember).Distinct().OrderBy(x => x));
+        Assert.Equal(39, ScreenerCrossSectionalColumns.Filed.Select(c => c.MemberName).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        var provider = new ScreenerCatalogProvider();
+        var original = provider.GetCatalogItemsForScreener(IndicatorFactory.Default);
+        var explicitCatalog = provider.GetCatalogItemsForScreener(IndicatorFactory.Default, includeFiledColumns: true);
+        Assert.Equal(original.Count + 105, explicitCatalog.Count);
+        foreach (var c in ScreenerCrossSectionalColumns.Filed)
+        {
+            Assert.DoesNotContain(original, i => i.ColumnMemberName == c.MemberName);
+            Assert.DoesNotContain(WatchlistColumnRegistry.AllColumns, i => i.MemberName == c.MemberName);
+            Assert.Contains(explicitCatalog, i => i.ColumnMemberName == c.MemberName && i.GroupName == c.FiledMetric!.GroupName);
+            Assert.False(ScreenerValueExtractor.IsCandleValueColumn(Side(c.MemberName)));
+        }
+    }
+
+    [Fact]
     public void EveryMetric_IsACanonicalRegistryMember_AndADecimalPropertyOfTickerMetadata()
     {
         foreach (string metric in ScreenerCrossSectionalColumns.MetricMembers)

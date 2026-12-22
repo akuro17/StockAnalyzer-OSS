@@ -116,7 +116,10 @@ public sealed class McpOutputSchemaTests
         {
             string name = entry.GetProperty("name").GetString()!;
             Assert.True(direct.Tools.TryGet(name, out var registered));
-            Assert.Equal(registered.Schema.GetRawText(), entry.GetProperty("inputSchema").GetRawText());
+            if (name is "sa_render_chart_image" or "sa_export_chart_images")
+                await McpCatalogContractTests.AssertChartInputsAsync(direct, entry, registered.Schema, compact: false);
+            else
+                Assert.Equal(registered.Schema.GetRawText(), entry.GetProperty("inputSchema").GetRawText());
             if (!fullSchemas.TryGetValue(name, out JsonElement full))
             {
                 Assert.False(entry.TryGetProperty("outputSchema", out _));
@@ -319,6 +322,48 @@ public sealed class McpOutputSchemaTests
             JsonElement registered = dataDoc.RootElement.GetProperty("indicators").EnumerateArray().First(i => i.GetProperty("isRegistered").GetBoolean());
             Assert.Equal(includeDetails, registered.TryGetProperty("unit", out _));
             Assert.Equal(includeDetails, registered.TryGetProperty("seriesUnits", out _));
+        }
+    }
+
+    [Fact]
+    public async Task TypedCapabilitySchemaMatchesWireAndRejectsWrongTypesAndMissingChildren()
+    {
+        using var runtime = McpServerComposition.Create(
+            McpTestSupport.EmptyDataConfiguration(Path.GetTempPath()), new LogSink(TextWriter.Null),
+            toolsets: ["all"], progressiveDiscovery: true);
+        await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+        using var search = (await McpTestSupport.CallAsync(runtime.Dispatcher, "sa_search_tools",
+            """{"toolNames":["sa_get_capabilities"],"includeSchema":true}"""))!;
+        JsonElement spec = McpTestSupport.Structured(search).GetProperty("tools")[0];
+        JsonElement schema = spec.GetProperty("outputSchema");
+        JsonElement nested = schema.GetProperty("properties").GetProperty("executionContractsV2");
+        Assert.True(nested.TryGetProperty("description", out _));
+        Assert.False(nested.GetProperty("additionalProperties").GetBoolean());
+        Assert.DoesNotContain("executionContractsV2", schema.GetProperty("required").EnumerateArray().Select(e => e.GetString()));
+
+        using var response = (await McpTestSupport.CallAsync(runtime.Dispatcher, "sa_get_capabilities",
+            """{"includeIndicators":false,"includeExecutionContracts":true,"executionContractsSchemaVersion":2}"""))!;
+        JsonElement data = McpTestSupport.Structured(response);
+        AssertConformsToSchema(schema, data, "$");
+        var errors = new (string ObjectName, string Field, JsonNode? Value)[]
+        {
+            ("readOnlyHost", "effectiveParallelism", JsonValue.Create("2")),
+            ("readOnlyHost", "workingMemoryBudgetBytes", JsonValue.Create(64.5m)),
+            ("readOnlyHost", "reservationCeilingBytes", JsonValue.Create(false)),
+            ("readOnlyHost", "profileResourceSettingsApplied", JsonValue.Create(1)),
+            ("readOnlyHost", "hostMemoryShareRatio", JsonValue.Create("0.5")),
+            ("readOnlyHost", "reservationScope", null),
+            ("dsl", "mode", JsonValue.Create(null as string)),
+            ("dsl", "profileExpandedSupported", JsonValue.Create("false")),
+        };
+        foreach (var (obj, name, value) in errors)
+        {
+            var modified = JsonNode.Parse(data.GetRawText())!;
+            var target = modified["executionContractsV2"]![obj]!.AsObject();
+            if (obj == "readOnlyHost" && name == "reservationScope") target.Remove(name);
+            else target[name] = value;
+            using var negative = JsonDocument.Parse(modified.ToJsonString());
+            Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => AssertConformsToSchema(schema, negative.RootElement, "$"));
         }
     }
 

@@ -16,6 +16,7 @@ using StockAnalyzer.Core.Drawing;
 using StockAnalyzer.Core.Helpers;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Drawing;
+using StockAnalyzer.Core.Services;
 
 namespace StockAnalyzer.Avalonia.Services.Drawing;
 
@@ -44,11 +45,32 @@ public class ChartDrawingRepository : IChartDrawingRepository
     };
 
     private readonly ILogger<ChartDrawingRepository> _logger;
+    private readonly ISymbolLookupSnapshotProvider? _snapshotProvider;
+    private volatile SymbolLookupSnapshot? _lastSnapshot;
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _fileLocks = new();
 
-    public ChartDrawingRepository(ILogger<ChartDrawingRepository>? logger = null)
+    public ChartDrawingRepository(
+        ILogger<ChartDrawingRepository>? logger = null,
+        ISymbolLookupSnapshotProvider? snapshotProvider = null)
     {
         _logger = logger ?? NullLogger<ChartDrawingRepository>.Instance;
+        _snapshotProvider = snapshotProvider;
+    }
+
+    internal void SetLookupSnapshot(SymbolLookupSnapshot? snapshot)
+    {
+        if (snapshot is not null)
+        {
+            _lastSnapshot = snapshot;
+        }
+    }
+
+    internal async Task RefreshLookupSnapshotAsync(CancellationToken cancellationToken = default)
+    {
+        if (_snapshotProvider is not null)
+        {
+            _lastSnapshot = await _snapshotProvider.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private SemaphoreSlim GetLock(string path) => _fileLocks.GetOrAdd(path, static _ => new SemaphoreSlim(1, 1));
@@ -315,16 +337,28 @@ public class ChartDrawingRepository : IChartDrawingRepository
     {
         path = string.Empty;
         if (string.IsNullOrWhiteSpace(ticker)) return false;
+
+        SymbolLookupSnapshot? snapshot = SymbolLookupSnapshotScope.Current ?? _lastSnapshot;
+
+        if (snapshot is not null && SymbolLookupSnapshot.IsAmbiguousHyphenatedCandidate(ticker))
+        {
+            if (snapshot.Classify(ticker).IsSynthetic)
+            {
+                return false;
+            }
+        }
+
         // The file name rule (synthetic expressions, invalid characters, reserved device names) is DrawingFileNames, shared with the read-only reader.
         // Keyed by the normalized ticker so spelling variants share one entry; the checks run once per key (GetRevision is called on every pointer press).
         var normalized = TickerHelper.NormalizeTicker(ticker);
-        if (_resolvedPaths.TryGetValue((normalized, timeframe), out var cached))
+        if (_resolvedPaths.TryGetValue((normalized, timeframe), out var cached)
+            && !SymbolLookupSnapshot.IsAmbiguousHyphenatedCandidate(ticker))
         {
             path = cached;
             return true;
         }
 
-        DrawingFileNameRefusal refusal = DrawingFileNames.TryCreate(ticker, timeframe, out _, out string fileName);
+        DrawingFileNameRefusal refusal = DrawingFileNames.TryCreate(ticker, timeframe, snapshot, out _, out string fileName);
         if (refusal != DrawingFileNameRefusal.None)
         {
             if (refusal == DrawingFileNameRefusal.InvalidCharacters)

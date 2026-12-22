@@ -267,6 +267,143 @@ public sealed class ExecutionContractCapabilityTests
         }
     }
 
+    [Theory]
+    [InlineData(null, "1")]
+    [InlineData(null, "2")]
+    [InlineData(null, "null")]
+    [InlineData("false", "1")]
+    [InlineData("false", "2")]
+    [InlineData("false", "null")]
+    [InlineData("null", "1")]
+    [InlineData("true", "0")]
+    [InlineData("true", "3")]
+    [InlineData("true", "1.5")]
+    [InlineData("true", "2.0")]
+    [InlineData("true", "\"2\"")]
+    [InlineData("true", "null")]
+    [InlineData("true", "false")]
+    public async Task TypedVersionRejectsExplicitUnsupportedCombinationsBeforeHostResolution(string? include, string version)
+    {
+        var tool = Tool(() => throw new InvalidOperationException("Invalid input must not resolve host."));
+        var dispatcher = await McpTestSupport.InitializedAsync(new[] { tool });
+        string flag = include is null ? "" : $"\"includeExecutionContracts\":{include},";
+        string args = $$"""{"includeIndicators":false,{{flag}}"executionContractsSchemaVersion":{{version}}}""";
+        using var response = (await McpTestSupport.CallAsync(dispatcher, tool.Name, args))!;
+        Assert.True(McpTestSupport.IsError(response));
+        Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(response));
+    }
+
+    [Fact]
+    public async Task ExplicitVersionOnePreservesOmittedVersionBytesAndLegacySecondRead()
+    {
+        var profile = new ObservedProfile(false);
+        var host = new ReadOnlyPerformanceProfileService(profile, 0.25);
+        using var coordinator = new ResourceBudgetCoordinator(host);
+        var tool = Tool(() => new McpExecutionContractSnapshot(new McpLimits { HostMemoryShareRatio = 0.25 }, host, coordinator));
+        string before = await Invoke(tool, """{"includeExecutionContracts":true,"includeIndicators":false}""");
+        string explicitOne = await Invoke(tool, """{"includeExecutionContracts":true,"includeIndicators":false,"executionContractsSchemaVersion":1}""");
+        Assert.Equal(before, explicitOne);
+        Assert.Equal(4, profile.Resolutions);
+        using var args = JsonDocument.Parse(tool.InputSchemaJson);
+        JsonElement version = args.RootElement.GetProperty("properties").GetProperty("executionContractsSchemaVersion");
+        Assert.Equal("integer", version.GetProperty("type").GetString());
+        Assert.False(version.TryGetProperty("default", out _));
+        Assert.Equal(1, version.GetProperty("minimum").GetInt32());
+        Assert.Equal(2, version.GetProperty("maximum").GetInt32());
+    }
+
+    [Fact]
+    public async Task TypedObservationUsesActualRatioAndUnclampedExplicitCeilingOnce()
+    {
+        var profile = new ObservedProfile(true);
+        var host = new ReadOnlyPerformanceProfileService(profile, 0.25);
+        const long ceiling = 900_000_000;
+        using var coordinator = new ResourceBudgetCoordinator(host, explicitCeilingBytes: ceiling);
+        Assert.True(coordinator.TryAcquire(43, out var lease));
+        using (lease!)
+        {
+            var limits = new McpLimits { HostMemoryShareRatio = 0.75 };
+            var tool = Tool(() => new McpExecutionContractSnapshot(limits, host, coordinator));
+            using var json = JsonDocument.Parse(await Invoke(tool, TypedCall));
+            var typed = json.RootElement.GetProperty("executionContractsV2");
+            Assert.False(json.RootElement.TryGetProperty("executionContracts", out _));
+            Keys(typed, "schemaVersion", "observationId", "dsl", "readOnlyHost");
+            Assert.Equal(2, typed.GetProperty("schemaVersion").GetInt32());
+            Assert.Matches("^obs-[0-9a-f]{12}-[1-9][0-9]*$", typed.GetProperty("observationId").GetString()!);
+            var resource = typed.GetProperty("readOnlyHost");
+            Assert.Equal(256 * 1024 * 1024, resource.GetProperty("workingMemoryBudgetBytes").GetInt64());
+            Assert.Equal(ceiling, resource.GetProperty("reservationCeilingBytes").GetInt64());
+            Assert.Equal(2, resource.GetProperty("effectiveParallelism").GetInt32());
+            Assert.Equal(0.25, resource.GetProperty("hostMemoryShareRatio").GetDouble());
+            Assert.True(resource.GetProperty("profileResourceSettingsApplied").GetBoolean());
+            Assert.False(resource.GetProperty("availabilityGuaranteed").GetBoolean());
+            Assert.Equal(1, profile.Resolutions);
+            Assert.Equal(43, coordinator.CurrentReservedBytes);
+
+            using var legacy = JsonDocument.Parse(await Invoke(tool, """{"includeIndicators":false,"includeExecutionContracts":true}"""));
+            Assert.Equal(legacy.RootElement.GetProperty("executionContracts").GetProperty("dsl").GetRawText(),
+                typed.GetProperty("dsl").GetRawText());
+        }
+    }
+
+    [Fact]
+    public async Task TypedObservationDoesNotReadReplacementGettersOrAnyUnrelatedProfile()
+    {
+        var inner = new ObservedProfile(false);
+        var host = new ReadOnlyPerformanceProfileService(inner);
+        var replacement = new ObservedCoordinator(() => throw new InvalidOperationException("Independently read ceiling."));
+        using var mismatch = new ResourceBudgetCoordinator(new ReadOnlyPerformanceProfileService(inner));
+        var unavailable = new[]
+        {
+            Tool(),
+            Tool(() => new McpExecutionContractSnapshot(new McpLimits(), host, replacement)),
+            Tool(() => new McpExecutionContractSnapshot(new McpLimits(), inner, mismatch)),
+            Tool(() => new McpExecutionContractSnapshot(new McpLimits(), host, mismatch))
+        };
+        foreach (var tool in unavailable)
+        {
+            ToolException error = await Assert.ThrowsAsync<ToolException>(() => Invoke(tool, TypedCall));
+            Assert.Equal(ToolErrorCodes.DataUnavailable, error.Code);
+        }
+        Assert.Equal(0, replacement.Reads);
+        Assert.Equal(0, inner.Resolutions);
+    }
+
+    [Fact]
+    public async Task ConcurrentObservationIdsNeverRepeatAndEachCallResolvesOnce()
+    {
+        var profile = new ObservedProfile(false);
+        var host = new ReadOnlyPerformanceProfileService(profile);
+        using var coordinator = new ResourceBudgetCoordinator(host);
+        var tool = Tool(() => new McpExecutionContractSnapshot(new McpLimits(), host, coordinator));
+        var observations = await Task.WhenAll(Enumerable.Range(0, 96).Select(_ => Task.Run(async () =>
+        {
+            using var result = JsonDocument.Parse(await Invoke(tool, TypedCall));
+            var body = result.RootElement.GetProperty("executionContractsV2");
+            var hostJson = body.GetProperty("readOnlyHost");
+            Assert.Equal(ResourceBudgetCoordinator.CeilingFor(hostJson.GetProperty("workingMemoryBudgetBytes").GetInt64()),
+                hostJson.GetProperty("reservationCeilingBytes").GetInt64());
+            return body.GetProperty("observationId").GetString()!;
+        })));
+        Assert.Equal(96, observations.Distinct(StringComparer.Ordinal).Count());
+        Assert.Single(observations.Select(id => id[..id.LastIndexOf('-')]).Distinct(StringComparer.Ordinal));
+        Assert.Equal(96, profile.Resolutions);
+        Assert.Equal(0, coordinator.CurrentReservedBytes);
+    }
+
+    [Fact]
+    public void SequenceExhaustionDoesNotWrapOrReuseAnIdentifier()
+    {
+        long sequence = long.MaxValue - 1;
+        Assert.Equal(long.MaxValue, McpExecutionContractSnapshot.AdvanceObservationSequence(ref sequence));
+        var refusal = Assert.Throws<ToolException>(() => McpExecutionContractSnapshot.AdvanceObservationSequence(ref sequence));
+        Assert.Equal(ToolErrorCodes.DataUnavailable, refusal.Code);
+        Assert.Equal(long.MaxValue, sequence);
+    }
+
+    private const string TypedCall =
+        """{"includeIndicators":false,"includeExecutionContracts":true,"executionContractsSchemaVersion":2}""";
+
     private static void Keys(JsonElement obj, params string[] keys)
         => Assert.Equal(keys.OrderBy(x => x, StringComparer.Ordinal), obj.EnumerateObject().Select(p => p.Name).OrderBy(x => x, StringComparer.Ordinal));
 

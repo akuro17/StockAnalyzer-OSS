@@ -43,3 +43,13 @@ Builds a new StockAnalyzer template (ScreenerIndicatorTemplate or BacktestCondit
 ## Common Errors
 
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/description/description`: Optional human-readable description (at most 1000 characters).
+- `/inputSchema/properties/templateId/description`: Optional GUID for the template. Defaults to baseTemplateId when provided, or a new GUID otherwise.
+- `/inputSchema/properties/timeFrame/description`: Time frame for conditions that do not specify their own: D1 (default), W1, or MN1.
+- `/inputSchema/properties/conditionTree/description`: The Screener condition tree (required when templateType is screener; forbidden for backtestCondition).
+- `/inputSchema/properties/conditions/description`: The Backtest conditions object with up to 6 roots (for backtestCondition; forbidden for screener).

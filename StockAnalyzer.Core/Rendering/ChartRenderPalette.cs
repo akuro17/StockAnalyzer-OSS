@@ -58,6 +58,21 @@ public readonly record struct ChartRenderPalette(
         };
     }
 
+    /// <summary>
+    /// Returns a copy of this palette with canvas background, header background, and legend fill set to the specified opaque color
+    /// (legend fill preserves alpha 230), leaving every series, candle, grid, text, border, and header label color untouched.
+    /// </summary>
+    public ChartRenderPalette WithOpaqueBackground(IndicatorColor color)
+    {
+        IndicatorColor opaque = IndicatorColor.FromArgb(255, color.R, color.G, color.B);
+        return this with
+        {
+            Background = opaque,
+            HeaderBackground = opaque,
+            LegendFill = opaque.WithAlpha(UserLegendFillAlpha),
+        };
+    }
+
     /// <summary>Returns the pre-cached fixed palette of <see cref="AiChartImageStyle.Name"/> ("AiRecognitionV1").</summary>
     public static ChartRenderPalette FromAiRecognitionV1(AiChartBackground background)
     {
@@ -75,6 +90,15 @@ public readonly record struct ChartRenderPalette(
     /// <summary>Builds a palette from an immutable read-only user appearance snapshot.</summary>
     public static ChartRenderPalette FromUserAppearance(ChartAppearanceSnapshot snapshot)
         => FromUserAppearance(snapshot, AiChartBackground.White);
+
+    /// <summary>Builds a palette from an immutable read-only user appearance snapshot with an explicit <see cref="ChartBackgroundSpec"/>.</summary>
+    public static ChartRenderPalette FromUserAppearance(ChartAppearanceSnapshot snapshot, ChartBackgroundSpec backgroundSpec)
+    {
+        ChartRenderPalette palette = FromUserAppearance(snapshot, backgroundSpec.ToAiChartBackground());
+        return backgroundSpec.IsCustomOpaqueHex
+            ? palette.WithOpaqueBackground(backgroundSpec.CustomColor)
+            : palette;
+    }
 
     /// <summary>Builds a palette from an immutable read-only user appearance snapshot with optional background override.</summary>
     public static ChartRenderPalette FromUserAppearance(ChartAppearanceSnapshot snapshot, AiChartBackground background)

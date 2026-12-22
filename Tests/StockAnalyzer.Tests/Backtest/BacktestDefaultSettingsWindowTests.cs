@@ -40,7 +40,7 @@ public class BacktestDefaultSettingsWindowTests
         BootstrapIterations = 5000,
     };
 
-    private static async Task<(BacktestWindowViewModel Vm, string DefaultsPath)> CreateWithSettingsAsync(BacktestDefaultSettings? saved)
+    private static async Task<(BacktestWindowViewModel Vm, string DefaultsPath)> CreateWithSettingsAsync(BacktestDefaultSettings? saved, ScriptableBacktestEngine? engine = null)
     {
         string defaultsPath = NewTempPath();
         var defaultsManager = new BacktestDefaultSettingsManager(defaultsPath);
@@ -50,7 +50,8 @@ public class BacktestDefaultSettingsWindowTests
         var reportSettings = new BacktestReportSettingsManager(NewTempPath());
         BacktestWindowViewModel vm = BacktestTestFactory.CreateViewModel(
             reportSettingsManager: reportSettings,
-            defaultSettingsManager: defaultsManager);
+            defaultSettingsManager: defaultsManager,
+            engine: engine);
         await vm.InitializeAsync();
         return (vm, defaultsPath);
     }
@@ -107,6 +108,47 @@ public class BacktestDefaultSettingsWindowTests
             Assert.Equal(0.03m, vm.AnnualRiskFreeRate);
             Assert.Equal(0.02m, vm.AnnualMar);
             Assert.Equal(260, vm.AnnualPeriodsByFrame.Single(e => e.Frame == TimeFrame.D1).Periods);
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task NormalRun_UsesSavedCostsAndAnExplicitOneRunPriceLimitChoiceWithoutChangingSettings()
+    {
+        var engine = new ScriptableBacktestEngine();
+        for (int i = 0; i < 3; ++i) engine.EnqueueResult(() => BacktestTestFactory.CreateResult());
+        var (vm, path) = await CreateWithSettingsAsync(Custom(), engine);
+        using (vm)
+        try
+        {
+            var original = await File.ReadAllBytesAsync(path);
+            vm.Symbol = "TEST";
+            Assert.Equal(new[] { PriceLimitFillMode.AlwaysFill, PriceLimitFillMode.RejectIfAtLimitPrice }, vm.AvailableRunPriceLimitFillModes);
+
+            await vm.RunBacktestCommand.ExecuteAsync(null);
+            var baseline = Assert.IsType<BacktestConfiguration>(engine.LastConfiguration);
+            Assert.Equal(PriceLimitFillMode.AlwaysFill, baseline.PriceLimitFillMode);
+            Assert.Equal((1.5m, 0.01m, 0.002m), (baseline.CommissionFlat, baseline.CommissionPerUnit, baseline.SlippageRatio));
+
+            vm.RunPriceLimitFillMode = PriceLimitFillMode.RejectIfAtLimitPrice;
+            (vm.CommissionFlat, vm.CommissionPerUnit, vm.SlippageRatio) = (0m, 0m, 0m);
+            await vm.RunBacktestCommand.ExecuteAsync(null);
+            var explicitlySet = Assert.IsType<BacktestConfiguration>(engine.LastConfiguration);
+            Assert.Equal(PriceLimitFillMode.RejectIfAtLimitPrice, explicitlySet.PriceLimitFillMode);
+            Assert.Equal((0m, 0m, 0m), (explicitlySet.CommissionFlat, explicitlySet.CommissionPerUnit, explicitlySet.SlippageRatio));
+            Assert.Equal(PriceLimitFillMode.AlwaysFill, vm.RunPriceLimitFillMode);
+
+            (vm.CommissionFlat, vm.CommissionPerUnit, vm.SlippageRatio) = (2.35m, 0.125m, 0.0125m);
+            await vm.RunBacktestCommand.ExecuteAsync(null);
+            var next = Assert.IsType<BacktestConfiguration>(engine.LastConfiguration);
+            Assert.Equal(PriceLimitFillMode.AlwaysFill, next.PriceLimitFillMode);
+            Assert.Equal((2.35m, 0.125m, 0.0125m), (next.CommissionFlat, next.CommissionPerUnit, next.SlippageRatio));
+            Assert.Equal(3, engine.RunCallCount);
+            Assert.Equal(BacktestRunState.Completed, vm.State);
+            Assert.Equal(original, await File.ReadAllBytesAsync(path));
         }
         finally
         {

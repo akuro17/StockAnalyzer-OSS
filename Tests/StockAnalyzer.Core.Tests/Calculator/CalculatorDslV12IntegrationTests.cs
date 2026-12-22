@@ -79,10 +79,10 @@ public sealed class CalculatorDslV12IntegrationTests
     };
 
     [Fact]
-    public void Registry_Has1080FunctionsWithAppendOnlyV12PartitionAndAsciiMetadata()
+    public void Registry_HasExpectedTotalFunctionsWithAppendOnlyV12PartitionAndAsciiMetadata()
     {
         IReadOnlyList<CalculatorFunctionInfo> functions = ExpressionCalculator.Functions;
-        Assert.Equal(1080, functions.Count);
+        Assert.Equal(1092, functions.Count);
         Assert.Equal(29, ExpectedV12Names.Length);
         Assert.Equal(19, ExpectedV12ArrayFunctions.Count);
         Assert.Equal(10, ExpectedV12CausalFunctions.Count);

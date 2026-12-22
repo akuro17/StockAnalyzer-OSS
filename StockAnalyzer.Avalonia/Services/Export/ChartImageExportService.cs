@@ -34,6 +34,31 @@ public sealed class ChartImageExportService : IChartImageExportService, ILayered
         _logger = logger ?? NullLogger<ChartImageExportService>.Instance;
     }
 
+    /// <summary>Explicit typed PNG export for a captured chart generation, independent of viewport reflow.</summary>
+    public StockAnalyzer.Core.Rendering.AiChartImageResult RenderTypedChartImage(
+        ChartDataSnapshot snapshot, int sourceStart, int sourceCount,
+        StockAnalyzer.Core.Rendering.AiChartImageRequest request,
+        StockAnalyzer.Core.Rendering.ChartRenderProfile profile,
+        StockAnalyzer.Core.Services.IResourceBudgetCoordinator budget,
+        CancellationToken cancellationToken = default,
+        bool useSnapshotViewport = false)
+    {
+        StockAnalyzer.Core.Rendering.ChartElementWindow? window = useSnapshotViewport
+            ? new(snapshot.StartIndex, snapshot.Candles.Count, snapshot.AllCandles?.Count ?? snapshot.Candles.Count)
+            : null;
+        cancellationToken.ThrowIfCancellationRequested();
+        // RGBA surface + snapshot/encoded staging, matching the existing 10-byte/pixel
+        // export-worker estimate. Hold this separately from the converted-data reservation.
+        long estimatedImageBytes = Math.Max(1L, checked((long)request.WidthPx * request.HeightPx * 10L));
+        if (!budget.TryAcquire(estimatedImageBytes, out var imageReservation) || imageReservation is null)
+            throw new StockAnalyzer.Core.Rendering.AiChartRenderException(
+                StockAnalyzer.Core.Rendering.ChartTypeSeriesBuilder.LimitExceededCode,
+                "Shared working-memory budget refused the typed chart image.");
+        using var reservedImage = imageReservation;
+        using var series = ChartExportTransformHelper.CreateTypedExportSeries(snapshot, sourceStart, sourceCount, budget, cancellationToken, window);
+        return StockAnalyzer.Core.Rendering.AiChartImageRenderer.Render(request with { Candles = series.Candles, TypedSeries = series }, profile, cancellationToken);
+    }
+
     public Task<byte[]> RenderChartImageAsync(
         ChartDataSnapshot snapshot,
         ChartLayoutContext layout,

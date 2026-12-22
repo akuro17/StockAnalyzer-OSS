@@ -315,5 +315,35 @@ public sealed class ChartExportCliBatchTests : IDisposable
         Assert.Equal(160, bmp.Width);
         Assert.Equal(40, bmp.Height);
         Assert.Equal(0, bmp.GetPixel(0, 0).Alpha);
+
+        McpCommandLineResult hexParsed = McpCommandLine.Parse(new[]
+        {
+            "--export-charts",
+            "--symbols", "MSFT",
+            "--preset", "Sparkline",
+            "--background", "#1e293b",
+            "--theme-mode", "Dark",
+            "--export-subdir", "cli_hex",
+        });
+        var hexCmd = Assert.IsType<McpCommand.ExportCharts>(hexParsed.Command);
+        using var hexOut = new StringWriter();
+        using var hexErr = new StringWriter();
+        int hexCode = await ChartExportCliRunner.RunWithConfigurationAsync(
+            hexCmd.Options,
+            BuildConfig(),
+            hexOut,
+            hexErr,
+            writeGatewayOverride: new FileChartExportWriteGateway(_exportRoot),
+            appearanceSourceOverride: new IsolatedChartAppearanceSource());
+
+        Assert.Equal(McpCommandLine.ExitOk, hexCode);
+        string hexPngPath = Path.Combine(_exportRoot, "cli_hex", "MSFT_D1.png");
+        Assert.True(File.Exists(hexPngPath));
+        using var hexBmp = global::SkiaSharp.SKBitmap.Decode(hexPngPath);
+        global::SkiaSharp.SKColor hexCorner = hexBmp.GetPixel(1, 1);
+        Assert.Equal(255, hexCorner.Alpha);
+        Assert.Equal(0x1E, hexCorner.Red);
+        Assert.Equal(0x29, hexCorner.Green);
+        Assert.Equal(0x3B, hexCorner.Blue);
     }
 }

@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.ReadOnly;
+using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Watchlist;
 using StockAnalyzer.McpServer.Catalog;
 using StockAnalyzer.McpServer.Limits;
@@ -87,8 +88,8 @@ internal sealed class FilterTickersTool : IMcpTool, IPreparedResultHandleTool
         .StringArray(SymbolsArgument, $"Symbols to filter (1..{_limits.MaxFilterEvaluationSymbols}); omit all universe args for all registered. Excludes {GroupIdArgument}, {McpResultHandleStore.SymbolsFromResultIdArgument}.", minItems: 1)
         .String(GroupIdArgument, $"Workspace ticker group guid. Excludes {SymbolsArgument}, {McpResultHandleStore.SymbolsFromResultIdArgument}.")
         .String(McpResultHandleStore.SymbolsFromResultIdArgument, $"Handle from sa_run_screener/sa_filter_tickers ({McpResultHandleStore.StoreResultArgument}). Excludes {SymbolsArgument}, {GroupIdArgument}.")
-        .Integer(McpResultHandleStore.ResultOffsetArgument, $"0-based offset in {McpResultHandleStore.SymbolsFromResultIdArgument}. Default 0.", defaultValue: 0, minimum: 0)
-        .Integer(McpResultHandleStore.ResultLimitArgument, $"Max symbols from {McpResultHandleStore.SymbolsFromResultIdArgument} (1..{_limits.MaxFilterEvaluationSymbols}).", minimum: 1, maximum: _limits.MaxFilterEvaluationSymbols)
+        .Integer(McpResultHandleStore.ResultOffsetArgument, $"0-based offset in {McpResultHandleStore.SymbolsFromResultIdArgument}.", defaultValue: 0, minimum: 0)
+        .Integer(McpResultHandleStore.ResultLimitArgument, $"Max symbols from {McpResultHandleStore.SymbolsFromResultIdArgument}.", minimum: 1, maximum: _limits.MaxFilterEvaluationSymbols)
         .ObjectArray(
             RulesArgument,
             $"Filter rules, at most {_limits.MaxInlineFilterRules}; all must hold. Omit or send [] for no rule.",
@@ -97,14 +98,14 @@ internal sealed class FilterTickersTool : IMcpTool, IPreparedResultHandleTool
                 .String(OperatorKey, "Comparison operator valid for the field kind (see the tool description).", required: true)
                 .String(ValueKey, "Operand; Between: lower bound; In: comma list; or a field name. Omit only for IsEmpty/IsNotEmpty.")
                 .String(SecondaryValueKey, "Between/NotBetween upper bound.")
-                .Boolean(IsCompareToFieldKey, "True when value names another field of the same kind. Default false."))
+                .Boolean(IsCompareToFieldKey, "true: value names a same-kind field. Default false."))
         .NestedObject(
             ScreenerArgument,
             "A Screener condition applied after the rules, to the symbols they kept.",
-            ToolSchema.Object().FreeObject(ConditionKey, "The condition tree, in the grammar of sa_run_screener.", required: true))
+            ToolSchema.Object().FreeObject(ConditionKey, "Condition tree, in the grammar of sa_run_screener.", required: true))
         .StringArray(IncludeFieldsArgument, "Ticker columns to add to each returned match; each must be a known column name or alias.")
-        .Integer(OffsetArgument, "Number of matches to skip. Default 0.", defaultValue: 0, minimum: 0)
-        .Integer(LimitArgument, $"Page size. Default {_limits.DefaultTickerPageSize}, at most {_limits.MaxTickersPerPage}.", defaultValue: _limits.DefaultTickerPageSize, minimum: 1, maximum: _limits.MaxTickersPerPage)
+        .Integer(OffsetArgument, "Count of matches to skip.", defaultValue: 0, minimum: 0)
+        .Integer(LimitArgument, $"Page size.", defaultValue: _limits.DefaultTickerPageSize, minimum: 1, maximum: _limits.MaxTickersPerPage)
         .Boolean(SymbolResolver.AllowUnregisteredArgument, "Allow off-list symbols with stored daily bars via symbols/symbolsFromResultId only; groupId/all use registered symbols. Default false.")
         .Boolean(McpResultHandleStore.StoreResultArgument, $"Store all matching symbols in memory and return {McpResultHandleStore.ResultIdKey} for downstream tools. Default false.")
         .Boolean(IncludeMatchesArgument, $"Include matches in the response. Default true; false requires {McpResultHandleStore.StoreResultArgument} true and cannot be combined with {IncludeFieldsArgument}.")
@@ -459,15 +460,18 @@ internal sealed class FilterTickersTool : IMcpTool, IPreparedResultHandleTool
         List<string> warnings,
         CancellationToken cancellationToken)
     {
-        var known = new HashSet<string>(available, StringComparer.OrdinalIgnoreCase);
+        var snapshot = new SymbolLookupSnapshot(available);
         var evaluated = new SortedSet<string>(StringComparer.Ordinal);
         var unregistered = new SortedSet<string>(StringComparer.Ordinal);
         bool rulesReadBars = TickerFilterEvaluator.NeedsCandles(rules);
+        using IDisposable snapshotScope = SymbolLookupSnapshotScope.Enter(snapshot);
         for (int index = 0; index < requested.Count; index++)
         {
             string path = rejectUnregistered ? McpResultHandleStore.SymbolsFromResultIdArgument : $"{SymbolsArgument}[{index}]";
-            string canonical = SymbolResolver.Canonical(requested[index], path);
-            if (known.Contains(canonical))
+            _ = SymbolResolver.ValidateShapePreservingAmbiguous(requested[index], path);
+            SymbolClassification classified = snapshot.Classify(requested[index]);
+            string canonical = classified.CanonicalSymbol;
+            if (classified.Kind == SymbolClassificationKind.LiteralAvailable)
             {
                 evaluated.Add(canonical);
                 continue;

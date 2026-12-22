@@ -458,12 +458,22 @@ public sealed class McpCommandLineTests : IDisposable
         Assert.StartsWith("Usage: StockAnalyzer.McpServer [options]\n", stdout);
         Assert.DoesNotContain('\r', stdout);
         Assert.False(stdout.StartsWith('﻿'));
+        Assert.Contains($"  {InvokeToolProxyTool.ToolName}", stdout);
+        Assert.Contains($"  {SearchToolsTool.ToolName}", stdout);
+        Assert.Contains("Progressive discovery is active (64 additional active tools are discoverable", stdout);
+        Assert.Contains("Exit codes:", stdout);
+
+        (string fullStdout, string fullStderr, int fullExitCode) = await RunAsync(
+            "--help",
+            McpCommandLine.NoProgressiveDiscoveryToken,
+            McpCommandLine.ToolsetToken,
+            StockAnalyzer.Core.Models.Settings.McpToolsetProfiles.All);
+        Assert.Equal(0, fullExitCode);
+        Assert.Equal(string.Empty, fullStderr);
         foreach (string tool in new[] { "sa_list_tickers", "sa_get_candles", "sa_run_backtest", "sa_calculate_reverse_watch" })
         {
-            Assert.Contains($"  {tool}", stdout);
+            Assert.Contains($"  {tool}", fullStdout);
         }
-
-        Assert.Contains("Exit codes:", stdout);
     }
 
     [Theory]
@@ -553,16 +563,20 @@ public sealed class McpCommandLineTests : IDisposable
     [Fact]
     public async Task ChildProcess_HelpListsTheExecutionToolsOnlyWhenTheyAreEnabled()
     {
-        (string without, string withoutError, int withoutCode) = await RunAsync("--help");
-        (string with, string withError, int withCode) = await RunAsync("--help", "--enable-execution");
+        (string without, string withoutError, int withoutCode) = await RunAsync("--help", McpCommandLine.NoProgressiveDiscoveryToken);
+        (string with, string withError, int withCode) = await RunAsync("--help", "--enable-execution", McpCommandLine.NoProgressiveDiscoveryToken);
+        (string progressiveWith, string progressiveError, int progressiveCode) = await RunAsync("--help", "--enable-execution");
 
         Assert.Equal(0, withoutCode);
         Assert.Equal(0, withCode);
+        Assert.Equal(0, progressiveCode);
         Assert.Equal(string.Empty, withoutError);
         Assert.Equal(string.Empty, withError);
+        Assert.Equal(string.Empty, progressiveError);
         Assert.All(ExecutionToolNames, name => Assert.DoesNotContain(name, without));
         Assert.All(ExecutionToolNames, name => Assert.Contains(name, with));
         Assert.DoesNotContain("none are available", with);
+        Assert.Contains("Progressive discovery is active (73 additional active tools are discoverable", progressiveWith, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -582,7 +596,7 @@ public sealed class McpCommandLineTests : IDisposable
     [Fact]
     public async Task ChildProcess_AnEnabledServerOffersTheExecutionToolsAndTheRealGatewayAnswersAnUnknownJob()
     {
-        using Process process = McpServerHostTests.StartServer("--enable-execution");
+        using Process process = McpServerHostTests.StartServer("--enable-execution", McpCommandLine.NoProgressiveDiscoveryToken);
         try
         {
             using var cancellation = new CancellationTokenSource(ProcessTimeout);
@@ -626,17 +640,48 @@ public sealed class McpCommandLineTests : IDisposable
     [Fact]
     public void Parse_RecognizesProgressiveDiscoveryFlagAndRejectsDuplicates()
     {
+        McpCommandLineResult defaults = McpCommandLine.Parse(Array.Empty<string>());
+        Assert.IsType<McpCommand.Run>(defaults.Command);
+        Assert.True(defaults.ProgressiveDiscovery);
+        Assert.Null(defaults.Toolsets);
+
         McpCommandLineResult parsed = McpCommandLine.Parse(new[] { "--progressive-discovery", "--toolset", "core" });
         Assert.IsType<McpCommand.Run>(parsed.Command);
         Assert.True(parsed.ProgressiveDiscovery);
         Assert.Equal(new[] { "core" }, parsed.Toolsets);
 
+        McpCommandLineResult noProgressive = McpCommandLine.Parse(new[] { "--no-progressive-discovery" });
+        Assert.IsType<McpCommand.Run>(noProgressive.Command);
+        Assert.False(noProgressive.ProgressiveDiscovery);
+        Assert.Equal(StockAnalyzer.Core.Models.Settings.McpToolsetProfiles.RecommendedPresetProfiles, noProgressive.Toolsets);
+
+        McpCommandLineResult noProgressiveAll = McpCommandLine.Parse(new[] { "--no-progressive-discovery", "--toolset", "all" });
+        Assert.IsType<McpCommand.Run>(noProgressiveAll.Command);
+        Assert.False(noProgressiveAll.ProgressiveDiscovery);
+        Assert.Equal(new[] { "all" }, noProgressiveAll.Toolsets);
+
         McpCommandLineResult duplicate = McpCommandLine.Parse(new[] { "--progressive-discovery", "--progressive-discovery" });
         var invalid = Assert.IsType<McpCommand.Invalid>(duplicate.Command);
         Assert.Equal(McpCommandLine.DuplicateArgumentMessage(McpCommandLine.ProgressiveDiscoveryToken), invalid.Message);
 
-        McpCommandLineResult afterVersion = McpCommandLine.Parse(new[] { "--version", "--progressive-discovery" });
-        Assert.IsType<McpCommand.Invalid>(afterVersion.Command);
+        McpCommandLineResult duplicateOptOut = McpCommandLine.Parse(new[] { "--no-progressive-discovery", "--no-progressive-discovery" });
+        var invalidOptOut = Assert.IsType<McpCommand.Invalid>(duplicateOptOut.Command);
+        Assert.Equal(McpCommandLine.DuplicateArgumentMessage(McpCommandLine.NoProgressiveDiscoveryToken), invalidOptOut.Message);
+
+        var conflict1 = Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { "--progressive-discovery", "--no-progressive-discovery" }).Command);
+        Assert.Equal(McpCommandLine.ConflictingProgressiveFlagsMessage(), conflict1.Message);
+        var conflict2 = Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { "--no-progressive-discovery", "--progressive-discovery" }).Command);
+        Assert.Equal(McpCommandLine.ConflictingProgressiveFlagsMessage(), conflict2.Message);
+
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { "--version", "--progressive-discovery" }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { "--version", "--no-progressive-discovery" }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { "--no-progressive-discovery", "--version" }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { "--init-portfolio", "--no-progressive-discovery" }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { "--no-progressive-discovery", "--init-portfolio" }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { "--export-charts", "--symbols", "7203-T", "--no-progressive-discovery" }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { "--no-progressive-discovery", "--export-charts", "--symbols", "7203-T" }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { "--rebuild-search-index", "--no-progressive-discovery" }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { "--no-progressive-discovery", "--rebuild-search-index" }).Command);
     }
 
     // ---- --init-portfolio (headless ledger initialization) --------------------------------------------------------------------
@@ -888,6 +933,55 @@ public sealed class McpCommandLineTests : IDisposable
                 process.Kill(entireProcessTree: true);
             }
         }
+    }
+
+    [Fact]
+    public void Parse_ComparisonSeriesShortAndJsonFlags_EnforceMutualExclusionAndValidation()
+    {
+        McpCommandLineResult shortOk = McpCommandLine.Parse(new[]
+        {
+            McpCommandLine.ExportChartsToken,
+            "--comparison-series", "7203-T:Line,MSFT:Area,AAPL",
+            "--timeframes", "D1",
+        });
+        var shortCmd = Assert.IsType<McpCommand.ExportCharts>(shortOk.Command);
+        Assert.NotNull(shortCmd.Options.ComparisonSeries);
+        Assert.Equal(3, shortCmd.Options.ComparisonSeries!.Count);
+        Assert.Equal(("7203-T", ChartType.Line), (shortCmd.Options.ComparisonSeries[0].RawSymbol, shortCmd.Options.ComparisonSeries[0].ChartType));
+        Assert.Equal(("MSFT", ChartType.Area), (shortCmd.Options.ComparisonSeries[1].RawSymbol, shortCmd.Options.ComparisonSeries[1].ChartType));
+        Assert.Equal(("AAPL", ChartType.Candlestick), (shortCmd.Options.ComparisonSeries[2].RawSymbol, shortCmd.Options.ComparisonSeries[2].ChartType));
+
+        McpCommandLineResult jsonOk = McpCommandLine.Parse(new[]
+        {
+            McpCommandLine.ExportChartsToken,
+            "--comparison-series-json", "[{\"symbol\":\"7203-T\",\"chartType\":\"OHLCBar\"},{\"symbol\":\"MSFT\"}]",
+        });
+        var jsonCmd = Assert.IsType<McpCommand.ExportCharts>(jsonOk.Command);
+        Assert.NotNull(jsonCmd.Options.ComparisonSeries);
+        Assert.Equal(ChartType.OHLCBar, jsonCmd.Options.ComparisonSeries![0].ChartType);
+        Assert.Equal(ChartType.Candlestick, jsonCmd.Options.ComparisonSeries[1].ChartType);
+
+        // 4-way mutual exclusion (--symbols, --group-id, --comparison-series, --comparison-series-json)
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.ExportChartsToken, "--symbols", "7203-T", "--comparison-series", "7203-T" }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.ExportChartsToken, "--group-id", Guid.NewGuid().ToString(), "--comparison-series", "7203-T" }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.ExportChartsToken, "--symbols", "7203-T", "--comparison-series-json", "[{\"symbol\":\"7203-T\"}]" }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.ExportChartsToken, "--comparison-series", "7203-T", "--comparison-series-json", "[{\"symbol\":\"7203-T\"}]" }).Command);
+
+        // --offset / --limit restricted strictly to --group-id
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.ExportChartsToken, "--comparison-series", "7203-T,MSFT", "--offset", "1" }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.ExportChartsToken, "--comparison-series", "7203-T,MSFT", "--limit", "5" }).Command);
+
+        // Unsupported comparison flags
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.ExportChartsToken, "--comparison-series", "7203-T", "--skip-unchanged" }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.ExportChartsToken, "--comparison-series", "7203-T", "--export-indicators-separately" }).Command);
+
+        // Malformed short syntax: multiple colons, trailing colon, empty comma elements, invalid ChartType
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.ExportChartsToken, "--comparison-series", "7203-T:Line:Extra" }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.ExportChartsToken, "--comparison-series", "7203-T:" }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.ExportChartsToken, "--comparison-series", ":Line" }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.ExportChartsToken, "--comparison-series", "7203-T,,MSFT" }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.ExportChartsToken, "--comparison-series", "7203-T,MSFT," }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.ExportChartsToken, "--comparison-series", "7203-T:NotAChartType" }).Command);
     }
 
     private McpServerRuntime CreateRuntime(params (string Key, int Value)[] limits)

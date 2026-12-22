@@ -281,4 +281,22 @@ internal static class PortfolioWriteToolSupport
 
     private static ToolException Unavailable()
         => new(ToolErrorCodes.DataUnavailable, "The portfolio ledger cannot be read or written now.");
+
+    /// <summary>Adds required <c>transactionId</c> and <c>expectedRevision</c> fields for optimistic-concurrency ledger mutations.</summary>
+    public static ToolSchema AddTransactionRevisionIdentity(ToolSchema schema)
+        => schema
+            .String(TransactionIdArgument, "Transaction UUID.", required: true)
+            .String(ExpectedRevisionArgument, "Revision from sa_get_portfolio_transaction or prior write.", required: true);
+
+    /// <summary>Adds shared numeric value and annotation schema fields for add/update portfolio transaction tools.</summary>
+    public static ToolSchema AddTransactionValueAndAnnotationFields(ToolSchema schema, bool isUpdate)
+        => schema
+            .Number(QuantityArgument, isUpdate ? "Updated trade quantity." : "Trade quantity (required for trades).")
+            .Number(PricePerUnitArgument, isUpdate ? "Updated trade price per unit." : "Trade price per unit (required for trades).")
+            .Number(FeeArgument, isUpdate ? "Updated non-negative fee." : "Non-negative trade fee.")
+            .Number(CashAmountArgument, isUpdate ? "Updated cash amount (Deposit/Withdrawal)." : "Cash amount (required for Deposit/Withdrawal).")
+            .Number(ExchangeRateToUsdArgument, isUpdate ? "Updated currency-to-USD rate (omit for USD)." : "Currency-to-USD rate (required when non-USD; omit for USD).")
+            .String(NotesArgument, isUpdate ? "Updated non-empty note text." : "Non-empty note text.")
+            .Number(TargetPriceArgument, isUpdate ? "Updated non-negative target price." : "Non-negative target price.")
+            .Number(StopLossArgument, isUpdate ? "Updated non-negative stop loss." : "Non-negative stop loss.");
 }

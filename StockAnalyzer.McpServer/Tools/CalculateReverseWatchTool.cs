@@ -59,12 +59,12 @@ internal sealed class CalculateReverseWatchTool : IMcpTool
         .String(SymbolArgument, SymbolResolver.TickerDescription, required: true)
         .String(TimeFrameArgument, $"Time frame of the bars. Supported: {ToolArgs.SupportedTimeFrameNames}.", required: true, allowedValues: Enum.GetNames<TimeFrame>())
         .String(EndDateArgument, ToolJson.InclusiveEndDateDescription)
-        .Integer(PeriodArgument, $"Moving-average window in bars, 1 to {_limits.MaxCandlesPerRequest}. Default {ChartConstants.DefaultReverseWatchPeriod}.", defaultValue: ChartConstants.DefaultReverseWatchPeriod, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
-        .Boolean(MaBasedArgument, $"true (default): average the price and volume over the period; false: use the close and volume of each bar.")
+        .Integer(PeriodArgument, $"Moving-average window in bars, 1 to {_limits.MaxCandlesPerRequest}.", defaultValue: ChartConstants.DefaultReverseWatchPeriod, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
+        .Boolean(MaBasedArgument, $"true (default): period-average price/volume; false: each bar's close/volume.")
         .Boolean(LogVolumeArgument, "Take log10 of the volume before the curve is built. Default false.")
-        .Integer(DataCountArgument, $"Latest points the window's centre and bounds are taken from, 2 to {_limits.MaxCandlesPerRequest}. Default {ChartConstants.DefaultReverseWatchDataCount}.", defaultValue: ChartConstants.DefaultReverseWatchDataCount, minimum: 2, maximum: _limits.MaxCandlesPerRequest)
-        .Integer(LookbackArgument, $"Stored bars the calculation runs over, newest last. Default and maximum {_limits.MaxCandlesPerRequest}.", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
-        .Integer(TailArgument, $"Number of trailing points returned. Default {_limits.DefaultOutputTailBars}, at most {_limits.MaxOutputTailBars}.", defaultValue: _limits.DefaultOutputTailBars, minimum: 1, maximum: _limits.MaxOutputTailBars)
+        .Integer(DataCountArgument, $"Latest points the window's centre and bounds are taken from, 2 to {_limits.MaxCandlesPerRequest}.", defaultValue: ChartConstants.DefaultReverseWatchDataCount, minimum: 2, maximum: _limits.MaxCandlesPerRequest)
+        .Integer(LookbackArgument, $"Stored bars the calculation runs over, newest last.", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
+        .Integer(TailArgument, $"Trailing points returned.", defaultValue: _limits.DefaultOutputTailBars, minimum: 1, maximum: _limits.MaxOutputTailBars)
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

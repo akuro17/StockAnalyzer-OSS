@@ -309,7 +309,7 @@ public sealed class PairScreeningReplayMcpTests
         using McpServerRuntime direct = CreateRuntime();
         await direct.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
         JsonElement directTools = await ListTools(direct);
-        Assert.Equal(63, directTools.GetArrayLength());
+        Assert.Equal(64, directTools.GetArrayLength());
         var replay = Assert.Single(directTools.EnumerateArray(), x => x.GetProperty("name").GetString() == GetPairScreeningResultsTool.ToolName);
         Assert.True(replay.GetProperty("annotations").GetProperty("readOnlyHint").GetBoolean());
         Assert.False(replay.GetProperty("annotations").GetProperty("destructiveHint").GetBoolean());
@@ -356,11 +356,11 @@ public sealed class PairScreeningReplayMcpTests
         {
             Assert.Equal(new[] { "sa_invoke_tool", "sa_search_tools" },
                 listing.EnumerateArray().Select(x => x.GetProperty("name").GetString()));
-            Assert.Equal(7, runtime.Tools.CallableTools.Count);
+            Assert.Equal(8, runtime.Tools.CallableTools.Count);
         }
         else
         {
-            Assert.Equal(5, listing.GetArrayLength());
+            Assert.Equal(6, listing.GetArrayLength());
             JsonElement reader = Assert.Single(listing.EnumerateArray(), x => x.GetProperty("name").GetString() == GetPairScreeningResultsTool.ToolName);
             Assert.Equal(!textOnly, reader.TryGetProperty("outputSchema", out _));
         }

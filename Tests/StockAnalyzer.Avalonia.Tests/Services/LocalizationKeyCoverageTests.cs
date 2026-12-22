@@ -694,4 +694,44 @@ public class LocalizationKeyCoverageTests
         Assert.Equal(locale == "en" ? "Custom Size" : "\u30AB\u30B9\u30BF\u30E0\u30B5\u30A4\u30BA",
             document.RootElement.GetProperty("Enum_ChartExportSizeMode_Custom").GetString());
     }
+
+    [Fact]
+    public void BatchExportAndComparisonRenderer_CodeReferencedKeys_ResolveInEveryLocale()
+    {
+        var scanTargets = new[]
+        {
+            Path.Combine("StockAnalyzer.Avalonia", "ViewModels", "Dialogs", "ChartBatchExportViewModel.cs"),
+            Path.Combine("StockAnalyzer.Avalonia", "Views", "Chart", "Renderers", "SameAxisComparisonRenderer.cs"),
+        };
+
+        var literalCallPattern = new Regex(@"(?:LocalizeOrDefault|TryGet)\(\s*""([A-Za-z0-9_]+)""", RegexOptions.Compiled);
+        var localeKeys = Locales.ToDictionary(l => l, LoadLocaleKeys);
+        var problems = new List<string>();
+        int totalFound = 0;
+
+        foreach (string relPath in scanTargets)
+        {
+            string source = File.ReadAllText(Path.Combine(TestSolution.Root, relPath));
+            var keys = literalCallPattern.Matches(source)
+                .Select(m => m.Groups[1].Value)
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(k => k, StringComparer.Ordinal)
+                .ToList();
+            totalFound += keys.Count;
+
+            foreach (string key in keys)
+            {
+                foreach (string locale in Locales)
+                {
+                    if (!localeKeys[locale].Contains(key))
+                    {
+                        problems.Add($"  '{key}' ({relPath}) missing from {locale}.json");
+                    }
+                }
+            }
+        }
+
+        Assert.True(totalFound >= 15, $"Expected to scan >=15 keys from batch/comparison sources, found {totalFound}.");
+        Assert.True(problems.Count == 0, "Code-referenced localization keys with no entry:\n" + string.Join("\n", problems));
+    }
 }

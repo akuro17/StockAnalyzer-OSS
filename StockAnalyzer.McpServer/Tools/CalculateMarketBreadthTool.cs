@@ -9,6 +9,7 @@ using StockAnalyzer.Core.Analysis;
 using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.ReadOnly;
+using StockAnalyzer.Core.Services;
 using StockAnalyzer.McpServer.Catalog;
 using StockAnalyzer.McpServer.Limits;
 
@@ -72,21 +73,21 @@ internal sealed class CalculateMarketBreadthTool : IMcpTool
         "{\"symbols\":[\"MSFT\",\"AAPL\"],\"timeFrame\":\"D1\",\"outputTailCount\":50}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .StringArray(SymbolsArgument, $"Universe ticker symbols to analyze (up to {_limits.MaxBreadthSymbols}). Mutually exclusive with {GroupIdArgument} and {McpResultHandleStore.SymbolsFromResultIdArgument}.", minItems: 1)
-        .String(GroupIdArgument, $"Guid of a saved ticker group (from sa_list_ticker_groups) to analyze. Mutually exclusive with {SymbolsArgument} and {McpResultHandleStore.SymbolsFromResultIdArgument}.")
-        .String(McpResultHandleStore.SymbolsFromResultIdArgument, $"Handle id from sa_run_screener or sa_filter_tickers ({McpResultHandleStore.StoreResultArgument} true). Mutually exclusive with {SymbolsArgument} and {GroupIdArgument}.")
-        .Integer(McpResultHandleStore.ResultOffsetArgument, $"0-based start index within {McpResultHandleStore.SymbolsFromResultIdArgument}. Default 0.", defaultValue: 0, minimum: 0)
-        .Integer(McpResultHandleStore.ResultLimitArgument, $"Maximum symbols to read from {McpResultHandleStore.SymbolsFromResultIdArgument} (1..{_limits.MaxBreadthSymbols}).", minimum: 1, maximum: _limits.MaxBreadthSymbols)
-        .String(TimeFrameArgument, $"Time frame of the bars. Supported: {ToolArgs.SupportedTimeFrameNames}. Default {TimeFrame.D1}.", allowedValues: Enum.GetNames<TimeFrame>())
-        .Integer(LookbackArgument, $"Stored bars per symbol, newest last. Default {_limits.DefaultCandleCount}, maximum {_limits.MaxCandlesPerRequest}.", defaultValue: _limits.DefaultCandleCount, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
-        .Integer(TailArgument, $"Number of trailing bars returned per series. Default {_limits.DefaultOutputTailBars}, at most {_limits.MaxOutputTailBars}.", defaultValue: _limits.DefaultOutputTailBars, minimum: 1, maximum: _limits.MaxOutputTailBars)
+        .StringArray(SymbolsArgument, $"Universe ticker symbols to analyze (up to {_limits.MaxBreadthSymbols}). Excludes {GroupIdArgument} and {McpResultHandleStore.SymbolsFromResultIdArgument}.", minItems: 1)
+        .String(GroupIdArgument, $"Saved group GUID (sa_list_ticker_groups); excludes {SymbolsArgument}/{McpResultHandleStore.SymbolsFromResultIdArgument}.")
+        .String(McpResultHandleStore.SymbolsFromResultIdArgument, $"sa_run_screener/sa_filter_tickers handle ({McpResultHandleStore.StoreResultArgument}:true); excludes {SymbolsArgument}/{GroupIdArgument}.")
+        .Integer(McpResultHandleStore.ResultOffsetArgument, $"0-based index within {McpResultHandleStore.SymbolsFromResultIdArgument}.", defaultValue: 0, minimum: 0)
+        .Integer(McpResultHandleStore.ResultLimitArgument, $"Max symbols from {McpResultHandleStore.SymbolsFromResultIdArgument}.", minimum: 1, maximum: _limits.MaxBreadthSymbols)
+        .String(TimeFrameArgument, $"{ToolArgs.SupportedTimeFrameNames} only; default {TimeFrame.D1}.", allowedValues: Enum.GetNames<TimeFrame>())
+        .Integer(LookbackArgument, $"Stored bars per symbol, newest last.", defaultValue: _limits.DefaultCandleCount, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
+        .Integer(TailArgument, $"Trailing bars returned per series.", defaultValue: _limits.DefaultOutputTailBars, minimum: 1, maximum: _limits.MaxOutputTailBars)
         .String(EndDateArgument, ToolJson.InclusiveEndDateDescription)
-        .Integer(AdRatioBarsArgument, $"Lookback window in days for A/D Ratio. Default {MarketBreadthCalculator.DefaultAdRatioBars}.", defaultValue: MarketBreadthCalculator.DefaultAdRatioBars, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
-        .Integer(McClellanFastArgument, $"Fast EMA period for McClellan Oscillator. Default {MarketBreadthCalculator.DefaultMcClellanFast}.", defaultValue: MarketBreadthCalculator.DefaultMcClellanFast, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
-        .Integer(McClellanSlowArgument, $"Slow EMA period for McClellan Oscillator. Default {MarketBreadthCalculator.DefaultMcClellanSlow}.", defaultValue: MarketBreadthCalculator.DefaultMcClellanSlow, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
-        .Integer(MaBarsArgument, $"Lookback period in bars for % Above SMA. Default {MarketBreadthCalculator.DefaultMaBars}.", defaultValue: MarketBreadthCalculator.DefaultMaBars, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
-        .Integer(HighLowBarsArgument, $"Lookback window in bars for New Highs / New Lows. Default {MarketBreadthCalculator.DefaultHighLowBars}.", defaultValue: MarketBreadthCalculator.DefaultHighLowBars, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
-        .StringArray(IncludeArgument, $"Optional array of series names to include in output. Allowed: {string.Join(", ", MarketBreadthCalculator.AllSeriesKeys)}. Omit for all series.")
+        .Integer(AdRatioBarsArgument, $"Lookback window in days for A/D Ratio.", defaultValue: MarketBreadthCalculator.DefaultAdRatioBars, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
+        .Integer(McClellanFastArgument, $"Fast EMA period for McClellan Oscillator.", defaultValue: MarketBreadthCalculator.DefaultMcClellanFast, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
+        .Integer(McClellanSlowArgument, $"Slow EMA period for McClellan Oscillator.", defaultValue: MarketBreadthCalculator.DefaultMcClellanSlow, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
+        .Integer(MaBarsArgument, $"Lookback period in bars for % Above SMA.", defaultValue: MarketBreadthCalculator.DefaultMaBars, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
+        .Integer(HighLowBarsArgument, $"Lookback window in bars for New Highs / New Lows.", defaultValue: MarketBreadthCalculator.DefaultHighLowBars, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
+        .StringArray(IncludeArgument, $"Output series: {string.Join(", ", MarketBreadthCalculator.AllSeriesKeys)}. Omit for all series.")
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)
@@ -312,14 +313,21 @@ internal sealed class CalculateMarketBreadthTool : IMcpTool
                     SymbolsArgument);
             }
 
+            for (int i = 0; i < requested.Count; i++)
+            {
+                _ = SymbolResolver.ValidateShapePreservingAmbiguous(requested[i], $"{SymbolsArgument}[{i}]");
+            }
+
+            SymbolLookupSnapshot snapshot = SymbolLookupSnapshotScope.Current
+                ?? new SymbolLookupSnapshot(await _gateway.GetAvailableTickersAsync(cancellationToken).ConfigureAwait(false));
+
             var canonicalList = new List<string>(requested.Count);
             var resolvedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var distinctList = new List<string>();
 
             for (int i = 0; i < requested.Count; i++)
             {
-                string raw = requested[i];
-                string canonical = SymbolResolver.Canonical(raw, $"{SymbolsArgument}[{i}]");
+                string canonical = snapshot.Classify(requested[i]).CanonicalSymbol;
                 canonicalList.Add(canonical);
                 if (resolvedSet.Add(canonical))
                 {
@@ -332,13 +340,10 @@ internal sealed class CalculateMarketBreadthTool : IMcpTool
                 throw new ToolException(ToolErrorCodes.InvalidArgument, "At least 1 symbol is required for market breadth.", SymbolsArgument);
             }
 
-            IReadOnlyList<string> available = await _gateway.GetAvailableTickersAsync(cancellationToken).ConfigureAwait(false);
-            var availableSet = new HashSet<string>(available, StringComparer.OrdinalIgnoreCase);
-
             for (int i = 0; i < requested.Count; i++)
             {
                 string canonical = canonicalList[i];
-                if (!availableSet.Contains(canonical))
+                if (!snapshot.ContainsRegistered(canonical))
                 {
                     throw new ToolException(ToolErrorCodes.SymbolNotFound, $"Symbol '{canonical}' is not available.", $"{SymbolsArgument}[{i}]", "Call sa_list_tickers to see the available symbols.");
                 }

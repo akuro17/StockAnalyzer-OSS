@@ -1,9 +1,12 @@
 using System.Text;
+using System.Text.Json;
 using StockAnalyzer.Core.Discussion;
 using StockAnalyzer.Core.Execution;
+using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.McpServer;
 using StockAnalyzer.McpServer.CommandLine;
+using StockAnalyzer.McpServer.Execution;
 using StockAnalyzer.McpServer.Limits;
 
 // The arguments are read before stdout is redirected: --version and a usage error never start a session.
@@ -22,6 +25,12 @@ Console.SetOut(Console.Error);
 if (commandLine.Command is McpCommand.Version)
 {
     WriteText(protocolOutput, McpHelpText.Version());
+    return McpCommandLine.ExitOk;
+}
+
+if (commandLine.Command is McpCommand.ValidateLaunchArgs validate)
+{
+    WriteText(protocolOutput, FormatValidatedLaunchArgs(validate.Resolved) + "\n");
     return McpCommandLine.ExitOk;
 }
 
@@ -107,6 +116,7 @@ try
         enableNotesWrite: commandLine.EnableNotesWrite,
         enablePortfolioWrite: commandLine.EnablePortfolioWrite,
         enableChartExport: commandLine.EnableChartExport,
+        enableDrawingsWrite: commandLine.EnableDrawingsWrite,
         toolsets: commandLine.Toolsets,
         responseFormat: commandLine.ResponseFormat,
         compactDefaults: commandLine.CompactDefaults,
@@ -171,4 +181,42 @@ static void WriteText(Stream destination, string text)
     byte[] bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(text);
     destination.Write(bytes, 0, bytes.Length);
     destination.Flush();
+}
+
+static string FormatValidatedLaunchArgs(McpCommandLineResult resolved)
+{
+    using var stream = new MemoryStream();
+    using (var writer = new Utf8JsonWriter(stream))
+    {
+        writer.WriteStartObject();
+        writer.WriteBoolean("valid", true);
+        writer.WriteBoolean("progressiveDiscovery", resolved.ProgressiveDiscovery);
+        writer.WriteStartArray("toolsets");
+        if (resolved.Toolsets is null)
+        {
+            writer.WriteStringValue(McpToolsetProfiles.All);
+        }
+        else
+        {
+            foreach (string profile in resolved.Toolsets)
+            {
+                writer.WriteStringValue(profile);
+            }
+        }
+
+        writer.WriteEndArray();
+        writer.WriteBoolean("enableExecution", resolved.EnableExecution);
+        writer.WriteBoolean("enableDiscussion", resolved.EnableDiscussion);
+        writer.WriteBoolean("enableNotesWrite", resolved.EnableNotesWrite);
+        writer.WriteBoolean("enablePortfolioWrite", resolved.EnablePortfolioWrite);
+        writer.WriteBoolean("enableChartExport", resolved.EnableChartExport);
+        writer.WriteBoolean("enableDrawingsWrite", resolved.EnableDrawingsWrite);
+        writer.WriteString("responseFormat", resolved.ResponseFormat == McpResponseFormat.TextOnly
+            ? McpToolsetProfiles.TextOnlyResponseFormat
+            : McpToolsetProfiles.DualResponseFormat);
+        writer.WriteBoolean("compactDefaults", resolved.CompactDefaults);
+        writer.WriteEndObject();
+    }
+
+    return Encoding.UTF8.GetString(stream.ToArray());
 }

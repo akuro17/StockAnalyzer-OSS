@@ -27,3 +27,11 @@ Lists the user's Ticker Notes that carry a catalyst date (an expected event such
 ## Common Errors
 
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/horizonDays/description`: Days after fromDate the window reaches. Default and maximum 365.
+- `/inputSchema/properties/offset/description`: Matches to skip. Default 0.
+- `/inputSchema/properties/limit/description`: Most notes returned. Default and maximum 100.

@@ -87,6 +87,18 @@ public interface IReadOnlyStockAnalyzerGateway
     Task<TickerMetadata?> GetStoredTickerMetadataAsync(string symbol, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Evaluates synthetic alignment and quality diagnostics for binary custom formula symbols,
+    /// returning <see langword="null"/> for physical literal tickers.
+    /// </summary>
+    Task<SyntheticCandleComputationResult?> GetSyntheticDiagnosticsAsync(
+        string symbol,
+        TimeFrame timeFrame,
+        int count,
+        DateOnly? endDate = null,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult<SyntheticCandleComputationResult?>(null);
+
+    /// <summary>
     /// Immutable metadata search snapshot covering all stored metadata files (lightweight fields, tag indices,
     /// and optionally resident long-text fields). Never fetches from external sources or modifies disk.
     /// </summary>
@@ -458,4 +470,13 @@ public interface IReadOnlyStockAnalyzerGateway
         PairRiskEvaluationRequest request,
         CancellationToken cancellationToken = default)
         => throw new NotSupportedException($"{GetType().Name} does not support pair-trading operations.");
+
+    /// <summary>
+    /// Runs Phase 2B multivariate statistical arbitrage diagnostics (Johansen, PCA eigenportfolios,
+    /// factor residual regression) or post-hoc multi-pair portfolio netting diagnostics.
+    /// </summary>
+    Task<MultivariateStatArbResponse> RunMultivariateStatArbAsync(
+        MultivariateStatArbRequest request,
+        CancellationToken cancellationToken = default)
+        => throw new NotSupportedException($"{GetType().Name} does not support multivariate stat-arb operations.");
 }

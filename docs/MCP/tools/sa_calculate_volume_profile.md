@@ -42,3 +42,15 @@ Calculates price-level volume distribution (Volume Profile) or residence time di
 - `INSUFFICIENT_MARKET_DATA`: Not enough stored bars or overlapping dates to compute the result.
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
 - `SYMBOL_NOT_FOUND`: Symbol has no stored market data (or is unregistered when allowUnregistered is false).
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/timeFrame/description`: Time frame of the bars (D1, W1, MN1).
+- `/inputSchema/properties/lookbackBars/description`: Stored bars through endDate, newest last. Default/max 10000.
+- `/inputSchema/properties/binCount/description`: Number of vertical price bins (2..200). Default 24.
+- `/inputSchema/properties/decimalPlaces/description`: Round priceMin, priceMax, the bin bounds, poc and the value area bounds (volumes are never rounded) (0..10, output only). Default: unrounded.
+- `/inputSchema/properties/includeBins/description`: false leaves out the bins array only (poc, valueArea and the volume totals stay). Default true.
+- `/inputSchema/properties/includeRanking/description`: true adds 'ranking': the bins ordered by volume, highest first (rank 1 is the POC). Default false.
+- `/inputSchema/properties/rankingLimit/description`: Keep the first N ranked bins (1..200). Needs includeRanking true. Default all.

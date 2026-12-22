@@ -40,3 +40,12 @@ Calculates the values the Relative Performance chart plots for a primary symbol 
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
 - `LIMIT_EXCEEDED`: Requested count, window, symbol list, or estimated response tokens exceeded server bounds.
 - `SYMBOL_NOT_FOUND`: Symbol has no stored market data (or is unregistered when allowUnregistered is false).
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/comparisonSymbols/description`: Comparison symbols (stored tickers). The primary symbol and repeats are ignored and listed in ignoredSymbols. At most 10 different ones; default none.
+- `/inputSchema/properties/lookbackBars/description`: Stored bars the alignment runs over, newest last. Default and maximum 10000.
+- `/inputSchema/properties/outputTailCount/description`: Number of trailing bars returned; the first of them is the Performance base. Default 200, at most 5000.
+- `/inputSchema/properties/decimalPlaces/description`: Round the series values and basePrice (0..10, output only). Default: unrounded.

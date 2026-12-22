@@ -37,8 +37,7 @@ internal sealed class GetRlPlaybackTool : IMcpTool
     public string Name => "sa_get_rl_playback";
 
     public string Description =>
-        "Replays a registered reinforcement learning model over the stored daily bars of a symbol to evaluate action values (Q-values for Hold, Buy, Sell with discount factor 0.99), " +
-        "the selected action, and data continuity/price scale warnings at a given decision position (0 to 127).";
+        "Replays registered RL model on daily bars: Q-values (Hold/Buy/Sell), action, and continuity/scale warnings at decisionPosition 0..127. " + ToolJson.DocLink(Name);
 
     public bool IsHeavy => false;
 
@@ -48,12 +47,16 @@ internal sealed class GetRlPlaybackTool : IMcpTool
 
     public string? ExampleArgumentsJson => "{\"modelId\":\"active\",\"symbol\":\"7203-T\"}";
 
-    public string InputSchemaJson => ToolSchema.Object()
-        .String(ModelIdArgument, "The identifier of a registered RL model generation, or 'active' for the current active RL model.", required: true)
-        .String(SymbolArgument, "Ticker symbol; '.' and '-' are interchangeable. Default: the model's trained symbol.")
-        .String(AsOfDateArgument, $"Anchor date ({ToolJson.DateFormat}) of the observation window. Default: the latest valid anchor date.")
-        .Integer(DecisionPositionArgument, $"Decision step within the episode horizon (0 to {RlContract.EpisodeHorizon - 1}). Default: 0.", defaultValue: 0, minimum: 0, maximum: RlContract.EpisodeHorizon - 1)
-        .String(PolicyIdArgument, "The evaluation policy ID. Default: the model's target policy.")
+    public string InputSchemaJson => ExecutionToolSupport.BuildRegisteredModelSymbolSchema(
+            ModelIdArgument,
+            SymbolArgument,
+            AsOfDateArgument,
+            "Registered RL modelId or 'active'.",
+            "Ticker. Default: model trained symbol.",
+            $"Anchor date ({ToolJson.DateFormat}). Default: latest valid.",
+            symbolRequired: false)
+        .Integer(DecisionPositionArgument, $"Episode step (0..{RlContract.EpisodeHorizon - 1}).", defaultValue: 0, minimum: 0, maximum: RlContract.EpisodeHorizon - 1)
+        .String(PolicyIdArgument, "Policy ID. Default: target policy.")
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)

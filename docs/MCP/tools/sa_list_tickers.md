@@ -37,3 +37,12 @@ Lists the registered ticker symbols (All Tickers), sorted by symbol (ordinal, as
 - `DATA_UNAVAILABLE`: Required workspace, portfolio, notes, model, or drawing file is unavailable.
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
 - `LIMIT_EXCEEDED`: Requested count, window, symbol list, or estimated response tokens exceeded server bounds.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/offset/description`: Number of matching tickers to skip. Default 0.
+- `/inputSchema/properties/limit/description`: Page size. Default 100, at most 1000.
+- `/inputSchema/properties/includeMetadataSummary/description`: Add stored identity fields to each returned ticker. At most 100 tickers per call.
+- `/inputSchema/properties/groupId/description`: Guid of a ticker group from sa_list_ticker_groups. When given, lists only members of that group.

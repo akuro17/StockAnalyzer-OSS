@@ -49,6 +49,7 @@ public sealed class ChartRenderPipeline : IDisposable
     private readonly HashSet<string> _seenGroupsBuffer = new();
     private readonly List<CoreIndicatorSettings> _groupBuffer = new();
     private readonly CrossMarkerRenderer _crossMarkerRenderer;
+    private readonly SameAxisComparisonRenderer _sameAxisComparisonRenderer = new();
     private readonly SKPaint _panelBorderPaint;
     private readonly SubWindowTransformCoordinator _subWindowTransformCoordinator = new();
     private int _visibleIndicatorIndex;
@@ -125,6 +126,7 @@ public sealed class ChartRenderPipeline : IDisposable
         _ghostProjectionRenderer.Dispose();
         _semanticPaintCache.Dispose();
         _crossMarkerRenderer.Dispose();
+        _sameAxisComparisonRenderer.Dispose();
         _panelBorderPaint.Dispose();
     }
 
@@ -179,7 +181,14 @@ public sealed class ChartRenderPipeline : IDisposable
 
         // Localized rect for renderer
         var localizedChartArea = new global::Avalonia.Rect(0, chartArea.Y, chartArea.Width, chartArea.Height);
-        mainRenderer.Render(canvas, localizedChartArea, snapshot, renderConfig);
+        if (snapshot.SameAxisComparison is { ErrorCode: null })
+        {
+            _sameAxisComparisonRenderer.Render(canvas, localizedChartArea, snapshot, renderConfig);
+        }
+        else
+        {
+            mainRenderer.Render(canvas, localizedChartArea, snapshot, renderConfig);
+        }
 
         // 3.5 Render MultiWave Patterns overlay on main chart
         if (renderConfig.ShowMultiWavePatterns)

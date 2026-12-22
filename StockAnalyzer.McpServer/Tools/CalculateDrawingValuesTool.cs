@@ -90,9 +90,9 @@ internal sealed class CalculateDrawingValuesTool : IMcpTool
         .Integer(LookbackArgument, $"Stored bars loaded up to endDate (1..{_limits.MaxCandlesPerRequest}, newest last).", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
         .String(ToolArgument, "Drawing tool name.", required: true, allowedValues: DrawingValueCatalog.All.Select(d => d.Name))
         .String(AnchorModeArgument, "Anchor mode.", required: true, allowedValues: AnchorModes)
-        .Integer(AnchorBarsArgument, $"Lookback bars for non-Explicit modes (1..{_limits.MaxCandlesPerRequest}). Default: all loaded.", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
-        .Integer(PivotLeftArgument, $"{AutoPivotsMode}: left swing bars (1..{_limits.MaxPivotStrength}). Default {DefaultPivotStrength}.", defaultValue: DefaultPivotStrength, minimum: 1, maximum: _limits.MaxPivotStrength)
-        .Integer(PivotRightArgument, $"{AutoPivotsMode}: right swing bars (1..{_limits.MaxPivotStrength}). Default {DefaultPivotStrength}.", defaultValue: DefaultPivotStrength, minimum: 1, maximum: _limits.MaxPivotStrength)
+        .Integer(AnchorBarsArgument, $"Lookback bars for non-Explicit modes. Default: all loaded.", defaultValue: _limits.MaxCandlesPerRequest, minimum: 1, maximum: _limits.MaxCandlesPerRequest)
+        .Integer(PivotLeftArgument, $"{AutoPivotsMode}: left swing bars.", defaultValue: DefaultPivotStrength, minimum: 1, maximum: _limits.MaxPivotStrength)
+        .Integer(PivotRightArgument, $"{AutoPivotsMode}: right swing bars.", defaultValue: DefaultPivotStrength, minimum: 1, maximum: _limits.MaxPivotStrength)
         .String(PivotPreferenceArgument, $"{AutoPivotsMode} 1-point tools: pivot choice. Default {LatestPivot}.", allowedValues: PivotPreferences)
         .String(PriceFieldArgument, "Bar price for RangeEndpoints and Explicit points without price. Default Close.", allowedValues: PriceFields)
         .ObjectArray(PointsArgument, "Explicit: [{date, price?, priceField?}] per control point.",

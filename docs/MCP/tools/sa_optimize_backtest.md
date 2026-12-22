@@ -80,3 +80,12 @@ Fill rules: see the Execution model section of sa_run_backtest; minTrades defaul
 
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
 - `LIMIT_EXCEEDED`: Requested count, window, symbol list, or estimated response tokens exceeded server bounds.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/conditions/description`: The conditions of sa_run_backtest with {"$param": name} placeholders where numbers go.
+- `/inputSchema/properties/topK/description`: How many ranked combinations to return. Default and maximum 10.
+- `/inputSchema/properties/outOfSampleStartDate/description`: Optional yyyy-MM-dd: rank on the days before it and also run the returned combinations from it to the end.
+- `/inputSchema/properties/compactReport/description`: Write every metric in ranking[].metrics as its bare number (null when its status is not Valid) and list non-Valid ones in unavailableMetrics [{name, status}] (only when any exist). Default false.

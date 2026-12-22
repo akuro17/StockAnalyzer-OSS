@@ -4,6 +4,8 @@
 
 This section is the standalone entry point for AI agents operating StockAnalyzer on a user's behalf via **StockAnalyzer.McpServer** and **GUI Proxy Automation**. Human-oriented tutorials live under **Getting Started** and **User Guides**.
 
+For a local stdio session, load the [Local AI quick reference](../MCP/README.md#local-ai-quick-reference) from the installed `docs/MCP/README.md` into the client's initial instructions. Known active tool names and valid arguments can then be invoked with a single proxy call and zero tool searches.
+
 ## 1. Core Architectural Boundary
 
 `StockAnalyzer.McpServer` is **read-only and zero-mutation by default** (`zero_mutation`, `no_external_effects`).
@@ -13,7 +15,7 @@ This section is the standalone entry point for AI agents operating StockAnalyzer
   - `--enable-notes-write`: modifies only `Data/Notes/notes.db` (and `-wal`/`-shm`).
   - `--enable-portfolio-write`: modifies only `Data/Portfolios/*`, `Data/portfolio.lock`, and `Data/PortfolioBackups/*` (requires `Data/portfolio.protocol.json`).
   - `--enable-chart-export` / CLI `--export-charts`: writes PNGs and `manifest.json` only under `Data/Exports/Charts`.
-  - `--enable-execution`: runs supervised/RL training jobs strictly in an OS temporary sandbox (`EphemeralSandbox.Root`). Trained artifacts are discarded on exit; production model registration is never performed via MCP.
+  - `--enable-execution`: runs supervised/RL training jobs in an OS temporary directory (`EphemeralSandbox.Root`) under the current user's privileges, without OS/network sandboxing. Trained artifacts are discarded on exit; production model registration is never performed via MCP.
   - `--enable-discussion`: creates an in-memory multi-agent board only (optional command metadata log under `<OS temp>/StockAnalyzer/discussion`, off by default).
 - **`--progressive-discovery` / `sa_invoke_action` boundary**: `sa_invoke_action` dispatches active opt-in MCP tools (`isReadOnly: false`) only. It **never** controls GUI windows, tabs, chart drawings, settings, ticker sync, or production model registration.
 
@@ -26,7 +28,7 @@ This section is the standalone entry point for AI agents operating StockAnalyzer
 | 1. Initial Setup | Install app, Python/ONNX environment setup | None (`no_external_effects`) | `GUI_REQUIRED` (or external installer) |
 | 2. Tickers & Data Sync | Register tickers, fetch/sync `Data/Daily` OHLCV | Read-only coverage check (`sa_get_symbol_coverage`) | `GUI_REQUIRED` (sync) + `MCP_DEFAULT` (verify) |
 | 3. Workspace & Settings | Tabs, window layout, chart drawings, theme/settings, legacy template migration | Read-only workspace/drawings/settings only | `GUI_REQUIRED` |
-| 4. Analysis & Research | Indicators, screening, backtest (Legacy), chart image render/export, pair trading, shared local data | 58 read-only tools + `--enable-chart-export` / `--export-charts` | `MCP_DEFAULT` / `CLI_HEADLESS` (Scatter & non-Legacy backtest: `GUI_REQUIRED`) |
+| 4. Analysis & Research | Indicators, screening, backtest (Legacy), chart image render/export, pair trading, shared local data | 64 read-only domain tools across all profiles (2 listed meta-tools by default) + `--enable-chart-export` / `--export-charts` | `MCP_DEFAULT` / `CLI_HEADLESS` (Scatter & non-Legacy backtest: `GUI_REQUIRED`) |
 | 5. Notes & Portfolio Writes | Ticker Notes CRUD/bulk, Portfolio ledger transactions CRUD | `--enable-notes-write` (8 tools), `--enable-portfolio-write` (4 tools) | `MCP_OPT_IN` (Notes pin/attach/reply/quote/restore/permanent delete: `GUI_REQUIRED`) |
 | 6. ML / RL Training & Models | Preflight, explainability, attention, playback, sandboxed training vs. production registration | `--enable-execution` (9 tools, temp sandbox / RL smoke runs only) | `MCP_OPT_IN` (ephemeral/read) + `GUI_REQUIRED` (production training & registration) |
 
@@ -38,18 +40,19 @@ Before running analysis or write workflows:
 2. **Verify data coverage**: call `sa_get_symbol_coverage` for target symbols. Confirm `invalidBarCount == 0`. Core and MCP never silently repair, clamp, or skip invalid OHLCV bars.
 3. **Check legacy template status**: if a tool returns `TEMPLATE_MIGRATION_PENDING`, stop CLI/MCP execution for that template and migrate it in the StockAnalyzer GUI first.
 4. **Portfolio write prerequisite**: before using `--enable-portfolio-write`, confirm `Data/portfolio.protocol.json` exists (created by running the StockAnalyzer application once or by the human-run `--init-portfolio` CLI command). The MCP server session never creates this marker.
-5. **Notes write prerequisite**: `AiIntegration:NotesWrite:AllowModifyAppNotes` defaults to `false`. It must be enabled in `Data/Config/user_mcpserver_settings.json` (or `appsettings.json`) for note writes to succeed.
-6. **Respect response & token budgets**: prefer `--progressive-discovery --response-format text-only --compact-defaults` for low initial prompt footprint, and use `sa_search_tools` before `sa_invoke_tool` / `sa_invoke_action`.
+5. **Notes write prerequisite**: `--enable-notes-write` enables the scoped tools for an existing compatible Notes database. `AiIntegration:NotesWrite:AllowModifyAppNotes` defaults to `false`, permitting creation of MCP-owned notes and their subsequent modification under existing revision and ownership rules. Set it to `true` in `Data/Config/user_mcpserver_settings.json` (or `appsettings.json`) only when modification of application-owned notes is authorized.
+6. **Respect response & token budgets**: prefer `--progressive-discovery --response-format text-only --compact-defaults` for low initial prompt footprint. Use `sa_invoke_tool` for known active read-only targets and `sa_invoke_action` for known active non-read-only targets after confirming authorization for the concrete inputs and effects. Search with `sa_search_tools` only when the target name, activation, classification or arguments are unknown. Never automatically retry an action after failure or an ambiguous response; reconcile via an available read-only status or revision check. The domain preflight steps above still apply.
 
 ## 4. Opt-In CLI Flag Matrix
 
 | Flag | Category | Effect | Data Mutation Scope |
 | :--- | :--- | :--- | :--- |
-| *(none)* | Default | 58 read-only tools via stdio JSON-RPC | None (`Data/` byte-identical) |
+| *(none)* | Default | Progressive stdio JSON-RPC, 2 listed meta-tools, 64 callable read-only domain tools across all profiles; dual responses, compact defaults off | None (`Data/` byte-identical) |
 | `--toolset <list>` | Filter | Restricts read-only tools/prompts to profiles: `all`, `core`, `technical`, `technical-extended`, `screener`, `backtest`, `portfolio`, `ml`, `pair-trading` | None |
 | `--response-format dual\|text-only` | Envelope | Controls `structuredContent` emission (`text-only` saves tokens) | None |
 | `--compact-defaults` | Envelope | Applies compact/tabular defaults on allowlisted tools (`sa_evaluate_expressions` excluded) | None |
-| `--progressive-discovery` | Envelope | Exposes only `sa_search_tools`, `sa_invoke_tool`, and (in write/exec modes) `sa_invoke_action` | Same as active flags |
+| `--progressive-discovery` | Discovery (default) | Exposes `sa_search_tools`, `sa_invoke_tool`, and `sa_invoke_action` when an active domain tool is non-read-only | Same as active flags |
+| `--no-progressive-discovery` | Discovery opt-out | Lists active domain tools directly; selects `core,technical` when `--toolset` is omitted, or all profiles with `--toolset all` | Same as active flags |
 | `--enable-notes-write` | Opt-In Write | Adds 8 note tools (`sa_get_note`, `sa_create_note`, `sa_update_note`, `sa_delete_note`, `sa_get_notes_status`, `sa_list_note_changes`, `sa_list_trashed_notes`, `sa_upsert_notes_bulk`) | `Data/Notes/notes.db` (`-wal`/`-shm`) |
 | `--enable-portfolio-write` | Opt-In Write | Adds 4 portfolio transaction tools (`sa_get_portfolio_transaction`, `sa_add_portfolio_transaction`, `sa_update_portfolio_transaction`, `sa_delete_portfolio_transaction`) | `Data/Portfolios/*`, `Data/portfolio.lock`, `Data/PortfolioBackups/*` |
 | `--enable-chart-export` | Opt-In Write | Adds `sa_export_chart_images` | `Data/Exports/Charts/*` |

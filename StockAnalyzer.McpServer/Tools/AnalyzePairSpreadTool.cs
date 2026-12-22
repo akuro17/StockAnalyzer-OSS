@@ -28,7 +28,7 @@ internal sealed class AnalyzePairSpreadTool : IMcpTool
         InputSchemaJson = ToolSchema.Object()
             .String("symbolY", "Dependent leg ticker symbol (e.g. 7203.T or AAPL).", required: true)
             .String("symbolX", "Hedge leg ticker, distinct from symbolY.", required: true)
-            .String("asOfDate", $"Optional point-in-time cutoff date ({ToolJson.DateFormat}). Default: latest available common date.")
+            .String("asOfDate", $"Point-in-time cutoff date ({ToolJson.DateFormat}). Default: latest available common date.")
             .Integer(
                 "formationLookbackDays",
                 FormattableString.Invariant(
@@ -74,6 +74,7 @@ internal sealed class AnalyzePairSpreadTool : IMcpTool
                 minimum: PairTradingMcpMapper.MinLotSizeOverride,
                 maximum: PairTradingMcpMapper.MaxLotSizeOverride)
             .Boolean("strictPriceBasis", PairTradingMcpMapper.StrictPriceBasisDescription)
+            .NestedObject("optimalThreshold", "Bertram (2010) optimal threshold config.", PairTradingMcpMapper.BuildOptimalThresholdSchema())
             .Integer(
                 SeriesOutputOptions.DecimalPlacesArgument,
                 SeriesOutputOptions.DecimalPlacesDescription("output numbers", _compactDefaults),
@@ -141,6 +142,7 @@ internal sealed class AnalyzePairSpreadTool : IMcpTool
             PairTradingMcpMapper.MinLotSizeOverride,
             PairTradingMcpMapper.MaxLotSizeOverride);
         bool strictPriceBasis = PairTradingMcpMapper.ParseOptionalBoolean(arguments, "strictPriceBasis", defaultValue: false);
+        OptimalThresholdOptions? optimalThreshold = PairTradingMcpMapper.ParseOptionalOptimalThreshold(arguments, allowApplyCausally: false);
         int? defaultDecimalPlaces = _compactDefaults ? SeriesOutputOptions.DefaultCompactDecimalPlaces : null;
         int? decimalPlaces = PairTradingMcpMapper.ParseDecimalPlaces(arguments, defaultDecimalPlaces);
 
@@ -158,7 +160,10 @@ internal sealed class AnalyzePairSpreadTool : IMcpTool
             MarketProfileId: marketProfileId,
             LotSizeYOverride: lotSizeYOverride,
             LotSizeXOverride: lotSizeXOverride,
-            StrictPriceBasis: strictPriceBasis);
+            StrictPriceBasis: strictPriceBasis)
+        {
+            OptimalThreshold = optimalThreshold,
+        };
 
         PairSpreadAnalysisResponse response;
         try

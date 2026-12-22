@@ -46,4 +46,10 @@ public interface IReadOnlyChartAppearanceSource
     Task<ChartAppearanceSnapshot> LoadSnapshotAsync(
         ChartAppearanceThemeRequest themeRequest = ChartAppearanceThemeRequest.Current,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Loads and checks selected chart parameters before legacy normalization.</summary>
+    Task<ChartAppearanceSnapshot> LoadTypedSnapshotAsync(ChartType type,
+        ChartAppearanceThemeRequest themeRequest = ChartAppearanceThemeRequest.Current,
+        CancellationToken cancellationToken = default)
+        => LoadSnapshotAsync(themeRequest, cancellationToken);
 }

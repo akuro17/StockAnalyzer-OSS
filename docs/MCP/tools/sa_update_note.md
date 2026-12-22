@@ -47,3 +47,9 @@ At least one field or `clearFields` entry is required; a field cannot be set and
 - `CONFLICT`: the revision is not the stored one, or the note is in the trash.
 - `FORBIDDEN_OPERATION`: the note was not created through MCP and changing application notes is not allowed.
 - `DATA_UNAVAILABLE`, `SERVER_BUSY`: as in sa_create_note. After a timeout, read the note with sa_get_note before retrying.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/expectedRevision/description`: The revision from sa_get_note or from the last write, unchanged.

@@ -52,3 +52,9 @@ Returns point-in-time filed fundamental raw items and derived metrics stored in 
 - `INVALID_ARGUMENT`: Missing/empty `symbols` or `fields`, unknown member key in `fields`, invalid `asOfDate` format, or `periods` below `1`.
 - `LIMIT_EXCEEDED`: More than `MaxSymbolsPerMetadataCall` symbols, more than `64` fields, `periods` above `10`, or estimated response tokens exceeded server bounds.
 - `SYMBOL_NOT_FOUND`: A symbol is not in the ticker list (or has no stored daily bars when `allowUnregistered` is `true`).
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/periods/description`: Fiscal years back from offset 0 (1..10). Default 3.

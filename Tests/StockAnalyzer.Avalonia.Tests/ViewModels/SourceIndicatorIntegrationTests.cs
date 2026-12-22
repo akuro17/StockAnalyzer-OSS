@@ -24,6 +24,22 @@ namespace StockAnalyzer.Avalonia.Tests.ViewModels;
 public class SourceIndicatorIntegrationTests
 {
     [Fact]
+    public async Task RegisteredSeries_ReadSelectReopen_PreservesTheStoredRecord()
+    {
+        await IndicatorRegistrationCatalogTests.WithRegisteredAdxFixture(async path =>
+        {
+            using var storage = new StockAnalyzer.Core.Services.SourceIndicatorService(path);
+            using var vm = new SourceIndicatorRegistrationViewModel(storage, IndicatorFactory.Default,
+                dispatcherService: new StockAnalyzer.Avalonia.Tests.Services.SynchronousDispatcherService());
+            await vm.InitializationTask;
+            vm.IsSelectedMode = true;
+            IndicatorRegistrationCatalogTests.CheckRegisteredAdx(vm.RegisteredIndicators, false,
+                row => { vm.SelectedRegisteredIndicator = row; return (vm.PreviewName, vm.SelectedOutput, vm.EditingSettings!); });
+            Assert.Equal(IndicatorRegistrationCatalogTests.StoredNames, storage.GetSourceIndicators().Select(row => row.DisplayName).ToArray());
+        });
+    }
+
+    [Fact]
     public void IndicatorReferenceHelper_GetChainingOptions_OrdersDefaultThenActiveThenRegistered()
     {
         // Arrange

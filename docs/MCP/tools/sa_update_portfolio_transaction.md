@@ -4,12 +4,22 @@
 
 ## Contract & Constraints
 
-Updates one portfolio transaction in place and rebuilds the derived ledger atomically (after creating a pre-swap backup in `PortfolioBackups/`).
+Updates one portfolio transaction in place. A committed update rebuilds the derived ledger atomically after taking a pre-swap backup in `PortfolioBackups/`.
 
 - `type` and `ticker` are immutable. Omitted fields keep their stored value; fields listed in `clearFields` are emptied (`notes`, `targetPrice`, `stopLoss`).
 - Switching `currency` to `USD` drops `appliedRate`; switching `currency` to non-USD requires `exchangeRateToUsd`.
 - By default, only transactions created through `sa_add_portfolio_transaction` may be updated. Set `AiIntegration:PortfolioWrite:AllowModifyAppTransactions = true` to unlock manually entered rows (this also reveals their `notes`, `targetPrice`, and `stopLoss` in `sa_get_portfolio_transaction`).
-- `expectedRevision` must match the stored revision unchanged; if the row was modified meanwhile, `CONFLICT` is returned. Repeating an identical update already stored answers `"unchanged"`.
+- **Decision order** ([Core contract](../../API_SPECIFICATION.md#42-portfolio-external-write-path)):
+
+| Order | Check | Result |
+|---|---|---|
+| 1 | Validate argument syntax and require a non-blank `expectedRevision`, find the row, check update permission, then validate the fields allowed for its transaction type and the normalized merged values, including currency. | `INVALID_ARGUMENT`, `TRANSACTION_NOT_FOUND`, or `FORBIDDEN_OPERATION` as applicable; none is converted to `unchanged`. |
+| 2 | The normalized merged values equal the stored row. | `unchanged` with the current stored `revision`, even if the supplied revision is stale. |
+| 3 | The normalized values differ and `expectedRevision` does not match the current revision. | `CONFLICT`. |
+| 4 | The normalized values differ and `expectedRevision` matches the current revision. | After successful resulting-ledger validation and commit, `updated` with the new `revision`. |
+
+- `unchanged` and `CONFLICT` do not write the ledger, append to the journal, or create a backup for the requested update. Existing locking and recovery of any prior incomplete swap still apply.
+- **Scope**: Update only. Deleting an existing row still requires a matching revision; this rule does not apply to GUI local edits, Add, or Notes Bulk.
 - Note on application rows: rows entered in the application with only a calendar date may carry local midnight of that date and sort before timed rows of the same day; JPY edits must keep final JPY cash non-negative.
 
 Output: `{"status": "updated" | "unchanged", "transactionId": string, "revision": string}`.
@@ -48,7 +58,13 @@ At least one updatable field or `clearFields` entry is required.
 
 - `INVALID_ARGUMENT`: invalid field/range, nothing to change, conflicting set + `clearFields`, or resulting ledger invalid (`"The resulting ledger is not valid (not enough shares or cash, or a missing exchange rate)."`).
 - `TRANSACTION_NOT_FOUND`: no transaction has this id.
-- `CONFLICT`: stored revision differs from `expectedRevision`.
+- `CONFLICT`: normalized merged values differ from the stored row and its revision differs from `expectedRevision`.
 - `FORBIDDEN_OPERATION`: row was not created through MCP and `AllowModifyAppTransactions` is `false`.
 - `EXECUTION_TIMEOUT`: the change may or may not have been saved. Read with `sa_get_portfolio_transaction` before retrying.
 - `DATA_UNAVAILABLE`, `SERVER_BUSY`: protocol marker missing/incompatible (start StockAnalyzer once or run `StockAnalyzer.McpServer --init-portfolio` on a data folder with no saved portfolio) or `portfolio.lock` held by another writer.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/expectedRevision/description`: The revision from sa_get_portfolio_transaction or from the last write, unchanged.

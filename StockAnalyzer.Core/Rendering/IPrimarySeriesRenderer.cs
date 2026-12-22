@@ -22,8 +22,11 @@ internal readonly ref struct PrimarySeriesRenderContext
     public int BodyWidthPx { get; init; }
     public AiChartPrimarySeriesType SeriesType { get; init; }
     public bool UseSubpixelX { get; init; }
+    public bool ExplicitInvertedCandlestick { get; init; }
     public decimal? ResolvedBaseline { get; init; }
     public AiChartBaselineOptions? BaselineOptions { get; init; }
+    public ChartTypeSeries? TypedSeries { get; init; }
+    public CancellationToken CancellationToken { get; init; }
 }
 
 /// <summary>
@@ -60,6 +63,15 @@ internal sealed class CandlestickSeriesRenderer : IPrimarySeriesRenderer
             AiChartBarPosition bar = bars[i];
             SKColor color = c.Close > c.Open ? up : c.Close < c.Open ? down : doji;
             int column = AiChartPlotTransform.PixelOf(bar.XPx);
+            if (context.ExplicitInvertedCandlestick)
+            {
+                // Inversion flips screen Y, not the meaning of high/low or open/close.
+                // Intersect with the existing plot before narrowing extreme off-panel Y to integer rows.
+                DrawClippedSpan(canvas, fill, context.Panel, column, AiChartImageStyle.WickWidthPx, bar.HighYPx, bar.LowYPx, color);
+                DrawClippedSpan(canvas, fill, context.Panel, column - half, bodyWidth, bar.OpenYPx, bar.CloseYPx, color);
+                continue;
+            }
+
             int highRow = AiChartPlotTransform.PixelOf(bar.HighYPx);
             int lowRow = AiChartPlotTransform.PixelOf(bar.LowYPx);
             int openRow = AiChartPlotTransform.PixelOf(bar.OpenYPx);
@@ -70,6 +82,19 @@ internal sealed class CandlestickSeriesRenderer : IPrimarySeriesRenderer
             FillRect(canvas, fill, column, highRow, AiChartImageStyle.WickWidthPx, lowRow - highRow + 1, color);
             FillRect(canvas, fill, column - half, bodyTop, bodyWidth, bodyBottom - bodyTop + 1, color);
         }
+    }
+
+    private static void DrawClippedSpan(SKCanvas canvas, SKPaint fill, AiChartPanelRect panel, int column,
+        int width, double firstY, double lastY, SKColor color)
+    {
+        double top = Math.Min(firstY, lastY);
+        double bottom = Math.Max(firstY, lastY);
+        if (bottom < panel.TopPx || top >= panel.BottomPx)
+            return;
+
+        int row1 = AiChartPlotTransform.PixelOf(Math.Max(panel.TopPx, top));
+        int row2 = Math.Min(panel.BottomPx - 1, AiChartPlotTransform.PixelOf(Math.Min(panel.BottomPx, bottom)));
+        FillRect(canvas, fill, column, row1, width, row2 - row1 + 1, color);
     }
 
     private static void FillRect(SKCanvas canvas, SKPaint paint, int left, int top, int width, int height, SKColor color)

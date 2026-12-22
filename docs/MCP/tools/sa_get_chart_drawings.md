@@ -32,3 +32,10 @@ Returns the drawings the user saved in StockAnalyzer for a symbol on a daily, we
 
 - `DATA_UNAVAILABLE`: Required workspace, portfolio, notes, model, or drawing file is unavailable.
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/endDate/description`: Evaluate the values at the last stored bar on or before this date (yyyy-MM-dd); later bars are never read. Default: the last stored bar.
+- `/inputSchema/properties/lookbackBars/description`: Bars loaded up to endDate for bar-based tools (regression, VWAP, classic pivots). Default/max 10000.

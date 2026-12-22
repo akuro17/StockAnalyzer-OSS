@@ -32,7 +32,8 @@ internal static class KpssKernel
 
     /// <summary>
     /// Computes the level-stationarity KPSS statistic (eta_mu) with Bartlett long-run variance
-    /// and Hobijn-Franses-Ooms (1998) automatic bandwidth selection (matching statsmodels nlags="auto").
+    /// and Hobijn-Franses-Ooms (1998) automatic bandwidth selection (matching statsmodels nlags="auto",
+    /// i.e. exclusive loop range(1, cov_lags) rather than the paper's inclusive 1..floor(T^(2/9))).
     /// </summary>
     internal static KpssResult ComputeLevelStationarity(
         ReadOnlySpan<double> series,
@@ -242,7 +243,9 @@ internal static class KpssKernel
 
     /// <summary>
     /// Computes the Hobijn-Franses-Ooms (1998) automatic Bartlett-kernel bandwidth,
-    /// matching statsmodels.tsa.stattools._kpss_autolag.
+    /// intentionally matching statsmodels.tsa.stattools._kpss_autolag (exclusive range(1, cov_lags)).
+    /// Note: The original paper writes the inclusive upper bound floor(T^(2/9)); we deliberately align
+    /// with statsmodels._kpss_autolag (i &lt; covLags) for cross-language oracle parity.
     /// </summary>
     internal static int ComputeHobijnFransesOomsBandwidth(ReadOnlySpan<double> residuals, double sumOfSquares)
     {
@@ -252,7 +255,8 @@ internal static class KpssKernel
         double s1 = 0.0;
         double halfN = n / 2.0;
 
-        for (int i = 1; i <= covLags; i++)
+        // Intentional exclusive upper bound matching statsmodels.tsa.stattools._kpss_autolag range(1, cov_lags).
+        for (int i = 1; i < covLags; i++)
         {
             double prod = ComputeShiftedDotProduct(residuals, i) / halfN;
             s0 += prod;

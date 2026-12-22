@@ -36,3 +36,17 @@ Extracts the historical calendar seasonality matrix and monthly fractional retur
 - `INSUFFICIENT_MARKET_DATA`: Not enough stored bars or overlapping dates to compute the result.
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
 - `SYMBOL_NOT_FOUND`: Symbol has no stored market data (or is unregistered when allowUnregistered is false).
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+### Purpose and usage
+
+Historical calendar seasonality matrix and monthly return ratios/averages (no advice). decimalPlaces (0..10) rounds returnRatio and average; default unrounded.
+
+- `/inputSchema/properties/timeFrame/description`: Time frame of the bars (D1, W1, MN1).
+- `/inputSchema/properties/lookbackBars/description`: Stored bars through endDate, newest last. Default/max 10000.
+- `/inputSchema/properties/startMonth/description`: Starting calendar month for the 1-year cycle (1..12). Default 1.
+- `/inputSchema/properties/years/description`: Number of overlaid calendar years to analyze (1..50). Default 10.
+- `/inputSchema/properties/decimalPlaces/description`: Round returnRatio and average (0..10, output only). Default: unrounded.

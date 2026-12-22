@@ -27,3 +27,13 @@ Retrieves dataset identity (`dataSetId`, `tickerCount`, `latestBarDate`; `latest
 
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
 - `LIMIT_EXCEEDED`: Requested count, window, symbol list, or estimated response tokens exceeded server bounds.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+### Purpose and usage
+
+Retrieves time-series data coverage (stored bar counts, earliest and latest timestamps, invalidBarCount, and firstInvalidBarDate across D1, W1, MN1), metadata status, and instance identity (dataSetId, tickerCount, latestBarDate) for the given symbols. Duplicate symbols are returned once. A time frame whose stored bars could not be read is named in unreadableTimeFrames, not reported as having no data. At most 100 symbols per call. Read-only.
+
+- `/inputSchema/properties/symbols/description`: The symbols to inspect. Duplicate symbols are folded. At most 100 symbols per call.

@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using StockAnalyzer.Core.Common;
+using StockAnalyzer.Core.Models.Export;
 
 namespace StockAnalyzer.Core.Services.Export;
 
@@ -162,7 +163,7 @@ public static class ChartExportPathValidator
     /// </summary>
     public static string BuildChartPngFileName(string canonicalSymbol, string timeFrameToken, DateOnly? endDate = null)
     {
-        string cleanSymbol = ChartExportFileNameGenerator.SanitizeComponent(canonicalSymbol, "CHART");
+        string cleanSymbol = ChartExportFileNameGenerator.FormatSymbolComponent(canonicalSymbol);
         string cleanTimeFrame = ChartExportFileNameGenerator.SanitizeComponent(timeFrameToken, "Daily");
 
         string stem = endDate.HasValue
@@ -353,7 +354,7 @@ public static class ChartExportPathValidator
             return BuildChartPngFileName(canonicalSymbol, timeFrameToken, endDate);
         }
 
-        string cleanSymbol = ChartExportFileNameGenerator.SanitizeComponent(canonicalSymbol, "CHART");
+        string cleanSymbol = ChartExportFileNameGenerator.FormatSymbolComponent(canonicalSymbol);
         string cleanTimeFrame = ChartExportFileNameGenerator.SanitizeComponent(timeFrameToken, "Daily");
         string? cleanSuffix = SanitizeFileNameSuffix(fileNameSuffix);
 
@@ -380,6 +381,44 @@ public static class ChartExportPathValidator
     }
 
     /// <summary>
+    /// Builds a fixed-length collision-safe MCP/CLI comparison chart PNG filename:
+    /// <c>{PrimarySymbol}_cmp_{Hash8}_{TimeFrame}[_{SanitizedSuffix}][_{yyyyMMdd}].png</c>.
+    /// </summary>
+    public static string BuildComparisonChartPngFileName(
+        string primaryCanonicalSymbol,
+        string comparisonHash8,
+        string timeFrameToken,
+        DateOnly? endDate = null,
+        string? fileNameSuffix = null)
+    {
+        string cleanSymbol = ChartExportFileNameGenerator.FormatSymbolComponent(primaryCanonicalSymbol);
+        string cleanHash = SanitizeFileNameToken(comparisonHash8, 8, "00000000").ToLowerInvariant();
+        string cleanTimeFrame = ChartExportFileNameGenerator.SanitizeComponent(timeFrameToken, "Daily");
+        string? cleanSuffix = SanitizeFileNameSuffix(fileNameSuffix);
+
+        var sb = new StringBuilder(cleanSymbol.Length + cleanTimeFrame.Length + 48);
+        sb.Append(cleanSymbol).Append("_cmp_").Append(cleanHash).Append('_').Append(cleanTimeFrame);
+        if (!string.IsNullOrEmpty(cleanSuffix))
+        {
+            sb.Append('_').Append(cleanSuffix);
+        }
+
+        if (endDate.HasValue)
+        {
+            sb.Append('_').Append(endDate.Value.ToString("yyyyMMdd", CultureInfo.InvariantCulture));
+        }
+
+        string stem = ChartExportFileNameGenerator.EnsureNotReserved(sb.ToString());
+        string fileName = stem + PngExtension;
+        if (!TryValidatePngFileName(fileName, out string? error))
+        {
+            throw new ArgumentException(error ?? "Generated comparison PNG filename is invalid.", nameof(primaryCanonicalSymbol));
+        }
+
+        return fileName;
+    }
+
+    /// <summary>
     /// Builds an MCP/CLI standalone indicator PNG filename:
     /// <c>{Symbol}_{TimeFrame}_ind_{SanitizedIndicatorId}[_{SanitizedSuffix}][_{yyyyMMdd}].png</c>.
     /// </summary>
@@ -390,7 +429,7 @@ public static class ChartExportPathValidator
         DateOnly? endDate = null,
         string? fileNameSuffix = null)
     {
-        string cleanSymbol = ChartExportFileNameGenerator.SanitizeComponent(canonicalSymbol, "CHART");
+        string cleanSymbol = ChartExportFileNameGenerator.FormatSymbolComponent(canonicalSymbol);
         string cleanTimeFrame = ChartExportFileNameGenerator.SanitizeComponent(timeFrameToken, "Daily");
         string cleanIndicatorId = SanitizeIndicatorId(indicatorId);
         string? cleanSuffix = SanitizeFileNameSuffix(fileNameSuffix);
@@ -511,6 +550,69 @@ public static class ChartExportPathValidator
     }
 
     /// <summary>
+    /// Explicitly validates a user-chosen batch export root directory before any work starts:
+    /// checks UNC/reparse/file invariants via <see cref="NormalizeExportRoot"/>, ensures no containment
+    /// overlap with <paramref name="forbiddenRoots"/>, creates the directory if missing, and verifies writability.
+    /// </summary>
+    public static string ValidateExplicitExportRoot(
+        string exportRootDir,
+        IEnumerable<string?>? forbiddenRoots = null)
+    {
+        string normalizedRoot = NormalizeExportRoot(exportRootDir);
+
+        if (forbiddenRoots is not null)
+        {
+            foreach (string? rawForbidden in forbiddenRoots)
+            {
+                if (string.IsNullOrWhiteSpace(rawForbidden))
+                {
+                    continue;
+                }
+
+                string normalizedForbidden;
+                try
+                {
+                    normalizedForbidden = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rawForbidden.Trim()));
+                }
+                catch (Exception)
+                {
+                    continue;
+                }
+
+                if (string.Equals(normalizedRoot, normalizedForbidden, PathDiscovery.PathComparison)
+                    || IsStrictlyContainedInRoot(normalizedForbidden, normalizedRoot)
+                    || IsStrictlyContainedInRoot(normalizedRoot, normalizedForbidden))
+                {
+                    throw new InvalidOperationException(
+                        "Export directory overlaps an application data, market data, or configuration directory.");
+                }
+            }
+        }
+
+        if (!Directory.Exists(normalizedRoot))
+        {
+            Directory.CreateDirectory(normalizedRoot);
+        }
+
+        ValidateRootEntry(normalizedRoot);
+
+        // Verify actual filesystem write permission without falling back to any other directory.
+        string probePath = Path.Combine(normalizedRoot, $".sa_write_probe_{Guid.NewGuid():N}.tmp");
+        using (var probe = new FileStream(
+            probePath,
+            FileMode.CreateNew,
+            FileAccess.Write,
+            FileShare.None,
+            bufferSize: 1,
+            FileOptions.DeleteOnClose))
+        {
+            probe.WriteByte(0);
+        }
+
+        return normalizedRoot;
+    }
+
+    /// <summary>
     /// Resolves and validates a target export path strictly inside <paramref name="exportRootDir"/>.
     /// Checks reparse points across the root-to-target chain, prefix containment, and existing directories
     /// before any existence check or write occurs.
@@ -520,6 +622,22 @@ public static class ChartExportPathValidator
         string? subdir,
         string fileName,
         bool isManifest = false)
+        => ResolveAndValidateTargetPathCore(exportRootDir, subdir, fileName, isManifest, null);
+
+    /// <summary>Validates an explicitly formatted image using the existing root and path checks.</summary>
+    public static ChartExportResolvedPath ResolveAndValidateTargetPath(
+        string exportRootDir, string? subdir, string fileName, ImageExportFormat encodedFormat)
+    {
+        if (!Enum.IsDefined(encodedFormat))
+        {
+            throw new ArgumentOutOfRangeException(nameof(encodedFormat));
+        }
+
+        return ResolveAndValidateTargetPathCore(exportRootDir, subdir, fileName, false, encodedFormat);
+    }
+
+    private static ChartExportResolvedPath ResolveAndValidateTargetPathCore(
+        string exportRootDir, string? subdir, string fileName, bool isManifest, ImageExportFormat? encodedFormat)
     {
         string normalizedRoot = NormalizeExportRoot(exportRootDir);
 
@@ -530,7 +648,9 @@ public static class ChartExportPathValidator
 
         bool validName = isManifest
             ? TryValidateManifestFileName(fileName, out string? nameError)
-            : TryValidatePngFileName(fileName, out nameError);
+            : encodedFormat is { } format
+                ? TryValidateFileNameWithExtension(fileName, ChartExportFileNameGenerator.GetFileExtension(format), out nameError)
+                : TryValidatePngFileName(fileName, out nameError);
         if (!validName)
         {
             throw new ArgumentException(nameError ?? "Invalid export filename.", nameof(fileName));

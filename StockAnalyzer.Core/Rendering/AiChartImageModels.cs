@@ -116,7 +116,8 @@ public sealed record AiChartImageRequest(
     IReadOnlyList<AiChartDrawing>? Drawings = null,
     PriceScaleType PriceScale = PriceScaleType.Linear,
     AiChartHeaderMetadata? HeaderMetadata = null,
-    AiChartLayoutOptions? LayoutOptions = null);
+    AiChartLayoutOptions? LayoutOptions = null,
+    ChartTypeSeries? TypedSeries = null);
 
 /// <summary>
 /// The mapping of the price panel. Pixels are image pixels in pixel-edge coordinates (origin top left), rounded to two decimals; prices are in the
@@ -167,7 +168,8 @@ public sealed record AiChartImageResult(
     IReadOnlyList<AiChartDrawingPlacement>? Drawings = null,
     IReadOnlyList<string>? Warnings = null,
     decimal? NormalizationBaseClose = null,
-    decimal? ResolvedBaseline = null);
+    decimal? ResolvedBaseline = null,
+    ChartImageSeriesMetadata? TypedSeries = null);
 
 /// <summary>
 /// Domain rendering failure carrying a closed-set machine-readable <see cref="ErrorCode"/>

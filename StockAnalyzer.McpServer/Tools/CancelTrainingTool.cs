@@ -16,8 +16,7 @@ internal sealed class CancelTrainingTool : IMcpTool
     public string Name => "sa_cancel_training";
 
     public string Description =>
-        "Asks a training job (supervised or reinforcement learning) to stop and returns its state: Cancelling while the trainer is being stopped, Cancelled once it is. " +
-        "A job that already ended keeps its final state. A cancelled job leaves no model behind.";
+        "Asks a supervised or reinforcement learning training job to stop and returns Cancelling until stopped, then Cancelled. Already ended jobs keep final state. Cancellation leaves no model. " + ToolJson.DocLink(Name);
 
     public bool IsHeavy => false;
 
@@ -25,9 +24,7 @@ internal sealed class CancelTrainingTool : IMcpTool
 
     public string? ExampleArgumentsJson => "{\"jobId\":\"20260101-120000000-abcdef12\"}";
 
-    public string InputSchemaJson => ToolSchema.Object()
-        .String(ExecutionToolSupport.JobIdArgument, "The jobId returned by sa_start_training.", required: true)
-        .Build();
+    public string InputSchemaJson => ExecutionToolSupport.BuildJobIdOnlySchema("JobId from sa_start_training.");
 
     public Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)
     {

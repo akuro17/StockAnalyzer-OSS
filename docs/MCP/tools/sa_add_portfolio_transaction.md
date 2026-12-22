@@ -59,3 +59,13 @@ An omitted argument or JSON null means "not set"; an empty string or non-JSON nu
 - `EXECUTION_TIMEOUT`: the transaction may or may not have been saved. Repeat with the same `transactionId`; without one check `includeTransactions` first.
 - `DATA_UNAVAILABLE`: `portfolio.protocol.json` is missing/incompatible (start StockAnalyzer once or run `StockAnalyzer.McpServer --init-portfolio` on a data folder with no saved portfolio) or ledger files cannot be read/written.
 - `SERVER_BUSY`: another process holds `portfolio.lock`.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/transactionId/description`: Optional caller-chosen UUID so retries return alreadyExists.
+- `/inputSchema/properties/fee/description`: Optional non-negative commission/fee for trades.
+- `/inputSchema/properties/notes/description`: Optional non-empty note text.
+- `/inputSchema/properties/targetPrice/description`: Optional non-negative target price for trades.
+- `/inputSchema/properties/stopLoss/description`: Optional non-negative stop loss price for trades.

@@ -8,7 +8,7 @@ using Xunit;
 
 namespace StockAnalyzer.Tests.McpServer;
 
-/// <summary>The <c>ind_*</c> indicator-bridge functions (calculatorVersion 12) through the sa_evaluate_expressions tool, JSON in and out.</summary>
+/// <summary>The <c>ind_*</c> indicator-bridge functions (calculatorVersion 13) through the sa_evaluate_expressions tool, JSON in and out.</summary>
 public sealed class EvaluateExpressionsIndicatorTests
 {
     private static Task<McpMessageDispatcher> StartAsync()
@@ -39,7 +39,7 @@ public sealed class EvaluateExpressionsIndicatorTests
 
         Assert.False(McpTestSupport.IsError(response));
         JsonElement root = McpTestSupport.Structured(response);
-        Assert.Equal(12, root.GetProperty("calculatorVersion").GetInt32());
+        Assert.Equal(13, root.GetProperty("calculatorVersion").GetInt32());
         Assert.Equal(4, root.GetProperty("okCount").GetInt32());
         Assert.Equal(1, root.GetProperty("errorCount").GetInt32());
 
@@ -133,7 +133,7 @@ public sealed class EvaluateExpressionsIndicatorTests
 
         Assert.False(McpTestSupport.IsError(response));
         JsonElement root = McpTestSupport.Structured(response);
-        Assert.Equal(12, root.GetProperty("calculatorVersion").GetInt32());
+        Assert.Equal(13, root.GetProperty("calculatorVersion").GetInt32());
         Assert.Equal(6, root.GetProperty("okCount").GetInt32());
         Assert.Equal(1, root.GetProperty("errorCount").GetInt32());
 
@@ -195,7 +195,7 @@ public sealed class EvaluateExpressionsIndicatorTests
 
         Assert.False(McpTestSupport.IsError(response));
         JsonElement root = McpTestSupport.Structured(response);
-        Assert.Equal(12, root.GetProperty("calculatorVersion").GetInt32());
+        Assert.Equal(13, root.GetProperty("calculatorVersion").GetInt32());
         Assert.Equal(6, root.GetProperty("okCount").GetInt32());
         Assert.Equal(1, root.GetProperty("errorCount").GetInt32());
 

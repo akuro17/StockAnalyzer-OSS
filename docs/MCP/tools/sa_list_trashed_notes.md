@@ -36,3 +36,10 @@ Output: `{"totalMatched": int, "returnedCount": int, "offset"?: int, "limit": in
 - `LIMIT_EXCEEDED`: `limit` exceeds `MaxReturnedNotes` (100).
 - `SERVER_BUSY`: another writer holds an exclusive lock on `notes.db` beyond the 5-second timeout.
 - `DATA_UNAVAILABLE`: `notes.db` schema is older than version 4, damaged, or cannot be read.
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/offset/description`: Matches to skip. Default 0.
+- `/inputSchema/properties/limit/description`: Most rows returned. Default and maximum 100.

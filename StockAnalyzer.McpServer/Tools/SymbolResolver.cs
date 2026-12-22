@@ -1,6 +1,7 @@
 using StockAnalyzer.Core.Helpers;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.ReadOnly;
+using StockAnalyzer.Core.Services;
 
 namespace StockAnalyzer.McpServer.Tools;
 
@@ -42,7 +43,7 @@ internal sealed class SymbolResolver
                     ToolErrorCodes.InvalidArgument,
                     $"Operator '{expr.OperatorChar}' is not supported for custom formula symbols.",
                     parameter,
-                    "Supported operators are '+', '-', '/'. The '*' operator is recognized but execution is not permitted.");
+                    "Supported operators are '+', '-', '*', '/'.");
             }
 
             return expr.CanonicalExpression;
@@ -60,41 +61,80 @@ internal sealed class SymbolResolver
         return canonical;
     }
 
+    /// <summary>
+    /// Validates the shape of <paramref name="symbol"/> while preserving unspaced multi-hyphen literal candidates
+    /// (such as <c>DX-Y.NYB</c> or <c>7203-7267</c>) without inserting synthetic spaces before registration lookup.
+    /// </summary>
+    public static string ValidateShapePreservingAmbiguous(string symbol, string parameter, bool allowSynthetic = true)
+    {
+        if (allowSynthetic && SymbolLookupSnapshot.IsAmbiguousHyphenatedCandidate(symbol))
+        {
+            TickerSymbol.TryCanonicalizeNonSynthetic(symbol, out string literalCanonical);
+            return literalCanonical;
+        }
+
+        return Canonical(symbol, parameter, allowSynthetic);
+    }
+
+    /// <summary>Obtains the active operation-scoped snapshot or builds one from the gateway.</summary>
+    public async Task<SymbolLookupSnapshot> GetSnapshotAsync(CancellationToken cancellationToken)
+    {
+        if (SymbolLookupSnapshotScope.Current is { } scoped)
+        {
+            return scoped;
+        }
+
+        IReadOnlyList<string> available = await _gateway.GetAvailableTickersAsync(cancellationToken).ConfigureAwait(false);
+        return new SymbolLookupSnapshot(available);
+    }
+
     /// <summary>Canonical symbol that is also in the ticker list; otherwise SYMBOL_NOT_FOUND.</summary>
     public async Task<string> ResolveAsync(string symbol, string parameter, CancellationToken cancellationToken, bool allowSynthetic = true)
     {
-        string canonical = Canonical(symbol, parameter, allowSynthetic);
-        IReadOnlyList<string> available = await _gateway.GetAvailableTickersAsync(cancellationToken).ConfigureAwait(false);
+        string validated = ValidateShapePreservingAmbiguous(symbol, parameter, allowSynthetic);
+        SymbolLookupSnapshot snapshot = await GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        SymbolClassification classification = allowSynthetic
+            ? snapshot.Classify(symbol)
+            : ClassifyPhysicalOnly(validated, snapshot);
 
-        if (allowSynthetic && SyntheticSymbolParser.TryParse(canonical, out var expr))
+        if (classification.IsSynthetic && classification.ParsedExpression is { } expr)
         {
-            if (!available.Contains(expr.LeftSymbol, StringComparer.OrdinalIgnoreCase))
+            if (!expr.IsOperatorSupported)
+            {
+                throw new ToolException(
+                    ToolErrorCodes.InvalidArgument,
+                    $"Operator '{expr.OperatorChar}' is not supported for custom formula symbols.",
+                    parameter,
+                    "Supported operators are '+', '-', '*', '/'.");
+            }
+
+            if (!snapshot.ContainsRegistered(expr.LeftSymbol))
             {
                 throw new ToolException(
                     ToolErrorCodes.SymbolNotFound,
-                    $"Constituent symbol '{expr.LeftSymbol}' of formula '{canonical}' is not available.",
+                    $"Constituent symbol '{expr.LeftSymbol}' of formula '{classification.CanonicalSymbol}' is not available.",
                     parameter,
                     "Call sa_list_tickers to see the available symbols.");
             }
 
-            if (!available.Contains(expr.RightSymbol, StringComparer.OrdinalIgnoreCase))
+            if (!snapshot.ContainsRegistered(expr.RightSymbol))
             {
                 throw new ToolException(
                     ToolErrorCodes.SymbolNotFound,
-                    $"Constituent symbol '{expr.RightSymbol}' of formula '{canonical}' is not available.",
+                    $"Constituent symbol '{expr.RightSymbol}' of formula '{classification.CanonicalSymbol}' is not available.",
                     parameter,
                     "Call sa_list_tickers to see the available symbols.");
             }
 
-            return canonical;
+            return classification.CanonicalSymbol;
         }
 
-        if (!available.Contains(canonical, StringComparer.OrdinalIgnoreCase))
+        if (classification.Kind != SymbolClassificationKind.LiteralAvailable)
         {
-            throw new ToolException(ToolErrorCodes.SymbolNotFound, $"Symbol '{canonical}' is not available.", parameter, "Call sa_list_tickers to see the available symbols.");
+            throw new ToolException(ToolErrorCodes.SymbolNotFound, $"Symbol '{classification.CanonicalSymbol}' is not available.", parameter, "Call sa_list_tickers to see the available symbols.");
         }
 
-        return canonical;
+        return classification.CanonicalSymbol;
     }
 
     /// <summary>
@@ -112,34 +152,52 @@ internal sealed class SymbolResolver
     /// </summary>
     public async Task<ResolvedSymbol> ResolveStoredAsync(string symbol, string parameter, CancellationToken cancellationToken, bool allowSynthetic = true)
     {
-        string canonical = Canonical(symbol, parameter, allowSynthetic);
-        IReadOnlyList<string> available = await _gateway.GetAvailableTickersAsync(cancellationToken).ConfigureAwait(false);
+        string validated = ValidateShapePreservingAmbiguous(symbol, parameter, allowSynthetic);
+        SymbolLookupSnapshot snapshot = await GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        SymbolClassification classification = allowSynthetic
+            ? snapshot.Classify(symbol)
+            : ClassifyPhysicalOnly(validated, snapshot);
 
-        if (allowSynthetic && SyntheticSymbolParser.TryParse(canonical, out var expr))
+        if (classification.IsSynthetic && classification.ParsedExpression is { } expr)
         {
-            bool leftRegistered = available.Contains(expr.LeftSymbol, StringComparer.OrdinalIgnoreCase);
+            if (!expr.IsOperatorSupported)
+            {
+                throw new ToolException(
+                    ToolErrorCodes.InvalidArgument,
+                    $"Operator '{expr.OperatorChar}' is not supported for custom formula symbols.",
+                    parameter,
+                    "Supported operators are '+', '-', '*', '/'.");
+            }
+
+            using IDisposable scopeGuard = SymbolLookupSnapshotScope.Enter(snapshot);
+
+            bool leftRegistered = snapshot.ContainsRegistered(expr.LeftSymbol);
             if (!leftRegistered)
             {
                 await RequireStoredBarsAsync(expr.LeftSymbol, parameter, cancellationToken).ConfigureAwait(false);
             }
 
-            bool rightRegistered = available.Contains(expr.RightSymbol, StringComparer.OrdinalIgnoreCase);
+            bool rightRegistered = snapshot.ContainsRegistered(expr.RightSymbol);
             if (!rightRegistered)
             {
                 await RequireStoredBarsAsync(expr.RightSymbol, parameter, cancellationToken).ConfigureAwait(false);
             }
 
-            await RequireStoredBarsAsync(canonical, parameter, cancellationToken).ConfigureAwait(false);
-            return new ResolvedSymbol(canonical, leftRegistered && rightRegistered);
+            await RequireStoredBarsAsync(classification.CanonicalSymbol, parameter, cancellationToken).ConfigureAwait(false);
+            return new ResolvedSymbol(classification.CanonicalSymbol, leftRegistered && rightRegistered);
         }
 
-        if (available.Contains(canonical, StringComparer.OrdinalIgnoreCase))
+        if (classification.Kind == SymbolClassificationKind.LiteralAvailable)
         {
-            return new ResolvedSymbol(canonical, true);
+            return new ResolvedSymbol(classification.CanonicalSymbol, true);
         }
 
-        await RequireStoredBarsAsync(canonical, parameter, cancellationToken).ConfigureAwait(false);
-        return new ResolvedSymbol(canonical, false);
+        using (SymbolLookupSnapshotScope.Enter(snapshot))
+        {
+            await RequireStoredBarsAsync(classification.CanonicalSymbol, parameter, cancellationToken).ConfigureAwait(false);
+        }
+
+        return new ResolvedSymbol(classification.CanonicalSymbol, false);
     }
 
     /// <summary>
@@ -149,20 +207,44 @@ internal sealed class SymbolResolver
     public async Task<SymbolRegistrationStatus> ClassifyRegistrationAsync(
         string symbol, string parameter, CancellationToken cancellationToken)
     {
-        string canonical = Canonical(symbol, parameter, allowSynthetic: true);
-        if (SyntheticSymbolParser.TryParse(canonical, out var expr))
+        _ = ValidateShapePreservingAmbiguous(symbol, parameter, allowSynthetic: true);
+        SymbolLookupSnapshot snapshot = await GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        SymbolClassification classification = snapshot.Classify(symbol);
+
+        if (classification.IsSynthetic && classification.ParsedExpression is { } expr)
         {
-            return new SymbolRegistrationStatus(canonical, false, expr);
+            return new SymbolRegistrationStatus(classification.CanonicalSymbol, false, expr);
         }
 
-        IReadOnlyList<string> available = await _gateway.GetAvailableTickersAsync(cancellationToken).ConfigureAwait(false);
-        bool isRegistered = available.Contains(canonical, StringComparer.OrdinalIgnoreCase);
-        return new SymbolRegistrationStatus(canonical, isRegistered, null);
+        return new SymbolRegistrationStatus(
+            classification.CanonicalSymbol,
+            classification.Kind == SymbolClassificationKind.LiteralAvailable,
+            null);
     }
+
+    private static SymbolClassification ClassifyPhysicalOnly(string validatedCanonical, SymbolLookupSnapshot snapshot)
+        => snapshot.ContainsRegistered(validatedCanonical)
+            ? new SymbolClassification(SymbolClassificationKind.LiteralAvailable, validatedCanonical, null)
+            : new SymbolClassification(SymbolClassificationKind.LiteralStored, validatedCanonical, null);
 
     /// <summary>True when at least one daily bar of the (canonical) symbol is stored.</summary>
     public async Task<bool> HasStoredBarsAsync(string canonicalSymbol, CancellationToken cancellationToken)
-        => (await _gateway.GetCandlesAsync(canonicalSymbol, TimeFrame.D1, 1, cancellationToken).ConfigureAwait(false)).Count > 0;
+    {
+        if ((await _gateway.GetCandlesAsync(canonicalSymbol, TimeFrame.D1, 1, cancellationToken).ConfigureAwait(false)).Count > 0)
+        {
+            return true;
+        }
+
+        if (SyntheticSymbolParser.IsSyntheticExpression(canonicalSymbol))
+        {
+            SyntheticCandleComputationResult? diag = await _gateway
+                .GetSyntheticDiagnosticsAsync(canonicalSymbol, TimeFrame.D1, count: 0, endDate: null, cancellationToken)
+                .ConfigureAwait(false);
+            return diag is { Candles.Count: > 0 };
+        }
+
+        return false;
+    }
 
     /// <summary>SYMBOL_NOT_FOUND unless the (canonical) symbol has stored daily bars.</summary>
     public async Task RequireStoredBarsAsync(string canonicalSymbol, string parameter, CancellationToken cancellationToken)

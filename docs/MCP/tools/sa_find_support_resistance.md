@@ -40,3 +40,13 @@ Extracts support and resistance price levels, hit counts, and strength scores us
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid date range, or mutually exclusive arguments.
 - `LIMIT_EXCEEDED`: Requested count, window, symbol list, or estimated response tokens exceeded server bounds.
 - `SYMBOL_NOT_FOUND`: Symbol has no stored market data (or is unregistered when allowUnregistered is false).
+
+## Extended discovery notes
+
+The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
+
+- `/inputSchema/properties/timeFrame/description`: Time frame of the bars (D1, W1, MN1).
+- `/inputSchema/properties/lookbackBars/description`: Stored bars through endDate, newest last. Default/max 10000.
+- `/inputSchema/properties/embeddingDimension/description`: SSA embedding dimension / lag window length (>= 2). Default 15.
+- `/inputSchema/properties/numComponents/description`: Number of reconstructed SSA components when autoRank is false (>= 1). Default 2.
+- `/inputSchema/properties/maxLevels/description`: Maximum total support and resistance levels to return (1..20). Default 20.

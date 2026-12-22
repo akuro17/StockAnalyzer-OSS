@@ -17,6 +17,7 @@ public static class McpToolsetProfiles
     public const string TextOnlyResponseFormat = "text-only";
     public const string CompactDefaultsToken = "--compact-defaults";
     public const string ProgressiveDiscoveryToken = "--progressive-discovery";
+    public const string NoProgressiveDiscoveryToken = "--no-progressive-discovery";
 
     public const string All = "all";
     public const string Core = "core";
@@ -30,6 +31,9 @@ public static class McpToolsetProfiles
 
     /// <summary>Recommended lightweight AI client profile combination (~10K tools/list tokens).</summary>
     public const string RecommendedPresetToolset = $"{Core},{Technical}";
+
+    /// <summary>Parsed <see cref="RecommendedPresetToolset"/> profiles used when progressive discovery is disabled and <c>--toolset</c> is omitted.</summary>
+    public static IReadOnlyList<string> RecommendedPresetProfiles { get; } = new[] { Core, Technical };
 
     /// <summary>All profile tokens accepted by <c>--toolset</c>, case-sensitive lower-case ASCII.</summary>
     public static IReadOnlyList<string> AllowedProfiles { get; } = new[]

@@ -339,4 +339,66 @@ public sealed class ResourceBudgetCoordinatorTests : IDisposable
         Assert.Contains("budget ceiling", results["ts_exceed"].ErrorMessage, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(0L, tinyCoordinator.CurrentReservedBytes);
     }
+    [Fact]
+    public async Task ReadOnlyObservationsRemainCoherentDuringActiveProfileChanges()
+    {
+        var snapshot = new HardwareCapabilitySnapshot(8, 16L * 1024 * 1024 * 1024, Is64BitProcess: true);
+        var profiles = CreateProfileService(snapshot);
+        var host = new ReadOnlyPerformanceProfileService(profiles, 0.25);
+        using var coordinator = new ResourceBudgetCoordinator(host);
+        IResourceBudgetObservationSource observations = coordinator;
+        var known = new HashSet<ResourceBudgetObservation>();
+        foreach (string profile in new[] { PerformanceProfile.BuiltInStandardId, PerformanceProfile.BuiltInEcoId })
+        {
+            await profiles.SelectProfileAsync(profile);
+            var independentlyResolved = host.ResolveEffectiveResources();
+            long budget = independentlyResolved.MaxWorkingMemoryBudgetBytes.Value;
+            known.Add(new(budget, ResourceBudgetCoordinator.CeilingFor(budget), independentlyResolved.EffectiveParallelism.Value, 0.25));
+        }
+        Assert.Equal(2, known.Count);
+        Assert.True(coordinator.TryAcquire(43, out var lease));
+        using (lease!)
+        using (var ready = new Barrier(3))
+        {
+            int events = 0;
+            profiles.ActiveProfileChanged += (_, _) => Interlocked.Increment(ref events);
+            var updates = Task.Run(async () =>
+            {
+                Assert.True(ready.SignalAndWait(TimeSpan.FromSeconds(5)));
+                for (int i = 0; i < 30; i++)
+                    await profiles.SelectProfileAsync(i % 2 == 0 ? PerformanceProfile.BuiltInStandardId : PerformanceProfile.BuiltInEcoId);
+            });
+            var reads = new Task[2];
+            for (int worker = 0; worker < reads.Length; worker++)
+            {
+                reads[worker] = Task.Run(() =>
+                {
+                    Assert.True(ready.SignalAndWait(TimeSpan.FromSeconds(5)));
+                    for (int i = 0; i < 300; i++)
+                    {
+                        Assert.True(observations.TryObserve(host, out var observed));
+                        Assert.Contains(observed, known);
+                        Assert.Equal(43, coordinator.CurrentReservedBytes);
+                    }
+                });
+            }
+            await Task.WhenAll(updates, reads[0], reads[1]).WaitAsync(TimeSpan.FromSeconds(12));
+            Assert.Equal(30, events);
+            Assert.Equal(43, coordinator.CurrentReservedBytes);
+        }
+    }
+
+    [Fact]
+    public void ReadOnlyObservationHasNoFallbackForMismatchedOrDisposedCoordinator()
+    {
+        var snapshot = new HardwareCapabilitySnapshot(8, 16L * 1024 * 1024 * 1024, Is64BitProcess: true);
+        var profiles = CreateProfileService(snapshot);
+        var host = new ReadOnlyPerformanceProfileService(profiles, 0.25);
+        using var coordinator = new ResourceBudgetCoordinator(host);
+        Assert.False(coordinator.TryObserve(new ReadOnlyPerformanceProfileService(profiles, 0.25), out _));
+        using var profileless = new ResourceBudgetCoordinator(explicitCeilingBytes: 12345);
+        Assert.False(profileless.TryObserve(host, out _));
+        coordinator.Dispose();
+        Assert.False(coordinator.TryObserve(host, out _));
+    }
 }

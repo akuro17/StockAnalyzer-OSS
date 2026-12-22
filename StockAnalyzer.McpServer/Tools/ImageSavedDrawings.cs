@@ -26,6 +26,56 @@ internal static class ImageSavedDrawings
 {
     public const string NotFoundNote = "No drawing file is stored for this symbol and time frame, so no saved drawing is drawn.";
 
+    internal enum SavedStylesReadState
+    {
+        NotFound, LegacyFormat, DataUnavailable, MissingStandardContext, ReadContextCandidate, OwnerMismatch, InvalidReadResult,
+    }
+
+    internal readonly record struct SavedStylesReadClassification(
+        SavedStylesReadState State, DrawingContextState? Context = null, DataUnavailableException? Failure = null);
+
+    /// <summary>Classifies the already-read DTO. A context candidate does not validate the raw document or decide empty success.</summary>
+    internal static SavedStylesReadClassification ClassifySavedStylesRead(DrawingDocumentReadResult read, DrawingDocumentKey expectedOwner)
+    {
+        ArgumentNullException.ThrowIfNull(read);
+        if (string.IsNullOrWhiteSpace(expectedOwner.Ticker) || !Enum.IsDefined(expectedOwner.Timeframe))
+            return new(SavedStylesReadState.InvalidReadResult);
+
+        if (read.Status == DrawingDocumentReadStatus.NotFound && read.Document is null)
+            return new(SavedStylesReadState.NotFound);
+        if (read.Status == DrawingDocumentReadStatus.LegacyFormat && read.Document is null)
+            return new(SavedStylesReadState.LegacyFormat);
+        if (read.Status != DrawingDocumentReadStatus.Read || read.Document is not { } document
+            || document.Version != DrawingDocumentState.CurrentSchemaVersion || document.Contexts is null
+            || string.IsNullOrWhiteSpace(document.Key.Ticker) || !Enum.IsDefined(document.Key.Timeframe))
+            return new(SavedStylesReadState.InvalidReadResult);
+        if (document.Key != expectedOwner)
+            return new(SavedStylesReadState.OwnerMismatch);
+
+        DrawingContextState? found = null;
+        foreach (DrawingContextState context in document.Contexts)
+        {
+            if (!string.Equals(context.ContextName, DrawingContextNames.Standard, StringComparison.Ordinal))
+                continue;
+            if (found.HasValue || context.Objects is null || context.Layers is null)
+                return new(SavedStylesReadState.InvalidReadResult);
+            found = context;
+        }
+
+        // The DTO normalizes missing/null collections to empty. This must never be reported as a
+        // verified empty document without examining the original representation on the read path.
+        return found.HasValue
+            ? new(SavedStylesReadState.ReadContextCandidate, found)
+            : new(SavedStylesReadState.MissingStandardContext);
+    }
+
+    /// <summary>Classifies only the existing read exception; no generic catch, retry, or fallback.</summary>
+    internal static SavedStylesReadClassification ClassifySavedStylesReadFailure(DataUnavailableException failure)
+    {
+        ArgumentNullException.ThrowIfNull(failure);
+        return new(SavedStylesReadState.DataUnavailable, Failure: failure);
+    }
+
     public static ImageSavedDrawingSelection Select(
         DrawingDocumentReadResult read,
         IReadOnlyList<DateTime> barTimes,

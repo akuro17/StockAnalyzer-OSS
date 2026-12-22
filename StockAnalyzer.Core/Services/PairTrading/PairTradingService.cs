@@ -49,7 +49,11 @@ public sealed class PairTradingService : IPairTradingService
     private readonly IPairRawBarSource _rawBarSource;
     private readonly IReadOnlyMarketDataSource? _marketDataSource;
     private readonly TimeProvider _timeProvider;
+    private readonly MultivariateStatArbService _multivariateService;
 
+    /// <summary>
+    /// Initializes a new instance of <see cref="PairTradingService"/>.
+    /// </summary>
     public PairTradingService(
         IPairRawBarSource rawBarSource,
         IReadOnlyMarketDataSource? marketDataSource = null,
@@ -58,7 +62,34 @@ public sealed class PairTradingService : IPairTradingService
         _rawBarSource = rawBarSource ?? throw new ArgumentNullException(nameof(rawBarSource));
         _marketDataSource = marketDataSource;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _multivariateService = new MultivariateStatArbService(
+            new PairMarketDataLoader(_rawBarSource, _marketDataSource, _timeProvider));
     }
+
+    /// <summary>
+    /// Initializes a new instance of <see cref="PairTradingService"/> with an injected <see cref="MultivariateStatArbService"/>.
+    /// </summary>
+    /// <remarks>
+    /// Callers must supply a <paramref name="multivariateService"/> backed by the same <paramref name="rawBarSource"/>
+    /// and metadata source so pair and multivariate diagnostics observe consistent market data.
+    /// </remarks>
+    public PairTradingService(
+        IPairRawBarSource rawBarSource,
+        MultivariateStatArbService multivariateService,
+        IReadOnlyMarketDataSource? marketDataSource = null,
+        TimeProvider? timeProvider = null)
+    {
+        _rawBarSource = rawBarSource ?? throw new ArgumentNullException(nameof(rawBarSource));
+        _multivariateService = multivariateService ?? throw new ArgumentNullException(nameof(multivariateService));
+        _marketDataSource = marketDataSource;
+        _timeProvider = timeProvider ?? TimeProvider.System;
+    }
+
+    /// <inheritdoc />
+    public Task<MultivariateStatArbResponse> RunMultivariateStatArbAsync(
+        MultivariateStatArbRequest request,
+        CancellationToken cancellationToken = default) =>
+        _multivariateService.RunMultivariateStatArbAsync(request, cancellationToken);
 
     /// <inheritdoc />
     public async Task<PairScreenResponse> ScreenPairsAsync(
@@ -877,6 +908,39 @@ public sealed class PairTradingService : IPairTradingService
             CooldownTradingDays: PairTradingDefaults.DefaultCooldownTradingDays,
             CurrentState: PairRuntimeOrthogonalState.Initial));
 
+        BertramThresholdResult? optimalThreshold = null;
+        if (request.OptimalThreshold is { Method: not OptimalThresholdMethod.None } opt)
+        {
+            SpreadFormulaType spreadFormulaType = request.SpreadModel?.Formula ?? SpreadFormulaType.LogPriceResidual;
+            double costBps = opt.OneWayCostBpsOverride ?? PairTradingDefaults.DefaultOneWayCostBps;
+            double rfPercent = opt.RiskFreeRateAnnualPercentOverride ?? 0.0;
+            int tradingDaysPerYear = PairSpreadZScoreFactory.ResolveTradingDaysPerYear(
+                AnnualizationMode.MarketProfile,
+                request.MarketProfileId);
+            if (engleGranger.YOnX.HedgeRatio is { HasValue: true, Value: double hedgeRatioForBertram })
+            {
+                optimalThreshold = BertramThresholdKernel.ComputeOptimalThreshold(
+                    opt.Method,
+                    spreadFormulaType,
+                    ouHalfLife,
+                    hedgeRatioForBertram,
+                    costBps,
+                    rfPercent,
+                    tradingDaysPerYear,
+                    request.BiasZ,
+                    request.StopZ);
+            }
+            else
+            {
+                string reason = engleGranger.YOnX.HedgeRatio.Reason ?? PairTradingReasonCodes.InvalidOuParameters;
+                optimalThreshold = BertramThresholdKernel.CreateUnassessed(
+                    opt.Method,
+                    reason,
+                    HonestValue<double?>.Unassessed(reason),
+                    ImmutableArray<string>.Empty);
+            }
+        }
+
         return new PairSpreadAnalysisResponse(
             Pair: pair,
             SymbolY: symbolY,
@@ -897,17 +961,27 @@ public sealed class PairTradingService : IPairTradingService
             Cusum: cusum,
             PositionSizing: positionSizing,
             FsmTransition: fsmTransition,
-            Warnings: warnings.ToImmutableArray());
+            Warnings: warnings.ToImmutableArray())
+        {
+            OptimalThreshold = optimalThreshold,
+        };
     }
 
-    private readonly record struct PairBasisRead(ImmutableArray<PairRawBar> Bars, decimal? AttestedMultiplier);
+    private readonly record struct PairBasisRead(
+        ImmutableArray<PairRawBar> Bars,
+        decimal? AttestedMultiplier,
+        decimal? NonStrictPostDateSplitMultiplier = null);
 
     private async ValueTask<PairBasisRead> ReadBarsForBasisAsync(
         string symbol, DateOnly? endDate, bool strictPriceBasis, CancellationToken cancellationToken)
     {
         if (!strictPriceBasis)
         {
-            return new(await ReadRawBarsNormalizedAsync(symbol, null, endDate, cancellationToken).ConfigureAwait(false), null);
+            ImmutableArray<PairRawBar> bars = await ReadRawBarsNormalizedAsync(symbol, null, endDate, cancellationToken).ConfigureAwait(false);
+            decimal? postDateSplitMultiplier = endDate.HasValue && !bars.IsEmpty
+                ? await _rawBarSource.GetPostDateSplitMultiplierAsync(symbol, endDate.Value, cancellationToken).ConfigureAwait(false)
+                : null;
+            return new(bars, null, postDateSplitMultiplier);
         }
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -1322,8 +1396,8 @@ public sealed class PairTradingService : IPairTradingService
         {
             aligned = PairPriceReconstructor.AlignPairSeries(
                 symbolY, rawY.Bars.AsSpan(), symbolX, rawX.Bars.AsSpan(), strictPriceBasis,
-                strictPriceBasis ? rawY.AttestedMultiplier!.Value : 1m,
-                strictPriceBasis ? rawX.AttestedMultiplier!.Value : 1m);
+                strictPriceBasis ? rawY.AttestedMultiplier!.Value : rawY.NonStrictPostDateSplitMultiplier ?? 1m,
+                strictPriceBasis ? rawX.AttestedMultiplier!.Value : rawX.NonStrictPostDateSplitMultiplier ?? 1m);
             failureReason = null;
             return true;
         }
@@ -1357,7 +1431,9 @@ public sealed class PairTradingService : IPairTradingService
         try
         {
             dualBars = PairPriceReconstructor.ReconstructDualPrices(
-                rawBars.Bars.AsSpan(), strictPriceBasis, strictPriceBasis ? rawBars.AttestedMultiplier!.Value : 1m);
+                rawBars.Bars.AsSpan(),
+                strictPriceBasis,
+                strictPriceBasis ? rawBars.AttestedMultiplier!.Value : rawBars.NonStrictPostDateSplitMultiplier ?? 1m);
             failureReason = null;
             return true;
         }

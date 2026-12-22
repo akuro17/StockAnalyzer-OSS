@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using StockAnalyzer.Core.Analysis;
+using StockAnalyzer.Core.Models.Fundamentals;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Models.Screener;
 using StockAnalyzer.Core.Models.Templates;
@@ -19,6 +20,11 @@ public static class ScreenerCrossSectionalInspector
     /// <summary>The distinct metric members (canonical registry names) behind the cross-sectional columns that enabled sides of <paramref name="condition"/> read, in order of first use.</summary>
     public static IReadOnlyList<string> ReferencedMetrics(IScreeningCondition? condition)
     {
+        return MetricsOf(SidesOf(condition));
+    }
+
+    private static List<ScreenerIndicatorSideConfig?> SidesOf(IScreeningCondition? condition)
+    {
         var sides = new List<ScreenerIndicatorSideConfig?>();
         switch (condition)
         {
@@ -30,7 +36,7 @@ public static class ScreenerCrossSectionalInspector
                 break;
         }
 
-        return MetricsOf(sides);
+        return sides;
     }
 
     /// <summary>The distinct metric members read by the enabled <paramref name="entries"/>, in order of first use (for a caller that holds the comparisons, not the condition).</summary>
@@ -48,12 +54,43 @@ public static class ScreenerCrossSectionalInspector
         return MetricsOf(sides);
     }
 
+    /// <summary>The input member and fiscal year for every enabled Filed relative side.</summary>
+    public static IReadOnlyList<FiledLookupKey> ReferencedFiledMetrics(IScreeningCondition? condition)
+        => FiledMetricsOf(SidesOf(condition));
+
+    public static IReadOnlyList<FiledLookupKey> ReferencedFiledMetrics(IEnumerable<ScreenerIndicatorEntry> entries)
+    {
+        var sides = new List<ScreenerIndicatorSideConfig?>();
+        foreach (var entry in entries)
+            GatherEntry(entry, sides);
+        return FiledMetricsOf(sides);
+    }
+
+    private static IReadOnlyList<FiledLookupKey> FiledMetricsOf(List<ScreenerIndicatorSideConfig?> sides)
+    {
+        var keys = new List<FiledLookupKey>();
+        var seen = new HashSet<FiledLookupKey>(FiledLookupKeyComparer.Instance);
+        foreach (var side in sides)
+            if (ScreenerCrossSectionalColumns.TryGetFiledKey(side, out FiledLookupKey key) && seen.Add(key))
+                keys.Add(key);
+        return keys;
+    }
+
+    /// <summary>Whether a condition requires a Filed relative snapshot, even if a stored side has invalid offsets.</summary>
+    public static bool UsesFiledRelative(IScreeningCondition? condition)
+    {
+        foreach (var side in SidesOf(condition))
+            if (ScreenerCrossSectionalColumns.TryResolve(side, out var definition) && definition.FiledMetric is not null)
+                return true;
+        return false;
+    }
+
     private static IReadOnlyList<string> MetricsOf(List<ScreenerIndicatorSideConfig?> sides)
     {
         var metrics = new List<string>();
         foreach (ScreenerIndicatorSideConfig? side in sides)
         {
-            if (ScreenerCrossSectionalColumns.TryResolve(side, out CrossSectionalColumnDefinition definition) && !metrics.Contains(definition.MetricMember))
+            if (ScreenerCrossSectionalColumns.TryResolve(side, out CrossSectionalColumnDefinition definition) && definition.FiledMetric is null && !metrics.Contains(definition.MetricMember))
             {
                 metrics.Add(definition.MetricMember);
             }
@@ -112,6 +149,69 @@ public static class ScreenerCrossSectionalInspector
         foreach (string metric in metrics)
         {
             scores[metric] = CrossSectionalMetricCalculator.Calculate(observations[metric]);
+        }
+
+        return ScreenerEvaluationContext.WithCrossSectional(inner, scores);
+    }
+
+    /// <summary>
+    /// Scores the available point-in-time inputs over the whole scan, with each member and fiscal year as a separate
+    /// population. The base context already owns the Filed values and their reasons; only scored values are added.
+    /// </summary>
+    public static async Task<IScreenerEvaluationContext?> ComputeFiledContextAsync(
+        IReadOnlyList<string> universeSymbols,
+        IReadOnlyCollection<FiledLookupKey> metrics,
+        Func<string, Task<TickerMetadata?>> loadMetadata,
+        IScreenerEvaluationContext? inner,
+        CancellationToken cancellationToken = default)
+    {
+        if (inner is null || inner.AsOfDate.HasValue || metrics.Count == 0 || universeSymbols.Count == 0)
+            return inner;
+
+        var observations = new Dictionary<FiledLookupKey, List<CrossSectionalObservation>>(FiledLookupKeyComparer.Instance);
+        foreach (FiledLookupKey metric in metrics)
+        {
+            if (metric.FiscalOffset is >= ScreenerIndicatorSideConfig.MinFiscalOffset and <= ScreenerIndicatorSideConfig.MaxFiscalOffset
+                && ScreenerFiledColumns.TryFind(metric.Member, out var definition) && definition.SupportsCrossSectional)
+            {
+                var key = new FiledLookupKey(definition.MemberName, metric.FiscalOffset);
+                if (!inner.HasCrossSectionalMetric(key))
+                    observations.TryAdd(key, new List<CrossSectionalObservation>(universeSymbols.Count));
+            }
+        }
+
+        if (observations.Count == 0)
+            return inner;
+
+        var sectors = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        foreach (string symbol in universeSymbols)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(symbol))
+                continue;
+
+            foreach (var (key, values) in observations)
+            {
+                if (inner.GetFiled(symbol, key.Member, key.FiscalOffset) is not { Reason: FiledReason.None, Value: { } value })
+                    continue;
+
+                string ticker = symbol.Trim();
+                if (!sectors.TryGetValue(ticker, out string? sector))
+                {
+                    sector = (await loadMetadata(ticker).ConfigureAwait(false))?.Sector;
+                    sectors.Add(ticker, sector);
+                }
+
+                // The calculator keeps the first usable observation of a trimmed, case-insensitive symbol.
+                values.Add(new CrossSectionalObservation(ticker, sector, value));
+            }
+        }
+
+        var scores = new Dictionary<FiledLookupKey, IReadOnlyDictionary<string, CrossSectionalScore>>(FiledLookupKeyComparer.Instance);
+        foreach (var (key, values) in observations)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            scores.Add(key, CrossSectionalMetricCalculator.Calculate(values));
         }
 
         return ScreenerEvaluationContext.WithCrossSectional(inner, scores);

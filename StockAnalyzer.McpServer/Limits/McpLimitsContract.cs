@@ -187,6 +187,8 @@ public static class McpLimitsContract
         Band(nameof(McpLimits.MaxPairSpreadSeriesBars), limits.MaxPairSpreadSeriesBars, 1, 5000, bands);
         BandAtMostPeer(nameof(McpLimits.DefaultPairSpreadSeriesBars), limits.DefaultPairSpreadSeriesBars, 1,
             nameof(McpLimits.MaxPairSpreadSeriesBars), limits.MaxPairSpreadSeriesBars, bands);
+        Band(nameof(McpLimits.MaxPairMultivariateAssets), limits.MaxPairMultivariateAssets, 2, 10, bands);
+        Band(nameof(McpLimits.MaxPairNettingPairs), limits.MaxPairNettingPairs, 2, 50, bands);
         BandAtMostPeer(nameof(McpLimits.MinCompactImageWidthPx), limits.MinCompactImageWidthPx, 32,
             nameof(McpLimits.MaxChartImageWidth), limits.MaxChartImageWidth, bands, hardMaximum: 320);
         BandAtMostPeer(nameof(McpLimits.MinCompactImageHeightPx), limits.MinCompactImageHeightPx, 16,

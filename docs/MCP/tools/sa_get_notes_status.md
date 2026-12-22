@@ -19,7 +19,17 @@ Output: `{"databaseExists": bool, "schemaVersion": int, "requiredSchemaVersion":
 
 ## Arguments (`inputSchema`)
 
-This tool takes no arguments (`{}`).
+Optional boolean **includeIndexDiagnostics** (default **false**). Only **true** adds **indexDiagnostics**: an array of two objects with string fields **name** and **reason**, ordered **IX_Notes_Active_Newest_Keyset**, then **IX_Notes_CanonicalTicker_Newest**. Each reason is:
+
+| Reason | Meaning |
+|---|---|
+| ready | The supported schema contains a matching index. |
+| missing | The supported schema has no corresponding definition. |
+| incompatible | A definition exists but does not match. |
+| databaseMissing | The database was not found; no file is created. |
+| unsupportedSchema | A readable database is not at the supported version; its indexes are not checked. |
+
+Existing response properties, counts, remediation and registration are unchanged. Lock, corruption and other detected access failures still produce an error, not index reasons.
 
 ## Example Call
 

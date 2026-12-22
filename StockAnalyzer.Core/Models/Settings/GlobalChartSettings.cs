@@ -1,11 +1,17 @@
 using System.Text.Json.Serialization;
 using StockAnalyzer.Core.Analysis;
+using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Backtest.Configuration;
 using StockAnalyzer.Core.Models.Export;
+using StockAnalyzer.Core.Models.Watchlist;
+using StockAnalyzer.Core.Rendering;
 using StockAnalyzer.Core.Services.Export;
 
 namespace StockAnalyzer.Core.Models.Settings;
+
+/// <summary>One ordered member of the opt-in same-axis multi-symbol comparison.</summary>
+public sealed record ComparisonSeriesSettingItem(string Symbol, ChartType ChartType = ChartType.Line);
 
 /// <summary>
 /// Represents global chart configuration settings.
@@ -64,6 +70,9 @@ public sealed record GlobalChartSettings
     public ComparisonMode RelativePerformanceMode { get; init; } = ComparisonMode.Performance;
     public int ComparisonZScorePeriod { get; init; } = ComparisonSeriesDefaults.DefaultZScorePeriod;
     public bool ShowTickerInsteadOfValue { get; init; } = false;
+    public bool UseSameAxisComparison { get; init; } = false;
+    public List<ComparisonSeriesSettingItem> ComparisonSeries { get; init; } = new();
+    public ChartNormalizationMode ComparisonNormalization { get; init; } = ChartNormalizationMode.Index100;
 
     // --- Layout & Visuals ---
     public float TopMargin { get; init; } = ChartConstants.MarginTop;
@@ -419,6 +428,10 @@ public sealed record GlobalChartSettings
             PnfReversal = Math.Clamp(PnfReversal, ChartSettingsConstants.MinPnfReversal, ChartSettingsConstants.MaxPnfReversal),
             PnfBoxPercent = Math.Clamp(PnfBoxPercent, ChartSettingsConstants.MinBlockChartPercentage, ChartSettingsConstants.MaxBlockChartPercentage),
             ComparisonZScorePeriod = Math.Clamp(ComparisonZScorePeriod, 1, ComparisonSeriesDefaults.MaxZScorePeriod),
+            ComparisonNormalization = ComparisonNormalization is ChartNormalizationMode.Index100 or ChartNormalizationMode.PercentChange
+                ? ComparisonNormalization
+                : ChartNormalizationMode.Index100,
+            ComparisonSeries = SanitizeComparisonSeries(ComparisonSeries),
             ReverseWatchPeriod = Math.Clamp(ReverseWatchPeriod, ChartSettingsConstants.MinReverseWatchPeriod, ChartSettingsConstants.MaxReverseWatchPeriod),
             ReverseWatchDataCount = Math.Clamp(ReverseWatchDataCount, ChartSettingsConstants.MinReverseWatchDataCount, ChartSettingsConstants.MaxReverseWatchDataCount),
             ReverseWatchLineThickness = SanitizeFinitePositiveFloat(ReverseWatchLineThickness, ChartSettingsConstants.MinReverseWatchLineThickness, ChartSettingsConstants.MaxReverseWatchLineThickness, ChartSettingsConstants.DefaultReverseWatchLineThickness),
@@ -541,6 +554,41 @@ public sealed record GlobalChartSettings
             ? ChartExportCustomSizingMode.WindowAspectRatio
             : ChartExportCustomSizingMode.Free;
     }
+
+    private static List<ComparisonSeriesSettingItem> SanitizeComparisonSeries(List<ComparisonSeriesSettingItem>? raw)
+    {
+        if (raw is null || raw.Count == 0)
+        {
+            return new List<ComparisonSeriesSettingItem>();
+        }
+
+        int maxMembers = 1 + WatchlistConstants.MaxRelativePerformanceTargets;
+        var result = new List<ComparisonSeriesSettingItem>(Math.Min(raw.Count, maxMembers));
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < raw.Count && result.Count < maxMembers; i++)
+        {
+            ComparisonSeriesSettingItem? item = raw[i];
+            if (item is null || string.IsNullOrWhiteSpace(item.Symbol))
+            {
+                continue;
+            }
+
+            string normalizedSymbol = SymbolHelper.NormalizeSymbol(item.Symbol);
+            if (string.IsNullOrWhiteSpace(normalizedSymbol) || !seen.Add(normalizedSymbol))
+            {
+                continue;
+            }
+
+            ChartType chartType = item.ChartType is ChartType.Candlestick or ChartType.OHLCBar or ChartType.HeikinAshi
+                or ChartType.Line or ChartType.Area or ChartType.Dot or ChartType.Invisible
+                ? item.ChartType
+                : ChartType.Line;
+
+            result.Add(new ComparisonSeriesSettingItem(normalizedSymbol, chartType));
+        }
+
+        return result;
+    }
 }
 
 /// <summary>
@@ -552,6 +600,9 @@ public sealed record GlobalChartSettings
     PropertyNameCaseInsensitive = true)]
 [JsonSerializable(typeof(GlobalChartSettings))]
 [JsonSerializable(typeof(ChartExportExtensionSettings))]
+[JsonSerializable(typeof(ComparisonSeriesSettingItem))]
+[JsonSerializable(typeof(List<ComparisonSeriesSettingItem>))]
+[JsonSerializable(typeof(ChartNormalizationMode))]
 internal partial class GlobalChartSettingsJsonContext : JsonSerializerContext
 {
 }
